@@ -33,8 +33,9 @@ One build system: SwiftPM, driven by `build.sh` for the `.app` bundle (ADR 0003)
 
 ## Text and positions
 
-- A Scintilla document holds bytes in its code page: UTF-8 for Unicode files; the file's code page
-  (single- or double-byte) for ANSI files, exactly as Notepad++ does (`Buffer.cpp`, `Utf8_16.cpp`).
+- A Scintilla document holds UTF-8, except for undetected "ANSI" files (`uni8Bit`/`uni7Bit` with no
+  code page), whose raw bytes stay in the ANSI code page. A detected or chosen code page is converted
+  to UTF-8 on load and back on save, exactly as Notepad++ does ([05-encodings.md](05-encodings.md)).
 - Units never mix. Scintilla positions are **byte offsets** in the document's code page. Search
   results, macro parameters, session `startPos`/`endPos` and Notepad++ file formats use those byte
   offsets. Swift `String` indices and UTF-16 offsets appear only at the AppKit edge (IME, VoiceOver,
