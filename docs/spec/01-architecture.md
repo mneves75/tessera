@@ -67,13 +67,15 @@ Workspace window
 
 - Save writes to a temporary file in the same directory, then replaces atomically; failure leaves
   the original untouched and the buffer dirty, with the error shown.
-- External change: reload prompt (or silent per preference) compares content timestamp and size;
-  a dirty buffer is never silently replaced.
-- Snapshot recovery (M2): dirty buffers are written to `backup/` on the snapshot timer; on launch
-  they restore with their original-file timestamp; if the disk file is newer, both versions are
-  kept and the user chooses. Recovery never overwrites a file on disk.
-- Quit with unsaved buffers follows Notepad++'s session rules: with "remember session" on, quit
-  without prompting and restore from snapshots; otherwise prompt per buffer.
+- External change: Notepad++ compares the last-write time only (any difference counts), then
+  reloads silently or asks per the Auto-detection setting; a dirty buffer is never silently
+  replaced ([03-editing.md](03-editing.md) VIEW-EXT-1).
+- Snapshot recovery (M2): the active buffer is written to `backup/` on the snapshot timer and before
+  a tab switch; on launch payloads restore with their original-file timestamp; a file changed on
+  disk since then gets the dirty reload question, default No. Recovery never overwrites a file on
+  disk (VIEW-SNAP-1, VIEW-LAUNCH-1).
+- Quit with unsaved buffers follows Notepad++'s session rules: in snapshot mode, quit without
+  prompting while each dirty buffer's payload exists; otherwise prompt per buffer (VIEW-QUIT-1).
 - Disk full, permission denied, file deleted while open: explicit errors, buffer kept.
 
 ## Concurrency

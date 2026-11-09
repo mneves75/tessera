@@ -20,13 +20,14 @@ Notepad++ tracks two things per buffer (`Buffer.h`): a `UniMode` and an integer 
 Scintilla's document content follows from that:
 
 - `encoding != -1` (a code page chosen from Encoding > Character sets, or detected by uchardet):
-  bytes are converted **to UTF-8** on load (`Buffer.cpp:2295–2304`) and back to that code page on
-  save (`Buffer.cpp:1380`, `1463`). The document is UTF-8.
+  bytes are converted **to UTF-8** on load (`Buffer.cpp:2292–2298`) and back to that code page on
+  save (`FileManager::saveBuffer`, `Buffer.cpp:1623–1638`; snapshot payloads `1380`, elevated save
+  `1463`). The document is UTF-8.
 - `encoding == -1` and Unicode modes: `Utf8_16_Read::convert` turns UTF-16 into UTF-8; the document
   is UTF-8.
 - `encoding == -1` and `uni8Bit`/`uni7Bit`: bytes pass through unchanged and the document uses the
   system ANSI code page. Exception: with Windows "Beta: UTF-8 for worldwide language support" on,
-  `uni8Bit` files are converted from `defaultCodepage()` instead (`Buffer.cpp:2323–2343`).
+  `uni8Bit` files are converted from `defaultCodepage()` instead (`Buffer.cpp:2309–2340`).
 
 > Correction recorded for [01-architecture.md](01-architecture.md): a Scintilla document holds UTF-8
 > except for undetected ANSI files, which hold raw bytes in the ANSI code page.
@@ -71,7 +72,7 @@ bytes for Unicode files and on raw bytes for code-page files.
 
 ## Save (ENC-SAVE-1)
 
-`FileManager::saveBuffer` (`Buffer.cpp:1290–1400`) writes with `Utf8_16_Write` in the buffer's
+`FileManager::saveBuffer` (`Buffer.cpp:1510–1746`) writes with `Utf8_16_Write` in the buffer's
 `UniMode` (adding the BOM it implies), converting from UTF-8 to `encoding` in 128 KiB chunks when a
 code page is set. Characters with no mapping in the target code page are replaced by the converter
 (lossy save); Notepad++ shows no warning.

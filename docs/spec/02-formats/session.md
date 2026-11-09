@@ -2,7 +2,7 @@
 
 Owner of the format in Notepad++ v8.9.9: `NppParameters::getSessionFromXmlTree`
 (`Parameters.cpp:3416`, reader) and `NppParameters::writeSession` (`Parameters.cpp:4830`, writer).
-Snapshot payloads: `FileManager::backupCurrentBuffer` (`Buffer.cpp:1290–1400`). Every rule below is
+Snapshot payloads: `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`). Every rule below is
 unverified until its fixture exists ([14-conformance.md](../14-conformance.md)).
 
 ## Location
@@ -85,16 +85,19 @@ same recovery files appear.
 - Enabled when *Remember current session* and *Enable session snapshot and periodic backup* are on
   and the app was not started with `-nosession` (`Parameters.h:870`). Period:
   `snapshotBackupTiming`, default 7000 ms (`Parameters.h:873`).
-- Only modified buffers are written. The first write names the payload
-  `<settings>/backup/<file name>@<YYYY-MM-DD_HHMMSS local time>` (`Buffer.cpp:1313–1335`) and stores
-  that path in the buffer; later writes reuse it.
+- Only the active buffer is written, when it is dirty and changed since its last snapshot; the
+  moments and rules are in [03-editing.md](../03-editing.md) VIEW-SNAP-1. The first write names the
+  payload `<settings>/backup/<file name>@<YYYY-MM-DD_HHMMSS local time>` (`Buffer.cpp:1309–1340`),
+  stores that path in the buffer and rewrites `session.xml`; later writes reuse it.
 - Payload bytes are the document written with the buffer's UniMode, except that `uniUTF8_NoBOM`
   is written as `uni8Bit` so Scintilla's bytes are copied unconverted (`Buffer.cpp:1303–1304`).
-- On launch a buffer with `backupFilePath` loads from the payload, marked modified, and keeps the
-  original `filename`. If the original file's timestamp is newer than
-  `originalFileLastModifTimestamp`, Tessera keeps both and asks (rule from
-  [01-architecture.md](../01-architecture.md): recovery never overwrites a file on disk).
-- Saving or closing a buffer without saving deletes its payload.
+- On launch a buffer with `backupFilePath` loads from the payload, marked dirty, and keeps the
+  original `filename` and `originalFileLastModifTimestamp`; the launch check then asks the dirty
+  reload question when the disk file's time differs (VIEW-LAUNCH-1). Recovery never overwrites a
+  file on disk.
+- A payload is deleted when its buffer is closed in snapshot mode (not when only a clone closes,
+  `NppIO.cpp:1178–1183`), and at the buffer's next snapshot moment once it is clean again (saved),
+  `Buffer.cpp:1414–1426`.
 
 ## Fixtures to capture (M2)
 
