@@ -18,9 +18,11 @@ let package = Package(
 			name: "NppEngine",
 			path: "Sources/NppEngine",
 			exclude: [
-				// Non-compilable upstream files: documentation, licences, interface definitions and
-				// the InfoBar cursor images (this Scintilla looks for .tiff resources; the vendored
-				// copies are .png and no Cocoa source reads them).
+				// Non-compilable upstream files: documentation, licences and interface definitions,
+				// plus the PNG art for Scintilla's cursor and InfoBar resources. build.sh converts
+				// that art to the TIFF files the Cocoa layer loads from the app bundle at runtime
+				// (scintilla/cocoa/ScintillaView.mm:1254 and InfoBar.mm:85), so it is bundle
+				// content, not a build input.
 				"lexilla/License.txt",
 				"lexilla/version.txt",
 				"lexilla/include/LexicalStyles.iface",
@@ -41,6 +43,11 @@ let package = Package(
 				"bridge",
 			],
 			publicHeadersPath: "include",
+			// SwiftPM already compiles Objective-C and Objective-C++ sources with ARC, which is what
+			// Scintilla's Cocoa layer (CLANG_ENABLE_OBJC_ARC=YES upstream) requires; no flag needed.
+			cSettings: [
+				.headerSearchPath("compat"),
+			],
 			cxxSettings: [
 				.headerSearchPath("scintilla/include"),
 				.headerSearchPath("scintilla/src"),
@@ -53,9 +60,6 @@ let package = Package(
 				// boostregex/ supplies CreateRegexSearch. Boost.Regex is used header-only.
 				.define("SCI_OWNREGEX"),
 				.define("BOOST_REGEX_STANDALONE"),
-				// Scintilla's Cocoa layer is written for ARC (its Xcode project sets
-				// CLANG_ENABLE_OBJC_ARC=YES). Only Objective-C translation units are affected.
-				.unsafeFlags(["-fobjc-arc"]),
 			],
 			linkerSettings: [
 				.linkedFramework("Cocoa"),

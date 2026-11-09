@@ -8,6 +8,10 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 
+// SwiftPM uses include/NppEngine.h as the module's umbrella header, so the test-only C entry points
+// have to be reachable from here; they stay in their own header and no app code calls them.
+#import "NppEngineTesting.h"
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// One Scintilla notification, flattened to plain Objective-C values.
@@ -39,12 +43,27 @@ NS_SWIFT_UI_ACTOR
 /// A view hosting Notepad++'s Scintilla Cocoa control.
 ///
 /// The document lives in Scintilla: text, styling and undo are the engine's, never the view's.
+/// Both initialisers return nil when the engine cannot be built (Scintilla's Cocoa setup allocates
+/// and asks AppKit for fonts and cursors), after logging the reason.
 @interface NPEEditorView : NSView
+
+// NSView declares these initialisers nonnull, but building the engine can fail; the narrowed
+// contract is deliberate, so the annotation conflict the override would report is silenced here
+// rather than left as noise in every consumer.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability"
+/// Returns nil when the engine cannot be built; the reason is logged.
+- (nullable instancetype)initWithFrame:(NSRect)frameRect;
+/// Returns nil when the engine cannot be built; the reason is logged.
+- (nullable instancetype)initWithCoder:(NSCoder *)coder;
+#pragma clang diagnostic pop
 
 @property (nonatomic, weak, nullable) id<NPEEditorViewDelegate> delegate;
 
 /// Raw Scintilla message passthrough (`wParam`/`lParam` follow Scintilla's own conventions).
 /// Returns the message result; message numbers are the SCI_* values.
+/// SCI_GETBOOSTREGEXERRMSG (5000) is answered here with the Windows semantics, because only
+/// Scintilla's Windows backend implements it.
 - (NSInteger)message:(uint32_t)message wParam:(NSUInteger)wParam lParam:(NSInteger)lParam;
 
 /// The whole document as its stored bytes (the Cocoa layer always runs in UTF-8).

@@ -2,7 +2,10 @@
 
 #import "../include/NppEngine.h"
 
-#import <string>
+#include <algorithm>
+#include <cstring>
+#include <exception>
+#include <string>
 
 #import "Scintilla.h"
 #import "ScintillaView.h"
@@ -22,6 +25,24 @@ enum {
 };
 
 static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
+
+/// SCI_GETBOOSTREGEXERRMSG, with the semantics of scintilla/win32/ScintillaWin.cxx:2264-2275:
+/// lParam 0 reports the required size (length + 1), otherwise the message is copied into the
+/// caller's buffer and the copied length is returned.
+static NSInteger NPECopyBoostRegexErrorMessage(NSUInteger wParam, NSInteger lParam) {
+	const std::string &message = g_exceptionMessage;
+	if (lParam == 0) {
+		return (NSInteger)message.length() + 1;
+	}
+	if (wParam == 0) {
+		return 0;
+	}
+	char *target = (char *)(intptr_t)lParam;
+	const std::string::size_type copied = std::min<std::string::size_type>(wParam - 1, message.length());
+	std::memcpy(target, message.c_str(), copied);
+	target[copied] = '\0';
+	return (NSInteger)copied;
+}
 
 @implementation NPENotification
 
@@ -52,24 +73,45 @@ static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
 	self = [super initWithFrame:frameRect];
-	if (self) {
-		_scintillaView = [[ScintillaView alloc] initWithFrame:self.bounds];
-		_scintillaView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-		_scintillaView.delegate = self;
-		[self addSubview:_scintillaView];
+	if (self == nil) {
+		return nil;
+	}
+	if (![self installScintillaView]) {
+		return nil;
 	}
 	return self;
 }
 
 - (instancetype)initWithCoder:(NSCoder *)coder {
 	self = [super initWithCoder:coder];
-	if (self) {
+	if (self == nil) {
+		return nil;
+	}
+	if (![self installScintillaView]) {
+		return nil;
+	}
+	return self;
+}
+
+/// Builds the Scintilla control. Scintilla's Cocoa setup allocates and asks AppKit for fonts and
+/// cursors, so this can fail; `catch (...)` also stops an AppKit exception (raising without an
+/// NSApplication, for instance) from unwinding into Swift.
+- (BOOL)installScintillaView {
+	try {
 		_scintillaView = [[ScintillaView alloc] initWithFrame:self.bounds];
 		_scintillaView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		_scintillaView.delegate = self;
 		[self addSubview:_scintillaView];
+		return _scintillaView != nil;
+	} catch (const std::exception &exception) {
+		NSLog(@"NppEngine: the Scintilla view could not be created: %s", exception.what());
+		_scintillaView = nil;
+		return NO;
+	} catch (...) {
+		NSLog(@"NppEngine: the Scintilla view could not be created");
+		_scintillaView = nil;
+		return NO;
 	}
-	return self;
 }
 
 - (void)dealloc {
@@ -79,14 +121,14 @@ static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 #pragma mark - Scintilla passthrough
 
 - (NSInteger)message:(uint32_t)message wParam:(NSUInteger)wParam lParam:(NSInteger)lParam {
-	try {
-		return (NSInteger)[_scintillaView message:message wParam:(uptr_t)wParam lParam:(sptr_t)lParam];
-	} catch (const std::exception &) {
-		// A C++ exception must never unwind through Swift frames.
-		return 0;
-	} catch (...) {
-		return 0;
+	if (message == SCI_GETBOOSTREGEXERRMSG) {
+		return NPECopyBoostRegexErrorMessage(wParam, lParam);
 	}
+	// No try/catch here on purpose: ScintillaCocoa::WndProc already wraps every message
+	// (scintilla/cocoa/ScintillaCocoa.mm:968-975) and turns a C++ exception into a Scintilla status
+	// instead, so nothing can unwind through Swift. Callers that must trust a result read
+	// SCI_GETSTATUS after the message.
+	return (NSInteger)[_scintillaView message:message wParam:(uptr_t)wParam lParam:(sptr_t)lParam];
 }
 
 #pragma mark - Document
@@ -123,7 +165,10 @@ static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 		if (error) {
 			*error = [NSError errorWithDomain:NPEEngineErrorDomain
 						     code:NPEEngineErrorUnknownLexer
-						 userInfo:@{NSLocalizedDescriptionKey: @"Lexer name is not convertible to UTF-8."}];
+						 userInfo:@{
+							 NSLocalizedDescriptionKey:
+								 @"Lexer name is not convertible to UTF-8."
+						 }];
 		}
 		return NO;
 	}
@@ -136,8 +181,19 @@ static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 						     code:NPEEngineErrorEngineFailure
 						 userInfo:@{
 							 NSLocalizedDescriptionKey:
-								 [NSString stringWithFormat:@"Lexilla failed to create the lexer: %s",
-									    exception.what()]
+								 [NSString stringWithFormat:
+									       @"Lexilla failed to create the lexer: %s",
+									       exception.what()]
+						 }];
+		}
+		return NO;
+	} catch (...) {
+		if (error) {
+			*error = [NSError errorWithDomain:NPEEngineErrorDomain
+						     code:NPEEngineErrorEngineFailure
+						 userInfo:@{
+							 NSLocalizedDescriptionKey:
+								 @"Lexilla failed to create the lexer."
 						 }];
 		}
 		return NO;
@@ -148,7 +204,8 @@ static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 						     code:NPEEngineErrorUnknownLexer
 						 userInfo:@{
 							 NSLocalizedDescriptionKey:
-								 [NSString stringWithFormat:@"Lexilla has no lexer named \"%@\".", name]
+								 [NSString stringWithFormat:
+									       @"Lexilla has no lexer named \"%@\".", name]
 						 }];
 		}
 		return NO;
@@ -159,28 +216,44 @@ static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 }
 
 + (NSArray<NSString *> *)lexerNames {
-	const int count = GetLexerCount();
-	NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
-	for (int index = 0; index < count; index++) {
-		char buffer[256] = {0};
-		GetLexerName((unsigned int)index, buffer, (int)sizeof buffer);
-		NSString *name = [NSString stringWithUTF8String:buffer];
-		if (name) {
-			[names addObject:name];
+	try {
+		const int count = GetLexerCount();
+		NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+		for (int index = 0; index < count; index++) {
+			char buffer[256] = {0};
+			GetLexerName((unsigned int)index, buffer, (int)sizeof buffer);
+			NSString *name = [NSString stringWithUTF8String:buffer];
+			if (name) {
+				[names addObject:name];
+			}
 		}
+		return names;
+	} catch (const std::exception &exception) {
+		NSLog(@"NppEngine: the lexer catalogue is unavailable: %s", exception.what());
+	} catch (...) {
+		NSLog(@"NppEngine: the lexer catalogue is unavailable");
 	}
-	return names;
+	return @[];
 }
 
 #pragma mark - Boost.Regex
 
 - (NSString *)boostRegexErrorMessage {
-	// ScintillaWin answers Message::GetBoostRegexErrmsg from this global; ScintillaCocoa has no such
-	// case, so the Cocoa façade reads the same value directly.
-	if (g_exceptionMessage.empty()) {
+	const NSInteger length = [self message:SCI_GETBOOSTREGEXERRMSG wParam:0 lParam:0];
+	if (length <= 1) {
 		return @"";
 	}
-	return [NSString stringWithUTF8String:g_exceptionMessage.c_str()] ?: @"";
+	NSMutableData *buffer = [NSMutableData dataWithLength:(NSUInteger)length];
+	const NSInteger copied = [self message:SCI_GETBOOSTREGEXERRMSG
+				       wParam:(NSUInteger)length
+				       lParam:(NSInteger)buffer.mutableBytes];
+	if (copied <= 0) {
+		return @"";
+	}
+	NSString *message = [[NSString alloc] initWithBytes:buffer.bytes
+						    length:(NSUInteger)copied
+						  encoding:NSUTF8StringEncoding];
+	return message ?: @"";
 }
 
 #pragma mark - ScintillaNotificationProtocol

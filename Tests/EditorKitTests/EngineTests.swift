@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import NppEngine
 import Testing
@@ -14,16 +15,38 @@ private func packageRoot() -> URL {
 
 @MainActor
 struct EngineTests {
+	init() {
+		// Scintilla's Cocoa view asks AppKit for cursors while it initialises, and NSCursor is nil
+		// until an NSApplication exists. Tests own that setup; the library does not do it for them.
+		_ = NSApplication.shared
+	}
+
+	private func makeEditor() throws -> Editor {
+		try #require(Editor())
+	}
+
+	// MARK: - Lexer catalogue
+
 	@Test func lexerCatalogueHasCppAndTheUserDefinedLanguageLexer() throws {
 		let names = Editor.lexerNames
 		#expect(names.contains("cpp"))
 		let userDefined = try userDefinedLexerName()
 		#expect(names.contains(userDefined))
+		#expect(names.contains { $0 == userDefined })
 	}
 
+	@Test func unknownLexerIsRejected() throws {
+		let editor = try makeEditor()
+		#expect(throws: EditorError.self) {
+			try editor.setLexer("no-such-lexer")
+		}
+	}
+
+	// MARK: - Styling
+
 	@Test func cppLexerStylesKeywordButNotIdentifier() throws {
-		let editor = Editor()
-		editor.setText(Data("int x;".utf8))
+		let editor = try makeEditor()
+		try editor.setText(Data("int x;".utf8))
 		try editor.setLexer("cpp")
 		editor.setKeywords(["int"], forList: 0)
 		editor.colourise()
@@ -32,70 +55,42 @@ struct EngineTests {
 		#expect(editor.style(at: 4) != Sci.SCE_C_WORD)
 	}
 
-	@Test func boostRegexSupportsLookbehind() throws {
-		let editor = Editor()
-		editor.setText(Data("ab".utf8))
-		#expect(try editor.regexSearch("(?<=a)b") == 1..<2)
+	// MARK: - Font
+
+	@Test func defaultFontIsMonospaced() throws {
+		let editor = try makeEditor()
+		editor.setDefaultFont(name: Editor.defaultFontName, size: Editor.defaultFontSize)
+
+		let narrow = textWidth(of: "iiiiiiiiii", in: editor)
+		let wide = textWidth(of: "MMMMMMMMMM", in: editor)
+
+		#expect(narrow > 0)
+		#expect(narrow == wide)
 	}
 
-	@Test func boostRegexSupportsKeepOperator() throws {
-		let editor = Editor()
-		editor.setText(Data("foo=bar".utf8))
-		#expect(try editor.regexSearch("foo=\\Kbar") == 4..<7)
-	}
-
-	@Test func boostRegexMatchesAcrossLineBreaks() throws {
-		let editor = Editor()
-		editor.setText(Data("a\nb".utf8))
-		#expect(try editor.regexSearch("a\\r?\\nb") == 0..<3)
-	}
-
-	@Test func invalidPatternReportsTheBoostMessage() throws {
-		let editor = Editor()
-		editor.setText(Data("ab".utf8))
-		do {
-			let match = try editor.regexSearch("(")
-			Issue.record("Expected a BoostRegexError, got \(String(describing: match))")
-		} catch let error as BoostRegexError {
-			#expect(!error.message.isEmpty)
+	private func textWidth(of text: String, in editor: Editor) -> Int {
+		text.withCString { pointer in
+			editor.send(
+				Sci.SCI_TEXTWIDTH, wParam: Sci.STYLE_DEFAULT, lParam: Int(bitPattern: pointer))
 		}
 	}
 
-	@Test func unmatchedSearchReturnsNil() throws {
-		let editor = Editor()
-		editor.setText(Data("abc".utf8))
-		#expect(try editor.regexSearch("zzz") == nil)
-	}
+	// MARK: - Constants
 
-	@Test func unknownLexerIsRejected() throws {
-		let editor = Editor()
-		#expect(throws: EditorError.self) {
-			try editor.setLexer("no-such-lexer")
-		}
-	}
-
-	@Test func engineNotificationsReachTheDelegate() throws {
-		let editor = Editor()
-		var codes: [Int] = []
-		editor.onNotification = { codes.append($0.code) }
-
-		editor.setText(Data("hello".utf8))
-
-		#expect(codes.contains(Sci.SCN_MODIFIED))
-	}
-
-	@Test func documentRoundTripsUTF8Bytes() throws {
-		let source = "olá — 漢字\nsecond line"
-		let editor = Editor()
-		editor.setText(Data(source.utf8))
-		#expect(String(decoding: editor.text, as: UTF8.self) == source)
-	}
-
-	@Test func documentRoundTripsEmbeddedNULBytes() throws {
-		let bytes = Data([0x61, 0x00, 0x62, 0x0A])
-		let editor = Editor()
-		editor.setText(bytes)
-		#expect(editor.text == bytes)
+	@Test func constantsMatchTheVendoredHeaders() {
+		// Notepad++ edits Scintilla.h directly, so these are absent from Scintilla.iface.
+		#expect(Sci.KEYWORDSET_MAX == 30)
+		#expect(Sci.SCI_GETBOOSTREGEXERRMSG == 5000)
+		#expect(Sci.SCN_FOLDINGSTATECHANGED == 2081)
+		#expect(Sci.INDIC_EXPLORERLINK == 23)
+		#expect(Sci.SC_SEARCHRESULT_LINEBUFFERMAXLENGTH == 2048)
+		#expect(Sci.SCFIND_REGEXP_SKIPCRLFASONE == 0x0800_0000)
+		// Lexer identifiers come from SciLexer.h.
+		#expect(Sci.SCLEX_CPP == 3)
+		#expect(Sci.SCLEX_USER == 152)
+		// Ordinary messages must still be right.
+		#expect(Sci.SCI_SETTEXT == 2181)
+		#expect(Sci.SCE_C_WORD == 5)
 	}
 
 	@Test func sciConstantsMatchAGeneratedFile() throws {
@@ -126,6 +121,233 @@ struct EngineTests {
 			Issue.record(
 				"SciConstants.swift is out of date: run `swift tools/gen-sci-constants.swift` (generated \(generated.count) bytes, checked in \(checkedIn.count) bytes)")
 		}
+	}
+
+	// MARK: - Boost.Regex
+
+	@Test func boostRegexSupportsLookbehind() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("ab".utf8))
+		#expect(try editor.regexSearch("(?<=a)b", matchCase: true) == 1..<2)
+	}
+
+	@Test func boostRegexSupportsKeepOperator() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("foo=bar".utf8))
+		#expect(try editor.regexSearch("foo=\\Kbar", matchCase: true) == 4..<7)
+	}
+
+	@Test func boostRegexMatchesAcrossLineBreaks() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("a\nb".utf8))
+		#expect(try editor.regexSearch("a\\r?\\nb", matchCase: true) == 0..<3)
+	}
+
+	@Test func invalidPatternReportsTheBoostMessage() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("ab".utf8))
+		do {
+			let match = try editor.regexSearch("(", matchCase: false)
+			Issue.record("Expected a BoostRegexError, got \(String(describing: match))")
+		} catch let error as BoostRegexError {
+			#expect(!error.message.isEmpty)
+		}
+	}
+
+	@Test func unmatchedSearchReturnsNil() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("abc".utf8))
+		#expect(try editor.regexSearch("zzz", matchCase: false) == nil)
+	}
+
+	@Test func matchCaseIsHonoured() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("abAB".utf8))
+		#expect(try editor.regexSearch("ab", matchCase: true) == 0..<2)
+		#expect(try editor.regexSearch("ab", matchCase: false, in: 2..<4) == 2..<4)
+	}
+
+	@Test func emptyPatternIsRejected() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("abc".utf8))
+		#expect(throws: EditorError.emptyPattern) {
+			try editor.regexSearch("", matchCase: false)
+		}
+	}
+
+	@Test func outOfRangeSearchIsRejected() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("abc".utf8))
+		#expect(throws: EditorError.invalidRange(start: 0, end: 99, length: 3)) {
+			try editor.regexSearch("a", matchCase: false, in: 0..<99)
+		}
+	}
+
+	@Test func targetIsRestoredAfterAnInvalidPattern() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("foo=bar".utf8))
+		editor.send(Sci.SCI_SETTARGETRANGE, wParam: 2, lParam: 5)
+
+		#expect(throws: BoostRegexError.self) {
+			try editor.regexSearch("(", matchCase: false)
+		}
+		// Upstream leaves the target on the -2 the Boost wrapper returns (Editor.cxx:4430).
+		#expect(editor.send(Sci.SCI_GETTARGETSTART) == 2)
+		#expect(editor.send(Sci.SCI_GETTARGETEND) == 5)
+	}
+
+	@Test func engineStatusIsClearedAroundASearch() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("ab".utf8))
+		editor.send(Sci.SCI_SETSTATUS, wParam: Sci.SC_STATUS_FAILURE)
+
+		#expect(try editor.regexSearch("a", matchCase: false) == 0..<1)
+		#expect(editor.send(Sci.SCI_GETSTATUS) == Sci.SC_STATUS_OK)
+	}
+
+	@Test func engineFailureMappingDistinguishesAStatus() {
+		#expect(Editor.engineFailure(forStatus: Sci.SC_STATUS_OK) == nil)
+		#expect(Editor.engineFailure(forStatus: Sci.SC_STATUS_FAILURE) == .engineFailure(status: 1))
+		#expect(Editor.engineFailure(forStatus: Sci.SC_STATUS_BADALLOC) == .engineFailure(status: 2))
+	}
+
+	@Test func boostErrorTextIsServedThroughMessage5000() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("ab".utf8))
+		let thrown: BoostRegexError
+		do {
+			_ = try editor.regexSearch("(", matchCase: false)
+			Issue.record("Expected a BoostRegexError")
+			return
+		} catch let error as BoostRegexError {
+			thrown = error
+		}
+
+		// lParam 0 reports the required size, including the terminator.
+		let needed = editor.send(Sci.SCI_GETBOOSTREGEXERRMSG, wParam: 0, lParam: 0)
+		#expect(needed > 1)
+
+		var buffer = [CChar](repeating: 0, count: needed + 8)
+		let copied = buffer.withUnsafeMutableBufferPointer { pointer in
+			editor.send(
+				Sci.SCI_GETBOOSTREGEXERRMSG, wParam: needed,
+				lParam: Int(bitPattern: pointer.baseAddress))
+		}
+		#expect(copied == needed - 1)
+
+		let text = String(
+			decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+		#expect(!text.isEmpty)
+		#expect(text == thrown.message)
+	}
+
+	// MARK: - Caret
+
+	@Test func caretColourIsSetThroughWParam() throws {
+		let editor = try makeEditor()
+		editor.setCaretColour(0xFF0000)
+		// COLORREF is 0x00BBGGRR, so pure red arrives as 0x0000FF.
+		#expect(editor.send(Sci.SCI_GETCARETFORE) == 0x0000FF)
+	}
+
+	// MARK: - Document loading
+
+	@Test func loadDocumentDiscardsUndoAndMovesTheSavePoint() throws {
+		let editor = try makeEditor()
+		try editor.setText(Data("typed by the user".utf8))
+		#expect(editor.send(Sci.SCI_CANUNDO) != 0)
+
+		editor.loadDocument(Data("from disk".utf8))
+
+		#expect(String(decoding: editor.text, as: UTF8.self) == "from disk")
+		#expect(editor.send(Sci.SCI_CANUNDO) == 0)
+		#expect(editor.send(Sci.SCI_GETMODIFY) == 0)
+	}
+
+	@Test func loadDocumentWorksOnAReadOnlyDocument() throws {
+		let editor = try makeEditor()
+		editor.isReadOnly = true
+
+		editor.loadDocument(Data("read only content".utf8))
+
+		#expect(String(decoding: editor.text, as: UTF8.self) == "read only content")
+		#expect(editor.isReadOnly)
+	}
+
+	@Test func setTextRefusesAReadOnlyDocument() throws {
+		let editor = try makeEditor()
+		editor.loadDocument(Data("original".utf8))
+		editor.isReadOnly = true
+
+		#expect(throws: EditorError.documentIsReadOnly) {
+			try editor.setText(Data("changed".utf8))
+		}
+		#expect(String(decoding: editor.text, as: UTF8.self) == "original")
+	}
+
+	@Test func documentRoundTripsUTF8Bytes() throws {
+		let source = "olá — 漢字\nsecond line"
+		let editor = try makeEditor()
+		try editor.setText(Data(source.utf8))
+		#expect(String(decoding: editor.text, as: UTF8.self) == source)
+	}
+
+	@Test func documentRoundTripsEmbeddedNULBytes() throws {
+		let bytes = Data([0x61, 0x00, 0x62, 0x0A])
+		let editor = try makeEditor()
+		try editor.setText(bytes)
+		#expect(editor.text == bytes)
+	}
+
+	@Test func engineNotificationsReachTheDelegate() throws {
+		let editor = try makeEditor()
+		var codes: [Int] = []
+		editor.onNotification = { codes.append($0.code) }
+
+		try editor.setText(Data("hello".utf8))
+
+		#expect(codes.contains(Sci.SCN_MODIFIED))
+	}
+
+	// MARK: - _itoa shim
+
+	@Test func itoaMatchesMSVCBehaviour() {
+		#expect(itoa(0, radix: 10) == "0")
+		#expect(itoa(7, radix: 10) == "7")
+		#expect(itoa(123, radix: 10) == "123")
+		#expect(itoa(-5, radix: 10) == "-5")
+		#expect(itoa(-5, radix: 16) == "fffffffb")
+		#expect(itoa(Int32.min, radix: 10) == "-2147483648")
+		#expect(itoa(Int32.min, radix: 16) == "80000000")
+		#expect(itoa(255, radix: 2) == "11111111")
+		#expect(itoa(35, radix: 36) == "z")
+	}
+
+	@Test func itoaRejectsWhatDoesNotFit() {
+		// "-5" needs three bytes including the terminator, so two cannot hold it.
+		var buffer = [CChar](repeating: 0, count: 2)
+		let written = buffer.withUnsafeMutableBufferPointer { pointer in
+			NPETestItoa(-5, 10, pointer.baseAddress, Int32(pointer.count))
+		}
+		#expect(written == -1)
+		// An unsupported radix fails instead of writing an unterminated buffer.
+		let invalidRadix = buffer.withUnsafeMutableBufferPointer { pointer in
+			NPETestItoa(5, 1, pointer.baseAddress, Int32(pointer.count))
+		}
+		#expect(invalidRadix == -1)
+	}
+
+	/// Runs the shim through the test entry point and returns the text it produced.
+	private func itoa(_ value: Int32, radix: Int32) -> String? {
+		var buffer = [CChar](repeating: 0, count: 40)
+		let written = buffer.withUnsafeMutableBufferPointer { pointer in
+			NPETestItoa(value, radix, pointer.baseAddress, Int32(pointer.count))
+		}
+		guard written >= 0 else {
+			return nil
+		}
+		return String(
+			decoding: buffer.prefix(Int(written)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
 	}
 }
 

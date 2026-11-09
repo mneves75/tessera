@@ -63,8 +63,12 @@ private struct EngineEditorView: NSViewRepresentable {
 
 	@MainActor
 	final class Coordinator {
-		let editor = Editor()
+		let editor: Editor?
 		var appliedScheme: ColorScheme?
+
+		init() {
+			editor = Editor()
+		}
 	}
 
 	func makeCoordinator() -> Coordinator {
@@ -72,8 +76,10 @@ private struct EngineEditorView: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSView {
-		let editor = context.coordinator.editor
-		editor.setText(SampleDocument.source)
+		guard let editor = context.coordinator.editor else {
+			return Self.engineUnavailableView()
+		}
+		editor.loadDocument(SampleDocument.source)
 		do {
 			try editor.setLexer("cpp")
 		} catch {
@@ -85,17 +91,19 @@ private struct EngineEditorView: NSViewRepresentable {
 	}
 
 	func updateNSView(_ nsView: NSView, context: Context) {
-		guard context.coordinator.appliedScheme != colorScheme else {
+		guard let editor = context.coordinator.editor,
+			context.coordinator.appliedScheme != colorScheme
+		else {
 			return
 		}
-		applyTheme(to: context.coordinator.editor, scheme: colorScheme, coordinator: context.coordinator)
+		applyTheme(to: editor, scheme: colorScheme, coordinator: context.coordinator)
 	}
 
 	private func applyTheme(to editor: Editor, scheme: ColorScheme, coordinator: Coordinator) {
 		coordinator.appliedScheme = scheme
 		let palette = Palette(scheme)
 
-		editor.setDefaultFont(name: "SF Mono", size: 13)
+		editor.setDefaultFont(name: Editor.defaultFontName, size: Editor.defaultFontSize)
 		editor.setStyle(Sci.STYLE_DEFAULT, foreground: palette.text, background: palette.background)
 		// Copies the default style onto every style number, so per-style colours follow.
 		editor.send(Sci.SCI_STYLECLEARALL)
@@ -114,10 +122,24 @@ private struct EngineEditorView: NSViewRepresentable {
 		editor.setStyle(Sci.SCE_C_OPERATOR, foreground: palette.oper)
 		editor.setStyle(Sci.SCE_C_IDENTIFIER, foreground: palette.text)
 
-		editor.setStyle(Sci.STYLE_LINENUMBER, foreground: palette.lineNumber, background: palette.margin)
+		editor.setStyle(
+			Sci.STYLE_LINENUMBER, foreground: palette.lineNumber, background: palette.margin)
 		editor.setLineNumberMargin(width: 48)
 		editor.setCaretColour(palette.caret)
 
 		editor.colourise()
+	}
+
+	/// Shown only if the engine cannot be created at all (Scintilla initialisation failure).
+	private static func engineUnavailableView() -> NSView {
+		let label = NSTextField(labelWithString: "The editing engine could not be created.")
+		label.translatesAutoresizingMaskIntoConstraints = false
+		let container = NSView()
+		container.addSubview(label)
+		NSLayoutConstraint.activate([
+			label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+			label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+		])
+		return container
 	}
 }

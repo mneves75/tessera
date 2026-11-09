@@ -19,16 +19,40 @@ public struct EditorNotification: Equatable, Sendable {
 /// Failures raised by the engine façade.
 public enum EditorError: Error, Equatable, Sendable, CustomStringConvertible {
 	case lexerUnavailable(name: String, reason: String)
+	case documentIsReadOnly
+	case emptyPattern
+	case invalidRange(start: Int, end: Int, length: Int)
+	/// Scintilla reported a status other than SC_STATUS_OK, which means the message failed rather
+	/// than returning a result (exceptions are caught by the engine and reported this way).
+	case engineFailure(status: Int)
 
 	public var description: String {
 		switch self {
 		case let .lexerUnavailable(name, reason):
 			"Lexer \"\(name)\" is unavailable: \(reason)"
+		case .documentIsReadOnly:
+			"The document is read-only."
+		case .emptyPattern:
+			"The search pattern is empty."
+		case let .invalidRange(start, end, length):
+			"The range \(start)..<\(end) is outside the document (length \(length))."
+		case let .engineFailure(status):
+			switch status {
+			case Sci.SC_STATUS_FAILURE:
+				"The engine failed to complete the operation (status \(status))."
+			case Sci.SC_STATUS_BADALLOC:
+				"The engine ran out of memory (status \(status))."
+			case Sci.SC_STATUS_OUTSIDE_DOCUMENT:
+				"The operation addressed a position outside the document (status \(status))."
+			default:
+				"The engine reported status \(status)."
+			}
 		}
 	}
 }
 
-/// A Boost.Regex search failure, carrying the message Boost produced.
+/// A Boost.Regex search failure, carrying the message Boost produced. Distinct from
+/// `EditorError.engineFailure` (the engine could not run the search at all) and from "no match".
 public struct BoostRegexError: Error, Equatable, Sendable, CustomStringConvertible {
 	public let message: String
 
@@ -41,16 +65,24 @@ public struct BoostRegexError: Error, Equatable, Sendable, CustomStringConvertib
 /// and never keeps a copy of the document.
 @MainActor
 public final class Editor: NSObject {
+	/// Menlo, because it is an installed family with a real face for every weight. "SF Mono" is not:
+	/// CoreText silently substitutes a proportional face for it, which also breaks bold text
+	/// (scintilla/cocoa/QuartzTextStyleAttribute.h resolves the family).
+	public static let defaultFontName = "Menlo"
+	public static let defaultFontSize = 13
+
 	private let editorView: NPEEditorView
 
 	/// Called for every notification the engine sends, on the main actor.
 	public var onNotification: ((EditorNotification) -> Void)?
 
-	public override init() {
-		// Scintilla's Cocoa view asks AppKit for cursors while it initialises, and NSCursor returns nil
-		// until an NSApplication exists — which a test process only has once something asks for one.
-		_ = NSApplication.shared
-		editorView = NPEEditorView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+	/// Fails when Scintilla's Cocoa view cannot be created; `NPEEditorView` logs the reason.
+	/// The frame is only a starting size: the hosting view decides the final one.
+	public init?(frame: NSRect = NSRect(x: 0, y: 0, width: 800, height: 600)) {
+		guard let view = NPEEditorView(frame: frame) else {
+			return nil
+		}
+		editorView = view
 		super.init()
 		editorView.delegate = self
 	}
@@ -61,13 +93,36 @@ public final class Editor: NSObject {
 	// MARK: - Document
 
 	/// The whole document as its stored bytes; the engine always runs in UTF-8.
-	public var text: Data {
-		get { editorView.documentBytes }
-		set { editorView.documentBytes = newValue }
+	public var text: Data { editorView.documentBytes }
+
+	/// Notepad++'s read-only mode: user edits and `setText` are refused.
+	public var isReadOnly: Bool {
+		get { send(Sci.SCI_GETREADONLY) != 0 }
+		set { send(Sci.SCI_SETREADONLY, wParam: newValue ? 1 : 0) }
 	}
 
-	public func setText(_ text: Data) {
+	/// Replaces the document as an undoable edit. A read-only document refuses it, as Notepad++ does.
+	public func setText(_ text: Data) throws {
+		guard !isReadOnly else {
+			throw EditorError.documentIsReadOnly
+		}
 		editorView.documentBytes = text
+	}
+
+	/// Loads a whole document the way Notepad++ does when opening a file: the content is replaced,
+	/// the undo history is discarded and the save point moves onto the loaded text. A read-only
+	/// document is loaded too — the flag is lifted for the load and restored afterwards.
+	public func loadDocument(_ bytes: Data) {
+		let wasReadOnly = isReadOnly
+		if wasReadOnly {
+			send(Sci.SCI_SETREADONLY, wParam: 0)
+		}
+		editorView.documentBytes = bytes
+		send(Sci.SCI_EMPTYUNDOBUFFER)
+		send(Sci.SCI_SETSAVEPOINT)
+		if wasReadOnly {
+			send(Sci.SCI_SETREADONLY, wParam: 1)
+		}
 	}
 
 	// MARK: - Lexing
@@ -84,7 +139,9 @@ public final class Editor: NSObject {
 		}
 	}
 
-	/// Replaces the word list `list` (0-8) with `keywords`, the names Notepad++'s stylers provide.
+	/// Replaces one of the lexer's word lists. Notepad++ raises Scintilla's KEYWORDSET_MAX from 8 to
+	/// 30, so `list` ranges over 0...`Sci.KEYWORDSET_MAX` (the cpp lexer's primary words are list 0,
+	/// its secondary words list 1); a list outside that range is stored by the engine but never read.
 	public func setKeywords(_ keywords: [String], forList list: Int) {
 		let joined = keywords.joined(separator: " ")
 		joined.withCString { pointer in
@@ -109,35 +166,63 @@ public final class Editor: NSObject {
 	// MARK: - Search
 
 	/// Runs Notepad++'s Boost.Regex search over `range` (the whole document by default).
-	/// Returns `nil` when nothing matched and throws `BoostRegexError` when Boost rejected or
-	/// failed the pattern.
-	public func regexSearch(_ pattern: String, in range: Range<Int>? = nil) throws -> Range<Int>? {
+	///
+	/// Returns the match range, or `nil` when the pattern simply did not match. Throws
+	/// `BoostRegexError` when Boost rejected the pattern and `EditorError` for a bad request or an
+	/// engine failure. `matchCase` is explicit: Notepad++'s default is a case-insensitive search.
+	public func regexSearch(_ pattern: String, matchCase: Bool, in range: Range<Int>? = nil) throws
+		-> Range<Int>?
+	{
+		guard !pattern.isEmpty else {
+			throw EditorError.emptyPattern
+		}
 		let length = send(Sci.SCI_GETLENGTH)
 		let start = range?.lowerBound ?? 0
 		let end = range?.upperBound ?? length
 		guard start >= 0, end >= start, end <= length else {
-			return nil
+			throw EditorError.invalidRange(start: start, end: end, length: length)
 		}
-		send(Sci.SCI_SETTARGETRANGE, wParam: start, lParam: end)
-		send(Sci.SCI_SETSEARCHFLAGS, wParam: Sci.SCFIND_REGEXP)
 
+		// Notepad++'s Boost search reports an invalid pattern as -2 and another failure as -3, and
+		// Scintilla leaves the target on those positions (Editor.cxx:4430 only updates it when the
+		// result is not -1), so keep the caller's target to put back on failure.
+		let previousStart = send(Sci.SCI_GETTARGETSTART)
+		let previousEnd = send(Sci.SCI_GETTARGETEND)
+		send(Sci.SCI_SETTARGETRANGE, wParam: start, lParam: end)
+		var flags = Sci.SCFIND_REGEXP
+		if matchCase {
+			flags |= Sci.SCFIND_MATCHCASE
+		}
+		send(Sci.SCI_SETSEARCHFLAGS, wParam: flags)
+
+		// A zero can be a failure: ScintillaCocoa::WndProc turns an exception into a status and
+		// returns 0 (ScintillaCocoa.mm:968-975), so the status must be read, not just the position.
+		send(Sci.SCI_SETSTATUS, wParam: Sci.SC_STATUS_OK)
 		let found = pattern.withCString { pointer in
 			send(
 				Sci.SCI_SEARCHINTARGET, wParam: Int(strlen(pointer)),
 				lParam: Int(bitPattern: pointer))
 		}
-		// Notepad++'s Boost search reports an invalid pattern as -2 and another failure as -3;
-		// Scintilla's own convention reserves -1 for "not found".
+		let status = send(Sci.SCI_GETSTATUS)
+		if let failure = Self.engineFailure(forStatus: status) {
+			send(Sci.SCI_SETTARGETRANGE, wParam: previousStart, lParam: previousEnd)
+			throw failure
+		}
 		switch found {
 		case Sci.INVALID_POSITION:
 			return nil
 		case ..<0:
+			send(Sci.SCI_SETTARGETRANGE, wParam: previousStart, lParam: previousEnd)
 			throw BoostRegexError(message: editorView.boostRegexErrorMessage)
 		default:
-			break
+			return found..<send(Sci.SCI_GETTARGETEND)
 		}
-		let matchEnd = send(Sci.SCI_GETTARGETEND)
-		return found..<matchEnd
+	}
+
+	/// The typed failure a Scintilla status means, or nil when the message succeeded.
+	/// Internal so the mapping is testable without provoking an engine exception.
+	static func engineFailure(forStatus status: Int) -> EditorError? {
+		status == Sci.SC_STATUS_OK ? nil : .engineFailure(status: status)
 	}
 
 	// MARK: - Presentation
@@ -170,9 +255,10 @@ public final class Editor: NSObject {
 		send(Sci.SCI_SETMARGINWIDTHN, wParam: 0, lParam: width)
 	}
 
-	/// Sets the caret colour from a 0xRRGGBB value.
+	/// Sets the caret colour from a 0xRRGGBB value. SCI_SETCARETFORE takes the colour in wParam
+	/// (Scintilla.iface SetCaretFore, Editor.cxx:8083).
 	public func setCaretColour(_ rgb: Int) {
-		send(Sci.SCI_SETCARETFORE, wParam: 0, lParam: Self.colorRef(rgb))
+		send(Sci.SCI_SETCARETFORE, wParam: Self.colorRef(rgb))
 	}
 
 	// MARK: - Raw access
@@ -180,7 +266,8 @@ public final class Editor: NSObject {
 	/// Sends a Scintilla message. Message numbers and parameters are the SCI_* values in `Sci`.
 	@discardableResult
 	public func send(_ message: Int, wParam: Int = 0, lParam: Int = 0) -> Int {
-		editorView.message(UInt32(truncatingIfNeeded: message), wParam: UInt(bitPattern: wParam), lParam: lParam)
+		editorView.message(
+			UInt32(truncatingIfNeeded: message), wParam: UInt(bitPattern: wParam), lParam: lParam)
 	}
 
 	// MARK: - Helpers
