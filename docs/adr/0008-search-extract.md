@@ -35,11 +35,15 @@ Reading them turned up behavior no rewrite would reproduce by accident:
   written. A change may only replace a Win32 or UI call with an injected callback, and each one
   is marked `// upstream FindReplaceDlg.cpp:<line>: <what changed>` and gets a row in
   `portability-ledger.csv`.
-- The `ScintillaEditView` members these bodies call are copied as written into a compat
-  `ScintillaEditView` in the same directory: `execute`, `getSelection`, both `searchInTarget`,
-  both `replaceTarget`, `replaceTargetRegExMode`, `showCallTip`, `clearIndicator`,
-  `getCurrentDocLen` and `getGenericText`. The member list is closed: anything else the bodies
-  need is an injected callback. `execute` sends the message to the view through an Objective-C
+- The `ScintillaEditView` members these bodies and two menu commands call are copied as written
+  into a compat `ScintillaEditView` in the same directory (`ScintillaEditView.cpp`/`.h` at
+  `v8.9.9`): `execute`, `getSelection`, both `searchInTarget`, both `replaceTarget`,
+  `replaceTargetRegExMode`, `showCallTip`, `clearIndicator`, `getCurrentDocLen`,
+  `getGenericTextAsString` (`:2722`), `getSelectedTextToWChar` (`:2861`), `getWordRange`
+  (`:3891`), `expandWordSelection` (`:3899`) and `markedTextToClipboard` (`:4739–4821`), whose
+  `str2Clipboard` becomes a host call. The three `getGenericText` overloads (`:2733–2778`) arrive
+  with Find All in M3b. The member list is closed: anything else the bodies need is an injected
+  callback. `execute` sends the message to the view through an Objective-C
   protocol declared in `NppCore.h`:
   `- (NSInteger)message:(uint32_t)message wParam:(NSUInteger)wParam lParam:(NSInteger)lParam;`.
   `NPEEditorView` already has that method, so the conformance is declared in Swift and NppCore

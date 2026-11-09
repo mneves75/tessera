@@ -235,7 +235,7 @@ SRCH-MARK-2:
   (In selection) or the whole document. With Bookmark line on, it also deletes marker 20 from those
   lines (all lines when not In selection). Then it clears the status line.
 - Copy Marked Text (`NppCommands.cpp:1893–1897`, `markedTextToClipboard`,
-  `ScintillaEditView.cpp:4739–4821`) copies each run of indicator 31, in document order. The
+  `ScintillaEditView.cpp:4739–4821`, part of the extract) copies each run of indicator 31, in document order. The
   separator is `\r\n----\r\n` when any run contains a CR or LF and there is more than one run,
   otherwise `\r\n`. With more than one run, a trailing `\r\n` is added. The text goes to the
   pasteboard as plain text. It does nothing when nothing is marked.
