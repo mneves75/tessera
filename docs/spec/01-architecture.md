@@ -17,7 +17,9 @@ Tessera (SwiftUI + AppKit app, main-actor default isolation)
   │         └─ include/     NppEngine.h — the only header Swift sees (pure Objective-C)
   └─ NppCore (C++ / Objective-C++, from M1) — Notepad++ compatibility logic extracted from
        Win32/UI classes: Utf8_16, uchardet, EncodingMapper, sorters, XML formats, macro model,
-       functionList parser. Same façade rules as NppEngine.
+       functionList parser, the search functions (ADR 0008). Same façade rules as NppEngine.
+       NppCore never links NppEngine: the search extract reaches a view through an Objective-C
+       messaging protocol that `NPEEditorView` satisfies.
 ```
 
 One build system: SwiftPM, driven by `build.sh` for the `.app` bundle (ADR 0003).

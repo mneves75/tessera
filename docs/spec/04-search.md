@@ -1,73 +1,362 @@
 # 04 — Search and replace (M3)
 
-Sources at tag `v8.9.9`: `PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp/.h`,
-`boostregex/BoostRegExSearch.cxx`, `boostregex/UTF8DocumentIterator.cxx`. Every rule is
-unverified until its fixture exists ([14-conformance.md](14-conformance.md)).
+Sources at tag `v8.9.9` (paths under `PowerEditor/src/` unless they start with `boostregex/` or
+`scintilla/`): `ScintillaComponent/FindReplaceDlg.cpp/.h`, `ScintillaComponent/ScintillaEditView.cpp`,
+`NppCommands.cpp`, `Parameters.cpp/.h`, `boostregex/BoostRegExSearch.cxx`,
+`boostregex/UTF8DocumentIterator.cxx`, `scintilla/include/BoostRegexSearch.h`. Unless this chapter
+names another file, a bare `:<line>` means `FindReplaceDlg.cpp`. Every rule stays unverified until
+its fixture exists ([14-conformance.md](14-conformance.md)).
+
+M3 ships in three rounds, each usable end to end:
+
+| Round | Scope | Requirement blocks |
+|---|---|---|
+| M3a | Find, Replace and Mark tabs on the current document: Find Next/Previous, Replace, Replace All, Count, Mark All, Clear all marks, Copy Marked Text, status line, history in memory | this chapter, below |
+| M3b | Search results panel (`Finder`, `LexSearchResult`), Find All in current / all open documents, Replace All in all open documents, Find in Files, Replace in Files | written before M3b: `Finder` (`:567–903`, `:5735–6240`), `Notepad_plus::replaceInOpenedFiles` (`Notepad_plus.cpp:1321`), `replaceInFiles`, `findInFiles`, `findInOpenedFiles`, `findInCurrentFile` (`Notepad_plus.cpp:2049–2600`) |
+| M3c | Incremental search bar, Find (Volatile) Next/Previous, Select and Find Next/Previous, Mark All with styles 1–5, smart highlighting | written before M3c: `FindIncrementDlg` (`:6412–6800`), `NppCommands.cpp:1636–1700`, `SmartHighlighter.cpp` |
+
+## Architecture (ADR 0008)
+
+The search functions themselves are an extract of `FindReplaceDlg.cpp` in
+`Sources/NppCore/search/`, driving the editor view through an Objective-C messaging protocol
+([ADR 0008](../adr/0008-search-extract.md)). Swift owns the dialog and the steps of each command
+handler that this chapter lists. The extract owns everything from `processFindNext`,
+`processReplace`, `processAll` and `processRange` downward. A rule cited to a line inside those
+functions comes with the extract, and the fixture proves it. A rule cited to a handler is Swift's
+to implement as written here.
 
 ## Search modes
 
 | Mode | Query handling | Scintilla flags |
 |---|---|---|
-| Normal | literal bytes | `SCFIND_MATCHCASE?`, `SCFIND_WHOLEWORD?` |
-| Extended | escapes converted first (below), then literal | same as Normal |
-| Regular expression | Boost.Regex (ECMAScript grammar + `icase`), whole buffer | `SCFIND_REGEXP | SCFIND_POSIX`, `SCFIND_REGEXP_DOTMATCHESNL` when ". matches newline" is on |
+| Normal | literal | `SCFIND_MATCHCASE?`, `SCFIND_WHOLEWORD?` |
+| Extended | escapes converted first (SRCH-EXT-1), then literal | same as Normal |
+| Regular expression | Boost.Regex through `SCI_OWNREGEX` | `SCFIND_REGEXP | SCFIND_POSIX`, plus `SCFIND_REGEXP_DOTMATCHESNL` when ". matches newline" is on |
 
-`Searching::buildSearchFlags` (`FindReplaceDlg.h:124–129`) composes those; every operation then adds
-Notepad++'s own flags (`BoostRegexSearch.h`):
+`Searching::buildSearchFlags` (`FindReplaceDlg.h:124–129`) composes these flags. Each operation then
+adds Notepad++'s own flags (`scintilla/include/BoostRegexSearch.h:4–10`):
 
 | Operation | Added flags | Source |
 |---|---|---|
-| Find Next / Previous | `EMPTYMATCH_ALL | SKIPCRLFASONE` | `FindReplaceDlg.cpp:3067` |
-| Replace (next) | `EMPTYMATCH_NOTAFTERMATCH | SKIPCRLFASONE` | `:3071` |
-| Find next for replace | `EMPTYMATCH_ALL | EMPTYMATCH_ALLOWATSTART | SKIPCRLFASONE` | `:3075` |
-| Replace All, Find All, Count, Mark All | `SKIPCRLFASONE | EMPTYMATCH_NOTAFTERMATCH` | `:3540–3545` |
+| Find Next / Previous | `EMPTYMATCH_ALL | SKIPCRLFASONE` | `:3066–3067` |
+| Replace's search for the next match | `EMPTYMATCH_NOTAFTERMATCH | SKIPCRLFASONE` | `:3070–3071` |
+| Replace's check of the current match | `EMPTYMATCH_ALL | EMPTYMATCH_ALLOWATSTART | SKIPCRLFASONE` | `:3074–3075` |
+| Replace All, Count, Mark All (and Find All in M3b) | `SKIPCRLFASONE | EMPTYMATCH_NOTAFTERMATCH` | `:3540–3545` |
 
-SRCH-CRLF-1: when the search starts between a CR and an LF, empty matches are disabled for that
+SRCH-CRLF-1: when the start position sits between a CR and an LF, empty matches are off for that
 search (`EMPTYMATCH_NONE`, `:3083–3087`), so a zero-length match never lands inside a line break.
 
-## Regex semantics that must match
+## Regex semantics
 
-- Engine: Notepad++'s `BoostRegExSearch.cxx` compiled unmodified (M0 proves lookbehind, `\K`,
-  multi-line). Replacement uses Boost `format_all` (`$1`, `\1`, `$&`, `(?1yes:no)`, `\U…\E`,
-  `\L…\E`), as the manual describes.
-- UTF-8 documents are iterated as UTF-16 code units (`UTF8DocumentIterator.cxx:155–165`): a
-  character above U+FFFF is two units for `.`, `{n}` and lookbehind lengths. Fixture SRCH-SMP-*.
-- ANSI documents use `AnsiDocumentIterator.h` with the document's code page.
-- Invalid patterns return -2 and the Boost message through message 5000; the dialog shows it.
-- Backward regex search is disabled unless the advanced setting enables it (manual, Searching).
+- Engine: Notepad++'s `boostregex/BoostRegExSearch.cxx`, compiled unmodified (M0). Replacement
+  uses Boost `format_all` (`$1`, `\1`, `$&`, `(?1yes:no)`, `\U…\E`, `\L…\E`).
+- Every document is UTF-8 (ADR 0006), so the regex always walks `UTF8DocumentIterator`.
+  `AnsiDocumentIterator` is compiled but never selected. The iterator yields UTF-16 code units
+  (`UTF8DocumentIterator.cxx:155–165`): a character above U+FFFF counts as two units for `.`,
+  `{n}` and lookbehind lengths. Fixtures SRCH-SMP-*.
+- An invalid pattern makes the search return −2 (`FIND_INVALID_REGULAR_EXPRESSION`,
+  `FindReplaceDlg.h:48`). The status line then shows "Find: Invalid Regular Expression", with
+  Boost's message as its tooltip (`setStatusbarMessageWithRegExprErr`, `:4486–4499`, through
+  `SCI_GETBOOSTREGEXERRMSG`, which `NPEEditorView` answers).
+- Backward regex search is blocked unless `regexBackward4PowerUser` is on (SRCH-OPT-1, SRCH-FIND-1).
 
-## Extended mode (SRCH-EXT-1)
+## SRCH-EXT-1 — Extended mode
 
-`Searching::convertExtendedToString` (`FindReplaceDlg.cpp:132`) works on the query as UTF-16 units:
+`Searching::convertExtendedToString` (`:132–223`) and `readBase` (`:225–255`) work on the query as
+UTF-16 units, in place, and come with the extract:
 
 | Escape | Result |
 |---|---|
 | `\r` `\n` `\t` `\0` `\\` | CR, LF, TAB, NUL, backslash |
-| `\bNNNNNNNN` | 8 binary digits |
-| `\oNNN` | 3 octal digits |
-| `\dNNN` | 3 decimal digits |
-| `\xHH` | 2 hex digits |
-| `\uHHHH` | 4 hex digits (one UTF-16 unit) |
-| anything else, or too few digits | kept literally: backslash + character |
+| `\b` + 8 binary digits, `\o` + 3 octal, `\d` + 3 decimal, `\x` + 2 hex, `\u` + 4 hex | that value as one UTF-16 unit, not range-checked: `\d999` is U+03E7, `\o777` is U+01FF |
+| anything else, too few characters left, or a non-digit among the digits | kept literally: backslash + character |
 
-The converted UTF-16 string is then encoded to the document's encoding. Because the unit is
-UTF-16 on Windows, `😀` forms one emoji; macOS `wchar_t` is 32-bit, so the port keeps the
-conversion on explicit UTF-16 units. Fixtures SRCH-EXT-01…12 cover each escape, the fallbacks, NUL
-search and a surrogate pair.
+Edge cases the fixtures pin down:
 
-## Operations
+- Hex digits are case-insensitive. `readBase` stops at the first non-digit, so a short tail such
+  as `\x4` stays literal.
+- After a numeric escape the remaining-character count is not reduced by the digits
+  (`:191–197`). The effect: a lone trailing backslash after a numeric escape turns into backslash
+  plus NUL (`\x41\` becomes `A`, `\`, NUL), while `ab\` stays `ab\`.
+- `😀` gives two units that the UTF-8 conversion joins into U+1F600.
 
-Find Next/Previous (wrap around, direction), Count, Find All in current / all open documents,
-Replace, Replace All (current, all open documents), Replace in Files, Find in Files (filters,
-directory, sub-folders, hidden folders, "prefer disk content over open buffers"), Mark (style or
-bookmark lines, purge each search, copy marked text), incremental search bar, Search Results panel
-(styled by `LexSearchResult`), Find (Volatile) Next/Previous, Select and Find Next/Previous.
-Each gets a requirement block in this chapter when M3 starts, with its dialog options and their
-`config.xml` keys (`FindHistory`).
+SRCH-EXT-NUL: the extract's `searchInTarget` (`ScintillaEditView.cpp:2901–2909`) sends Scintilla
+`max(n, s)` bytes, where `n` is the query's UTF-16 length and `s` is the UTF-8 length up to its
+first NUL. So `\0` finds a NUL byte, `a\0` finds `a` + NUL, and `é\0` finds `é` alone. Notepad++
+reads bytes left in its conversion buffer when the NUL is not the last unit (`a\0b`). Tessera's
+compat `wchar2char` writes the whole conversion instead, so those bytes are the query's own. That
+is a recorded exception. A replacement is cut at its first NUL in both Extended and Regex mode
+(`replaceTarget` and `replaceTargetRegExMode` pass length −1, `ScintillaEditView.cpp:2947–2969`).
 
-## Fixtures to capture (M3)
+## SRCH-OPT-1 — Options and their state
 
-`SRCH-EMPTY-*` zero-length patterns (`^`, `$`, `\b`, `(?=x)`) under Find Next, Replace All and
-Count, including CRLF files; `SRCH-SMP-*` supplementary characters; `SRCH-EXT-*` as above;
-`SRCH-REPL-*` replacement syntax; `SRCH-ANSI-*` code-page documents (1252, 932);
-`SRCH-WORD-*` whole-word with Notepad++'s word characters setting.
+`FindOption` (`FindReplaceDlg.h:85–111`) carries the options into the extract. The dialog holds
+two copies of each option, and they can disagree; persistence (M7) writes the `FindHistory` copy:
+
+- When the dialog is created, its controls are filled from `FindHistory` (`fillFindHistory`,
+  `:402–488`), and then the options are read back from the controls (`initOptionsFromDlg`,
+  `:4962–4981`).
+- If the history's mode is Regex, the dialog clears and disables Match whole word, clears
+  Backward, enables Backward and Find Previous only with `regexBackward4PowerUser`, and enables
+  ". matches newline" (`:438–450`).
+- Toggling a checkbox writes both copies (`:2730–2817`). Mark line and Purge write only on the Mark
+  tab.
+- Picking a mode (`:2742–2792`) sets `_searchType` and the history's `searchMode`, and enables
+  ". matches newline" only for Regex. Picking Regex sets the option's whole word to false and
+  unchecks it, but leaves the history's `matchWord` as it was. Without `regexBackward4PowerUser`
+  it also unchecks Backward and sets the direction to down. Match whole word is disabled exactly
+  while Regex is on. Backward and Find Previous are disabled while Regex is on, unless
+  `regexBackward4PowerUser` is set.
+- In selection (SRCH-INSEL-1) is never persisted.
+
+SRCH-INSEL-1 (`:1830–1880`): each time the dialog becomes active, In selection is enabled only if
+the selection holds at least one character (`SCI_COUNTCHARACTERS`) and is neither rectangular nor
+multiple. When `inSelectionAutocheckThreshold` is not 0, the checkbox is set to
+`enabled && characters >= threshold`. The option is `enabled && checked`. Notepad++ drops a
+queued Count, Find All, Replace All, Mark All or Clear All click when that activation changed the
+checkbox, and warns. Tessera recomputes on panel activation before any button can act, so that
+case cannot occur: an exception, recorded.
+
+## SRCH-FILL-1 — Opening the dialog
+
+Find, Replace and Mark (`NppCommands.cpp:1556–1572`) open the dialog on that tab. Then, when
+`fillFindFieldWithSelected` is on, they fill Find what (`setSearchTextWithSettings`, `:5718–5733`):
+
+- The text is the selection. With an empty selection and `fillFindFieldSelectCaret` on, the word at
+  the caret is selected first (`getSelectedTextToWChar`, `ScintillaEditView.cpp`; word range from
+  `SCI_WORDSTARTPOSITION`/`SCI_WORDENDPOSITION` with `onlyWordCharacters`).
+- The field is filled only if the text is non-empty and at most `fillFindWhatThreshold` characters
+  long. The text is inserted as it is, line breaks included, and is then fully selected
+  (`setSearchText`, `:4174–4188`).
+
+Find Next and Find Previous do nothing until the dialog has been opened once this session
+(`NppCommands.cpp:1604`).
+
+## SRCH-FIND-1 — Find Next / Find Previous
+
+The dialog's Find Next button (default button), the ▲/▼ buttons of 2-button mode, and the menu
+commands all run this (`:2107–2175`; menu `NppCommands.cpp:1601–1634`):
+
+1. Clear the status line. Read Find what (at most 16,383 UTF-16 units, `FINDREPLACE_MAXLENGTH`,
+   `NppConstants.h:295`) and add it to the Find history (SRCH-HIST-1). The menu commands do neither:
+   they search for the current field text with the dialog's options.
+2. Direction: ▲ or Find Previous means up, ▼ or Find Next means down. The default button uses the
+   dialog's direction, reversed while Shift is held. This override applies to this search only.
+3. Up + Regex without `regexBackward4PowerUser` shows the message box below and does not search.
+4. Otherwise run `processFindNext` (`:2972–3179`). The extract owns: an empty query returns false;
+   Extended conversion; start = selection end (down), or selection end − 1 (up, so −1 at position 0,
+   `:3029–3033`); search to the document end (down) or to 0 (up); SRCH-CRLF-1; on no match with Wrap
+   around, one more search over the whole document, reporting `FSEndReached` (down) or
+   `FSTopReached` (up). A match is shown by `displaySectionCentered` (`:257–296`): lines unfolded,
+   the match centered when off screen, the anchor at its start and the caret at its end, whatever
+   the direction. A zero-length match shows the calltip `^ zero length match`. Macro recording is
+   paused around the selection change.
+5. Status line: `FSEndReached` → "Find: Reached document end, first occurrence from the top found."
+   `FSTopReached` → "Find:  Reached document beginning, first occurrence from the bottom found." (two
+   spaces, `FindReplaceDlg.h:59–60`). Not found and invalid regex come from the extract (SRCH-STAT-1).
+
+Message box for step 3 (`regexBackwardMsgBox`, `:4142–4170`), title "Regex backward search
+disabled", OK and Cancel, information icon:
+
+> By default, backward regex searching is disabled due to potentially unexpected results. To perform
+> a backward search, open the Find dialog and select either normal or extended search mode instead of
+> regular expression.
+> Press the OK button to open the Find dialog or set focus on it.
+>
+> If you require the backward regex searching feature, consult the user manual for instructions on
+> enabling it.
+
+OK opens the Find tab and focuses the Regular expression radio button.
+
+## SRCH-REPL-1 — Replace
+
+The handler (`:2326–2345`) runs on the Replace tab only. It reads Find what and Replace with, adds
+Replace with and then Find what to their histories, and calls `processReplace` (`:3185–3317`). The
+extract owns the rest:
+
+- An empty query does nothing.
+- A read-only document → "Replace: Cannot replace text. The current document is read only."
+- The function first searches from the selection start with the "current match" flags. Only if that
+  match is exactly the current selection is it replaced: Regex through `SCI_REPLACETARGETRE`,
+  Extended after converting the replacement, Normal literally. The caret then goes to the end of
+  the replacement.
+- With `replaceStopsWithoutFindingNext` on → "Replace: 1 occurrence was replaced." Otherwise it
+  searches for the next match with the "next" flags. A wrap reports "Replace: Reached document end,
+  started from top." or "Replace: Reached document beginning, started from bottom."
+  (`FindReplaceDlg.h:61–62`). Otherwise the status is "Replace: 1 occurrence was replaced. The next
+  occurrence found." or "… No more occurrences were found."
+- When the selection was not a match, nothing is replaced and the first match is selected. So when
+  the selection is not a match, the first click only selects the next match.
+- No match at all → "Replace: no occurrence was found " + scope (SRCH-STAT-1), with the
+  not-found reason. Both apply only if no earlier message left a tooltip (`:3297–3313`).
+
+## SRCH-ALL-1 — Replace All, Count, Mark All
+
+The handlers: Replace All `:2542–2604` (Replace tab), Count `:2605–2658` (Find tab), Mark All
+`:2659–2712` (Mark tab). Each one clears the status line, reads its fields, and updates history.
+Replace All updates Replace with and then Find what; Count and Mark update Find what. Then it
+calls `processAll`:
+
+- Replace All checks read-only first ("Replace: Cannot replace text. The current document is read
+  only.") and wraps `processAll` in `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`, so one Undo
+  reverts it.
+- `processAll` (`:3341–3462`) picks the range: from the selection start to the end (down), or from
+  0 to the selection end (up). Wrap around or a whole-document request (`isEntire`) widens it to
+  the whole document. In selection narrows Count, Mark All and Replace All to the selection.
+- Modification events are off during the loop (`SCI_SETMODEVENTMASK 0`). After a Replace All that
+  replaced something, the buffer is marked modified and the host is told
+  (`NPPM_INTERNAL_DOCMODIFIEDBYREPLACEALL`). Swift then refreshes everything that watches the
+  document: tab dirty state, the other view of a clone, the status bar.
+- After a Replace All in selection that replaced something, the selection becomes the replaced
+  range. If that range is empty, In selection is unchecked (when the threshold is not 0) and
+  disabled (`:3445–3460`).
+- `processRange` (`:3464–3846`) loops from the range start. Each match is processed. The next
+  search starts at match end + replace delta and the range end moves by the delta. A match that ends
+  past the range end is not processed and ends the loop; the loop also ends after a match that ends
+  exactly at the range end.
+  - Replace All: Regex replaces through `SCI_REPLACETARGETRE`, the other modes literally, with the
+    Extended replacement converted beforehand.
+  - Mark All: fills indicator 31 (`SCE_UNIVERSAL_FOUND_STYLE`) over each non-empty match; a
+    zero-length Regex match sets the "matches empty strings" flag. With Bookmark line on, every
+    line from the match start to its end gets marker 20 (`MARK_BOOKMARK`).
+  - Count: counts. A zero-length Regex match sets the flag.
+  - Before Mark All, Purge for each search clears earlier marks (`clearMarks`).
+- Status: "Replace All: 1 occurrence was replaced" / "Replace All: N occurrences were replaced",
+  "Count: 1 match" / "Count: N matches", "Mark: 1 match" / "Mark: N matches", each followed by a
+  space and the scope. Count formats N with the user's digit grouping (`commafyInt`,
+  `Common.cpp`); Replace All and Mark use plain digits. Zero results outside the most lax mode
+  add the not-found reason. Otherwise, for Count and Mark, a set "matches empty strings" flag adds
+  "The given regular expression matches empty strings." The flag is never cleared during the
+  session (`:3730`, `:3788`), and Tessera keeps that.
+
+SRCH-MARK-2:
+
+- Clear all marks (`:2713–2722`, `clearMarks` `:4843–4879`) clears indicator 31 in the selection
+  (In selection) or the whole document. With Bookmark line on, it also deletes marker 20 from those
+  lines (all lines when not In selection). Then it clears the status line.
+- Copy Marked Text (`NppCommands.cpp:1893–1897`, `markedTextToClipboard`,
+  `ScintillaEditView.cpp:4739–4821`) copies each run of indicator 31, in document order. The
+  separator is `\r\n----\r\n` when any run contains a CR or LF and there is more than one run,
+  otherwise `\r\n`. With more than one run, a trailing `\r\n` is added. The text goes to the
+  pasteboard as plain text. It does nothing when nothing is marked.
+
+## SRCH-STAT-1 — Status line
+
+The dialog has its own status line. `setStatusbarMessage` (`:4433–4484`) shows text only while the
+dialog is visible, and indents it by one space unless it already starts with one.
+
+| Status | Colour (stylers default, `stylers.model.xml:2004–2006`) | Side effect |
+|---|---|---|
+| `FSNotFound` | "Find status: Not found" `FF0000` | beep unless `muteSounds` |
+| `FSMessage` | "Find status: Message" `0000FF` | — |
+| `FSEndReached`, `FSTopReached` | "Find status: Search end reached" `008000` | — |
+| `FSNoMessage` | clears the text | — |
+
+Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the rest in the dark-mode text colour (`:5560–5584`). The colours become theme-driven in M4.
+
+- Scope suffix (`getScopeInfoForStatusBar`, `:4536–4560`): "in selected text" (In selection), else
+  "in entire file" (Wrap around), else "from start-of-file to caret" (up), else "from caret to
+  end-of-file".
+- Not found (`setStatusMessageNotFound`, `:4501–4516`): "Find: Can't find the text \"…\"" + space +
+  scope. Notepad++ doubles `&` (a Win32 label mnemonic escape), then cuts anything longer than 32
+  units to its first 28 + "...". Tessera cuts at the same place on the doubled text and displays
+  each `&&` as `&`.
+- Not-found reason (tooltip): "The given occurrence cannot be found. You may have forgotten to check
+  \"Wrap around\" (to ON), \"Match case\" (to OFF), or \"Match whole word only\" (to OFF)." (`:71`).
+  It appears unless Wrap around is on and both Match case and Match whole word are off, reading the
+  dialog's options, not the search's.
+
+## SRCH-HIST-1 — History
+
+- Adding text (`addText2Combo`, `:74–85`): empty text is ignored. An existing entry that matches
+  case-insensitively (`CB_FINDSTRINGEXACT`) is removed, and the new text is inserted first and
+  selected, so typing `Foo` replaces `foo`.
+- Lists are unbounded in memory. Saving (`saveComboHistory`, `:521–553`) keeps the first
+  `nbMaxFindHistory*` entries, skips entries of 2,048 units or more (`FINDREPLACE_MAXLENGTH2SAVE`,
+  `FindReplaceDlg.h:50`), and puts an empty first entry for Replace with and Filters when their
+  field is empty.
+- Loading (`fillComboHistory`, `:490–508`) adds the entries in reverse order and selects the first,
+  except when the first entry is empty: then the field stays empty.
+- M3a keeps history in memory. `config.xml` reads and writes it in M7, through the extract of
+  `feedFindHistoryParameters` (`Parameters.cpp:3927–4040`) and the `FindHistory` writer
+  (`Parameters.cpp:8316–8381`), which bring the clamps and attribute order with them.
+
+## SRCH-CFG-1 — Settings and their defaults
+
+M3a uses these defaults, held in one value type, and tests inject other values. M7 persists them.
+
+`<FindHistory>` (`Parameters.h:1155–1199`; caps `Parameters.cpp:78–81`):
+
+| Attribute | Default | Range |
+|---|---|---|
+| `nbMaxFindHistoryPath`, `…Filter`, `…Find`, `…Replace` | 10 each | caps 30, 20, 30, 30 |
+| `matchWord`, `matchCase` | no | — |
+| `wrap`, `directionDown` | yes | — |
+| `fifRecuisive` (sic), `fifInHiddenFolder`, `fifProjectPanel1..3`, `fifFilterFollowsDoc` | yes, no, no, no | M3b |
+| `searchMode` | 0 normal | 0–2 (extended 1, regex 2) |
+| `transparencyMode`, `transparency` | 1 on losing focus, 150 | 0–2, 1–200 |
+| `dotMatchesNewline`, `isSearch2ButtonsMode`, `regexBackward4PowerUser` | no | — |
+| `bookmarkLine`, `purge` | no | — |
+| `incrementalMatchCase`, `incrementalHighlightAll`, `incrementalCount` | no, no, yes | M3c |
+
+`<GUIConfig name="Searching">` (`Parameters.cpp:6975–6998`, defaults `Parameters.h:787–796`):
+
+| Attribute | Default | Range |
+|---|---|---|
+| `monospacedFontFindDlg` | no | — |
+| `fillFindFieldWithSelected`, `fillFindFieldSelectCaret` | yes, yes | — |
+| `findDlgAlwaysVisible` | no | M3b |
+| `confirmReplaceInAllOpenDocs` | yes | M3b |
+| `replaceStopsWithoutFindingNext` | no | — |
+| `inSelectionAutocheckThreshold` | 1024 | 0–1024 (outside → default) |
+| `fillFindWhatThreshold` | 1024 | 1–16383 (outside → default) |
+| `fillDirFieldFromActiveDoc`, `incrementalSearchBarAtTop` | no, no | M3b, M3c |
+
+Reading a legacy `stopFillingFindField` sets both fill options to `stopFillingFindField == "no"`
+before the new attributes are read.
+
+`replaceStopsWithoutFindingNext` and `confirmReplaceInAllOpenDocs` also have checkboxes on the
+Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the setting directly.
+
+## SRCH-MAC-1 — macOS adaptation
+
+- The dialog is one floating `NSPanel` per app, hosting SwiftUI, acting on the active view of the
+  workspace window (ADR 0004). Its title follows the selected tab. M3a shows the Find, Replace and
+  Mark tabs. Find in Files and Find in Projects arrive in M3b, in Notepad++'s tab order. It is not
+  modal, and closing it keeps its state for the session.
+- Return activates the default button. Shift+Return reverses the direction for that search
+  (SRCH-FIND-1 step 2).
+- Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
+  loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
+  changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).
+- `FSNotFound` beeps with `NSSound.beep()` unless `muteSounds` is on. Notepad++ also flashes the
+  window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an exception).
+- Count's digit grouping comes from the user's locale (`Locale.current`), because `std::locale("")`
+  in a Finder-launched app reads no `LANG` and gives no grouping. It must give `1,234` under en-US and
+  `1.234` under pt-BR, as on Windows.
+- Menu commands and shortcuts in M3a: Find… ⌘F (Ctrl+F); Replace… ⌥⌘F (Ctrl+H, because ⌘H hides
+  the app); Find Next ⌘G and F3; Find Previous ⇧⌘G and ⇧F3; Mark… with no default shortcut
+  (Ctrl+M maps to ⌘M, which minimizes); Copy Marked Text with none, as in Notepad++. The full key
+  table is [06-commands.md](06-commands.md) (M5).
+- Macro recording (`saveInMacro`) is M5. The extract's macro pause around the selection change
+  asks the host, which answers "not recording" until then.
+
+## Fixtures (M3a)
+
+| Fixture | Rule | Checks |
+|---|---|---|
+| SRCH-EXT-01…12 | SRCH-EXT-1 | each escape; `\d999`; `\x4` literal; `\x41\` → `A\`+NUL; `ab\`; surrogate pair |
+| SRCH-NUL-01…04 | SRCH-EXT-NUL | `\0`, `a\0`, `é\0` find what Notepad++ finds; replacement `x\0y` inserts `x` |
+| SRCH-EMPTY-01…08 | flags table, SRCH-CRLF-1 | `^`, `$`, `\b`, `(?=x)` under Find Next, Replace All and Count, LF and CRLF files |
+| SRCH-SMP-01…04 | regex semantics | `.` against U+1F600; `.{2}`; lookbehind over a surrogate pair |
+| SRCH-NEXT-01…06 | SRCH-FIND-1 | wrap messages; up from position 0; Shift+Return; regex backward box; F3 before the dialog was opened does nothing; anchor at start, caret at end |
+| SRCH-REPL-01…06 | SRCH-REPL-1 | first click only selects; replace + next; stop-after-replace; wrap message; read-only; `$1`, `\U…\E`, `(?1yes:no)` |
+| SRCH-ALL-01…08 | SRCH-ALL-1 | ranges for down, up, wrap, in selection; one Undo reverts Replace All; selection after Replace All in selection; delta when the replacement is longer, shorter or empty |
+| SRCH-MARK-01…05 | SRCH-ALL-1, SRCH-MARK-2 | indicator 31, bookmark lines, purge, clear in selection, copied text separators |
+| SRCH-STAT-01…06 | SRCH-STAT-1 | each message and scope; 33-character query with `&`; reason rules; sticky empty-match flag; Count grouping under en-US and pt-BR |
+| SRCH-HIST-01…03 | SRCH-HIST-1 | case-insensitive replace in the list; empty ignored; order |
+| SRCH-OPT-01…04 | SRCH-OPT-1, SRCH-INSEL-1 | Regex disables whole word; history keeps `matchWord`; In selection auto-check at 1024 characters; rectangular selection disables it |
+| SRCH-WORD-01…02 | flags table | whole word with Notepad++'s default word characters |
+
+Unverified until the oracle runs: what Return does on the Mark tab; selected text containing line
+breaks inserted into Find what; SRCH-EXT-NUL bytes for `a\0b` (an exception by design).
