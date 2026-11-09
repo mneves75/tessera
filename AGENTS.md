@@ -1,0 +1,41 @@
+# AGENTS.md — Tessera
+
+Tessera (working name) is a GPL-3 native macOS app compatible with Notepad++ v8.9.9: it reads and
+writes Notepad++'s configuration and data formats and matches its editing, search and encoding
+behavior. The product name never contains "Notepad++" (a trademark).
+
+**No real users yet.** No backward compatibility with earlier Tessera builds is kept: change
+contracts and migrate every caller in the same change. Compatibility with *Notepad++* formats is
+the product, not a legacy concern.
+
+## Who does what
+
+- Code is written by `pi` with `opencode-go/deepseek-v4.1-flash` (owner rule, 2026-11-09).
+- Claude Opus 5.5 and GPT-6 Astra only review, specify and accept; they do not write code.
+- Merging to `main` is the owner's. Work happens on branches.
+
+## Commands
+
+```bash
+swift build --scratch-path ~/Library/Developer/Tessera/build
+swift test  --scratch-path ~/Library/Developer/Tessera/test-build
+./build.sh [--debug] [--open]          # installs ~/Applications/Tessera.app
+swift tools/gen-sci-constants.swift    # regenerates Sources/EditorKit/SciConstants.swift
+(cd Sources/NppEngine && tail -n +5 ../../upstream.lock | shasum -a 256 -c --quiet)  # vendored files pristine
+```
+
+## Rules
+
+- `Sources/NppEngine/{scintilla,lexilla,boostregex}` are pristine Notepad++ v8.9.9 copies hashed in
+  `upstream.lock`. Never edit them. Portability goes in `Sources/NppEngine/compat/` (shim headers)
+  or `Sources/NppEngine/bridge/`; an unavoidable patch is recorded in
+  `docs/spec/portability-ledger.csv` first.
+- Swift sees only the pure Objective-C header `Sources/NppEngine/include/NppEngine.h`. No STL type,
+  Scintilla pointer or C++ exception crosses it.
+- Scintilla owns document text and undo. SwiftUI state holds metadata, never the document's text.
+- Every behavior cites its Notepad++ source (`path:line` at tag `v8.9.9`) in the spec chapter that
+  owns it, and ships with a test that fails without it.
+- Read before editing: [docs/spec/00-overview.md](docs/spec/00-overview.md),
+  [docs/spec/01-architecture.md](docs/spec/01-architecture.md), the ADRs in [docs/adr/](docs/adr/),
+  and the milestone in [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
+- Upstream reference clones live in git-ignored `.scratch/upstream/` (data only, never built).

@@ -1,0 +1,78 @@
+# 00 — Overview and compatibility contract
+
+## Goal
+
+A native macOS editor that a Notepad++ user can switch to without relearning: the same files
+(settings, themes, UDLs, shortcuts, macros, sessions) and the same results when editing, searching
+and converting encodings. Built for macOS 26+ with Swift 6, SwiftUI + AppKit and Liquid Glass.
+
+## Baseline (pinned)
+
+| Component | Version | Source |
+|---|---|---|
+| Notepad++ | v8.9.9, commit `41cd10385b579e1bfbf0c0e8d8036ccdd3110ca7` (2026-11-06) | github.com/notepad-plus-plus/notepad-plus-plus |
+| Scintilla | 5.6.9 (Notepad++'s copy) | `scintilla/` in that tag |
+| Lexilla | 5.5.5 (Notepad++'s copy, adds `LexUser`, `LexSearchResult`, `LexErrorList`, `LexEscSeq`) | `lexilla/` in that tag |
+| Boost.Regex | 1.92.0, header-only (`BOOST_REGEX_STANDALONE`) | `boostregex/` in that tag |
+
+Hashes of every vendored file: [`upstream.lock`](../../upstream.lock). Upgrades follow
+[16-upstream-tracking.md](16-upstream-tracking.md).
+
+## In scope
+
+1. **Formats.** Read and write every Notepad++ user file at v8.9.9's layout: `config.xml`,
+   `langs.xml`, `stylers.xml` and `themes/*.xml`, `userDefineLang.xml` and `userDefineLangs/`,
+   `shortcuts.xml` (shortcuts, macros, Run commands, Scintilla keys), `session.xml` with its
+   `backup/` payloads, `contextMenu.xml`, `tabContextMenu.xml`, `toolbarButtonsConf.xml`,
+   `functionList/` and `overrideMap.xml`, `autoCompletion/`, `nativeLang.xml`/`localization/`,
+   project workspace files, and the zero-byte flag files.
+2. **Behavior.** Editing (multi-caret, column mode, column editor, line operations, sorts, case
+   conversion, auto-indent, auto-completion, brace and tag matching, smart highlight, marks 1–5,
+   bookmarks, folding, change history), search (Normal / Extended / Regex with Notepad++'s Boost
+   flavor, Find in Files, Mark, incremental search, results panel), encodings (detection, BOMs,
+   46 code pages, conversion), EOL handling, macros, Run commands, hashing tools, large-file mode,
+   file monitoring, session snapshot and periodic backup.
+3. **Commands.** Every runtime menu command of v8.9.9 (~480) has a disposition: match, adapt
+   (macOS form, same effect), exception (documented reason), or non-goal.
+
+## Out of scope
+
+- Loading Windows plugin DLLs. Plugin records in `shortcuts.xml` and `config.xml` are preserved
+  inertly so files round-trip. A small native plugin C ABI comes late (M8, chapter 10).
+- Windows shell features with no macOS meaning (tray icon, `-systemtray`, file-association
+  registry writes, Explorer context menu). Each is listed in [windows-mapping.md](windows-mapping.md).
+- Notepad++'s auto-updater and Plugins Admin.
+
+## What "compatible" means, testably
+
+- **Reference profiles.** Parity is measured against official Notepad++ v8.9.9 portable builds on
+  Windows 11 with: en-US / code page 1252; pt-BR / 1252; ja-JP / 932; and en-US with "Beta: UTF-8
+  for worldwide language support" on. Each profile starts from a clean `-settingsDir`.
+- **Writer rule.** Tessera writes v8.9.9's layout, so files open in Notepad++ v8.9.9 unchanged in
+  meaning. Readers also accept documented later layouts (example: post-8.9.9 master moves
+  `incrementalSearchBarAtTop` from `GUIConfig name="Searching"` to `FindHistory`).
+- **Round-trip.** Semantic by default: unknown elements and attributes survive a load/save.
+  Byte-exact where content is hashed (`shortcuts.xml`, whose HMAC is in `config.xml`).
+- **Oracle.** Behavior claims are proven by differential fixtures captured from the reference
+  build ([14-conformance.md](14-conformance.md)). Until a fixture exists, the claim is marked
+  unverified in its chapter.
+
+## Chapters
+
+| File | Owns |
+|---|---|
+| [01-architecture.md](01-architecture.md) | modules, bridge, document model, concurrency, lifecycle |
+| 02-formats/ | one file per Notepad++ format (written with M2–M5) |
+| 03-editing.md · 04-search.md · 05-encodings.md | behavior chapters (M1–M3) |
+| 06-commands.md · 07-panels.md · 08-preferences.md | UI surface (M5–M7) |
+| 09-macros-run-tools.md · 10-plugins.md · 11-cli-and-launch.md | M5, M8 |
+| 12-macos-integration.md · 13-a11y-l10n.md | platform chapters |
+| 14-conformance.md · 16-upstream-tracking.md | proof and maintenance |
+| [15-roadmap.md](15-roadmap.md) | milestones and exit criteria |
+| [windows-mapping.md](windows-mapping.md) | every Windows-only surface and its macOS decision |
+| [portability-ledger.csv](portability-ledger.csv) | every upstream file Tessera compiles or ports |
+
+Each chapter is written at the start of the milestone that implements it, before its code.
+Behavior entries use one template: requirement id, normative description, upstream source
+(`path:line@v8.9.9`), macOS adaptation or exception, edge cases (blank, malformed, huge input),
+fixture ids.

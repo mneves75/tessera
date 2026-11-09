@@ -1,0 +1,11 @@
+upstream_path,tessera_path,class,reason,milestone
+scintilla/src/*,Sources/NppEngine/scintilla/src/*,unchanged,compiled as-is,M0
+scintilla/include/*,Sources/NppEngine/scintilla/include/*,unchanged,compiled as-is,M0
+scintilla/cocoa/{ScintillaCocoa,ScintillaView,PlatCocoa,InfoBar}.mm,Sources/NppEngine/scintilla/cocoa/,unchanged,official Cocoa layer,M0
+lexilla/lexlib/*,Sources/NppEngine/lexilla/lexlib/*,unchanged,compiled as-is,M0
+lexilla/lexers/*,Sources/NppEngine/lexilla/lexers/*,unchanged,compiled as-is,M0
+lexilla/lexers/LexUser.cxx,Sources/NppEngine/lexilla/lexers/LexUser.cxx,compat-shim,includes <windows.h>; satisfied by Sources/NppEngine/compat/windows.h without editing the file,M0
+lexilla/src/Lexilla.cxx,Sources/NppEngine/lexilla/src/Lexilla.cxx,unchanged,static catalogue incl. lmUserDefine and lmSearchResult,M0
+boostregex/BoostRegExSearch.cxx,Sources/NppEngine/boostregex/BoostRegExSearch.cxx,unchanged,SCI_OWNREGEX + BOOST_REGEX_STANDALONE,M0
+boostregex/UTF8DocumentIterator.cxx,Sources/NppEngine/boostregex/UTF8DocumentIterator.cxx,unchanged,emits UTF-16 units incl. surrogates,M0
+boostregex/boost/*,Sources/NppEngine/boostregex/boost/*,unchanged,header-only Boost 1.92 subset,M0
