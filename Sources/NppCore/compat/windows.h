@@ -63,6 +63,34 @@ typedef DWORD COLORREF;
  * <string.h>, so the mapping is a compiler -D in Package.swift for the whole target, not a macro
  * here, where a second definition would clash. */
 
+/* Code page conversion, the Win32 contract WcharMbcsConvertor relies on (ENC-CP-1).
+ *
+ * The tables behind these calls come from tools/codepages/sources through tools/gen-codepages.swift
+ * (compat/codepages/CodePageTables.h); CoreFoundation is not involved.
+ *
+ * `wchar_t` is 32 bits on macOS but a wide character here is one UTF-16 **code unit** per element,
+ * exactly what Windows' 16-bit wchar_t holds: a character above U+FFFF occupies two elements, a
+ * surrogate pair. MultiByteToWideChar writes units, WideCharToMultiByte reads units.
+ */
+#define CP_ACP 0u
+#define CP_UTF8 65001u
+#define MB_ERR_INVALID_CHARS 0x00000008u
+#define WC_ERR_INVALID_CHARS 0x00000080u
+
+#define ERROR_INVALID_PARAMETER 87u
+#define ERROR_INSUFFICIENT_BUFFER 122u
+#define ERROR_NO_UNICODE_TRANSLATION 1113u
+#define ERROR_INVALID_FLAGS 1004u
+
+int MultiByteToWideChar(UINT CodePage, DWORD dwFlags, const char *lpMultiByteStr, int cbMultiByte,
+						wchar_t *lpWideCharStr, int cchWideChar);
+int WideCharToMultiByte(UINT CodePage, DWORD dwFlags, const wchar_t *lpWideCharStr, int cchWideChar,
+						char *lpMultiByteStr, int cbMultiByte, const char *lpDefaultChar,
+						int *lpUsedDefaultChar);
+int IsDBCSLeadByteEx(UINT CodePage, BYTE TestChar);
+DWORD GetLastError(void);
+void SetLastError(DWORD dwErrCode);
+
 /* IsTextUnicode's flags and its in/out parameter (winnt.h in Wine 10.0). */
 #define IS_TEXT_UNICODE_ASCII16 0x0001
 #define IS_TEXT_UNICODE_STATISTICS 0x0002

@@ -18,7 +18,9 @@ PowerEditor/src/MISC/Common/NppConstants.h,Sources/NppCore/upstream/MISC/Common/
 PowerEditor/src/uchardet/*,Sources/NppCore/upstream/uchardet/*,unchanged,compiled as-is; *.tab and README.TXT excluded from the build,M1
 PowerEditor/src/Parameters.h,Sources/NppCore/compat/Parameters.h,compat-shim,forwards to the vendored NppConstants.h; upstream pulls in Win32,M1
 PowerEditor/src/MISC/Common/FileInterface.h,Sources/NppCore/compat/FileInterface.h,compat-shim,POSIX Win32_IO_File with the members Utf8_16 uses,M1
-PowerEditor/src/MISC/Common/Common.h,Sources/NppCore/compat/Common.h,compat-shim,WcharMbcsConvertor signatures and StringBuffer copied verbatim; adds isCodePageSupported so an unmappable code page is an error and never a substitute (ENC-CP-1),M1
-PowerEditor/src/MISC/Common/Common.cpp,Sources/NppCore/compat/Common.cpp,rewritten,interim CoreFoundation conversion with checked byte counts and no Latin-1 fallback; 720 and 858 unsupported; replaced by upstream's bodies over Microsoft tables in M1 round B (ENC-CP-1),M1
+PowerEditor/src/MISC/Common/Common.h,Sources/NppCore/compat/Common.h,compat-shim,WcharMbcsConvertor declared exactly as upstream (signatures and StringBuffer verbatim),M1
+PowerEditor/src/MISC/Common/Common.cpp,Sources/NppCore/compat/Common.cpp,extract,WcharMbcsConvertor bodies copied unchanged from Common.cpp:396-602 (LF line endings); the Win32 calls they make are in compat/Win32CodePages.cpp,M1
 wine-10.0/dlls/ntdll/rtlstr.c,Sources/NppCore/compat/IsTextUnicode.cpp,extracted,RtlIsTextUnicode statistics test (LGPL-2.1-or-later) on 16-bit units because macOS wchar_t is 32-bit,M1
-,Sources/NppCore/compat/windows.h,compat-shim,types and macros the vendored files name; no BOOL to avoid clashing with Objective-C,M1
+,Sources/NppCore/compat/windows.h,compat-shim,"types and macros the vendored files name (no BOOL, to avoid clashing with Objective-C), plus the code page API declarations and error/flag constants",M1
+,Sources/NppCore/compat/Win32CodePages.cpp,rewritten,MultiByteToWideChar/WideCharToMultiByte/IsDBCSLeadByteEx over the ENC-CP-1 tables with Windows flags errors and defaults; CP_UTF8 and surrogate handling follow Windows Vista+ (assumption until the oracle runs),M1
+tools/codepages/sources/*,Sources/NppCore/compat/codepages/CodePageTables.{h;cpp},generated,by tools/gen-codepages.swift from the pinned Microsoft and unicode.org tables (hashes in tools/codepages/SOURCES.md); never edited by hand,M1

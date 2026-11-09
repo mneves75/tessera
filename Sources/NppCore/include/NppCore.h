@@ -100,15 +100,30 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
                                  codePage:(NSInteger)codePage
                                     error:(NSError *_Nullable *_Nullable)error;
 
-/// Whether this build can convert through `codePage`. Encoding > Character sets disables the ones
-/// it cannot; loading or saving through one is an error (ENC-CP-1: no substitute tables).
-+ (BOOL)isCodePageSupported:(NSInteger)codePage;
+/// The generated tables, for the ENC-CP-1 tests and the oracle: the single bytes a code page
+/// assigns, the bytes that lead a two-byte sequence, and, for a DBCS page, the assigned
+/// `lead << 8 | trail` pairs as a 65,536-bit set (bit set = assigned).
++ (NSIndexSet *)assignedBytesForCodePage:(NSInteger)codePage;
++ (NSIndexSet *)leadBytesForCodePage:(NSInteger)codePage;
++ (NSData *)assignedPairsForCodePage:(NSInteger)codePage;
+
+/// Whether `byte` starts a two-byte sequence in this code page (Win32's IsDBCSLeadByteEx).
++ (BOOL)isDBCSLeadByte:(uint8_t)byte inCodePage:(NSInteger)codePage;
 
 /// Converts bytes in `codePage` to the UTF-8 a document holds (WcharMbcsConvertor::encode,
 /// Buffer.cpp:2292-2298). `codePage` 65001 passes the bytes through, as Notepad++ does.
 + (nullable NSData *)documentBytesFromBytes:(NSData *)bytes
                                    codePage:(NSInteger)codePage
                                       error:(NSError *_Nullable *_Nullable)error;
+
+/// One chunk of WcharMbcsConvertor::encode, with the count of trailing bytes that formed an
+/// incomplete multibyte character — the caller carries them into the next block (Buffer.cpp:2349).
+/// The loader does this internally; ENC-EX-1's tests need to see the count.
++ (nullable NSData *)documentBytesFromChunk:(NSData *)bytes
+							   fromCodePage:(NSInteger)fromCodePage
+								 toCodePage:(NSInteger)toCodePage
+						 bytesNotProcessed:(NSInteger *)bytesNotProcessed
+									  error:(NSError *_Nullable *_Nullable)error;
 
 /// Converts a document's UTF-8 to bytes in `codePage`, the way Notepad++ writes them back
 /// (Buffer.cpp:1610-1630). Unmappable characters become '?'.

@@ -7,15 +7,12 @@ public enum BufferError: Error, Equatable, LocalizedError {
 	case engineUnavailable
 	case untitledHasNoFile
 	case readOnly
-	case unsupportedCodePage(Int)
 
 	public var errorDescription: String? {
 		switch self {
 		case .engineUnavailable: "The editing engine could not be created."
 		case .untitledHasNoFile: "This document has no file yet; use Save As."
 		case .readOnly: "The document is read-only."
-		case let .unsupportedCodePage(codePage):
-			"Code page \(codePage) is not available in this build."
 		}
 	}
 }
@@ -292,9 +289,6 @@ public final class Buffer {
 	/// page and `uniUTF8_NoBOM`, then a reload with uchardet off. An untitled buffer keeps the code
 	/// page without a reload; a buffer still dirty after the prompts is left unchanged.
 	public func encode(inCodePage codePage: Int, options: NPCLoadOptions, prompts: BufferPrompts) async throws {
-		guard NPCEncoding.isCodePageSupported(codePage) else {
-			throw BufferError.unsupportedCodePage(codePage)
-		}
 		guard try await confirmEncodingChange(prompts) else { return }
 		guard !isDirty else { return }
 

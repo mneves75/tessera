@@ -154,13 +154,11 @@ struct EncodingTests {
 		#expect(DefaultCodePage.codePage(forLanguageIdentifier: identifier) == codePage)
 	}
 
-	@Test func unsupportedCodePageIsAnErrorNotASubstitute() throws {
-		// ENC-CP-1: CoreFoundation cannot map 720, and substituting Latin-1 would change bytes.
-		#expect(!EncodingCatalog.isSupported(codePage: 720))
-		#expect(!EncodingCatalog.isSupported(codePage: 858))
-		#expect(EncodingCatalog.isSupported(codePage: 1252))
+	@Test func unknownCodePageIsAnError() throws {
+		// ENC-CP-1: every one of the Encoding menu's 46 code pages converts from the generated
+		// tables; a code page that is not one of them is an error, never a substitute table.
 		#expect(throws: (any Error).self) {
-			try load(Self.data("abc"), detectsEncoding: false, forcedCodePage: 720)
+			try load(Self.data("abc"), detectsEncoding: false, forcedCodePage: 999)
 		}
 	}
 
@@ -314,12 +312,13 @@ struct EncodingTests {
 	// MARK: - ENC-EX-1: end of file inside a character (fix 7)
 
 	@Test func trailingIncompleteDBCSCharacterIsConvertedLeniently() throws {
-		// 61 62 82 in Shift-JIS: "ab" plus a lead byte nobody can complete. It must become one
-		// replacement character, not disappear and not be counted twice.
+		// 61 62 82 in Shift-JIS: "ab" plus a lead byte nobody can complete. ENC-EX-1: it becomes
+		// exactly one CPINFO default unit, U+30FB (Katakana middle dot) for 932, not two and not
+		// nothing.
 		let bytes = Self.data([0x61, 0x62, 0x82])
 		let result = try load(bytes, detectsEncoding: false, forcedCodePage: 932)
 
-		#expect(result.documentBytes == Self.data("ab?"))
+		#expect(result.documentBytes == Self.data("ab\u{30FB}"))
 	}
 
 	@Test func lenientConversionDoesNotConvertTheCarriedTailTwice() throws {
@@ -357,7 +356,7 @@ struct EncodingTests {
 		// A nil return without an NSError leaves the caller with nothing to report.
 		var caught: (any Error)?
 		do {
-			_ = try NPCEncoding.bytes(fromDocumentBytes: Self.data("abc"), codePage: 720)
+			_ = try NPCEncoding.bytes(fromDocumentBytes: Self.data("abc"), codePage: 999)
 		} catch {
 			caught = error
 		}
@@ -502,14 +501,11 @@ struct EncodingTests {
 		#expect(written == Self.data([0xE9, 0x3F]))
 	}
 
-	@Test func bestFitIsNotImplementedYet() throws {
-		// ENC-CP-1: Windows best-fits U+0100 (Ā) to 'A' in Windows-1252. CoreFoundation does not, and
-		// the Microsoft tables arrive in round B, so this is a known issue until then.
-		withKnownIssue("round B (ENC-CP-1 best fit) makes U+0100 save as 0x41") {
-			let written = try DocumentIO.fileBytes(
-				documentBytes: Self.data("Ā"), uniMode: .utf8NoBOM, codePage: 1252)
-			#expect(written == Self.data([0x41]))
-		}
+	@Test func bestFitComesFromMicrosoftsTable() throws {
+		// Microsoft's WCTABLE for Windows-1252 best-fits U+0100 (Ā) to 'A'.
+		let written = try DocumentIO.fileBytes(
+			documentBytes: Self.data("Ā"), uniMode: .utf8NoBOM, codePage: 1252)
+		#expect(written == Self.data([0x41]))
 	}
 
 	// MARK: - ENC-SAVE-1 / ENC-EX-3: atomic save (fix 6)
@@ -586,9 +582,25 @@ struct EncodingTests {
 		let url = try write(Self.data("original\n"), to: "big.txt", in: directory)
 
 		#expect(throws: DocumentIOError.notEnoughRoom(path: url.path, needed: 9, available: 8)) {
-			try DocumentIO.writeAtomically(Self.data("123456789"), to: url, availableCapacity: 8)
+			try DocumentIO.writeAtomically(Self.data("123456789"), to: url, freeSpace: .reported(8))
 		}
 		#expect(try Data(contentsOf: url) == Self.data("original\n"))
+	}
+
+	@Test func saveSkipsTheFreeSpaceCheckWhenTheVolumeDoesNotReportIt() throws {
+		// Buffer.cpp:1547 only refuses when the free-space query succeeded: an unknown answer must not
+		// be read as zero free bytes, which would block every save on such a volume.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("original\n"), to: "unknown.txt", in: directory)
+
+		#expect(throws: DocumentIOError.self) {
+			try DocumentIO.writeAtomically(
+				Self.data("replacement\n"), to: url, freeSpace: .reported(0))
+		}
+		try DocumentIO.writeAtomically(Self.data("replacement\n"), to: url, freeSpace: .unknown)
+
+		#expect(try Data(contentsOf: url) == Self.data("replacement\n"))
 	}
 
 	@Test func saveFailsWhenTheDirectoryRefusesATemporaryFile() throws {
@@ -606,6 +618,24 @@ struct EncodingTests {
 				documentBytes: Self.data("replacement\n"), uniMode: .utf8NoBOM, codePage: -1, to: url)
 		}
 		#expect(try Data(contentsOf: url) == Self.data("original\n"))
+	}
+
+	@Test func creatingANewFileInAReadOnlyFolderFailsWithATypedError() throws {
+		// The new-file path creates the target itself; a folder that refuses it is the same typed
+		// error as a folder that refuses the temporary file.
+		let directory = try makeTemporaryDirectory()
+		defer {
+			try? FileManager.default.setAttributes(
+				[.posixPermissions: 0o755], ofItemAtPath: directory.path)
+			try? FileManager.default.removeItem(at: directory)
+		}
+		try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+		let url = directory.appendingPathComponent("new-file.txt")
+
+		#expect(throws: DocumentIOError.directoryNotWritable(path: directory.path)) {
+			try DocumentIO.writeAtomically(Self.data("hello\n"), to: url)
+		}
+		#expect(!FileManager.default.fileExists(atPath: url.path))
 	}
 
 	@Test func saveFailureDuringTheReplaceKeepsTheOriginalAndTheBufferDirty() throws {

@@ -83,8 +83,8 @@ struct DocumentCommands: Commands {
 /// pages in their 16 groups, and the "Convert to" entries (Notepad_plus.rc:871-1000).
 ///
 /// *Encode in ANSI* and *Convert to ANSI* are disabled: in the UTF-8 system code page mode there is
-/// no ANSI document to produce (ENC-SYS-1, Notepad_plus.cpp:726-731). A code page this build cannot
-/// convert through is disabled too (ENC-CP-1).
+/// no ANSI document to produce (ENC-SYS-1, Notepad_plus.cpp:726-731). Every one of the 46 code pages
+/// converts (ENC-CP-1), so none of the Character sets items is disabled.
 struct EncodingCommands: Commands {
 	@FocusedValue(\.documentSession) private var session
 
@@ -104,7 +104,6 @@ struct EncodingCommands: Commands {
 					Menu(group.name) {
 						ForEach(group.entries) { entry in
 							Button(entry.label) { session?.encodeIn(codePage: entry.codePage) }
-								.disabled(!EncodingCatalog.isSupported(codePage: entry.codePage))
 						}
 					}
 				}

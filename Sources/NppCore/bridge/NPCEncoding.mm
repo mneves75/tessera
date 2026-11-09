@@ -24,6 +24,7 @@
 #include "EncodingMapper.h"
 #include "NppConstants.h"
 #include "Utf8_16.h"
+#include "codepages/CodePageTables.h"
 #include "uchardet.h"
 
 namespace {
@@ -53,6 +54,15 @@ NSError *engineError(NSString *reason)
 	return [NSError errorWithDomain:NPCEncodingErrorDomain
 						   code:1
 					   userInfo:@{NSLocalizedDescriptionKey : reason}];
+}
+
+/// Whether the generated tables or CP_UTF8 cover this code page. Windows' calls fail with
+/// ERROR_INVALID_PARAMETER for anything else, and the façade turns that into an NSError instead of
+/// an empty document (ENC-CP-1: an unknown code page is an error, never a substitute).
+bool isKnownCodePage(int codePage)
+{
+	return codePage == -1 || codePage == kUtf8CodePage ||
+		   tessera::codepages::find(static_cast<uint32_t>(codePage)) != nullptr;
 }
 
 /// FileManager::getEOLFormatForm, Buffer.cpp:69-93: the first line break decides.
@@ -105,6 +115,29 @@ std::string convertBytes(const char *bytes, size_t length, int fromCodePage, int
 {
 	std::string converted;
 	WcharMbcsConvertor &converter = WcharMbcsConvertor::getInstance();
+
+	if (length <= kBlockSize)
+	{
+		// One chunk, then the same end-of-file step the block loop does below: a dangling multibyte
+		// character is converted once, leniently (ENC-EX-1).
+		int convertedLength = 0;
+		int notProcessed = 0;
+		const char *whole = converter.encode(fromCodePage, toCodePage, bytes,
+											static_cast<int>(length), &convertedLength, &notProcessed);
+		if (whole && convertedLength > 0)
+			converted.assign(whole, static_cast<size_t>(convertedLength));
+
+		if (notProcessed > 0 && static_cast<size_t>(notProcessed) <= length)
+		{
+			int tailLength = 0;
+			const char *tail = converter.encode(
+				fromCodePage, toCodePage, bytes + length - notProcessed, notProcessed,
+				&tailLength, nullptr);
+			if (tail && tailLength > 0)
+				converted.append(tail, static_cast<size_t>(tailLength));
+		}
+		return converted;
+	}
 
 	size_t offset = 0;
 	size_t carry = 0;
@@ -272,9 +305,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 		bool converterDecided = false;
 		EolType eol = EolType::unknown;
 
-		// ENC-CP-1: a code page this build cannot convert through fails the load instead of being
-		// replaced by a different table.
-		if (encoding != -1 && !WcharMbcsConvertor::isCodePageSupported(static_cast<UINT>(encoding)))
+		if (!isKnownCodePage(encoding))
 		{
 			if (error)
 				*error = engineError([NSString stringWithFormat:@"Code page %d is not supported.", encoding]);
@@ -307,7 +338,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 					encoding = detectCodepage(block.data(), lenFile);
 				}
 
-				if (encoding != -1 && !WcharMbcsConvertor::isCodePageSupported(static_cast<UINT>(encoding)))
+				if (!isKnownCodePage(encoding))
 				{
 					if (error)
 						*error = engineError([NSString stringWithFormat:@"Code page %d is not supported.", encoding]);
@@ -367,7 +398,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 					// ENC-SYS-1: bytes that are neither BOM-marked nor UTF-8 are text in the default
 					// code page (Buffer.cpp:2333-2339), never raw ANSI in the document.
 					encoding = static_cast<int>(options.defaultCodePage);
-					if (!WcharMbcsConvertor::isCodePageSupported(static_cast<UINT>(encoding)))
+					if (!isKnownCodePage(encoding))
 					{
 						if (error)
 							*error = engineError([NSString stringWithFormat:@"The default code page %d is not supported.", encoding]);
@@ -474,7 +505,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 		}
 		else
 		{
-			if (!WcharMbcsConvertor::isCodePageSupported(static_cast<size_t>(codePage)))
+			if (!isKnownCodePage(static_cast<int>(codePage)))
 			{
 				if (error)
 					*error = engineError([NSString stringWithFormat:@"Code page %ld is not supported.", (long)codePage]);
@@ -493,18 +524,57 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	}
 }
 
-+ (BOOL)isCodePageSupported:(NSInteger)codePage
++ (NSIndexSet *)assignedBytesForCodePage:(NSInteger)codePage
 {
-	if (codePage == -1)
-		return YES;
-	@try
+	const tessera::codepages::CodePageTable *table =
+		tessera::codepages::find(static_cast<uint32_t>(codePage));
+	NSMutableIndexSet *assigned = [NSMutableIndexSet indexSet];
+	if (!table)
+		return assigned;
+	for (NSUInteger byte = 0; byte < 256; ++byte)
 	{
-		return WcharMbcsConvertor::isCodePageSupported(static_cast<size_t>(codePage)) ? YES : NO;
+		if ((table->mbAssigned[byte / 8] & (1u << (byte % 8))) != 0)
+			[assigned addIndex:byte];
 	}
-	@catch (...)
+	return assigned;
+}
+
++ (NSIndexSet *)leadBytesForCodePage:(NSInteger)codePage
+{
+	const tessera::codepages::CodePageTable *table =
+		tessera::codepages::find(static_cast<uint32_t>(codePage));
+	NSMutableIndexSet *leads = [NSMutableIndexSet indexSet];
+	if (!table)
+		return leads;
+	for (NSUInteger byte = 0; byte < 256; ++byte)
 	{
-		return NO;
+		if (table->leadBytes[byte] != 0)
+			[leads addIndex:byte];
 	}
+	return leads;
+}
+
++ (NSData *)assignedPairsForCodePage:(NSInteger)codePage
+{
+	const tessera::codepages::CodePageTable *table =
+		tessera::codepages::find(static_cast<uint32_t>(codePage));
+	std::vector<uint8_t> bits(8192, 0);
+	if (table && table->dbcs)
+	{
+		for (size_t index = 0; index < 65536; ++index)
+		{
+			if (table->dbcs[index] != 0)
+				bits[index / 8] |= static_cast<uint8_t>(1u << (index % 8));
+		}
+	}
+	return [NSData dataWithBytes:bits.data() length:bits.size()];
+}
+
++ (BOOL)isDBCSLeadByte:(uint8_t)byte inCodePage:(NSInteger)codePage
+{
+	const tessera::codepages::CodePageTable *table =
+		tessera::codepages::find(static_cast<uint32_t>(codePage));
+	return table && table->leadBytes[byte] != 0 ? YES : NO;
 }
 
 + (NSData *)documentBytesFromBytes:(NSData *)bytes codePage:(NSInteger)codePage error:(NSError **)error
@@ -512,7 +582,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	if (codePage == -1 || codePage == kUtf8CodePage)
 		return [NSData dataWithBytes:bytes.bytes length:bytes.length];
 
-	if (![self isCodePageSupported:codePage])
+	if (!isKnownCodePage(static_cast<int>(codePage)))
 	{
 		if (error)
 			*error = engineError([NSString stringWithFormat:@"Code page %ld is not supported.", (long)codePage]);
@@ -533,12 +603,49 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	}
 }
 
++ (NSData *)documentBytesFromChunk:(NSData *)bytes
+					  fromCodePage:(NSInteger)fromCodePage
+						toCodePage:(NSInteger)toCodePage
+				bytesNotProcessed:(NSInteger *)bytesNotProcessed
+							 error:(NSError **)error
+{
+	if (!isKnownCodePage(static_cast<int>(fromCodePage)) ||
+		!isKnownCodePage(static_cast<int>(toCodePage)))
+	{
+		if (error)
+			*error = engineError(@"Unknown code page.");
+		return nil;
+	}
+
+	@try
+	{
+		int convertedLength = 0;
+		int carry = 0;
+		WcharMbcsConvertor &converter = WcharMbcsConvertor::getInstance();
+		const char *converted = converter.encode(
+			static_cast<UINT>(fromCodePage), static_cast<UINT>(toCodePage),
+			static_cast<const char *>(bytes.bytes), static_cast<int>(bytes.length), &convertedLength,
+			&carry);
+		if (bytesNotProcessed)
+			*bytesNotProcessed = carry;
+		if (!converted || convertedLength <= 0)
+			return [NSData data];
+		return [NSData dataWithBytes:converted length:static_cast<NSUInteger>(convertedLength)];
+	}
+	@catch (...)
+	{
+		if (error)
+			*error = engineError(@"The engine could not convert the chunk.");
+		return nil;
+	}
+}
+
 + (NSData *)bytesFromDocumentBytes:(NSData *)documentBytes codePage:(NSInteger)codePage error:(NSError **)error
 {
 	if (codePage == -1 || codePage == kUtf8CodePage)
 		return [NSData dataWithBytes:documentBytes.bytes length:documentBytes.length];
 
-	if (![self isCodePageSupported:codePage])
+	if (!isKnownCodePage(static_cast<int>(codePage)))
 	{
 		if (error)
 			*error = engineError([NSString stringWithFormat:@"Code page %ld is not supported.", (long)codePage]);

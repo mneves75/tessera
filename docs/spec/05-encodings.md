@@ -155,6 +155,11 @@ ICU are not used for these code pages, and an unknown code page is an error, nev
 | 10007 | unicode.org `VENDORS/APPLE/CYRILLIC.TXT` | round trip, default `?` | Windows' table may differ; unverified |
 | 51949 | 949 restricted to lead and trail bytes `A1–FE` | round trip, default `?` | unverified |
 
+Findings in the Microsoft data: `bestfit932.txt` declares two lead-byte ranges but lists only
+`0x81–0x9F`; its `DBCSTABLE` blocks run to `0xFC`, so the generator assigns lead bytes by table order
+and checks each against the block's comment. It has no best-fit record for U+0100, so U+0100 saves
+as `?` in 932 (not `A` as in 1252).
+
 Invalid or unassigned input bytes convert to the table's default Unicode character (`?`, or U+30FB
 for 932), and fail the `MB_ERR_INVALID_CHARS` call. DBCS lead bytes come from the `DBCSRANGE`
 sections. Assumption until the oracle runs: a lead byte followed by an invalid trail byte yields one

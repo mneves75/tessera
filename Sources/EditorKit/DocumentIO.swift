@@ -121,10 +121,17 @@ public enum DocumentIO {
 		try writeAtomically(bytes, to: url, replace: replace)
 	}
 
-	/// Replaces `url` with `bytes`. `availableCapacity` exists so the free-space refusal is testable;
-	/// the app leaves it nil and the volume answers.
+	/// What the volume says about free space. `unknown` means it did not answer, and then there is
+	/// no check — Buffer.cpp:1547 only refuses when the query itself succeeded.
+	public enum FreeSpace: Equatable, Sendable {
+		case reported(Int64)
+		case unknown
+	}
+
+	/// Replaces `url` with `bytes`. `freeSpace` and `replace` exist so both failure paths are
+	/// testable; the app leaves them nil and the volume answers.
 	public static func writeAtomically(
-		_ bytes: Data, to url: URL, availableCapacity: Int64? = nil,
+		_ bytes: Data, to url: URL, freeSpace: FreeSpace? = nil,
 		replace: ReplaceOperation? = nil
 	) throws {
 		let fileManager = FileManager.default
@@ -144,49 +151,85 @@ public enum DocumentIO {
 			throw DocumentIOError.notWritable(path: target.path)
 		}
 
-		let capacity = try availableCapacity ?? freeCapacity(of: directory)
-		guard capacity >= Int64(bytes.count) else {
+		if case let .reported(available) = freeSpace ?? volumeFreeSpace(of: directory),
+			available < Int64(bytes.count)
+		{
 			throw DocumentIOError.notEnoughRoom(
-				path: target.path, needed: Int64(bytes.count), available: capacity)
+				path: target.path, needed: Int64(bytes.count), available: available)
 		}
 
-		let temporary = try createTemporaryFile(in: directory)
-		do {
-			try writeAll(bytes, to: temporary)
-			if exists {
+		// An existing file is replaced through a temporary file; a new one is created outright, so
+		// the umask applies exactly as it would to `open(path, O_CREAT, 0666)` and nothing has to
+		// read or change the process umask.
+		if exists {
+			let temporary = try createTemporaryFile(in: directory)
+			do {
+				try writeAll(bytes, to: temporary)
 				if let replace {
 					try replace(target, temporary)
 				} else {
 					_ = try fileManager.replaceItemAt(target, withItemAt: temporary)
 				}
-			} else {
-				try fileManager.moveItem(at: temporary, to: target)
-				// A new file gets what a plain open(path, O_CREAT) would have given it.
-				chmod(target.path, 0o666 & ~Self.processUmask)
+			} catch {
+				try? fileManager.removeItem(at: temporary)
+				if error is DocumentIOError {
+					throw error
+				}
+				throw DocumentIOError.writeFailed(
+					path: target.path, reason: (error as NSError).localizedDescription)
 			}
-		} catch {
-			try? fileManager.removeItem(at: temporary)
-			if error is DocumentIOError {
-				throw error
-			}
-			throw DocumentIOError.writeFailed(
-				path: target.path, reason: (error as NSError).localizedDescription)
+		} else {
+			try writeNewFile(bytes, to: target)
 		}
 	}
 
-	/// `volumeAvailableCapacityForImportantUsage`: what the volume can really give this process.
-	private static func freeCapacity(of directory: URL) throws -> Int64 {
+	/// `volumeAvailableCapacityForImportantUsage`, or `unknown` when the volume does not report it.
+	private static func volumeFreeSpace(of directory: URL) -> FreeSpace {
 		let values = try? directory.resourceValues(
 			forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-		return Int64(values?.volumeAvailableCapacityForImportantUsage ?? 0)
+		guard let available = values?.volumeAvailableCapacityForImportantUsage else {
+			return .unknown
+		}
+		return .reported(Int64(available))
 	}
 
-	/// The mode a new file gets: `0666 & ~umask`.
-	private static let processUmask: mode_t = {
-		let mask = Darwin.umask(0)
-		_ = Darwin.umask(mask)
-		return mask
-	}()
+	/// Creates the target itself with `O_CREAT | O_EXCL` and mode `0666`, which the umask narrows —
+	/// what a plain create would do — writes every byte, fsyncs and closes. A failure removes the
+	/// partial file: there was no original to keep.
+	private static func writeNewFile(_ bytes: Data, to url: URL) throws {
+		let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o666)
+		guard descriptor >= 0 else {
+			let reason = String(cString: strerror(errno))
+			if errno == EACCES || errno == EPERM || errno == EROFS {
+				throw DocumentIOError.directoryNotWritable(path: url.deletingLastPathComponent().path)
+			}
+			throw DocumentIOError.writeFailed(path: url.path, reason: reason)
+		}
+
+		var failure: DocumentIOError?
+		bytes.withUnsafeBytes { rawBuffer in
+			var offset = 0
+			while offset < rawBuffer.count {
+				let written = write(
+					descriptor, rawBuffer.baseAddress!.advanced(by: offset), rawBuffer.count - offset)
+				if written <= 0 {
+					failure = DocumentIOError.writeFailed(
+						path: url.path, reason: String(cString: strerror(errno)))
+					break
+				}
+				offset += written
+			}
+		}
+		if failure == nil, fsync(descriptor) != 0 {
+			failure = DocumentIOError.writeFailed(
+				path: url.path, reason: String(cString: strerror(errno)))
+		}
+		close(descriptor)
+		if let failure {
+			unlink(url.path)
+			throw failure
+		}
+	}
 
 	// MARK: - The temporary file
 

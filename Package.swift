@@ -95,9 +95,6 @@ let package = Package(
 				// (EncodingMapper.cpp:92). Its only include, <string.h>, declares strcasecmp here.
 				.define("_stricmp", to: "strcasecmp"),
 			],
-			linkerSettings: [
-				.linkedFramework("CoreFoundation"),
-			]
 		),
 		// Swift view of the engine: generated Scintilla constants and a typed editor.
 		.target(
