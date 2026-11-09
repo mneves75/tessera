@@ -180,6 +180,24 @@ Snapshot mode is `isSnapshotMode() = _isSnapshotMode && _rememberLastSession && 
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
 
+## Implementation decisions (M2)
+
+- **Two Scintilla views, documents swapped.** Each view is one `ScintillaView`; activating a buffer
+  saves the outgoing buffer's caret, scroll and fold state for that view, then `SCI_SETDOCPOINTER`,
+  then applies the language, word characters and EOL mode and restores the incoming buffer's state
+  for that view (`ScintillaEditView::activateBuffer`, `ScintillaEditView.cpp:2342–2408`). Rejected:
+  one `ScintillaView` per tab — simpler state, but hundreds of views for a large session and a
+  different reference-counting model from Notepad++'s.
+- **A hidden scratch view in the store**, like Notepad++'s `_pscratchTilla` (`Buffer.cpp:841–847`):
+  it creates documents (`SCI_CREATEDOCUMENT`), loads and saves buffers that no view shows, and sends
+  the store's `SCI_ADDREFDOCUMENT`/`SCI_RELEASEDOCUMENT`, with undo collection off.
+- **Document handle.** The bridge exposes an opaque Objective-C `NPEDocument` (no pointer crosses
+  the header); EditorKit's `BufferStore` owns exactly one Scintilla reference per buffer through it
+  and releases it when the last view reference goes (VIEW-REF-1).
+- **Tab bars** are SwiftUI views of the store's per-view tab lists (titles, dirty and read-only
+  marks, close button, pin, drag to reorder and to the other view, context menu); no AppKit window
+  tabbing.
+
 ## Fixtures to capture (M2)
 
 `VIEW-01` move vs clone, including the only-tab no-op; `VIEW-02` close order with MRU on and off;
