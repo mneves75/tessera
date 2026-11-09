@@ -1,0 +1,510 @@
+// NppCore's Objective-C++ façade: Notepad++'s load and save decision, wrapped for Swift.
+//
+// The logic below is Notepad++ v8.9.9's, in the order FileManager uses it; only the Win32 I/O is
+// replaced by byte buffers that Swift passes in and receives.
+//
+//   load  FileManager::copyFileContentToScintilla, Buffer.cpp:2225-2360 (default mode, i.e. the
+//         Windows "UTF-8 for worldwide language support" option off), plus the empty-file rule of
+//         loadFileData (Buffer.cpp:246-252) and resolveLoadedEncoding (Buffer.cpp:1161-1175).
+//   save  FileManager::saveBuffer, Buffer.cpp:1553-1660: Utf8_16_Write in the buffer's UniMode, with
+//         the document converted to the code page in blockSize chunks beforehand when one is set.
+//
+// Errors are engine failures (allocation) and are reported as NSError; file system failures belong
+// to EditorKit, which owns the file. Every C++ exception is caught here, as the architecture
+// requires (docs/spec/01-architecture.md, "The bridge contract").
+
+#import "NppCore.h"
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "Common.h"
+#include "EncodingMapper.h"
+#include "NppConstants.h"
+#include "Utf8_16.h"
+#include "uchardet.h"
+
+namespace {
+
+/// Buffer.cpp:56.
+constexpr size_t kBlockSize = 128 * 1024 + 4;
+/// Scintilla's SC_CP_UTF8, which is also the Unicode code page number.
+constexpr int kUtf8CodePage = 65001;
+
+NSString *const NPCEncodingErrorDomain = @"NPCEncodingErrorDomain";
+
+/// Mirrors NppConstants.h:167; the values are documented in NppCore.h.
+NPCEolType npcEol(EolType format)
+{
+	switch (format)
+	{
+		case EolType::windows: return NPCEolWindows;
+		case EolType::macos: return NPCEolMac;
+		case EolType::unix: return NPCEolUnix;
+		case EolType::unknown: return NPCEolUnknown;
+	}
+	return NPCEolUnknown;
+}
+
+NSError *engineError(NSString *reason)
+{
+	return [NSError errorWithDomain:NPCEncodingErrorDomain
+						   code:1
+					   userInfo:@{NSLocalizedDescriptionKey : reason}];
+}
+
+/// FileManager::getEOLFormatForm, Buffer.cpp:69-93: the first line break decides.
+EolType eolFormatForm(const char *data, size_t length)
+{
+	for (size_t index = 0; index != length; ++index)
+	{
+		if (data[index] == '\r')
+			return (index + 1 < length && data[index + 1] == '\n') ? EolType::windows : EolType::macos;
+		if (data[index] == '\n')
+			return EolType::unix;
+	}
+	return EolType::unknown;
+}
+
+/// FileManager::detectCodepage, Buffer.cpp:1934-1947. TIS-620 is ignored because uchardet often
+/// reports UTF-8 as TIS-620.
+int detectCodepage(const char *buffer, size_t length)
+{
+	int codepage = -1;
+	uchardet_t detector = uchardet_new();
+	uchardet_handle_data(detector, buffer, static_cast<int>(length));
+	uchardet_data_end(detector);
+	const char *charset = uchardet_get_charset(detector);
+	if (charset && strcasecmp(charset, "TIS-620") != 0)
+		codepage = EncodingMapper::getInstance().getEncodingFromString(charset);
+	uchardet_delete(detector);
+	return codepage;
+}
+
+/// FileManager::resolveLoadedEncoding, Buffer.cpp:1161-1175. "Apply to opened ANSI files" (which
+/// turns detected pure ASCII into UTF-8) is on by default, Parameters.h:500.
+void resolveLoadedEncoding(int &encoding, UniMode &uniMode)
+{
+	if (encoding == -1)
+	{
+		if (uniMode == uni7Bit)
+			uniMode = uniUTF8_NoBOM;
+	}
+	else
+	{
+		encoding = (encoding == kUtf8CodePage) ? -1 : encoding;
+		uniMode = uniUTF8_NoBOM;
+	}
+}
+
+/// WcharMbcsConvertor::encode over a whole buffer in blockSize chunks, carrying an incomplete
+/// multibyte character into the next chunk exactly as load and save do (Buffer.cpp:2300, 1620).
+std::string convertBytes(const char *bytes, size_t length, int fromCodePage, int toCodePage)
+{
+	std::string converted;
+	WcharMbcsConvertor &converter = WcharMbcsConvertor::getInstance();
+
+	size_t offset = 0;
+	size_t carry = 0;
+	std::vector<char> block(kBlockSize + 8);
+
+	while (offset < length)
+	{
+		std::memcpy(block.data() + carry, bytes + offset, std::min(kBlockSize - carry, length - offset));
+		const size_t filled = std::min(kBlockSize - carry, length - offset);
+		offset += filled;
+		const size_t blockLength = filled + carry;
+
+		int convertedLength = 0;
+		int notProcessed = 0;
+		const char *piece = converter.encode(fromCodePage, toCodePage, block.data(),
+											 static_cast<int>(blockLength), &convertedLength, &notProcessed);
+		if (piece && convertedLength > 0)
+			converted.append(piece, static_cast<size_t>(convertedLength));
+
+		carry = (notProcessed > 0 && static_cast<size_t>(notProcessed) <= blockLength)
+					? static_cast<size_t>(notProcessed)
+					: 0;
+		if (carry > 0)
+			std::memcpy(block.data(), block.data() + blockLength - carry, carry);
+	}
+
+	// A file that ends inside a multibyte character leaves bytes no character can consume. Windows
+	// replaces them with the default character rather than dropping them, so keep them lossless.
+	if (carry > 0)
+	{
+		int convertedLength = 0;
+		const char *piece = converter.encode(fromCodePage, toCodePage, block.data(),
+											 static_cast<int>(carry), &convertedLength, nullptr);
+		if (piece && convertedLength > 0)
+			converted.append(piece, static_cast<size_t>(convertedLength));
+	}
+
+	return converted;
+}
+
+/// The bytes FileManager::saveBuffer writes, byte for byte.
+///
+/// Notepad++ writes through Utf8_16_Write::writeFile, not through convert(): convert()
+/// (Utf8_16.cpp:492-498) drains its iterator and then advances it once more before re-testing the
+/// loop condition, so it reads past the end of the input and emits an extra unit. writeFile
+/// (Utf8_16.cpp:398-424) re-tests `!iter8` after draining and stops exactly at the last unit. The
+/// loop below is writeFile's, over Utf8_Iter and the BOM table the vendored class already provides,
+/// so the bytes are writeFile's without a file and without touching the end of the input.
+NSData *fileBytes(const std::string &document, UniMode mode)
+{
+	std::string bytes;
+
+	// writeFile's first-write BOMs, Utf8_16.cpp:345-372.
+	switch (mode)
+	{
+		case uniUTF8:
+			bytes.append(reinterpret_cast<const char *>(Utf8_16::k_Boms[uniUTF8]), 3);
+			break;
+		case uni16BE:
+		case uni16LE:
+			bytes.append(reinterpret_cast<const char *>(Utf8_16::k_Boms[mode]), 2);
+			break;
+		default:
+			break;
+	}
+
+	switch (mode)
+	{
+		case uni7Bit:
+		case uni8Bit:
+		case uniUTF8_NoBOM:
+		case uniUTF8:
+			// "Normal write": Scintilla's bytes are copied as they are.
+			bytes.append(document);
+			break;
+
+		case uni16BE_NoBOM:
+		case uni16LE_NoBOM:
+		case uni16BE:
+		case uni16LE:
+		{
+			Utf8_Iter iterator;
+			iterator.set(reinterpret_cast<const Utf8_16::ubyte *>(document.data()), document.size(), mode);
+			while (iterator)
+			{
+				++iterator;
+				while (iterator.canGet())
+				{
+					Utf8_16::utf16 unit = 0;
+					iterator.get(&unit);
+					bytes.append(reinterpret_cast<const char *>(&unit), sizeof unit);
+				}
+			}
+			break;
+		}
+
+		default:
+			// uniEnd is a count, not a mode; Utf8_16_Write writes nothing for it either.
+			break;
+	}
+
+	return [NSData dataWithBytes:bytes.data() length:bytes.size()];
+}
+
+}  // namespace
+
+@implementation NPCLoadOptions
+
+- (instancetype)init
+{
+	self = [super init];
+	if (self)
+	{
+		// Notepad++'s defaults: auto-detection on (config.xml detectEncoding), ANSI code page as a
+		// Tessera setting because macOS has no ACP (05-encodings.md, ENC-LOAD-2), no forced page.
+		_detectsEncoding = YES;
+		_ansiCodePage = 1252;
+		_forcedCodePage = -1;
+	}
+	return self;
+}
+
++ (instancetype)defaultOptions
+{
+	return [[self alloc] init];
+}
+
+@end
+
+@implementation NPCLoadResult
+
+- (instancetype)initWithDetectedUniMode:(NPCUniMode)detectedUniMode
+								uniMode:(NPCUniMode)uniMode
+							   codePage:(NSInteger)codePage
+								 hasBOM:(BOOL)hasBOM
+									eol:(NPCEolType)eol
+						  documentBytes:(NSData *)documentBytes
+					  scintillaCodePage:(NSInteger)scintillaCodePage
+{
+	self = [super init];
+	if (self)
+	{
+		_detectedUniMode = detectedUniMode;
+		_uniMode = uniMode;
+		_codePage = codePage;
+		_hasBOM = hasBOM;
+		_eol = eol;
+		_documentBytes = [documentBytes copy];
+		_scintillaCodePage = scintillaCodePage;
+	}
+	return self;
+}
+
+@end
+
+@implementation NPCEncoding
+
++ (NPCLoadResult *)loadBytes:(NSData *)bytes options:(NPCLoadOptions *)options error:(NSError **)error
+{
+	@try
+	{
+		const char *fileBytesPointer = static_cast<const char *>(bytes.bytes);
+		const size_t fileSize = bytes.length;
+		int encoding = static_cast<int>(options.forcedCodePage);
+		bool hasBOM = false;
+		bool firstBlock = true;
+		EolType eol = EolType::unknown;
+
+		Utf8_16_Read unicodeConvertor;
+		std::string document;
+		std::vector<char> block(kBlockSize + 8);
+		size_t carry = 0;
+		size_t offset = 0;
+
+		while (offset < fileSize)
+		{
+			const size_t read = std::min(kBlockSize - carry, fileSize - offset);
+			std::memcpy(block.data() + carry, fileBytesPointer + offset, read);
+			offset += read;
+			const size_t lenFile = read + carry;
+
+			if (firstBlock)
+			{
+				// A BOM erases the encoding: the document is interpreted as UTF (Buffer.cpp:2252-2264).
+				if (Utf8_16_Read::determineEncodingFromBOM(reinterpret_cast<const unsigned char *>(block.data()), lenFile) != uni8Bit)
+				{
+					encoding = -1;
+					hasBOM = true;
+				}
+				else if (encoding == -1 && options.detectsEncoding)
+				{
+					encoding = detectCodepage(block.data(), lenFile);
+				}
+				firstBlock = false;
+			}
+
+			size_t notProcessed = 0;
+			if (encoding != -1)
+			{
+				if (encoding == kUtf8CodePage)
+				{
+					// Pass through UTF-8; Notepad++ does not validate it, so a character split by a
+					// block boundary is still whole in the document.
+					document.append(block.data(), lenFile);
+				}
+				else
+				{
+					int convertedLength = 0;
+					int carryOver = 0;
+					WcharMbcsConvertor &converter = WcharMbcsConvertor::getInstance();
+					const char *converted = converter.encode(
+						static_cast<UINT>(encoding), kUtf8CodePage, block.data(),
+						static_cast<int>(lenFile), &convertedLength, &carryOver);
+					if (converted && convertedLength > 0)
+						document.append(converted, static_cast<size_t>(convertedLength));
+					notProcessed = static_cast<size_t>(carryOver);
+				}
+
+				if (eol == EolType::unknown)
+					eol = eolFormatForm(block.data(), lenFile);
+			}
+			else
+			{
+				// Unicode modes: Utf8_16_Read converts to UTF-8 (or passes ANSI bytes through).
+				const size_t convertedLength = unicodeConvertor.convert(block.data(), lenFile);
+				if (convertedLength > 0)
+					document.append(unicodeConvertor.getNewBuf(), convertedLength);
+
+				if (eol == EolType::unknown)
+					eol = eolFormatForm(unicodeConvertor.getNewBuf(), unicodeConvertor.getNewSize());
+			}
+
+			if (notProcessed > 0 && notProcessed <= lenFile)
+			{
+				carry = notProcessed;
+				std::memcpy(block.data(), block.data() + lenFile - carry, carry);
+			}
+			else
+			{
+				carry = 0;
+			}
+		}
+
+		// loadFileData, Buffer.cpp:246-252: an empty file without a forced encoding is UTF-8 when
+		// the new-document default is UTF-8 and "Apply to opened ANSI files" is on.
+		if (fileSize == 0 && encoding < 1)
+			encoding = kUtf8CodePage;
+
+		const UniMode detectedMode = (encoding != -1) ? uniUTF8_NoBOM : unicodeConvertor.getEncoding();
+		int resolvedEncoding = encoding;
+		UniMode resolvedMode = detectedMode;
+		resolveLoadedEncoding(resolvedEncoding, resolvedMode);
+
+		// The view's code page follows the buffer's mode (ScintillaEditView.cpp:2480-2504, the
+		// BufferChangeUnicode branch): UTF-8 for every mode but raw ANSI, the ANSI code page for
+		// uni8Bit, which is what loadFileData's SCI_SETCODEPAGE at Buffer.cpp:2136 plus that
+		// check leave behind for each kind of document.
+		const bool rawANSI = resolvedEncoding == -1 && (resolvedMode == uni8Bit || resolvedMode == uni7Bit);
+		const NSInteger scintillaCodePage = rawANSI ? options.ansiCodePage : kUtf8CodePage;
+
+		NSData *documentBytes = [NSData dataWithBytes:document.data() length:document.size()];
+		return [[NPCLoadResult alloc] initWithDetectedUniMode:(NPCUniMode)detectedMode
+													  uniMode:(NPCUniMode)resolvedMode
+													 codePage:resolvedEncoding
+													   hasBOM:hasBOM
+														  eol:(NPCEolType)eol
+												documentBytes:documentBytes
+											scintillaCodePage:scintillaCodePage];
+	}
+	@catch (...)
+	{
+		if (error)
+			*error = engineError(@"The engine could not load the file's bytes.");
+		return nil;
+	}
+}
+
++ (NSData *)fileBytesForDocument:(NSData *)documentBytes
+						 uniMode:(NPCUniMode)uniMode
+						codePage:(NSInteger)codePage
+						   error:(NSError **)error
+{
+	@try
+	{
+		const char *document = static_cast<const char *>(documentBytes.bytes);
+		const size_t length = documentBytes.length;
+
+		// saveBuffer, Buffer.cpp:1553-1556: UTF-8 without BOM is written as ANSI so the converter
+		// neither adds a BOM nor converts anything, and Scintilla's bytes are copied directly.
+		UniMode mode = static_cast<UniMode>(uniMode);
+		if (mode == uniUTF8_NoBOM)
+			mode = uni8Bit;
+
+		std::string prepared;
+		if (codePage == -1)
+			prepared.assign(document, length);
+		else
+			prepared = convertBytes(document, length, kUtf8CodePage, static_cast<int>(codePage));
+
+		return fileBytes(prepared, mode);
+	}
+	@catch (...)
+	{
+		if (error)
+			*error = engineError(@"The engine could not encode the document.");
+		return nil;
+	}
+}
+
++ (NSData *)documentBytesFromBytes:(NSData *)bytes codePage:(NSInteger)codePage error:(NSError **)error
+{
+	(void)error;
+	if (codePage == -1 || codePage == kUtf8CodePage)
+		return [NSData dataWithBytes:bytes.bytes length:bytes.length];
+
+	@try
+	{
+		const std::string converted = convertBytes(
+			static_cast<const char *>(bytes.bytes), bytes.length, static_cast<int>(codePage), kUtf8CodePage);
+		return [NSData dataWithBytes:converted.data() length:converted.size()];
+	}
+	@catch (...)
+	{
+		return nil;
+	}
+}
+
++ (NSData *)bytesFromDocumentBytes:(NSData *)documentBytes codePage:(NSInteger)codePage error:(NSError **)error
+{
+	(void)error;
+	if (codePage == -1 || codePage == kUtf8CodePage)
+		return [NSData dataWithBytes:documentBytes.bytes length:documentBytes.length];
+
+	@try
+	{
+		const std::string converted = convertBytes(
+			static_cast<const char *>(documentBytes.bytes), documentBytes.length, kUtf8CodePage,
+			static_cast<int>(codePage));
+		return [NSData dataWithBytes:converted.data() length:converted.size()];
+	}
+	@catch (...)
+	{
+		return nil;
+	}
+}
+
++ (NSInteger)codePageForCharsetName:(NSString *)charsetName
+{
+	@try
+	{
+		return EncodingMapper::getInstance().getEncodingFromString(charsetName.UTF8String);
+	}
+	@catch (...)
+	{
+		return -1;
+	}
+}
+
++ (NSInteger)codePageForMenuIndex:(NSInteger)index
+{
+	@try
+	{
+		return EncodingMapper::getInstance().getEncodingFromIndex(static_cast<int>(index));
+	}
+	@catch (...)
+	{
+		return -1;
+	}
+}
+
++ (NSInteger)menuIndexForCodePage:(NSInteger)codePage
+{
+	@try
+	{
+		return EncodingMapper::getInstance().getIndexFromEncoding(static_cast<int>(codePage));
+	}
+	@catch (...)
+	{
+		return -1;
+	}
+}
+
++ (NSString *)detectedCharsetNameForBytes:(NSData *)bytes
+{
+	@try
+	{
+		uchardet_t detector = uchardet_new();
+		uchardet_handle_data(detector, static_cast<const char *>(bytes.bytes), static_cast<int>(bytes.length));
+		uchardet_data_end(detector);
+		const char *charset = uchardet_get_charset(detector);
+		NSString *name = charset ? [NSString stringWithUTF8String:charset] : @"";
+		if (!name)
+			name = @"";
+		uchardet_delete(detector);
+		return name;
+	}
+	@catch (...)
+	{
+		return @"";
+	}
+}
+
+@end

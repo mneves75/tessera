@@ -1,3 +1,4 @@
+import AppKit
 import EditorKit
 import SwiftUI
 
@@ -48,27 +49,15 @@ struct Palette {
 	}
 }
 
-/// Hosts the engine's view. The document, its styling and its undo history all live in Scintilla;
-/// SwiftUI only supplies the appearance.
-struct EditorScreen: View {
-	@Environment(\.colorScheme) private var colorScheme
-
-	var body: some View {
-		EngineEditorView(colorScheme: colorScheme)
-	}
-}
-
-private struct EngineEditorView: NSViewRepresentable {
+/// Hosts the session's engine view. The document, its styling and its undo history live in
+/// Scintilla; SwiftUI only supplies the appearance.
+struct EditorSurface: NSViewRepresentable {
+	@ObservedObject var session: DocumentSession
 	let colorScheme: ColorScheme
 
 	@MainActor
 	final class Coordinator {
-		let editor: Editor?
 		var appliedScheme: ColorScheme?
-
-		init() {
-			editor = Editor()
-		}
 	}
 
 	func makeCoordinator() -> Coordinator {
@@ -76,27 +65,13 @@ private struct EngineEditorView: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSView {
-		guard let editor = context.coordinator.editor else {
-			return Self.engineUnavailableView()
-		}
-		editor.loadDocument(SampleDocument.source)
-		do {
-			try editor.setLexer("cpp")
-		} catch {
-			NSLog("Tessera: %@", String(describing: error))
-		}
-		editor.setKeywords(SampleDocument.keywords, forList: 0)
-		applyTheme(to: editor, scheme: colorScheme, coordinator: context.coordinator)
-		return editor.view
+		applyTheme(to: session.buffer.editor, scheme: colorScheme, coordinator: context.coordinator)
+		return session.buffer.editor.view
 	}
 
 	func updateNSView(_ nsView: NSView, context: Context) {
-		guard let editor = context.coordinator.editor,
-			context.coordinator.appliedScheme != colorScheme
-		else {
-			return
-		}
-		applyTheme(to: editor, scheme: colorScheme, coordinator: context.coordinator)
+		guard context.coordinator.appliedScheme != colorScheme else { return }
+		applyTheme(to: session.buffer.editor, scheme: colorScheme, coordinator: context.coordinator)
 	}
 
 	private func applyTheme(to editor: Editor, scheme: ColorScheme, coordinator: Coordinator) {
@@ -128,18 +103,5 @@ private struct EngineEditorView: NSViewRepresentable {
 		editor.setCaretColour(palette.caret)
 
 		editor.colourise()
-	}
-
-	/// Shown only if the engine cannot be created at all (Scintilla initialisation failure).
-	private static func engineUnavailableView() -> NSView {
-		let label = NSTextField(labelWithString: "The editing engine could not be created.")
-		label.translatesAutoresizingMaskIntoConstraints = false
-		let container = NSView()
-		container.addSubview(label)
-		NSLayoutConstraint.activate([
-			label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-			label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-		])
-		return container
 	}
 }

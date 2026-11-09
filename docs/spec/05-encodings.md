@@ -93,6 +93,19 @@ reference build for every UniMode and code page.
   converter in NppCore; a byte round-trip fixture per code page proves the mapping, and any code
   page whose ICU table differs from Windows' is listed as an exception with its differing bytes.
 
+## Documented exceptions (M1)
+
+- ENC-EX-1 — end of file inside a multibyte character (code-page files): upstream copies the carry
+  bytes from `data + blockSize - incomplete` even after a short final block (`Buffer.cpp:2352`) and
+  re-processes stale bytes. Tessera carries the real tail and converts a dangling remainder
+  leniently, so no bytes vanish or repeat. Fixture `ENC-EOF-01` records both outputs.
+- ENC-EX-2 — `Utf8_16_Write::convert()` reads one unit past its input (`Utf8_16.cpp:492–498`);
+  Notepad++ saves through `writeFile`, so the façade reproduces `writeFile`'s loop over the vendored
+  `Utf8_Iter` and `k_Boms`. Saved bytes equal `writeFile`'s.
+- Under review: "Encode in …" on a buffer with a code page. Upstream warns that undo is lost,
+  clears the code page and reloads with uchardet off, so the reload's BOM/UTF-8 scan decides the
+  mode (`NppCommands.cpp:3060–3088`); M1 keeps the chosen mode.
+
 ## Implementation plan for M1
 
 NppCore extracts `Utf8_16.cpp/.h` (Windows file I/O and `Parameters` dependency replaced by a

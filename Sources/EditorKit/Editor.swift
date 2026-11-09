@@ -125,6 +125,25 @@ public final class Editor: NSObject {
 		}
 	}
 
+	/// Replaces this view's document with a large-document one, for files at or above 200 MB:
+	/// Notepad++ creates the document with SC_DOCUMENTOPTION_STYLES_NONE |
+	/// SC_DOCUMENTOPTION_TEXT_LARGE (Buffer.cpp:1002-1008) so styling costs no memory and positions
+	/// are 64-bit, and it turns word wrap off for it (Buffer.cpp:983-991).
+	/// `SCI_CREATEDOCUMENT` returns a document the caller owns; `SCI_SETDOCPOINTER` takes its own
+	/// reference, so the creation reference is released immediately (Editor.cxx:8449-8463, 5556).
+	public func useLargeDocument() {
+		let document = send(
+			Sci.SCI_CREATEDOCUMENT, wParam: 0,
+			lParam: Sci.SC_DOCUMENTOPTION_STYLES_NONE | Sci.SC_DOCUMENTOPTION_TEXT_LARGE)
+		guard document != 0 else {
+			NSLog("Tessera: the engine could not create a large document")
+			return
+		}
+		send(Sci.SCI_SETDOCPOINTER, wParam: 0, lParam: document)
+		send(Sci.SCI_RELEASEDOCUMENT, wParam: 0, lParam: document)
+		send(Sci.SCI_SETWRAPMODE, wParam: Sci.SC_WRAP_NONE)
+	}
+
 	// MARK: - Lexing
 
 	/// Every lexer this build of Lexilla provides, including Notepad++'s user-defined-language lexer.

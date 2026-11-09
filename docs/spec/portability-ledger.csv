@@ -9,3 +9,16 @@ lexilla/src/Lexilla.cxx,Sources/NppEngine/lexilla/src/Lexilla.cxx,unchanged,stat
 boostregex/BoostRegExSearch.cxx,Sources/NppEngine/boostregex/BoostRegExSearch.cxx,unchanged,SCI_OWNREGEX + BOOST_REGEX_STANDALONE,M0
 boostregex/UTF8DocumentIterator.cxx,Sources/NppEngine/boostregex/UTF8DocumentIterator.cxx,unchanged,emits UTF-16 units incl. surrogates,M0
 boostregex/boost/*,Sources/NppEngine/boostregex/boost/*,unchanged,header-only Boost 1.92 subset,M0
+PowerEditor/src/Utf8_16.cpp,Sources/NppCore/upstream/Utf8_16.cpp,unchanged,compiled as-is,M1
+PowerEditor/src/Utf8_16.h,Sources/NppCore/upstream/Utf8_16.h,unchanged,compiled as-is,M1
+PowerEditor/src/EncodingMapper.cpp,Sources/NppCore/upstream/EncodingMapper.cpp,unchanged,compiled as-is; _stricmp mapped to strcasecmp by a target define (same semantics),M1
+PowerEditor/src/EncodingMapper.h,Sources/NppCore/upstream/EncodingMapper.h,unchanged,compiled as-is,M1
+PowerEditor/src/Utf8.h,Sources/NppCore/upstream/Utf8.h,unchanged,split-character test used by the converter shim,M1
+PowerEditor/src/MISC/Common/NppConstants.h,Sources/NppCore/upstream/MISC/Common/NppConstants.h,unchanged,UniMode and EolType definitions,M1
+PowerEditor/src/uchardet/*,Sources/NppCore/upstream/uchardet/*,unchanged,compiled as-is; *.tab and README.TXT excluded from the build,M1
+PowerEditor/src/Parameters.h,Sources/NppCore/compat/Parameters.h,compat-shim,forwards to the vendored NppConstants.h; upstream pulls in Win32,M1
+PowerEditor/src/MISC/Common/FileInterface.h,Sources/NppCore/compat/FileInterface.h,compat-shim,POSIX Win32_IO_File with the members Utf8_16 uses,M1
+PowerEditor/src/MISC/Common/Common.h,Sources/NppCore/compat/Common.h,compat-shim,WcharMbcsConvertor and StringBuffer signatures copied verbatim,M1
+PowerEditor/src/MISC/Common/Common.cpp,Sources/NppCore/compat/Common.cpp,rewritten,MultiByteToWideChar/WideCharToMultiByte replaced by CoreFoundation code-page conversion; same pBytesNotProcessed contract; unmappable characters become '?',M1
+wine-10.0/dlls/ntdll/rtlstr.c,Sources/NppCore/compat/IsTextUnicode.cpp,extracted,RtlIsTextUnicode statistics test (LGPL-2.1-or-later) on 16-bit units because macOS wchar_t is 32-bit,M1
+,Sources/NppCore/compat/windows.h,compat-shim,types and macros the vendored files name; no BOOL to avoid clashing with Objective-C,M1

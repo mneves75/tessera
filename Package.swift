@@ -69,19 +69,51 @@ let package = Package(
 		),
 		// Swift view of the engine: generated Scintilla constants and a typed editor.
 		.target(
+			name: "NppCore",
+			path: "Sources/NppCore",
+			exclude: [
+				// uchardet's statistics tables are generator inputs, not runtime data: the character
+				// distribution models are compiled in (CharDistribution.h). README.TXT is documentation.
+				"upstream/uchardet/Big5Freq.tab",
+				"upstream/uchardet/EUCKRFreq.tab",
+				"upstream/uchardet/EUCTWFreq.tab",
+				"upstream/uchardet/GB2312Freq.tab",
+				"upstream/uchardet/JISFreq.tab",
+				"upstream/uchardet/README.TXT",
+			],
+			sources: ["upstream", "compat", "bridge"],
+			publicHeadersPath: "include",
+			cxxSettings: [
+				.headerSearchPath("upstream"),
+				.headerSearchPath("upstream/MISC/Common"),
+				.headerSearchPath("upstream/uchardet"),
+				.headerSearchPath("compat"),
+				// EncodingMapper.cpp includes Scintilla.h for SC_CP_UTF8; the engine target already
+				// vendors Scintilla's public header, so read it there instead of copying it.
+				.headerSearchPath("../NppEngine/scintilla/include"),
+				// MSVC's _stricmp is POSIX strcasecmp, which Notepad++ uses to compare charset names
+				// (EncodingMapper.cpp:92). Its only include, <string.h>, declares strcasecmp here.
+				.define("_stricmp", to: "strcasecmp"),
+			],
+			linkerSettings: [
+				.linkedFramework("CoreFoundation"),
+			]
+		),
+		// Swift view of the engine: generated Scintilla constants and a typed editor.
+		.target(
 			name: "EditorKit",
-			dependencies: ["NppEngine"],
+			dependencies: ["NppEngine", "NppCore"],
 			path: "Sources/EditorKit"
 		),
 		.executableTarget(
 			name: "Tessera",
-			dependencies: ["EditorKit", "NppEngine"],
+			dependencies: ["EditorKit", "NppEngine", "NppCore"],
 			path: "Sources/Tessera",
 			swiftSettings: [.defaultIsolation(MainActor.self)]
 		),
 		.testTarget(
 			name: "EditorKitTests",
-			dependencies: ["EditorKit", "NppEngine"],
+			dependencies: ["EditorKit", "NppEngine", "NppCore"],
 			path: "Tests/EditorKitTests"
 		),
 	],

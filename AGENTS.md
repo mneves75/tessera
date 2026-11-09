@@ -21,7 +21,8 @@ swift build --scratch-path ~/Library/Developer/Tessera/build
 swift test  --scratch-path ~/Library/Developer/Tessera/test-build
 ./build.sh [--debug] [--open]          # installs ~/Applications/Tessera.app
 swift tools/gen-sci-constants.swift    # regenerates Sources/EditorKit/SciConstants.swift
-(cd Sources/NppEngine && tail -n +5 ../../upstream.lock | shasum -a 256 -c --quiet)  # vendored files pristine
+(cd Sources/NppEngine && sed -n '5,/^# Sources\/NppCore\/upstream/p' ../../upstream.lock | grep -v '^#' | shasum -a 256 -c --quiet)  # vendored NppEngine files pristine
+(cd Sources/NppCore/upstream && sed -n '/^# Sources\/NppCore\/upstream/,$p' ../../../upstream.lock | grep -v '^#' | shasum -a 256 -c --quiet)  # vendored NppCore files pristine
 ```
 
 ## Rules
