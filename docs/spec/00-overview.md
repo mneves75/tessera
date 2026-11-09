@@ -46,8 +46,9 @@ Hashes of every vendored file: [`upstream.lock`](../../upstream.lock). Upgrades 
 ## What "compatible" means, testably
 
 - **Reference profiles.** Parity is measured against official Notepad++ v8.9.9 portable builds on
-  Windows 11 with: en-US / code page 1252; pt-BR / 1252; ja-JP / 932; and en-US with "Beta: UTF-8
-  for worldwide language support" on. Each profile starts from a clean `-settingsDir`.
+  Windows 11 with "Beta: Use Unicode UTF-8 for worldwide language support" on (macOS is a UTF-8
+  system, [ADR 0006](../adr/0006-utf8-system-code-page.md)) and system locales en-US (ANSI code
+  page 1252), pt-BR (1252) and ja-JP (932). Each profile starts from a clean `-settingsDir`.
 - **Writer rule.** Tessera writes v8.9.9's layout, so files open in Notepad++ v8.9.9 unchanged in
   meaning. Readers also accept documented later layouts (example: post-8.9.9 master moves
   `incrementalSearchBarAtTop` from `GUIConfig name="Searching"` to `FindHistory`).

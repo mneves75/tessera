@@ -33,10 +33,11 @@ One build system: SwiftPM, driven by `build.sh` for the `.app` bundle (ADR 0003)
 
 ## Text and positions
 
-- A Scintilla document holds UTF-8, except for undetected "ANSI" files (`uni8Bit`/`uni7Bit` with no
-  code page), whose raw bytes stay in the ANSI code page. A detected or chosen code page is converted
-  to UTF-8 on load and back on save, exactly as Notepad++ does ([05-encodings.md](05-encodings.md)).
-- Units never mix. Scintilla positions are **byte offsets** in the document's code page. Search
+- A Scintilla document always holds UTF-8 (`SC_CP_UTF8`): Tessera runs Notepad++'s branches for a
+  UTF-8 system code page ([ADR 0006](../adr/0006-utf8-system-code-page.md)). A file's code page is
+  converted to UTF-8 on load and back on save, exactly as Notepad++ does
+  ([05-encodings.md](05-encodings.md)).
+- Units never mix. Scintilla positions are **byte offsets** into that UTF-8 document. Search
   results, macro parameters, session `startPos`/`endPos` and Notepad++ file formats use those byte
   offsets. Swift `String` indices and UTF-16 offsets appear only at the AppKit edge (IME, VoiceOver,
   pasteboard) and are converted by EditorKit with a test per conversion.

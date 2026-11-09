@@ -17,7 +17,7 @@ writes back. Rows gain fixture ids when their milestone lands.
 | System tray | `-systemtray`, minimize to tray | Setting kept | Non-goal (macOS has no tray); menu-bar extra is out of scope | Setting unchanged | — |
 | Locale sort | `LCMapStringEx` (`SortLocale.cpp:200–205`) | — | ICU collation configured to match per reference profile; differences listed as exceptions | — | M5 |
 | UTF-16 without BOM | `IsTextUnicode` heuristic | — | Ported heuristic with fixtures | — | M1 |
-| ANSI code page | System code page decides ANSI decoding (`Buffer.cpp:2303–2335`) | — | Per-document code page; the "system" code page is a Tessera setting defaulting to 1252 | — | M1 |
-| Windows-125x / OEM code pages | Encoding menu, 46 code pages | — | ICU / CFStringEncoding converters, each with a byte round-trip fixture | — | M1 |
+| ANSI code page | System code page decides ANSI decoding (`Buffer.cpp:2303–2340`) | — | System code page is UTF-8 (ADR 0006); the default code page follows the macOS preferred language with Windows' locale defaults (ENC-SYS-1) | — | M1 |
+| Windows-125x / OEM code pages | Encoding menu, 46 code pages | — | Table-driven `MultiByteToWideChar`/`WideCharToMultiByte` from Microsoft's published tables where they exist (ENC-CP-1), each with a byte round-trip fixture | — | M1 |
 | Fonts | Windows font names in stylers | Missing fonts fall back to the system monospaced font; name preserved | — | Original name written back | M4 |
 | File associations | Preferences > File Association (registry) | — | `CFBundleDocumentTypes` + "Open With" | — | M9 |

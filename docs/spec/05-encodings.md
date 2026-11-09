@@ -10,29 +10,58 @@ Notepad++ tracks two things per buffer (`Buffer.h`): a `UniMode` and an integer 
 
 | UniMode | Meaning | BOM written |
 |---|---|---|
-| `uni8Bit` | "ANSI": bytes kept raw in the system code page | no |
-| `uni7Bit` | pure ASCII, treated as ANSI | no |
+| `uni8Bit` | "ANSI": bytes in the system code page | no |
+| `uni7Bit` | pure ASCII; resolved to `uni8Bit` or `uniUTF8_NoBOM` after load (`Buffer.cpp:1159–1175`) | no |
 | `uniUTF8` | UTF-8 with BOM | EF BB BF |
 | `uniUTF8_NoBOM` | UTF-8 | no |
 | `uni16BE`, `uni16LE` | UTF-16 with BOM | FE FF / FF FE |
 | `uni16BE_NoBOM`, `uni16LE_NoBOM` | UTF-16 without BOM | no |
 
-Scintilla's document content follows from that:
+- `encoding != -1` (a code page chosen from Encoding > Character sets, or detected): bytes are
+  converted **to UTF-8** on load (`Buffer.cpp:2292–2298`) and back to that code page on save
+  (`FileManager::saveBuffer`, `Buffer.cpp:1623–1638`; snapshot payloads `1380`, elevated save
+  `1463`).
+- `encoding == -1` and Unicode modes: `Utf8_16_Read::convert` turns UTF-16 into UTF-8.
 
-- `encoding != -1` (a code page chosen from Encoding > Character sets, or detected by uchardet):
-  bytes are converted **to UTF-8** on load (`Buffer.cpp:2292–2298`) and back to that code page on
-  save (`FileManager::saveBuffer`, `Buffer.cpp:1623–1638`; snapshot payloads `1380`, elevated save
-  `1463`). The document is UTF-8.
-- `encoding == -1` and Unicode modes: `Utf8_16_Read::convert` turns UTF-16 into UTF-8; the document
-  is UTF-8.
-- `encoding == -1` and `uni8Bit`/`uni7Bit`: bytes pass through unchanged and the document uses the
-  system ANSI code page. Exception: with Windows "Beta: UTF-8 for worldwide language support" on,
-  `uni8Bit` files are converted from `defaultCodepage()` instead (`Buffer.cpp:2309–2340`).
+## macOS code page model (ENC-SYS-1)
 
-> Correction recorded for [01-architecture.md](01-architecture.md): a Scintilla document holds UTF-8
-> except for undetected ANSI files, which hold raw bytes in the ANSI code page.
+Tessera runs Notepad++'s branches for a Windows system whose code page is UTF-8 ("Beta: Use
+Unicode UTF-8 for worldwide language support"), [ADR 0006](../adr/0006-utf8-system-code-page.md):
 
-## Load: decision order (requirement ENC-LOAD-1)
+- The system code page is 65001. **Every Scintilla document is UTF-8** and Scintilla's code page is
+  always `SC_CP_UTF8`.
+- A file with no BOM, not UTF-16, not valid UTF-8 and no detected code page is converted to UTF-8
+  from the *default code page*, and the buffer keeps that code page (`Buffer.cpp:2309–2340`).
+- Pure ASCII gets code page 65001, which `resolveLoadedEncoding` turns into `uniUTF8_NoBOM` with no
+  code page (`Buffer.cpp:2321–2322`, `1159–1175`). An empty file is UTF-8 (`Buffer.cpp:2205`).
+- *Encode in ANSI* and *Convert to ANSI* are disabled (`Notepad_plus.cpp:726–731`).
+- A new-document default of ANSI becomes UTF-8 with BOM, and "Apply to opened ANSI files" is off
+  (`Parameters.cpp:6553–6571`).
+
+The *default code page* is `defaultCodepage()` (`Parameters.h:1706–1715`): Windows returns the
+system locale's ANSI code page. Tessera derives it from the first macOS preferred language, using
+Windows' locale defaults; a preference overrides it (M7).
+
+| Code page | Languages |
+|---|---|
+| 1250 | cs, hu, pl, ro, hr, sk, sl, sq, bs, sr-Latn |
+| 1251 | ru, uk, be, bg, mk, sr-Cyrl, kk, ky, tt, mn |
+| 1253 | el |
+| 1254 | tr, az |
+| 1255 | he |
+| 1256 | ar, fa, ur |
+| 1257 | et, lv, lt |
+| 1258 | vi |
+| 874 | th |
+| 932 | ja |
+| 936 | zh-Hans |
+| 949 | ko |
+| 950 | zh-Hant |
+| 1252 | every other language |
+
+Fixtures run the reference profiles with the UTF-8 option on: en-US and pt-BR (1252), ja-JP (932).
+
+## Load: decision order (ENC-LOAD-1)
 
 On the first 128 KiB block (`blockSize = 128*1024 + 4`, `Buffer.cpp:56`):
 
@@ -45,71 +74,136 @@ On the first 128 KiB block (`blockSize = 128*1024 + 4`, `Buffer.cpp:56`):
 3. Else `Utf8_16_Read::determineEncoding` (`Utf8_16.cpp:222`): UTF-16 LE without BOM when the length
    is even, byte 0 ≠ 0, byte 1 = 0 and Windows `IsTextUnicode(IS_TEXT_UNICODE_STATISTICS)` agrees;
    otherwise `utf8_7bits_8bits()` (`Utf8_16.cpp:45`): any NUL → not UTF-8; valid UTF-8 sequences of
-   2–4 bytes → `uniUTF8_NoBOM`; only ASCII → `uni7Bit`; anything else → `uni8Bit`. UTF-16 BE without
-   BOM is never detected.
+   2–4 bytes → `uniUTF8_NoBOM`; only ASCII → `uni7Bit`; anything else → `uni8Bit`, then ENC-SYS-1.
+   UTF-16 BE without BOM is never detected.
 4. HTML/XML files: a declared `encoding="…"` or `<meta charset>` is applied before loading
-   (`NppIO.cpp:443`, `Notepad_plus.cpp:1187`).
+   (`NppIO.cpp:443`, `Notepad_plus.cpp:1188`). M2.
 
 Later blocks are converted with the same decision; a multibyte character split across blocks is
-carried into the next block (`incompleteMultibyteChar`, up to 8 bytes).
+carried into the next block (`incompleteMultibyteChar`, up to 8 bytes). Exception ENC-EX-1 covers the
+end of the file.
 
-macOS adaptation:
-- `IsTextUnicode` does not exist. ENC-LOAD-2: port its `IS_TEXT_UNICODE_STATISTICS` test as a
-  C++ function in NppCore with fixtures from the reference build on the four profiles.
-- "System ANSI code page" is a Tessera setting (default 1252), because macOS has no ACP. Every
-  reference profile's ACP is a fixture parameter.
+macOS adaptation: `IsTextUnicode` does not exist. ENC-LOAD-2: NppCore ports Wine 10.0's
+`RtlIsTextUnicode` statistics test (`dlls/ntdll/rtlstr.c`). That proves Wine fidelity, not Windows
+equivalence; fixtures from the reference build decide.
 
-Edge cases with fixtures: empty file (UTF-8 default per New Document settings); one byte; file
-ending mid-UTF-8 sequence; NUL inside otherwise valid UTF-8; UTF-16 LE odd length; a 128 KiB
-boundary inside a 4-byte character; a file of 200 MB (large-file mode, no styling).
+Edge cases with fixtures: empty file; one byte; file ending mid-sequence (UTF-8 and DBCS); NUL inside
+otherwise valid UTF-8; UTF-16 LE odd length; a 128 KiB boundary inside a 4-byte UTF-8 character, a
+UTF-16 surrogate pair and a DBCS character; a file of 200 MB (large-file mode, no styling).
 
 ## EOL (ENC-EOL-1)
 
 `getEOLFormatForm` (`Buffer.cpp:69`): the **first** line break in the file decides: CR LF →
-Windows, lone CR → Mac (classic), LF → Unix; none → the New Document default. Mixed files keep
-their bytes; Edit > EOL Conversion rewrites all of them. Detection runs on the converted UTF-8
-bytes for Unicode files and on raw bytes for code-page files.
+Windows, lone CR → Mac (classic), LF → Unix; none → the New Document default. Detection runs on the
+converted UTF-8 bytes for Unicode files and on raw bytes for code-page files. Mixed files keep their
+bytes; Edit > EOL Conversion rewrites all of them. The buffer's EOL type is also Scintilla's EOL mode
+(`SCI_SETEOLMODE`), so Enter inserts that break: set on creation, load, reload and conversion.
 
 ## Save (ENC-SAVE-1)
 
 `FileManager::saveBuffer` (`Buffer.cpp:1510–1746`) writes with `Utf8_16_Write` in the buffer's
-`UniMode` (adding the BOM it implies), converting from UTF-8 to `encoding` in 128 KiB chunks when a
-code page is set. Characters with no mapping in the target code page are replaced by the converter
-(lossy save); Notepad++ shows no warning.
+`UniMode` (adding the BOM it implies; `uniUTF8_NoBOM` is written as `uni8Bit`, a straight copy,
+`1573–1574`), converting from UTF-8 to `encoding` in 128 KiB chunks when a code page is set
+(`1623–1638`). Characters with no mapping are converted as `WideCharToMultiByte` with flags 0 does:
+best fit first, then the code page's default character (ENC-CP-1). Notepad++ shows no warning.
 
-macOS adaptation (exception, data safety): Notepad++ opens the target file and writes in place.
-Tessera writes to a temporary file in the same directory and replaces the original with
-`FileManager.replaceItemAt`, which keeps the original's permissions, extended attributes and
-creation date; a symlink is resolved and its target replaced. If the directory is not writable but
-the file is, Tessera falls back to an in-place write. Fixtures compare **bytes on disk** with the
-reference build for every UniMode and code page.
+Before writing, Notepad++ refuses with *not enough room* when the volume's free space is below the
+document length, crediting the existing file's size on a plain Save (`Buffer.cpp:1540–1560`).
+
+macOS adaptation (exception ENC-EX-3, data safety): Notepad++ truncates the target and writes in
+place. Tessera never does:
+
+1. Free-space check as above, without the credit: the original stays on disk until the replace.
+2. Create a temporary file in the target's directory with `O_CREAT | O_EXCL`, mode `0600`, write
+   the bytes, `fsync`.
+3. Replace the original with `FileManager.replaceItemAt`, which keeps the original's permissions,
+   extended attributes and creation date; a symlink is resolved and its target replaced. A new
+   file gets mode `0666 & ~umask`.
+4. If the directory does not accept a temporary file, the save fails with a typed error, the
+   original stays untouched, the buffer stays dirty, and the app offers Save As.
+
+What the replace does not keep, unlike an in-place write: the inode (other hard links keep the old
+bytes) and the owner, when the saving user is not the file's owner.
+
+## Reload (ENC-RELOAD-1)
+
+*File > Reload from Disk* on a dirty buffer asks "Are you sure you want to reload the current file
+and lose the changes made in Notepad++?" (`fileReload`, `NppIO.cpp:2426–2431`; `doReload`,
+`588–600`); No aborts. The reload starts from the buffer's own code page (`Buffer.cpp:1095`), so a
+chosen code page survives; uchardet runs only when the buffer has none. Afterwards the buffer is
+clean and in sync with the disk.
+
+Fixtures compare **bytes on disk** with the reference build for every UniMode and code page.
+
+## Code page tables (ENC-CP-1)
+
+`WcharMbcsConvertor` (upstream `MISC/Common/Common.cpp:396–600`) calls `MultiByteToWideChar` and
+`WideCharToMultiByte` with flags 0, and `MultiByteToWideChar` with `MB_ERR_INVALID_CHARS` to find a
+character cut at the end of a chunk (`430–447`). NppCore keeps those function bodies as upstream
+wrote them and implements the two Win32 calls (and `IsDBCSLeadByteEx`) over one table per code
+page, generated by `tools/` from pinned source files whose SHA-256 is recorded; CoreFoundation and
+ICU are not used for these code pages, and an unknown code page is an error, never a substitute.
+
+| Code pages | Source | Directions | Status |
+|---|---|---|---|
+| 874, 932, 936, 949, 950, 1250–1258 | Microsoft, unicode.org `MAPPINGS/VENDORS/MICSFT/WindowsBestFit/bestfit*.txt` | both, with best fit and `CPINFO` default characters | Microsoft data; verify on the oracle |
+| 437, 737, 775, 850, 852, 855, 857, 860–863, 865, 866, 869 | Microsoft, unicode.org `MICSFT/PC/CP*.TXT` | round trip, default `?` | best fit unverified |
+| 720 | Python `encodings/cp720.py` (generated on Windows by `genwincodec.py`) | round trip, default `?` | unverified |
+| 858 | 850 with `0xD5 ↔ U+20AC` | round trip, default `?` | unverified |
+| 28591–28599, 28603–28605 | unicode.org `MAPPINGS/ISO8859/8859-*.TXT` | round trip, default `?` | best fit unverified |
+| 20866, 21866 | unicode.org `VENDORS/MISC/KOI8-R.TXT`, `KOI8-U.TXT` | round trip, default `?` | unverified |
+| 10007 | unicode.org `VENDORS/APPLE/CYRILLIC.TXT` | round trip, default `?` | Windows' table may differ; unverified |
+| 51949 | 949 restricted to lead and trail bytes `A1–FE` | round trip, default `?` | unverified |
+
+Invalid or unassigned input bytes convert to the table's default Unicode character (`?`, or U+30FB
+for 932), and fail the `MB_ERR_INVALID_CHARS` call. DBCS lead bytes come from the `DBCSRANGE`
+sections. Assumption until the oracle runs: a lead byte followed by an invalid trail byte yields one
+default character and the trail byte is converted on its own.
+
+The oracle task: dump `MultiByteToWideChar` for every byte and lead/trail pair and
+`WideCharToMultiByte` for every BMP code point, flags 0, for all 46 code pages on the reference
+Windows build; every row above stays unverified until its dump matches.
 
 ## Encoding menu (ENC-MENU-1)
 
-- *Encode in …* (ANSI, UTF-8, UTF-8-BOM, UTF-16 BE/LE BOM): reinterprets the file's bytes.
-- *Convert to …*: converts the text, marks the buffer dirty.
-- *Character sets*: 46 code pages in 16 groups (`Notepad_plus.rc`, Encoding menu): ISO 8859-x,
-  Windows-125x, OEM 437/720/737/775/850/852/855/857/858/860–863/865/866/869, KOI8-R/U, Mac Cyrillic,
-  Big5, GB2312, Shift-JIS, EUC-KR, Windows 949, TIS-620. Each maps to an ICU or CFStringEncoding
-  converter in NppCore; a byte round-trip fixture per code page proves the mapping, and any code
-  page whose ICU table differs from Windows' is listed as an exception with its differing bytes.
+*Encode in …* (`NppCommands.cpp:2995–3101`), `um` = the chosen mode:
+
+- *Encode in ANSI* is disabled (ENC-SYS-1).
+- No code page on the buffer: if `um` differs from the current mode, set it; mark the buffer dirty
+  unless the choice is *UTF-8* on a `uni8Bit` buffer. The text is not touched, nothing is reloaded,
+  and dirty is never cleared (`3091–3098`).
+- A code page on the buffer (`3036–3089`):
+  1. Dirty: ask *Save Current Modification* ("You should save the current modification. All the
+     saved modifications cannot be undone. Continue?"); Yes saves and empties undo, No aborts.
+  2. Undo available: ask *Lose Undo Ability Warning* (same text); No aborts.
+  3. Clear the code page, set `um`, and reload from disk with uchardet off. The reload's detection
+     (BOM, then `determineEncoding`, then ENC-SYS-1) sets the final mode and code page.
+
+*Character sets* (`NppCommands.cpp:3103–3201`): the same two prompts (on an untitled buffer, Yes
+opens Save As); then, if the buffer is clean, set the code page, set `uniUTF8_NoBOM` and reload from
+disk with uchardet off (an untitled buffer just keeps the code page). A buffer still dirty after the
+prompts is left unchanged. The 46 code pages are in 16 groups as in `Notepad_plus.rc`.
+
+*Convert to …* (`NppCommands.cpp:3203–3430`): converts the text to the target mode and marks the
+buffer dirty; undo is emptied and the save point itself is marked dirty (`3421–3424`), so typing and
+undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is disabled (ENC-SYS-1).
 
 ## Documented exceptions (M1)
 
 - ENC-EX-1 — end of file inside a multibyte character (code-page files): upstream copies the carry
-  bytes from `data + blockSize - incomplete` even after a short final block (`Buffer.cpp:2352`) and
-  re-processes stale bytes. Tessera carries the real tail and converts a dangling remainder
-  leniently, so no bytes vanish or repeat. Fixture `ENC-EOF-01` records both outputs.
-- ENC-EX-2 — `Utf8_16_Write::convert()` reads one unit past its input (`Utf8_16.cpp:492–498`);
-  Notepad++ saves through `writeFile`, so the façade reproduces `writeFile`'s loop over the vendored
-  `Utf8_Iter` and `k_Boms`. Saved bytes equal `writeFile`'s.
-- Under review: "Encode in …" on a buffer with a code page. Upstream warns that undo is lost,
-  clears the code page and reloads with uchardet off, so the reload's BOM/UTF-8 scan decides the
-  mode (`NppCommands.cpp:3060–3088`); M1 keeps the chosen mode.
+  bytes from `data + blockSize - incomplete` even after a short final block (`Buffer.cpp:2351`) and
+  re-processes stale or uninitialised bytes, so its output is not deterministic. Tessera carries the
+  real tail and, at end of file, converts the dangling bytes once with the lenient (flags 0)
+  conversion, so no bytes vanish or repeat. Fixture `ENC-EOF-01`.
+- ENC-EX-3 — atomic save, never in place (ENC-SAVE-1).
 
-## Implementation plan for M1
+Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
+(`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
+`writeFile`'s loop over the vendored `Utf8_Iter` and `k_Boms`; saved bytes equal Notepad++'s.
 
-NppCore extracts `Utf8_16.cpp/.h` (Windows file I/O and `Parameters` dependency replaced by a
-byte-buffer interface), `uchardet/` (portable C++, compiled as-is), `EncodingMapper.cpp`, and
-`WcharMbcsConvertor` (replaced by ICU-backed conversion with the same signature). Each is a row in
+## Implementation
+
+NppCore vendors `Utf8_16.cpp/.h`, `uchardet/`, `EncodingMapper.cpp/.h`, `Utf8.h` and
+`NppConstants.h` unchanged, with compat shims for `Parameters.h`, `FileInterface.h`, `Common.h`
+(`WcharMbcsConvertor`, ENC-CP-1) and `IsTextUnicode`. Each is a row in
 [portability-ledger.csv](portability-ledger.csv).
