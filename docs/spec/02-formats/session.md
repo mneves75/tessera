@@ -1,0 +1,104 @@
+# 02 — `session.xml` and snapshot backups (M2)
+
+Owner of the format in Notepad++ v8.9.9: `NppParameters::getSessionFromXmlTree`
+(`Parameters.cpp:3416`, reader) and `NppParameters::writeSession` (`Parameters.cpp:4830`, writer).
+Snapshot payloads: `FileManager::backupCurrentBuffer` (`Buffer.cpp:1290–1400`). Every rule below is
+unverified until its fixture exists ([14-conformance.md](../14-conformance.md)).
+
+## Location
+
+`<settings>/session.xml`, never moved to the cloud folder. A named session saved through File >
+Save Session uses the same schema at a user-chosen path. Snapshot payloads live in
+`<settings>/backup/`.
+
+## Schema (as v8.9.9 writes it)
+
+```xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+  <Session activeView="0">
+    <mainView activeIndex="0">
+      <File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0"
+            offset="0" wrapCount="1" lang="C++" encoding="-1" userReadOnly="no"
+            filename="C:\src\a.cpp" backupFilePath="" originalFileLastModifTimestamp="0"
+            originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no"
+            mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1"
+            mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512"
+            mapWrapIndentMode="-1" mapIsWrap="no">
+        <Mark line="12" />
+        <Fold line="3" />
+      </File>
+    </mainView>
+    <subView activeIndex="0" />
+    <FileBrowser latestSelectedItem="…">
+      <root foldername="C:\src"><expanded path="C:\src\lib" /></root>
+    </FileBrowser>
+  </Session>
+</NotepadPlus>
+```
+
+Attribute order above is the writer's order (`Parameters.cpp:4868–4911`); Tessera writes the same
+order so files diff cleanly against Notepad++'s.
+
+| Attribute | Meaning | Rule |
+|---|---|---|
+| `activeView` | 0 main, 1 sub | |
+| `activeIndex` | active tab of that view | |
+| `firstVisibleLine`, `xOffset`, `scrollWidth`, `wrapCount` | per-view scroll state | restored on the view, not the buffer |
+| `startPos`, `endPos`, `selMode`, `offset` | selection in **byte** positions; `selMode` is Scintilla's `SC_SEL_*` | |
+| `lang` | language **name** as in `langs.xml` (UDL name for UDLs) | |
+| `encoding` | code page, `-1` = none (UniMode is re-detected on load) | |
+| `userReadOnly` | written as `isUserReadOnly && !isMonitoring` | a file in tail -f mode does not persist as read-only |
+| `filename` | full path, or the untitled name (`new 1`) | Windows paths kept verbatim when unresolvable ([windows-mapping.md](../windows-mapping.md)) |
+| `backupFilePath` | snapshot payload path, empty when clean | |
+| `originalFileLastModifTimestamp` / `…High` | FILETIME low/high 32 bits (100 ns since 1601-01-01 UTC) | converted to and from `Date`; fixture covers rounding |
+| `tabColourId` | -1 none, 0–4 tab colours 1–5 | |
+| `RTL`, `tabPinned` | yes/no | |
+| `untitleTabRenamed` | written only when an untitled tab was renamed (`yes`) | |
+| `map*` | Document Map position | written even when unused; preserved |
+| `Mark@line` | bookmarked lines (marker 20) | |
+| `Fold@line` | folded header lines | |
+
+Unknown attributes and elements are preserved on rewrite (semantic round-trip, [00-overview.md](../00-overview.md)).
+
+## Write procedure (SES-WRITE-1)
+
+1. If `session.xml` exists, copy it to `session.xml.inCaseOfCorruption.bak`
+   (`SESSION_BACKUP_EXT`, `Parameters.cpp:654`), clearing a read-only flag first.
+2. Write the new document.
+3. Reload it and parse it with the reader ("double checking", `Parameters.cpp:4965–4975`).
+4. If the write or the check failed and the backup exists: move the failed file to
+   `session.xml.fail2Load` and restore the backup (`ReplaceFile`, `Parameters.cpp:4986–4995`).
+
+macOS: step 2 writes to a temporary file and renames atomically; steps 1, 3 and 4 are kept so the
+same recovery files appear.
+
+## Read procedure (SES-READ-1)
+
+- A file that fails to parse falls back to `session.xml.inCaseOfCorruption.bak`.
+- Network paths are checked against `serverWhiteList.xml` (`NetworkPathsAlwaysAction` = `?` ask,
+  `!` never, `*` always). On macOS this applies to paths under `/Volumes/` that are network mounts.
+- Missing files are kept in the session when *KeepSessionAbsentFileEntries* is on.
+
+## Snapshot payloads (SES-SNAP-1)
+
+- Enabled when *Remember current session* and *Enable session snapshot and periodic backup* are on
+  and the app was not started with `-nosession` (`Parameters.h:870`). Period:
+  `snapshotBackupTiming`, default 7000 ms (`Parameters.h:873`).
+- Only modified buffers are written. The first write names the payload
+  `<settings>/backup/<file name>@<YYYY-MM-DD_HHMMSS local time>` (`Buffer.cpp:1313–1335`) and stores
+  that path in the buffer; later writes reuse it.
+- Payload bytes are the document written with the buffer's UniMode, except that `uniUTF8_NoBOM`
+  is written as `uni8Bit` so Scintilla's bytes are copied unconverted (`Buffer.cpp:1303–1304`).
+- On launch a buffer with `backupFilePath` loads from the payload, marked modified, and keeps the
+  original `filename`. If the original file's timestamp is newer than
+  `originalFileLastModifTimestamp`, Tessera keeps both and asks (rule from
+  [01-architecture.md](../01-architecture.md): recovery never overwrites a file on disk).
+- Saving or closing a buffer without saving deletes its payload.
+
+## Fixtures to capture (M2)
+
+`SES-01` a two-view session with a clone, bookmarks, folds and a renamed untitled tab;
+`SES-02` crash with two dirty buffers, relaunch; `SES-03` original changed on disk after the crash;
+`SES-04` corrupt `session.xml` with a valid backup; `SES-05` FILETIME conversion at 1601, 1970,
+2038 and 2100 boundaries; `SES-06` payload bytes for each UniMode.
