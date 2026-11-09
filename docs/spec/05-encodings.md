@@ -105,7 +105,7 @@ bytes; Edit > EOL Conversion rewrites all of them. The buffer's EOL type is also
 `UniMode` (adding the BOM it implies; `uniUTF8_NoBOM` is written as `uni8Bit`, a straight copy,
 `1573–1574`), converting from UTF-8 to `encoding` in 128 KiB chunks when a code page is set
 (`1623–1638`). Characters with no mapping are converted as `WideCharToMultiByte` with flags 0 does:
-best fit first, then the code page's default character (ENC-CP-1). Notepad++ shows no warning.
+best fit first, then the code page's default character (ENC-CP-1). Notepad++ shows no warning. Tessera warns first unless `warnOnLossySave` is off (MAC-SAVE-1, an exception); the bytes are the same.
 
 Before writing, Notepad++ refuses with *not enough room* when the volume's free space is below the
 document length, crediting the existing file's size on a plain Save (`Buffer.cpp:1540–1560`).

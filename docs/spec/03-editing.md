@@ -94,6 +94,9 @@ one dirty buffer the prompt adds *Yes to all* / *No to all* (`fileCloseAll`, `Np
 
 ## External change detection (VIEW-EXT-1)
 
+Tessera-only exceptions that touch this section and VIEW-CLOSE-1: the save-time question of
+MAC-SAVE-2 and the rescue copy of MAC-RESCUE-1 ([12-macos-integration.md](12-macos-integration.md)).
+
 `Buffer::checkFileState` (`Buffer.cpp:430–602`):
 
 - Untitled buffers and buffers in monitoring (tail -f) mode are never checked.

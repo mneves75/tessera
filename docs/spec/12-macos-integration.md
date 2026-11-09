@@ -3,8 +3,8 @@
 Rules in this chapter are **Tessera-only**: Notepad++ has no counterpart, so they cite no upstream
 source. Each one names the practice it follows in BBEdit 16.1 (read from its installed bundle on
 2026-11-09, never launched) and the fixture that proves it. None changes a Notepad++ format or a
-behavior path Notepad++ defines. Where a practice would do that, it is listed under "Awaiting the
-owner" and is not a requirement.
+behavior path Notepad++ defines, except the three under "Safety additions", which the owner
+accepted as exceptions.
 
 ## Adopted
 
@@ -121,17 +121,62 @@ BBEdit carries `com.apple.security.cs.disable-library-validation` to load third-
 modules under the hardened runtime. Tessera's plugin chapter must state the same entitlement, or
 choose out-of-process plugins instead.
 
-## Awaiting the owner
+## Safety additions (owner decision, 2026-11-09)
 
-These follow BBEdit but add or change behavior Notepad++ defines, so they are not requirements.
+These add a prompt or a copy that Notepad++ does not have. The owner accepted them as exceptions
+to parity. Each is governed by a Tessera-only setting (MAC-PREF-1); with the setting off, behavior
+is exactly Notepad++'s. They are recorded as exceptions in the chapters they touch.
 
-| # | BBEdit practice | Effect on Notepad++ parity | Recommendation |
-|---|---|---|---|
-| 1 | Warn before a save that loses characters ("Unmappable character(s) detected", offer UTF-8 or cancel) | Notepad++ saves silently (ENC-SAVE-1). A warning adds a prompt; "Save Anyway" writes the same bytes | Adopt, with a setting to turn it off |
-| 2 | Ask before saving over a file that changed on disk | Notepad++ overwrites when detection is off or the reload question was answered No | Adopt, with the same setting |
-| 3 | Keep the text of a discarded untitled document for 7 days (`RescueDiscardedUntitledDocuments`) | Notepad++ discards. The copy would live outside `backup/` and `session.xml` | Adopt in M7, default on |
-| 4 | Closing the window does not quit; Quit is separate | VIEW-WIN-1 follows Notepad++: closing the window quits | Keep Notepad++'s rule |
-| 5 | Watch files continuously (`WatchDocumentsOnDisk`) | VIEW-EXT-1 checks on activation by timestamp, as Notepad++ does | Keep Notepad++'s rule |
+### MAC-SAVE-1 — Warn before a save that loses characters
+
+BBEdit warns when text cannot be represented in the target encoding and offers UTF-8 or cancel
+("Unmappable character(s) detected"). Notepad++ saves silently (ENC-SAVE-1).
+
+- Setting `warnOnLossySave`, default on. Before a save to a code page (ENC-SAVE-1), Tessera checks
+  whether converting the document to that code page and back gives the same text.
+- If not, it asks, naming the encoding, the number of affected characters and the first one with
+  its line: "Save Anyway" / "Save as UTF-8" / "Cancel" (default).
+- "Save Anyway" writes exactly the bytes ENC-CP-1 defines. "Save as UTF-8" runs *Convert to UTF-8*
+  and then saves. "Cancel" leaves the file untouched and the buffer dirty.
+- Snapshot payloads (VIEW-SNAP-1) and session writes never ask.
+- Fixture MAC-11: U+0100 in a 932 buffer asks; "Save Anyway" writes `?`; with the setting off no
+  question appears and the bytes are the same.
+
+### MAC-SAVE-2 — Ask before saving over a file that changed on disk
+
+BBEdit warns at save time when the file "may have been changed on disk by another application".
+Notepad++ overwrites when its detection is off or the reload question was answered No
+(VIEW-EXT-1).
+
+- Setting `confirmOverwriteChangedFile`, default on. At Save, if the file's last-write time differs
+  from the one the buffer stored at load, reload or its last save, ask "Overwrite" / "Cancel"
+  (default), naming the file.
+- "Overwrite" proceeds with ENC-EX-3's save. "Cancel" leaves the file and the buffer as they are.
+- Save As to another path never asks. A missing file is not a change (VIEW-EXT-1 handles deletion).
+- Fixture MAC-12: answer No to the reload question, then Save → the question; Cancel leaves the
+  on-disk bytes intact.
+
+### MAC-RESCUE-1 — Keep discarded untitled text for a while (M7)
+
+BBEdit keeps the contents of an untitled document closed with "Don't Save" for 7 days
+(`RescueDiscardedUntitledDocuments`, `RescuedDocumentsCleanupInterval`). Notepad++ discards it.
+
+- Settings `rescueDiscardedUntitled` (default on) and `rescuedDocumentsDays` (default 7, 1–365).
+- When the user answers No for a non-empty untitled buffer, its text is written to
+  `<settings>/rescued/` before the close completes. That folder is outside `backup/` and is never
+  named in `session.xml`, so Notepad++ never sees it. VIEW-CLOSE-1's payload deletion is unchanged.
+- At launch, files older than the limit are deleted. File > Rescued Documents lists the rest;
+  opening one creates a dirty untitled buffer and removes the file when that buffer is saved or
+  discarded.
+- Fixture MAC-13: after the close, `session.xml` has no entry for the buffer and the rescued file
+  holds its text; a file dated 8 days back is gone after launch.
+
+## Decided against (owner decision, 2026-11-09)
+
+- Closing the window quits the app, as VIEW-WIN-1 says and Notepad++ does. BBEdit keeps running
+  with no window; Tessera has one workspace window, so there would be nothing to show.
+- External changes are detected on activation by timestamp (VIEW-EXT-1), as Notepad++ does, not by
+  a continuous watcher as BBEdit does.
 
 ## Not adopted
 
