@@ -20,4 +20,4 @@ writes back. Rows gain fixture ids when their milestone lands.
 | ANSI code page | System code page decides ANSI decoding (`Buffer.cpp:2303–2340`) | — | System code page is UTF-8 (ADR 0006); the default code page follows the macOS preferred language with Windows' locale defaults (ENC-SYS-1) | — | M1 |
 | Windows-125x / OEM code pages | Encoding menu, 46 code pages | — | Table-driven `MultiByteToWideChar`/`WideCharToMultiByte` from Microsoft's published tables where they exist (ENC-CP-1), each with a byte round-trip fixture | — | M1 |
 | Fonts | Windows font names in stylers | Missing fonts fall back to the system monospaced font; name preserved | — | Original name written back | M4 |
-| File associations | Preferences > File Association (registry) | — | `CFBundleDocumentTypes` + "Open With" | — | M9 |
+| File associations | Preferences > File Association (registry) | — | `CFBundleDocumentTypes` with rank Alternate + "Open With" (MAC-DOC-1); no association page | — | M1 |
