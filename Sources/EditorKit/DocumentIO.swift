@@ -162,9 +162,10 @@ public enum DocumentIO {
 		// the umask applies exactly as it would to `open(path, O_CREAT, 0666)` and nothing has to
 		// read or change the process umask.
 		if exists {
-			let temporary = try createTemporaryFile(in: directory)
+			// The temporary file is written as it is created, through the descriptor that created it:
+			// the save path never reopens a path for writing.
+			let temporary = try writeTemporaryFile(bytes, in: directory)
 			do {
-				try writeAll(bytes, to: temporary)
 				if let replace {
 					try replace(target, temporary)
 				} else {
@@ -197,7 +198,7 @@ public enum DocumentIO {
 	/// what a plain create would do — writes every byte, fsyncs and closes. A failure removes the
 	/// partial file: there was no original to keep.
 	private static func writeNewFile(_ bytes: Data, to url: URL) throws {
-		let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o666)
+		let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o666)
 		guard descriptor >= 0 else {
 			let reason = String(cString: strerror(errno))
 			if errno == EACCES || errno == EPERM || errno == EROFS {
@@ -206,84 +207,97 @@ public enum DocumentIO {
 			throw DocumentIOError.writeFailed(path: url.path, reason: reason)
 		}
 
-		var failure: DocumentIOError?
-		bytes.withUnsafeBytes { rawBuffer in
-			var offset = 0
-			while offset < rawBuffer.count {
-				let written = write(
-					descriptor, rawBuffer.baseAddress!.advanced(by: offset), rawBuffer.count - offset)
-				if written <= 0 {
-					failure = DocumentIOError.writeFailed(
-						path: url.path, reason: String(cString: strerror(errno)))
-					break
-				}
-				offset += written
+		do {
+			try writeAll(bytes, toDescriptor: descriptor, path: url.path)
+			guard fsync(descriptor) == 0 else {
+				throw DocumentIOError.writeFailed(
+					path: url.path, reason: String(cString: strerror(errno)))
 			}
-		}
-		if failure == nil, fsync(descriptor) != 0 {
-			failure = DocumentIOError.writeFailed(
-				path: url.path, reason: String(cString: strerror(errno)))
-		}
-		close(descriptor)
-		if let failure {
+		} catch {
+			close(descriptor)
 			unlink(url.path)
-			throw failure
+			throw error
+		}
+
+		if close(descriptor) != 0 {
+			let reason = String(cString: strerror(errno))
+			unlink(url.path)
+			throw DocumentIOError.writeFailed(path: url.path, reason: reason)
 		}
 	}
+
 
 	// MARK: - The temporary file
 
-	/// Creates the file a save writes into, with mode `0600` and `O_CREAT | O_EXCL`, so the bytes are
-	/// unreadable to anyone else until the replace makes them the document (ENC-EX-3).
-	public static func createTemporaryFile(in directory: URL) throws -> URL {
-		try createTemporaryFile(named: ".tessera-\(UUID().uuidString).tmp", in: directory)
+	/// Creates the file a save writes into and writes it through that same descriptor.
+	///
+	/// `O_CREAT | O_EXCL` on a name of its own, `O_NOFOLLOW` so a symlink planted at that name cannot
+	/// redirect the bytes, `O_CLOEXEC` so a child process cannot inherit it, and mode `0600` so nobody
+	/// else can read the document before it becomes the file. The bytes, `fsync` and `close` all go
+	/// through the descriptor that created it; the URL is returned only once the bytes are durable.
+	/// Nothing in the save path opens an existing path for writing.
+	public static func writeTemporaryFile(_ bytes: Data, in directory: URL) throws -> URL {
+		try writeTemporaryFile(bytes, named: ".tessera-\(UUID().uuidString).tmp", in: directory)
 	}
 
-	/// The same, for a caller that names the file (and for the test that proves `O_EXCL` refuses an
-	/// existing name).
-	public static func createTemporaryFile(named name: String, in directory: URL) throws -> URL {
+	/// The same, for a caller that names the file (and for the tests that prove the mode, `O_EXCL`
+	/// and `O_NOFOLLOW`).
+	public static func writeTemporaryFile(_ bytes: Data, named name: String, in directory: URL) throws -> URL {
 		let url = directory.appendingPathComponent(name)
-		let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+		let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
 		guard descriptor >= 0 else {
-			if errno == EEXIST {
+			if errno == EEXIST || errno == ELOOP {
 				throw DocumentIOError.writeFailed(
 					path: url.path, reason: "the temporary file already exists")
 			}
 			throw DocumentIOError.directoryNotWritable(path: directory.path)
 		}
-		// open() masks the mode with the umask; the file must be exactly 0600.
-		_ = fchmod(descriptor, 0o600)
-		close(descriptor)
+
+		do {
+			// open() masks the mode with the umask; the file must be exactly 0600.
+			guard fchmod(descriptor, 0o600) == 0 else {
+				throw DocumentIOError.writeFailed(
+					path: url.path, reason: String(cString: strerror(errno)))
+			}
+			try writeAll(bytes, toDescriptor: descriptor, path: url.path)
+			guard fsync(descriptor) == 0 else {
+				throw DocumentIOError.writeFailed(
+					path: url.path, reason: String(cString: strerror(errno)))
+			}
+		} catch {
+			close(descriptor)
+			unlink(url.path)
+			throw error
+		}
+
+		if close(descriptor) != 0 {
+			let reason = String(cString: strerror(errno))
+			unlink(url.path)
+			throw DocumentIOError.writeFailed(path: url.path, reason: reason)
+		}
 		return url
 	}
 
-	/// Writes every byte, then fsyncs and closes, so a crash cannot leave a short file behind.
-	public static func writeAll(_ bytes: Data, to url: URL) throws {
-		let descriptor = open(url.path, O_WRONLY | O_TRUNC)
-		guard descriptor >= 0 else {
-			throw DocumentIOError.writeFailed(path: url.path, reason: String(cString: strerror(errno)))
-		}
-
-		var failure: DocumentIOError?
-		bytes.withUnsafeBytes { rawBuffer in
+	/// Writes every byte of `bytes` to `descriptor`, retrying the interrupted writes. A zero or
+	/// negative result is a failure: the caller fsyncs, closes and cleans up.
+	private static func writeAll(_ bytes: Data, toDescriptor descriptor: Int32, path: String) throws {
+		try bytes.withUnsafeBytes { rawBuffer in
 			var offset = 0
 			while offset < rawBuffer.count {
-				let written = write(descriptor, rawBuffer.baseAddress!.advanced(by: offset), rawBuffer.count - offset)
-				if written <= 0 {
-					failure = DocumentIOError.writeFailed(
-						path: url.path, reason: String(cString: strerror(errno)))
-					break
+				let written = write(
+					descriptor, rawBuffer.baseAddress!.advanced(by: offset), rawBuffer.count - offset)
+				if written < 0 {
+					if errno == EINTR {
+						continue
+					}
+					throw DocumentIOError.writeFailed(
+						path: path, reason: String(cString: strerror(errno)))
+				}
+				guard written > 0 else {
+					throw DocumentIOError.writeFailed(path: path, reason: "the write returned 0")
 				}
 				offset += written
 			}
-		}
-		if fsync(descriptor) != 0, failure == nil {
-			failure = DocumentIOError.writeFailed(
-				path: url.path, reason: String(cString: strerror(errno)))
-		}
-		close(descriptor)
-		if let failure {
-			throw failure
 		}
 	}
 

@@ -554,13 +554,15 @@ struct EncodingTests {
 	}
 
 	@Test func temporaryFileIsCreatedWithMode0600() throws {
-		// The bytes must not be readable by anyone else while the save writes them.
+		// The bytes must not be readable by anyone else while the save writes them, and they are
+		// written through the descriptor that created the file.
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 
-		let temporary = try DocumentIO.createTemporaryFile(in: directory)
+		let temporary = try DocumentIO.writeTemporaryFile(Self.data("bytes\n"), in: directory)
 		let attributes = try FileManager.default.attributesOfItem(atPath: temporary.path)
 		#expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+		#expect(try Data(contentsOf: temporary) == Self.data("bytes\n"))
 		try FileManager.default.removeItem(at: temporary)
 	}
 
@@ -569,11 +571,53 @@ struct EncodingTests {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 
-		let first = try DocumentIO.createTemporaryFile(named: "probe.tmp", in: directory)
+		let first = try DocumentIO.writeTemporaryFile(Self.data("first\n"), named: "probe.tmp", in: directory)
 		#expect(throws: DocumentIOError.self) {
-			try DocumentIO.createTemporaryFile(named: "probe.tmp", in: directory)
+			try DocumentIO.writeTemporaryFile(Self.data("second\n"), named: "probe.tmp", in: directory)
 		}
+		#expect(try Data(contentsOf: first) == Self.data("first\n"))
 		try FileManager.default.removeItem(at: first)
+	}
+
+	@Test func aSymlinkPlantedAtTheTemporaryNameIsRefused() throws {
+		// O_CREAT | O_EXCL | O_NOFOLLOW: a symlink sitting at the name the save is about to use makes
+		// the creation fail, and the symlink's target keeps its bytes.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let victim = try write(Self.data("victim\n"), to: "victim.txt", in: directory)
+		let planted = directory.appendingPathComponent("planted.tmp")
+		try FileManager.default.createSymbolicLink(at: planted, withDestinationURL: victim)
+
+		#expect(throws: DocumentIOError.self) {
+			try DocumentIO.writeTemporaryFile(
+				Self.data("document bytes\n"), named: "planted.tmp", in: directory)
+		}
+
+		#expect(try Data(contentsOf: victim) == Self.data("victim\n"))
+		#expect(
+			try FileManager.default.destinationOfSymbolicLink(atPath: planted.path) == victim.path)
+	}
+
+	@Test func aSaveLeavesNoTemporaryFileBehind() throws {
+		// The temporary file is replaced into place (or removed when the replacement fails): no
+		// .tessera-*.tmp may survive either path.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("original\n"), to: "document.txt", in: directory)
+
+		try DocumentIO.save(
+			documentBytes: Self.data("saved\n"), uniMode: .utf8NoBOM, codePage: -1, to: url)
+		#expect(try Data(contentsOf: url) == Self.data("saved\n"))
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["document.txt"])
+
+		struct ReplaceRefused: Error {}
+		#expect(throws: (any Error).self) {
+			try DocumentIO.save(
+				documentBytes: Self.data("replacement\n"), uniMode: .utf8NoBOM, codePage: -1, to: url,
+				replace: { _, _ in throw ReplaceRefused() })
+		}
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["document.txt"])
+		#expect(try Data(contentsOf: url) == Self.data("saved\n"))
 	}
 
 	@Test func saveRefusesWhenTheVolumeHasNoRoom() throws {
