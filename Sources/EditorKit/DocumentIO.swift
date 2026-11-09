@@ -11,8 +11,6 @@ public struct LoadedDocument: Sendable {
 	/// What `getEOLFormatForm` saw; `unknown` when the file has no line break, and the buffer then
 	/// takes the new-document default (Buffer.cpp:246-252).
 	public let detectedEOL: EOLType
-	/// The Scintilla code page: 65001 for a converted document, the ANSI code page for raw bytes.
-	public let scintillaCodePage: Int
 	public let fileSize: Int64
 	public let isReadOnly: Bool
 
@@ -25,7 +23,12 @@ public struct LoadedDocument: Sendable {
 /// File-level failures. Every one of them leaves the original file untouched.
 public enum DocumentIOError: Error, Equatable, LocalizedError {
 	case notReadable(path: String, reason: String)
+	/// The file exists and its permissions refuse a write.
 	case notWritable(path: String)
+	/// `volumeAvailableCapacityForImportantUsage` is below the bytes to write (ENC-SAVE-1).
+	case notEnoughRoom(path: String, needed: Int64, available: Int64)
+	/// The temporary file could not be created beside the target; the app offers Save As.
+	case directoryNotWritable(path: String)
 	case encodingFailed(reason: String)
 	case writeFailed(path: String, reason: String)
 
@@ -35,6 +38,10 @@ public enum DocumentIOError: Error, Equatable, LocalizedError {
 			"“\(path)” could not be read: \(reason)"
 		case let .notWritable(path):
 			"“\(path)” cannot be saved: the file is read-only."
+		case let .notEnoughRoom(path, needed, available):
+			"“\(path)” cannot be saved: \(needed) bytes are needed and \(available) are free."
+		case let .directoryNotWritable(path):
+			"“\(path)” cannot be saved: the folder does not allow a temporary file."
 		case let .encodingFailed(reason):
 			"The text could not be encoded: \(reason)"
 		case let .writeFailed(path, reason):
@@ -44,7 +51,7 @@ public enum DocumentIOError: Error, Equatable, LocalizedError {
 }
 
 /// Reads and writes documents through NppCore, with Notepad++'s encoding decisions and Tessera's
-/// safe replacement (docs/spec/05-encodings.md, ENC-LOAD-1 and ENC-SAVE-1).
+/// atomic replacement (docs/spec/05-encodings.md, ENC-LOAD-1, ENC-SAVE-1 and ENC-EX-3).
 @MainActor
 public enum DocumentIO {
 	// MARK: - Load
@@ -75,7 +82,6 @@ public enum DocumentIO {
 			codePage: result.codePage,
 			hasBOM: result.hasBOM,
 			detectedEOL: EOLType(result.eol),
-			scintillaCodePage: result.scintillaCodePage,
 			fileSize: Int64(data.count),
 			isReadOnly: !FileManager.default.isWritableFile(atPath: url.resolvingSymlinksInPath().path))
 	}
@@ -96,20 +102,31 @@ public enum DocumentIO {
 		}
 	}
 
+	/// How the finished temporary file replaces the original. The default is
+	/// `FileManager.replaceItemAt`; a test injects a failing one to reach that error path.
+	public typealias ReplaceOperation = (URL, URL) throws -> Void
+
 	/// Encodes the document and replaces the file on disk.
 	///
-	/// Notepad++ truncates and rewrites the file in place. Tessera writes a temporary file beside it
-	/// and swaps it in, because a crash mid-write must not destroy the original (05-encodings.md,
-	/// "macOS adaptation"). `replaceItemAt` keeps the original's permissions, extended attributes and
-	/// creation date; a symlink is resolved so the target is replaced and the link survives.
+	/// Notepad++ truncates and rewrites the target. Tessera never does (ENC-EX-3): it checks the
+	/// volume's free space without crediting the existing file, writes a `0600` temporary file beside
+	/// the target with `O_CREAT | O_EXCL`, fsyncs it, and only then swaps it in with
+	/// `replaceItemAt`, which keeps the original's permissions, extended attributes and creation
+	/// date. A symlink is resolved so the target is replaced and the link survives.
 	public static func save(
-		documentBytes: Data, uniMode: UniMode, codePage: Int, to url: URL
+		documentBytes: Data, uniMode: UniMode, codePage: Int, to url: URL,
+		replace: ReplaceOperation? = nil
 	) throws {
 		let bytes = try fileBytes(documentBytes: documentBytes, uniMode: uniMode, codePage: codePage)
-		try writeAtomically(bytes, to: url)
+		try writeAtomically(bytes, to: url, replace: replace)
 	}
 
-	public static func writeAtomically(_ bytes: Data, to url: URL) throws {
+	/// Replaces `url` with `bytes`. `availableCapacity` exists so the free-space refusal is testable;
+	/// the app leaves it nil and the volume answers.
+	public static func writeAtomically(
+		_ bytes: Data, to url: URL, availableCapacity: Int64? = nil,
+		replace: ReplaceOperation? = nil
+	) throws {
 		let fileManager = FileManager.default
 		// The link itself is never written: its target is, so a symlinked file keeps its link.
 		let target = url.resolvingSymlinksInPath()
@@ -119,41 +136,111 @@ public enum DocumentIO {
 		guard !exists || fileManager.isWritableFile(atPath: target.path) else {
 			throw DocumentIOError.notWritable(path: target.path)
 		}
-
-		// A read-only directory cannot receive a temporary file; writing through the file is the
-		// only route, and it is safe here because the file itself is writable.
-		guard fileManager.isWritableFile(atPath: directory.path) else {
-			try writeInPlace(bytes, to: target)
-			return
+		var isDirectory: ObjCBool = false
+		if exists, FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
+			isDirectory.boolValue
+		{
+			// replaceItemAt would swap an (empty) directory for the file and lose it.
+			throw DocumentIOError.notWritable(path: target.path)
 		}
 
-		let temporary = directory.appendingPathComponent(
-			".\(target.lastPathComponent).\(UUID().uuidString).tessera")
+		let capacity = try availableCapacity ?? freeCapacity(of: directory)
+		guard capacity >= Int64(bytes.count) else {
+			throw DocumentIOError.notEnoughRoom(
+				path: target.path, needed: Int64(bytes.count), available: capacity)
+		}
+
+		let temporary = try createTemporaryFile(in: directory)
 		do {
-			try bytes.write(to: temporary, options: [])
+			try writeAll(bytes, to: temporary)
 			if exists {
-				_ = try fileManager.replaceItemAt(target, withItemAt: temporary)
+				if let replace {
+					try replace(target, temporary)
+				} else {
+					_ = try fileManager.replaceItemAt(target, withItemAt: temporary)
+				}
 			} else {
 				try fileManager.moveItem(at: temporary, to: target)
+				// A new file gets what a plain open(path, O_CREAT) would have given it.
+				chmod(target.path, 0o666 & ~Self.processUmask)
 			}
 		} catch {
 			try? fileManager.removeItem(at: temporary)
+			if error is DocumentIOError {
+				throw error
+			}
 			throw DocumentIOError.writeFailed(
 				path: target.path, reason: (error as NSError).localizedDescription)
 		}
 	}
 
-	/// Overwrites the file without a temporary file: keeps the inode, so permissions, attributes and
-	/// the creation date survive, which is what makes it the fallback for a read-only directory.
-	private static func writeInPlace(_ bytes: Data, to target: URL) throws {
-		do {
-			let handle = try FileHandle(forWritingTo: target)
-			defer { try? handle.close() }
-			try handle.truncate(atOffset: 0)
-			try handle.write(contentsOf: bytes)
-		} catch {
-			throw DocumentIOError.writeFailed(
-				path: target.path, reason: (error as NSError).localizedDescription)
+	/// `volumeAvailableCapacityForImportantUsage`: what the volume can really give this process.
+	private static func freeCapacity(of directory: URL) throws -> Int64 {
+		let values = try? directory.resourceValues(
+			forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+		return Int64(values?.volumeAvailableCapacityForImportantUsage ?? 0)
+	}
+
+	/// The mode a new file gets: `0666 & ~umask`.
+	private static let processUmask: mode_t = {
+		let mask = Darwin.umask(0)
+		_ = Darwin.umask(mask)
+		return mask
+	}()
+
+	// MARK: - The temporary file
+
+	/// Creates the file a save writes into, with mode `0600` and `O_CREAT | O_EXCL`, so the bytes are
+	/// unreadable to anyone else until the replace makes them the document (ENC-EX-3).
+	public static func createTemporaryFile(in directory: URL) throws -> URL {
+		try createTemporaryFile(named: ".tessera-\(UUID().uuidString).tmp", in: directory)
+	}
+
+	/// The same, for a caller that names the file (and for the test that proves `O_EXCL` refuses an
+	/// existing name).
+	public static func createTemporaryFile(named name: String, in directory: URL) throws -> URL {
+		let url = directory.appendingPathComponent(name)
+		let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+		guard descriptor >= 0 else {
+			if errno == EEXIST {
+				throw DocumentIOError.writeFailed(
+					path: url.path, reason: "the temporary file already exists")
+			}
+			throw DocumentIOError.directoryNotWritable(path: directory.path)
+		}
+		// open() masks the mode with the umask; the file must be exactly 0600.
+		_ = fchmod(descriptor, 0o600)
+		close(descriptor)
+		return url
+	}
+
+	/// Writes every byte, then fsyncs and closes, so a crash cannot leave a short file behind.
+	public static func writeAll(_ bytes: Data, to url: URL) throws {
+		let descriptor = open(url.path, O_WRONLY | O_TRUNC)
+		guard descriptor >= 0 else {
+			throw DocumentIOError.writeFailed(path: url.path, reason: String(cString: strerror(errno)))
+		}
+
+		var failure: DocumentIOError?
+		bytes.withUnsafeBytes { rawBuffer in
+			var offset = 0
+			while offset < rawBuffer.count {
+				let written = write(descriptor, rawBuffer.baseAddress!.advanced(by: offset), rawBuffer.count - offset)
+				if written <= 0 {
+					failure = DocumentIOError.writeFailed(
+						path: url.path, reason: String(cString: strerror(errno)))
+					break
+				}
+				offset += written
+			}
+		}
+		if fsync(descriptor) != 0, failure == nil {
+			failure = DocumentIOError.writeFailed(
+				path: url.path, reason: String(cString: strerror(errno)))
+		}
+		close(descriptor)
+		if let failure {
+			throw failure
 		}
 	}
 

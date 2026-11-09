@@ -32,6 +32,10 @@ public:
 	const wchar_t* char2wchar(const char* mbcs2Convert, size_t codepage, int lenMbcs = -1, int* pLenWc = nullptr, int* pBytesNotProcessed = NULL);
 	const wchar_t* char2wchar(const char* mbcs2Convert, size_t codepage, intptr_t* mstart, intptr_t* mend, int mbcsLen = 0);
 	size_t getSizeW() const { return _wideCharStr.size(); }
+
+	/// Whether this build can convert through `codepage` at all. ENC-CP-1 forbids substituting a
+	/// different table, so an unsupported code page is a caller-visible error, not a conversion.
+	static bool isCodePageSupported(size_t codepage);
 	const char* wchar2char(const wchar_t* wcharStr2Convert, size_t codepage, int lenWc = -1, int* pLenMbcs = nullptr);
 	const char* wchar2char(const wchar_t* wcharStr2Convert, size_t codepage, intptr_t* mstart, intptr_t* mend, int wcharLenIn = 0, int* lenOut = nullptr);
 	size_t getSizeA() const { return _multiByteStr.size(); }

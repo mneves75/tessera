@@ -11,9 +11,13 @@ import NppCore
 public final class Workspace {
 	public private(set) var buffers: [Buffer] = []
 
-	/// Notepad++'s load settings: auto-detection on, and Tessera's ANSI code page (miscOS has no
-	/// ACP), both configurable later by Preferences (M7).
-	public var loadOptions = NPCLoadOptions()
+	/// Notepad++'s load settings: auto-detection on, and the default code page the first macOS
+	/// preferred language implies (ENC-SYS-1). Preferences override both in M7.
+	public var loadOptions: NPCLoadOptions = {
+		let options = NPCLoadOptions()
+		options.defaultCodePage = DefaultCodePage.current
+		return options
+	}()
 
 	/// The buffer the frontmost window shows, when the caller supplies it (menus do).
 	public static let untitledPrefix = "new "

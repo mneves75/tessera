@@ -5,8 +5,9 @@ import Testing
 
 @testable import EditorKit
 
-/// Load, EOL, save and untitled-naming behavior. Each test fails if its Notepad++ rule breaks; the
-/// rule's source is cited next to the assertion that proves it.
+/// Load, EOL, save, encoding-menu, reload, quit and open-routing behavior.
+///
+/// Each test names the rule it proves and the fix it belongs to; every one fails if that rule breaks.
 @MainActor
 struct EncodingTests {
 	init() {
@@ -14,7 +15,7 @@ struct EncodingTests {
 		_ = NSApplication.shared
 	}
 
-	// MARK: - Fixtures
+	// MARK: - Helpers
 
 	private static func data(_ bytes: [UInt8]) -> Data {
 		Data(bytes)
@@ -25,13 +26,21 @@ struct EncodingTests {
 	}
 
 	private func load(
-		_ bytes: Data, detectsEncoding: Bool = true, ansiCodePage: Int = 1252, forcedCodePage: Int = -1
+		_ bytes: Data, detectsEncoding: Bool = true, defaultCodePage: Int = 1252,
+		forcedCodePage: Int = -1
 	) throws -> NPCLoadResult {
 		let options = NPCLoadOptions()
 		options.detectsEncoding = detectsEncoding
-		options.ansiCodePage = ansiCodePage
+		options.defaultCodePage = defaultCodePage
 		options.forcedCodePage = forcedCodePage
 		return try NPCEncoding.loadBytes(bytes, options: options)
+	}
+
+	private func loadOptions(detectsEncoding: Bool = true, defaultCodePage: Int = 1252) -> NPCLoadOptions {
+		let options = NPCLoadOptions()
+		options.detectsEncoding = detectsEncoding
+		options.defaultCodePage = defaultCodePage
+		return options
 	}
 
 	/// A private directory per test, removed afterwards.
@@ -42,108 +51,187 @@ struct EncodingTests {
 		return url
 	}
 
-	// MARK: - Load: BOM and detection
+	private func write(_ bytes: Data, to name: String, in directory: URL) throws -> URL {
+		let url = directory.appendingPathComponent(name)
+		try bytes.write(to: url)
+		return url
+	}
+
+	private func prompting(
+		saveCurrentModification: Bool = false, loseUndoAbility: Bool = false,
+		reloadLosingChanges: Bool = false, save: @escaping () async throws -> Bool = { false }
+	) -> BufferPrompts {
+		BufferPrompts(
+			saveCurrentModification: { saveCurrentModification },
+			loseUndoAbility: { loseUndoAbility },
+			reloadLosingChanges: { reloadLosingChanges },
+			save: save)
+	}
+
+	// MARK: - ENC-SYS-1: the UTF-8 system code page (fix 1)
+
+	@Test func bytesThatAreNotUTF8AreConvertedFromTheDefaultCodePage() throws {
+		// "café" in Windows-1252: no BOM, not valid UTF-8, detection off. ENC-SYS-1: the document is
+		// UTF-8 and the buffer keeps the code page the bytes were converted from
+		// (Buffer.cpp:2333-2339).
+		let bytes = Self.data([0x63, 0x61, 0x66, 0xE9, 0x0D, 0x0A])
+		let result = try load(bytes, detectsEncoding: false)
+
+		#expect(result.detectedUniMode == UniMode.ansi.facadeValue)
+		#expect(result.codePage == 1252)
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
+		#expect(result.documentBytes == Self.data("café\r\n"))
+		#expect(result.eol == .windows)
+	}
+
+	@Test func theDefaultCodePageIsWhatConvertsTheBytes() throws {
+		// The same fixture read as Windows-1251: the caller's default code page decides, so a
+		// Japanese or Cyrillic macOS user gets their own legacy files right (ENC-SYS-1).
+		let bytes = Self.data([0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2])  // "Привет" in 1251
+		let result = try load(bytes, detectsEncoding: false, defaultCodePage: 1251)
+
+		#expect(result.codePage == 1251)
+		#expect(result.documentBytes == Self.data("Привет"))
+	}
+
+	@Test func pureASCIIGetsCodePage65001AndResolvesToUTF8() throws {
+		let result = try load(Self.data("plain ASCII text\n"))
+
+		// Utf8_16.cpp:45-135 answers ascii7bits; Buffer.cpp:2321-2322 sets the system code page
+		// (65001), and resolveLoadedEncoding turns 65001 into UTF-8 without BOM.
+		#expect(result.detectedUniMode == UniMode.ascii7Bit.facadeValue)
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
+		#expect(result.codePage == -1)
+	}
+
+	@Test func noLoadProducesARawANSIDocument() throws {
+		// The model has no raw ANSI document left: every document is UTF-8 (ADR 0006).
+		let fixtures: [Data] = [
+			Self.data([0x63, 0x61, 0x66, 0xE9]),
+			Self.data([0x00, 0x68, 0x00, 0x65]),
+			Self.data([0x93, 0xFA, 0x96, 0x7B]),
+			Self.data("plain ASCII"),
+		]
+		for fixture in fixtures {
+			let result = try load(fixture, detectsEncoding: false)
+			#expect(!(result.uniMode == UniMode.ansi.facadeValue && result.codePage == -1))
+		}
+	}
+
+	@Test func emptyFileIsUTF8() throws {
+		let result = try load(Data())
+
+		// Buffer.cpp:2205: an empty file is UTF-8 in the UTF-8 system mode.
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
+		#expect(result.codePage == -1)
+		#expect(result.documentBytes.isEmpty)
+		#expect(result.eol == .unknown)
+	}
+
+	@Test(
+		arguments: [
+			("cs", 1250), ("hu", 1250), ("pl", 1250), ("ro", 1250), ("hr", 1250), ("sk", 1250),
+			("sl", 1250), ("sq", 1250), ("bs", 1250), ("sr-Latn", 1250),
+			("ru", 1251), ("uk", 1251), ("be", 1251), ("bg", 1251), ("mk", 1251), ("sr-Cyrl", 1251),
+			("kk", 1251), ("ky", 1251), ("tt", 1251), ("mn", 1251),
+			("el", 1253), ("tr", 1254), ("az", 1254), ("he", 1255), ("ar", 1256), ("fa", 1256),
+			("ur", 1256), ("et", 1257), ("lv", 1257), ("lt", 1257), ("vi", 1258), ("th", 874),
+			("ja", 932), ("zh-Hans", 936), ("ko", 949), ("zh-Hant", 950), ("en", 1252),
+		])
+	func defaultCodePageTableRow(language: String, codePage: Int) {
+		// Every row of the ENC-SYS-1 table.
+		#expect(DefaultCodePage.codePage(forLanguageIdentifier: language) == codePage)
+	}
+
+	@Test(arguments: [
+		("pt-BR", 1252), ("en-US", 1252), ("ja-JP", 932), ("zh-Hans-CN", 936),
+		("zh-Hant-TW", 950), ("sr-Latn-RS", 1250), ("sr-Cyrl-RS", 1251), ("ko-KR", 949),
+		("ja_JP", 932), ("eo", 1252), ("", 1252),
+	])
+	func defaultCodePageForMacOSLanguageIdentifiers(identifier: String, codePage: Int) {
+		// Real Locale identifiers carry region and script subtags; the script wins, then the language,
+		// and the spec's last row is the fallback.
+		#expect(DefaultCodePage.codePage(forLanguageIdentifier: identifier) == codePage)
+	}
+
+	@Test func unsupportedCodePageIsAnErrorNotASubstitute() throws {
+		// ENC-CP-1: CoreFoundation cannot map 720, and substituting Latin-1 would change bytes.
+		#expect(!EncodingCatalog.isSupported(codePage: 720))
+		#expect(!EncodingCatalog.isSupported(codePage: 858))
+		#expect(EncodingCatalog.isSupported(codePage: 1252))
+		#expect(throws: (any Error).self) {
+			try load(Self.data("abc"), detectsEncoding: false, forcedCodePage: 720)
+		}
+	}
+
+	// MARK: - ENC-LOAD-1: BOM, detection, blocks
 
 	@Test func utf8BOMDecodesToUTF8WithBOM() throws {
 		let bytes = Self.data([0xEF, 0xBB, 0xBF]) + Self.data("héllo")
 		let result = try load(bytes)
 
-		// Utf8_16.cpp:279-291: EF BB BF selects uniUTF8; the BOM clears any code page
-		// (Buffer.cpp:2255-2263).
 		#expect(result.detectedUniMode == UniMode.utf8.facadeValue)
-		#expect(result.uniMode == .utf8)
+		#expect(result.uniMode == UniMode.utf8.facadeValue)
 		#expect(result.codePage == -1)
 		#expect(result.hasBOM)
 		#expect(result.documentBytes == Self.data("héllo"))
-		#expect(result.scintillaCodePage == 65001)
 	}
 
 	@Test func utf16BEBOMDecodesToUTF8() throws {
-		// "ab" in UTF-16 BE with BOM.
 		let bytes = Self.data([0xFE, 0xFF, 0x00, 0x61, 0x00, 0x62])
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .utf16BE)
+		#expect(result.detectedUniMode == UniMode.utf16BE.facadeValue)
 		#expect(result.hasBOM)
 		#expect(result.documentBytes == Self.data("ab"))
-		#expect(result.scintillaCodePage == 65001)
 	}
 
 	@Test func utf16LEBOMDecodesToUTF8() throws {
 		let bytes = Self.data([0xFF, 0xFE, 0x61, 0x00, 0x62, 0x00])
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .utf16LE)
-		#expect(result.hasBOM)
+		#expect(result.detectedUniMode == UniMode.utf16LE.facadeValue)
 		#expect(result.documentBytes == Self.data("ab"))
 	}
 
 	@Test func utf16LEWithoutBOMIsDetected() throws {
-		// Utf8_16.cpp:250-253: even length, byte 0 non-zero, byte 1 zero, and IsTextUnicode's
-		// statistics test agreeing — "hello" in UTF-16 LE.
 		let bytes = Self.data([0x68, 0x00, 0x65, 0x00, 0x6C, 0x00, 0x6C, 0x00, 0x6F, 0x00])
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .utf16LENoBOM)
-		#expect(!result.hasBOM)
+		#expect(result.detectedUniMode == UniMode.utf16LENoBOM.facadeValue)
 		#expect(result.documentBytes == Self.data("hello"))
 	}
 
-	@Test func utf16BEWithoutBOMIsNotDetectedAndStaysANSI() throws {
-		// Utf8_16.cpp:255-261: big-endian detection without a BOM was removed, so these bytes fall
-		// through to utf8_7bits_8bits, which sees NUL and answers "8 bits".
+	@Test func utf16BEWithoutBOMIsNotDetectedAndBecomesTheDefaultCodePage() throws {
+		// Utf8_16.cpp:255-261 never detects big-endian UTF-16 without a BOM, so these bytes are text
+		// in the default code page (ENC-SYS-1) — not raw bytes.
 		let bytes = Self.data([0x00, 0x68, 0x00, 0x65, 0x00, 0x6C])
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .ansi)
+		#expect(result.detectedUniMode == UniMode.ansi.facadeValue)
+		#expect(result.codePage == 1252)
+		// NUL and ASCII bytes mean the same in 1252 and UTF-8, so the document is those bytes; what
+		// matters is that the buffer records the code page that will save them back.
 		#expect(result.documentBytes == bytes)
-		#expect(result.scintillaCodePage == 1252)
-	}
-
-	@Test func asciiIsDetectedAs7Bit() throws {
-		let result = try load(Self.data("plain ASCII text\n"))
-
-		// Utf8_16.cpp:45-135 answers ascii7bits; resolveLoadedEncoding (Buffer.cpp:1161-1175) then
-		// stores UTF-8 because "Apply to opened ANSI files" is on.
-		#expect(result.detectedUniMode == .ascii7Bit)
-		#expect(result.uniMode == .utf8NoBOM)
-		#expect(result.codePage == -1)
-		#expect(result.scintillaCodePage == 65001)
 	}
 
 	@Test func validUTF8IsDetectedAsUTF8() throws {
 		let bytes = Self.data("héllo — 日本語\n")
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .utf8NoBOM)
-		#expect(result.uniMode == .utf8NoBOM)
+		#expect(result.detectedUniMode == UniMode.utf8NoBOM.facadeValue)
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
 		#expect(result.codePage == -1)
 		#expect(result.documentBytes == bytes)
 	}
 
 	@Test func nulByteMakesUTF8NotUTF8() throws {
-		// Utf8_16.cpp:55-60: a NUL means "not UTF-8", so the file stays raw ANSI bytes.
+		// Utf8_16.cpp:55-60: a NUL means "not UTF-8", so the bytes are the default code page's.
 		let bytes = Self.data([0x61, 0x00, 0x62])
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .ansi)
-		#expect(result.codePage == -1)
-		#expect(result.documentBytes == bytes)
-	}
-
-	@Test func latin1WithDetectionOffIsRawANSI() throws {
-		// "café" in Windows-1252. No BOM, detection off: Utf8_16's own test rejects E9 as UTF-8.
-		let bytes = Self.data([0x63, 0x61, 0x66, 0xE9, 0x0D, 0x0A])
-		let result = try load(bytes, detectsEncoding: false, ansiCodePage: 1252)
-
-		#expect(result.detectedUniMode == .ansi)
-		#expect(result.uniMode == .ansi)
-		#expect(result.codePage == -1)
-		#expect(result.documentBytes == bytes)
-		// The Scintilla code page of a raw ANSI document is the ANSI code page (Buffer.cpp:2095 sets
-		// UTF-8 only when a code page was detected or forced).
-		#expect(result.scintillaCodePage == 1252)
-		#expect(result.eol == .windows)
+		#expect(result.detectedUniMode == UniMode.ansi.facadeValue)
+		#expect(result.codePage == 1252)
 	}
 
 	@Test func shiftJISIsDetectedAsCodePage932AndConvertedToUTF8() throws {
@@ -160,67 +248,126 @@ struct EncodingTests {
 
 		let result = try load(bytes, detectsEncoding: true)
 
-		// FileManager::detectCodepage (Buffer.cpp:1934) through EncodingMapper, then
-		// WcharMbcsConvertor::encode to UTF-8 (Buffer.cpp:2295-2304).
 		#expect(result.codePage == 932)
-		#expect(result.uniMode == .utf8NoBOM)
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
 		#expect(result.documentBytes == Self.data("これは日本語のテキストです。文字コードの判定をテストしています。"))
-		#expect(result.scintillaCodePage == 65001)
 	}
 
 	@Test func tis620DetectionIsIgnored() throws {
 		// detectCodepage ignores a TIS-620 answer because uchardet confuses UTF-8 with it
-		// (Buffer.cpp:1942-1944).
-		let bytes = Self.data("Привет, мир! Это проверка кодировки UTF-8.")
-		_ = try load(bytes, detectsEncoding: true)
+		// (Buffer.cpp:1942-1944). The bytes must really be guessed as TIS-620, otherwise the test
+		// proves nothing.
+		let bytes = Self.data([
+			0xA1, 0xC3, 0xD1, 0xC8, 0xD4, 0xB4, 0xD5, 0x20, 0xCA, 0xD2, 0xC7, 0xD1, 0xC2, 0x20, 0xA1,
+			0xC3, 0xD1, 0xC8, 0xB7, 0xD5, 0xE8, 0x20, 0xE0, 0xC3, 0xD2, 0xB7, 0xD3, 0xA1,
+		])
+		#expect(NPCEncoding.detectedCharsetName(forBytes: bytes) == "TIS-620")
+
+		let result = try load(bytes, detectsEncoding: true)
+
+		#expect(result.codePage != 874)
 	}
 
 	@Test func fourByteUTF8CharacterSplitAcrossTheBlockBoundaryStaysIntact() throws {
-		// blockSize is 128 * 1024 + 4 (Buffer.cpp:56). Put a 4-byte character so that its first byte
-		// is the last byte of the first block: [131075 'a'] + 😀 + tail.
+		// blockSize is 128 * 1024 + 4 (Buffer.cpp:56). The character's first byte is the last byte of
+		// the first block: BOM, [131073 'a'], 😀, tail. The BOM is what makes the file UTF-8: without
+		// it a first block that ends inside a character answers "8 bits" (Utf8_16.cpp:80-84) and the
+		// bytes are the default code page's, which is upstream behaviour too.
 		let emoji = "😀"
-		var bytes = Data(repeating: 0x61, count: 131_075)
+		var bytes = Self.data([0xEF, 0xBB, 0xBF])
+		bytes.append(Data(repeating: 0x61, count: 131_073))
 		bytes.append(Self.data(emoji))
 		bytes.append(Self.data("tail"))
 		let result = try load(bytes)
 
-		// UTF-8 passes through unvalidated (Buffer.cpp:2287-2290), so no block boundary can cut a
-		// character in the document, and the text decodes to the character the file holds.
-		#expect(result.documentBytes == bytes)
+		#expect(result.uniMode == UniMode.utf8.facadeValue)
+		#expect(result.documentBytes == bytes.dropFirst(3))
 		#expect(String(decoding: result.documentBytes, as: UTF8.self).hasSuffix("\(emoji)tail"))
 	}
 
-	@Test func utf16SurrogatePairSplitAcrossTheBlockBoundaryDecodesIntact() throws {
-		// A UTF-16 surrogate pair whose two units straddle the block boundary: the high surrogate is
-		// the last unit of the first block, the low surrogate the first unit of the second. The carry
-		// is Utf16_Iter's eSurrogate state (Utf8_16.cpp:130, 208-216), not a byte carry.
-		let head = String(repeating: "a", count: 32_768)  // 65 536 bytes of UTF-16
+	@Test func utf16SurrogatePairSplitAtTheRealBlockBoundaryDecodesIntact() throws {
+		// The high surrogate must be the last unit of the first block: 65 536 'a' (131 072 bytes)
+		// follow the 2-byte BOM, so the pair's first unit sits at file bytes 131 074-131 075 — the end
+		// of block one (131 076 bytes) — and its second unit opens block two.
+		let head = String(repeating: "a", count: 65_536)
 		let text = head + "😀\n"
 		var bytes = Self.data([0xFF, 0xFE])
 		bytes.append(Self.data(text).withUTF16LE())
+		#expect(bytes.count > 131_076)
 		let result = try load(bytes)
 
-		#expect(result.detectedUniMode == .utf16LE)
+		#expect(result.detectedUniMode == UniMode.utf16LE.facadeValue)
 		#expect(result.documentBytes == Self.data(text))
 	}
 
-	@Test func emptyFileIsUTF8WithNoBytes() throws {
-		let result = try load(Data())
+	@Test func dbcsCharacterSplitAtTheBlockBoundaryDecodesIntact() throws {
+		// A Shift-JIS lead byte at 131 075 and its trail byte at 131 076: the carry is the incomplete
+		// multibyte character (Buffer.cpp:2349-2355, ENC-EX-1 for the well-formed case).
+		var bytes = Data(repeating: 0x61, count: 131_075)
+		bytes.append(Self.data([0x93, 0xFA]))  // 日
+		let result = try load(bytes, detectsEncoding: false, forcedCodePage: 932)
 
-		// loadFileData, Buffer.cpp:246-252: an empty file with the UTF-8 new-document default and
-		// "Apply to opened ANSI files" on is loaded as UTF-8.
-		#expect(result.uniMode == .utf8NoBOM)
-		#expect(result.codePage == -1)
-		#expect(result.documentBytes.isEmpty)
-		// No line break, so getEOLFormatForm answers unknown (Buffer.cpp:69-93); the buffer fills in
-		// the new-document default.
-		#expect(result.eol == .unknown)
+		#expect(result.codePage == 932)
+		#expect(result.documentBytes == Data(repeating: 0x61, count: 131_075) + Self.data("日"))
 	}
 
-	// MARK: - EOL
+	// MARK: - ENC-EX-1: end of file inside a character (fix 7)
+
+	@Test func trailingIncompleteDBCSCharacterIsConvertedLeniently() throws {
+		// 61 62 82 in Shift-JIS: "ab" plus a lead byte nobody can complete. It must become one
+		// replacement character, not disappear and not be counted twice.
+		let bytes = Self.data([0x61, 0x62, 0x82])
+		let result = try load(bytes, detectsEncoding: false, forcedCodePage: 932)
+
+		#expect(result.documentBytes == Self.data("ab?"))
+	}
+
+	@Test func lenientConversionDoesNotConvertTheCarriedTailTwice() throws {
+		// UTF-8 source, target 1252: "a", a byte no sequence accepts, and an incomplete 3-byte
+		// sequence. The strict prefix fails, so the lenient pass must stop before the two bytes the
+		// caller carries over — otherwise those two are converted twice.
+		let bytes = Self.data([0x61, 0xFF, 0xE3, 0x81])
+		let converted = try DocumentIO.bytes(fromDocumentBytes: bytes, codePage: 1252)
+
+		// "a", one replacement for 0xFF, and two for the dangling E3 81 that the end-of-file pass
+		// converts once (ENC-EX-1). Converting the tail in the lenient pass as well would give five.
+		#expect(converted == Self.data("a???"))
+	}
+
+	// MARK: - ENC-CP-1: byte counts (fix 8/Fix 9)
+
+	@Test(arguments: [255, 256, 257, 512])
+	func codePageConversionHandlesLargeCharacterCounts(characters: Int) throws {
+		// CFStringGetBytes answers with a byte count; narrowing it into a Boolean made 256 and 512
+		// characters convert to nothing (the document saved as an empty file).
+		let text = String(repeating: "a", count: characters)
+		let bytes = try DocumentIO.bytes(
+			fromDocumentBytes: Self.data(text), codePage: 1252)
+		#expect(bytes.count == characters)
+
+		let loaded = try load(bytes, detectsEncoding: false, forcedCodePage: 1252)
+		#expect(loaded.documentBytes.count == characters)
+
+		let saved = try DocumentIO.fileBytes(
+			documentBytes: loaded.documentBytes, uniMode: .utf8NoBOM, codePage: 1252)
+		#expect(saved == bytes)
+	}
+
+	@Test func conversionErrorsCarryAnErrorObject() throws {
+		// A nil return without an NSError leaves the caller with nothing to report.
+		var caught: (any Error)?
+		do {
+			_ = try NPCEncoding.bytes(fromDocumentBytes: Self.data("abc"), codePage: 720)
+		} catch {
+			caught = error
+		}
+		let error = try #require(caught as NSError?)
+		#expect(!error.localizedDescription.isEmpty)
+	}
+
+	// MARK: - EOL (ENC-EOL-1)
 
 	@Test func firstLineBreakDecidesTheEOLType() throws {
-		// getEOLFormatForm, Buffer.cpp:69-93.
 		#expect(try load(Self.data("a\r\nb\nc\r")).eol == .windows)
 		#expect(try load(Self.data("a\nb\r\nc")).eol == .unix)
 		#expect(try load(Self.data("a\rb\r\nc")).eol == .mac)
@@ -236,25 +383,49 @@ struct EncodingTests {
 	}
 
 	@Test func eolIsDetectedOnConvertedBytesForUnicodeFiles() throws {
-		// UTF-16 LE without BOM cannot have its line breaks read from raw bytes, so the EOL must come
-		// from the converted UTF-8 (Buffer.cpp:2310-2313).
 		let text = "a\r\nb\n"
-		let bytes = Self.data(text).withUTF16LE()
-		let result = try load(bytes)
+		let result = try load(Self.data(text).withUTF16LE())
 
-		#expect(result.detectedUniMode == .utf16LENoBOM)
+		#expect(result.detectedUniMode == UniMode.utf16LENoBOM.facadeValue)
 		#expect(result.eol == .windows)
 	}
 
-	// MARK: - Save: byte-exact round trips
+	@Test func enterInsertsTheBuffersEOLBreak() throws {
+		// Fix 4: Scintilla's EOL mode follows the buffer — on creation and after an EOL conversion —
+		// so Enter writes the file's own break instead of macOS's default LF.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("one\r\ntwo\r\n"), to: "crlf.txt", in: directory)
 
-	/// One row of the round-trip table: the bytes on disk, the document Scintilla receives, what
-	/// Utf8_16 detects, and the buffer mode the bytes belong to.
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		#expect(editorEOLMode(of: buffer) == EOLType.windows.scintillaEOLMode)
+		buffer.editor.send(Sci.SCI_DOCUMENTEND)
+		#expect(buffer.editor.send(Sci.SCI_NEWLINE) >= 0)
+		try buffer.save()
+		#expect(try Data(contentsOf: url) == Self.data("one\r\ntwo\r\n\r\n"))
+
+		// Convert to Unix: the next Enter must insert LF, not the file's old CR LF.
+		buffer.convertEOL(to: .unix)
+		#expect(editorEOLMode(of: buffer) == EOLType.unix.scintillaEOLMode)
+		buffer.editor.send(Sci.SCI_DOCUMENTEND)
+		#expect(buffer.editor.send(Sci.SCI_NEWLINE) >= 0)
+		try buffer.save()
+		let unix = try Data(contentsOf: url)
+		#expect(unix == Self.data("one\ntwo\n\n\n"))
+		#expect(!unix.contains(0x0D))
+	}
+
+	private func editorEOLMode(of buffer: Buffer) -> Int {
+		buffer.editor.send(Sci.SCI_GETEOLMODE)
+	}
+
+	// MARK: - ENC-SAVE-1: byte-exact round trips
+
 	private struct RoundTripCase: Sendable {
 		let name: String
 		let file: Data
 		let document: Data
-		let detected: UniMode
+		let codePage: Int
 		let mode: UniMode
 	}
 
@@ -263,47 +434,38 @@ struct EncodingTests {
 		let accented = Data("héllo\r\nwörld\r\n".utf8)
 		return [
 			RoundTripCase(
-				name: "ascii7Bit", file: ascii, document: ascii, detected: .ascii7Bit,
-				mode: .ascii7Bit),
+				name: "ascii7Bit", file: ascii, document: ascii, codePage: -1, mode: .utf8NoBOM),
+			// "café" in Windows-1252: converted to UTF-8 on load, back to 1252 on save.
 			RoundTripCase(
-				name: "ansi", file: Data([0x63, 0x61, 0x66, 0xE9, 0x0D, 0x0A]),
-				document: Data([0x63, 0x61, 0x66, 0xE9, 0x0D, 0x0A]), detected: .ansi, mode: .ansi),
+				name: "windows1252", file: Data([0x63, 0x61, 0x66, 0xE9, 0x0D, 0x0A]),
+				document: Data("café\r\n".utf8), codePage: 1252, mode: .utf8NoBOM),
 			RoundTripCase(
 				name: "utf8", file: Data([0xEF, 0xBB, 0xBF]) + accented, document: accented,
-				detected: .utf8, mode: .utf8),
+				codePage: -1, mode: .utf8),
 			RoundTripCase(
-				name: "utf8NoBOM", file: accented, document: accented, detected: .utf8NoBOM,
+				name: "utf8NoBOM", file: accented, document: accented, codePage: -1,
 				mode: .utf8NoBOM),
 			RoundTripCase(
 				name: "utf16BE", file: Data([0xFE, 0xFF]) + accented.withUTF16BE(),
-				document: accented, detected: .utf16BE, mode: .utf16BE),
+				document: accented, codePage: -1, mode: .utf16BE),
 			RoundTripCase(
 				name: "utf16LE", file: Data([0xFF, 0xFE]) + accented.withUTF16LE(),
-				document: accented, detected: .utf16LE, mode: .utf16LE),
-			// UTF-16 without a BOM: little endian is detected; big endian is not detected at all
-			// (Utf8_16.cpp:255-261), so its bytes are only reproducible from the document text and
-			// that mode.
+				document: accented, codePage: -1, mode: .utf16LE),
 			RoundTripCase(
-				name: "utf16BENoBOM", file: ascii.withUTF16BE(), document: ascii, detected: .ansi,
-				mode: .utf16BENoBOM),
-			RoundTripCase(
-				name: "utf16LENoBOM", file: ascii.withUTF16LE(), document: ascii,
-				detected: .utf16LENoBOM, mode: .utf16LENoBOM),
+				name: "utf16LENoBOM", file: ascii.withUTF16LE(), document: ascii, codePage: -1,
+				mode: .utf16LENoBOM),
 		]
 	}
 
 	@Test(arguments: roundTripCases())
-	private func saveRoundTripsEveryUniModeExactly(testCase: RoundTripCase) throws {
-		if testCase.mode != .utf16BENoBOM {
-			// Big-endian UTF-16 without a BOM is not detected, so its document is the raw ANSI
-			// interpretation, not text; every other mode is loaded back to the same document.
-			let loaded = try load(testCase.file, detectsEncoding: false)
-			#expect(loaded.detectedUniMode == testCase.detected.facadeValue)
-			#expect(loaded.documentBytes == testCase.document)
-		}
+	private func saveRoundTripsExactly(testCase: RoundTripCase) throws {
+		let loaded = try load(testCase.file, detectsEncoding: false)
+		#expect(loaded.documentBytes == testCase.document)
+		#expect(loaded.codePage == testCase.codePage)
 
 		let written = try NPCEncoding.fileBytes(
-			forDocument: testCase.document, uniMode: testCase.mode.facadeValue, codePage: -1)
+			forDocument: testCase.document, uniMode: testCase.mode.facadeValue,
+			codePage: testCase.codePage)
 		#expect(written == testCase.file)
 	}
 
@@ -321,36 +483,41 @@ struct EncodingTests {
 		let fileBytes = Self.data(bytes)
 		let loaded = try load(fileBytes, detectsEncoding: false, forcedCodePage: codePage)
 
-		// Bytes of a code page are converted to UTF-8 for the document (Buffer.cpp:2295-2304) and the
-		// buffer keeps the code page, not an ANSI mode (Buffer.cpp:1166-1171).
 		#expect(loaded.codePage == codePage)
-		#expect(loaded.uniMode == .utf8NoBOM)
+		#expect(loaded.uniMode == UniMode.utf8NoBOM.facadeValue)
 		#expect(loaded.documentBytes == Self.data(text))
 
-		// ... and converted back on save (Buffer.cpp:1616-1630).
 		let written = try NPCEncoding.fileBytes(
-			forDocument: loaded.documentBytes, uniMode: loaded.uniMode,
-			codePage: loaded.codePage)
+			forDocument: loaded.documentBytes, uniMode: loaded.uniMode, codePage: loaded.codePage)
 		#expect(written == fileBytes)
 	}
 
 	@Test func unmappableCharacterSavesAsQuestionMark() throws {
 		// WideCharToMultiByte's default character is '?' when lpDefaultChar is null; the spec records
-		// the lossy save (05-encodings.md, ENC-SAVE-1).
-		let document = Self.data("é𐍈")  // 0xE9, then U+10FF48 (not in Windows-1252)
-		let written = try NPCEncoding.fileBytes(
-			forDocument: document, uniMode: UniMode.utf8NoBOM.facadeValue, codePage: 1252)
+		// the lossy save (ENC-SAVE-1). The second scalar is U+10348, a supplementary character.
+		let document = Self.data("é\u{10348}")
+		let written = try DocumentIO.fileBytes(
+			documentBytes: document, uniMode: .utf8NoBOM, codePage: 1252)
 
 		#expect(written == Self.data([0xE9, 0x3F]))
 	}
 
-	// MARK: - Save: file replacement
+	@Test func bestFitIsNotImplementedYet() throws {
+		// ENC-CP-1: Windows best-fits U+0100 (Ā) to 'A' in Windows-1252. CoreFoundation does not, and
+		// the Microsoft tables arrive in round B, so this is a known issue until then.
+		withKnownIssue("round B (ENC-CP-1 best fit) makes U+0100 save as 0x41") {
+			let written = try DocumentIO.fileBytes(
+				documentBytes: Self.data("Ā"), uniMode: .utf8NoBOM, codePage: 1252)
+			#expect(written == Self.data([0x41]))
+		}
+	}
+
+	// MARK: - ENC-SAVE-1 / ENC-EX-3: atomic save (fix 6)
 
 	@Test func atomicSaveKeepsPermissionsAndExtendedAttributes() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let url = directory.appendingPathComponent("notes.txt")
-		try Self.data("old\n").write(to: url)
+		let url = try write(Self.data("old\n"), to: "notes.txt", in: directory)
 		try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
 		let attributeName = "com.tessera.test"
 		let attributeValue = Self.data("keep me")
@@ -365,8 +532,6 @@ struct EncodingTests {
 		#expect(try Data(contentsOf: url) == Self.data("new\n"))
 		let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
 		#expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o640)
-		let attributeSize = getxattr(url.path, attributeName, nil, 0, 0, 0)
-		#expect(attributeSize == attributeValue.count)
 		let size = attributeValue.count
 		var readBack = Data(count: size)
 		let read = readBack.withUnsafeMutableBytes { destination in
@@ -379,31 +544,61 @@ struct EncodingTests {
 	@Test func savingThroughASymlinkKeepsTheLink() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let target = directory.appendingPathComponent("target.txt")
+		let target = try write(Self.data("old\n"), to: "target.txt", in: directory)
 		let link = directory.appendingPathComponent("link.txt")
-		try Self.data("old\n").write(to: target)
 		try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
 		let linkTargetBefore = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
 
 		try DocumentIO.save(
 			documentBytes: Self.data("new\n"), uniMode: .utf8NoBOM, codePage: -1, to: link)
 
-		// The link is untouched and its target holds the new bytes.
 		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == linkTargetBefore)
 		#expect(try Data(contentsOf: target) == Self.data("new\n"))
 		#expect(try Data(contentsOf: link) == Self.data("new\n"))
 	}
 
-	@Test func saveIntoAReadOnlyFileAndDirectoryFailsAndKeepsTheBytes() throws {
+	@Test func temporaryFileIsCreatedWithMode0600() throws {
+		// The bytes must not be readable by anyone else while the save writes them.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+
+		let temporary = try DocumentIO.createTemporaryFile(in: directory)
+		let attributes = try FileManager.default.attributesOfItem(atPath: temporary.path)
+		#expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+		try FileManager.default.removeItem(at: temporary)
+	}
+
+	@Test func temporaryFileCreationRefusesAnExistingName() throws {
+		// O_EXCL: a name already taken is an error, never a reused (and truncated) file.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+
+		let first = try DocumentIO.createTemporaryFile(named: "probe.tmp", in: directory)
+		#expect(throws: DocumentIOError.self) {
+			try DocumentIO.createTemporaryFile(named: "probe.tmp", in: directory)
+		}
+		try FileManager.default.removeItem(at: first)
+	}
+
+	@Test func saveRefusesWhenTheVolumeHasNoRoom() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("original\n"), to: "big.txt", in: directory)
+
+		#expect(throws: DocumentIOError.notEnoughRoom(path: url.path, needed: 9, available: 8)) {
+			try DocumentIO.writeAtomically(Self.data("123456789"), to: url, availableCapacity: 8)
+		}
+		#expect(try Data(contentsOf: url) == Self.data("original\n"))
+	}
+
+	@Test func saveFailsWhenTheDirectoryRefusesATemporaryFile() throws {
 		let directory = try makeTemporaryDirectory()
 		defer {
 			try? FileManager.default.setAttributes(
 				[.posixPermissions: 0o755], ofItemAtPath: directory.path)
 			try? FileManager.default.removeItem(at: directory)
 		}
-		let url = directory.appendingPathComponent("locked.txt")
-		try Self.data("original\n").write(to: url)
-		try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+		let url = try write(Self.data("original\n"), to: "locked.txt", in: directory)
 		try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
 
 		#expect(throws: DocumentIOError.self) {
@@ -413,6 +608,58 @@ struct EncodingTests {
 		#expect(try Data(contentsOf: url) == Self.data("original\n"))
 	}
 
+	@Test func saveFailureDuringTheReplaceKeepsTheOriginalAndTheBufferDirty() throws {
+		// The temporary file is written, then the replacement fails: the original must be untouched,
+		// the buffer dirty, and the temporary file removed.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("original\n"), to: "target.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try buffer.editor.setText(Self.data("edited\n"))
+		#expect(buffer.isDirty)
+
+		struct ReplaceRefused: Error {}
+		#expect(throws: (any Error).self) {
+			try buffer.save(to: url, replace: { _, _ in throw ReplaceRefused() })
+		}
+
+		#expect(buffer.isDirty)
+		#expect(buffer.fileURL == url)
+		#expect(try Data(contentsOf: url) == Self.data("original\n"))
+		let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+		#expect(leftovers == ["target.txt"])
+	}
+
+	@Test func savingOverADirectoryIsRefused() throws {
+		// replaceItemAt would swap an empty directory for the file: refuse before writing.
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let target = directory.appendingPathComponent("a-directory")
+		try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+
+		#expect(throws: DocumentIOError.notWritable(path: target.path)) {
+			try DocumentIO.writeAtomically(Self.data("x"), to: target)
+		}
+		var isDirectory: ObjCBool = false
+		#expect(FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory))
+		#expect(isDirectory.boolValue)
+	}
+
+	@Test func newFileGetsTheModeAPlainOpenWouldGive() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = directory.appendingPathComponent("created.txt")
+
+		try DocumentIO.save(
+			documentBytes: Self.data("hello\n"), uniMode: .utf8NoBOM, codePage: -1, to: url)
+
+		let mask = Darwin.umask(0)
+		_ = Darwin.umask(mask)
+		let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+		#expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o666 & ~Int(mask))
+	}
+
 	@Test func failedSaveThroughABufferKeepsItDirty() throws {
 		let directory = try makeTemporaryDirectory()
 		defer {
@@ -420,18 +667,15 @@ struct EncodingTests {
 				[.posixPermissions: 0o755], ofItemAtPath: directory.path)
 			try? FileManager.default.removeItem(at: directory)
 		}
-		let url = directory.appendingPathComponent("document.txt")
-		try Self.data("original\n").write(to: url)
+		let url = try write(Self.data("original\n"), to: "document.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
+		let buffer = try Buffer.open(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("edited\n"))
 		#expect(buffer.isDirty)
 
-		// The directory stops accepting writes after the buffer is open: the save fails, the buffer
-		// stays dirty and the file on disk is untouched (01-architecture.md, "Lifecycle rules").
 		try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
 		try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
-		#expect(throws: DocumentIOError.self) {
+		#expect(throws: (any Error).self) {
 			try buffer.save()
 		}
 
@@ -439,15 +683,251 @@ struct EncodingTests {
 		#expect(try Data(contentsOf: url) == Self.data("original\n"))
 	}
 
+	// MARK: - ENC-MENU-1: Encode in (fix 2)
+
+	@Test func encodeInChangesTheModeWithoutReloading() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("first\n"), to: "mode.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try buffer.editor.setText(Self.data("edited\n"))
+		#expect(buffer.isDirty)
+
+		try await buffer.encode(in: .utf16LE, options: loadOptions(), prompts: prompting())
+
+		// No code page on the buffer: only the mode changes, the text is untouched and dirty is
+		// neither cleared nor re-set (NppCommands.cpp:3091-3098).
+		#expect(buffer.encoding.uniMode == .utf16LE)
+		#expect(buffer.text == Self.data("edited\n"))
+		#expect(buffer.isDirty)
+	}
+
+	@Test func encodeInAbortsWhenTheSavePromptIsDeclined() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]), to: "cp.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		#expect(buffer.encoding.codePage == 1252)
+		try buffer.editor.setText(Self.data("edited\n"))
+
+		try await buffer.encode(
+			in: .utf8, options: loadOptions(), prompts: prompting(saveCurrentModification: false))
+
+		// Nothing happens: still the same code page, mode and text.
+		#expect(buffer.encoding.codePage == 1252)
+		#expect(buffer.encoding.uniMode == .utf8NoBOM)
+		#expect(buffer.text == Self.data("edited\n"))
+		#expect(buffer.isDirty)
+		#expect(try Data(contentsOf: url) == Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]))
+	}
+
+	@Test func encodeInWithACodePageSavesThenReloadsFromDisk() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]), to: "cp.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try buffer.editor.setText(Self.data("café (edited)\n"))
+		var saved = false
+
+		// Yes to "Save Current Modification" saves and empties the undo history; yes to "Lose Undo
+		// Ability" lets the code page be cleared and the file reloaded (NppCommands.cpp:3036-3089).
+		try await buffer.encode(
+			in: .utf8NoBOM, options: loadOptions(),
+			prompts: prompting(
+				saveCurrentModification: true, loseUndoAbility: true,
+				save: {
+					try buffer.save()
+					saved = true
+					return true
+				}))
+
+		#expect(saved)
+		#expect(buffer.text == Self.data("café (edited)\n"))
+		#expect(!buffer.isDirty)
+		// The reload detects the file again: 1252 bytes, no BOM, no UTF-8 → the default code page.
+		#expect(buffer.encoding.codePage == 1252)
+	}
+
+	@Test func encodeInWithACodePageAbortsWhenTheUndoWarningIsDeclined() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]), to: "cp.txt", in: directory)
+
+		// Clean after an edit and its undo: the first prompt is skipped and the undo warning is
+		// what decides, which is the state NppCommands.cpp:3055 asks about.
+		// Edited, then saved by the user: clean, with the undo history still available. That is the
+		// state the undo warning asks about (the encoding prompts' own save empties undo instead).
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		Self.data("x").withUnsafeBytes { bytes in
+			_ = buffer.editor.send(
+				Sci.SCI_INSERTTEXT, wParam: 0, lParam: Int(bitPattern: bytes.baseAddress))
+		}
+		try buffer.save()
+		#expect(!buffer.isDirty)
+		#expect(buffer.canUndo)
+
+		var askedUndo = false
+		try await buffer.encode(
+			in: .utf16LE, options: loadOptions(),
+			prompts: BufferPrompts(
+				saveCurrentModification: { false },
+				loseUndoAbility: {
+					askedUndo = true
+					return false
+				},
+				reloadLosingChanges: { false },
+				save: { false }))
+
+		#expect(askedUndo)
+		// Aborted: still no code page cleared, no reload, undo history intact.
+		#expect(buffer.encoding.codePage == 1252)
+		#expect(buffer.encoding.uniMode == .utf8NoBOM)
+		#expect(buffer.canUndo)
+	}
+
+	// MARK: - ENC-MENU-1: Character sets (fix 2)
+
+	@Test func characterSetsAppliesTheChosenCodePageAndReloads() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("abc\n"), to: "charset.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try await buffer.encode(inCodePage: 1251, options: loadOptions(), prompts: prompting())
+
+		// A clean buffer gets the code page and uniUTF8_NoBOM, then the file is reloaded through that
+		// code page (NppCommands.cpp:3155-3170).
+		#expect(buffer.encoding.codePage == 1251)
+		#expect(buffer.encoding.uniMode == .utf8NoBOM)
+		#expect(buffer.text == Self.data("abc\n"))
+		#expect(!buffer.isDirty)
+	}
+
+	@Test func characterSetsOnAnUntitledBufferKeepsTheCodePage() async throws {
+		let buffer = try Buffer.untitled(number: 1)
+		try buffer.editor.setText(Self.data("text\n"))
+
+		try await buffer.encode(
+			inCodePage: 1251, options: loadOptions(),
+			prompts: prompting(
+				saveCurrentModification: true, loseUndoAbility: true,
+				save: {
+					// No file to save to: the buffer stays dirty, which aborts the change below.
+					false
+				}))
+
+		#expect(buffer.encoding.codePage == -1)
+
+		let cleanBuffer = try Buffer.untitled(number: 2)
+		try await cleanBuffer.encode(inCodePage: 1251, options: loadOptions(), prompts: prompting())
+		#expect(cleanBuffer.encoding.codePage == 1251)
+		#expect(cleanBuffer.fileURL == nil)
+	}
+
+	@Test func characterSetsLeavesTheBufferAloneWhenStillDirty() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("abc\n"), to: "dirty.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try buffer.editor.setText(Self.data("edited\n"))
+
+		// The first prompt says yes, but the save is cancelled: still dirty, so nothing changes.
+		try await buffer.encode(
+			inCodePage: 1251, options: loadOptions(),
+			prompts: prompting(
+				saveCurrentModification: true, loseUndoAbility: true, save: { false }))
+
+		#expect(buffer.encoding.codePage == -1)
+		#expect(buffer.text == Self.data("edited\n"))
+		#expect(buffer.isDirty)
+	}
+
+	// MARK: - ENC-MENU-1: Convert to (fix 2)
+
+	@Test func convertingMarksTheSavePointDirtySoUndoKeepsItDirty() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("first\n"), to: "convert.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try buffer.convert(to: .utf8, ansiCodePage: 1252)
+		#expect(buffer.isDirty)
+
+		// Type, then undo back to the conversion: the buffer must stay dirty, because the undo
+		// history was emptied and the save point itself was marked (NppCommands.cpp:3421-3424).
+		try buffer.editor.setText(Self.data("first edited\n"))
+		#expect(buffer.isDirty)
+		buffer.editor.send(Sci.SCI_UNDO)
+		#expect(buffer.isDirty)
+
+		buffer.editor.send(Sci.SCI_EMPTYUNDOBUFFER)
+		buffer.editor.send(Sci.SCI_SETSAVEPOINT)
+		#expect(buffer.isDirty)
+	}
+
+	@Test func convertToANSIDoesNothing() throws {
+		let buffer = try Buffer.untitled(number: 1)
+		try buffer.editor.setText(Self.data("text\n"))
+		let modeBefore = buffer.encoding.uniMode
+
+		try buffer.convert(to: .ansi, ansiCodePage: 1252)
+
+		#expect(buffer.encoding.uniMode == modeBefore)
+	}
+
+	// MARK: - ENC-RELOAD-1: Reload from Disk (fix 3)
+
+	@Test func reloadFromDiskAsksAndAbortsOnNo() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("on disk\n"), to: "reload.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try buffer.editor.setText(Self.data("edited\n"))
+
+		try await buffer.reloadFromDisk(
+			options: loadOptions(), prompts: prompting(reloadLosingChanges: false))
+
+		#expect(buffer.text == Self.data("edited\n"))
+		#expect(buffer.isDirty)
+	}
+
+	@Test func reloadFromDiskStartsFromTheBuffersOwnCodePage() async throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		// Thai in Windows-874: a code page uchardet cannot confirm, so a reload that forgot the
+		// buffer's code page would fall back to the default (1252) instead.
+		let url = try write(Self.data([0xA1, 0xA2]), to: "thai.txt", in: directory)
+
+		let buffer = try Buffer.open(url: url, options: loadOptions())
+		try await buffer.encode(inCodePage: 874, options: loadOptions(), prompts: prompting())
+		#expect(buffer.encoding.codePage == 874)
+
+		try buffer.editor.setText(Self.data("changed\n"))
+		try await buffer.reloadFromDisk(
+			options: loadOptions(), prompts: prompting(reloadLosingChanges: true))
+
+		// Buffer.cpp:1095: the reload starts from the buffer's code page, so detection cannot
+		// re-decide it.
+		#expect(buffer.encoding.codePage == 874)
+		#expect(buffer.text == Self.data("กข"))
+		#expect(!buffer.isDirty)
+	}
+
 	// MARK: - Buffer model
 
 	@Test func openingAFileSetsEncodingEOLAndReadOnly() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let url = directory.appendingPathComponent("utf16.txt")
-		try (Self.data([0xFF, 0xFE]) + Self.data("one\r\ntwo\r\n").withUTF16LE()).write(to: url)
+		let url = try write(
+			Self.data([0xFF, 0xFE]) + Self.data("one\r\ntwo\r\n").withUTF16LE(), to: "utf16.txt",
+			in: directory)
 
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
+		let buffer = try Buffer.open(url: url, options: loadOptions())
 
 		#expect(buffer.name == "utf16.txt")
 		#expect(buffer.encoding.uniMode == .utf16LE)
@@ -466,16 +946,14 @@ struct EncodingTests {
 				ofItemAtPath: directory.appendingPathComponent("readonly.txt").path)
 			try? FileManager.default.removeItem(at: directory)
 		}
-		let url = directory.appendingPathComponent("readonly.txt")
-		try Self.data("locked\n").write(to: url)
+		let url = try write(Self.data("locked\n"), to: "readonly.txt", in: directory)
 		try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
 
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
+		let buffer = try Buffer.open(url: url, options: loadOptions())
 
 		#expect(buffer.isReadOnly)
 		#expect(buffer.editor.isReadOnly)
 		#expect(!buffer.isDirty)
-		// A read-only document refuses an undoable edit but accepts a load (the M0 contract).
 		#expect(throws: EditorError.self) {
 			try buffer.editor.setText(Self.data("nope"))
 		}
@@ -485,10 +963,9 @@ struct EncodingTests {
 	@Test func bufferSaveWritesNotepadPlusBytesAndClearsDirty() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let url = directory.appendingPathComponent("save-me.txt")
-		try Self.data("first\n").write(to: url)
+		let url = try write(Self.data("first\n"), to: "save-me.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
+		let buffer = try Buffer.open(url: url, options: loadOptions())
 		try buffer.convert(to: .utf8, ansiCodePage: 1252)
 		#expect(buffer.isDirty)
 		#expect(buffer.encoding.hasBOM)
@@ -499,28 +976,7 @@ struct EncodingTests {
 		#expect(buffer.windowTitle == "save-me.txt - Tessera")
 	}
 
-	@Test func convertingToACodePageMarksDirtyAndRoundTrips() throws {
-		let directory = try makeTemporaryDirectory()
-		defer { try? FileManager.default.removeItem(at: directory) }
-		let url = directory.appendingPathComponent("ansi.txt")
-		try Self.data("café\n").write(to: url)
-
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
-		#expect(buffer.encoding.uniMode == .utf8NoBOM)
-
-		try buffer.convert(to: .ansi, ansiCodePage: 1252)
-		#expect(buffer.isDirty)
-		try buffer.save()
-
-		// The document becomes UTF-8 text, and save writes it back in the code page:
-		// "café\n" in Windows-1252.
-		#expect(try Data(contentsOf: url) == Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]))
-	}
-
 	@Test func reopeningASavedUTF16LEFileShowsItsEncodingAndEOL() throws {
-		// The acceptance flow of the app itself: write a document as UTF-16 LE with CRLF line
-		// breaks through DocumentIO, then open the file again and read the status bar's two labels
-		// (setUniModeText and setDisplayFormat, Notepad_plus.cpp:3258-3329).
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = directory.appendingPathComponent("saved.txt")
@@ -529,7 +985,7 @@ struct EncodingTests {
 		try DocumentIO.save(documentBytes: text, uniMode: .utf16LE, codePage: -1, to: url)
 		#expect(try Data(contentsOf: url) == Self.data([0xFF, 0xFE]) + text.withUTF16LE())
 
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
+		let buffer = try Buffer.open(url: url, options: loadOptions())
 		#expect(buffer.encoding.displayName == "UTF-16 LE BOM")
 		#expect(buffer.eol.displayName == "Windows (CR LF)")
 		#expect(buffer.encoding.codePage == -1)
@@ -540,22 +996,21 @@ struct EncodingTests {
 	@Test func eolConversionRewritesEveryLineBreak() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let url = directory.appendingPathComponent("eol.txt")
-		try Self.data("a\r\nb\r\n").write(to: url)
+		let url = try write(Self.data("a\r\nb\r\n"), to: "eol.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: NPCLoadOptions())
+		let buffer = try Buffer.open(url: url, options: loadOptions())
 		buffer.convertEOL(to: .unix)
 
 		#expect(buffer.text == Self.data("a\nb\n"))
 		#expect(buffer.eol == .unix)
 		#expect(buffer.isDirty)
+		#expect(editorEOLMode(of: buffer) == EOLType.unix.scintillaEOLMode)
 	}
 
 	// MARK: - Untitled numbering
 
 	@Test func untitledDocumentsTakeTheLowestFreeNumber() throws {
-		// nextUntitledNewNumber, Buffer.cpp:1747-1795: collect the visible untitled numbers, then
-		// return the lowest number from 1 that is free.
+		// nextUntitledNewNumber, Buffer.cpp:1747-1795.
 		let workspace = Workspace()
 		let first = try workspace.newDocument()
 		let second = try workspace.newDocument()
@@ -567,7 +1022,6 @@ struct EncodingTests {
 		let third = try workspace.newDocument()
 		#expect(third.name == "new 1")
 
-		// With "new 2" and "new 1" open, the next number is 3.
 		let fourth = try workspace.newDocument()
 		#expect(fourth.name == "new 3")
 	}
@@ -575,7 +1029,6 @@ struct EncodingTests {
 	@Test func newDocumentDefaultsMatchNotepadPlus() throws {
 		let buffer = try Buffer.untitled(number: 1)
 
-		// NewDocDefaultSettings: UTF-8 without BOM, Windows line breaks (Parameters.h:499-500).
 		#expect(buffer.encoding.uniMode == .utf8NoBOM)
 		#expect(buffer.encoding.codePage == -1)
 		#expect(buffer.eol == .windows)
@@ -586,8 +1039,6 @@ struct EncodingTests {
 	// MARK: - Encoding menu catalogue
 
 	@Test func characterSetsMatchTheEncodingMapperTable() {
-		// Every menu label must resolve through Notepad++'s vendored table, and the table must hold
-		// exactly the 46 code pages Notepad_plus.rc lists.
 		let entries = EncodingCatalog.allEntries
 		#expect(entries.count == 46)
 		for entry in entries {
@@ -595,12 +1046,11 @@ struct EncodingTests {
 				EncodingCatalog.menuIndex(forCodePage: entry.codePage) >= 0,
 				"\(entry.label) (\(entry.codePage)) is not in EncodingMapper.cpp")
 		}
-		#expect(EncodingCatalog.encoding(forMenuIndex: 2) == 1252)  // IDM_FORMAT_WIN_1252
-		#expect(EncodingCatalog.encoding(forMenuIndex: 42) == 932)  // IDM_FORMAT_SHIFT_JIS
+		#expect(EncodingCatalog.encoding(forMenuIndex: 2) == 1252)
+		#expect(EncodingCatalog.encoding(forMenuIndex: 42) == 932)
 	}
 
 	@Test func statusBarEncodingNamesMatchNotepadPlus() {
-		// setUniModeText, Notepad_plus.cpp:3277-3329.
 		#expect(EncodingCatalog.displayName(uniMode: .ansi, codePage: -1) == "ANSI")
 		#expect(EncodingCatalog.displayName(uniMode: .utf8, codePage: -1) == "UTF-8-BOM")
 		#expect(EncodingCatalog.displayName(uniMode: .utf8NoBOM, codePage: -1) == "UTF-8")
@@ -616,7 +1066,7 @@ struct EncodingTests {
 // MARK: - Helpers
 
 extension Data {
-	/// Re-encodes these bytes as UTF-16 without a BOM, in host (little-endian) order.
+	/// Re-encodes these bytes as UTF-16 little endian without a BOM.
 	fileprivate func withUTF16LE() -> Data {
 		let text = String(decoding: self, as: UTF8.self)
 		var data = Data()

@@ -8,7 +8,17 @@ struct DocumentWindow: View {
 	let documentID: DocumentID
 
 	@State private var session: DocumentSession?
+	@Environment(\.openWindow) private var openWindow
 	@Environment(\.colorScheme) private var colorScheme
+
+	/// The session exists before the first render, so the window's content never flips from a
+	/// placeholder to the editor (which made SwiftUI drop and recreate it) and the buffer stays in
+	/// the workspace for the app's bookkeeping.
+	init(app: AppModel, documentID: DocumentID) {
+		self.app = app
+		self.documentID = documentID
+		_session = State(initialValue: app.session(for: documentID))
+	}
 
 	var body: some View {
 		Group {
@@ -21,13 +31,14 @@ struct DocumentWindow: View {
 			}
 		}
 		.onAppear {
-			if session == nil {
-				session = app.session(for: documentID)
-				session?.applyLanguage()
-				session?.refreshStatus()
-			}
+			session?.applyLanguage()
+			session?.refreshStatus()
 		}
-		.onDisappear { app.forget(documentID) }
+		// Files delivered by the Finder, the Dock, `open -a` or the command line wait for this:
+		// only a window can open another one.
+		.task(id: app.hasPendingOpenURLs) {
+			await app.flushPendingOpens(front: session, open: openWindow)
+		}
 	}
 }
 
@@ -45,7 +56,7 @@ private struct DocumentContent: View {
 		}
 		.navigationTitle(session.title)
 		.focusedSceneValue(\.documentSession, session)
-		.background(WindowConfigurator(session: session))
+		.background(WindowConfigurator(session: session, app: app))
 	}
 }
 
@@ -84,6 +95,7 @@ struct StatusBar: View {
 /// dirty document is closed, whether by ⌘W or by the close button.
 private struct WindowConfigurator: NSViewRepresentable {
 	let session: DocumentSession
+	let app: AppModel
 
 	final class Coordinator {
 		var guardDelegate: WindowCloseGuard?
@@ -112,8 +124,8 @@ private struct WindowConfigurator: NSViewRepresentable {
 		let guardDelegate = WindowCloseGuard()
 		coordinator.originalDelegate = window.delegate
 		guardDelegate.original = window.delegate
-		guardDelegate.shouldClose = { [weak session] in session?.confirmClose() ?? true }
-		guardDelegate.didClose = { [weak session] in session?.windowDidClose() }
+		guardDelegate.window = window
+		guardDelegate.session = { [weak session] in session }
 		coordinator.guardDelegate = guardDelegate
 		window.delegate = guardDelegate
 	}
@@ -134,8 +146,11 @@ private final class WindowReader: NSView {
 /// forwarded to the delegate SwiftUI installed.
 private nonisolated final class WindowCloseGuard: NSObject, NSWindowDelegate {
 	weak var original: NSWindowDelegate?
-	var shouldClose: @MainActor () -> Bool = { true }
-	var didClose: @MainActor () -> Void = {}
+	weak var window: NSWindow?
+	var session: (@MainActor () -> DocumentSession?)?
+
+	/// Set once the user approved closing a dirty document, so the second `performClose` passes.
+	@MainActor private var closeApproved = false
 
 	override func responds(to selector: Selector!) -> Bool {
 		super.responds(to: selector) || (original?.responds(to: selector) ?? false)
@@ -150,11 +165,26 @@ private nonisolated final class WindowCloseGuard: NSObject, NSWindowDelegate {
 
 	// AppKit delivers window delegate messages on the main thread.
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
-		MainActor.assumeIsolated { shouldClose() }
+		MainActor.assumeIsolated {
+			guard let session = session?() else { return true }
+			if closeApproved || !session.buffer.isDirty {
+				return true
+			}
+			// The prompt is a sheet, so it cannot answer here: refuse this attempt and close the
+			// window again once the user has decided.
+			Task { @MainActor in
+				guard await session.confirmClose() else { return }
+				closeApproved = true
+				sender.performClose(nil)
+			}
+			return false
+		}
 	}
 
 	func windowWillClose(_ notification: Notification) {
-		MainActor.assumeIsolated { didClose() }
+		MainActor.assumeIsolated {
+			session?()?.windowDidClose()
+		}
 		original?.windowWillClose?(notification)
 	}
 }

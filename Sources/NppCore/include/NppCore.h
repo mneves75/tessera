@@ -35,9 +35,10 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 /// Preferences > MISC > Autodetect character encoding.
 @property (nonatomic) BOOL detectsEncoding;
 
-/// Tessera's stand-in for Windows' ANSI code page (no ACP exists on macOS); 1252 by default.
-/// It is the Scintilla code page of a document that stays in raw ANSI bytes.
-@property (nonatomic) NSInteger ansiCodePage;
+/// `defaultCodepage()` in the UTF-8 system mode (Parameters.h:1706-1715): the code page a file with
+/// no BOM, no valid UTF-8 and no detected code page is converted from (Buffer.cpp:2333). 1252 by
+/// default; EditorKit derives it from the first macOS preferred language (ENC-SYS-1).
+@property (nonatomic) NSInteger defaultCodePage;
 
 /// A code page already chosen for this buffer (Encoding > Character sets, or a reload after one).
 /// -1 means none, which is the normal open-a-file case.
@@ -59,8 +60,8 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 /// to on (Parameters.h:500).
 @property (nonatomic, readonly) NPCUniMode uniMode;
 
-/// The buffer's code page; -1 means none. A forced or detected 65001 is reported as none, because
-/// Notepad++ stores UTF-8 as a UniMode (Buffer.cpp:1168).
+/// The buffer's code page; -1 means none. A forced, detected or system 65001 is reported as none,
+/// because Notepad++ stores UTF-8 as a UniMode (Buffer.cpp:1168).
 @property (nonatomic, readonly) NSInteger codePage;
 
 /// Whether the bytes opened with a BOM (Buffer.cpp:2262).
@@ -71,24 +72,22 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 /// default (Buffer.cpp:247-251).
 @property (nonatomic, readonly) NPCEolType eol;
 
-/// Exactly the bytes Scintilla's document receives: UTF-8 for every Unicode mode and for any code
-/// page, the file's own bytes for an undetected ANSI file.
+/// Exactly the bytes Scintilla's document receives. Every document is UTF-8: in the UTF-8 system
+/// mode even a file with no BOM and no detected code page is converted from the default code page
+/// (Buffer.cpp:2309-2340), so no document keeps raw ANSI bytes.
 @property (nonatomic, copy, readonly) NSData *documentBytes;
-
-/// What SCI_SETCODEPAGE the document needs: 65001 for every mode but raw ANSI, the ANSI code page
-/// for a document that stays in raw ANSI bytes (ScintillaEditView.cpp:2480-2504 follows the buffer's
-/// UniMode the same way).
-@property (nonatomic, readonly) NSInteger scintillaCodePage;
 
 @end
 
 /// Notepad++'s encoding logic, callable from Swift.
 @interface NPCEncoding : NSObject
 
-/// Loads file bytes the way FileManager::copyFileContentToScintilla does in its default mode
-/// (Windows' "UTF-8 for worldwide language support" off): BOM first, then uchardet when enabled
-/// (ignoring TIS-620), then Utf8_16's own detection, in 128 KiB + 4 blocks with an incomplete
-/// multibyte character carried into the next block. HTML/XML declared encodings are M2.
+/// Loads file bytes the way FileManager::copyFileContentToScintilla does in the UTF-8 system code
+/// page mode (Buffer.cpp:2309-2340, ADR 0006): BOM first, then uchardet when enabled (ignoring
+/// TIS-620), then Utf8_16's own detection, in 128 KiB + 4 blocks with an incomplete multibyte
+/// character carried into the next block. A `uni8Bit` block is converted from
+/// `options.defaultCodePage`; pure ASCII gets code page 65001. HTML/XML declared encodings are M2.
+/// An unsupported code page is an error, never a substitute.
 + (nullable NPCLoadResult *)loadBytes:(NSData *)bytes
                               options:(NPCLoadOptions *)options
                                 error:(NSError *_Nullable *_Nullable)error;
@@ -101,8 +100,12 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
                                  codePage:(NSInteger)codePage
                                     error:(NSError *_Nullable *_Nullable)error;
 
+/// Whether this build can convert through `codePage`. Encoding > Character sets disables the ones
+/// it cannot; loading or saving through one is an error (ENC-CP-1: no substitute tables).
++ (BOOL)isCodePageSupported:(NSInteger)codePage;
+
 /// Converts bytes in `codePage` to the UTF-8 a document holds (WcharMbcsConvertor::encode,
-/// Buffer.cpp:2295). `codePage` 65001 passes the bytes through, as Notepad++ does.
+/// Buffer.cpp:2292-2298). `codePage` 65001 passes the bytes through, as Notepad++ does.
 + (nullable NSData *)documentBytesFromBytes:(NSData *)bytes
                                    codePage:(NSInteger)codePage
                                       error:(NSError *_Nullable *_Nullable)error;

@@ -7,13 +7,50 @@ public enum BufferError: Error, Equatable, LocalizedError {
 	case engineUnavailable
 	case untitledHasNoFile
 	case readOnly
+	case unsupportedCodePage(Int)
 
 	public var errorDescription: String? {
 		switch self {
 		case .engineUnavailable: "The editing engine could not be created."
 		case .untitledHasNoFile: "This document has no file yet; use Save As."
 		case .readOnly: "The document is read-only."
+		case let .unsupportedCodePage(codePage):
+			"Code page \(codePage) is not available in this build."
 		}
+	}
+}
+
+/// The interactive answers a buffer needs. The decision logic stays in `Buffer`; the app supplies
+/// the sheets, and tests supply fixed answers, so no rule depends on the UI.
+@MainActor
+public struct BufferPrompts {
+	/// *Save Current Modification*: true means "yes, save first".
+	public var saveCurrentModification: () async -> Bool
+	/// *Lose Undo Ability Warning*: true means "continue anyway".
+	public var loseUndoAbility: () async -> Bool
+	/// Reload from Disk on a dirty buffer: true means "discard the changes and reload".
+	public var reloadLosingChanges: () async -> Bool
+	/// Performs the save the first prompt agreed to (Save As for an untitled buffer), reporting
+	/// false when it was cancelled or failed.
+	public var save: () async throws -> Bool
+
+	public init(
+		saveCurrentModification: @escaping () async -> Bool,
+		loseUndoAbility: @escaping () async -> Bool,
+		reloadLosingChanges: @escaping () async -> Bool,
+		save: @escaping () async throws -> Bool
+	) {
+		self.saveCurrentModification = saveCurrentModification
+		self.loseUndoAbility = loseUndoAbility
+		self.reloadLosingChanges = reloadLosingChanges
+		self.save = save
+	}
+
+	/// Every prompt answered "no": used where no decision is expected.
+	public static var declining: BufferPrompts {
+		BufferPrompts(
+			saveCurrentModification: { false }, loseUndoAbility: { false },
+			reloadLosingChanges: { false }, save: { false })
 	}
 }
 
@@ -21,7 +58,8 @@ public enum BufferError: Error, Equatable, LocalizedError {
 /// its UniMode and code page, its EOL type, whether it is read-only, and whether it is unsaved.
 ///
 /// The text stays in Scintilla. This type holds metadata only and relays every byte through
-/// `Editor` and `DocumentIO`, so SwiftUI state can never diverge from the document.
+/// `Editor` and `DocumentIO`, so SwiftUI state can never diverge from the document. Every Scintilla
+/// document is UTF-8 (ADR 0006), so the document's code page is set once, at creation.
 @MainActor
 public final class Buffer {
 	/// The engine document. M1 owns one editor per buffer; M2's BufferStore will attach the same
@@ -32,15 +70,19 @@ public final class Buffer {
 	public private(set) var name: String
 	public private(set) var fileURL: URL?
 	public private(set) var encoding: EncodingState
-	/// The buffer's EOL type: what the file had, or the new-document default when it had none.
+	/// The buffer's EOL type: what the file had, or the new-document default when it had none. It is
+	/// also Scintilla's EOL mode, so Enter inserts this break (ENC-EOL-1).
 	public private(set) var eol: EOLType
 	public private(set) var isReadOnly: Bool
 	public private(set) var isLargeFile: Bool
-	/// True while the buffer differs from disk, including metadata-only changes that will alter the
-	/// saved bytes (an encoding or BOM change).
+	/// True while the buffer differs from disk.
 	public private(set) var isDirty = false
+	/// `setSavePointDirty` (Buffer.cpp:329): after a conversion the undo history is gone, so the
+	/// save point cannot be the only source of "dirty". Cleared by load and save only.
+	public private(set) var isSavePointDirty = false
 
-	/// Notepad++'s new-document default (Parameters.h:499-500, `NewDocDefaultSettings`).
+	/// Notepad++'s new-document default (Parameters.h:499-500). ADR 0006 turns an ANSI default into
+	/// UTF-8, which is what a new document is here.
 	public static let newDocumentUniMode = UniMode.utf8NoBOM
 	public static let newDocumentEOL = EOLType.windows
 
@@ -52,7 +94,7 @@ public final class Buffer {
 	public var isUntitled: Bool { fileURL == nil }
 
 	/// Open puts a file in a new window, except when the front window holds an untitled, unmodified,
-	/// empty document, which it replaces (Notepad++ behavior).
+	/// empty document, which it replaces (Notepad++ behavior, VIEW-OPEN-1 step 3).
 	public var canBeReplacedByOpen: Bool { isUntitled && !isDirty && text.isEmpty }
 
 	/// Window title: "*name - Tessera" while dirty (the asterisk is Notepad++'s marker).
@@ -61,6 +103,9 @@ public final class Buffer {
 	}
 
 	public var text: Data { editor.text }
+
+	/// `SCI_CANUNDO`, which the encoding prompts ask about (NppCommands.cpp:3055).
+	public var canUndo: Bool { editor.send(Sci.SCI_CANUNDO) != 0 }
 
 	private init(
 		editor: Editor, name: String, fileURL: URL?, encoding: EncodingState, eol: EOLType,
@@ -73,6 +118,9 @@ public final class Buffer {
 		self.eol = eol
 		self.isReadOnly = isReadOnly
 		self.isLargeFile = isLargeFile
+		// One document, one code page: UTF-8 for its whole life (ADR 0006).
+		editor.send(Sci.SCI_SETCODEPAGE, wParam: Sci.SC_CP_UTF8)
+		editor.send(Sci.SCI_SETEOLMODE, wParam: eol.scintillaEOLMode)
 		editor.onNotification = { [weak self] notification in
 			self?.handle(notification)
 		}
@@ -83,7 +131,6 @@ public final class Buffer {
 	/// A new empty document, numbered the way Notepad++ numbers untitled buffers.
 	public static func untitled(number: Int) throws -> Buffer {
 		guard let editor = Editor() else { throw BufferError.engineUnavailable }
-		editor.send(Sci.SCI_SETCODEPAGE, wParam: Sci.SC_CP_UTF8)
 		return Buffer(
 			editor: editor,
 			name: "new \(number)",
@@ -105,7 +152,6 @@ public final class Buffer {
 		if loaded.isLargeFile {
 			editor.useLargeDocument()
 		}
-		editor.send(Sci.SCI_SETCODEPAGE, wParam: loaded.scintillaCodePage)
 		editor.isReadOnly = loaded.isReadOnly
 		editor.loadDocument(loaded.documentBytes)
 
@@ -121,19 +167,31 @@ public final class Buffer {
 			isLargeFile: loaded.isLargeFile)
 	}
 
-	/// Re-reads the file from disk into this buffer, keeping its identity. Used by Reload from Disk
-	/// and by the Encoding menu's reinterpretation, which Notepad++ performs by reloading with
-	/// auto-detection disabled (NppCommands.cpp:3095-3103).
-	public func reload(options: NPCLoadOptions) throws {
-		guard let url = fileURL else { throw BufferError.untitledHasNoFile }
+	/// Open fills an untitled buffer instead of opening a second window: the same buffer — and so the
+	/// same window and editor — takes on the file (VIEW-OPEN-1 step 3).
+	public func adoptFile(at url: URL, options: NPCLoadOptions) throws {
 		try load(contentsOf: url, options: options)
 	}
 
-	/// Open fills an untitled buffer instead of opening a second window: the same buffer — and so the
-	/// same window and editor — takes on the file (Notepad++ behavior). The untitled number is freed
-	/// because the buffer stops being untitled.
-	public func adoptFile(at url: URL, options: NPCLoadOptions) throws {
-		try load(contentsOf: url, options: options)
+	/// File > Reload from Disk (ENC-RELOAD-1). A dirty buffer asks first; the reload then starts from
+	/// the buffer's own code page (Buffer.cpp:1095), so a chosen code page survives.
+	public func reloadFromDisk(options: NPCLoadOptions, prompts: BufferPrompts) async throws {
+		guard fileURL != nil else { throw BufferError.untitledHasNoFile }
+		if isDirty, await !prompts.reloadLosingChanges() {
+			return
+		}
+		try reload(options: options, forcedCodePage: encoding.codePage, autodetect: encoding.codePage == -1)
+	}
+
+	/// Re-reads the file from disk, starting from `forcedCodePage` and, when `autodetect` is false,
+	/// without uchardet (MainFileManager.disableAutoDetectEncoding4Loading).
+	public func reload(options: NPCLoadOptions, forcedCodePage: Int, autodetect: Bool) throws {
+		guard let url = fileURL else { throw BufferError.untitledHasNoFile }
+		let reloadOptions = NPCLoadOptions()
+		reloadOptions.defaultCodePage = options.defaultCodePage
+		reloadOptions.detectsEncoding = autodetect
+		reloadOptions.forcedCodePage = forcedCodePage
+		try load(contentsOf: url, options: reloadOptions)
 	}
 
 	/// The shared body of reload and open-into-this-buffer.
@@ -146,7 +204,6 @@ public final class Buffer {
 			editor.useLargeDocument()
 		}
 
-		editor.send(Sci.SCI_SETCODEPAGE, wParam: loaded.scintillaCodePage)
 		editor.isReadOnly = false
 		editor.loadDocument(loaded.documentBytes)
 		editor.isReadOnly = loaded.isReadOnly
@@ -157,8 +214,9 @@ public final class Buffer {
 		isLargeFile = loaded.isLargeFile
 		encoding = EncodingState(
 			uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM)
-		eol = loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL
+		setEOL(loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL)
 		isDirty = false
+		isSavePointDirty = false
 		editor.send(Sci.SCI_SETSAVEPOINT)
 		onChange?()
 	}
@@ -176,16 +234,22 @@ public final class Buffer {
 
 	/// Writes the document to `url` and makes it the buffer's file.
 	public func save(to url: URL) throws {
+		try save(to: url, replace: nil)
+	}
+
+	/// `replace` exists for the test that has to reach the replacement's failure path.
+	func save(to url: URL, replace: DocumentIO.ReplaceOperation?) throws {
 		// A failed save leaves the original untouched and the buffer dirty: the error is thrown
 		// before any state changes.
 		try DocumentIO.save(
 			documentBytes: editor.text, uniMode: encoding.uniMode, codePage: encoding.codePage,
-			to: url)
+			to: url, replace: replace)
 
 		fileURL = url
 		name = url.lastPathComponent
 		isReadOnly = false
 		isDirty = false
+		isSavePointDirty = false
 		encoding.hasBOM = encoding.uniMode.writesBOM
 		editor.send(Sci.SCI_SETSAVEPOINT)
 		onChange?()
@@ -198,79 +262,88 @@ public final class Buffer {
 			to: url)
 	}
 
-	// MARK: - Encoding menu
+	// MARK: - Encoding menu (ENC-MENU-1)
 
-	/// Encoding > Encode in …: reinterpret the bytes. Notepad++ changes only the mode when no code
-	/// page is set, and clears the code page and reloads from disk when one is
-	/// (NppCommands.cpp:2994-3110).
-	public func encode(in mode: UniMode, options: NPCLoadOptions) throws {
+	/// Encoding > Encode in …: reinterpret the bytes as `mode` (NppCommands.cpp:2995-3101).
+	public func encode(in mode: UniMode, options: NPCLoadOptions, prompts: BufferPrompts) async throws {
 		if encoding.codePage != -1 {
-			let forced = NPCLoadOptions()
-			forced.detectsEncoding = false  // MainFileManager.disableAutoDetectEncoding4Loading()
-			forced.ansiCodePage = options.ansiCodePage
-			try reload(options: forced)
-			applyEncoding(mode: mode, codePage: -1, ansiCodePage: options.ansiCodePage)
-			setDirty(dirtyAfterReinterpretation(as: mode))
+			// A code page means the document was converted on load: the prompts come first, then the
+			// code page is cleared, the mode set, and the file reloaded with uchardet off — the
+			// reload's own detection decides the final mode and code page.
+			guard try await confirmEncodingChange(prompts) else { return }
+			applyEncoding(mode: mode, codePage: -1)
+			guard fileURL != nil else { return }
+			try reload(options: options, forcedCodePage: -1, autodetect: false)
 			return
 		}
 
-		guard encoding.uniMode != mode else { return }
-		applyEncoding(mode: mode, codePage: -1, ansiCodePage: options.ansiCodePage)
-		setDirty(dirtyAfterReinterpretation(as: mode))
-	}
-
-	/// `shouldBeDirty` in NppCommands.cpp:3010-3035: switching to ANSI only dirties a buffer that
-	/// was UTF-8 without BOM; every other mode change dirties it.
-	private func dirtyAfterReinterpretation(as mode: UniMode) -> Bool {
-		mode == .ansi ? encoding.uniMode == .utf8NoBOM : true
-	}
-
-	/// Encoding > Character sets: reinterpret the file in that code page (NppCommands.cpp:3091-3155).
-	public func encode(inCodePage codePage: Int, options: NPCLoadOptions) throws {
-		let forced = NPCLoadOptions()
-		forced.detectsEncoding = false
-		forced.ansiCodePage = options.ansiCodePage
-		forced.forcedCodePage = codePage
-
-		if fileURL != nil {
-			try reload(options: forced)
-		} else {
-			// An untitled buffer has no bytes on disk to reinterpret; keep its text and record the
-			// code page, which is what Save will encode to.
-			applyEncoding(mode: .utf8NoBOM, codePage: codePage, ansiCodePage: options.ansiCodePage)
+		// No code page: only the mode changes. The original mode decides the dirty flag, and dirty
+		// is never cleared here.
+		let originalMode = encoding.uniMode
+		guard originalMode != mode else { return }
+		applyEncoding(mode: mode, codePage: -1)
+		let shouldBeDirty = mode == .utf8NoBOM ? originalMode != .ansi : true
+		if shouldBeDirty {
 			setDirty(true)
 		}
 	}
 
-	/// Encoding > Convert to …: convert the text and mark the buffer dirty
-	/// (NppCommands.cpp:3203-3430).
+	/// Encoding > Character sets (NppCommands.cpp:3103-3201): the same two prompts, then the code
+	/// page and `uniUTF8_NoBOM`, then a reload with uchardet off. An untitled buffer keeps the code
+	/// page without a reload; a buffer still dirty after the prompts is left unchanged.
+	public func encode(inCodePage codePage: Int, options: NPCLoadOptions, prompts: BufferPrompts) async throws {
+		guard NPCEncoding.isCodePageSupported(codePage) else {
+			throw BufferError.unsupportedCodePage(codePage)
+		}
+		guard try await confirmEncodingChange(prompts) else { return }
+		guard !isDirty else { return }
+
+		applyEncoding(mode: .utf8NoBOM, codePage: codePage)
+		guard fileURL != nil else { return }
+		try reload(options: options, forcedCodePage: codePage, autodetect: false)
+	}
+
+	/// The two prompts of NppCommands.cpp:3036-3089 and 3140-3146, in Notepad++'s order.
+	private func confirmEncodingChange(_ prompts: BufferPrompts) async throws -> Bool {
+		if isDirty {
+			guard await prompts.saveCurrentModification() else { return false }
+			guard try await prompts.save() else { return false }
+			editor.send(Sci.SCI_EMPTYUNDOBUFFER)
+		}
+		if canUndo {
+			guard await prompts.loseUndoAbility() else { return false }
+		}
+		return true
+	}
+
+	/// Encoding > Convert to … (NppCommands.cpp:3203-3430): convert the text, then empty the undo
+	/// history and mark the save point itself dirty, so typing and undoing back to the conversion
+	/// still leaves the buffer dirty.
 	public func convert(to mode: UniMode, ansiCodePage: Int) throws {
 		guard !isReadOnly else { throw BufferError.readOnly }
+		guard mode != .ansi else { return }  // Convert to ANSI is disabled (ENC-SYS-1)
 
 		if encoding.codePage != -1 {
-			// The document is already UTF-8; "Convert to ANSI" is the one case Notepad++ refuses.
-			guard mode != .ansi else { return }
-			applyEncoding(mode: mode, codePage: -1, ansiCodePage: ansiCodePage)
-			setDirty(true)
-			return
+			// The document is already UTF-8; only the recorded mode changes.
+			guard mode != encoding.uniMode else { return }
+			applyEncoding(mode: mode, codePage: -1)
+		} else {
+			guard mode != encoding.uniMode else { return }
+
+			let wasANSI = encoding.uniMode == .ansi || encoding.uniMode == .ascii7Bit
+			if wasANSI && mode != .ansi {
+				// The document holds ANSI bytes: decode them into UTF-8 text, which is what
+				// Notepad++'s cut-and-paste through Scintilla's UTF-8 code page achieves.
+				let utf8 = try DocumentIO.documentBytes(fromBytes: editor.text, codePage: ansiCodePage)
+				editor.loadDocument(utf8)
+			}
+
+			applyEncoding(mode: mode, codePage: -1)
 		}
 
-		guard encoding.uniMode != mode else { return }
-
-		let wasANSI = encoding.uniMode == .ansi || encoding.uniMode == .ascii7Bit
-		if wasANSI && mode != .ansi {
-			// The document holds raw ANSI bytes: decode them into UTF-8 text, which is what
-			// Notepad++'s cut-and-paste through Scintilla's UTF-8 code page achieves.
-			let utf8 = try DocumentIO.documentBytes(fromBytes: editor.text, codePage: ansiCodePage)
-			editor.loadDocument(utf8)
-		} else if !wasANSI && mode == .ansi {
-			// The document holds UTF-8: encode it into the ANSI code page's bytes, the other
-			// direction of the same cut-and-paste (unmappable characters become "?").
-			let ansiBytes = try DocumentIO.bytes(fromDocumentBytes: editor.text, codePage: ansiCodePage)
-			editor.loadDocument(ansiBytes)
-		}
-
-		applyEncoding(mode: mode, codePage: -1, ansiCodePage: ansiCodePage)
+		editor.send(Sci.SCI_EMPTYUNDOBUFFER)
+		editor.send(Sci.SCI_SETSAVEPOINT)
+		isSavePointDirty = true
 		setDirty(true)
 	}
 
@@ -281,21 +354,22 @@ public final class Buffer {
 	public func convertEOL(to newEOL: EOLType) {
 		guard !isReadOnly else { return }
 		editor.send(Sci.SCI_CONVERTEOLS, wParam: newEOL.scintillaEOLMode)
-		eol = newEOL
+		setEOL(newEOL)
 		onChange?()
+	}
+
+	/// The buffer's EOL type is Scintilla's EOL mode, so Enter inserts this break (ENC-EOL-1).
+	private func setEOL(_ newEOL: EOLType) {
+		eol = newEOL
+		editor.send(Sci.SCI_SETEOLMODE, wParam: newEOL.scintillaEOLMode)
 	}
 
 	// MARK: - Metadata
 
-	/// Records an encoding change without touching the text, and points Scintilla at the right code
-	/// page: UTF-8 for every converted or Unicode buffer, the ANSI code page for raw bytes.
-	private func applyEncoding(mode: UniMode, codePage: Int, ansiCodePage: Int) {
+	/// Records an encoding change without touching the text. The document stays UTF-8 either way.
+	private func applyEncoding(mode: UniMode, codePage: Int) {
 		encoding = EncodingState(
 			uniMode: mode, codePage: codePage, hasBOM: mode.writesBOM && codePage == -1)
-		let scintillaCodePage =
-			(codePage != -1 || mode != .ansi && mode != .ascii7Bit)
-			? Sci.SC_CP_UTF8 : ansiCodePage
-		editor.send(Sci.SCI_SETCODEPAGE, wParam: scintillaCodePage)
 		onChange?()
 	}
 
@@ -309,11 +383,12 @@ public final class Buffer {
 	private func handle(_ notification: EditorNotification) {
 		switch notification.code {
 		case Sci.SCN_SAVEPOINTLEFT:
-			// Scintilla reports the edit; Notepad++ then marks the tab dirty (Buffer.cpp:1002).
 			isDirty = true
 			onChange?()
 		case Sci.SCN_SAVEPOINTREACHED:
-			isDirty = false
+			// NppNotification.cpp:145-147: a conversion's save point stays dirty even at the
+			// Scintilla save point, so undoing back to it cannot clean the buffer.
+			isDirty = isSavePointDirty
 			onChange?()
 		default:
 			break

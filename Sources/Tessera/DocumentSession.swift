@@ -59,71 +59,86 @@ final class DocumentSession: ObservableObject, Identifiable {
 
 	var canReplaceOnOpen: Bool { buffer.canBeReplacedByOpen }
 
-	func save() {
+	/// Save. A read-only buffer, or a save the file system refused, routes to Save As.
+	@discardableResult
+	func save() async -> Bool {
 		guard !buffer.needsSaveAs else {
-			saveAs()
-			return
+			return await saveAs()
 		}
-		perform { try buffer.save() }
-		applyLanguage()
+		do {
+			try buffer.save()
+			applyLanguage()
+			refreshStatus()
+			return true
+		} catch let failure as DocumentIOError {
+			switch failure {
+			case .directoryNotWritable, .notEnoughRoom, .notWritable:
+				// ENC-SAVE-1: the original stays untouched and the buffer dirty; offer Save As.
+				guard offerSaveAs(after: failure) else { return false }
+				return await saveAs()
+			default:
+				present(failure)
+				return false
+			}
+		} catch {
+			present(error)
+			return false
+		}
 	}
 
-	func saveAs() {
-		let panel = NSSavePanel()
-		panel.nameFieldStringValue = buffer.fileURL?.lastPathComponent ?? buffer.name
-		panel.canCreateDirectories = true
-		guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-		panel.beginSheetModal(for: window) { [weak self] response in
-			guard response == .OK, let url = panel.url else { return }
-			Task { @MainActor in
-				self?.perform { try self?.buffer.save(to: url) }
-				self?.applyLanguage()
-			}
+	@discardableResult
+	func saveAs() async -> Bool {
+		guard let url = runSavePanel(suggestedName: buffer.fileURL?.lastPathComponent ?? buffer.name)
+		else {
+			return false
+		}
+		do {
+			try buffer.save(to: url)
+			applyLanguage()
+			refreshStatus()
+			return true
+		} catch {
+			present(error)
+			return false
 		}
 	}
 
 	/// Save a Copy As: writes the bytes and leaves the buffer on its own file.
 	func saveCopyAs() {
-		let panel = NSSavePanel()
-		panel.nameFieldStringValue = buffer.fileURL?.lastPathComponent ?? buffer.name
-		panel.canCreateDirectories = true
-		guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-		panel.beginSheetModal(for: window) { [weak self] response in
-			guard response == .OK, let url = panel.url else { return }
-			Task { @MainActor in self?.perform { try self?.buffer.writeCopy(to: url) } }
+		guard let url = runSavePanel(suggestedName: buffer.fileURL?.lastPathComponent ?? buffer.name)
+		else {
+			return
+		}
+		do {
+			try buffer.writeCopy(to: url)
+		} catch {
+			present(error)
 		}
 	}
 
-	/// Open fills this window's empty untitled document: the old buffer leaves the workspace, so its
-	/// number is free for the next New.
-	func openReplacingUntitled(url: URL) throws {
-		try buffer.adoptFile(at: url, options: workspace.loadOptions)
-		refreshStatus()
-		applyLanguage()
-	}
-
-	func reloadFromDisk() {
-		perform { try buffer.reload(options: workspace.loadOptions) }
-		applyLanguage()
+	/// File > Reload from Disk (ENC-RELOAD-1).
+	func reloadFromDisk() async {
+		do {
+			try await buffer.reloadFromDisk(options: workspace.loadOptions, prompts: prompts())
+			applyLanguage()
+			refreshStatus()
+		} catch BufferError.untitledHasNoFile {
+			// Nothing on disk to reload; Notepad++ does nothing for an untitled buffer.
+		} catch {
+			present(error)
+		}
 	}
 
 	/// Asks what to do with unsaved changes. Returns true when the caller may close the window.
-	func confirmClose() -> Bool {
+	func confirmClose() async -> Bool {
 		guard buffer.isDirty else { return true }
-		let alert = NSAlert()
-		alert.messageText = "Do you want to save the changes to “\(buffer.name)”?"
-		alert.informativeText = "Your changes will be lost if you don’t save them."
-		alert.addButton(withTitle: "Save")
-		alert.addButton(withTitle: "Don’t Save")
-		alert.addButton(withTitle: "Cancel")
-		switch alert.runModal() {
-		case .alertFirstButtonReturn:
-			save()
-			return !buffer.isDirty
-		case .alertSecondButtonReturn:
-			return true
-		default:
+		switch await askToSave(buffer) {
+		case .cancel:
 			return false
+		case .discard:
+			return true
+		case .save:
+			return await save()
 		}
 	}
 
@@ -132,20 +147,26 @@ final class DocumentSession: ObservableObject, Identifiable {
 		workspace.close(buffer)
 	}
 
+	/// Open fills this window's empty untitled document: the window keeps its identity and takes on
+	/// the file (VIEW-OPEN-1 step 3).
+	func openReplacingUntitled(url: URL) throws {
+		try buffer.adoptFile(at: url, options: workspace.loadOptions)
+		refreshStatus()
+		applyLanguage()
+	}
+
 	// MARK: - Encoding menu
 
 	func encodeIn(_ mode: UniMode) {
-		perform { try buffer.encode(in: mode, options: workspace.loadOptions) }
-		applyLanguage()
+		performAsync { try await $0.buffer.encode(in: mode, options: $0.workspace.loadOptions, prompts: $0.prompts()) }
 	}
 
 	func encodeIn(codePage: Int) {
-		perform { try buffer.encode(inCodePage: codePage, options: workspace.loadOptions) }
-		applyLanguage()
+		performAsync { try await $0.buffer.encode(inCodePage: codePage, options: $0.workspace.loadOptions, prompts: $0.prompts()) }
 	}
 
 	func convert(to mode: UniMode) {
-		perform { try buffer.convert(to: mode, ansiCodePage: workspace.loadOptions.ansiCodePage) }
+		perform { try buffer.convert(to: mode, ansiCodePage: workspace.loadOptions.defaultCodePage) }
 	}
 
 	// MARK: - Edit menu
@@ -215,15 +236,119 @@ final class DocumentSession: ObservableObject, Identifiable {
 		value.formatted(.number.grouping(.automatic))
 	}
 
-	// MARK: - Errors
+	// MARK: - Prompts
+
+	/// The interactive answers the encoding menu needs, as sheets on this document's window.
+	func prompts() -> BufferPrompts {
+		BufferPrompts(
+			saveCurrentModification: { [weak self] in
+				await self?.ask(
+					message: "Save Current Modification",
+					text: "You should save the current modification.\nAll the saved modifications cannot be undone.\n\nContinue?"
+				) ?? false
+			},
+			loseUndoAbility: { [weak self] in
+				await self?.ask(
+					message: "Lose Undo Ability Warning",
+					text: "You should save the current modification.\nAll the saved modifications cannot be undone.\n\nContinue?"
+				) ?? false
+			},
+			reloadLosingChanges: { [weak self] in
+				await self?.ask(
+					message: "Reload",
+					text: "Are you sure you want to reload the current file and lose the changes made in Tessera?"
+				) ?? false
+			},
+			save: { [weak self] in
+				guard let self else { return false }
+				return await self.save()
+			})
+	}
+
+	private func ask(message: String, text: String) async -> Bool {
+		guard let window = window else { return false }
+		let alert = NSAlert()
+		alert.messageText = message
+		alert.informativeText = text
+		alert.addButton(withTitle: "Yes")
+		alert.addButton(withTitle: "No")
+		return await withCheckedContinuation { continuation in
+			alert.beginSheetModal(for: window) { response in
+				continuation.resume(returning: response == .alertFirstButtonReturn)
+			}
+		}
+	}
+
+	/// The Save / Don't Save / Cancel question, shared by closing a window and quitting.
+	func askToSave(_ buffer: Buffer) async -> TerminationPlan.Answer {
+		guard let window = window else { return .cancel }
+		let alert = NSAlert()
+		alert.messageText = "Save file “\(buffer.name)”?"
+		alert.informativeText = "Your changes will be lost if you don't save them."
+		alert.addButton(withTitle: "Save")
+		alert.addButton(withTitle: "Don't Save")
+		alert.addButton(withTitle: "Cancel")
+		return await withCheckedContinuation { continuation in
+			alert.beginSheetModal(for: window) { response in
+				switch response {
+				case .alertFirstButtonReturn: continuation.resume(returning: .save)
+				case .alertSecondButtonReturn: continuation.resume(returning: .discard)
+				default: continuation.resume(returning: .cancel)
+				}
+			}
+		}
+	}
+
+	private func offerSaveAs(after failure: DocumentIOError) -> Bool {
+		guard window != nil else { return false }
+		let alert = NSAlert()
+		alert.messageText = "The file could not be replaced."
+		alert.informativeText = failure.errorDescription ?? ""
+		alert.addButton(withTitle: "Save As…")
+		alert.addButton(withTitle: "Cancel")
+		return alert.runModal() == .alertFirstButtonReturn
+	}
+
+	private func runSavePanel(suggestedName: String) -> URL? {
+		let panel = NSSavePanel()
+		panel.nameFieldStringValue = suggestedName
+		panel.canCreateDirectories = true
+		return panel.runModal() == .OK ? panel.url : nil
+	}
+
+	/// This session's own window, so a prompt always has a sheet host even when the app is not the
+	/// active one.
+	private var window: NSWindow? {
+		let identifier = id.identifierString
+		return NSApp.windows.first { $0.identifier?.rawValue == identifier }
+			?? NSApp.keyWindow ?? NSApp.mainWindow
+	}
+
+	private func present(_ error: Error) {
+		NSAlert(error: error).runModal()
+	}
+
+	// MARK: - Actions
 
 	private func perform(_ action: () throws -> Void) {
 		do {
 			try action()
 		} catch {
-			NSAlert(error: error).runModal()
+			present(error)
 		}
 		refreshStatus()
+	}
+
+	private func performAsync(_ action: @escaping (DocumentSession) async throws -> Void) {
+		Task { @MainActor in
+			do {
+				try await action(self)
+			} catch {
+				self.present(error)
+			}
+			self.applyLanguage()
+			self.refreshStatus()
+		}
 	}
 }
 

@@ -134,4 +134,10 @@ public enum EncodingCatalog {
 	public static func menuIndex(forCodePage codePage: Int) -> Int {
 		NPCEncoding.menuIndex(forCodePage: codePage)
 	}
+
+	/// Whether this build can convert through `codePage`. ENC-CP-1 forbids substituting a table for
+	/// a code page CoreFoundation cannot map (720, 858), so those menu items are disabled.
+	public static func isSupported(codePage: Int) -> Bool {
+		NPCEncoding.isCodePageSupported(codePage)
+	}
 }

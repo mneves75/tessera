@@ -37,8 +37,10 @@ CFStringEncoding cfEncodingForCodePage(size_t codePage)
 {
 	if (codePage == kUtf8CodePage)
 		return kCFStringEncodingUTF8;
-	const CFStringEncoding encoding = CFStringConvertWindowsCodepageToEncoding(static_cast<uint32_t>(codePage));
-	return encoding == kCFStringEncodingInvalidId ? kCFStringEncodingISOLatin1 : encoding;
+	// No substitute: a code page CoreFoundation cannot map is reported as invalid, and callers turn
+	// that into an error. Silently encoding a Superset/858 document as Latin-1 would change bytes
+	// (05-encodings.md, ENC-CP-1: "an unknown code page is an error, never a substitute").
+	return CFStringConvertWindowsCodepageToEncoding(static_cast<uint32_t>(codePage));
 }
 
 /* Strict: null when the bytes are not a complete, valid sequence in that code page. */
@@ -176,6 +178,11 @@ int multiByteLengthOfPrefix(const wchar_t *text, int count, size_t codePage)
 
 }  // namespace
 
+bool WcharMbcsConvertor::isCodePageSupported(size_t codepage)
+{
+	return cfEncodingForCodePage(codepage) != kCFStringEncodingInvalidId;
+}
+
 const wchar_t *WcharMbcsConvertor::char2wchar(const char *mbcs2Convert, size_t codepage, int lenMbcs, int *pLenWc,
 											  int *pBytesNotProcessed)
 {
@@ -189,6 +196,16 @@ const wchar_t *WcharMbcsConvertor::char2wchar(const char *mbcs2Convert, size_t c
 	}
 
 	const UINT cp = static_cast<UINT>(codepage);
+	if (!isCodePageSupported(cp))
+	{
+		_wideCharStr.empty();
+		if (pLenWc)
+			*pLenWc = 0;
+		if (pBytesNotProcessed)
+			*pBytesNotProcessed = 0;
+		return _wideCharStr;
+	}
+
 	const size_t total = lengthWithoutTerminator(mbcs2Convert, lenMbcs);
 	size_t bytesNotProcessed = 0;
 	CFStringEncoding encoding = cfEncodingForCodePage(cp);
@@ -224,7 +241,9 @@ const wchar_t *WcharMbcsConvertor::char2wchar(const char *mbcs2Convert, size_t c
 
 	if (!converted)
 	{
-		converted = createStringLenient(mbcs2Convert, total, 0, encoding,
+		// Only the bytes this block processes: the tail reported through pBytesNotProcessed is the
+		// caller's to convert with the next block, and converting it here as well would duplicate it.
+		converted = createStringLenient(mbcs2Convert, total - bytesNotProcessed, 0, encoding,
 										cp == kUtf8CodePage ? UniChar(0xFFFD) : UniChar('?'));
 	}
 
@@ -331,18 +350,35 @@ const char *WcharMbcsConvertor::wchar2char(const wchar_t *wcharStr2Convert, size
 	}
 
 	const CFRange whole = CFRangeMake(0, CFStringGetLength(converted));
-	CFIndex needed = 0;
-	// '?' is WideCharToMultiByte's default character: an unmappable character saves as '?'.
-	const Boolean okay = CFStringGetBytes(converted, whole, cfEncodingForCodePage(cp), '?', false, nullptr, 0, &needed);
+	const CFStringEncoding encoding = cfEncodingForCodePage(cp);
+	CFIndex neededBytes = 0;
+	CFIndex convertedUnits = 0;
+	int lenMbcs = 0;
 
-	const int lenMbcs = okay ? static_cast<int>(needed) : 0;
-	if (lenMbcs > 0)
+	if (encoding != kCFStringEncodingInvalidId)
 	{
-		_multiByteStr.sizeTo(static_cast<size_t>(lenMbcs));
+		// CFStringGetBytes answers with the number of UTF-16 units converted and reports the byte
+		// count in its last argument. Both are CFIndex; using either as a Boolean loses every count
+		// that lands on zero (256, 512, ... units), and using the unit count as the buffer length
+		// truncates multibyte output. '?' is WideCharToMultiByte's default character here.
+		convertedUnits = CFStringGetBytes(converted, whole, encoding, '?', false, nullptr, 0, &neededBytes);
+	}
+
+	if (convertedUnits == whole.length && neededBytes > 0)
+	{
+		_multiByteStr.sizeTo(static_cast<size_t>(neededBytes));
 		CFIndex used = 0;
-		CFStringGetBytes(converted, whole, cfEncodingForCodePage(cp), '?', false,
-						 reinterpret_cast<UInt8 *>(static_cast<char *>(_multiByteStr)), needed, &used);
-		_multiByteStr[static_cast<size_t>(lenMbcs)] = '\0';
+		CFStringGetBytes(converted, whole, encoding, '?', false,
+						 reinterpret_cast<UInt8 *>(static_cast<char *>(_multiByteStr)), neededBytes, &used);
+		if (used == neededBytes)
+		{
+			lenMbcs = static_cast<int>(neededBytes);
+			_multiByteStr[static_cast<size_t>(lenMbcs)] = '\0';
+		}
+		else
+		{
+			_multiByteStr.empty();
+		}
 	}
 	else
 		_multiByteStr.empty();

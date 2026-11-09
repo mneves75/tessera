@@ -218,10 +218,10 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	self = [super init];
 	if (self)
 	{
-		// Notepad++'s defaults: auto-detection on (config.xml detectEncoding), ANSI code page as a
-		// Tessera setting because macOS has no ACP (05-encodings.md, ENC-LOAD-2), no forced page.
+		// Notepad++'s defaults: auto-detection on (config.xml detectEncoding), and 1252 as the
+		// default code page when the caller does not supply the locale's (ENC-SYS-1).
 		_detectsEncoding = YES;
-		_ansiCodePage = 1252;
+		_defaultCodePage = 1252;
 		_forcedCodePage = -1;
 	}
 	return self;
@@ -242,7 +242,6 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 								 hasBOM:(BOOL)hasBOM
 									eol:(NPCEolType)eol
 						  documentBytes:(NSData *)documentBytes
-					  scintillaCodePage:(NSInteger)scintillaCodePage
 {
 	self = [super init];
 	if (self)
@@ -253,7 +252,6 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 		_hasBOM = hasBOM;
 		_eol = eol;
 		_documentBytes = [documentBytes copy];
-		_scintillaCodePage = scintillaCodePage;
 	}
 	return self;
 }
@@ -271,7 +269,17 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 		int encoding = static_cast<int>(options.forcedCodePage);
 		bool hasBOM = false;
 		bool firstBlock = true;
+		bool converterDecided = false;
 		EolType eol = EolType::unknown;
+
+		// ENC-CP-1: a code page this build cannot convert through fails the load instead of being
+		// replaced by a different table.
+		if (encoding != -1 && !WcharMbcsConvertor::isCodePageSupported(static_cast<UINT>(encoding)))
+		{
+			if (error)
+				*error = engineError([NSString stringWithFormat:@"Code page %d is not supported.", encoding]);
+			return nil;
+		}
 
 		Utf8_16_Read unicodeConvertor;
 		std::string document;
@@ -297,6 +305,13 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 				else if (encoding == -1 && options.detectsEncoding)
 				{
 					encoding = detectCodepage(block.data(), lenFile);
+				}
+
+				if (encoding != -1 && !WcharMbcsConvertor::isCodePageSupported(static_cast<UINT>(encoding)))
+				{
+					if (error)
+						*error = engineError([NSString stringWithFormat:@"Code page %d is not supported.", encoding]);
+					return nil;
 				}
 				firstBlock = false;
 			}
@@ -328,13 +343,50 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 			}
 			else
 			{
-				// Unicode modes: Utf8_16_Read converts to UTF-8 (or passes ANSI bytes through).
+				// Unicode modes, or a block the detector had no answer for: Utf8_16_Read decides.
 				const size_t convertedLength = unicodeConvertor.convert(block.data(), lenFile);
-				if (convertedLength > 0)
-					document.append(unicodeConvertor.getNewBuf(), convertedLength);
+				converterDecided = true;
+				const UniMode uniMode = unicodeConvertor.getEncoding();
+				// hasBOM covers uniUTF8, uni16BE and uni16LE; the rest are the BOM-less Unicode
+				// modes and pure ASCII. Everything else means uni8Bit (Buffer.cpp:2316-2340).
+				const bool plainUnicode = hasBOM || uniMode != uni8Bit;
 
-				if (eol == EolType::unknown)
-					eol = eolFormatForm(unicodeConvertor.getNewBuf(), unicodeConvertor.getNewSize());
+				if (uniMode == uni7Bit)
+					encoding = kUtf8CodePage;  // Buffer.cpp:2321-2322: currentSystemCodepage() is 65001
+
+				if (plainUnicode)
+				{
+					if (convertedLength > 0)
+						document.append(unicodeConvertor.getNewBuf(), convertedLength);
+
+					if (eol == EolType::unknown)
+						eol = eolFormatForm(unicodeConvertor.getNewBuf(), unicodeConvertor.getNewSize());
+				}
+				else
+				{
+					// ENC-SYS-1: bytes that are neither BOM-marked nor UTF-8 are text in the default
+					// code page (Buffer.cpp:2333-2339), never raw ANSI in the document.
+					encoding = static_cast<int>(options.defaultCodePage);
+					if (!WcharMbcsConvertor::isCodePageSupported(static_cast<UINT>(encoding)))
+					{
+						if (error)
+							*error = engineError([NSString stringWithFormat:@"The default code page %d is not supported.", encoding]);
+						return nil;
+					}
+
+					int convertedLength = 0;
+					int carryOver = 0;
+					WcharMbcsConvertor &converter = WcharMbcsConvertor::getInstance();
+					const char *converted = converter.encode(
+						static_cast<UINT>(encoding), kUtf8CodePage, block.data(),
+						static_cast<int>(lenFile), &convertedLength, &carryOver);
+					if (converted && convertedLength > 0)
+						document.append(converted, static_cast<size_t>(convertedLength));
+					notProcessed = static_cast<size_t>(carryOver);
+
+					if (eol == EolType::unknown)
+						eol = eolFormatForm(block.data(), lenFile);
+				}
 			}
 
 			if (notProcessed > 0 && notProcessed <= lenFile)
@@ -348,22 +400,40 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 			}
 		}
 
-		// loadFileData, Buffer.cpp:246-252: an empty file without a forced encoding is UTF-8 when
-		// the new-document default is UTF-8 and "Apply to opened ANSI files" is on.
+		// ENC-EX-1: a file that ends inside a multibyte character leaves bytes no complete character
+		// can consume. Convert them once, leniently, so they become the code page's replacement
+		// character instead of disappearing.
+		if (carry > 0)
+		{
+			if (encoding == -1 || encoding == kUtf8CodePage)
+			{
+				document.append(block.data(), carry);
+			}
+			else
+			{
+				int convertedLength = 0;
+				WcharMbcsConvertor &converter = WcharMbcsConvertor::getInstance();
+				const char *converted = converter.encode(
+					static_cast<UINT>(encoding), kUtf8CodePage, block.data(),
+					static_cast<int>(carry), &convertedLength, nullptr);
+				if (converted && convertedLength > 0)
+					document.append(converted, static_cast<size_t>(convertedLength));
+			}
+		}
+
+		// loadFileData, Buffer.cpp:2203-2209: an empty file is UTF-8 in the UTF-8 system mode.
 		if (fileSize == 0 && encoding < 1)
 			encoding = kUtf8CodePage;
 
-		const UniMode detectedMode = (encoding != -1) ? uniUTF8_NoBOM : unicodeConvertor.getEncoding();
+		// What decided the encoding, before Notepad++ resolves it for the buffer: Utf8_16's own
+		// answer when it ran, else UTF-8 for a detected or forced 65001, else "these bytes were not
+		// UTF-8" — which is what ENC-SYS-1 converts from the default code page.
+		UniMode detectedMode = converterDecided ? unicodeConvertor.getEncoding() : uni8Bit;
+		if (!converterDecided && encoding == kUtf8CodePage)
+			detectedMode = uniUTF8_NoBOM;
 		int resolvedEncoding = encoding;
 		UniMode resolvedMode = detectedMode;
 		resolveLoadedEncoding(resolvedEncoding, resolvedMode);
-
-		// The view's code page follows the buffer's mode (ScintillaEditView.cpp:2480-2504, the
-		// BufferChangeUnicode branch): UTF-8 for every mode but raw ANSI, the ANSI code page for
-		// uni8Bit, which is what loadFileData's SCI_SETCODEPAGE at Buffer.cpp:2136 plus that
-		// check leave behind for each kind of document.
-		const bool rawANSI = resolvedEncoding == -1 && (resolvedMode == uni8Bit || resolvedMode == uni7Bit);
-		const NSInteger scintillaCodePage = rawANSI ? options.ansiCodePage : kUtf8CodePage;
 
 		NSData *documentBytes = [NSData dataWithBytes:document.data() length:document.size()];
 		return [[NPCLoadResult alloc] initWithDetectedUniMode:(NPCUniMode)detectedMode
@@ -371,8 +441,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 													 codePage:resolvedEncoding
 													   hasBOM:hasBOM
 														  eol:(NPCEolType)eol
-												documentBytes:documentBytes
-											scintillaCodePage:scintillaCodePage];
+												documentBytes:documentBytes];
 	}
 	@catch (...)
 	{
@@ -400,9 +469,19 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 		std::string prepared;
 		if (codePage == -1)
+		{
 			prepared.assign(document, length);
+		}
 		else
+		{
+			if (!WcharMbcsConvertor::isCodePageSupported(static_cast<size_t>(codePage)))
+			{
+				if (error)
+					*error = engineError([NSString stringWithFormat:@"Code page %ld is not supported.", (long)codePage]);
+				return nil;
+			}
 			prepared = convertBytes(document, length, kUtf8CodePage, static_cast<int>(codePage));
+		}
 
 		return fileBytes(prepared, mode);
 	}
@@ -414,11 +493,31 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	}
 }
 
++ (BOOL)isCodePageSupported:(NSInteger)codePage
+{
+	if (codePage == -1)
+		return YES;
+	@try
+	{
+		return WcharMbcsConvertor::isCodePageSupported(static_cast<size_t>(codePage)) ? YES : NO;
+	}
+	@catch (...)
+	{
+		return NO;
+	}
+}
+
 + (NSData *)documentBytesFromBytes:(NSData *)bytes codePage:(NSInteger)codePage error:(NSError **)error
 {
-	(void)error;
 	if (codePage == -1 || codePage == kUtf8CodePage)
 		return [NSData dataWithBytes:bytes.bytes length:bytes.length];
+
+	if (![self isCodePageSupported:codePage])
+	{
+		if (error)
+			*error = engineError([NSString stringWithFormat:@"Code page %ld is not supported.", (long)codePage]);
+		return nil;
+	}
 
 	@try
 	{
@@ -428,15 +527,23 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	}
 	@catch (...)
 	{
+		if (error)
+			*error = engineError(@"The engine could not decode the document.");
 		return nil;
 	}
 }
 
 + (NSData *)bytesFromDocumentBytes:(NSData *)documentBytes codePage:(NSInteger)codePage error:(NSError **)error
 {
-	(void)error;
 	if (codePage == -1 || codePage == kUtf8CodePage)
 		return [NSData dataWithBytes:documentBytes.bytes length:documentBytes.length];
+
+	if (![self isCodePageSupported:codePage])
+	{
+		if (error)
+			*error = engineError([NSString stringWithFormat:@"Code page %ld is not supported.", (long)codePage]);
+		return nil;
+	}
 
 	@try
 	{
@@ -447,6 +554,8 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	}
 	@catch (...)
 	{
+		if (error)
+			*error = engineError(@"The engine could not encode the document.");
 		return nil;
 	}
 }

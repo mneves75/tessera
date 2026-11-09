@@ -18,15 +18,15 @@ struct DocumentCommands: Commands {
 		}
 
 		CommandGroup(replacing: .saveItem) {
-			Button("Save") { session?.save() }
+			Button("Save") { Task { await session?.save() } }
 				.keyboardShortcut("s", modifiers: .command)
 				.disabled(session == nil)
-			Button("Save As…") { session?.saveAs() }
+			Button("Save As…") { Task { await session?.saveAs() } }
 				.keyboardShortcut("s", modifiers: [.command, .shift])
 				.disabled(session == nil)
 			Button("Save a Copy As…") { session?.saveCopyAs() }
 				.disabled(session == nil)
-			Button("Reload from Disk") { session?.reloadFromDisk() }
+			Button("Reload from Disk") { Task { await session?.reloadFromDisk() } }
 				.disabled(session == nil)
 			Divider()
 			Button("Close") { closeFocusedWindow() }
@@ -55,37 +55,18 @@ struct DocumentCommands: Commands {
 		}
 	}
 
+	/// File > Open, and every other source: the routing is VIEW-OPEN-1, in `AppModel`.
 	private func open() {
 		let panel = NSOpenPanel()
 		panel.allowsMultipleSelection = true
 		panel.canChooseDirectories = false
 		panel.canChooseFiles = true
 		guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-		panel.beginSheetModal(for: window) { [self] response in
+		panel.beginSheetModal(for: window) { [app, openWindow, session] response in
 			guard response == .OK else { return }
-			Task { @MainActor in open(panel.urls) }
-		}
-	}
-
-	@MainActor
-	private func open(_ urls: [URL]) {
-		for (index, url) in urls.enumerated() {
-			// The front window's empty untitled document is filled instead of opening a second
-			// window (Notepad++ behavior).
-			if index == 0, let session, session.canReplaceOnOpen {
-				do {
-					try session.openReplacingUntitled(url: url)
-				} catch {
-					NSAlert(error: error).runModal()
-				}
-				continue
-			}
-			do {
-				if let id = try app.prepareOpen(url: url) {
-					openWindow(value: id)
-				}
-			} catch {
-				NSAlert(error: error).runModal()
+			let urls = panel.urls
+			Task { @MainActor in
+				await app.openFiles(urls: urls, front: session, open: openWindow)
 			}
 		}
 	}
@@ -98,14 +79,19 @@ struct DocumentCommands: Commands {
 	}
 }
 
-/// The Encoding menu: Notepad++'s five "Encode in" modes, the Character sets submenu with the 46
-/// code pages in their 16 groups, and the five "Convert to" entries (Notepad_plus.rc:871-1000).
+/// The Encoding menu: Notepad++'s "Encode in" modes, the Character sets submenu with the 46 code
+/// pages in their 16 groups, and the "Convert to" entries (Notepad_plus.rc:871-1000).
+///
+/// *Encode in ANSI* and *Convert to ANSI* are disabled: in the UTF-8 system code page mode there is
+/// no ANSI document to produce (ENC-SYS-1, Notepad_plus.cpp:726-731). A code page this build cannot
+/// convert through is disabled too (ENC-CP-1).
 struct EncodingCommands: Commands {
 	@FocusedValue(\.documentSession) private var session
 
 	var body: some Commands {
 		CommandMenu("Encoding") {
-			Button("Encode in ANSI") { session?.encodeIn(.ansi) }
+			Button("Encode in ANSI") {}
+				.disabled(true)
 			Button("Encode in UTF-8") { session?.encodeIn(.utf8NoBOM) }
 			Button("Encode in UTF-8-BOM") { session?.encodeIn(.utf8) }
 			Button("Encode in UTF-16 BE BOM") { session?.encodeIn(.utf16BE) }
@@ -118,6 +104,7 @@ struct EncodingCommands: Commands {
 					Menu(group.name) {
 						ForEach(group.entries) { entry in
 							Button(entry.label) { session?.encodeIn(codePage: entry.codePage) }
+								.disabled(!EncodingCatalog.isSupported(codePage: entry.codePage))
 						}
 					}
 				}
@@ -125,7 +112,8 @@ struct EncodingCommands: Commands {
 
 			Divider()
 
-			Button("Convert to ANSI") { session?.convert(to: .ansi) }
+			Button("Convert to ANSI") {}
+				.disabled(true)
 			Button("Convert to UTF-8") { session?.convert(to: .utf8NoBOM) }
 			Button("Convert to UTF-8-BOM") { session?.convert(to: .utf8) }
 			Button("Convert to UTF-16 BE BOM") { session?.convert(to: .utf16BE) }
