@@ -49,10 +49,11 @@ struct Palette {
 	}
 }
 
-/// Hosts the session's engine view. The document, its styling and its undo history live in
-/// Scintilla; SwiftUI only supplies the appearance.
-struct EditorSurface: NSViewRepresentable {
-	@ObservedObject var session: DocumentSession
+/// Hosts one view's engine view. The document, its styling and its undo history live in Scintilla;
+/// SwiftUI only supplies the appearance. The view is the pane's for the app's whole life, so the
+/// engine never sees a view swap when tabs change.
+struct EditorPaneView: NSViewRepresentable {
+	let pane: EditorPane
 	let colorScheme: ColorScheme
 
 	@MainActor
@@ -65,13 +66,13 @@ struct EditorSurface: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSView {
-		applyTheme(to: session.buffer.editor, scheme: colorScheme, coordinator: context.coordinator)
-		return session.buffer.editor.view
+		applyTheme(to: pane.editor, scheme: colorScheme, coordinator: context.coordinator)
+		return pane.editor.view
 	}
 
 	func updateNSView(_ nsView: NSView, context: Context) {
 		guard context.coordinator.appliedScheme != colorScheme else { return }
-		applyTheme(to: session.buffer.editor, scheme: colorScheme, coordinator: context.coordinator)
+		applyTheme(to: pane.editor, scheme: colorScheme, coordinator: context.coordinator)
 	}
 
 	private func applyTheme(to editor: Editor, scheme: ColorScheme, coordinator: Coordinator) {

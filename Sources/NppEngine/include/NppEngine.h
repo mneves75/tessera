@@ -32,6 +32,35 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class NPEEditorView;
 
+/// One Scintilla document, owned by Tessera's buffer store (ADR 0004).
+///
+/// The document pointer stays inside the bridge: NPEEditorView creates it (SCI_CREATEDOCUMENT),
+/// shows it in a view (SCI_SETDOCPOINTER) and drops the store's reference (SCI_RELEASEDOCUMENT). A
+/// document outlives the view that created it and is shared by every view showing it, which is how a
+/// clone shares text and undo (VIEW-MOVE-1).
+@interface NPEDocument : NSObject
+@end
+
+/// A view's caret, selection and scroll position and its folded header lines.
+///
+/// Notepad++ keeps these per view, not per buffer (`Buffer::Position` and
+/// `Buffer::_lineStateVector`, Buffer.cpp:748-772), and re-applies them after every
+/// SCI_SETDOCPOINTER (`ScintillaEditView::activateBuffer`, ScintillaEditView.cpp:2342-2408).
+@interface NPEViewState : NSObject
+
+/// Byte offsets into the document, as every Scintilla position is (ADR 0006).
+@property (nonatomic) NSInteger caretPosition;
+@property (nonatomic) NSInteger anchorPosition;
+/// One of the SC_SEL_* selection modes.
+@property (nonatomic) NSInteger selectionMode;
+/// Line numbers, not byte offsets: the first visible line, and the horizontal scroll offset.
+@property (nonatomic) NSInteger firstVisibleLine;
+@property (nonatomic) NSInteger xOffset;
+/// The header lines of the folds this view keeps collapsed (SCI_CONTRACTEDFOLDNEXT).
+@property (nonatomic, copy) NSArray<NSNumber *> *foldedHeaderLines;
+
+@end
+
 /// Receives the editor's notifications on the main thread.
 NS_SWIFT_UI_ACTOR
 @protocol NPEEditorViewDelegate <NSObject>
@@ -78,6 +107,31 @@ NS_SWIFT_UI_ACTOR
 
 /// The message Boost.Regex reported for the last failing search ("" when there was none).
 @property (nonatomic, readonly, copy) NSString *boostRegexErrorMessage;
+
+#pragma mark - Documents
+
+/// Creates a document holding one reference for the caller (SCI_CREATEDOCUMENT).
+///
+/// `largePositions` asks for Notepad++'s large-file document, styles-free with 64-bit positions
+/// (Buffer.cpp:1002-1008). Returns nil on failure, after logging the reason.
+- (nullable NPEDocument *)createDocument:(BOOL)largePositions
+                                   error:(NSError *_Nullable *_Nullable)error;
+
+/// Shows `document` in this view, or detaches the view when it is nil (SCI_SETDOCPOINTER). Scintilla
+/// takes its own reference on the new document and drops the one it held on the old one, so the
+/// caller's reference survives the swap.
+- (void)showDocument:(nullable NPEDocument *)document NS_SWIFT_NAME(showDocument(_:));
+
+/// Reads this view's caret, selection, scroll position and folded header lines into `state`.
+- (void)readViewState:(NPEViewState *)state NS_SWIFT_NAME(readViewState(into:));
+
+/// Applies `state` to the document this view shows: folds first, then caret and scroll position, in
+/// Notepad++'s order (`syncFoldStateWith`, then `restoreCurrentPosPreStep`).
+- (void)applyViewState:(NPEViewState *)state NS_SWIFT_NAME(applyViewState(_:));
+
+/// Drops the caller's reference (SCI_RELEASEDOCUMENT). The document is destroyed once nothing shows
+/// it any more, so its owner detaches it from every view first.
+- (void)releaseDocument:(NPEDocument *)document NS_SWIFT_NAME(releaseDocument(_:));
 
 @end
 

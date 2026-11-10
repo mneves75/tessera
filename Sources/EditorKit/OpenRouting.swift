@@ -1,6 +1,6 @@
 import Foundation
 
-/// A path that cannot be opened, worded as VIEW-OPEN-1 step 2 words it.
+/// A path that cannot be opened, worded as VIEW-OPEN-1 step 2 words it (NppIO.cpp:364-425).
 public enum DocumentOpenError: Error, Equatable, LocalizedError {
 	case folderMissing(path: String, folder: String)
 	case notReadable(path: String, reason: String)
@@ -15,77 +15,29 @@ public enum DocumentOpenError: Error, Equatable, LocalizedError {
 	}
 }
 
-/// Where an opened path goes, in M1's one-window-per-file model (VIEW-OPEN-1).
-public enum OpenPlan: Equatable, Sendable {
-	/// The path is already open: activate that window, no second buffer (VIEW-OPEN-1 step 1).
-	case focus(URL)
-	/// The front window holds one clean untitled buffer: that window takes the file (step 3).
-	case replaceFront(URL)
-	/// Anything else opens a new window.
-	case newWindow(URL)
-	/// The file does not exist but its folder does: ask before creating it (step 2).
-	case askToCreate(URL)
-	/// The folder is missing, or the path cannot be read at all (step 2).
-	case failure(DocumentOpenError)
-}
-
-/// The routing rule of VIEW-OPEN-1, free of AppKit so every branch is tested.
+/// Canonical paths for the open and close paths (VIEW-OPEN-1 step 1).
 ///
-/// Files reach it from File > Open, the Dock and Finder (application(_:open:)), and command-line
-/// arguments; all of them must behave the same way.
-public enum DocumentOpener {
-	public struct Environment: Sendable {
-		/// Files already held by a buffer.
-		public var openFileURLs: [URL]
-		/// Whether the front window's buffer is untitled, unmodified and empty.
-		public var frontBufferCanBeReplaced: Bool
-		public var fileExists: @Sendable (URL) -> Bool
-		public var directoryExists: @Sendable (URL) -> Bool
-		/// True when the volume holding the file ignores case, as VIEW-OPEN-1 step 1 requires.
-		public var comparesCaseInsensitively: Bool
-
-		public init(
-			openFileURLs: [URL],
-			frontBufferCanBeReplaced: Bool,
-			fileExists: @escaping @Sendable (URL) -> Bool,
-			directoryExists: @escaping @Sendable (URL) -> Bool,
-			comparesCaseInsensitively: Bool = false
-		) {
-			self.openFileURLs = openFileURLs
-			self.frontBufferCanBeReplaced = frontBufferCanBeReplaced
-			self.fileExists = fileExists
-			self.directoryExists = directoryExists
-			self.comparesCaseInsensitively = comparesCaseInsensitively
-		}
+/// Notepad++ compares names case-insensitively (`_wcsicmp`, Buffer.cpp:2468-2482) because Windows
+/// volumes ignore case. macOS volumes may or may not, so Tessera resolves symlinks for every
+/// comparison and folds case only when the volume holding the file ignores it.
+public enum DocumentPath {
+	public static func canonical(_ url: URL) -> URL {
+		url.resolvingSymlinksInPath().standardizedFileURL
 	}
 
-	public static func plan(for url: URL, in environment: Environment) -> OpenPlan {
-		let requested = url.standardizedFileURL
-
-		if let open = environment.openFileURLs.first(where: {
-			samePath($0, requested, caseInsensitive: environment.comparesCaseInsensitively)
-		}) {
-			return .focus(open)
+	public static func same(_ lhs: URL, _ rhs: URL, caseInsensitive: Bool) -> Bool {
+		let left = canonical(lhs)
+		let right = canonical(rhs)
+		if left == right {
+			return true
 		}
-
-		if environment.fileExists(requested) {
-			return environment.frontBufferCanBeReplaced ? .replaceFront(requested) : .newWindow(requested)
-		}
-
-		let folder = requested.deletingLastPathComponent()
-		guard environment.directoryExists(folder) else {
-			return .failure(.folderMissing(path: requested.path, folder: folder.path))
-		}
-		return .askToCreate(requested)
+		guard caseInsensitive else { return false }
+		return left.path.lowercased() == right.path.lowercased()
 	}
 
-	/// Canonical paths: symlinks resolved, then compared (case-insensitively on such a volume).
-	public static func samePath(_ lhs: URL, _ rhs: URL, caseInsensitive: Bool) -> Bool {
-		if !caseInsensitive {
-			return lhs.resolvingSymlinksInPath().standardizedFileURL
-				== rhs.resolvingSymlinksInPath().standardizedFileURL
-		}
-		return lhs.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-			== rhs.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+	public static func comparesCaseInsensitively(_ url: URL) -> Bool {
+		let values = try? url.deletingLastPathComponent().resourceValues(
+			forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+		return values?.volumeSupportsCaseSensitiveNames == false
 	}
 }

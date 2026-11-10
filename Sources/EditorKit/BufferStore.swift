@@ -1,0 +1,254 @@
+import AppKit
+import Foundation
+import NppEngine
+import NppCore
+
+/// Which of the workspace's two editor views a tab belongs to: main = 0, sub = 1
+/// (`MAIN_VIEW`/`SUB_VIEW`, Notepad_plus.h).
+public enum EditorViewID: Int, CaseIterable, Sendable, Hashable {
+	case main = 0
+	case sub = 1
+
+	public var other: EditorViewID { self == .main ? .sub : .main }
+}
+
+/// Owns every buffer, and so every Scintilla document, for the life of the app (ADR 0004).
+///
+/// A buffer is referenced by each view that has a tab for it (VIEW-REF-1,
+/// `Buffer::addReference`/`removeReference`, Buffer.cpp:748-772). Showing a buffer is
+/// `SCI_SETDOCPOINTER`, done by the store's two view panes; the store alone creates documents
+/// (`SCI_CREATEDOCUMENT`) and releases them (`SCI_RELEASEDOCUMENT`), and only after detaching them
+/// from every view. The per-view caret, scroll and fold state of each reference lives here too.
+///
+/// Notepad++ does the loading, saving and document creation of buffers no view shows in a hidden
+/// scratch view (`_pscratchTilla`, Buffer.cpp:841-847); this store does the same, with undo
+/// collection off.
+@MainActor
+public final class BufferStore {
+	public private(set) var buffers: [Buffer] = []
+
+	/// The hidden view that creates documents and runs their commands when no pane shows them.
+	public let scratch: Editor
+
+	/// Load settings: auto-detection on, and the default code page the first macOS preferred language
+	/// implies (ENC-SYS-1). Preferences override both in M7.
+	public var loadOptions: NPCLoadOptions
+
+	/// The file-system answers the external-change check and the open path ask. Tests replace it.
+	public var fileProbe: FileProbe = .system
+
+	/// Whether two paths are the same file when only their case differs: the volume's answer, unless
+	/// a test states it. Notepad++ compares case-insensitively because Windows volumes do, so this
+	/// is the macOS equivalent of that assumption (VIEW-OPEN-1 step 1).
+	public var comparesCaseInsensitively: (URL) -> Bool = DocumentPath.comparesCaseInsensitively
+
+	/// Called after any change a view should reflect: a rename, an encoding, an EOL, a new tab.
+	public var onChange: (() -> Void)?
+
+	/// Notepad++'s untitled names are "new N" (Buffer.h:72, `UNTITLED_STR`).
+	public static let untitledPrefix = "new "
+
+	private var nextID = 1
+	private var references: [Buffer.ID: Set<EditorViewID>] = [:]
+	private var viewStates: [EditorViewID: [Buffer.ID: EditorViewState]] = [:]
+	private var scratchBuffer: Buffer?
+	private var panes: [EditorPane] = []
+
+	/// Fails when the engine cannot create the scratch view, which the window then reports.
+	public init?(loadOptions: NPCLoadOptions? = nil) {
+		guard let scratch = Editor() else { return nil }
+		self.scratch = scratch
+		if let loadOptions {
+			self.loadOptions = loadOptions
+		} else {
+			let options = NPCLoadOptions()
+			options.defaultCodePage = DefaultCodePage.current
+			self.loadOptions = options
+		}
+		scratch.isUndoCollectionEnabled = false
+	}
+
+	// MARK: - Lookup
+
+	public func buffer(id: Buffer.ID) -> Buffer? {
+		buffers.first { $0.id == id }
+	}
+
+	/// VIEW-OPEN-1 step 1: the buffer for a path already open, comparing canonical paths and
+	/// folding case only when the volume ignores case (`_wcsicmp` on Windows, Buffer.cpp:2468-2482).
+	public func buffer(forURL url: URL) -> Buffer? {
+		let caseInsensitive = comparesCaseInsensitively(url)
+		return buffers.first { buffer in
+			guard let fileURL = buffer.fileURL else { return false }
+			return DocumentPath.same(fileURL, url, caseInsensitive: caseInsensitive)
+		}
+	}
+
+	// MARK: - Creating buffers
+
+	/// A new empty document, numbered the way Notepad++ numbers untitled buffers.
+	@discardableResult
+	public func newUntitledBuffer() throws -> Buffer {
+		let buffer = try makeBuffer(
+			name: "\(Self.untitledPrefix)\(nextUntitledNumber())", fileURL: nil,
+			encoding: EncodingState(
+				uniMode: Buffer.newDocumentUniMode, codePage: -1, hasBOM: false),
+			eol: Buffer.newDocumentEOL, isLargeFile: false, isReadOnly: false)
+		return buffer
+	}
+
+	/// Opens a file the way Notepad++ does: encoding detection in NppCore, the document bytes in a
+	/// new Scintilla document, the buffer's metadata from the load result. The caller checks for an
+	/// already-open path first (VIEW-OPEN-1 step 1).
+	@discardableResult
+	public func openBuffer(url: URL, options: NPCLoadOptions? = nil) throws -> Buffer {
+		let standardized = url.standardizedFileURL
+		let loaded = try DocumentIO.load(url: standardized, options: options ?? loadOptions)
+		return try makeBuffer(
+			name: loaded.url.lastPathComponent,
+			fileURL: loaded.url,
+			encoding: EncodingState(
+				uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM),
+			// loadFileData fills a missing line break with the new-document default (Buffer.cpp:246).
+			eol: loaded.detectedEOL == .unknown ? Buffer.newDocumentEOL : loaded.detectedEOL,
+			isLargeFile: loaded.isLargeFile,
+			isReadOnly: loaded.isReadOnly,
+			documentBytes: loaded.documentBytes,
+			diskIdentity: fileProbe.identity(standardized))
+	}
+
+	private func makeBuffer(
+		name: String, fileURL: URL?, encoding: EncodingState, eol: EOLType, isLargeFile: Bool,
+		isReadOnly: Bool, documentBytes: Data? = nil,
+		diskIdentity: FileIdentity = FileIdentity(exists: false, modificationDate: nil, isReadOnly: false)
+	) throws -> Buffer {
+		let document: NPEDocument
+		do {
+			document = try scratch.createDocument(largePositions: isLargeFile)
+		} catch {
+			throw BufferError.engineUnavailable
+		}
+		let buffer = Buffer(
+			id: nextID, store: self, document: document, name: name, fileURL: fileURL,
+			encoding: encoding, eol: eol, isLargeFile: isLargeFile, isFileReadOnly: isReadOnly,
+			diskModificationDate: diskIdentity.modificationDate)
+		nextID += 1
+		buffers.append(buffer)
+
+		// The document's own settings, before any byte arrives: one code page (UTF-8) for its whole
+		// life (ADR 0006) and the buffer's EOL break.
+		attachScratch(to: buffer)
+		scratch.send(Sci.SCI_SETCODEPAGE, wParam: Sci.SC_CP_UTF8)
+		scratch.send(Sci.SCI_SETEOLMODE, wParam: eol.scintillaEOLMode)
+		if let documentBytes {
+			scratch.isReadOnly = false
+			scratch.loadDocument(documentBytes)
+			scratch.isReadOnly = isReadOnly
+		} else {
+			scratch.isReadOnly = isReadOnly
+		}
+		if isLargeFile {
+			// Buffer.cpp:983-991 turns word wrap off for a large document.
+			scratch.send(Sci.SCI_SETWRAPMODE, wParam: Sci.SC_WRAP_NONE)
+		}
+		return buffer
+	}
+
+	/// The lowest free number for an untitled buffer (Buffer.cpp:1747-1795): the lowest number from 1
+	/// that no untitled buffer holds.
+	public func nextUntitledNumber() -> Int {
+		let used = buffers
+			.filter(\.isUntitled)
+			.compactMap { buffer -> Int? in
+				let name = buffer.name
+				guard name.hasPrefix(Self.untitledPrefix) else { return nil }
+				return Int(name.dropFirst(Self.untitledPrefix.count))
+			}
+		var candidate = 1
+		while used.contains(candidate) {
+			candidate += 1
+		}
+		return candidate
+	}
+
+	// MARK: - References (VIEW-REF-1)
+
+	public func references(of buffer: Buffer) -> Set<EditorViewID> {
+		references[buffer.id] ?? []
+	}
+
+	/// Records that `view` now has a tab for `buffer` (`FileManager::addBufferReference`).
+	public func addReference(_ buffer: Buffer, in view: EditorViewID) {
+		references[buffer.id, default: []].insert(view)
+	}
+
+	/// Drops one view's reference. When it was the last one the document is detached from every view
+	/// — the panes and the scratch view — and then released (`FileManager::closeBuffer`,
+	/// Buffer.cpp:926-939).
+	public func removeReference(_ buffer: Buffer, from view: EditorViewID) {
+		var views = references[buffer.id] ?? []
+		views.remove(view)
+		if views.isEmpty {
+			release(buffer)
+		} else {
+			references[buffer.id] = views
+		}
+	}
+
+	private func release(_ buffer: Buffer) {
+		for pane in panes where pane.buffer === buffer {
+			pane.detach()
+		}
+		if scratchBuffer === buffer {
+			scratch.attach(nil)
+			scratchBuffer = nil
+		}
+		scratch.release(buffer.document)
+		buffers.removeAll { $0 === buffer }
+		references[buffer.id] = nil
+		viewStates[.main]?[buffer.id] = nil
+		viewStates[.sub]?[buffer.id] = nil
+		notifyChange()
+	}
+
+	// MARK: - Panes and per-view state
+
+	func register(_ pane: EditorPane) {
+		panes.append(pane)
+	}
+
+	/// The view commands run against: the scratch view, attached to this buffer's document while it
+	/// is used. Attaching is `SCI_SETDOCPOINTER`, which leaves the document's text, undo, save point
+	/// and read-only flag untouched.
+	public func editor(for buffer: Buffer) -> Editor {
+		attachScratch(to: buffer)
+		return scratch
+	}
+
+	private func attachScratch(to buffer: Buffer) {
+		guard scratchBuffer !== buffer else { return }
+		scratch.attach(buffer.document)
+		scratchBuffer = buffer
+	}
+
+	/// The state this view had for this buffer, or nil when the view has not shown it yet.
+	public func viewState(for buffer: Buffer, in view: EditorViewID) -> EditorViewState? {
+		viewStates[view]?[buffer.id]
+	}
+
+	public func setViewState(_ state: EditorViewState, for buffer: Buffer, in view: EditorViewID) {
+		viewStates[view, default: [:]][buffer.id] = state
+	}
+
+	/// Copies the source view's state to the destination, which is what a move does so the caret and
+	/// scroll position survive the trip (Notepad_plus.cpp:5215-5225).
+	public func copyViewState(of buffer: Buffer, from source: EditorViewID, to destination: EditorViewID) {
+		if let state = viewState(for: buffer, in: source) {
+			setViewState(state, for: buffer, in: destination)
+		}
+	}
+
+	public func notifyChange() {
+		onChange?()
+	}
+}

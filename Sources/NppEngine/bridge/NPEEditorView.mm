@@ -44,6 +44,45 @@ static NSInteger NPECopyBoostRegexErrorMessage(NSUInteger wParam, NSInteger lPar
 	return (NSInteger)copied;
 }
 
+@interface NPEDocument ()
+
+/// The Scintilla document pointer, kept here so it never crosses the header. Held as an integer
+/// because Swift must never see a C++ pointer, and `sptr_t` is an integer in Scintilla anyway.
+@property (nonatomic) NSInteger pointer;
+
+/// Set once the store's reference has been dropped: releasing twice would corrupt the count.
+@property (nonatomic) BOOL released;
+
+- (instancetype)initWithPointer:(NSInteger)pointer;
+
+@end
+
+@implementation NPEDocument
+
+- (instancetype)initWithPointer:(NSInteger)pointer {
+	self = [super init];
+	if (self) {
+		_pointer = pointer;
+		_released = NO;
+	}
+	return self;
+}
+
+@end
+
+@implementation NPEViewState
+
+- (instancetype)init {
+	self = [super init];
+	if (self) {
+		_selectionMode = SC_SEL_STREAM;
+		_foldedHeaderLines = @[];
+	}
+	return self;
+}
+
+@end
+
 @implementation NPENotification
 
 - (instancetype)initWithNotification:(const SCNotification *)notification {
@@ -65,6 +104,11 @@ static NSInteger NPECopyBoostRegexErrorMessage(NSUInteger wParam, NSInteger lPar
 @end
 
 @interface NPEEditorView () <ScintillaNotificationProtocol>
+
+/// A position inside the document: per-view state is restored into buffers that may have shrunk
+/// since it was stored (a reload from disk), and Scintilla refuses a position past the end.
+- (NSInteger)clampedPosition:(NSInteger)position length:(NSInteger)length;
+
 @end
 
 @implementation NPEEditorView {
@@ -254,6 +298,100 @@ static NSInteger NPECopyBoostRegexErrorMessage(NSUInteger wParam, NSInteger lPar
 						    length:(NSUInteger)copied
 						  encoding:NSUTF8StringEncoding];
 	return message ?: @"";
+}
+
+#pragma mark - Documents
+
+- (NPEDocument *)createDocument:(BOOL)largePositions error:(NSError **)error {
+	// Editor.cxx:8449-8455: the returned document holds the one reference the caller owns.
+	const NSInteger options = largePositions
+		? (SC_DOCUMENTOPTION_STYLES_NONE | SC_DOCUMENTOPTION_TEXT_LARGE)
+		: SC_DOCUMENTOPTION_DEFAULT;
+	const NSInteger pointer = [self message:SCI_CREATEDOCUMENT wParam:0 lParam:options];
+	if (pointer == 0) {
+		NSLog(@"NppEngine: the engine could not create a document");
+		if (error) {
+			*error = [NSError errorWithDomain:NPEEngineErrorDomain
+						     code:NPEEngineErrorEngineFailure
+						 userInfo:@{
+							 NSLocalizedDescriptionKey:
+								 @"The engine could not create a document."
+						 }];
+		}
+		return nil;
+	}
+	return [[NPEDocument alloc] initWithPointer:pointer];
+}
+
+- (void)showDocument:(NPEDocument *)document {
+	// Editor.cxx:5556-5567: a nil document gets a fresh empty one, and the view releases what it
+	// held, so the caller's reference is untouched either way.
+	[self message:SCI_SETDOCPOINTER wParam:0 lParam:document ? document.pointer : 0];
+}
+
+- (void)readViewState:(NPEViewState *)state {
+	state.caretPosition = [self message:SCI_GETCURRENTPOS wParam:0 lParam:0];
+	state.anchorPosition = [self message:SCI_GETANCHOR wParam:0 lParam:0];
+	state.selectionMode = [self message:SCI_GETSELECTIONMODE wParam:0 lParam:0];
+	state.firstVisibleLine = [self message:SCI_GETFIRSTVISIBLELINE wParam:0 lParam:0];
+	state.xOffset = [self message:SCI_GETXOFFSET wParam:0 lParam:0];
+
+	// `ScintillaEditView::getCurrentFoldStates` (ScintillaEditView.cpp:2410-2427) walks the
+	// contracted folds instead of testing every line.
+	NSMutableArray<NSNumber *> *folded = [NSMutableArray array];
+	NSInteger line = 0;
+	for (;;) {
+		const NSInteger found = [self message:SCI_CONTRACTEDFOLDNEXT wParam:(NSUInteger)line lParam:0];
+		if (found < 0) {
+			break;
+		}
+		[folded addObject:@(found)];
+		line = found + 1;
+	}
+	state.foldedHeaderLines = folded;
+}
+
+- (void)applyViewState:(NPEViewState *)state {
+	const NSInteger length = [self message:SCI_GETLENGTH wParam:0 lParam:0];
+	const NSInteger caret = [self clampedPosition:state.caretPosition length:length];
+	const NSInteger anchor = [self clampedPosition:state.anchorPosition length:length];
+
+	// `syncFoldStateWith` first (ScintillaEditView.cpp:2428-2449): collapse the folds this view had.
+	// A fold level only exists after the text has been styled, which the caller does before this.
+	for (NSNumber *header in state.foldedHeaderLines) {
+		const NSInteger line = header.integerValue;
+		if (line < 0 || line >= [self message:SCI_GETLINECOUNT wParam:0 lParam:0]) {
+			continue;
+		}
+		const NSInteger level = [self message:SCI_GETFOLDLEVEL wParam:(NSUInteger)line lParam:0];
+		if ((level & SC_FOLDLEVELHEADERFLAG) == 0) {
+			continue;
+		}
+		if ([self message:SCI_GETFOLDEXPANDED wParam:(NSUInteger)line lParam:0] != 0) {
+			[self message:SCI_TOGGLEFOLD wParam:(NSUInteger)line lParam:0];
+		}
+	}
+
+	// `restoreCurrentPosPreStep` (ScintillaEditView.cpp:2234-2264).
+	[self message:SCI_SETSELECTIONMODE wParam:(NSUInteger)state.selectionMode lParam:0];
+	[self message:SCI_SETANCHOR wParam:(NSUInteger)anchor lParam:0];
+	[self message:SCI_SETCURRENTPOS wParam:(NSUInteger)caret lParam:0];
+	[self message:SCI_SETXOFFSET wParam:(NSUInteger)MAX(state.xOffset, 0) lParam:0];
+	const NSInteger docLine = MAX(state.firstVisibleLine, 0);
+	const NSInteger visibleLine = [self message:SCI_VISIBLEFROMDOCLINE wParam:(NSUInteger)docLine lParam:0];
+	[self message:SCI_SETFIRSTVISIBLELINE wParam:(NSUInteger)MAX(visibleLine, 0) lParam:0];
+}
+
+- (NSInteger)clampedPosition:(NSInteger)position length:(NSInteger)length {
+	return MIN(MAX(position, 0), MAX(length, 0));
+}
+
+- (void)releaseDocument:(NPEDocument *)document {
+	if (document.released) {
+		return;
+	}
+	document.released = YES;
+	[self message:SCI_RELEASEDOCUMENT wParam:0 lParam:document.pointer];
 }
 
 #pragma mark - ScintillaNotificationProtocol

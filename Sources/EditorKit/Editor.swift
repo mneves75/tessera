@@ -59,6 +59,36 @@ public struct BoostRegexError: Error, Equatable, Sendable, CustomStringConvertib
 	public var description: String { message }
 }
 
+/// A view's caret, selection and scroll position and its folded header lines.
+///
+/// Notepad++ keeps these per view, not per buffer (`Buffer::Position`, `Buffer::_lineStateVector`;
+/// Buffer.cpp:748-772), and re-applies them after every document swap. Positions are byte offsets
+/// into the UTF-8 document (ADR 0006); the visible line and the horizontal offset are line numbers
+/// and pixels, as Scintilla reports them.
+public struct EditorViewState: Equatable, Sendable {
+	public var caretPosition = 0
+	public var anchorPosition = 0
+	public var selectionMode = Sci.SC_SEL_STREAM
+	public var firstVisibleLine = 0
+	public var xOffset = 0
+	public var foldedHeaderLines: [Int] = []
+
+	public init(
+		caretPosition: Int = 0, anchorPosition: Int = 0, selectionMode: Int = Sci.SC_SEL_STREAM,
+		firstVisibleLine: Int = 0, xOffset: Int = 0, foldedHeaderLines: [Int] = []
+	) {
+		self.caretPosition = caretPosition
+		self.anchorPosition = anchorPosition
+		self.selectionMode = selectionMode
+		self.firstVisibleLine = firstVisibleLine
+		self.xOffset = xOffset
+		self.foldedHeaderLines = foldedHeaderLines
+	}
+
+	/// What a view shows when it has no stored state for a buffer: the top of the document.
+	public static let initial = EditorViewState()
+}
+
 /// A Notepad++-compatible editor document.
 ///
 /// The text, the styling and the undo history belong to Scintilla. This type only relays commands
@@ -109,9 +139,10 @@ public final class Editor: NSObject {
 		editorView.documentBytes = text
 	}
 
-	/// Loads a whole document the way Notepad++ does when opening a file: the content is replaced,
-	/// the undo history is discarded and the save point moves onto the loaded text. A read-only
-	/// document is loaded too — the flag is lifted for the load and restored afterwards.
+	/// Replaces the document content without touching the document identity, which is what a reload
+	/// from disk needs: the store keeps its reference and every view keeps showing the same document.
+	/// The content is replaced, the undo history is discarded and the save point moves onto the loaded
+	/// text. A read-only document is loaded too — the flag is lifted for the load and restored after.
 	public func loadDocument(_ bytes: Data) {
 		let wasReadOnly = isReadOnly
 		if wasReadOnly {
@@ -125,24 +156,59 @@ public final class Editor: NSObject {
 		}
 	}
 
-	/// Replaces this view's document with a large-document one, for files at or above 200 MB:
-	/// Notepad++ creates the document with SC_DOCUMENTOPTION_STYLES_NONE |
-	/// SC_DOCUMENTOPTION_TEXT_LARGE (Buffer.cpp:1002-1008) so styling costs no memory and positions
-	/// are 64-bit, and it turns word wrap off for it (Buffer.cpp:983-991).
-	/// `SCI_CREATEDOCUMENT` returns a document the caller owns; `SCI_SETDOCPOINTER` takes its own
-	/// reference, so the creation reference is released immediately (Editor.cxx:8449-8463, 5556).
-	public func useLargeDocument() {
-		let document = send(
-			Sci.SCI_CREATEDOCUMENT, wParam: 0,
-			lParam: Sci.SC_DOCUMENTOPTION_STYLES_NONE | Sci.SC_DOCUMENTOPTION_TEXT_LARGE)
-		guard document != 0 else {
-			NSLog("Tessera: the engine could not create a large document")
-			return
-		}
-		send(Sci.SCI_SETDOCPOINTER, wParam: 0, lParam: document)
-		send(Sci.SCI_RELEASEDOCUMENT, wParam: 0, lParam: document)
-		send(Sci.SCI_SETWRAPMODE, wParam: Sci.SC_WRAP_NONE)
+	/// Replaces this view's document with the one `document` names, or detaches the view when it is
+	/// nil (SCI_SETDOCPOINTER). Scintilla releases the reference it held on the old document and takes
+	/// its own on the new one, so the store's reference is untouched (Editor.cxx:5556-5567).
+	public func attach(_ document: NPEDocument?) {
+		editorView.showDocument(document)
 	}
+
+	/// Creates a document for `BufferStore`, which owns the returned reference. A document of a file
+	/// at or above 200 MB is created the way Notepad++ creates it: styles-free and with 64-bit
+	/// positions (Buffer.cpp:1002-1008).
+	public func createDocument(largePositions: Bool = false) throws -> NPEDocument {
+		do {
+			return try editorView.createDocument(largePositions)
+		} catch {
+			NSLog("Tessera: the engine could not create a document")
+			throw EditorError.engineFailure(status: Sci.SC_STATUS_FAILURE)
+		}
+	}
+
+	/// Drops one reference to a document (SCI_RELEASEDOCUMENT). The engine destroys the document when
+	/// the last view showing it releases it too.
+	public func release(_ document: NPEDocument) {
+		editorView.releaseDocument(document)
+	}
+
+	/// This view's caret, selection, scroll position and folded header lines.
+	public func readViewState() -> EditorViewState {
+		let raw = NPEViewState()
+		editorView.readViewState(into: raw)
+		return EditorViewState(
+			caretPosition: Int(raw.caretPosition),
+			anchorPosition: Int(raw.anchorPosition),
+			selectionMode: Int(raw.selectionMode),
+			firstVisibleLine: Int(raw.firstVisibleLine),
+			xOffset: Int(raw.xOffset),
+			foldedHeaderLines: raw.foldedHeaderLines.map(\.intValue))
+	}
+
+	/// Restores a view state onto the document this view shows.
+	public func apply(_ state: EditorViewState) {
+		let raw = NPEViewState()
+		raw.caretPosition = state.caretPosition
+		raw.anchorPosition = state.anchorPosition
+		raw.selectionMode = state.selectionMode
+		raw.firstVisibleLine = state.firstVisibleLine
+		raw.xOffset = state.xOffset
+		raw.foldedHeaderLines = state.foldedHeaderLines.map { NSNumber(value: $0) }
+		editorView.applyViewState(raw)
+	}
+
+	/// The document's modified flag: true while it differs from its save point. The flag belongs to
+	/// the document, so every view showing it agrees (Document::IsModified).
+	public var documentIsModified: Bool { send(Sci.SCI_GETMODIFY) != 0 }
 
 	// MARK: - Lexing
 
@@ -278,6 +344,13 @@ public final class Editor: NSObject {
 	/// (Scintilla.iface SetCaretFore, Editor.cxx:8083).
 	public func setCaretColour(_ rgb: Int) {
 		send(Sci.SCI_SETCARETFORE, wParam: Self.colorRef(rgb))
+	}
+
+	/// Turns the undo history on or off. The store's scratch view turns it off, as Notepad++ does for
+	/// `_pscratchTilla` (Buffer.cpp:841-847): the view only loads, saves and creates documents.
+	public var isUndoCollectionEnabled: Bool {
+		get { send(Sci.SCI_GETUNDOCOLLECTION) != 0 }
+		set { send(Sci.SCI_SETUNDOCOLLECTION, wParam: newValue ? 1 : 0) }
 	}
 
 	// MARK: - Raw access

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import NppEngine
 import NppCore
 
 /// A buffer's own failures, distinct from engine and file-system ones.
@@ -43,39 +44,113 @@ public struct BufferPrompts {
 		self.save = save
 	}
 
-	/// Every prompt answered "no": used where no decision is expected.
-	public static var declining: BufferPrompts {
-		BufferPrompts(
-			saveCurrentModification: { false }, loseUndoAbility: { false },
-			reloadLosingChanges: { false }, save: { false })
+}
+
+/// Where a buffer's file stands relative to the buffer (`Buffer::Status`, Buffer.h:104-110).
+public enum BufferFileStatus: Sendable, Equatable {
+	/// The file is there and its last-write time is the one the buffer recorded.
+	case regular
+	/// The file's last-write time differs from the buffer's, in either direction (Buffer.cpp:536-540).
+	case modified
+	/// The file is gone (Buffer.cpp:495-511).
+	case deleted
+}
+
+/// What the file system says about one path, as `Buffer::checkFileState` needs it: whether the file
+/// is there, its last-write time in full precision, and its read-only attribute.
+///
+/// A value, so a test can say "the file is now newer" without touching a real file's clock.
+public struct FileIdentity: Equatable, Sendable {
+	public var exists: Bool
+	public var modificationDate: Date?
+	public var isReadOnly: Bool
+
+	public init(exists: Bool, modificationDate: Date?, isReadOnly: Bool) {
+		self.exists = exists
+		self.modificationDate = modificationDate
+		self.isReadOnly = isReadOnly
+	}
+
+	/// The real file system. Notepad++ reads the same two things (`WIN32_FILE_ATTRIBUTE_DATA`).
+	public static func system(of url: URL) -> FileIdentity {
+		let attributes = try? url.resourceValues(forKeys: [
+			.isRegularFileKey, .contentModificationDateKey,
+		])
+		guard FileManager.default.fileExists(atPath: url.path) else {
+			return FileIdentity(exists: false, modificationDate: nil, isReadOnly: false)
+		}
+		return FileIdentity(
+			exists: true,
+			modificationDate: attributes?.contentModificationDate,
+			isReadOnly: !FileManager.default.isWritableFile(
+				atPath: url.resolvingSymlinksInPath().path))
 	}
 }
 
-/// One editable document and everything Notepad++ remembers about it (ADR 0004): where it lives,
-/// its UniMode and code page, its EOL type, whether it is read-only, and whether it is unsaved.
-///
-/// The text stays in Scintilla. This type holds metadata only and relays every byte through
-/// `Editor` and `DocumentIO`, so SwiftUI state can never diverge from the document. Every Scintilla
-/// document is UTF-8 (ADR 0006), so the document's code page is set once, at creation.
+/// The file-system questions the buffer store and the external-change check ask. The default is the
+/// real file system; tests replace either answer. Main-actor only, like every engine and file call.
 @MainActor
-public final class Buffer {
-	/// The engine document. M1 owns one editor per buffer; M2's BufferStore will attach the same
-	/// Scintilla document to several views instead.
-	public let editor: Editor
+public struct FileProbe {
+	public var identity: (URL) -> FileIdentity
+	public var isDirectory: (URL) -> Bool
+
+	public init(identity: @escaping (URL) -> FileIdentity, isDirectory: @escaping (URL) -> Bool) {
+		self.identity = identity
+		self.isDirectory = isDirectory
+	}
+
+	public static let system = FileProbe(
+		identity: { FileIdentity.system(of: $0) },
+		isDirectory: { url in
+			var isDirectory: ObjCBool = false
+			return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+				&& isDirectory.boolValue
+		})
+}
+
+/// One buffer and everything Notepad++ remembers about it (ADR 0004): where it lives, its UniMode
+/// and code page, its EOL type, whether it is read-only, and whether it is unsaved.
+///
+/// The text, the undo history, the save point and the read-only flag stay in the buffer's one
+/// Scintilla document, which the store owns and views share; this type holds metadata and relays
+/// every byte through `DocumentIO`, so SwiftUI state can never diverge from the document. Every
+/// document is UTF-8 (ADR 0006), so its code page is set once, at creation.
+@MainActor
+public final class Buffer: Identifiable {
+	public typealias ID = Int
+
+	/// The identity the tab lists hold, assigned by the store (Notepad++'s BufferID).
+	public let id: Int
+	/// The buffer's one Scintilla document, held by the store. Opaque on purpose: only the store
+	/// attaches it to views.
+	let document: NPEDocument
+	/// The store that created this buffer; buffers never outlive it.
+	unowned let store: BufferStore
 
 	/// "new 1" for an untitled buffer (Buffer.h:72), the file name once it has one.
 	public private(set) var name: String
 	public private(set) var fileURL: URL?
 	public private(set) var encoding: EncodingState
 	/// The buffer's EOL type: what the file had, or the new-document default when it had none. It is
-	/// also Scintilla's EOL mode, so Enter inserts this break (ENC-EOL-1).
+	/// also the document's EOL mode, so Enter inserts this break (ENC-EOL-1).
 	public private(set) var eol: EOLType
-	public private(set) var isReadOnly: Bool
+	/// True while the document is opened in Scintilla's large-file mode, which is fixed at creation.
 	public private(set) var isLargeFile: Bool
-	/// True while the buffer differs from disk.
-	public private(set) var isDirty = false
+
+	/// `Buffer::_isFileReadOnly`: the file's own attribute, from the last load or check.
+	public private(set) var isFileReadOnly = false
+	/// `Buffer::_currentStatus`: regular, modified by another program, or deleted (VIEW-EXT-1).
+	public private(set) var fileStatus: BufferFileStatus = .regular
+	/// `Buffer::_timeStamp`: the file's last-write time this buffer is in sync with, in full
+	/// precision — Notepad++ compares nothing else (Buffer.cpp:521-541).
+	public private(set) var diskModificationDate: Date?
+
+	/// Dirty state that does not come from the document: the buffer was marked dirty by an encoding
+	/// change, by a deleted file, or by refusing an external reload (Buffer.cpp:868-870). Cleared by
+	/// a load and by a save only.
+	private var isMarkedDirty = false
 	/// `setSavePointDirty` (Buffer.cpp:329): after a conversion the undo history is gone, so the
-	/// save point cannot be the only source of "dirty". Cleared by load and save only.
+	/// save point cannot be the only source of "dirty".
 	public private(set) var isSavePointDirty = false
 
 	/// Notepad++'s new-document default (Parameters.h:499-500). ADR 0006 turns an ANSI default into
@@ -83,92 +158,49 @@ public final class Buffer {
 	public static let newDocumentUniMode = UniMode.utf8NoBOM
 	public static let newDocumentEOL = EOLType.windows
 
-	/// Called after any change a view should redraw: dirty state, metadata, title.
-	public var onChange: (() -> Void)?
-	/// Called for every engine notification, after the buffer's own bookkeeping.
-	public var onNotification: ((EditorNotification) -> Void)?
-
 	public var isUntitled: Bool { fileURL == nil }
 
-	/// Open puts a file in a new window, except when the front window holds an untitled, unmodified,
-	/// empty document, which it replaces (Notepad++ behavior, VIEW-OPEN-1 step 3).
+	/// The view that runs document commands for this buffer: the store's hidden scratch view,
+	/// attached to the buffer while this is used (Notepad++'s `_pscratchTilla`, Buffer.cpp:841-847).
+	public var editor: Editor { store.editor(for: self) }
+
+	/// `SCI_GETREADONLY`, which belongs to the document: closing a clone never changes it.
+	public var isReadOnly: Bool { editor.isReadOnly }
+
+	/// True while the document differs from its save point, or while a change outside the document
+	/// marked it unsaved. The tab title's asterisk and every close prompt read this.
+	public var isDirty: Bool { isSavePointDirty || isMarkedDirty || editor.documentIsModified }
+
+	/// Open replaces this buffer when it is the target view's only tab: untitled, unmodified, empty
+	/// (VIEW-OPEN-1 step 3, Notepad_plus.cpp:4931-4952).
 	public var canBeReplacedByOpen: Bool { isUntitled && !isDirty && text.isEmpty }
 
 	/// Window title: "*name - Tessera" while dirty (the asterisk is Notepad++'s marker).
-	public var windowTitle: String {
-		"\(isDirty ? "*" : "")\(name) - Tessera"
-	}
+	public var windowTitle: String { "\(isDirty ? "*" : "")\(name) - Tessera" }
 
 	public var text: Data { editor.text }
 
 	/// `SCI_CANUNDO`, which the encoding prompts ask about (NppCommands.cpp:3055).
 	public var canUndo: Bool { editor.send(Sci.SCI_CANUNDO) != 0 }
 
-	private init(
-		editor: Editor, name: String, fileURL: URL?, encoding: EncodingState, eol: EOLType,
-		isReadOnly: Bool, isLargeFile: Bool
+	init(
+		id: Int, store: BufferStore, document: NPEDocument, name: String, fileURL: URL?,
+		encoding: EncodingState, eol: EOLType, isLargeFile: Bool, isFileReadOnly: Bool = false,
+		diskModificationDate: Date? = nil
 	) {
-		self.editor = editor
+		self.id = id
+		self.store = store
+		self.document = document
 		self.name = name
 		self.fileURL = fileURL
 		self.encoding = encoding
 		self.eol = eol
-		self.isReadOnly = isReadOnly
 		self.isLargeFile = isLargeFile
-		// One document, one code page: UTF-8 for its whole life (ADR 0006).
-		editor.send(Sci.SCI_SETCODEPAGE, wParam: Sci.SC_CP_UTF8)
-		editor.send(Sci.SCI_SETEOLMODE, wParam: eol.scintillaEOLMode)
-		editor.onNotification = { [weak self] notification in
-			self?.handle(notification)
-		}
+		self.isFileReadOnly = isFileReadOnly
+		self.diskModificationDate = diskModificationDate
 	}
 
-	// MARK: - Creation and loading
-
-	/// A new empty document, numbered the way Notepad++ numbers untitled buffers.
-	public static func untitled(number: Int) throws -> Buffer {
-		guard let editor = Editor() else { throw BufferError.engineUnavailable }
-		return Buffer(
-			editor: editor,
-			name: "new \(number)",
-			fileURL: nil,
-			encoding: EncodingState(uniMode: newDocumentUniMode, codePage: -1, hasBOM: false),
-			eol: newDocumentEOL,
-			isReadOnly: false,
-			isLargeFile: false)
-	}
-
-	/// Opens a file the way Notepad++ does: encoding detection in NppCore, the document bytes in
-	/// Scintilla, the buffer's metadata from the load result.
-	public static func open(url: URL, options: NPCLoadOptions) throws -> Buffer {
-		let loaded = try DocumentIO.load(url: url, options: options)
-		guard let editor = Editor() else { throw BufferError.engineUnavailable }
-
-		// A 200 MB file needs Scintilla's large-document mode before the bytes arrive
-		// (Buffer.cpp:1002-1008); the lexer and word wrap stay off for it.
-		if loaded.isLargeFile {
-			editor.useLargeDocument()
-		}
-		editor.isReadOnly = loaded.isReadOnly
-		editor.loadDocument(loaded.documentBytes)
-
-		return Buffer(
-			editor: editor,
-			name: loaded.url.lastPathComponent,
-			fileURL: loaded.url,
-			encoding: EncodingState(
-				uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM),
-			// loadFileData fills a missing line break with the new-document default (Buffer.cpp:246).
-			eol: loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL,
-			isReadOnly: loaded.isReadOnly,
-			isLargeFile: loaded.isLargeFile)
-	}
-
-	/// Open fills an untitled buffer instead of opening a second window: the same buffer — and so the
-	/// same window and editor — takes on the file (VIEW-OPEN-1 step 3).
-	public func adoptFile(at url: URL, options: NPCLoadOptions) throws {
-		try load(contentsOf: url, options: options)
-	}
+	// MARK: - Loading
 
 	/// File > Reload from Disk (ENC-RELOAD-1). A dirty buffer asks first; the reload then starts from
 	/// the buffer's own code page (Buffer.cpp:1095), so a chosen code page survives.
@@ -177,7 +209,9 @@ public final class Buffer {
 		if isDirty, await !prompts.reloadLosingChanges() {
 			return
 		}
-		try reload(options: options, forcedCodePage: encoding.codePage, autodetect: encoding.codePage == -1)
+		try reload(
+			options: options, forcedCodePage: encoding.codePage,
+			autodetect: encoding.codePage == -1)
 	}
 
 	/// Re-reads the file from disk, starting from `forcedCodePage` and, when `autodetect` is false,
@@ -191,15 +225,15 @@ public final class Buffer {
 		try load(contentsOf: url, options: reloadOptions)
 	}
 
-	/// The shared body of reload and open-into-this-buffer.
+	/// The shared body of every load: open, reload from disk and an external change.
+	///
+	/// A reload keeps this buffer's document: the content is replaced inside it, so every view that
+	/// shows the buffer, the undo-less save point and the store's reference all stay valid. A file
+	/// that grew past the large-file threshold keeps the document it was opened with, because
+	/// Scintilla fixes that option when the document is created (Editor.cxx:8449-8455).
 	private func load(contentsOf url: URL, options: NPCLoadOptions) throws {
 		let loaded = try DocumentIO.load(url: url, options: options)
-
-		// A file that crossed the large-file threshold gets Scintilla's large-document mode before
-		// its bytes arrive; a smaller file keeps the document it has.
-		if loaded.isLargeFile && !isLargeFile {
-			editor.useLargeDocument()
-		}
+		let editor = self.editor
 
 		editor.isReadOnly = false
 		editor.loadDocument(loaded.documentBytes)
@@ -207,15 +241,15 @@ public final class Buffer {
 
 		fileURL = url
 		name = url.lastPathComponent
-		isReadOnly = loaded.isReadOnly
-		isLargeFile = loaded.isLargeFile
+		isFileReadOnly = loaded.isReadOnly
+		fileStatus = .regular
+		diskModificationDate = store.fileProbe.identity(url).modificationDate
 		encoding = EncodingState(
 			uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM)
 		setEOL(loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL)
-		isDirty = false
+		isMarkedDirty = false
 		isSavePointDirty = false
-		editor.send(Sci.SCI_SETSAVEPOINT)
-		onChange?()
+		store.notifyChange()
 	}
 
 	// MARK: - Saving
@@ -244,12 +278,14 @@ public final class Buffer {
 
 		fileURL = url
 		name = url.lastPathComponent
-		isReadOnly = false
-		isDirty = false
+		isFileReadOnly = false
+		fileStatus = .regular
+		diskModificationDate = store.fileProbe.identity(url).modificationDate
+		isMarkedDirty = false
 		isSavePointDirty = false
 		encoding.hasBOM = encoding.uniMode.writesBOM
 		editor.send(Sci.SCI_SETSAVEPOINT)
-		onChange?()
+		store.notifyChange()
 	}
 
 	/// Save a Copy As: writes the bytes without adopting the new file.
@@ -257,6 +293,63 @@ public final class Buffer {
 		try DocumentIO.save(
 			documentBytes: editor.text, uniMode: encoding.uniMode, codePage: encoding.codePage,
 			to: url)
+	}
+
+	// MARK: - External change (VIEW-EXT-1)
+
+	/// `Buffer::checkFileState` (Buffer.cpp:430-602), which compares the file's last-write time in
+	/// either direction — an older timestamp counts too — plus its read-only attribute. Returns true
+	/// when the status changed, so the caller reacts once per change.
+	public func checkFileState() -> Bool {
+		// 1. An unsaved document cannot change by environment.
+		guard let url = fileURL else { return false }
+		let identity = store.fileProbe.identity(url)
+
+		if !identity.exists {
+			guard fileStatus != .deleted else { return false }
+			fileStatus = .deleted
+			if isFileReadOnly {
+				isFileReadOnly = false
+			}
+			// "dirty since no match with filesystem" (Buffer.cpp:503).
+			isMarkedDirty = true
+			diskModificationDate = nil
+			store.notifyChange()
+			return true
+		}
+
+		if fileStatus == .deleted {
+			// The document has returned from its grave (Buffer.cpp:512-527).
+			isFileReadOnly = identity.isReadOnly
+			editor.isReadOnly = identity.isReadOnly
+			fileStatus = .modified
+			diskModificationDate = identity.modificationDate
+			store.notifyChange()
+			return true
+		}
+
+		var changed = false
+		if identity.isReadOnly != isFileReadOnly {
+			isFileReadOnly = identity.isReadOnly
+			editor.isReadOnly = identity.isReadOnly
+			changed = true
+		}
+		if identity.modificationDate != diskModificationDate {
+			diskModificationDate = identity.modificationDate
+			fileStatus = .modified
+			changed = true
+		}
+		if changed {
+			store.notifyChange()
+		}
+		return changed
+	}
+
+	/// `notifyBufferChanged`'s *No* on a modified file: the text stays as it is, but the buffer no
+	/// longer matches the disk, so it is dirty (Notepad_plus.cpp:6856-6865).
+	public func markOutOfSyncWithDisk() {
+		isMarkedDirty = true
+		store.notifyChange()
 	}
 
 	// MARK: - Encoding menu (ENC-MENU-1)
@@ -281,14 +374,16 @@ public final class Buffer {
 		applyEncoding(mode: mode, codePage: -1)
 		let shouldBeDirty = mode == .utf8NoBOM ? originalMode != .ansi : true
 		if shouldBeDirty {
-			setDirty(true)
+			markDirty()
 		}
 	}
 
 	/// Encoding > Character sets (NppCommands.cpp:3103-3201): the same two prompts, then the code
 	/// page and `uniUTF8_NoBOM`, then a reload with uchardet off. An untitled buffer keeps the code
 	/// page without a reload; a buffer still dirty after the prompts is left unchanged.
-	public func encode(inCodePage codePage: Int, options: NPCLoadOptions, prompts: BufferPrompts) async throws {
+	public func encode(
+		inCodePage codePage: Int, options: NPCLoadOptions, prompts: BufferPrompts
+	) async throws {
 		guard try await confirmEncodingChange(prompts) else { return }
 		guard !isDirty else { return }
 
@@ -316,6 +411,7 @@ public final class Buffer {
 	public func convert(to mode: UniMode, ansiCodePage: Int) throws {
 		guard !isReadOnly else { throw BufferError.readOnly }
 		guard mode != .ansi else { return }  // Convert to ANSI is disabled (ENC-SYS-1)
+		let editor = self.editor
 
 		if encoding.codePage != -1 {
 			// The document is already UTF-8; only the recorded mode changes.
@@ -338,7 +434,7 @@ public final class Buffer {
 		editor.send(Sci.SCI_EMPTYUNDOBUFFER)
 		editor.send(Sci.SCI_SETSAVEPOINT)
 		isSavePointDirty = true
-		setDirty(true)
+		markDirty()
 	}
 
 	// MARK: - EOL
@@ -349,10 +445,10 @@ public final class Buffer {
 		guard !isReadOnly else { return }
 		editor.send(Sci.SCI_CONVERTEOLS, wParam: newEOL.scintillaEOLMode)
 		setEOL(newEOL)
-		onChange?()
+		store.notifyChange()
 	}
 
-	/// The buffer's EOL type is Scintilla's EOL mode, so Enter inserts this break (ENC-EOL-1).
+	/// The buffer's EOL type is the document's EOL mode, so Enter inserts this break (ENC-EOL-1).
 	private func setEOL(_ newEOL: EOLType) {
 		eol = newEOL
 		editor.send(Sci.SCI_SETEOLMODE, wParam: newEOL.scintillaEOLMode)
@@ -364,30 +460,12 @@ public final class Buffer {
 	private func applyEncoding(mode: UniMode, codePage: Int) {
 		encoding = EncodingState(
 			uniMode: mode, codePage: codePage, hasBOM: mode.writesBOM && codePage == -1)
-		onChange?()
+		store.notifyChange()
 	}
 
-	private func setDirty(_ dirty: Bool) {
-		isDirty = dirty
-		onChange?()
-	}
-
-	// MARK: - Notifications
-
-	private func handle(_ notification: EditorNotification) {
-		switch notification.code {
-		case Sci.SCN_SAVEPOINTLEFT:
-			isDirty = true
-			onChange?()
-		case Sci.SCN_SAVEPOINTREACHED:
-			// NppNotification.cpp:145-147: a conversion's save point stays dirty even at the
-			// Scintilla save point, so undoing back to it cannot clean the buffer.
-			isDirty = isSavePointDirty
-			onChange?()
-		default:
-			break
-		}
-		onNotification?(notification)
+	private func markDirty() {
+		isMarkedDirty = true
+		store.notifyChange()
 	}
 }
 

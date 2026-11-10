@@ -43,6 +43,11 @@ struct EncodingTests {
 		return options
 	}
 
+	/// One store per test: it owns the buffers and their Scintilla documents, as the app's store does.
+	private func makeStore() throws -> BufferStore {
+		try #require(BufferStore())
+	}
+
 	/// A private directory per test, removed afterwards.
 	private func makeTemporaryDirectory() throws -> URL {
 		let url = FileManager.default.temporaryDirectory
@@ -390,13 +395,14 @@ struct EncodingTests {
 	}
 
 	@Test func enterInsertsTheBuffersEOLBreak() throws {
+		let store = try makeStore()
 		// Fix 4: Scintilla's EOL mode follows the buffer — on creation and after an EOL conversion —
 		// so Enter writes the file's own break instead of macOS's default LF.
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("one\r\ntwo\r\n"), to: "crlf.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		#expect(editorEOLMode(of: buffer) == EOLType.windows.scintillaEOLMode)
 		buffer.editor.send(Sci.SCI_DOCUMENTEND)
 		#expect(buffer.editor.send(Sci.SCI_NEWLINE) >= 0)
@@ -683,13 +689,14 @@ struct EncodingTests {
 	}
 
 	@Test func saveFailureDuringTheReplaceKeepsTheOriginalAndTheBufferDirty() throws {
+		let store = try makeStore()
 		// The temporary file is written, then the replacement fails: the original must be untouched,
 		// the buffer dirty, and the temporary file removed.
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("original\n"), to: "target.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("edited\n"))
 		#expect(buffer.isDirty)
 
@@ -735,6 +742,7 @@ struct EncodingTests {
 	}
 
 	@Test func failedSaveThroughABufferKeepsItDirty() throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer {
 			try? FileManager.default.setAttributes(
@@ -743,7 +751,7 @@ struct EncodingTests {
 		}
 		let url = try write(Self.data("original\n"), to: "document.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("edited\n"))
 		#expect(buffer.isDirty)
 
@@ -760,11 +768,12 @@ struct EncodingTests {
 	// MARK: - ENC-MENU-1: Encode in (fix 2)
 
 	@Test func encodeInChangesTheModeWithoutReloading() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("first\n"), to: "mode.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("edited\n"))
 		#expect(buffer.isDirty)
 
@@ -778,11 +787,12 @@ struct EncodingTests {
 	}
 
 	@Test func encodeInAbortsWhenTheSavePromptIsDeclined() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]), to: "cp.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		#expect(buffer.encoding.codePage == 1252)
 		try buffer.editor.setText(Self.data("edited\n"))
 
@@ -798,11 +808,12 @@ struct EncodingTests {
 	}
 
 	@Test func encodeInWithACodePageSavesThenReloadsFromDisk() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]), to: "cp.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("café (edited)\n"))
 		var saved = false
 
@@ -826,6 +837,7 @@ struct EncodingTests {
 	}
 
 	@Test func encodeInWithACodePageAbortsWhenTheUndoWarningIsDeclined() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data([0x63, 0x61, 0x66, 0xE9, 0x0A]), to: "cp.txt", in: directory)
@@ -834,7 +846,7 @@ struct EncodingTests {
 		// what decides, which is the state NppCommands.cpp:3055 asks about.
 		// Edited, then saved by the user: clean, with the undo history still available. That is the
 		// state the undo warning asks about (the encoding prompts' own save empties undo instead).
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		Self.data("x").withUnsafeBytes { bytes in
 			_ = buffer.editor.send(
 				Sci.SCI_INSERTTEXT, wParam: 0, lParam: Int(bitPattern: bytes.baseAddress))
@@ -865,11 +877,12 @@ struct EncodingTests {
 	// MARK: - ENC-MENU-1: Character sets (fix 2)
 
 	@Test func characterSetsAppliesTheChosenCodePageAndReloads() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("abc\n"), to: "charset.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try await buffer.encode(inCodePage: 1251, options: loadOptions(), prompts: prompting())
 
 		// A clean buffer gets the code page and uniUTF8_NoBOM, then the file is reloaded through that
@@ -881,7 +894,8 @@ struct EncodingTests {
 	}
 
 	@Test func characterSetsOnAnUntitledBufferKeepsTheCodePage() async throws {
-		let buffer = try Buffer.untitled(number: 1)
+		let store = try makeStore()
+		let buffer = try store.newUntitledBuffer()
 		try buffer.editor.setText(Self.data("text\n"))
 
 		try await buffer.encode(
@@ -895,18 +909,19 @@ struct EncodingTests {
 
 		#expect(buffer.encoding.codePage == -1)
 
-		let cleanBuffer = try Buffer.untitled(number: 2)
+		let cleanBuffer = try store.newUntitledBuffer()
 		try await cleanBuffer.encode(inCodePage: 1251, options: loadOptions(), prompts: prompting())
 		#expect(cleanBuffer.encoding.codePage == 1251)
 		#expect(cleanBuffer.fileURL == nil)
 	}
 
 	@Test func characterSetsLeavesTheBufferAloneWhenStillDirty() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("abc\n"), to: "dirty.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("edited\n"))
 
 		// The first prompt says yes, but the save is cancelled: still dirty, so nothing changes.
@@ -923,11 +938,12 @@ struct EncodingTests {
 	// MARK: - ENC-MENU-1: Convert to (fix 2)
 
 	@Test func convertingMarksTheSavePointDirtySoUndoKeepsItDirty() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("first\n"), to: "convert.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.convert(to: .utf8, ansiCodePage: 1252)
 		#expect(buffer.isDirty)
 
@@ -944,7 +960,8 @@ struct EncodingTests {
 	}
 
 	@Test func convertToANSIDoesNothing() throws {
-		let buffer = try Buffer.untitled(number: 1)
+		let store = try makeStore()
+		let buffer = try store.newUntitledBuffer()
 		try buffer.editor.setText(Self.data("text\n"))
 		let modeBefore = buffer.encoding.uniMode
 
@@ -956,11 +973,12 @@ struct EncodingTests {
 	// MARK: - ENC-RELOAD-1: Reload from Disk (fix 3)
 
 	@Test func reloadFromDiskAsksAndAbortsOnNo() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("on disk\n"), to: "reload.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.editor.setText(Self.data("edited\n"))
 
 		try await buffer.reloadFromDisk(
@@ -971,13 +989,14 @@ struct EncodingTests {
 	}
 
 	@Test func reloadFromDiskStartsFromTheBuffersOwnCodePage() async throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		// Thai in Windows-874: a code page uchardet cannot confirm, so a reload that forgot the
 		// buffer's code page would fall back to the default (1252) instead.
 		let url = try write(Self.data([0xA1, 0xA2]), to: "thai.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try await buffer.encode(inCodePage: 874, options: loadOptions(), prompts: prompting())
 		#expect(buffer.encoding.codePage == 874)
 
@@ -995,13 +1014,14 @@ struct EncodingTests {
 	// MARK: - Buffer model
 
 	@Test func openingAFileSetsEncodingEOLAndReadOnly() throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(
 			Self.data([0xFF, 0xFE]) + Self.data("one\r\ntwo\r\n").withUTF16LE(), to: "utf16.txt",
 			in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 
 		#expect(buffer.name == "utf16.txt")
 		#expect(buffer.encoding.uniMode == .utf16LE)
@@ -1013,6 +1033,7 @@ struct EncodingTests {
 	}
 
 	@Test func readOnlyFileOpensReadOnlyAndIsNotDirty() throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer {
 			try? FileManager.default.setAttributes(
@@ -1023,7 +1044,7 @@ struct EncodingTests {
 		let url = try write(Self.data("locked\n"), to: "readonly.txt", in: directory)
 		try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 
 		#expect(buffer.isReadOnly)
 		#expect(buffer.editor.isReadOnly)
@@ -1035,11 +1056,12 @@ struct EncodingTests {
 	}
 
 	@Test func bufferSaveWritesNotepadPlusBytesAndClearsDirty() throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("first\n"), to: "save-me.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		try buffer.convert(to: .utf8, ansiCodePage: 1252)
 		#expect(buffer.isDirty)
 		#expect(buffer.encoding.hasBOM)
@@ -1051,6 +1073,7 @@ struct EncodingTests {
 	}
 
 	@Test func reopeningASavedUTF16LEFileShowsItsEncodingAndEOL() throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = directory.appendingPathComponent("saved.txt")
@@ -1059,7 +1082,7 @@ struct EncodingTests {
 		try DocumentIO.save(documentBytes: text, uniMode: .utf16LE, codePage: -1, to: url)
 		#expect(try Data(contentsOf: url) == Self.data([0xFF, 0xFE]) + text.withUTF16LE())
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		#expect(buffer.encoding.displayName == "UTF-16 LE BOM")
 		#expect(buffer.eol.displayName == "Windows (CR LF)")
 		#expect(buffer.encoding.codePage == -1)
@@ -1068,11 +1091,12 @@ struct EncodingTests {
 	}
 
 	@Test func eolConversionRewritesEveryLineBreak() throws {
+		let store = try makeStore()
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("a\r\nb\r\n"), to: "eol.txt", in: directory)
 
-		let buffer = try Buffer.open(url: url, options: loadOptions())
+		let buffer = try store.openBuffer(url: url, options: loadOptions())
 		buffer.convertEOL(to: .unix)
 
 		#expect(buffer.text == Self.data("a\nb\n"))
@@ -1085,23 +1109,25 @@ struct EncodingTests {
 
 	@Test func untitledDocumentsTakeTheLowestFreeNumber() throws {
 		// nextUntitledNewNumber, Buffer.cpp:1747-1795.
-		let workspace = Workspace()
-		let first = try workspace.newDocument()
-		let second = try workspace.newDocument()
+		let store = try makeStore()
+		let first = try store.newUntitledBuffer()
+		let second = try store.newUntitledBuffer()
 		#expect(first.name == "new 1")
 		#expect(second.name == "new 2")
 		#expect(first.isUntitled)
 
-		workspace.close(first)
-		let third = try workspace.newDocument()
+		store.addReference(first, in: .main)
+		store.removeReference(first, from: .main)
+		let third = try store.newUntitledBuffer()
 		#expect(third.name == "new 1")
 
-		let fourth = try workspace.newDocument()
+		let fourth = try store.newUntitledBuffer()
 		#expect(fourth.name == "new 3")
 	}
 
 	@Test func newDocumentDefaultsMatchNotepadPlus() throws {
-		let buffer = try Buffer.untitled(number: 1)
+		let store = try makeStore()
+		let buffer = try store.newUntitledBuffer()
 
 		#expect(buffer.encoding.uniMode == .utf8NoBOM)
 		#expect(buffer.encoding.codePage == -1)
