@@ -1,6 +1,9 @@
 # ADR 0008 — Search through Notepad++'s own search functions
 
-Status: accepted, 2026-11-09, under ADR 0002.
+Status: accepted, 2026-11-09, under ADR 0002. Amended in part, 2026-11-10: the compat
+`ScintillaEditView` lives in `Sources/NppCore/editview/`, not `search/`, because
+[ADR 0009](0009-languages-and-styles-extract.md) creates it first and both extracts add their
+members to it.
 
 ## Context
 

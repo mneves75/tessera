@@ -52,7 +52,7 @@ language's (`concatToBuildKeywordList`, `:3614`).
   bridge, which parses them once with the vendored pugixml and returns an immutable object;
   NppCore does not read the file system, and Swift never sees XML.
 - **Light and dark.** The light appearance uses `stylers.model.xml`; the dark appearance uses
-  `themes/DarkModeDefault.xml`, the theme Notepad++ selects for its own dark mode. Both are
+  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`). Both are
   complete (93 lexer types), so the load-time merge (`updateFromModelXml`, `updateStylesXml`,
   `Parameters.cpp:2195-2856`), which rewrites a user's file, has nothing to do and is not
   extracted now. It arrives with user style files in M4.
