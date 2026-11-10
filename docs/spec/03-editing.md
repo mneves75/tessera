@@ -56,7 +56,9 @@ A clone shares text and undo with its original: one buffer, one Scintilla docume
 `Notepad_plus::doOpen` (`NppIO.cpp:213–440`) and `loadBufferIntoView` (`Notepad_plus.cpp:4921–4958`):
 
 1. A path already open returns that buffer, which is activated; no second buffer is created
-   (`NppIO.cpp:305–328`). Names are compared case-insensitively (`_wcsicmp`,
+   (`NppIO.cpp:305–328`). It is activated in the current view if that view has it, otherwise in the
+   other view, which then becomes the current one; it is never cloned
+   (`switchToFile`, `Notepad_plus.cpp:5993–6015`). Names are compared case-insensitively (`_wcsicmp`,
    `Buffer.cpp:2468–2482`). Tessera compares canonical paths (symlinks resolved), case-insensitively
    only when the volume is case-insensitive.
 2. A path that does not exist, in a folder that does: ask `"<path>" doesn't exist. Create it?`;
