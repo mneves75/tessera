@@ -99,6 +99,20 @@ same recovery files appear.
   `NppIO.cpp:1178–1183`), and at the buffer's next snapshot moment once it is clean again (saved),
   `Buffer.cpp:1414–1426`.
 
+## SES-EX-1 — Snapshot names must not overwrite another buffer's payload
+
+The pinned upstream names a new payload with the basename and whole-second local time
+(`ScintillaComponent/Buffer.cpp:1309–1336`). Two different files with the same basename can
+therefore choose the same path. Tessera preserves the normal name when it is available; on a
+collision it adds the first unused numeric suffix (`-2`, `-3`, …) after the timestamp and reserves
+the new path exclusively. Subsequent snapshots reuse that buffer's own reserved path.
+
+This is a data-safety adaptation: one buffer must never replace another buffer's recovery bytes.
+The `session.xml` schema is unchanged and records the actual `backupFilePath`. The upstream reader
+uses that path and filename (`Parameters.cpp:3540–3620`), without interpreting a timestamp suffix.
+The fixture snapshots two distinct `report.txt` documents at one fixed instant, then restores both
+and verifies their different contents and their unchanged original files.
+
 ## Fixtures to capture (M2)
 
 `SES-01` a two-view session with a clone, bookmarks, folds and a renamed untitled tab;
