@@ -76,6 +76,8 @@ same recovery files appear.
 ## Read procedure (SES-READ-1)
 
 - A file that fails to parse falls back to `session.xml.inCaseOfCorruption.bak`.
+- The recovery safety adaptation SES-EX-2 below also covers an absent primary with a readable
+  corruption backup.
 - Network paths are checked against `serverWhiteList.xml` (`NetworkPathsAlwaysAction` = `?` ask,
   `!` never, `*` always). On macOS this applies to paths under `/Volumes/` that are network mounts.
 - Missing files are kept in the session when *KeepSessionAbsentFileEntries* is on.
@@ -112,6 +114,20 @@ The `session.xml` schema is unchanged and records the actual `backupFilePath`. T
 uses that path and filename (`Parameters.cpp:3540–3620`), without interpreting a timestamp suffix.
 The fixture snapshots two distinct `report.txt` documents at one fixed instant, then restores both
 and verifies their different contents and their unchanged original files.
+
+## SES-EX-2 — Recovery must retain the last readable session
+
+Upstream's backup/write/check/replacement sequence is specified in SES-WRITE-1 above
+(`Parameters.cpp:4833–4997`). Tessera must not copy an unreadable primary over a readable backup.
+When recovery quarantines the primary, failure or interruption before restoring it can leave
+only `session.xml.inCaseOfCorruption.bak`. A subsequent launch must read that backup, and the next
+write must preserve the recovered document's unknown XML. A backup must parse before it is treated
+as the last readable session; recovery must not consume its only readable copy.
+
+This deliberately extends fallback to an absent primary with a readable backup. Normal session
+files and their schema are unchanged. The fixture injects a failure between quarantining a corrupt
+primary and restoring a good backup, constructs a fresh reader, and checks both recovery and the
+next rewrite's unknown XML.
 
 ## Fixtures to capture (M2)
 
