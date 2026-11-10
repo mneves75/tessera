@@ -10,8 +10,13 @@ the product, not a legacy concern.
 
 ## Who does what
 
-- Code is written by `pi` with `opencode-go/deepseek-v4.1-flash` (owner rule, 2026-11-09).
-- Claude Opus 5.5 and GPT-6 Astra only review, specify and accept; they do not write code.
+- The main session (Claude Fable 5.2) plans, specifies, reviews and accepts, and may keep the
+  hardest parts (owner rule, 2026-11-10, replacing the 2026-11-09 rule).
+- Code is written from a written spec by an Opus 5.5 subagent (medium effort), by Codex, or by
+  `pi` with `opencode-go/deepseek-v4.1-flash`.
+- The model that built a change never reviews it.
+- Feature specs and their tickets live in `docs/specs/<feature>/`; normative behavior stays in
+  `docs/spec/`.
 - Merging to `main` is the owner's. Work happens on branches.
 
 ## Commands

@@ -1,7 +1,7 @@
 # 15 — Roadmap
 
 Each milestone ships a working app, starts by writing its spec chapters, and ends only when its
-exit checks pass. Code is written by pi (deepseek-v4.1-flash); Opus 5.5 and GPT-6 Astra review.
+exit checks pass. Who plans, writes and reviews is in [AGENTS.md](../../AGENTS.md).
 
 | # | Scope | Chapters written first | Exit checks |
 |---|---|---|---|

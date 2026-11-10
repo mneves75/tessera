@@ -4,3 +4,4 @@
 .build/
 # Python bytecode: tools/codepages/sources must hold sources only, never compiled caches.
 __pycache__/
+.dashboard/
