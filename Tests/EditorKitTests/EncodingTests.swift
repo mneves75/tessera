@@ -64,7 +64,7 @@ struct EncodingTests {
 
 	private func prompting(
 		saveCurrentModification: Bool = false, loseUndoAbility: Bool = false,
-		reloadLosingChanges: Bool = false, save: @escaping () async throws -> Bool = { false }
+		reloadLosingChanges: Bool = false, save: @escaping (Buffer) async throws -> Bool = { _ in false }
 	) -> BufferPrompts {
 		BufferPrompts(
 			saveCurrentModification: { saveCurrentModification },
@@ -890,7 +890,7 @@ struct EncodingTests {
 			in: .utf8NoBOM, options: loadOptions(),
 			prompts: prompting(
 				saveCurrentModification: true, loseUndoAbility: true,
-				save: {
+				save: { _ in
 					try buffer.save()
 					saved = true
 					return true
@@ -932,7 +932,7 @@ struct EncodingTests {
 					return false
 				},
 				reloadLosingChanges: { false },
-				save: { false }))
+				save: { _ in false }))
 
 		#expect(askedUndo)
 		// Aborted: still no code page cleared, no reload, undo history intact.
@@ -969,7 +969,7 @@ struct EncodingTests {
 			inCodePage: 1251, options: loadOptions(),
 			prompts: prompting(
 				saveCurrentModification: true, loseUndoAbility: true,
-				save: {
+				save: { _ in
 					// No file to save to: the buffer stays dirty, which aborts the change below.
 					false
 				}))
@@ -995,7 +995,7 @@ struct EncodingTests {
 		try await buffer.encode(
 			inCodePage: 1251, options: loadOptions(),
 			prompts: prompting(
-				saveCurrentModification: true, loseUndoAbility: true, save: { false }))
+				saveCurrentModification: true, loseUndoAbility: true, save: { _ in false }))
 
 		#expect(buffer.encoding.codePage == -1)
 		#expect(buffer.text == Self.data("edited\n"))
@@ -1076,6 +1076,99 @@ struct EncodingTests {
 		#expect(buffer.encoding.codePage == 874)
 		#expect(buffer.text == Self.data("กข"))
 		#expect(!buffer.isDirty)
+	}
+
+
+	// MARK: - The free-space check (ENC-SAVE-1, Buffer.cpp:1540-1560)
+
+	@Test func theFreeSpaceAnswerPrefersAPositiveImportantUsageValue() {
+		// `volumeAvailableCapacityForImportantUsage` is 0 — not nil — on volumes that do not report it
+		// (NFS and autofs mounts), so a 0 there must not be read as "no room".
+		#expect(DocumentIO.freeSpace(importantUsage: 0, plain: 500) == .reported(500))
+		#expect(DocumentIO.freeSpace(importantUsage: 100, plain: 500) == .reported(100))
+		#expect(DocumentIO.freeSpace(importantUsage: nil, plain: 500) == .reported(500))
+		// Neither value known: no check at all, as when the free-space query fails in Notepad++.
+		#expect(DocumentIO.freeSpace(importantUsage: nil, plain: nil) == .unknown)
+		#expect(DocumentIO.freeSpace(importantUsage: 0, plain: nil) == .unknown)
+	}
+
+	@Test func aSaveOnAVolumeThatReportsNoCapacityStillWrites() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("original\n"), to: "nfs.txt", in: directory)
+
+		// The volume answered with the values such a mount reports: the check is skipped.
+		let freeSpace = DocumentIO.freeSpace(importantUsage: 0, plain: nil)
+		#expect(freeSpace == .unknown)
+		try DocumentIO.writeAtomically(Self.data("replacement\n"), to: url, freeSpace: freeSpace)
+
+		#expect(try Data(contentsOf: url) == Self.data("replacement\n"))
+	}
+
+	// MARK: - Save As onto a writable file lifts a read-only state (Buffer.cpp:1712, 1730-1731)
+
+	@Test func saveAsLiftsTheReadOnlyStateOntoTheNewFile() throws {
+		let store = try makeStore()
+		let directory = try makeTemporaryDirectory()
+		defer {
+			try? FileManager.default.setAttributes(
+				[.posixPermissions: 0o644],
+				ofItemAtPath: directory.appendingPathComponent("locked.txt").path)
+			try? FileManager.default.removeItem(at: directory)
+		}
+		let locked = try write(Self.data("locked\n"), to: "locked.txt", in: directory)
+		try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: locked.path)
+		let copy = directory.appendingPathComponent("copy.txt")
+
+		let buffer = try store.openBuffer(url: locked, options: loadOptions())
+		#expect(buffer.isReadOnly)
+		#expect(buffer.needsSaveAs)
+
+		try buffer.save(to: copy)
+
+		// The new file's attributes decide (Buffer.cpp:1730-1731, ScintillaEditView.cpp:2478): the
+		// copy is editable and Save writes in place instead of routing to Save As.
+		#expect(!buffer.isReadOnly)
+		#expect(!buffer.isFileReadOnly)
+		#expect(!buffer.needsSaveAs)
+		#expect(try Data(contentsOf: copy) == Self.data("locked\n"))
+		try store.editor(for: buffer).setText(Self.data("editable\n"))
+		try buffer.save()
+		#expect(try Data(contentsOf: copy) == Self.data("editable\n"))
+	}
+
+	// MARK: - The encoding prompts save the buffer being re-encoded
+
+	@Test func theEncodingPromptsSaveTheBufferBeingReEncodedNotTheActiveOne() async throws {
+		let store = try makeStore()
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let first = try write(Self.data("first\n"), to: "prompt-a.txt", in: directory)
+		let second = try write(Self.data("second\n"), to: "prompt-b.txt", in: directory)
+
+		let a = try store.openBuffer(url: first, options: loadOptions())
+		let b = try store.openBuffer(url: second, options: loadOptions())
+		try store.editor(for: b).setText(Self.data("second edited\n"))
+
+		var saved: [Buffer] = []
+		let prompts = BufferPrompts(
+			saveCurrentModification: { true },
+			loseUndoAbility: { true },
+			reloadLosingChanges: { true },
+			save: { buffer in
+				saved.append(buffer)
+				try buffer.save()
+				return true
+			})
+
+		try await b.encode(inCodePage: 1252, options: loadOptions(), prompts: prompts)
+
+		// The prompt's save acts on the buffer being re-encoded, never on another tab
+		// (NppCommands.cpp:3036-3089).
+		#expect(saved.map(\.id) == [b.id])
+		#expect(try Data(contentsOf: second) == Self.data("second edited\n"))
+		#expect(try Data(contentsOf: first) == Self.data("first\n"))
+		#expect(a.id != b.id)
 	}
 
 	// MARK: - Buffer model

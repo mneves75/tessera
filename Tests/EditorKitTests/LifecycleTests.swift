@@ -119,4 +119,45 @@ struct LifecycleTests {
 				URL(fileURLWithPath: "/tmp/absolute.txt"),
 			])
 	}
+
+	@Test func terminationDoesNotAskAboutADirtyButEmptyUntitledBuffer() async throws {
+		let store = try makeStore()
+		let empty = try store.newUntitledBuffer()
+		// Dirty and empty: every character was typed and then deleted, so nothing is left to lose.
+		try empty.editor.setText(Data("typed\n".utf8))
+		empty.editor.send(Sci.SCI_CLEARALL)
+		#expect(empty.isDirty)
+		#expect(empty.isEmpty)
+
+		// The close-all pass skips `isUntitled() && docLength() == 0` (NppIO.cpp:1223-1226).
+		#expect(!TerminationPlan.needsPrompt(empty))
+		var asked = 0
+		let shouldQuit = await TerminationPlan.shouldTerminate(
+			dirtyBuffers: [empty],
+			ask: { _ in
+				asked += 1
+				return .cancel
+			},
+			save: { _ in false })
+		#expect(shouldQuit)
+		#expect(asked == 0)
+	}
+
+	@Test func terminationShowsASaveFailureAndCancelsTheQuit() async throws {
+		let store = try makeStore()
+		let first = try dirtyBuffer(store)
+		struct SaveFailed: Error {}
+		var reported: [Error] = []
+
+		let shouldQuit = await TerminationPlan.shouldTerminate(
+			dirtyBuffers: [first],
+			ask: { _ in .save },
+			save: { _ in throw SaveFailed() },
+			reportError: { reported.append($0) })
+
+		// The quit is cancelled and the failure is shown, not swallowed (VIEW-QUIT-1 step 3).
+		#expect(!shouldQuit)
+		#expect(reported.count == 1)
+		#expect(reported.first is SaveFailed)
+	}
 }

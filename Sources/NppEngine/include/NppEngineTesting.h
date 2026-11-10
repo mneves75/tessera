@@ -15,6 +15,12 @@ extern "C" {
  * fit, in which case nothing is written. */
 int NPETestItoa(int value, int radix, char *buffer, int bufferSize);
 
+/* Makes the next document load fail the way an append can: the failure is injected into the engine
+ * itself (SCI_SETSTATUS), the bytes are not appended, and the document is left cleared — the
+ * truncated document a load must never report as a success. Used only to prove that the load path
+ * reads the engine's status (SCI_GETSTATUS) instead of assuming the result. */
+void NPETestRefuseNextDocumentLoad(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -13,7 +13,7 @@ struct WorkspaceCommands: Commands {
 		CommandGroup(replacing: .newItem) {
 			Button("New") { newDocument() }
 				.keyboardShortcut("n", modifiers: .command)
-			Button("Open…") { open() }
+			Button("Open…") { Task { await app.openFromPanel() } }
 				.keyboardShortcut("o", modifiers: .command)
 		}
 
@@ -24,7 +24,7 @@ struct WorkspaceCommands: Commands {
 			Button("Save As…") { Task { await app.saveAsActive() } }
 				.keyboardShortcut("s", modifiers: [.command, .shift])
 				.disabled(!hasActiveBuffer)
-			Button("Save a Copy As…") { app.saveCopyAsActive() }
+			Button("Save a Copy As…") { Task { await app.saveCopyAsActive() } }
 				.disabled(!hasActiveBuffer)
 			Button("Save All") { Task { await app.workspace?.saveAll() } }
 				.disabled(!hasBuffers)
@@ -84,25 +84,6 @@ struct WorkspaceCommands: Commands {
 		}
 	}
 
-	/// File > Open: the panel's files go through the same routing as the Dock, the Finder and the
-	/// command line (VIEW-OPEN-1).
-	private func open() {
-		let panel = NSOpenPanel()
-		panel.allowsMultipleSelection = true
-		panel.canChooseDirectories = false
-		panel.canChooseFiles = true
-		guard let window = app.promptWindow else { return }
-		panel.beginSheetModal(for: window) { response in
-			guard response == .OK else { return }
-			let urls = panel.urls
-			Task { @MainActor in
-				for url in urls {
-					await app.workspace?.open(url: url)
-				}
-				app.refresh()
-			}
-		}
-	}
 }
 
 /// The Encoding menu: Notepad++'s "Encode in" modes, the Character sets submenu with the 46 code
@@ -118,10 +99,10 @@ struct EncodingCommands: Commands {
 		CommandMenu("Encoding") {
 			Button("Encode in ANSI") {}
 				.disabled(true)
-			Button("Encode in UTF-8") { app.encodeActive(in: .utf8NoBOM) }
-			Button("Encode in UTF-8-BOM") { app.encodeActive(in: .utf8) }
-			Button("Encode in UTF-16 BE BOM") { app.encodeActive(in: .utf16BE) }
-			Button("Encode in UTF-16 LE BOM") { app.encodeActive(in: .utf16LE) }
+			Button("Encode in UTF-8") { Task { await app.encodeActive(in: .utf8NoBOM) } }
+			Button("Encode in UTF-8-BOM") { Task { await app.encodeActive(in: .utf8) } }
+			Button("Encode in UTF-16 BE BOM") { Task { await app.encodeActive(in: .utf16BE) } }
+			Button("Encode in UTF-16 LE BOM") { Task { await app.encodeActive(in: .utf16LE) } }
 
 			Divider()
 
@@ -129,7 +110,9 @@ struct EncodingCommands: Commands {
 				ForEach(EncodingCatalog.groups) { group in
 					Menu(group.name) {
 						ForEach(group.entries) { entry in
-							Button(entry.label) { app.encodeActive(inCodePage: entry.codePage) }
+							Button(entry.label) {
+								Task { await app.encodeActive(inCodePage: entry.codePage) }
+							}
 						}
 					}
 				}

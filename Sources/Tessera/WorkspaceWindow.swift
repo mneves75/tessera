@@ -38,9 +38,14 @@ private struct WorkspaceContent: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			HStack(spacing: 0) {
-				EditorColumn(app: app, workspace: workspace, view: .main, colorScheme: colorScheme)
-				if workspace.isSubViewVisible {
+				// Either view can be hidden (`canHideView`): the other one then fills the window.
+				if workspace.isVisible(.main) {
+					EditorColumn(app: app, workspace: workspace, view: .main, colorScheme: colorScheme)
+				}
+				if workspace.isVisible(.main) && workspace.isVisible(.sub) {
 					Divider()
+				}
+				if workspace.isVisible(.sub) {
 					EditorColumn(app: app, workspace: workspace, view: .sub, colorScheme: colorScheme)
 				}
 			}
@@ -196,7 +201,9 @@ private struct TabContextMenu: View {
 			Task { await workspace.close(id, in: view) }
 		}
 		Button("Close All But This") {
-			Task { await workspace.closeAllButCurrent() }
+			// The clicked tab, not the active one (`fileCloseAllButCurrent` acts on the buffer the
+			// command was given).
+			Task { await workspace.closeAllBut(id, in: view) }
 		}
 		Button("Move to Other View") {
 			Task { await workspace.moveOrClone(id, from: view, clone: false) }

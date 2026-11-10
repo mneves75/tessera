@@ -8,7 +8,9 @@ for macOS 26 and later. It aims to read and write Notepad++'s settings, themes, 
 languages, shortcuts and sessions, and to behave the same way when you edit, search and convert
 encodings.
 
-Status: milestone M0 (engine builds and renders). See [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
+Status: M2a (tabs and two views) is implemented; its final GUI acceptance is in progress.
+M2b (session recovery) and M3a (current-document search) remain next. See the
+[roadmap](docs/spec/15-roadmap.md) and [current verification](docs/verification/2026-11-10-m2a-part-b.md).
 
 - Spec: [docs/spec/](docs/spec/) — start at [00-overview.md](docs/spec/00-overview.md)
 - Decisions: [docs/adr/](docs/adr/)

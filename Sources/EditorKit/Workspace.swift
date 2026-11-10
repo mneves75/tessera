@@ -60,6 +60,35 @@ public enum SaveDecision: Sendable, Equatable {
 	case cancel
 }
 
+/// The answer to the same question when more than one buffer is dirty: Notepad++ adds *Yes to all*
+/// and *No to all* (`DoSaveOrNotBox`, NppIO.cpp:1223-1231, read by `fileCloseAll`).
+public enum SaveManyDecision: Sendable, Equatable {
+	case save
+	case discard
+	case cancel
+	/// *Yes to all*: every later dirty buffer is saved without asking (`saveToAll`).
+	case saveAll
+	/// *No to all*: nothing more is asked and nothing more is saved (`noSaveToAll`).
+	case discardAll
+}
+
+/// What became of a close attempt (VIEW-CLOSE-1). Only `cancelled` aborts a Close All: the view's
+/// only clean untitled tab simply stays where it is (`removeBufferFromView`, Notepad_plus.cpp:4968-4977).
+public enum CloseResult: Sendable, Equatable {
+	case closed
+	case stays
+	case cancelled
+}
+
+/// A workspace command that cannot run because a question for the workspace is still open.
+public enum WorkspaceError: Error, Equatable, LocalizedError {
+	case busy
+
+	public var errorDescription: String? {
+		"Another question about the workspace is still open."
+	}
+}
+
 /// The interactive answers the workspace's rules need.
 ///
 /// Every rule stays in `Workspace`; the app supplies sheets, and tests supply fixed answers, so no
@@ -68,6 +97,9 @@ public enum SaveDecision: Sendable, Equatable {
 public struct WorkspaceDecisions {
 	/// *Save file "<name>"?* Yes / No / Cancel.
 	public var saveBeforeClose: (Buffer) async -> SaveDecision
+	/// The same question with more than one dirty buffer, where Notepad++ also offers *Yes to all*
+	/// and *No to all*; the flag says whether the question is a multi-file one.
+	public var saveBeforeCloseMany: (Buffer, Bool) async -> SaveManyDecision
 	/// The save the answer agreed to; false when it was cancelled or failed (an untitled buffer
 	/// goes through Save As here).
 	public var save: (Buffer) async throws -> Bool
@@ -82,6 +114,7 @@ public struct WorkspaceDecisions {
 
 	public init(
 		saveBeforeClose: @escaping (Buffer) async -> SaveDecision,
+		saveBeforeCloseMany: @escaping (Buffer, Bool) async -> SaveManyDecision,
 		save: @escaping (Buffer) async throws -> Bool,
 		reloadModified: @escaping (Buffer) async -> Bool,
 		keepDeletedFile: @escaping (Buffer) async -> Bool,
@@ -89,6 +122,7 @@ public struct WorkspaceDecisions {
 		reportError: @escaping (Error) -> Void
 	) {
 		self.saveBeforeClose = saveBeforeClose
+		self.saveBeforeCloseMany = saveBeforeCloseMany
 		self.save = save
 		self.reloadModified = reloadModified
 		self.keepDeletedFile = keepDeletedFile
@@ -101,6 +135,7 @@ public struct WorkspaceDecisions {
 	public static var declining: WorkspaceDecisions {
 		WorkspaceDecisions(
 			saveBeforeClose: { _ in .discard },
+			saveBeforeCloseMany: { _, _ in .discard },
 			save: { _ in true },
 			reloadModified: { _ in false },
 			keepDeletedFile: { _ in true },
@@ -189,6 +224,12 @@ public struct ViewTabs: Equatable, Sendable {
 ///
 /// The tab rules are plain methods on this model; the panes are the two Scintilla views they drive.
 /// Nothing here is SwiftUI, so every rule is tested without a window.
+///
+/// Every path that can ask something takes the prompt gate (`withPromptGate`, or `beginPromptGate`
+/// for the quit): while a question, a panel or the quit is open, no other workspace command runs, so
+/// the tab a question is about cannot disappear under it. Every rule still re-checks the store after
+/// an answer, because a close that was already in flight can have released the buffer
+/// (`closeWithoutAsking`).
 @MainActor
 public final class Workspace {
 	public let store: BufferStore
@@ -198,7 +239,10 @@ public final class Workspace {
 	public private(set) var main = ViewTabs()
 	public private(set) var sub = ViewTabs()
 	public private(set) var activeView: EditorViewID = .main
-	/// The sub view is hidden until a document is moved or cloned into it (VIEW-TAB-1).
+	/// Each view hides on its own rule: the sub view until a document is moved or cloned into it
+	/// (VIEW-TAB-1), the main view when it is left with a single clean untitled tab and the other
+	/// view is visible (`canHideView`, Notepad_plus.cpp:4898-4908).
+	public private(set) var isMainViewVisible = true
 	public private(set) var isSubViewVisible = false
 
 	public var autoDetection: AutoDetection = .default
@@ -208,6 +252,22 @@ public final class Workspace {
 
 	/// Called whenever the tabs, the active view or a buffer changed, so the window can redraw.
 	public var onChange: (() -> Void)?
+
+	/// Called when the last prompt-scoped operation returns, so work that had to wait for the gate can
+	/// run now: the app drains the external opens that arrived while a question was up.
+	public var onPromptGateClosed: (() -> Void)?
+
+	/// True while a question, a panel or the quit owns this workspace.
+	///
+	/// Notepad++'s prompts are modal: nothing else runs until they are answered. This is the one gate
+	/// that keeps that true here, for every path that can ask something — a close question, a reload or
+	/// encoding question, an open or save panel, and the quit.
+	public var isAsking: Bool { promptDepth > 0 }
+
+	/// How many prompt-scoped operations are open. A counter, not a flag, because answering a question
+	/// can save, and a save can ask again (a Save As panel, then the reload question): the workspace
+	/// stays owned until the outermost operation returns.
+	private var promptDepth = 0
 
 	/// The current walk down the MRU order, so repeated ⌃Tab keeps going instead of toggling.
 	private var mruWalk: (view: EditorViewID, order: [Buffer.ID], position: Int)?
@@ -233,6 +293,10 @@ public final class Workspace {
 		store.addReference(first, in: .main)
 		mainPane.show(first)
 		store.onChange = { [weak self] in self?.onChange?() }
+		// The untitled numbering skips the buffers only a hidden view holds (Buffer.cpp:1755-1757).
+		store.isViewVisible = { [weak self] view in self?.isVisible(view) ?? true }
+		// Typing works before the first click: the main view owns the keyboard from the start.
+		focusActivePane()
 	}
 
 	// MARK: - Queries
@@ -246,7 +310,7 @@ public final class Workspace {
 	}
 
 	public func isVisible(_ view: EditorViewID) -> Bool {
-		view == .main || isSubViewVisible
+		view == .main ? isMainViewVisible : isSubViewVisible
 	}
 
 	public func activeBuffer(_ view: EditorViewID) -> Buffer? {
@@ -280,22 +344,25 @@ public final class Workspace {
 	/// Switching the focused view (`switchEditViewTo`). The tab activation check follows on the next
 	/// `checkExternalChanges()`.
 	public func activate(view: EditorViewID) {
-		guard isVisible(view) else { return }
+		guard !isAsking, isVisible(view) else { return }
 		activeView = view
 		if let id = tabs(view).activeID, let buffer = store.buffer(id: id) {
 			pane(view).show(buffer)
 		}
+		focusActivePane()
 		onChange?()
 	}
 
 	/// Activating a tab (`Notepad_plus::activateBuffer`, Notepad_plus.cpp:5262): make it active, show
 	/// its document, then check the file on disk (VIEW-EXT-1, Notepad_plus.cpp:7080-7088).
 	public func activate(_ id: Buffer.ID, in view: EditorViewID) async {
+		guard !isAsking else { return }
 		mruWalk = nil
 		await activateNow(id, in: view)
 	}
 
 	private func activateNow(_ id: Buffer.ID, in view: EditorViewID) async {
+		guard isVisible(view) else { return }
 		var tabs = tabs(view)
 		guard let index = tabs.index(of: id) else { return }
 		tabs.select(index)
@@ -304,6 +371,7 @@ public final class Workspace {
 		if let buffer = store.buffer(id: id) {
 			pane(view).show(buffer)
 		}
+		focusActivePane()
 		onChange?()
 		if let buffer = store.buffer(id: id) {
 			await checkExternalChanges(of: buffer)
@@ -312,12 +380,20 @@ public final class Workspace {
 
 	/// ⌃Tab: the next tab, in MRU order when the setting is on, in tab order when it is off.
 	public func activateNextTab() async {
+		guard !isAsking else { return }
 		await walkTabs(forward: true)
 	}
 
 	/// ⌃⇧Tab: the same walk in the other direction.
 	public func activatePreviousTab() async {
+		guard !isAsking else { return }
 		await walkTabs(forward: false)
+	}
+
+	/// Control released: the walk ends, so the next ⌃Tab starts from the active tab again
+	/// (`TaskList::TaskListSelectProc`'s WM_KEYUP for VK_CONTROL, TaskList.cpp:239-243).
+	public func endMRUWalk() {
+		mruWalk = nil
 	}
 
 	private func walkTabs(forward: Bool) async {
@@ -327,7 +403,9 @@ public final class Workspace {
 
 		var walk = mruWalk
 		if walk == nil || walk?.view != view || walk?.order.contains(current) != true {
-			walk = (view, usesMRU ? tabs.mru : tabs.buffers, 0)
+			// MRU order starts at its most recently used entry; with MRU off the walk starts at the
+			// active tab's index, so Next and Previous move from where the caret is.
+			walk = (view, usesMRU ? tabs.mru : tabs.buffers, usesMRU ? 0 : tabs.activeIndex)
 		}
 		guard let walk else { return }
 		let count = walk.order.count
@@ -345,25 +423,48 @@ public final class Workspace {
 	/// (`loadBufferIntoView(id, currentView(), true)`, NppIO.cpp:2416-2424).
 	@discardableResult
 	public func newDocument() async throws -> Buffer {
+		guard !isAsking else { throw WorkspaceError.busy }
 		let buffer = try store.newUntitledBuffer()
 		var tabs = tabs(activeView)
 		tabs.append(buffer.id)
 		setTabs(tabs, in: activeView)
 		store.addReference(buffer, in: activeView)
-		await activate(buffer.id, in: activeView)
+		await activateNow(buffer.id, in: activeView)
 		return buffer
+	}
+
+	/// What became of a request to open a path from outside the app.
+	public enum OpenOutcome {
+		/// The file is open — or was already, in which case its tab is now active (VIEW-OPEN-1 step 1).
+		case opened(Buffer)
+		/// The request has not run: a question, a panel or the quit owns the workspace. The caller keeps
+		/// the path and asks again when the gate closes; this is never a refusal of the file.
+		case busy
+		/// The request ran and reported its own error (a missing folder, an unreadable file, a
+		/// cancelled *Create it?*), so there is nothing left to retry.
+		case failed
+	}
+
+	/// Opens a path that arrived from outside the app — the Dock, the Finder, `open -a`, the command
+	/// line — while the workspace may be owned by a question. Unlike `open`, a busy workspace says so,
+	/// so the caller can keep the path instead of losing the file (VIEW-OPEN-1's last input).
+	public func openUnlessPrompting(url: URL, options: NPCLoadOptions? = nil) async -> OpenOutcome {
+		guard !isAsking else { return .busy }
+		guard let buffer = await open(url: url, options: options) else { return .failed }
+		return .opened(buffer)
 	}
 
 	/// Opening a file, from any source (File > Open, the Dock, Finder, `open -a`, the command line):
 	/// VIEW-OPEN-1.
 	@discardableResult
 	public func open(url: URL, options: NPCLoadOptions? = nil) async -> Buffer? {
+		guard !isAsking else { return nil }
 		let standardized = url.standardizedFileURL
-		let target = activeView
 
-		// Step 1: a path already open returns that buffer, which is activated; no second buffer.
+		// Step 1: a path already open returns that buffer, which is activated in the view that holds
+		// it; it is never cloned into the other view (`switchToFile`, Notepad_plus.cpp:5993-6015).
 		if let existing = store.buffer(forURL: standardized) {
-			await loadIntoView(existing, view: target)
+			await switchToFile(existing.id)
 			return existing
 		}
 
@@ -377,7 +478,9 @@ public final class Workspace {
 						path: standardized.path, folder: folder.path))
 				return nil
 			}
-			guard await decisions.createMissingFile(standardized) else { return nil }
+			guard await withPromptGate({ await decisions.createMissingFile(standardized) }) else {
+				return nil
+			}
 			guard FileManager.default.createFile(atPath: standardized.path, contents: nil) else {
 				decisions.reportError(
 					DocumentOpenError.notReadable(
@@ -388,7 +491,7 @@ public final class Workspace {
 
 		do {
 			let buffer = try store.openBuffer(url: standardized, options: options)
-			await loadIntoView(buffer, view: target)
+			await loadIntoView(buffer, view: activeView)
 			return buffer
 		} catch {
 			decisions.reportError(error)
@@ -396,31 +499,65 @@ public final class Workspace {
 		}
 	}
 
+	/// A file dropped on an editor pane. Scintilla accepts file URLs itself and reports each one as
+	/// SCN_URIDROPPED (scintilla/cocoa/ScintillaCocoa.mm:1626-1633), so the paths are opened the way
+	/// every other source opens them (VIEW-OPEN-1).
+	@discardableResult
+	public func openDroppedFiles(from notification: EditorNotification) async -> [Buffer] {
+		guard !isAsking else { return [] }
+		var opened: [Buffer] = []
+		for path in notification.droppedPaths {
+			if let buffer = await open(url: URL(fileURLWithPath: path)) {
+				opened.append(buffer)
+			}
+		}
+		return opened
+	}
+
+	/// `Notepad_plus::switchToFile` (Notepad_plus.cpp:5993-6015): activate the buffer in the view that
+	/// holds it, and focus that view. A buffer the current view does not hold is never cloned into
+	/// it.
+	private func switchToFile(_ id: Buffer.ID) async {
+		mruWalk = nil
+		if tabs(activeView).contains(id) {
+			await activateNow(id, in: activeView)
+		} else if let holder = view(holding: id) {
+			await activateNow(id, in: holder)
+		}
+	}
+
 	/// `loadBufferIntoView` (Notepad_plus.cpp:4921-4958) and the activation that follows an open.
 	private func loadIntoView(_ buffer: Buffer, view: EditorViewID) async {
-		var tabs = tabs(view)
-		var replaced: Buffer?
-
-		if !tabs.contains(buffer.id) {
-			// Step 3: the opened buffer takes the view's single clean untitled tab, and that untitled
-			// buffer is closed. The pane swaps first, so the closed buffer's document is still shown
-			// while its per-view state is stored.
-			if tabs.buffers.count == 1, let onlyID = tabs.activeID, onlyID != buffer.id,
-				let only = store.buffer(id: onlyID), only.canBeReplacedByOpen
-			{
-				replaced = only
-				tabs.replace(at: 0, with: buffer.id)
-			} else {
-				tabs.append(buffer.id)
-			}
-			setTabs(tabs, in: view)
-			store.addReference(buffer, in: view)
-		}
-
-		await activate(buffer.id, in: view)
+		mruWalk = nil
+		let replaced = addTab(for: buffer, in: view)
+		await activateNow(buffer.id, in: view)
 		if let replaced {
 			store.removeReference(replaced, from: view)
 		}
+	}
+
+	/// Adds a tab for `buffer` to `view`, or lets it take the place of the view's single clean
+	/// untitled tab (VIEW-OPEN-1 step 3, Notepad_plus.cpp:4931-4952) — the same rule serves an open,
+	/// a move and a clone (`docGotoAnotherEditView` calls `loadBufferIntoView`, Notepad_plus.cpp:5213).
+	///
+	/// Returns the replaced buffer, whose reference the caller drops once the pane shows the new
+	/// document, so the closed buffer's per-view state is stored while it is still shown.
+	@discardableResult
+	private func addTab(for buffer: Buffer, in view: EditorViewID) -> Buffer? {
+		var tabs = tabs(view)
+		guard !tabs.contains(buffer.id) else { return nil }
+		var replaced: Buffer?
+		if tabs.buffers.count == 1, let onlyID = tabs.activeID, onlyID != buffer.id,
+			let only = store.buffer(id: onlyID), only.canBeReplacedByOpen
+		{
+			replaced = only
+			tabs.replace(at: 0, with: buffer.id)
+		} else {
+			tabs.append(buffer.id)
+		}
+		setTabs(tabs, in: view)
+		store.addReference(buffer, in: view)
+		return replaced
 	}
 
 	// MARK: - Move and clone (VIEW-MOVE-1)
@@ -439,6 +576,7 @@ public final class Workspace {
 
 	/// `Notepad_plus::docGotoAnotherEditView` (Notepad_plus.cpp:5178-5260).
 	public func moveOrClone(_ id: Buffer.ID, from source: EditorViewID, clone: Bool) async {
+		guard !isAsking else { return }
 		let destination = source.other
 		guard let buffer = store.buffer(id: id), tabs(source).contains(id) else { return }
 
@@ -452,32 +590,34 @@ public final class Workspace {
 			store.setViewState(pane(source).editor.readViewState(), for: buffer, in: source)
 		}
 
-		if !tabs(destination).contains(id) {
-			var tabs = tabs(destination)
-			tabs.append(id)
-			setTabs(tabs, in: destination)
-			store.addReference(buffer, in: destination)
+		// Step 2: add the tab — taking a single clean untitled tab's place — then copy the position.
+		let wasPresent = tabs(destination).contains(id)
+		let replaced = wasPresent ? nil : addTab(for: buffer, in: destination)
+		if !wasPresent {
 			store.copyViewState(of: buffer, from: source, to: destination)
 		}
 
 		// Step 3: show the other view if it was hidden.
-		if destination == .sub, !isSubViewVisible {
-			isSubViewVisible = true
-		}
+		showView(destination)
 
 		// Step 2's activation, then step 5's focus on the destination.
-		await activate(id, in: destination)
+		mruWalk = nil
+		await activateNow(id, in: destination)
+		if let replaced {
+			store.removeReference(replaced, from: destination)
+		}
 
 		// Step 4: move closes the buffer in the source view. The destination holds a reference, so
 		// the close is a clone close and never prompts.
 		if !clone {
-			await close(id, in: source)
+			closeInView(id, in: source)
 		}
 		onChange?()
 	}
 
 	/// Drag-to-reorder inside one tab bar.
 	public func moveTab(_ id: Buffer.ID, in view: EditorViewID, to index: Int) {
+		guard !isAsking else { return }
 		var tabs = tabs(view)
 		tabs.move(id, to: index)
 		setTabs(tabs, in: view)
@@ -488,78 +628,94 @@ public final class Workspace {
 
 	/// `Notepad_plus::fileClose` (NppIO.cpp:1139-1185) for one buffer in one view.
 	@discardableResult
-	public func close(_ id: Buffer.ID, in view: EditorViewID) async -> Bool {
-		guard tabs(view).contains(id), let buffer = store.buffer(id: id) else { return false }
+	public func close(_ id: Buffer.ID, in view: EditorViewID) async -> CloseResult {
+		guard !isAsking else { return .cancelled }
+		return await withPromptGate {
+			guard tabs(view).contains(id), let buffer = store.buffer(id: id) else {
+				return .cancelled
+			}
 
-		// Step 1: no prompt for an untitled empty buffer, or for a buffer the other view still shows.
-		let isClone = self.view(holding: id, excluding: view) != nil
-		let isUntitledAndEmpty = buffer.isUntitled && buffer.text.isEmpty
-		if !isClone, !isUntitledAndEmpty, buffer.isDirty {
-			switch await decisions.saveBeforeClose(buffer) {
-			case .cancel:
-				return false
-			case .discard:
-				break
-			case .save:
-				do {
-					guard try await decisions.save(buffer) else { return false }
-				} catch {
-					decisions.reportError(error)
-					return false
+			// Step 1: no prompt for an untitled empty buffer, or for a buffer the other view still
+			// shows.
+			if needsPrompt(buffer, in: view) {
+				let answer = await decisions.saveBeforeClose(buffer)
+				guard store.isOpen(buffer) else { return .cancelled }
+				switch answer {
+				case .cancel:
+					return .cancelled
+				case .discard:
+					break
+				case .save:
+					guard await saveForClosing(buffer) else { return .cancelled }
 				}
 			}
-		}
 
-		return closeInView(id, in: view)
+			guard store.isOpen(buffer) else { return .cancelled }
+			return closeInView(id, in: view)
+		}
 	}
 
 	/// Closes the active tab of the active view.
 	@discardableResult
-	public func closeActive() async -> Bool {
-		guard let id = tabs(activeView).activeID else { return true }
+	public func closeActive() async -> CloseResult {
+		guard let id = tabs(activeView).activeID else { return .closed }
 		return await close(id, in: activeView)
 	}
 
-	/// File > Close All: every buffer of both views (`fileCloseAll`, NppIO.cpp:1204-1400).
+	/// File > Close All: every buffer of both views (`fileCloseAll`, NppIO.cpp:1204-1400). The
+	/// questions come first and the closing second, so a *Cancel* leaves every tab open; the tabs of
+	/// the inactive view go first, leaving the active view standing (NppIO.cpp:1380-1395).
 	@discardableResult
 	public func closeAll() async -> Bool {
-		for id in openBufferIDs() {
-			for view in EditorViewID.allCases where tabs(view).contains(id) {
-				guard await close(id, in: view) else { return false }
-			}
+		guard !isAsking else { return false }
+		return await withPromptGate {
+			let targets = allTabs()
+			guard await askAboutClosing(targets) else { return false }
+			closeTabs(targets)
+			return true
 		}
-		return true
 	}
 
 	/// File > Close All But Current: everything but the active tab of the active view.
 	@discardableResult
 	public func closeAllButCurrent() async -> Bool {
-		guard let current = tabs(activeView).activeID else { return true }
-		for id in openBufferIDs() where id != current {
-			for view in EditorViewID.allCases where tabs(view).contains(id) {
-				guard await close(id, in: view) else { return false }
-			}
+		guard let id = tabs(activeView).activeID else { return true }
+		return await closeAllBut(id, in: activeView)
+	}
+
+	/// Context menu > Close All But This: every tab but the one clicked. A clone of it in the other
+	/// view goes too — the buffer stays open, so nothing is lost (`fileCloseAllButCurrent` closes
+	/// every tab of the non-current view, NppIO.cpp:1723-1741).
+	@discardableResult
+	public func closeAllBut(_ id: Buffer.ID, in view: EditorViewID) async -> Bool {
+		guard !isAsking else { return false }
+		return await withPromptGate {
+			let targets = allTabs().filter { !($0.id == id && $0.view == view) }
+			guard await askAboutClosing(targets) else { return false }
+			closeTabs(targets)
+			return true
 		}
-		return true
 	}
 
 	/// Context menu > Close All to the Left / Right of a tab (`IDM_FILE_CLOSEALL_TOLEFT`/`TORIGHT`).
 	@discardableResult
 	public func closeAll(in view: EditorViewID, onSide side: TabSide, of id: Buffer.ID) async -> Bool {
-		guard let anchor = tabs(view).index(of: id) else { return true }
-		let indices: [Int]
-		switch side {
-		case .left: indices = Array(0..<anchor)
-		case .right: indices = Array((anchor + 1)..<tabs(view).buffers.count)
+		guard !isAsking else { return false }
+		return await withPromptGate {
+			guard let anchor = tabs(view).index(of: id) else { return true }
+			let indices: [Int]
+			switch side {
+			case .left: indices = Array(0..<anchor)
+			case .right: indices = Array((anchor + 1)..<tabs(view).buffers.count)
+			}
+			let targets = indices.compactMap { index -> (id: Buffer.ID, view: EditorViewID)? in
+				guard tabs(view).buffers.indices.contains(index) else { return nil }
+				return (id: tabs(view).buffers[index], view: view)
+			}
+			guard await askAboutClosing(targets) else { return false }
+			closeTabs(targets)
+			return true
 		}
-		let ids = indices.compactMap { index -> Buffer.ID? in
-			guard tabs(view).buffers.indices.contains(index) else { return nil }
-			return tabs(view).buffers[index]
-		}
-		for closed in ids where tabs(view).contains(closed) {
-			guard await close(closed, in: view) else { return false }
-		}
-		return true
 	}
 
 	public enum TabSide: Sendable, Equatable {
@@ -567,34 +723,149 @@ public final class Workspace {
 		case right
 	}
 
-	/// `Notepad_plus::doClose` (NppIO.cpp:852-966) and `removeBufferFromView`
-	/// (Notepad_plus.cpp:4960-5035). Returns false when the tab stayed, which only the last-tab rule
-	/// of step 4 does.
+	/// Every tab of both views, main first, in tab order.
+	private func allTabs() -> [(id: Buffer.ID, view: EditorViewID)] {
+		EditorViewID.allCases.flatMap { view in
+			tabs(view).buffers.map { (id: $0, view: view) }
+		}
+	}
+
+	/// The first pass of the Close All family: ask about every dirty buffer that is about to close,
+	/// once per buffer, honouring *Yes to all* and *No to all* (`fileCloseAll`, NppIO.cpp:1204-1378).
+	/// False means one answer was *Cancel*, and then nothing is closed.
+	///
+	/// The caller holds the prompt gate for both passes, so the workspace stays owned from the first
+	/// question to the last close.
+	private func askAboutClosing(_ targets: [(id: Buffer.ID, view: EditorViewID)]) async -> Bool {
+		// Which views these targets close. A buffer that keeps a reference afterwards is a clone
+		// close, which never asks (VIEW-CLOSE-1 step 1), so only the closing of its final retained
+		// reference may prompt.
+		var closedViews: [Buffer.ID: Set<EditorViewID>] = [:]
+		for target in targets {
+			closedViews[target.id, default: []].insert(target.view)
+		}
+
+		var seen: Set<Buffer.ID> = []
+		var pending: [Buffer] = []
+		for target in targets {
+			guard let buffer = store.buffer(id: target.id), !seen.contains(buffer.id) else {
+				continue
+			}
+			seen.insert(buffer.id)
+			let retainedAfterwards = store.references(of: buffer)
+				.subtracting(closedViews[buffer.id] ?? [])
+			if !retainedAfterwards.isEmpty {
+				continue
+			}
+			// An untitled buffer with no text has nothing to lose (NppIO.cpp:1223-1226).
+			if buffer.isDirty, !(buffer.isUntitled && buffer.isEmpty) {
+				pending.append(buffer)
+			}
+		}
+
+		let isMulti = pending.count > 1
+		var saveAll = false
+		for buffer in pending {
+			if saveAll {
+				guard await saveForClosing(buffer) else { return false }
+				continue
+			}
+			let answer = await withPromptGate { await decisions.saveBeforeCloseMany(buffer, isMulti) }
+			guard store.isOpen(buffer) else { return false }
+			switch answer {
+			case .cancel:
+				return false
+			case .discard:
+				continue
+			case .save:
+				guard await saveForClosing(buffer) else { return false }
+			case .saveAll:
+				guard await saveForClosing(buffer) else { return false }
+				saveAll = true
+			case .discardAll:
+				return true
+			}
+		}
+		return true
+	}
+
+	/// The second pass of the Close All family: close what was asked about, the inactive view first
+	/// and each view from right to left, so the active view is the one left standing.
+	private func closeTabs(_ targets: [(id: Buffer.ID, view: EditorViewID)]) {
+		let views = EditorViewID.allCases.sorted { lhs, rhs in
+			(lhs == activeView ? 1 : 0) < (rhs == activeView ? 1 : 0)
+		}
+		for view in views {
+			for target in targets.reversed() where target.view == view {
+				guard tabs(view).contains(target.id) else { continue }
+				closeInView(target.id, in: view)
+			}
+		}
+	}
+
+	/// Saves a buffer the user agreed to save, reporting a failure instead of throwing it at the
+	/// close path. False means the close must abort (VIEW-CLOSE-1 step 2). The caller holds the
+	/// prompt gate, so the save's own Save As panel and questions stay inside the close's ownership.
+	private func saveForClosing(_ buffer: Buffer) async -> Bool {
+		do {
+			let saved = try await decisions.save(buffer)
+			guard store.isOpen(buffer) else { return false }
+			return saved
+		} catch {
+			decisions.reportError(error)
+			return false
+		}
+	}
+
+	/// Whether closing `buffer` in `view` asks anything: a clone (the other view still holds it) and
+	/// an untitled empty buffer never do (VIEW-CLOSE-1 step 1).
+	private func needsPrompt(_ buffer: Buffer, in view: EditorViewID) -> Bool {
+		let isClone = self.view(holding: buffer.id, excluding: view) != nil
+		let isUntitledAndEmpty = buffer.isUntitled && buffer.isEmpty
+		return !isClone && !isUntitledAndEmpty && buffer.isDirty
+	}
+
+	/// Closes a tab without asking: what a close that is already in flight does while a question for
+	/// this workspace is open, and what VIEW-EXT-1's deleted-file *No* uses.
 	@discardableResult
-	private func closeInView(_ id: Buffer.ID, in view: EditorViewID) -> Bool {
+	func closeWithoutAsking(_ id: Buffer.ID, in view: EditorViewID) -> CloseResult {
+		closeInView(id, in: view)
+	}
+
+	/// `Notepad_plus::doClose` (NppIO.cpp:852-966) and `removeBufferFromView`
+	/// (Notepad_plus.cpp:4960-5035). `stays` means the view's only clean untitled tab, which is not a
+	/// cancel: Close All carries on with the other tabs.
+	@discardableResult
+	private func closeInView(_ id: Buffer.ID, in view: EditorViewID) -> CloseResult {
 		let countBefore = tabs(view).buffers.count
-		let removed = removeFromView(id, in: view)
+		let closedTheActiveTab = view == activeView && tabs(view).activeID == id
+		let result = removeFromView(id, in: view)
 		// Step 7: a view left with one clean untitled tab goes away when the other view is visible.
 		if countBefore == 1, canHideView(view) {
 			hideView(view)
 		}
-		return removed
+		// Keyboard focus follows the tab the close activated, and the view that survives when the
+		// closed view leaves the window; closing a background tab changes neither.
+		if closedTheActiveTab {
+			focusActivePane()
+		}
+		return result
 	}
 
 	@discardableResult
-	private func removeFromView(_ id: Buffer.ID, in view: EditorViewID) -> Bool {
+	private func removeFromView(_ id: Buffer.ID, in view: EditorViewID) -> CloseResult {
 		var tabs = tabs(view)
-		guard let index = tabs.index(of: id), let buffer = store.buffer(id: id) else { return false }
+		guard let index = tabs.index(of: id), let buffer = store.buffer(id: id) else { return .cancelled }
 
 		// Step 4: the view's only tab stays while it is a clean untitled "new N".
 		if tabs.buffers.count == 1, buffer.isUntitled, !buffer.isDirty {
-			return false
+			return .stays
 		}
 
 		let wasActive = tabs.activeIndex == index
 		if tabs.buffers.count == 1 {
 			// Step 6: a fresh "new N" takes the only tab's place.
-			guard let fresh = try? store.newUntitledBuffer() else { return false }
+			guard let fresh = try? store.newUntitledBuffer() else { return .cancelled }
 			tabs.replace(at: index, with: fresh.id)
 			setTabs(tabs, in: view)
 			store.addReference(fresh, in: view)
@@ -603,7 +874,7 @@ public final class Workspace {
 			}
 			store.removeReference(buffer, from: view)
 			onChange?()
-			return true
+			return .closed
 		}
 
 		// Step 5 decides which tab is activated; a background tab changes nothing.
@@ -615,7 +886,7 @@ public final class Workspace {
 		}
 		store.removeReference(buffer, from: view)
 		onChange?()
-		return true
+		return .closed
 	}
 
 	/// Step 5: by default the most recently used other tab of the view (`_styleMRU`, from the task
@@ -633,10 +904,10 @@ public final class Workspace {
 		return index == tabs.buffers.count - 1 ? index - 1 : index
 	}
 
-	/// `canHideView` (Notepad_plus.cpp:4895-4904): visible, both views active, one clean untitled
-	/// tab. Tessera's window always shows the main view, so only the sub view can go away.
+	/// `canHideView` (Notepad_plus.cpp:4898-4908): the view is visible, the other view is visible
+	/// too, and the view holds one clean untitled tab. Either view can go, as in Notepad++.
 	private func canHideView(_ view: EditorViewID) -> Bool {
-		guard view == .sub, isSubViewVisible else { return false }
+		guard isVisible(view), isVisible(view.other) else { return false }
 		let tabs = tabs(view)
 		guard tabs.buffers.count == 1, let only = tabs.activeID,
 			let buffer = store.buffer(id: only)
@@ -646,12 +917,25 @@ public final class Workspace {
 		return buffer.isUntitled && !buffer.isDirty
 	}
 
-	/// `hideView`: the sub view folds away and the main view takes the focus.
+	/// `showView`: a hidden view becomes visible again.
+	private func showView(_ view: EditorViewID) {
+		if view == .main {
+			isMainViewVisible = true
+		} else {
+			isSubViewVisible = true
+		}
+	}
+
+	/// `hideView`: the view folds away and the other one takes the focus.
 	private func hideView(_ view: EditorViewID) {
-		guard view == .sub else { return }
-		isSubViewVisible = false
+		guard isVisible(view), isVisible(view.other) else { return }
+		if view == .main {
+			isMainViewVisible = false
+		} else {
+			isSubViewVisible = false
+		}
 		if activeView == view {
-			activeView = .main
+			activeView = view.other
 		}
 		onChange?()
 	}
@@ -660,7 +944,7 @@ public final class Workspace {
 	/// current view last so the window keeps a view to focus.
 	private func closeWithoutSaving(_ id: Buffer.ID) {
 		for view in [activeView.other, activeView] where tabs(view).contains(id) {
-			closeInView(id, in: view)
+			closeWithoutAsking(id, in: view)
 		}
 	}
 
@@ -669,30 +953,49 @@ public final class Workspace {
 	/// Saves the active buffer (Save / Save As, chosen by the decision provider).
 	@discardableResult
 	public func saveActive() async -> Bool {
+		guard !isAsking else { return false }
 		guard let buffer = activeBuffer else { return true }
-		do {
-			let saved = try await decisions.save(buffer)
-			onChange?()
-			return saved
-		} catch {
-			decisions.reportError(error)
-			return false
+		return await withPromptGate {
+			do {
+				let saved = try await decisions.save(buffer)
+				onChange?()
+				return saved
+			} catch {
+				decisions.reportError(error)
+				return false
+			}
 		}
 	}
 
 	/// File > Save All: every modified buffer (`IDM_FILE_SAVEALL`).
 	@discardableResult
 	public func saveAll() async -> Bool {
-		for buffer in store.buffers where buffer.isDirty {
-			do {
-				guard try await decisions.save(buffer) else { return false }
-			} catch {
-				decisions.reportError(error)
-				return false
+		guard !isAsking else { return false }
+		return await withPromptGate {
+			for buffer in store.buffers where buffer.isDirty {
+				do {
+					guard try await decisions.save(buffer) else { return false }
+				} catch {
+					decisions.reportError(error)
+					return false
+				}
 			}
+			onChange?()
+			return true
 		}
-		onChange?()
-		return true
+	}
+
+	/// Save As' path check (`fileSaveAs`, NppIO.cpp:2048-2087): a path another buffer already holds is
+	/// refused with Notepad++'s message, and its holder is activated instead. Saving a buffer over its
+	/// own path stays legitimate.
+	///
+	/// Not gated by `isAsking`: the save a close question agreed to runs it.
+	public func canSave(_ buffer: Buffer, to url: URL) async -> Bool {
+		let standardized = url.standardizedFileURL
+		guard let holder = store.buffer(forURL: standardized), holder !== buffer else { return true }
+		decisions.reportError(DocumentOpenError.alreadyOpen(path: standardized.path))
+		await switchToFile(holder.id)
+		return false
 	}
 
 	// MARK: - External change (VIEW-EXT-1)
@@ -700,20 +1003,27 @@ public final class Workspace {
 	/// Checks the files the Auto-detection setting covers: run on app activation and on tab
 	/// activation.
 	public func checkExternalChanges() async {
-		guard autoDetection.isEnabled else { return }
-		for id in externalCheckScope() {
-			guard let buffer = store.buffer(id: id) else { continue }
-			if buffer.checkFileState() {
-				await react(to: buffer)
+		guard !isAsking, autoDetection.isEnabled else { return }
+		// The whole scan is one prompt-scoped operation: the reload question of one buffer holds the
+		// workspace until the next check of the same pass, so a command cannot close or open over the
+		// buffer whose file changed while the user is being asked about it.
+		await withPromptGate {
+			for id in externalCheckScope() {
+				guard let buffer = store.buffer(id: id) else { continue }
+				if buffer.checkFileState() {
+					await react(to: buffer)
+				}
 			}
 		}
 	}
 
 	/// The check that follows one tab activation.
 	public func checkExternalChanges(of buffer: Buffer) async {
-		guard autoDetection.isEnabled else { return }
-		guard buffer.checkFileState() else { return }
-		await react(to: buffer)
+		guard !isAsking, autoDetection.isEnabled else { return }
+		await withPromptGate {
+			guard buffer.checkFileState() else { return }
+			await react(to: buffer)
+		}
 	}
 
 	/// *Current file* is the active buffer of the active view plus the other view's when that view is
@@ -743,11 +1053,13 @@ public final class Workspace {
 		case .modified:
 			let silentlyReloads = autoDetection.silentlyReloads && !buffer.isDirty
 			if !silentlyReloads {
-				guard await decisions.reloadModified(buffer) else {
+				guard await withPromptGate({ await decisions.reloadModified(buffer) }) else {
 					// No: the edits stay and the buffer no longer matches the disk, so it is dirty.
 					buffer.markOutOfSyncWithDisk()
 					return
 				}
+				// The answer is worth nothing when the buffer was closed while the question was open.
+				guard store.isOpen(buffer) else { return }
 			}
 			do {
 				try buffer.reload(
@@ -764,12 +1076,68 @@ public final class Workspace {
 			}
 
 		case .deleted:
-			guard await decisions.keepDeletedFile(buffer) else {
+			let keep = await withPromptGate { await decisions.keepDeletedFile(buffer) }
+			guard store.isOpen(buffer) else { return }
+			guard keep else {
 				closeWithoutSaving(buffer.id)
 				return
 			}
 			// Keep: the buffer is already marked dirty by the check (Buffer.cpp:503).
 			onChange?()
+		}
+	}
+
+	// MARK: - Questions
+
+	/// Runs one prompt-scoped operation: every question it asks and every panel it opens holds the
+	/// workspace until it returns, its own nested questions included. Commands that would change the
+	/// tabs, the files or the buffers are refused meanwhile, so the buffer a question is about cannot
+	/// be closed, opened over, saved, moved or quit from under it.
+	public func withPromptGate<T>(_ operation: () async throws -> T) async rethrows -> T {
+		promptDepth += 1
+		defer {
+			promptDepth -= 1
+			if promptDepth == 0 {
+				onPromptGateClosed?()
+			}
+		}
+		return try await operation()
+	}
+
+	/// Takes the gate synchronously, for a caller that must know before it returns whether it may
+	/// start asking: `applicationShouldTerminate` has to own the workspace from the moment it answers
+	/// `.terminateLater`, or a command could slip in before the first question.
+	///
+	/// False when a question, a panel or another quit already owns the workspace; the caller then does
+	/// nothing, and must not call `endPromptGate()`.
+	public func beginPromptGate() -> Bool {
+		guard promptDepth == 0 else { return false }
+		promptDepth = 1
+		return true
+	}
+
+	/// Releases a gate taken by `beginPromptGate()`.
+	public func endPromptGate() {
+		promptDepth = max(promptDepth - 1, 0)
+		if promptDepth == 0 {
+			onPromptGateClosed?()
+		}
+	}
+
+	// MARK: - Keyboard focus
+
+	/// Keyboard focus follows the active view and its active tab: the pane typing edits is the pane the
+	/// tab bar, the status bar and Save act on.
+	///
+	/// Each view has one edit view for its whole life, so a tab switch inside a view keeps the keyboard
+	/// where it is, and switching the view grabs it — `switchEditViewTo` calls `_pEditView->grabFocus()`
+	/// (Notepad_plus.cpp:5042, 5058), which is `::SetFocus(_hSelf)` on that view
+	/// (WinControls/Window.h:97-99). macOS needs one more step Notepad++ does not: a pane whose view
+	/// SwiftUI has not attached yet — the sub view revealed by a clone or a move — keeps the claim and
+	/// takes the keyboard as soon as it joins the window. A hidden view releases it.
+	private func focusActivePane() {
+		for view in EditorViewID.allCases {
+			pane(view).setKeyboardFocusOwner(view == activeView && isVisible(view))
 		}
 	}
 

@@ -27,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSInteger ch;
 @property (nonatomic, readonly) NSInteger modifiers;
 @property (nonatomic, readonly) NSInteger updated;
+/// The notification's text: the dropped path of SCN_URIDROPPED, empty for every other code.
+@property (nonatomic, readonly, copy) NSString *text;
 
 @end
 
@@ -39,6 +41,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// document outlives the view that created it and is shared by every view showing it, which is how a
 /// clone shares text and undo (VIEW-MOVE-1).
 @interface NPEDocument : NSObject
+
+/// True once the store's reference has been dropped (SCI_RELEASEDOCUMENT). A released document is
+/// refused by every entry point that takes one, so a buffer closed while a question about it was
+/// pending cannot reach the engine.
+@property (nonatomic, readonly) BOOL isReleased;
+
 @end
 
 /// A view's caret, selection and scroll position and its folded header lines.
@@ -53,7 +61,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) NSInteger anchorPosition;
 /// One of the SC_SEL_* selection modes.
 @property (nonatomic) NSInteger selectionMode;
-/// Line numbers, not byte offsets: the first visible line, and the horizontal scroll offset.
+/// Line numbers, not byte offsets: the first visible line as a **document** line (the way
+/// `saveCurrentPos` stores it, ScintillaEditView.cpp:2209-2218), and the horizontal scroll offset.
 @property (nonatomic) NSInteger firstVisibleLine;
 @property (nonatomic) NSInteger xOffset;
 /// The header lines of the folds this view keeps collapsed (SCI_CONTRACTEDFOLDNEXT).
@@ -93,10 +102,30 @@ NS_SWIFT_UI_ACTOR
 /// Returns the message result; message numbers are the SCI_* values.
 /// SCI_GETBOOSTREGEXERRMSG (5000) is answered here with the Windows semantics, because only
 /// Scintilla's Windows backend implements it.
+///
+/// The document-pointer messages (SCI_GETDOCPOINTER, SCI_SETDOCPOINTER, SCI_ADDREFDOCUMENT,
+/// SCI_RELEASEDOCUMENT, SCI_CREATEDOCUMENT) are refused here: they answer 0 and log. So is every
+/// other message that hands out or takes an engine pointer (the direct-function and direct-pointer
+/// messages, SCI_CREATELOADER, SCI_GETCHARACTERPOINTER, SCI_GETRANGEPOINTER, SCI_PRIVATELEXERCALL,
+/// SCI_SETILEXER). No Scintilla pointer crosses into Swift; documents are created, shown and released
+/// through the typed entry points below, and a lexer is installed by name. Messages that carry
+/// counted text or plain scalars are passed through unchanged.
 - (NSInteger)message:(uint32_t)message wParam:(NSUInteger)wParam lParam:(NSInteger)lParam;
 
+/// True while this view should hold the keyboard: it becomes the window's first responder now when
+/// it is already in a window, and as soon as it joins one otherwise (SCI_GRABFOCUS, whose Cocoa
+/// branch is `[ContentView().window makeFirstResponder: ContentView()]`,
+/// scintilla/cocoa/ScintillaCocoa.mm:929-931). Clearing it does not resign: the pane that takes the
+/// keyboard next moves the responder.
+@property (nonatomic) BOOL wantsKeyboardFocus;
+
 /// The whole document as its stored bytes (the Cocoa layer always runs in UTF-8).
-@property (nonatomic, copy) NSData *documentBytes;
+@property (nonatomic, readonly, copy) NSData *documentBytes;
+
+/// Replaces the whole document with `bytes` (SCI_CLEARALL, then SCI_APPENDTEXT). Returns NO, after
+/// logging the Scintilla status, when the engine failed to take the bytes: a truncated document is
+/// never reported as a successful load.
+- (BOOL)setDocumentBytes:(NSData *)bytes error:(NSError *_Nullable *_Nullable)error;
 
 /// Installs the Lexilla lexer with this name. Returns NO when Lexilla has no such lexer.
 /// Returns NO on engine failure (for example a C++ exception), which is reported through `error`.
@@ -112,15 +141,17 @@ NS_SWIFT_UI_ACTOR
 
 /// Creates a document holding one reference for the caller (SCI_CREATEDOCUMENT).
 ///
-/// `largePositions` asks for Notepad++'s large-file document, styles-free with 64-bit positions
-/// (Buffer.cpp:1002-1008). Returns nil on failure, after logging the reason.
-- (nullable NPEDocument *)createDocument:(BOOL)largePositions
-                                   error:(NSError *_Nullable *_Nullable)error;
+/// Notepad++ creates every document with 64-bit positions, and a file at or above the large-file
+/// threshold without a style array (Buffer.cpp:1000-1004 for opened files, Buffer.cpp:1804 for
+/// untitled ones). Returns nil on failure, after logging the reason.
+- (nullable NPEDocument *)createDocumentForLargeFile:(BOOL)isLargeFile
+                                               error:(NSError *_Nullable *_Nullable)error;
 
 /// Shows `document` in this view, or detaches the view when it is nil (SCI_SETDOCPOINTER). Scintilla
 /// takes its own reference on the new document and drops the one it held on the old one, so the
-/// caller's reference survives the swap.
-- (void)showDocument:(nullable NPEDocument *)document NS_SWIFT_NAME(showDocument(_:));
+/// caller's reference survives the swap. Returns NO, without touching the view, when `document` was
+/// already released.
+- (BOOL)showDocument:(nullable NPEDocument *)document NS_SWIFT_NAME(showDocument(_:));
 
 /// Reads this view's caret, selection, scroll position and folded header lines into `state`.
 - (void)readViewState:(NPEViewState *)state NS_SWIFT_NAME(readViewState(into:));

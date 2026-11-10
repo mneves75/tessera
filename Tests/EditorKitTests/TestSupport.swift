@@ -11,6 +11,7 @@ import Testing
 @MainActor
 final class TestDecisions {
 	var saveBeforeCloseAnswer: SaveDecision = .discard
+	var saveBeforeCloseManyAnswer: SaveManyDecision = .discard
 	var saveSucceeds = true
 	/// When true, the save decision really writes the buffer (`Buffer.save()`), so a test can check
 	/// that a *Yes* on close left the file saved and the buffer clean.
@@ -19,7 +20,12 @@ final class TestDecisions {
 	var keepAnswer = true
 	var createAnswer = true
 
+	/// Runs while a question is still open, before its answer is returned: how a test closes a
+	/// buffer under a question that is waiting for an answer, or tries a command that must not run.
+	var whileAsking: (() async -> Void)?
+
 	var saveBeforeCloseCalls: [Buffer] = []
+	var saveBeforeCloseManyCalls: [(buffer: Buffer, isMulti: Bool)] = []
 	var saveCalls: [Buffer] = []
 	var reloadCalls: [Buffer] = []
 	var keepCalls: [Buffer] = []
@@ -29,8 +35,14 @@ final class TestDecisions {
 	var decisions: WorkspaceDecisions {
 		WorkspaceDecisions(
 			saveBeforeClose: { buffer in
+				await self.whileAsking?()
 				self.saveBeforeCloseCalls.append(buffer)
 				return self.saveBeforeCloseAnswer
+			},
+			saveBeforeCloseMany: { buffer, isMulti in
+				await self.whileAsking?()
+				self.saveBeforeCloseManyCalls.append((buffer: buffer, isMulti: isMulti))
+				return self.saveBeforeCloseManyAnswer
 			},
 			save: { buffer in
 				self.saveCalls.append(buffer)
@@ -40,14 +52,17 @@ final class TestDecisions {
 				return self.saveSucceeds
 			},
 			reloadModified: { buffer in
+				await self.whileAsking?()
 				self.reloadCalls.append(buffer)
 				return self.reloadAnswer
 			},
 			keepDeletedFile: { buffer in
+				await self.whileAsking?()
 				self.keepCalls.append(buffer)
 				return self.keepAnswer
 			},
 			createMissingFile: { url in
+				await self.whileAsking?()
 				self.createCalls.append(url)
 				return self.createAnswer
 			},

@@ -29,14 +29,15 @@ public struct BufferPrompts {
 	/// Reload from Disk on a dirty buffer: true means "discard the changes and reload".
 	public var reloadLosingChanges: () async -> Bool
 	/// Performs the save the first prompt agreed to (Save As for an untitled buffer), reporting
-	/// false when it was cancelled or failed.
-	public var save: () async throws -> Bool
+	/// false when it was cancelled or failed. The buffer is the one being re-encoded, which is not
+	/// necessarily the active one.
+	public var save: (Buffer) async throws -> Bool
 
 	public init(
 		saveCurrentModification: @escaping () async -> Bool,
 		loseUndoAbility: @escaping () async -> Bool,
 		reloadLosingChanges: @escaping () async -> Bool,
-		save: @escaping () async throws -> Bool
+		save: @escaping (Buffer) async throws -> Bool
 	) {
 		self.saveCurrentModification = saveCurrentModification
 		self.loseUndoAbility = loseUndoAbility
@@ -72,18 +73,25 @@ public struct FileIdentity: Equatable, Sendable {
 	}
 
 	/// The real file system. Notepad++ reads the same two things (`WIN32_FILE_ATTRIBUTE_DATA`).
+	///
+	/// `stat` and `access`, not `URL.resourceValues`: the URL resource cache answers with the values of
+	/// an earlier run-loop pass, so a change made inside one pass would go unseen (Buffer.cpp:521-541
+	/// reads the attributes fresh every time). `stat` follows a symbolic link, because the file the
+	/// buffer reads and writes is the link's target: the link's own attributes never change when its
+	/// target is edited or deleted, and saving through a link keeps the link (ENC-SAVE-1).
 	public static func system(of url: URL) -> FileIdentity {
-		let attributes = try? url.resourceValues(forKeys: [
-			.isRegularFileKey, .contentModificationDateKey,
-		])
-		guard FileManager.default.fileExists(atPath: url.path) else {
+		var info = stat()
+		guard stat(url.path, &info) == 0 else {
 			return FileIdentity(exists: false, modificationDate: nil, isReadOnly: false)
 		}
+		// Full precision: APFS keeps nanoseconds, and a save followed by a check in the same second
+		// must not look unchanged.
+		let seconds =
+			TimeInterval(info.st_mtimespec.tv_sec)
+			+ TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000
 		return FileIdentity(
-			exists: true,
-			modificationDate: attributes?.contentModificationDate,
-			isReadOnly: !FileManager.default.isWritableFile(
-				atPath: url.resolvingSymlinksInPath().path))
+			exists: true, modificationDate: Date(timeIntervalSince1970: seconds),
+			isReadOnly: access(url.path, W_OK) != 0)
 	}
 }
 
@@ -160,9 +168,29 @@ public final class Buffer: Identifiable {
 
 	public var isUntitled: Bool { fileURL == nil }
 
-	/// The view that runs document commands for this buffer: the store's hidden scratch view,
-	/// attached to the buffer while this is used (Notepad++'s `_pscratchTilla`, Buffer.cpp:841-847).
-	public var editor: Editor { store.editor(for: self) }
+	/// `Buffer::_needLexing`: the document has not been styled since its text last changed. Styling
+	/// belongs to the document, so a tab switch back to an already styled buffer needs none
+	/// (`ScintillaEditView::bufferUpdated`'s BufferChangeLexing step, ScintillaEditView.cpp:2462-2469).
+	public private(set) var needsLexing = true
+
+	/// The lexer this buffer's document has installed, together with its word lists and its fold
+	/// property.
+	///
+	/// The lexer belongs to the Scintilla document, not to the view that shows it:
+	/// `ScintillaBase::DocumentLexState()` answers from `pdoc` (ScintillaBase.cxx:642-647), and
+	/// SCI_SETILEXER, SCI_SETKEYWORDS and SCI_SETPROPERTY all write there. So this state is per
+	/// document, never per view: a view that showed another file of the same language must still
+	/// configure this document, and a tab switch back to a configured one needs nothing.
+	public private(set) var appliedLexerName: String?
+
+	/// The view that runs document commands for this buffer: a pane showing it, whose editor holds
+	/// the same document without a swap, or the store's hidden scratch view otherwise (Notepad++'s
+	/// `_pscratchTilla`, Buffer.cpp:841-847).
+	public var editor: Editor { store.editor(showing: self) ?? store.editor(for: self) }
+
+	/// True when the document holds no byte at all (SCI_GETLENGTH), which is what the close and open
+	/// rules ask; reading `text` would copy the whole document to answer it.
+	public var isEmpty: Bool { editor.length == 0 }
 
 	/// `SCI_GETREADONLY`, which belongs to the document: closing a clone never changes it.
 	public var isReadOnly: Bool { editor.isReadOnly }
@@ -173,7 +201,7 @@ public final class Buffer: Identifiable {
 
 	/// Open replaces this buffer when it is the target view's only tab: untitled, unmodified, empty
 	/// (VIEW-OPEN-1 step 3, Notepad_plus.cpp:4931-4952).
-	public var canBeReplacedByOpen: Bool { isUntitled && !isDirty && text.isEmpty }
+	public var canBeReplacedByOpen: Bool { isUntitled && !isDirty && isEmpty }
 
 	/// Window title: "*name - Tessera" while dirty (the asterisk is Notepad++'s marker).
 	public var windowTitle: String { "\(isDirty ? "*" : "")\(name) - Tessera" }
@@ -209,6 +237,9 @@ public final class Buffer: Identifiable {
 		if isDirty, await !prompts.reloadLosingChanges() {
 			return
 		}
+		// The buffer may have been closed while the question was open; its document is released then
+		// and nothing may touch it.
+		guard store.isOpen(self) else { return }
 		try reload(
 			options: options, forcedCodePage: encoding.codePage,
 			autodetect: encoding.codePage == -1)
@@ -235,10 +266,17 @@ public final class Buffer: Identifiable {
 		let loaded = try DocumentIO.load(url: url, options: options)
 		let editor = self.editor
 
-		editor.isReadOnly = false
-		editor.loadDocument(loaded.documentBytes)
-		editor.isReadOnly = loaded.isReadOnly
+		// NppIO.cpp:606-637: every view showing the buffer saves its position before the reload and
+		// restores it afterwards, so a reload does not send the caret and the scroll to the top.
+		let panes = store.panes(showing: self)
+		for pane in panes {
+			pane.savePosition(of: self)
+		}
 
+		// The load lifts a read-only flag for its duration and puts it back; the loaded file's own
+		// attribute is what applies afterwards. A failed load leaves both untouched.
+		try editor.loadDocument(loaded.documentBytes)
+		editor.isReadOnly = loaded.isReadOnly
 		fileURL = url
 		name = url.lastPathComponent
 		isFileReadOnly = loaded.isReadOnly
@@ -249,6 +287,11 @@ public final class Buffer: Identifiable {
 		setEOL(loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL)
 		isMarkedDirty = false
 		isSavePointDirty = false
+		// The text was replaced, so the document needs styling again; a showing view does it now.
+		needsLexing = true
+		for pane in panes {
+			pane.contentWasReloaded(of: self)
+		}
 		store.notifyChange()
 	}
 
@@ -278,9 +321,13 @@ public final class Buffer: Identifiable {
 
 		fileURL = url
 		name = url.lastPathComponent
-		isFileReadOnly = false
+		// The saved file's own attributes decide from now on (Buffer.cpp:1712, 1730-1731): Save As
+		// onto a writable file lifts a read-only state, and Save As onto a read-only file keeps it.
+		let identity = store.fileProbe.identity(url)
+		isFileReadOnly = identity.isReadOnly
+		editor.isReadOnly = identity.isReadOnly
 		fileStatus = .regular
-		diskModificationDate = store.fileProbe.identity(url).modificationDate
+		diskModificationDate = identity.modificationDate
 		isMarkedDirty = false
 		isSavePointDirty = false
 		encoding.hasBOM = encoding.uniMode.writesBOM
@@ -299,7 +346,9 @@ public final class Buffer: Identifiable {
 
 	/// `Buffer::checkFileState` (Buffer.cpp:430-602), which compares the file's last-write time in
 	/// either direction — an older timestamp counts too — plus its read-only attribute. Returns true
-	/// when the status changed, so the caller reacts once per change.
+	/// when the **status** changed, so the caller reacts once per status change; a read-only attribute
+	/// change is recorded and shown, but does not ask anything again (`notifyBufferChanged` acts on
+	/// BufferChangeStatus only, Notepad_plus.cpp:6822).
 	public func checkFileState() -> Bool {
 		// 1. An unsaved document cannot change by environment.
 		guard let url = fileURL else { return false }
@@ -329,6 +378,7 @@ public final class Buffer: Identifiable {
 		}
 
 		var changed = false
+		var statusChanged = false
 		if identity.isReadOnly != isFileReadOnly {
 			isFileReadOnly = identity.isReadOnly
 			editor.isReadOnly = identity.isReadOnly
@@ -338,11 +388,12 @@ public final class Buffer: Identifiable {
 			diskModificationDate = identity.modificationDate
 			fileStatus = .modified
 			changed = true
+			statusChanged = true
 		}
 		if changed {
 			store.notifyChange()
 		}
-		return changed
+		return statusChanged
 	}
 
 	/// `notifyBufferChanged`'s *No* on a modified file: the text stays as it is, but the buffer no
@@ -361,6 +412,7 @@ public final class Buffer: Identifiable {
 			// code page is cleared, the mode set, and the file reloaded with uchardet off — the
 			// reload's own detection decides the final mode and code page.
 			guard try await confirmEncodingChange(prompts) else { return }
+			guard store.isOpen(self) else { return }
 			applyEncoding(mode: mode, codePage: -1)
 			guard fileURL != nil else { return }
 			try reload(options: options, forcedCodePage: -1, autodetect: false)
@@ -385,6 +437,7 @@ public final class Buffer: Identifiable {
 		inCodePage codePage: Int, options: NPCLoadOptions, prompts: BufferPrompts
 	) async throws {
 		guard try await confirmEncodingChange(prompts) else { return }
+		guard store.isOpen(self) else { return }
 		guard !isDirty else { return }
 
 		applyEncoding(mode: .utf8NoBOM, codePage: codePage)
@@ -392,15 +445,19 @@ public final class Buffer: Identifiable {
 		try reload(options: options, forcedCodePage: codePage, autodetect: false)
 	}
 
-	/// The two prompts of NppCommands.cpp:3036-3089 and 3140-3146, in Notepad++'s order.
+	/// The two prompts of NppCommands.cpp:3036-3089 and 3140-3146, in Notepad++'s order. The save
+	/// acts on this buffer, never on whichever tab happens to be active.
 	private func confirmEncodingChange(_ prompts: BufferPrompts) async throws -> Bool {
 		if isDirty {
 			guard await prompts.saveCurrentModification() else { return false }
-			guard try await prompts.save() else { return false }
+			guard store.isOpen(self) else { return false }
+			guard try await prompts.save(self) else { return false }
+			guard store.isOpen(self) else { return false }
 			editor.send(Sci.SCI_EMPTYUNDOBUFFER)
 		}
 		if canUndo {
 			guard await prompts.loseUndoAbility() else { return false }
+			guard store.isOpen(self) else { return false }
 		}
 		return true
 	}
@@ -425,7 +482,13 @@ public final class Buffer: Identifiable {
 				// The document holds ANSI bytes: decode them into UTF-8 text, which is what
 				// Notepad++'s cut-and-paste through Scintilla's UTF-8 code page achieves.
 				let utf8 = try DocumentIO.documentBytes(fromBytes: editor.text, codePage: ansiCodePage)
-				editor.loadDocument(utf8)
+				try editor.loadDocument(utf8)
+				// The text was replaced: the document needs styling again, and the views showing it
+				// restyle now rather than on the next tab switch.
+				needsLexing = true
+				for pane in store.panes(showing: self) {
+					pane.contentWasReloaded(of: self)
+				}
 			}
 
 			applyEncoding(mode: mode, codePage: -1)
@@ -466,6 +529,16 @@ public final class Buffer: Identifiable {
 	private func markDirty() {
 		isMarkedDirty = true
 		store.notifyChange()
+	}
+
+	/// Records that the document has been styled, which is what lets a tab switch skip re-lexing.
+	func markRestyled() {
+		needsLexing = false
+	}
+
+	/// Records the lexer this document now carries, so showing it again installs nothing.
+	func markLanguageApplied(_ lexerName: String) {
+		appliedLexerName = lexerName
 	}
 }
 

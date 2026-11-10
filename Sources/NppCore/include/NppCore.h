@@ -56,8 +56,10 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 @property (nonatomic, readonly) NPCUniMode detectedUniMode;
 
 /// The buffer's UniMode after Notepad++'s resolution (Buffer.cpp:1144-1175): a code page becomes
-/// `UTF8NoBOM`, and pure ASCII becomes `UTF8NoBOM` because "Apply to opened ANSI files" defaults
-/// to on (Parameters.h:500).
+/// `UTF8NoBOM`, and pure ASCII becomes `UTF8NoBOM` because the system code page is UTF-8: uchardet
+/// reports it as `uni7Bit`, the UTF-8 mode gives that mode code page 65001 (Buffer.cpp:2319-2323),
+/// and 65001 resolves to UTF-8 without BOM (ADR 0006). "Apply to opened ANSI files" is not the
+/// reason — it only decides `uni7Bit` when there is no code page at all (Buffer.cpp:1166-1167).
 @property (nonatomic, readonly) NPCUniMode uniMode;
 
 /// The buffer's code page; -1 means none. A forced, detected or system 65001 is reported as none,

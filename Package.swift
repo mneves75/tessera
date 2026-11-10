@@ -123,6 +123,11 @@ let package = Package(
 			dependencies: ["EditorKit", "NppEngine", "NppCore"],
 			path: "Tests/EditorKitTests"
 		),
+		.testTarget(
+			name: "TesseraAppTests",
+			dependencies: ["Tessera", "EditorKit", "NppEngine", "NppCore"],
+			path: "Tests/TesseraAppTests"
+		),
 	],
 	swiftLanguageModes: [.v6],
 	cxxLanguageStandard: .cxx20

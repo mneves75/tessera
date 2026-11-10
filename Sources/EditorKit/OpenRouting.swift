@@ -4,6 +4,8 @@ import Foundation
 public enum DocumentOpenError: Error, Equatable, LocalizedError {
 	case folderMissing(path: String, folder: String)
 	case notReadable(path: String, reason: String)
+	/// Save As onto a path another buffer already holds (`fileSaveAs`, NppIO.cpp:2069-2080).
+	case alreadyOpen(path: String)
 
 	public var errorDescription: String? {
 		switch self {
@@ -11,6 +13,9 @@ public enum DocumentOpenError: Error, Equatable, LocalizedError {
 			"“\(path)” cannot be opened: Folder “\(folder)” doesn't exist."
 		case let .notReadable(path, reason):
 			"“\(path)” cannot be opened: \(reason)"
+		case .alreadyOpen:
+			// Notepad++'s own wording, with the product name it uses (NppIO.cpp:2072).
+			"The file is already opened in Tessera."
 		}
 	}
 }

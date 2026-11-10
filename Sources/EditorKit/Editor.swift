@@ -14,6 +14,33 @@ public struct EditorNotification: Equatable, Sendable {
 	public let ch: Int
 	public let modifiers: Int
 	public let updated: Int
+	/// The notification's text: the dropped path of SCN_URIDROPPED, empty for every other code.
+	public let text: String
+
+	public init(
+		code: Int, position: Int = 0, modificationType: Int = 0, length: Int = 0,
+		linesAdded: Int = 0, line: Int = 0, ch: Int = 0, modifiers: Int = 0, updated: Int = 0,
+		text: String = ""
+	) {
+		self.code = code
+		self.position = position
+		self.modificationType = modificationType
+		self.length = length
+		self.linesAdded = linesAdded
+		self.line = line
+		self.ch = ch
+		self.modifiers = modifiers
+		self.updated = updated
+		self.text = text
+	}
+
+	/// The files a drop on an editor pane carries: Scintilla accepts file URLs itself and reports each
+	/// one as SCN_URIDROPPED, one notification per path
+	/// (scintilla/cocoa/ScintillaCocoa.mm:1626-1633, 2148-2154).
+	public var droppedPaths: [String] {
+		guard code == Sci.SCN_URIDROPPED, !text.isEmpty else { return [] }
+		return [text]
+	}
 }
 
 /// Failures raised by the engine façade.
@@ -63,8 +90,8 @@ public struct BoostRegexError: Error, Equatable, Sendable, CustomStringConvertib
 ///
 /// Notepad++ keeps these per view, not per buffer (`Buffer::Position`, `Buffer::_lineStateVector`;
 /// Buffer.cpp:748-772), and re-applies them after every document swap. Positions are byte offsets
-/// into the UTF-8 document (ADR 0006); the visible line and the horizontal offset are line numbers
-/// and pixels, as Scintilla reports them.
+/// into the UTF-8 document (ADR 0006); the first visible line is the document line it belongs to
+/// (`saveCurrentPos`, ScintillaEditView.cpp:2209-2218) and the horizontal offset is pixels.
 public struct EditorViewState: Equatable, Sendable {
 	public var caretPosition = 0
 	public var anchorPosition = 0
@@ -125,6 +152,10 @@ public final class Editor: NSObject {
 	/// The whole document as its stored bytes; the engine always runs in UTF-8.
 	public var text: Data { editorView.documentBytes }
 
+	/// The document's length in bytes (SCI_GETLENGTH), without copying the document the way `text`
+	/// does.
+	public var length: Int { send(Sci.SCI_GETLENGTH) }
+
 	/// Notepad++'s read-only mode: user edits and `setText` are refused.
 	public var isReadOnly: Bool {
 		get { send(Sci.SCI_GETREADONLY) != 0 }
@@ -136,39 +167,56 @@ public final class Editor: NSObject {
 		guard !isReadOnly else {
 			throw EditorError.documentIsReadOnly
 		}
-		editorView.documentBytes = text
+		try load(text)
 	}
 
 	/// Replaces the document content without touching the document identity, which is what a reload
 	/// from disk needs: the store keeps its reference and every view keeps showing the same document.
 	/// The content is replaced, the undo history is discarded and the save point moves onto the loaded
 	/// text. A read-only document is loaded too — the flag is lifted for the load and restored after.
-	public func loadDocument(_ bytes: Data) {
+	///
+	/// Throws when the engine refused the bytes: a load that failed half way must not look like a
+	/// truncated but successful one (SCI_GETSTATUS, Editor.cxx:2276-2290).
+	public func loadDocument(_ bytes: Data) throws {
 		let wasReadOnly = isReadOnly
 		if wasReadOnly {
 			send(Sci.SCI_SETREADONLY, wParam: 0)
 		}
-		editorView.documentBytes = bytes
+		defer {
+			if wasReadOnly {
+				send(Sci.SCI_SETREADONLY, wParam: 1)
+			}
+		}
+		try load(bytes)
 		send(Sci.SCI_EMPTYUNDOBUFFER)
 		send(Sci.SCI_SETSAVEPOINT)
-		if wasReadOnly {
-			send(Sci.SCI_SETREADONLY, wParam: 1)
+	}
+
+	/// The one place that hands bytes to the engine, with the status read back.
+	private func load(_ bytes: Data) throws {
+		do {
+			try editorView.setDocumentBytes(bytes)
+		} catch {
+			NSLog("Tessera: the engine could not load %d bytes", bytes.count)
+			throw EditorError.engineFailure(status: send(Sci.SCI_GETSTATUS))
 		}
 	}
 
 	/// Replaces this view's document with the one `document` names, or detaches the view when it is
 	/// nil (SCI_SETDOCPOINTER). Scintilla releases the reference it held on the old document and takes
-	/// its own on the new one, so the store's reference is untouched (Editor.cxx:5556-5567).
-	public func attach(_ document: NPEDocument?) {
+	/// its own on the new one, so the store's reference is untouched (Editor.cxx:5556-5567). Returns
+	/// false when the document was already released, and the view then keeps what it showed.
+	@discardableResult
+	public func attach(_ document: NPEDocument?) -> Bool {
 		editorView.showDocument(document)
 	}
 
-	/// Creates a document for `BufferStore`, which owns the returned reference. A document of a file
-	/// at or above 200 MB is created the way Notepad++ creates it: styles-free and with 64-bit
-	/// positions (Buffer.cpp:1002-1008).
-	public func createDocument(largePositions: Bool = false) throws -> NPEDocument {
+	/// Creates a document for `BufferStore`, which owns the returned reference. Every document is
+	/// created with 64-bit positions, and a file at or above the 200 MB threshold without a style
+	/// array, as Notepad++ creates them (Buffer.cpp:1000-1004 and 1804).
+	public func createDocument(largeFile: Bool = false) throws -> NPEDocument {
 		do {
-			return try editorView.createDocument(largePositions)
+			return try editorView.createDocument(forLargeFile: largeFile)
 		} catch {
 			NSLog("Tessera: the engine could not create a document")
 			throw EditorError.engineFailure(status: Sci.SC_STATUS_FAILURE)
@@ -204,6 +252,15 @@ public final class Editor: NSObject {
 		raw.xOffset = state.xOffset
 		raw.foldedHeaderLines = state.foldedHeaderLines.map { NSNumber(value: $0) }
 		editorView.applyViewState(raw)
+	}
+
+	/// True while this view should hold the keyboard: it takes the window's first responder now when
+	/// it is already in a window, and as soon as AppKit puts it on screen otherwise. Focus belongs to
+	/// the active view and tab, so the pane typing edits is the pane the tab bar and Save act on
+	/// (VIEW-TAB-1; SCI_GRABFOCUS, ScintillaCocoa.mm:929-931).
+	public var wantsKeyboardFocus: Bool {
+		get { editorView.wantsKeyboardFocus }
+		set { editorView.wantsKeyboardFocus = newValue }
 	}
 
 	/// The document's modified flag: true while it differs from its save point. The flag belongs to
@@ -356,6 +413,11 @@ public final class Editor: NSObject {
 	// MARK: - Raw access
 
 	/// Sends a Scintilla message. Message numbers and parameters are the SCI_* values in `Sci`.
+	/// The pointer messages (SCI_GETDOCPOINTER, SCI_SETDOCPOINTER, SCI_ADDREFDOCUMENT,
+	/// SCI_RELEASEDOCUMENT, SCI_CREATEDOCUMENT, SCI_CREATELOADER, SCI_GETCHARACTERPOINTER,
+	/// SCI_GETRANGEPOINTER, the direct-function and direct-pointer messages, SCI_PRIVATELEXERCALL and
+	/// SCI_SETILEXER) are refused by the bridge and answer 0, so no Scintilla pointer can cross into
+	/// Swift. Counted-text and scalar messages pass through.
 	@discardableResult
 	public func send(_ message: Int, wParam: Int = 0, lParam: Int = 0) -> Int {
 		editorView.message(
@@ -387,6 +449,7 @@ extension Editor: NPEEditorViewDelegate {
 				line: notification.line,
 				ch: notification.ch,
 				modifiers: notification.modifiers,
-				updated: notification.updated))
+				updated: notification.updated,
+				text: notification.text))
 	}
 }

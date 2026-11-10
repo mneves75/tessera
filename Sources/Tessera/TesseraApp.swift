@@ -21,16 +21,45 @@ final class AppModel: ObservableObject {
 	@Published private(set) var title = "Tessera"
 	@Published private(set) var isReadOnly = false
 
-	/// Files waiting for a window that can open them.
-	private var pendingOpenURLs: [URL] = []
+	/// Files waiting to open, in arrival order. A request that a question owns the workspace for stays
+	/// here and is retried when the gate closes, so a file handed over during a prompt is never lost
+	/// (VIEW-OPEN-1's last input).
+	private(set) var pendingOpenURLs: [URL] = []
 
-	init() {
+	/// The drain in flight, so a second request joins it instead of starting another one.
+	private var pendingOpenDrain: Task<Void, Never>?
+
+	/// True while a drain is taking requests, so two callers — the scheduled drain and the window's
+	/// task — never take the same queued path: the second would remove a request it never ran. The gate
+	/// already turns a drain that starts while the first one is asking into `OpenOutcome.busy`; this
+	/// covers every other interleaving.
+	private var isDrainingPendingOpens = false
+	/// The event monitor that ends the ⌃Tab walk when Control is released.
+	private var modifierMonitor: Any?
+
+	/// The answers the workspace asks for. Nil in the app, which shows sheets; a test passes its own
+	/// so a command can be driven without a window.
+	private let decisionsOverride: WorkspaceDecisions?
+	/// The encoding questions, likewise.
+	private let promptsOverride: BufferPrompts?
+	/// The panels the commands show, replaceable for the same reason.
+	private let panels: AppPanels
+
+	init(
+		decisions: WorkspaceDecisions? = nil, prompts: BufferPrompts? = nil,
+		panels: AppPanels = .system
+	) {
+		self.decisionsOverride = decisions
+		self.promptsOverride = prompts
+		self.panels = panels
 		let workspace = Workspace(decisions: .declining)
 		self.workspace = workspace
 		guard let workspace else { return }
 
 		workspace.onChange = { [weak self] in self?.refresh() }
-		workspace.decisions = decisions()
+		// A file handed over while a question owned the workspace opens as soon as the gate closes.
+		workspace.onPromptGateClosed = { [weak self] in self?.schedulePendingOpenDrain() }
+		workspace.decisions = decisions ?? self.decisions()
 		for view in EditorViewID.allCases {
 			workspace.pane(view).onNotification = { [weak self] notification in
 				guard let self else { return }
@@ -39,8 +68,21 @@ final class AppModel: ObservableObject {
 					self.workspace?.activate(view: view)
 					Task { await self.workspace?.checkExternalChanges() }
 				}
+				// A file dropped on the editor: Scintilla accepts file URLs itself and reports each as
+				// SCN_URIDROPPED (scintilla/cocoa/ScintillaCocoa.mm:1626-1633).
+				if !notification.droppedPaths.isEmpty {
+					Task { await self.workspace?.openDroppedFiles(from: notification) }
+				}
 				self.refreshStatus()
 			}
+		}
+		// ⌃Tab walks the MRU order while Control is held; releasing it ends the walk
+		// (`TaskList::TaskListSelectProc`, TaskList.cpp:239-243).
+		modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+			if !event.modifierFlags.contains(.control) {
+				self?.workspace?.endMRUWalk()
+			}
+			return event
 		}
 		refresh()
 	}
@@ -61,89 +103,138 @@ final class AppModel: ObservableObject {
 		guard !urls.isEmpty else { return }
 		pendingOpenURLs.append(contentsOf: urls)
 		guard promptWindow != nil else { return }
-		Task { await flushPendingOpens() }
+		schedulePendingOpenDrain()
 	}
 
-	/// Opens everything that is waiting, in the active view.
+	/// Opens what is waiting, in the active view and in arrival order.
+	///
+	/// One path leaves its request queued: a workspace that a question, a panel or the quit owns. The
+	/// drain then stops, and the gate closing starts it again, so nothing is lost and nothing is
+	/// retried for ever; a request that ran, opened or failed with its own error, is done with and
+	/// never runs twice.
 	func flushPendingOpens() async {
-		guard let workspace, !pendingOpenURLs.isEmpty else { return }
-		let urls = pendingOpenURLs
-		pendingOpenURLs = []
+		guard let workspace, !isDrainingPendingOpens else { return }
+		isDrainingPendingOpens = true
+		defer { isDrainingPendingOpens = false }
+		while let url = pendingOpenURLs.first {
+			switch await workspace.openUnlessPrompting(url: url) {
+			case .opened:
+				guard takeHandledRequest(url) else { return }
+				refresh()
+			case .failed:
+				_ = takeHandledRequest(url)
+			case .busy:
+				return
+			}
+		}
+	}
+
+	/// Drops the request a drain finished with — and only that one. The queue is the arrival order, so
+	/// a request that is not at its head was already handled by another drain and must not be dropped
+	/// twice, which would lose the path behind it.
+	private func takeHandledRequest(_ url: URL) -> Bool {
+		guard pendingOpenURLs.first == url else { return false }
+		pendingOpenURLs.removeFirst()
+		return true
+	}
+
+	/// Starts the drain once, on the next turn: a queued file and a gate closing can arrive together.
+	/// Nothing is scheduled for an empty queue, so a question that no file was waiting behind costs
+	/// nothing.
+	private func schedulePendingOpenDrain() {
+		guard !pendingOpenURLs.isEmpty, pendingOpenDrain == nil else { return }
+		pendingOpenDrain = Task { @MainActor in
+			await flushPendingOpens()
+			pendingOpenDrain = nil
+		}
+	}
+
+	// MARK: - File actions
+
+	/// Save goes through the workspace's own save, so it is refused while a question or a panel owns
+	/// the workspace and it holds the gate for as long as its own panels and questions do.
+	@discardableResult
+	func saveActive() async -> Bool {
+		guard let workspace else { return false }
+		let saved = await workspace.saveActive()
+		refresh()
+		return saved
+	}
+
+	@discardableResult
+	func saveAsActive() async -> Bool {
+		guard let workspace, !workspace.isAsking, let buffer = workspace.activeBuffer else {
+			return false
+		}
+		let saved = await workspace.withPromptGate { await saveAs(buffer) }
+		refresh()
+		return saved
+	}
+
+	func saveCopyAsActive() async {
+		guard let workspace, !workspace.isAsking, let buffer = workspace.activeBuffer else { return }
+		await workspace.withPromptGate {
+			guard let url = panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name) else {
+				return
+			}
+			do {
+				try buffer.writeCopy(to: url)
+			} catch {
+				present(error)
+			}
+		}
+	}
+
+	func reloadActiveFromDisk() async {
+		guard let workspace, !workspace.isAsking, let buffer = workspace.activeBuffer else { return }
+		// The reload's question is asked from inside this gate: closing, opening, saving, moving or
+		// quitting cannot run while the buffer waits for its answer.
+		await workspace.withPromptGate {
+			do {
+				try await buffer.reloadFromDisk(
+					options: workspace.store.loadOptions, prompts: activePrompts)
+			} catch BufferError.untitledHasNoFile {
+				// Nothing on disk to reload; Notepad++ does nothing for an untitled buffer.
+			} catch {
+				present(error)
+			}
+		}
+		refresh()
+	}
+
+	/// File > Open: the panel is one prompt-scoped operation, and the files it returns go through the
+	/// same routing as the Dock, the Finder and the command line (VIEW-OPEN-1).
+	func openFromPanel() async {
+		guard let workspace, !workspace.isAsking else { return }
+		let urls = await workspace.withPromptGate { await panels.open(promptWindow) }
+		guard !urls.isEmpty else { return }
 		for url in urls {
 			await workspace.open(url: url)
 		}
 		refresh()
 	}
 
-	// MARK: - File actions
-
-	@discardableResult
-	func saveActive() async -> Bool {
-		guard let workspace else { return false }
-		guard let buffer = workspace.activeBuffer else { return true }
-		do {
-			let saved = try await save(buffer)
-			refresh()
-			return saved
-		} catch {
-			present(error)
-			return false
-		}
-	}
-
-	@discardableResult
-	func saveAsActive() async -> Bool {
-		guard let workspace, let buffer = workspace.activeBuffer else { return false }
-		let saved = await saveAs(buffer)
-		refresh()
-		return saved
-	}
-
-	func saveCopyAsActive() {
-		guard let workspace, let buffer = workspace.activeBuffer else { return }
-		guard let url = runSavePanel(
-			suggestedName: buffer.fileURL?.lastPathComponent ?? buffer.name) else { return }
-		do {
-			try buffer.writeCopy(to: url)
-		} catch {
-			present(error)
-		}
-	}
-
-	func reloadActiveFromDisk() async {
-		guard let workspace, let buffer = workspace.activeBuffer else { return }
-		do {
-			try await buffer.reloadFromDisk(
-				options: workspace.store.loadOptions, prompts: encodingPrompts())
-		} catch BufferError.untitledHasNoFile {
-			// Nothing on disk to reload; Notepad++ does nothing for an untitled buffer.
-		} catch {
-			present(error)
-		}
-		refresh()
-	}
-
 	// MARK: - Encoding menu
 
-	func encodeActive(in mode: UniMode) {
+	func encodeActive(in mode: UniMode) async {
 		guard let workspace, let buffer = workspace.activeBuffer else { return }
-		performAsync {
+		await gated {
 			try await buffer.encode(
-				in: mode, options: workspace.store.loadOptions, prompts: self.encodingPrompts())
+				in: mode, options: workspace.store.loadOptions, prompts: self.activePrompts)
 		}
 	}
 
-	func encodeActive(inCodePage codePage: Int) {
+	func encodeActive(inCodePage codePage: Int) async {
 		guard let workspace, let buffer = workspace.activeBuffer else { return }
-		performAsync {
+		await gated {
 			try await buffer.encode(
 				inCodePage: codePage, options: workspace.store.loadOptions,
-				prompts: self.encodingPrompts())
+				prompts: self.activePrompts)
 		}
 	}
 
 	func convertActive(to mode: UniMode) {
-		guard let workspace, let buffer = workspace.activeBuffer else { return }
+		guard let workspace, !workspace.isAsking, let buffer = workspace.activeBuffer else { return }
 		perform {
 			try buffer.convert(
 				to: mode, ansiCodePage: workspace.store.loadOptions.defaultCodePage)
@@ -151,7 +242,7 @@ final class AppModel: ObservableObject {
 	}
 
 	func convertActiveEOL(to eol: EOLType) {
-		guard let workspace, let buffer = workspace.activeBuffer else { return }
+		guard let workspace, !workspace.isAsking, let buffer = workspace.activeBuffer else { return }
 		buffer.convertEOL(to: eol)
 		refresh()
 	}
@@ -217,6 +308,9 @@ final class AppModel: ObservableObject {
 				case .cancel: return .cancel
 				}
 			},
+			saveBeforeCloseMany: { [weak self] buffer, isMulti in
+				await self?.askToSaveMany(buffer, isMulti: isMulti) ?? .cancel
+			},
 			save: { [weak self] buffer in
 				guard let self else { return false }
 				return try await self.save(buffer)
@@ -234,6 +328,10 @@ final class AppModel: ObservableObject {
 				self?.present(error)
 			})
 	}
+
+	/// The encoding questions the encoding menu and Reload from Disk ask: a test's answers when it
+	/// passed some, the sheets otherwise.
+	private var activePrompts: BufferPrompts { promptsOverride ?? encodingPrompts() }
 
 	/// The interactive answers the encoding menu needs.
 	private func encodingPrompts() -> BufferPrompts {
@@ -256,8 +354,10 @@ final class AppModel: ObservableObject {
 					text: "Are you sure you want to reload the current file and lose the changes made in Tessera?"
 				) ?? false
 			},
-			save: { [weak self] in
-				guard let self, let buffer = self.workspace?.activeBuffer else { return false }
+			// The buffer being re-encoded saves itself, not whichever tab is active
+			// (NppCommands.cpp:3036-3089).
+			save: { [weak self] buffer in
+				guard let self else { return false }
 				return try await self.save(buffer)
 			})
 	}
@@ -286,10 +386,12 @@ final class AppModel: ObservableObject {
 	}
 
 	func saveAs(_ buffer: Buffer) async -> Bool {
-		guard let url = runSavePanel(suggestedName: buffer.fileURL?.lastPathComponent ?? buffer.name)
-		else {
+		guard let url = panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name) else {
 			return false
 		}
+		// Save As onto a path another buffer already holds is refused, and that buffer is activated
+		// instead (`fileSaveAs`, NppIO.cpp:2048-2087).
+		guard await workspace?.canSave(buffer, to: url) ?? true else { return false }
 		do {
 			try buffer.save(to: url)
 			refresh()
@@ -317,6 +419,36 @@ final class AppModel: ObservableObject {
 				switch response {
 				case .alertFirstButtonReturn: continuation.resume(returning: .save)
 				case .alertSecondButtonReturn: continuation.resume(returning: .discard)
+				default: continuation.resume(returning: .cancel)
+				}
+			}
+		}
+	}
+
+	/// The same question for the Close All family, which adds *Yes to all* and *No to all* when more
+	/// than one buffer is dirty (`DoSaveOrNotBox`, NppIO.cpp:1223-1231).
+	func askToSaveMany(_ buffer: Buffer, isMulti: Bool) async -> SaveManyDecision {
+		guard let window = promptWindow else { return .cancel }
+		let alert = NSAlert()
+		alert.messageText = "Save file “\(buffer.name)”?"
+		alert.informativeText = "Your changes will be lost if you don't save them."
+		alert.addButton(withTitle: "Save")
+		alert.addButton(withTitle: "Don't Save")
+		alert.addButton(withTitle: "Cancel")
+		if isMulti {
+			alert.addButton(withTitle: "Yes to All")
+			alert.addButton(withTitle: "No to All")
+		}
+		return await withCheckedContinuation { continuation in
+			alert.beginSheetModal(for: window) { response in
+				switch response {
+				case .alertFirstButtonReturn: continuation.resume(returning: .save)
+				case .alertSecondButtonReturn: continuation.resume(returning: .discard)
+				case .alertThirdButtonReturn: continuation.resume(returning: .cancel)
+				case NSApplication.ModalResponse(rawValue: 1003):
+					continuation.resume(returning: .saveAll)
+				case NSApplication.ModalResponse(rawValue: 1004):
+					continuation.resume(returning: .discardAll)
 				default: continuation.resume(returning: .cancel)
 				}
 			}
@@ -398,16 +530,15 @@ final class AppModel: ObservableObject {
 		return alert.runModal() == .alertFirstButtonReturn
 	}
 
-	private func runSavePanel(suggestedName: String) -> URL? {
-		let panel = NSSavePanel()
-		panel.nameFieldStringValue = suggestedName
-		panel.canCreateDirectories = true
-		return panel.runModal() == .OK ? panel.url : nil
-	}
-
 	/// The workspace window, so a prompt always has a sheet host even when the app is not active.
 	var promptWindow: NSWindow? {
 		NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible }
+	}
+
+	/// A save that failed during the quit is shown before the quit is cancelled, never swallowed
+	/// (VIEW-QUIT-1 step 3).
+	func presentForQuit(_ error: Error) {
+		present(error)
 	}
 
 	private func present(_ error: Error) {
@@ -428,14 +559,42 @@ final class AppModel: ObservableObject {
 		refresh()
 	}
 
-	private func performAsync(_ action: @escaping () async throws -> Void) {
-		Task { @MainActor in
+	/// Runs one command inside the workspace's prompt gate: what it asks, and any panel it shows,
+	/// owns the workspace until it returns, and a failure is shown rather than swallowed.
+	private func gated(_ action: () async throws -> Void) async {
+		guard let workspace, !workspace.isAsking else { return }
+		await workspace.withPromptGate {
 			do {
 				try await action()
 			} catch {
 				self.present(error)
 			}
-			self.refresh()
+		}
+		refresh()
+	}
+
+	// MARK: - Quit
+
+	/// Starts the quit: every dirty buffer's question and save, inside the workspace's prompt gate.
+	///
+	/// The gate is taken synchronously, before this returns, because the app delegate answers
+	/// `applicationShouldTerminate` with `.terminateLater` and must own the workspace from that
+	/// moment; otherwise a menu command could run before the first question (VIEW-QUIT-1).
+	///
+	/// Nil when a question, a panel or another quit already owns the workspace, and the quit is then
+	/// cancelled instead of stacking a second one. The returned operation releases the gate itself.
+	func beginQuit() -> (() async -> Bool)? {
+		guard let workspace, workspace.beginPromptGate() else { return nil }
+		return {
+			defer { workspace.endPromptGate() }
+			return await TerminationPlan.shouldTerminate(
+				dirtyBuffers: workspace.store.buffers.filter(\.isDirty),
+				ask: { [weak self] buffer in await self?.askToSave(buffer) ?? .cancel },
+				save: { [weak self] buffer in
+					guard let self else { return false }
+					return try await self.save(buffer)
+				},
+				reportError: { [weak self] error in self?.presentForQuit(error) })
 		}
 	}
 }
@@ -483,17 +642,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-		// M1's quit check over every dirty buffer. Snapshots, which let a quit skip the prompts,
-		// are M2b (VIEW-QUIT-1 steps 1-3).
-		guard let workspace = AppModel.shared.workspace else { return .terminateNow }
-		let dirtyBuffers = workspace.store.buffers.filter(\.isDirty)
-		guard !dirtyBuffers.isEmpty else { return .terminateNow }
-
+		// The quit owns the workspace from this call on: a question, a panel or another quit cannot
+		// start while its own questions wait for answers (VIEW-QUIT-1 steps 1-3). Snapshots, which
+		// let a quit skip those questions, are M2b.
+		guard AppModel.shared.workspace != nil else { return .terminateNow }
+		guard let quit = AppModel.shared.beginQuit() else { return .terminateCancel }
 		Task { @MainActor in
-			let shouldQuit = await TerminationPlan.shouldTerminate(
-				dirtyBuffers: dirtyBuffers,
-				ask: { buffer in await AppModel.shared.askToSave(buffer) },
-				save: { buffer in try await AppModel.shared.save(buffer) })
+			let shouldQuit = await quit()
 			sender.reply(toApplicationShouldTerminate: shouldQuit)
 		}
 		return .terminateLater

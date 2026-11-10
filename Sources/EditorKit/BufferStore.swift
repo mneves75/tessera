@@ -42,8 +42,16 @@ public final class BufferStore {
 	/// is the macOS equivalent of that assumption (VIEW-OPEN-1 step 1).
 	public var comparesCaseInsensitively: (URL) -> Bool = DocumentPath.comparesCaseInsensitively
 
+	/// Which views are on screen. The untitled numbering skips the untitled buffers only a hidden
+	/// view holds (`nextUntitledNewNumber`, Buffer.cpp:1755-1757).
+	public var isViewVisible: (EditorViewID) -> Bool = { _ in true }
+
 	/// Called after any change a view should reflect: a rename, an encoding, an EOL, a new tab.
 	public var onChange: (() -> Void)?
+
+	/// Called for every document this store drops its reference to, so a test can prove that a document
+	/// was released instead of leaked (VIEW-REF-1). Nil in the app.
+	var didReleaseDocument: ((NPEDocument) -> Void)?
 
 	/// Notepad++'s untitled names are "new N" (Buffer.h:72, `UNTITLED_STR`).
 	public static let untitledPrefix = "new "
@@ -72,6 +80,12 @@ public final class BufferStore {
 
 	public func buffer(id: Buffer.ID) -> Buffer? {
 		buffers.first { $0.id == id }
+	}
+
+	/// Whether this store still holds the buffer. Every rule that awaits an answer re-checks it: a
+	/// buffer closed while its question was open has no document left to touch.
+	public func isOpen(_ buffer: Buffer) -> Bool {
+		buffers.contains { $0 === buffer }
 	}
 
 	/// VIEW-OPEN-1 step 1: the buffer for a path already open, comparing canonical paths and
@@ -124,7 +138,7 @@ public final class BufferStore {
 	) throws -> Buffer {
 		let document: NPEDocument
 		do {
-			document = try scratch.createDocument(largePositions: isLargeFile)
+			document = try scratch.createDocument(largeFile: isLargeFile)
 		} catch {
 			throw BufferError.engineUnavailable
 		}
@@ -132,33 +146,50 @@ public final class BufferStore {
 			id: nextID, store: self, document: document, name: name, fileURL: fileURL,
 			encoding: encoding, eol: eol, isLargeFile: isLargeFile, isFileReadOnly: isReadOnly,
 			diskModificationDate: diskIdentity.modificationDate)
-		nextID += 1
-		buffers.append(buffer)
 
 		// The document's own settings, before any byte arrives: one code page (UTF-8) for its whole
-		// life (ADR 0006) and the buffer's EOL break.
+		// life (ADR 0006) and the buffer's EOL break. The buffer joins the store only once the
+		// document took the bytes: a load the engine refuses must leave no buffer, no reference and no
+		// document behind, or the failed path would answer with an empty phantom buffer and every
+		// retry with it (VIEW-OPEN-1).
 		attachScratch(to: buffer)
-		scratch.send(Sci.SCI_SETCODEPAGE, wParam: Sci.SC_CP_UTF8)
-		scratch.send(Sci.SCI_SETEOLMODE, wParam: eol.scintillaEOLMode)
-		if let documentBytes {
-			scratch.isReadOnly = false
-			scratch.loadDocument(documentBytes)
-			scratch.isReadOnly = isReadOnly
-		} else {
-			scratch.isReadOnly = isReadOnly
+		do {
+			scratch.send(Sci.SCI_SETCODEPAGE, wParam: Sci.SC_CP_UTF8)
+			scratch.send(Sci.SCI_SETEOLMODE, wParam: eol.scintillaEOLMode)
+			if let documentBytes {
+				scratch.isReadOnly = false
+				try scratch.loadDocument(documentBytes)
+				scratch.isReadOnly = isReadOnly
+			} else {
+				scratch.isReadOnly = isReadOnly
+			}
+		} catch {
+			// Roll back both references the attempt took: the scratch view's, and the store's one.
+			scratch.attach(nil)
+			scratchBuffer = nil
+			scratch.release(document)
+			didReleaseDocument?(document)
+			throw error
 		}
 		if isLargeFile {
 			// Buffer.cpp:983-991 turns word wrap off for a large document.
 			scratch.send(Sci.SCI_SETWRAPMODE, wParam: Sci.SC_WRAP_NONE)
 		}
+		buffers.append(buffer)
+		nextID += 1
 		return buffer
 	}
 
 	/// The lowest free number for an untitled buffer (Buffer.cpp:1747-1795): the lowest number from 1
-	/// that no untitled buffer holds.
+	/// that no untitled buffer holds. An untitled buffer only a hidden view holds does not reserve its
+	/// number, so the visible view can take it (`nextUntitledNewNumber`, Buffer.cpp:1755-1757).
 	public func nextUntitledNumber() -> Int {
 		let used = buffers
-			.filter(\.isUntitled)
+			.filter { buffer in
+				guard buffer.isUntitled else { return false }
+				let views = references(of: buffer)
+				return views.isEmpty || views.contains { isViewVisible($0) }
+			}
 			.compactMap { buffer -> Int? in
 				let name = buffer.name
 				guard name.hasPrefix(Self.untitledPrefix) else { return nil }
@@ -204,6 +235,7 @@ public final class BufferStore {
 			scratchBuffer = nil
 		}
 		scratch.release(buffer.document)
+		didReleaseDocument?(buffer.document)
 		buffers.removeAll { $0 === buffer }
 		references[buffer.id] = nil
 		viewStates[.main]?[buffer.id] = nil
@@ -223,6 +255,19 @@ public final class BufferStore {
 	public func editor(for buffer: Buffer) -> Editor {
 		attachScratch(to: buffer)
 		return scratch
+	}
+
+	/// The editor of a pane showing `buffer`, if one does. Its view holds the same document, so a
+	/// document command sent there needs no `SCI_SETDOCPOINTER` — which matters inside a notification,
+	/// where re-attaching the scratch view on every message would swap documents per keystroke.
+	public func editor(showing buffer: Buffer) -> Editor? {
+		panes.first { $0.buffer === buffer }?.editor
+	}
+
+	/// Every pane showing `buffer`, which is what a reload saves and restores the position of
+	/// (NppIO.cpp:606-637).
+	func panes(showing buffer: Buffer) -> [EditorPane] {
+		panes.filter { $0.buffer === buffer }
 	}
 
 	private func attachScratch(to buffer: Buffer) {

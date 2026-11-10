@@ -122,10 +122,24 @@ public enum DocumentIO {
 	}
 
 	/// What the volume says about free space. `unknown` means it did not answer, and then there is
-	/// no check — Buffer.cpp:1547 only refuses when the query itself succeeded.
+	/// no check — Buffer.cpp:1546-1557 only refuses when the query itself succeeded.
 	public enum FreeSpace: Equatable, Sendable {
 		case reported(Int64)
 		case unknown
+	}
+
+	/// The volume's free space from the two values macOS reports, which a test can supply.
+	///
+	/// `volumeAvailableCapacityForImportantUsage` is 0 — not nil — on volumes that do not report it
+	/// (NFS and autofs mounts), so a 0 there means "no answer" and `volumeAvailableCapacity` decides;
+	/// when neither value exists there is no check, exactly as when `getDiskFreeSpaceWithTimeout`
+	/// fails in Notepad++ (Buffer.cpp:1540-1560).
+	public static func freeSpace(importantUsage: Int64?, plain: Int64?) -> FreeSpace {
+		if let importantUsage, importantUsage > 0 {
+			return .reported(importantUsage)
+		}
+		guard let plain else { return .unknown }
+		return .reported(plain)
 	}
 
 	/// Replaces `url` with `bytes`. `freeSpace` and `replace` exist so both failure paths are
@@ -184,14 +198,15 @@ public enum DocumentIO {
 		}
 	}
 
-	/// `volumeAvailableCapacityForImportantUsage`, or `unknown` when the volume does not report it.
+	/// The volume's answer for `directory`: the important-usage value when it is positive, otherwise
+	/// the plain one, and `unknown` when the volume reports neither.
 	private static func volumeFreeSpace(of directory: URL) -> FreeSpace {
-		let values = try? directory.resourceValues(
-			forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-		guard let available = values?.volumeAvailableCapacityForImportantUsage else {
-			return .unknown
-		}
-		return .reported(Int64(available))
+		let values = try? directory.resourceValues(forKeys: [
+			.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
+		])
+		return freeSpace(
+			importantUsage: values?.volumeAvailableCapacityForImportantUsage,
+			plain: values?.volumeAvailableCapacity.map(Int64.init))
 	}
 
 	/// Creates the target itself with `O_CREAT | O_EXCL` and mode `0666`, which the umask narrows —
