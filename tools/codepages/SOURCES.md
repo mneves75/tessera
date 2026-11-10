@@ -56,8 +56,6 @@ owner, 2026-11-09.
 | `WindowsBestFit/bestfit950.txt` | https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WindowsBestFit/bestfit950.txt | `cf8c23389a42a226ea707f7ec32c665556d1fc3364db25bd765ce64d54eaee2a` |
 | `WindowsBestFit/readme.txt` | https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WindowsBestFit/readme.txt | `b7679f492af8f460ac17ab26f28136928cc8a91cd59aec26c8283aed7cf5cf6f` |
 | `cpython/LICENSE` | https://raw.githubusercontent.com/python/cpython/v3.13.0/LICENSE | `78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb` |
-| `cpython/__pycache__/cp720.cpython-315.pyc` | https://raw.githubusercontent.com/python/cpython/v3.13.0/Lib/encodings/__pycache__/cp720.cpython-315.pyc | `24e7bbcadfd73eb55b0b8ae0a32cca76cf0c1dcdd5387b5c6b5d0b43b12a35b1` |
-| `cpython/__pycache__/cp858.cpython-315.pyc` | https://raw.githubusercontent.com/python/cpython/v3.13.0/Lib/encodings/__pycache__/cp858.cpython-315.pyc | `982ffab63e025ce0bb5415b630d5da18d3112356ba42baca4eff9e8dd5e6542c` |
 | `cpython/cp720.py` | https://raw.githubusercontent.com/python/cpython/v3.13.0/Lib/encodings/cp720.py | `395496001271b92efe5df07fc0ae7c3410d1dd2bdfebbd3e4d8e806c8166beb0` |
 | `cpython/cp858.py` | https://raw.githubusercontent.com/python/cpython/v3.13.0/Lib/encodings/cp858.py | `a24930c4a6ad0ff66dde9a69f2027e4b92c2c9c61dcda2992e940654c606577b` |
 | `derived/CP720.TXT` | derived from cpython/cp720.py (see its header) | `abae57257a884b9342bb74c79ee65f177a5c3415a43aaad82af19f23ec1d9e3a` |

@@ -69,7 +69,7 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 
 /// Notepad++'s EOL view of the loaded text (getEOLFormatForm, Buffer.cpp:69): the first line break
 /// decides; `NPCEolUnknown` when there is none, which the buffer then fills with the new-document
-/// default (Buffer.cpp:247-251).
+/// default (Buffer.cpp:2197-2210).
 @property (nonatomic, readonly) NPCEolType eol;
 
 /// Exactly the bytes Scintilla's document receives. Every document is UTF-8: in the UTF-8 system
@@ -107,6 +107,11 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 + (NSIndexSet *)leadBytesForCodePage:(NSInteger)codePage;
 + (NSData *)assignedPairsForCodePage:(NSInteger)codePage;
 
+/// The bytes a UTF-16 unit maps to in this code page: `lead << 8 | trail`, or the byte itself, or -1
+/// when the code page does not map that unit. Microsoft's WCTABLE for the Windows code pages (best
+/// fit included), the inverse byte table for the unicode.org ones.
++ (NSInteger)bytesForUnit:(uint16_t)unit inCodePage:(NSInteger)codePage;
+
 /// Whether `byte` starts a two-byte sequence in this code page (Win32's IsDBCSLeadByteEx).
 + (BOOL)isDBCSLeadByte:(uint8_t)byte inCodePage:(NSInteger)codePage;
 
@@ -126,7 +131,7 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 									  error:(NSError *_Nullable *_Nullable)error;
 
 /// Converts a document's UTF-8 to bytes in `codePage`, the way Notepad++ writes them back
-/// (Buffer.cpp:1610-1630). Unmappable characters become '?'.
+/// (Buffer.cpp:1623-1638). Unmappable characters become '?'.
 + (nullable NSData *)bytesFromDocumentBytes:(NSData *)documentBytes
                                    codePage:(NSInteger)codePage
                                       error:(NSError *_Nullable *_Nullable)error;

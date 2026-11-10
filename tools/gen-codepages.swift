@@ -84,10 +84,10 @@ struct CodePage {
 	var dbcs: [Int]
 	/// UTF-16 unit -> 16-bit value (lead<<8|trail, or a single byte when 0x00XX). Sorted by unit.
 	var wc: [(unit: UInt16, value: UInt16)]
-
-	var leadBytes: [Int] {
-		isDBCS ? (0..<256).filter { lead in (0..<256).contains { dbcs[lead << 8 | $0] >= 0 } } : []
-	}
+	/// The bytes the DBCSRANGE records name as lead bytes, sorted. A lead byte stays a lead byte even
+	/// when the file assigns no trail to it (ENC-CP-1: "DBCS lead bytes come from the DBCSRANGE
+	/// sections"), so this is not derived from `dbcs`.
+	var leads: [Int]
 }
 
 extension CodePage {
@@ -243,10 +243,22 @@ func parseBestFit(_ url: URL) -> CodePage {
 				rangesLeft -= 1
 				leadRanges.append((Int(hex(fields[0])), Int(hex(fields[1]))))
 			case let code where code.hasPrefix("DBCSTABLE:"):
-				guard pending > 0 else { break }
-				pending -= 1
-				let lead = Int(code.dropFirst("DBCSTABLE:".count))!
-				dbcs[lead << 8 | Int(hex(fields[0]))] = Int(hex(fields[1]))
+				if pending > 0 {
+					pending -= 1
+					let lead = Int(code.dropFirst("DBCSTABLE:".count))!
+					dbcs[lead << 8 | Int(hex(fields[0]))] = Int(hex(fields[1]))
+					break
+				}
+				// A finished DBCSTABLE section can be followed by the next lead byte range record
+				// instead of the DBCSTABLE header that range belongs to: bestfit932.txt writes its
+				// second range (0xe0 0xfc) that way, after 0x9f's last trail.
+				guard rangesLeft > 0, fields.count == 2,
+					fields[0].lowercased().hasPrefix("0x"), fields[1].lowercased().hasPrefix("0x")
+				else {
+					break
+				}
+				rangesLeft -= 1
+				leadRanges.append((Int(hex(fields[0])), Int(hex(fields[1]))))
 			default:
 				break
 			}
@@ -255,9 +267,16 @@ func parseBestFit(_ url: URL) -> CodePage {
 
 	guard codePage != 0 else { fail("no CODEPAGE record in \(name)") }
 	wc.sort { $0.unit < $1.unit }
+	guard rangesLeft == 0 else {
+		fail("\(name): \(rangesLeft) declared lead byte range(s) are missing")
+	}
+	var leads: [Int] = []
+	for range in leadRanges {
+		leads.append(contentsOf: range.low...range.high)
+	}
 	return CodePage(
 		number: codePage, isDBCS: isDBCS, mbDefault: mbDefault, wcDefault: wcDefault, mb: mb,
-		dbcs: isDBCS ? dbcs : [], wc: wc)
+		dbcs: isDBCS ? dbcs : [], wc: wc, leads: isDBCS ? leads : [])
 }
 
 /// The lead byte a DBCSTABLE belongs to by the ascending order across the declared ranges, or nil
@@ -304,7 +323,7 @@ func parseFormatA(_ url: URL, codePage: UInt32) -> CodePage {
 	}
 	return CodePage(
 		number: codePage, isDBCS: false, mbDefault: 0x3f, wcDefault: 0x003f, mb: mb, dbcs: [],
-		wc: CodePage.inverseWCTable(mb: mb, dbcs: [], isDBCS: false))
+		wc: CodePage.inverseWCTable(mb: mb, dbcs: [], isDBCS: false), leads: [])
 }
 
 // MARK: - The 46 code pages of Notepad++'s Encoding menu
@@ -351,16 +370,18 @@ for entry in formatAPages {
 	tables.append(parseFormatA(sourceRoot.appendingPathComponent(entry.file), codePage: entry.codePage))
 }
 
-// Windows 10007 (Mac Cyrillic) maps bytes 0x00-0x1F to themselves; the Apple file starts at 0x20.
+// Windows 10007 (Mac Cyrillic) maps the control characters 0x00-0x1F and DEL (0x7F) to themselves;
+// the Apple file starts at 0x20 and stops at 0x7E.
 if let index = tables.firstIndex(where: { $0.number == 10007 }) {
 	var table = tables[index]
 	for byte in 0x00..<0x20 {
 		table.mb[byte] = byte
 	}
+	table.mb[0x7F] = 0x7F
 	let inverse = CodePage.inverseWCTable(mb: table.mb, dbcs: [], isDBCS: false)
 	table = CodePage(
 		number: table.number, isDBCS: false, mbDefault: table.mbDefault, wcDefault: table.wcDefault,
-		mb: table.mb, dbcs: [], wc: inverse)
+		mb: table.mb, dbcs: [], wc: inverse, leads: [])
 	tables[index] = table
 }
 
@@ -379,7 +400,8 @@ if let korean = tables.first(where: { $0.number == 949 }) {
 	tables.append(
 		CodePage(
 			number: 51949, isDBCS: true, mbDefault: 0x3f, wcDefault: 0x003f, mb: mb, dbcs: dbcs,
-			wc: CodePage.inverseWCTable(mb: mb, dbcs: dbcs, isDBCS: true)))
+			wc: CodePage.inverseWCTable(mb: mb, dbcs: dbcs, isDBCS: true),
+			leads: Array(0xA1...0xFE)))
 }
 
 tables.sort { $0.number < $1.number }
@@ -483,9 +505,8 @@ for table in tables {
 	body += emit((0..<256).map { table.mb[$0] >= 0 ? hex4(UInt16(table.mb[$0])) : "0x0000" }, perLine: 16, indent: "\t")
 	body += "};\n\n"
 
-	let leads = table.leadBytes
 	var leadFlags = [UInt8](repeating: 0, count: 256)
-	for lead in leads { leadFlags[lead] = 1 }
+	for lead in table.leads { leadFlags[lead] = 1 }
 	body += "const uint8_t kLeads\(name)[256] = {\n"
 	body += emit(leadFlags.map { $0 == 0 ? "0" : "1" }, perLine: 32, indent: "\t")
 	body += "};\n\n"
@@ -538,6 +559,6 @@ do {
 // A short summary on stdout, so a run says what it built without being read line by line.
 print("gen-codepages: verified \(pinned.count) sources")
 for table in tables {
-	print("  \(table.number): \(table.isDBCS ? "DBCS" : "SBCS"), \(table.wc.count) wide mappings, \(table.leadBytes.count) lead bytes")
+	print("  \(table.number): \(table.isDBCS ? "DBCS" : "SBCS"), \(table.wc.count) wide mappings, \(table.leads.count) lead bytes")
 }
 print("gen-codepages: wrote \(outputDirectory.path)/CodePageTables.{h,cpp}")

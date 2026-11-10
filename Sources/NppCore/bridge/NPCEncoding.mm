@@ -3,10 +3,11 @@
 // The logic below is Notepad++ v8.9.9's, in the order FileManager uses it; only the Win32 I/O is
 // replaced by byte buffers that Swift passes in and receives.
 //
-//   load  FileManager::copyFileContentToScintilla, Buffer.cpp:2225-2360 (default mode, i.e. the
-//         Windows "UTF-8 for worldwide language support" option off), plus the empty-file rule of
-//         loadFileData (Buffer.cpp:246-252) and resolveLoadedEncoding (Buffer.cpp:1161-1175).
-//   save  FileManager::saveBuffer, Buffer.cpp:1553-1660: Utf8_16_Write in the buffer's UniMode, with
+//   load  FileManager::copyFileContentToScintilla, Buffer.cpp:2225-2360, in the UTF-8 system code
+//         page mode (ADR 0006: the Windows "Beta: Use Unicode UTF-8 for worldwide language support"
+//         option ON), plus the empty-file rule of loadFileData (Buffer.cpp:2197-2210) and
+//         resolveLoadedEncoding (Buffer.cpp:1161-1175).
+//   save  FileManager::saveBuffer, Buffer.cpp:1572-1660: Utf8_16_Write in the buffer's UniMode, with
 //         the document converted to the code page in blockSize chunks beforehand when one is set.
 //
 // Errors are engine failures (allocation) and are reported as NSError; file system failures belong
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,14 @@ constexpr size_t kBlockSize = 128 * 1024 + 4;
 constexpr int kUtf8CodePage = 65001;
 
 NSString *const NPCEncodingErrorDomain = @"NPCEncodingErrorDomain";
+
+/// Everything below runs vendored C++ that is not reentrant: `Utf8_16_Read::convert` keeps a
+/// function-local static (`Utf8_16.cpp:125`), and WcharMbcsConvertor owns one string buffer per
+/// direction (compat/Common.h). The vendored file cannot be patched, so every façade entry point
+/// that runs that code takes this one process-wide lock.
+std::mutex g_engineMutex;
+
+using EngineLock = std::lock_guard<std::mutex>;
 
 /// Mirrors NppConstants.h:167; the values are documented in NppCore.h.
 NPCEolType npcEol(EolType format)
@@ -65,6 +75,88 @@ bool isKnownCodePage(int codePage)
 		   tessera::codepages::find(static_cast<uint32_t>(codePage)) != nullptr;
 }
 
+/// Whether the generated tables hold this code page (CP_UTF8 is not in them).
+bool hasTableForCodePage(int codePage)
+{
+	return tessera::codepages::find(static_cast<uint32_t>(codePage)) != nullptr;
+}
+
+/// Utf8_16.cpp:45-102 (`utf8_7bits_8bits`) reduced to a yes/no: a NUL, a stray continuation byte, a
+/// 5- or 6-byte lead, or a sequence whose continuation bytes are wrong makes the bytes "not UTF-8".
+/// The rules are the vendored ones; only the answer differs, and ENC-EX-5 needs it for one block.
+bool isUtf8Bytes(const char *bytes, size_t length)
+{
+	size_t index = 0;
+	while (index < length)
+	{
+		const unsigned char byte = static_cast<unsigned char>(bytes[index]);
+		if (byte == 0)
+			return false;
+		if (byte < 0x80)
+		{
+			++index;
+			continue;
+		}
+
+		size_t expected = 0;
+		if ((byte & 0xE0) == 0xC0)
+			expected = 2;
+		else if ((byte & 0xF0) == 0xE0)
+			expected = 3;
+		else if ((byte & 0xF8) == 0xF0)
+			expected = 4;
+		else
+			return false;
+
+		if (index + expected > length)
+			return false;
+		for (size_t continuation = 1; continuation < expected; ++continuation)
+		{
+			if ((static_cast<unsigned char>(bytes[index + continuation]) & 0xC0) != 0x80)
+				return false;
+		}
+		index += expected;
+	}
+	return true;
+}
+
+bool isAsciiBytes(const char *bytes, size_t length)
+{
+	for (size_t index = 0; index < length; ++index)
+	{
+		if (static_cast<unsigned char>(bytes[index]) >= 0x80)
+			return false;
+	}
+	return true;
+}
+
+/// ENC-EX-5: the length of an incomplete UTF-8 sequence at the very end of `bytes`, or 0 when the
+/// last bytes are not a character the block boundary cut. A sequence is incomplete when the block
+/// ends before its continuation bytes, which is exactly the case Utf8_16 judges as invalid.
+size_t truncatedUtf8TailLength(const char *bytes, size_t length)
+{
+	size_t start = length;
+	while (start > 0 && (static_cast<unsigned char>(bytes[start - 1]) & 0xC0) == 0x80 && length - start < 3)
+		--start;
+	if (start == 0)
+		return 0;
+
+	const unsigned char lead = static_cast<unsigned char>(bytes[start - 1]);
+	size_t expected = 0;
+	if ((lead & 0xE0) == 0xC0)
+		expected = 2;
+	else if ((lead & 0xF0) == 0xE0)
+		expected = 3;
+	else if ((lead & 0xF8) == 0xF0)
+		expected = 4;
+	else
+		return 0;
+
+	--start;
+	const size_t available = length - start;
+	return available < expected ? available : 0;
+}
+
 /// FileManager::getEOLFormatForm, Buffer.cpp:69-93: the first line break decides.
 EolType eolFormatForm(const char *data, size_t length)
 {
@@ -93,16 +185,13 @@ int detectCodepage(const char *buffer, size_t length)
 	return codepage;
 }
 
-/// FileManager::resolveLoadedEncoding, Buffer.cpp:1161-1175. "Apply to opened ANSI files" (which
-/// turns detected pure ASCII into UTF-8) is on by default, Parameters.h:500.
+/// FileManager::resolveLoadedEncoding, Buffer.cpp:1161-1175, minus its `uni7Bit` branch: that branch
+/// applies "Apply to opened ANSI files", which Parameters.cpp:6569-6571 forces off when the system
+/// code page is UTF-8, and ADR 0006 always is. Pure ASCII therefore arrives with code page 65001
+/// (Buffer.cpp:2321-2322) and leaves through the branch below.
 void resolveLoadedEncoding(int &encoding, UniMode &uniMode)
 {
-	if (encoding == -1)
-	{
-		if (uniMode == uni7Bit)
-			uniMode = uniUTF8_NoBOM;
-	}
-	else
+	if (encoding != -1)
 	{
 		encoding = (encoding == kUtf8CodePage) ? -1 : encoding;
 		uniMode = uniUTF8_NoBOM;
@@ -110,7 +199,7 @@ void resolveLoadedEncoding(int &encoding, UniMode &uniMode)
 }
 
 /// WcharMbcsConvertor::encode over a whole buffer in blockSize chunks, carrying an incomplete
-/// multibyte character into the next chunk exactly as load and save do (Buffer.cpp:2300, 1620).
+/// multibyte character into the next chunk exactly as load and save do (Buffer.cpp:2296, 1635).
 std::string convertBytes(const char *bytes, size_t length, int fromCodePage, int toCodePage)
 {
 	std::string converted;
@@ -295,6 +384,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NPCLoadResult *)loadBytes:(NSData *)bytes options:(NPCLoadOptions *)options error:(NSError **)error
 {
+	EngineLock lock(g_engineMutex);
 	@try
 	{
 		const char *fileBytesPointer = static_cast<const char *>(bytes.bytes);
@@ -303,12 +393,25 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 		bool hasBOM = false;
 		bool firstBlock = true;
 		bool converterDecided = false;
+		// ENC-EX-5: block one ended inside a UTF-8 character and the rest of it is UTF-8, so the
+		// document is UTF-8 even though Utf8_16 judges the cut tail as invalid.
+		bool utf8CutTail = false;
+		bool utf8CutTailAscii = false;
 		EolType eol = EolType::unknown;
 
 		if (!isKnownCodePage(encoding))
 		{
 			if (error)
 				*error = engineError([NSString stringWithFormat:@"Code page %d is not supported.", encoding]);
+			return nil;
+		}
+		// The default code page is only a default, but it must be a real one: -1 or 65001 would
+		// convert the bytes through nothing and yield garbage or an empty document.
+		if (!hasTableForCodePage(static_cast<int>(options.defaultCodePage)))
+		{
+			if (error)
+				*error = engineError([NSString stringWithFormat:@"The default code page %ld is not supported.",
+													  (long)options.defaultCodePage]);
 			return nil;
 		}
 
@@ -327,6 +430,24 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 			if (firstBlock)
 			{
+				// ENC-EX-5: a BOM-less UTF-8 file whose first block ends inside a character. Utf8_16
+				// judges the cut sequence as invalid (Utf8_16.cpp:73-102) and the file would load as
+				// the default code page; leave that tail out of the UTF-8 test and of uchardet's
+				// input when it is the only invalid sequence and the file continues.
+				size_t detectedLength = lenFile;
+				const bool fileContinues = offset < fileSize;
+				if (fileContinues &&
+					Utf8_16_Read::determineEncodingFromBOM(reinterpret_cast<const unsigned char *>(block.data()), lenFile) == uni8Bit)
+				{
+					const size_t tail = truncatedUtf8TailLength(block.data(), lenFile);
+					if (tail > 0 && isUtf8Bytes(block.data(), lenFile - tail))
+					{
+						utf8CutTail = true;
+						utf8CutTailAscii = isAsciiBytes(block.data(), lenFile - tail);
+						detectedLength = lenFile - tail;
+					}
+				}
+
 				// A BOM erases the encoding: the document is interpreted as UTF (Buffer.cpp:2252-2264).
 				if (Utf8_16_Read::determineEncodingFromBOM(reinterpret_cast<const unsigned char *>(block.data()), lenFile) != uni8Bit)
 				{
@@ -335,7 +456,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 				}
 				else if (encoding == -1 && options.detectsEncoding)
 				{
-					encoding = detectCodepage(block.data(), lenFile);
+					encoding = detectCodepage(block.data(), detectedLength);
 				}
 
 				if (!isKnownCodePage(encoding))
@@ -377,7 +498,14 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 				// Unicode modes, or a block the detector had no answer for: Utf8_16_Read decides.
 				const size_t convertedLength = unicodeConvertor.convert(block.data(), lenFile);
 				converterDecided = true;
-				const UniMode uniMode = unicodeConvertor.getEncoding();
+				UniMode uniMode = unicodeConvertor.getEncoding();
+				if (utf8CutTail && uniMode == uni8Bit)
+				{
+					// ENC-EX-5: the block's only invalid sequence is the one the boundary cut, so the
+					// document is UTF-8 (or pure ASCII) and every block passes through unchanged.
+					uniMode = utf8CutTailAscii ? uni7Bit : uniUTF8_NoBOM;
+					encoding = kUtf8CodePage;
+				}
 				// hasBOM covers uniUTF8, uni16BE and uni16LE; the rest are the BOM-less Unicode
 				// modes and pure ASCII. Everything else means uni8Bit (Buffer.cpp:2316-2340).
 				const bool plainUnicode = hasBOM || uniMode != uni8Bit;
@@ -460,7 +588,9 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 		// answer when it ran, else UTF-8 for a detected or forced 65001, else "these bytes were not
 		// UTF-8" — which is what ENC-SYS-1 converts from the default code page.
 		UniMode detectedMode = converterDecided ? unicodeConvertor.getEncoding() : uni8Bit;
-		if (!converterDecided && encoding == kUtf8CodePage)
+		if (utf8CutTail)
+			detectedMode = utf8CutTailAscii ? uni7Bit : uniUTF8_NoBOM;
+		else if (!converterDecided && encoding == kUtf8CodePage)
 			detectedMode = uniUTF8_NoBOM;
 		int resolvedEncoding = encoding;
 		UniMode resolvedMode = detectedMode;
@@ -471,7 +601,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 													  uniMode:(NPCUniMode)resolvedMode
 													 codePage:resolvedEncoding
 													   hasBOM:hasBOM
-														  eol:(NPCEolType)eol
+														  eol:npcEol(eol)
 												documentBytes:documentBytes];
 	}
 	@catch (...)
@@ -487,12 +617,22 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 						codePage:(NSInteger)codePage
 						   error:(NSError **)error
 {
+	EngineLock lock(g_engineMutex);
+	// Upstream's writeFile fails for a mode it does not know (Utf8_16.cpp:379, 429-433); returning
+	// empty data instead would replace the user's file with nothing.
+	if (uniMode < NPCUniMode8Bit || uniMode > NPCUniModeUTF16LENoBOM)
+	{
+		if (error)
+			*error = engineError([NSString stringWithFormat:@"Unknown encoding mode %ld.", (long)uniMode]);
+		return nil;
+	}
+
 	@try
 	{
 		const char *document = static_cast<const char *>(documentBytes.bytes);
 		const size_t length = documentBytes.length;
 
-		// saveBuffer, Buffer.cpp:1553-1556: UTF-8 without BOM is written as ANSI so the converter
+		// saveBuffer, Buffer.cpp:1572-1574: UTF-8 without BOM is written as ANSI so the converter
 		// neither adds a BOM nor converts anything, and Scintilla's bytes are copied directly.
 		UniMode mode = static_cast<UniMode>(uniMode);
 		if (mode == uniUTF8_NoBOM)
@@ -526,6 +666,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSIndexSet *)assignedBytesForCodePage:(NSInteger)codePage
 {
+	EngineLock lock(g_engineMutex);
 	const tessera::codepages::CodePageTable *table =
 		tessera::codepages::find(static_cast<uint32_t>(codePage));
 	NSMutableIndexSet *assigned = [NSMutableIndexSet indexSet];
@@ -541,6 +682,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSIndexSet *)leadBytesForCodePage:(NSInteger)codePage
 {
+	EngineLock lock(g_engineMutex);
 	const tessera::codepages::CodePageTable *table =
 		tessera::codepages::find(static_cast<uint32_t>(codePage));
 	NSMutableIndexSet *leads = [NSMutableIndexSet indexSet];
@@ -556,6 +698,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSData *)assignedPairsForCodePage:(NSInteger)codePage
 {
+	EngineLock lock(g_engineMutex);
 	const tessera::codepages::CodePageTable *table =
 		tessera::codepages::find(static_cast<uint32_t>(codePage));
 	std::vector<uint8_t> bits(8192, 0);
@@ -570,8 +713,31 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 	return [NSData dataWithBytes:bits.data() length:bits.size()];
 }
 
++ (NSInteger)bytesForUnit:(uint16_t)unit inCodePage:(NSInteger)codePage
+{
+	EngineLock lock(g_engineMutex);
+	const tessera::codepages::CodePageTable *table =
+		tessera::codepages::find(static_cast<uint32_t>(codePage));
+	if (!table)
+		return -1;
+	size_t low = 0;
+	size_t high = table->wcCount;
+	while (low < high)
+	{
+		const size_t middle = low + (high - low) / 2;
+		if (table->wc[middle].unit == unit)
+			return static_cast<NSInteger>(table->wc[middle].value);
+		if (table->wc[middle].unit < unit)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return -1;
+}
+
 + (BOOL)isDBCSLeadByte:(uint8_t)byte inCodePage:(NSInteger)codePage
 {
+	EngineLock lock(g_engineMutex);
 	const tessera::codepages::CodePageTable *table =
 		tessera::codepages::find(static_cast<uint32_t>(codePage));
 	return table && table->leadBytes[byte] != 0 ? YES : NO;
@@ -579,6 +745,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSData *)documentBytesFromBytes:(NSData *)bytes codePage:(NSInteger)codePage error:(NSError **)error
 {
+	EngineLock lock(g_engineMutex);
 	if (codePage == -1 || codePage == kUtf8CodePage)
 		return [NSData dataWithBytes:bytes.bytes length:bytes.length];
 
@@ -609,6 +776,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 				bytesNotProcessed:(NSInteger *)bytesNotProcessed
 							 error:(NSError **)error
 {
+	EngineLock lock(g_engineMutex);
 	if (!isKnownCodePage(static_cast<int>(fromCodePage)) ||
 		!isKnownCodePage(static_cast<int>(toCodePage)))
 	{
@@ -642,6 +810,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSData *)bytesFromDocumentBytes:(NSData *)documentBytes codePage:(NSInteger)codePage error:(NSError **)error
 {
+	EngineLock lock(g_engineMutex);
 	if (codePage == -1 || codePage == kUtf8CodePage)
 		return [NSData dataWithBytes:documentBytes.bytes length:documentBytes.length];
 
@@ -669,6 +838,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSInteger)codePageForCharsetName:(NSString *)charsetName
 {
+	EngineLock lock(g_engineMutex);
 	@try
 	{
 		return EncodingMapper::getInstance().getEncodingFromString(charsetName.UTF8String);
@@ -681,6 +851,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSInteger)codePageForMenuIndex:(NSInteger)index
 {
+	EngineLock lock(g_engineMutex);
 	@try
 	{
 		return EncodingMapper::getInstance().getEncodingFromIndex(static_cast<int>(index));
@@ -693,6 +864,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSInteger)menuIndexForCodePage:(NSInteger)codePage
 {
+	EngineLock lock(g_engineMutex);
 	@try
 	{
 		return EncodingMapper::getInstance().getIndexFromEncoding(static_cast<int>(codePage));
@@ -705,6 +877,7 @@ NSData *fileBytes(const std::string &document, UniMode mode)
 
 + (NSString *)detectedCharsetNameForBytes:(NSData *)bytes
 {
+	EngineLock lock(g_engineMutex);
 	@try
 	{
 		uchardet_t detector = uchardet_new();

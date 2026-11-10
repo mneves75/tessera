@@ -78,6 +78,22 @@ struct CodePageGeneratorTests {
 		#expect(try Data(contentsOf: copy.generatedHeader) == firstHeader)
 	}
 
+	@Test func committedTablesMatchTheGenerator() throws {
+		// The committed tables are the generator's output, byte for byte: a hand edit, a missed
+		// regeneration after a generator fix, or a table changed on only one side, fails here.
+		let copy = try makeCopy()
+		defer { try? FileManager.default.removeItem(at: copy.root) }
+		try #require(try run(copy).status == 0)
+
+		let committed = Self.repository.appendingPathComponent("Sources/NppCore/compat/codepages")
+		#expect(
+			try Data(contentsOf: copy.generatedSource)
+				== Data(contentsOf: committed.appendingPathComponent("CodePageTables.cpp")))
+		#expect(
+			try Data(contentsOf: copy.generatedHeader)
+				== Data(contentsOf: committed.appendingPathComponent("CodePageTables.h")))
+	}
+
 	@Test func generatorRejectsATamperedSource() throws {
 		let copy = try makeCopy()
 		defer { try? FileManager.default.removeItem(at: copy.root) }

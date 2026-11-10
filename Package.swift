@@ -47,6 +47,9 @@ let package = Package(
 			// Scintilla's Cocoa layer (CLANG_ENABLE_OBJC_ARC=YES upstream) requires; no flag needed.
 			cSettings: [
 				.headerSearchPath("compat"),
+				// Upstream's release builds define NDEBUG (scintilla/win32/Scintilla.vcxproj:149), so
+				// the vendored asserts compile out here too; a debug build keeps them.
+				.define("NDEBUG", .when(configuration: .release)),
 			],
 			cxxSettings: [
 				.headerSearchPath("scintilla/include"),
@@ -60,6 +63,9 @@ let package = Package(
 				// boostregex/ supplies CreateRegexSearch. Boost.Regex is used header-only.
 				.define("SCI_OWNREGEX"),
 				.define("BOOST_REGEX_STANDALONE"),
+				// Scintilla's and Lexilla's asserts compile out in a release build, as upstream's do
+				// (scintilla/win32/Scintilla.vcxproj:149).
+				.define("NDEBUG", .when(configuration: .release)),
 			],
 			linkerSettings: [
 				.linkedFramework("Cocoa"),
@@ -83,6 +89,9 @@ let package = Package(
 			],
 			sources: ["upstream", "compat", "bridge"],
 			publicHeadersPath: "include",
+			cSettings: [
+				.define("NDEBUG", .when(configuration: .release)),
+			],
 			cxxSettings: [
 				.headerSearchPath("upstream"),
 				.headerSearchPath("upstream/MISC/Common"),
@@ -94,6 +103,7 @@ let package = Package(
 				// MSVC's _stricmp is POSIX strcasecmp, which Notepad++ uses to compare charset names
 				// (EncodingMapper.cpp:92). Its only include, <string.h>, declares strcasecmp here.
 				.define("_stricmp", to: "strcasecmp"),
+				.define("NDEBUG", .when(configuration: .release)),
 			],
 		),
 		// Swift view of the engine: generated Scintilla constants and a typed editor.

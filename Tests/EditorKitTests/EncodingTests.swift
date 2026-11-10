@@ -288,6 +288,73 @@ struct EncodingTests {
 		#expect(String(decoding: result.documentBytes, as: UTF8.self).hasSuffix("\(emoji)tail"))
 	}
 
+	@Test(arguments: [1252, 932])
+	func utf8FileWhoseFirstBlockEndsInsideACharacterIsUTF8(defaultCodePage: Int) throws {
+		// ENC-EX-5: 131,075 `a` then 😀 touches the 131,076-byte block boundary with the character's
+		// first byte only. Utf8_16 judges that cut sequence invalid and would load the file as the
+		// default code page; with a DBCS default the next save would rewrite its bytes.
+		var bytes = Data(repeating: 0x61, count: 131_075)
+		bytes.append(Self.data("😀\n"))
+		#expect(bytes.count == 131_080)
+
+		let result = try load(bytes, detectsEncoding: true, defaultCodePage: defaultCodePage)
+
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
+		#expect(result.codePage == -1)
+		#expect(result.documentBytes == bytes)
+
+		let written = try NPCEncoding.fileBytes(
+			forDocument: result.documentBytes, uniMode: result.uniMode, codePage: result.codePage)
+		#expect(written == bytes)
+	}
+
+	@Test func aGenuinelyInvalidByteInBlockOneStillLoadsAsTheCodePage() throws {
+		// ENC-EX-5 covers a sequence the *boundary* cut, not an invalid byte: 0xFF at the end of
+		// block one is judged as upstream judges it, so the file is the default code page's text.
+		var bytes = Data(repeating: 0x61, count: 131_075)
+		bytes.append(0xFF)
+
+		let result = try load(bytes, detectsEncoding: false, defaultCodePage: 1252)
+
+		// Loaded as Windows-1252 text: 0xFF is 'ÿ' there, so the document is the file's bytes with
+		// that one character widened to UTF-8.
+		#expect(result.uniMode == UniMode.utf8NoBOM.facadeValue)
+		#expect(result.codePage == 1252)
+		#expect(
+			result.documentBytes
+				== Data(repeating: 0x61, count: 131_075) + Self.data("ÿ"))
+	}
+
+	@Test func anInvalidDefaultCodePageIsAnError() throws {
+		// -1 and 65001 have no table: a file that needs the default would load as garbage or as an
+		// empty document, so the load refuses instead.
+		for defaultCodePage in [-1, 65001, 0, 999] {
+			#expect(throws: (any Error).self, "default code page \(defaultCodePage)") {
+				try load(Self.data([0x63, 0x61, 0x66, 0xE9]), detectsEncoding: false,
+						 defaultCodePage: defaultCodePage)
+			}
+		}
+	}
+
+	@Test(arguments: [8, 99, -1])
+	func anOutOfRangeUniModeIsAnError(uncheckedMode: Int) throws {
+		// A save with a mode Utf8_16 does not know writes nothing (Utf8_16.cpp:379, 429-433); the
+		// façade must report that rather than hand back empty data, which would blank the file.
+		var caught: (any Error)?
+		do {
+			_ = try NPCEncoding.fileBytes(
+				forDocument: Self.data("text\n"), uniMode: rawUniMode(uncheckedMode), codePage: -1)
+		} catch {
+			caught = error
+		}
+		let error = try #require(caught as NSError?)
+		#expect(!error.localizedDescription.isEmpty)
+	}
+
+	private func rawUniMode(_ value: Int) -> NPCUniMode {
+		NPCUniMode(rawValue: value) ?? unsafeBitCast(value, to: NPCUniMode.self)
+	}
+
 	@Test func utf16SurrogatePairSplitAtTheRealBlockBoundaryDecodesIntact() throws {
 		// The high surrogate must be the last unit of the first block: 65 536 'a' (131 072 bytes)
 		// follow the 2-byte BOM, so the pair's first unit sits at file bytes 131 074-131 075 — the end

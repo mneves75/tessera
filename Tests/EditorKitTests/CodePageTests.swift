@@ -45,54 +45,58 @@ struct CodePageTests {
 
 	// MARK: - Round trips (ENC-CP-1)
 
-	@Test(arguments: everyCodePage)
-	func everyAssignedSingleByteRoundTrips(codePage: Int) throws {
-		// MB -> UTF-8 -> MB is identical for every assigned byte, except where Microsoft's own
-		// WCTABLE sends the byte's unit to a different byte. That exception set is computed from the
-		// tables here, not hard-coded: a byte whose unit does not come back is allowed only when
-		// converting the result once more is stable (the mapping is one-way, not broken).
-		var exceptions: [Int] = []
-		for byte in assignedBytes(codePage) {
-			let raw = Data([UInt8(byte)])
-			let back = try utf8ToBytes(bytesToUTF8(raw, codePage), codePage)
-			if back == raw {
-				continue
-			}
-			exceptions.append(byte)
-			let again = try utf8ToBytes(bytesToUTF8(back, codePage), codePage)
-			#expect(again == back, "code page \(codePage), byte \(byte): the mapping is not stable")
-		}
-		// A one-way best-fit mapping is rare; a page where most bytes fail means the table is wrong.
-		#expect(exceptions.count * 4 < assignedBytes(codePage).count)
+	/// The UTF-16 unit a byte sequence becomes, read back from its own conversion: one unit for a
+	/// single byte or a DBCS pair in these tables.
+	private func unit(of bytes: Data, _ codePage: Int) throws -> Int {
+		let utf8 = try bytesToUTF8(bytes, codePage)
+		let text = String(decoding: utf8, as: UTF8.self)
+		let units = Array(text.utf16)
+		#expect(units.count == 1, "code page \(codePage): \(bytes.count) bytes became \(units.count) units")
+		return units.isEmpty ? -1 : Int(units[0])
 	}
 
 	@Test(arguments: everyCodePage)
-	func everyAssignedDBCSPairRoundTrips(codePage: Int) throws {
+	func everyAssignedSingleByteMatchesMicrosoftsWideTable(codePage: Int) throws {
+		// MB -> UTF-8 -> MB equals what the code page's own WCTABLE says for the byte's unit. That is
+		// exact: a byte whose unit best-fits to another byte must land on that other byte, and every
+		// other byte must come back unchanged. No percentage allowance: the exception list is the
+		// table's own one-way entries.
+		var oneWay = 0
+		for byte in assignedBytes(codePage) {
+			let raw = Data([UInt8(byte)])
+			let tableAnswer = NPCEncoding.bytes(forUnit: UInt16(try unit(of: raw, codePage)), inCodePage: codePage)
+			let back = try utf8ToBytes(bytesToUTF8(raw, codePage), codePage)
+
+			#expect(
+				back == Data([UInt8(truncatingIfNeeded: tableAnswer)]),
+				"code page \(codePage), byte \(byte): the table says \(tableAnswer), the round trip gave \(back.map { $0 })")
+			if tableAnswer != byte {
+				oneWay += 1
+			}
+		}
+		// Sanity on the data, not an allowance: one-way entries exist but never dominate a page.
+		#expect(oneWay * 2 < assignedBytes(codePage).count)
+	}
+
+	@Test(arguments: everyCodePage)
+	func everyAssignedDBCSPairMatchesMicrosoftsWideTable(codePage: Int) throws {
 		let pairs = assignedPairs(codePage)
 		guard !pairs.isEmpty else { return }  // single-byte page
 
-		var raw = Data()
 		for pair in pairs {
-			raw.append(UInt8(pair >> 8))
-			raw.append(UInt8(pair & 0xFF))
-		}
-		let back = try utf8ToBytes(bytesToUTF8(raw, codePage), codePage)
+			let raw = Data([UInt8(pair >> 8), UInt8(pair & 0xFF)])
+			let unit = try unit(of: raw, codePage)
+			let tableAnswer = NPCEncoding.bytes(forUnit: UInt16(unit), inCodePage: codePage)
+			let back = try utf8ToBytes(bytesToUTF8(raw, codePage), codePage)
 
-		if back == raw {
-			return
+			let expected: Data =
+				tableAnswer > 0xFF
+					? Data([UInt8((tableAnswer >> 8) & 0xFF), UInt8(tableAnswer & 0xFF)])
+					: Data([UInt8(truncatingIfNeeded: tableAnswer)])
+			#expect(
+				back == expected,
+				"code page \(codePage), pair \(String(pair, radix: 16)): the table says \(String(tableAnswer, radix: 16)), the round trip gave \(back.map { String($0, radix: 16) })")
 		}
-		// Localise: only pairs whose unit maps to another pair may differ, and those must be stable.
-		#expect(back.count == raw.count, "code page \(codePage): the round trip changed the length")
-		var differing = 0
-		for index in stride(from: 0, to: min(back.count, raw.count), by: 2) {
-			let original = raw.subdata(in: index..<(index + 2))
-			let converted = back.subdata(in: index..<(index + 2))
-			guard original != converted else { continue }
-			differing += 1
-			let again = try utf8ToBytes(bytesToUTF8(converted, codePage), codePage)
-			#expect(again == converted, "code page \(codePage), pair \(index / 2): not stable")
-		}
-		#expect(differing * 10 < pairs.count, "code page \(codePage): \(differing) of \(pairs.count) pairs do not round trip")
 	}
 
 	// MARK: - Named Windows results (ENC-CP-1)
@@ -145,6 +149,40 @@ struct CodePageTests {
 		#expect(
 			!NPCEncoding.assignedPairs(forCodePage: 936).isEmpty)
 		#expect(try bytesToUTF8(Data([0x81, UInt8(trail)]), 936) == Data("? ".utf8))
+	}
+
+	@Test func macCyrillicKeepsDelAndTheControlCharacters() throws {
+		// ENC-CP-1: Windows 10007 maps 0x00-0x1F and 0x7F to themselves; the Apple table starts at
+		// 0x20 and stops at 0x7E, so without this the generator had DEL load as '?'.
+		for byte in [0x00, 0x09, 0x1F, 0x7F] {
+			let raw = Data([UInt8(byte)])
+			#expect(try bytesToUTF8(raw, 10007) == raw, "byte \(byte)")
+			#expect(try utf8ToBytes(raw, 10007) == raw, "byte \(byte)")
+		}
+		#expect(try bytesToUTF8(Data([0x20]), 10007) == Data(" ".utf8))
+	}
+
+	@Test func eucKoreanLeadBytesComeFromTheRange() {
+		// EUC-KR's lead bytes are the DBCSRANGE (A1-FE), not "a byte with an assigned trail": the
+		// generated table must name every one of them, including the ones with no trail mapping.
+		let leads = NPCEncoding.leadBytes(forCodePage: 51949).map { $0 }
+		#expect(leads.first == 0xA1)
+		#expect(leads.last == 0xFE)
+		#expect(leads.count == 0xFE - 0xA1 + 1)
+		#expect(!NPCEncoding.isDBCSLeadByte(0xA0, inCodePage: 51949))
+		#expect(NPCEncoding.isDBCSLeadByte(0xFE, inCodePage: 51949))
+	}
+
+	@Test func anInvalidTrailConsumesOneByteAndTheRestStillDecodes() throws {
+		// 51949: AD A1 is an unassigned pair, so AD becomes the default unit and the trail byte is
+		// read again as a lead; the two A1 B0 pairs that follow decode as their characters.
+		let bytes = Data([0xAD, 0xA1, 0xB0, 0xA1, 0xB0, 0xA2, 0x0A])
+		#expect(try bytesToUTF8(bytes, 51949) == Data("?\u{201C}\u{201C}?\n".utf8))
+
+		// The pairs on their own, so the characters above are named rather than inferred.
+		#expect(try bytesToUTF8(Data([0xB0, 0xA1]), 51949) == Data("\u{AC00}".utf8))
+		#expect(try bytesToUTF8(Data([0xB0, 0xA2]), 51949) == Data("\u{AC01}".utf8))
+		#expect(try bytesToUTF8(Data([0xA1, 0xB0]), 51949) == Data("\u{201C}".utf8))
 	}
 
 	@Test func isDBCSLeadByteFollowsTheTables() {

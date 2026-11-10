@@ -10,9 +10,11 @@
  *
  * Assumptions recorded for the oracle (ENC-CP-1 says every row stays unverified until the reference
  * dump matches):
- *  - CP_UTF8 behaves as Windows Vista and later does. An invalid UTF-8 sequence becomes one U+FFFD
- *    per maximal invalid subpart with flags 0 (this implementation consumes the one byte that broke
- *    the sequence), and fails with MB_ERR_INVALID_CHARS; a lone surrogate converts to EF BF BD.
+ *  - CP_UTF8 behaves as Windows Vista and later does. With flags 0 an invalid UTF-8 byte becomes one
+ *    U+FFFD and is consumed on its own, so a broken sequence of n bytes yields n replacements — the
+ *    reading the ENC-EX-1 tests see. The other reading of Windows ("one U+FFFD per maximal invalid
+ *    subpart") is not implemented; the oracle decides which is right. MB_ERR_INVALID_CHARS fails
+ *    instead of replacing, and a lone surrogate converts to EF BF BD.
  *  - A surrogate pair is one character to WideCharToMultiByte, so a code page without the character
  *    gets one default byte, not two.
  *  - CP_ACP (0) means 65001, because Tessera runs Notepad++'s UTF-8 system code page mode

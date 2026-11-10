@@ -47,14 +47,34 @@ binary="$(swift build -c "$configuration" --scratch-path "$scratch" --show-bin-p
 short_version="0.1.0"
 build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
 
-rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/Tessera"
+# Assemble and sign the new bundle beside the destination and move it into place only when every
+# step succeeded: a failed build must never delete or damage the installed app. The staging folder
+# is on the destination's volume, so the final move is a rename.
+staging="$HOME/Applications/.Tessera.app.building.$$"
+previous="$HOME/Applications/.Tessera.app.previous"
+
+# A run killed between the two renames below leaves the old bundle here and no installed app; put it
+# back before this run can overwrite it. The name carries no PID, so the next run finds it.
+if [[ ! -e "$app" && -e "$previous" ]]; then
+	mv "$previous" "$app"
+fi
+
+# Whatever ends this run, the staging folder goes and the old bundle comes back if it is missing.
+cleanup() {
+	rm -rf -- "$staging"
+	if [[ ! -e "$app" && -e "$previous" ]]; then
+		mv "$previous" "$app"
+	fi
+}
+trap cleanup EXIT INT TERM
+rm -rf -- "$staging"
+mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
+cp "$binary" "$staging/Contents/MacOS/Tessera"
 sed -e "s/@@SHORT_VERSION@@/$short_version/" \
 	-e "s/@@BUILD_NUMBER@@/$build_number/" \
-	"$repo/Info.plist.in" > "$app/Contents/Info.plist"
+	"$repo/Info.plist.in" > "$staging/Contents/Info.plist"
 
-printf 'APPL????' > "$app/Contents/PkgInfo"
+printf 'APPL????' > "$staging/Contents/PkgInfo"
 
 # Scintilla's Cocoa layer loads its cursors and the InfoBar background as .tiff from the main
 # bundle (ScintillaView.mm:1254/1263, InfoBar.mm:85); upstream ships them as PNG art, so pack each
@@ -66,17 +86,31 @@ for name in mac_cursor_busy mac_cursor_flipped info_bar_bg; do
 		print -u2 "build.sh: missing resource art for $name"
 		exit 1
 	fi
-	tiffutil -cathidpicheck "$source_1x" "$source_2x" -out "$app/Contents/Resources/$name.tiff" > /dev/null
+	tiffutil -cathidpicheck "$source_1x" "$source_2x" -out "$staging/Contents/Resources/$name.tiff" > /dev/null
 done
 
 # Resource forks and Finder info break codesign; the binary is unsigned until this point.
-xattr -cr "$app"
+xattr -cr "$staging"
 if [[ -n "${TESSERA_SIGN_IDENTITY:-}" ]]; then
-	codesign --force --sign "$TESSERA_SIGN_IDENTITY" "$app"
+	codesign --force --sign "$TESSERA_SIGN_IDENTITY" "$staging"
 else
-	codesign --force --sign - "$app"
+	codesign --force --sign - "$staging"
 fi
-codesign --verify --strict "$app"
+codesign --verify --strict "$staging"
+
+# Everything succeeded: swap the new bundle in, keeping the old one until the move is done. A failed
+# move here leaves the old bundle in `$previous`, which `cleanup` puts back.
+if [[ -e "$app" ]]; then
+	if ! mv "$app" "$previous"; then
+		print -u2 "build.sh: cannot move the installed app aside"
+		exit 1
+	fi
+fi
+if ! mv "$staging" "$app"; then
+	print -u2 "build.sh: cannot move the new bundle into place"
+	exit 1
+fi
+rm -rf -- "$previous"
 
 print "$app"
 
