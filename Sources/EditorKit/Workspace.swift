@@ -144,6 +144,29 @@ public struct WorkspaceDecisions {
 	}
 }
 
+/// The moments the session layer has to act on (VIEW-SNAP-1, VIEW-CLOSE-1 step 3).
+///
+/// The tab rules stay here; the files belong to `SessionController`, so a test can drive the
+/// workspace without a settings folder and the controller can be replaced.
+@MainActor
+public struct SessionHooks {
+	/// A buffer is about to stop being the one on screen: snapshot it first
+	/// (Notepad_plus.cpp:5265-5270, 5065-5069).
+	public var willDeactivate: (Buffer) -> Void
+	/// A tab was removed, after the removal committed: `isLastReference` says the buffer left both
+	/// views, which is when its snapshot payload goes (NppIO.cpp:1178-1183). The session's membership
+	/// is published on every close, not only the last one.
+	public var didClose: (Buffer, Bool) -> Void
+
+	public init(
+		willDeactivate: @escaping (Buffer) -> Void,
+		didClose: @escaping (Buffer, Bool) -> Void
+	) {
+		self.willDeactivate = willDeactivate
+		self.didClose = didClose
+	}
+}
+
 /// One view's tabs: the ordered tab list, the active tab, and the view's own MRU order.
 ///
 /// The list is the view's, not the buffer's: the same buffer can be in both views, and each view
@@ -257,6 +280,10 @@ public final class Workspace {
 	/// run now: the app drains the external opens that arrived while a question was up.
 	public var onPromptGateClosed: (() -> Void)?
 
+	/// The session layer's moments; nil when nothing remembers the session (a test that does not
+	/// care, or the app before its controller exists).
+	public var sessionHooks: SessionHooks?
+
 	/// True while a question, a panel or the quit owns this workspace.
 	///
 	/// Notepad++'s prompts are modal: nothing else runs until they are answered. This is the one gate
@@ -345,6 +372,9 @@ public final class Workspace {
 	/// `checkExternalChanges()`.
 	public func activate(view: EditorViewID) {
 		guard !isAsking, isVisible(view) else { return }
+		if view != activeView, let outgoing = activeBuffer {
+			sessionHooks?.willDeactivate(outgoing)
+		}
 		activeView = view
 		if let id = tabs(view).activeID, let buffer = store.buffer(id: id) {
 			pane(view).show(buffer)
@@ -365,6 +395,11 @@ public final class Workspace {
 		guard isVisible(view) else { return }
 		var tabs = tabs(view)
 		guard let index = tabs.index(of: id) else { return }
+		// In snapshot mode the outgoing buffer is snapshotted before the switch
+		// (Notepad_plus.cpp:5265-5270). A switch to the tab already showing is not a switch.
+		if let outgoing = pane(view).buffer, outgoing.id != id {
+			sessionHooks?.willDeactivate(outgoing)
+		}
 		tabs.select(index)
 		setTabs(tabs, in: view)
 		activeView = view
@@ -863,6 +898,7 @@ public final class Workspace {
 		}
 
 		let wasActive = tabs.activeIndex == index
+		let isLastReference = store.references(of: buffer).subtracting([view]).isEmpty
 		if tabs.buffers.count == 1 {
 			// Step 6: a fresh "new N" takes the only tab's place.
 			guard let fresh = try? store.newUntitledBuffer() else { return .cancelled }
@@ -873,6 +909,9 @@ public final class Workspace {
 				pane(view).show(fresh)
 			}
 			store.removeReference(buffer, from: view)
+			// The close happened: only now is it reported, so a close that could not finish keeps the
+			// buffer, its payload and its session entry (VIEW-CLOSE-1 step 3).
+			sessionHooks?.didClose(buffer, isLastReference)
 			onChange?()
 			return .closed
 		}
@@ -885,6 +924,7 @@ public final class Workspace {
 			pane(view).show(active)
 		}
 		store.removeReference(buffer, from: view)
+		sessionHooks?.didClose(buffer, isLastReference)
 		onChange?()
 		return .closed
 	}
@@ -1084,6 +1124,87 @@ public final class Workspace {
 			}
 			// Keep: the buffer is already marked dirty by the check (Buffer.cpp:503).
 			onChange?()
+		}
+	}
+
+	// MARK: - Restoring a session (VIEW-LAUNCH-1)
+
+	/// Replaces both tab lists with a restored session's. The caller has created the buffers and
+	/// their per-view state; nothing is asked here and no external check runs, so a launch is one
+	/// silent step followed by the launch check.
+	///
+	/// The workspace's own first untitled buffer is released, unless the session restored nothing.
+	public func adopt(
+		main mainBuffers: [Buffer], mainActiveIndex: Int,
+		sub subBuffers: [Buffer], subActiveIndex: Int,
+		activeView restoredActiveView: EditorViewID
+	) {
+		guard !mainBuffers.isEmpty || !subBuffers.isEmpty else { return }
+
+		// What the views hold now, before anything changes. A buffer that survives the restore — one
+		// the caller passed in, or a clone of one — keeps its reference, so it is never released.
+		let previous: [(buffer: Buffer, view: EditorViewID)] = EditorViewID.allCases.flatMap { view in
+			tabs(view).buffers.compactMap { id in
+				store.buffer(id: id).map { (buffer: $0, view: view) }
+			}
+		}
+
+		var mainTabs = ViewTabs()
+		for buffer in mainBuffers {
+			mainTabs.append(buffer.id)
+		}
+		mainTabs.select(min(max(mainActiveIndex, 0), max(mainBuffers.count - 1, 0)))
+		var subTabs = ViewTabs()
+		for buffer in subBuffers {
+			subTabs.append(buffer.id)
+		}
+		subTabs.select(min(max(subActiveIndex, 0), max(subBuffers.count - 1, 0)))
+		setTabs(mainTabs, in: .main)
+		setTabs(subTabs, in: .sub)
+
+		// New references first, then the obsolete ones go.
+		for buffer in mainBuffers {
+			store.addReference(buffer, in: .main)
+		}
+		for buffer in subBuffers {
+			store.addReference(buffer, in: .sub)
+		}
+		// A pane showing a buffer that is leaving is detached before that buffer can be released, so
+		// no released document is asked for its view state.
+		for view in EditorViewID.allCases {
+			guard let shown = pane(view).buffer, !tabs(view).contains(shown.id) else { continue }
+			pane(view).detach()
+		}
+		for entry in previous where !tabs(entry.view).contains(entry.buffer.id) {
+			store.removeReference(entry.buffer, from: entry.view)
+		}
+
+		isMainViewVisible = true
+		isSubViewVisible = !subBuffers.isEmpty
+		activeView = isVisible(restoredActiveView) ? restoredActiveView : .main
+		for view in EditorViewID.allCases {
+			if let id = tabs(view).activeID, let buffer = store.buffer(id: id) {
+				pane(view).show(buffer)
+			} else {
+				pane(view).detach()
+			}
+		}
+		focusActivePane()
+		onChange?()
+	}
+
+	/// The check that follows a launch in snapshot mode: every restored buffer, not only the current
+	/// file of each view, so a file changed since the snapshot asks its question
+	/// (VIEW-LAUNCH-1, Notepad_plus_Window.cpp:436-441).
+	public func checkExternalChangesForRestoredSession() async {
+		guard !isAsking, autoDetection.isEnabled else { return }
+		await withPromptGate {
+			for id in openBufferIDs() {
+				guard let buffer = store.buffer(id: id) else { continue }
+				if buffer.checkFileState() {
+					await react(to: buffer)
+				}
+			}
 		}
 	}
 

@@ -65,7 +65,14 @@ public enum DocumentIO {
 			throw DocumentIOError.notReadable(
 				path: url.path, reason: (error as NSError).localizedDescription)
 		}
+		return try load(data: data, url: url, options: options)
+	}
 
+	/// The same load for bytes that did not come from `url` itself: a snapshot payload restored
+	/// under the file's own name (VIEW-LAUNCH-1). The buffer's file identity stays `url`'s.
+	public static func load(
+		data: Data, url: URL, options: NPCLoadOptions = NPCLoadOptions()
+	) throws -> LoadedDocument {
 		let result: NPCLoadResult
 		do {
 			result = try NPCEncoding.loadBytes(data, options: options)

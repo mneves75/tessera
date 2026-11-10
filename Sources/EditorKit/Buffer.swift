@@ -65,11 +65,19 @@ public struct FileIdentity: Equatable, Sendable {
 	public var exists: Bool
 	public var modificationDate: Date?
 	public var isReadOnly: Bool
+	/// The same last-write time as the FILETIME halves a session stores: 100 ns ticks since
+	/// 1601-01-01 UTC, computed from `stat`'s seconds and nanoseconds with integer arithmetic only.
+	/// Comparing ticks instead of dates is what keeps a 100 ns value from a session from looking
+	/// different from the file it names.
+	public var modificationTicks: UInt64?
 
-	public init(exists: Bool, modificationDate: Date?, isReadOnly: Bool) {
+	public init(
+		exists: Bool, modificationDate: Date?, isReadOnly: Bool, modificationTicks: UInt64? = nil
+	) {
 		self.exists = exists
 		self.modificationDate = modificationDate
 		self.isReadOnly = isReadOnly
+		self.modificationTicks = modificationTicks
 	}
 
 	/// The real file system. Notepad++ reads the same two things (`WIN32_FILE_ATTRIBUTE_DATA`).
@@ -91,7 +99,10 @@ public struct FileIdentity: Equatable, Sendable {
 			+ TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000
 		return FileIdentity(
 			exists: true, modificationDate: Date(timeIntervalSince1970: seconds),
-			isReadOnly: access(url.path, W_OK) != 0)
+			isReadOnly: access(url.path, W_OK) != 0,
+			modificationTicks: try? NPCSession.fileTime(
+				unixSeconds: Int64(info.st_mtimespec.tv_sec),
+				nanoseconds: Int64(info.st_mtimespec.tv_nsec)))
 	}
 }
 
@@ -152,6 +163,100 @@ public final class Buffer: Identifiable {
 	/// `Buffer::_timeStamp`: the file's last-write time this buffer is in sync with, in full
 	/// precision — Notepad++ compares nothing else (Buffer.cpp:521-541).
 	public private(set) var diskModificationDate: Date?
+
+	/// `Buffer::_backupFileName`: the snapshot payload this buffer's unsaved edits live in, or nil
+	/// when it has none (VIEW-SNAP-1).
+	public private(set) var backupFilePath: String?
+	/// `Buffer::_isModified`: the text changed since the last snapshot was written
+	/// (NppNotification.cpp:73, cleared at Buffer.cpp:1402). Not the save point's dirty flag.
+	public private(set) var hasChangedSinceSnapshot = false
+	/// The buffer's language as Notepad++ names it in `langs.xml` ("C++", "Normal Text"), which is
+	/// what a session stores (Parameters.cpp:4871).
+	public private(set) var languageName: String
+	/// Notepad++'s `_isPinned`, `_isRTL` and `_individualTabColour`, carried through a session
+	/// round trip; the tab bar grows their commands in a later milestone.
+	public private(set) var isPinned = false
+	public private(set) var isRTL = false
+	public private(set) var individualTabColour = -1
+	/// `_isUntitledTabRenamed`: written only for an untitled tab the user renamed.
+	public private(set) var isUntitledTabRenamed = false
+	/// The session's per-view values this build has no engine for yet: the wrap and horizontal scroll
+	/// state and the Document Map position. They are carried through a restore and a capture so a
+	/// value Tessera does not itself change is never lost (Parameters.cpp:3517-3536).
+	public struct SessionMapMetadata: Equatable, Sendable {
+		public var firstVisibleDisplayLine: Int64 = -1
+		public var firstVisibleDocLine: Int64 = -1
+		public var lastVisibleDocLine: Int64 = -1
+		public var nbLine: Int64 = -1
+		public var higherPos: Int64 = -1
+		public var width: Int64 = -1
+		public var height: Int64 = -1
+		public var wrapIndentMode: Int64 = -1
+		public var kByteInDoc: Int64 = 512
+		public var isWrap = false
+
+		public init() {}
+
+		public init(_ position: NPCSessionMapPosition) {
+			firstVisibleDisplayLine = position.firstVisibleDisplayLine
+			firstVisibleDocLine = position.firstVisibleDocLine
+			lastVisibleDocLine = position.lastVisibleDocLine
+			nbLine = position.nbLine
+			higherPos = position.higherPos
+			width = position.width
+			height = position.height
+			wrapIndentMode = position.wrapIndentMode
+			kByteInDoc = position.kByteInDoc
+			isWrap = position.isWrap
+		}
+
+		public var facadeValue: NPCSessionMapPosition {
+			let position = NPCSessionMapPosition()
+			position.firstVisibleDisplayLine = firstVisibleDisplayLine
+			position.firstVisibleDocLine = firstVisibleDocLine
+			position.lastVisibleDocLine = lastVisibleDocLine
+			position.nbLine = nbLine
+			position.higherPos = higherPos
+			position.width = width
+			position.height = height
+			position.wrapIndentMode = wrapIndentMode
+			position.kByteInDoc = kByteInDoc
+			position.isWrap = isWrap
+			return position
+		}
+	}
+
+	public struct SessionViewMetadata: Equatable, Sendable {
+		/// 1 unless the view wraps; `wrapCount` is the number of wrapped segments.
+		public var scrollWidth: Int64 = 1
+		public var offset: Int64 = 0
+		public var wrapCount: Int64 = 0
+		public var map = SessionMapMetadata()
+
+		public init() {}
+
+		public init(scrollWidth: Int64, offset: Int64, wrapCount: Int64, map: SessionMapMetadata) {
+			self.scrollWidth = scrollWidth
+			self.offset = offset
+			self.wrapCount = wrapCount
+			self.map = map
+		}
+	}
+
+	/// What the session stored for each view this buffer was restored into.
+	private var viewMetadata: [EditorViewID: SessionViewMetadata] = [:]
+
+	public func sessionViewMetadata(in view: EditorViewID) -> SessionViewMetadata {
+		viewMetadata[view] ?? SessionViewMetadata()
+	}
+
+	public func setSessionViewMetadata(_ metadata: SessionViewMetadata, in view: EditorViewID) {
+		viewMetadata[view] = metadata
+	}
+
+	/// The file's last-write time as FILETIME ticks, which a session stores verbatim
+	/// (`originalFileLastModifTimestamp`, Parameters.cpp:4877-4878).
+	public private(set) var sessionFileTime: UInt64 = 0
 
 	/// Dirty state that does not come from the document: the buffer was marked dirty by an encoding
 	/// change, by a deleted file, or by refusing an external reload (Buffer.cpp:868-870). Cleared by
@@ -214,7 +319,7 @@ public final class Buffer: Identifiable {
 	init(
 		id: Int, store: BufferStore, document: NPEDocument, name: String, fileURL: URL?,
 		encoding: EncodingState, eol: EOLType, isLargeFile: Bool, isFileReadOnly: Bool = false,
-		diskModificationDate: Date? = nil
+		diskModificationDate: Date? = nil, diskModificationTicks: UInt64 = 0
 	) {
 		self.id = id
 		self.store = store
@@ -226,6 +331,8 @@ public final class Buffer: Identifiable {
 		self.isLargeFile = isLargeFile
 		self.isFileReadOnly = isFileReadOnly
 		self.diskModificationDate = diskModificationDate
+		self.sessionFileTime = diskModificationTicks
+		self.languageName = LanguageCatalog.displayName(forFileNamed: fileURL?.lastPathComponent ?? name)
 	}
 
 	// MARK: - Loading
@@ -281,7 +388,10 @@ public final class Buffer: Identifiable {
 		name = url.lastPathComponent
 		isFileReadOnly = loaded.isReadOnly
 		fileStatus = .regular
-		diskModificationDate = store.fileProbe.identity(url).modificationDate
+		let identity = store.fileProbe.identity(url)
+		diskModificationDate = identity.modificationDate
+		sessionFileTime = identity.modificationTicks ?? 0
+		languageName = LanguageCatalog.displayName(forFileNamed: name)
 		encoding = EncodingState(
 			uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM)
 		setEOL(loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL)
@@ -328,6 +438,8 @@ public final class Buffer: Identifiable {
 		editor.isReadOnly = identity.isReadOnly
 		fileStatus = .regular
 		diskModificationDate = identity.modificationDate
+		sessionFileTime = identity.modificationTicks ?? 0
+		languageName = LanguageCatalog.displayName(forFileNamed: name)
 		isMarkedDirty = false
 		isSavePointDirty = false
 		encoding.hasBOM = encoding.uniMode.writesBOM
@@ -363,6 +475,7 @@ public final class Buffer: Identifiable {
 			// "dirty since no match with filesystem" (Buffer.cpp:503).
 			isMarkedDirty = true
 			diskModificationDate = nil
+			sessionFileTime = 0
 			store.notifyChange()
 			return true
 		}
@@ -373,6 +486,7 @@ public final class Buffer: Identifiable {
 			editor.isReadOnly = identity.isReadOnly
 			fileStatus = .modified
 			diskModificationDate = identity.modificationDate
+			sessionFileTime = identity.modificationTicks ?? 0
 			store.notifyChange()
 			return true
 		}
@@ -384,8 +498,17 @@ public final class Buffer: Identifiable {
 			editor.isReadOnly = identity.isReadOnly
 			changed = true
 		}
-		if identity.modificationDate != diskModificationDate {
+		// Only the last-write time is compared (Buffer.cpp:521-541), in FILETIME's 100 ns ticks when
+		// both sides have them: a `Date` cannot hold a 100 ns value, and a session stores exactly that.
+		let diskChanged: Bool
+		if let ticks = identity.modificationTicks, sessionFileTime != 0 {
+			diskChanged = ticks != sessionFileTime
+		} else {
+			diskChanged = identity.modificationDate != diskModificationDate
+		}
+		if diskChanged {
 			diskModificationDate = identity.modificationDate
+			sessionFileTime = identity.modificationTicks ?? 0
 			fileStatus = .modified
 			changed = true
 			statusChanged = true
@@ -515,6 +638,78 @@ public final class Buffer: Identifiable {
 	private func setEOL(_ newEOL: EOLType) {
 		eol = newEOL
 		editor.send(Sci.SCI_SETEOLMODE, wParam: newEOL.scintillaEOLMode)
+	}
+
+	// MARK: - Snapshot and session metadata
+
+	/// The bytes of a snapshot payload: the document in the buffer's own UniMode, with
+	/// `uniUTF8_NoBOM` written as ANSI so Scintilla's bytes are copied and a code page is converted
+	/// back (Buffer.cpp:1302-1384). That is exactly `saveBuffer`'s encoding decision.
+	public func snapshotPayloadBytes() throws -> Data {
+		try DocumentIO.fileBytes(
+			documentBytes: editor.text, uniMode: encoding.uniMode, codePage: encoding.codePage)
+	}
+
+	/// The text changed: the next snapshot moment has something to write.
+	public func markChangedSinceSnapshot() {
+		hasChangedSinceSnapshot = true
+	}
+
+	/// A payload now holds this buffer's text (Buffer.cpp:1402).
+	public func markSnapshotWritten() {
+		hasChangedSinceSnapshot = false
+	}
+
+	/// Records where this buffer's snapshot payload lives; nil when it has none.
+	public func setBackupFilePath(_ path: String?) {
+		backupFilePath = path
+		store.notifyChange()
+	}
+
+	/// Restored from a snapshot payload: the document differs from the file on disk, so the buffer is
+	/// dirty from the start (VIEW-LAUNCH-1, `buf->setDirty(true)` at NppIO.cpp:2634).
+	public func markRestoredFromSnapshot() {
+		isMarkedDirty = true
+		store.notifyChange()
+	}
+
+	/// Restored from a session whose `encoding` attribute named a code page (Parameters.cpp:4872).
+	public func adoptSessionCodePage(_ codePage: Int) {
+		guard codePage != -1, codePage != encoding.codePage else { return }
+		encoding = EncodingState(
+			uniMode: encoding.uniMode, codePage: codePage, hasBOM: encoding.hasBOM)
+		store.notifyChange()
+	}
+
+	/// Restored from a session: the language name it stored.
+	public func setLanguageName(_ name: String) {
+		languageName = name
+	}
+
+	/// Restored from a session: the FILETIME halves it stored, kept as ticks so a round trip is exact.
+	public func setSessionFileTime(_ ticks: UInt64) {
+		sessionFileTime = ticks
+		// A FILETIME pair with the high bit set names no date; the ticks themselves are still kept.
+		diskModificationDate = try? NPCSession.dateFromFileTime(
+			low: UInt32(truncatingIfNeeded: ticks & 0xFFFF_FFFF),
+			high: UInt32(truncatingIfNeeded: ticks >> 32))
+	}
+
+	/// Restored from a session: the tab's pinned, RTL and colour state (VIEW-LAUNCH-1).
+	public func setTabState(isPinned pinned: Bool, isRTL rtl: Bool, colour: Int) {
+		isPinned = pinned
+		isRTL = rtl
+		individualTabColour = colour
+	}
+
+	/// An untitled tab that was renamed keeps its name across a session round trip.
+	public func setUntitledTabRenamed(_ renamed: Bool) {
+		isUntitledTabRenamed = renamed
+	}
+
+	/// A test reaches the large-file rule without a 200 MB file (Buffers.cpp:1292).
+	func markLargeFileForTesting() {
+		isLargeFile = true
 	}
 
 	// MARK: - Metadata

@@ -56,6 +56,10 @@ public final class BufferStore {
 	/// Notepad++'s untitled names are "new N" (Buffer.h:72, `UNTITLED_STR`).
 	public static let untitledPrefix = "new "
 
+	/// A test seam for the close path's "the replacement buffer could not be made" failure
+	/// (VIEW-CLOSE-1 step 6), which no ordinary document operation can provoke.
+	var failsUntitledCreation = false
+
 	private var nextID = 1
 	private var references: [Buffer.ID: Set<EditorViewID>] = [:]
 	private var viewStates: [EditorViewID: [Buffer.ID: EditorViewState]] = [:]
@@ -100,9 +104,51 @@ public final class BufferStore {
 
 	// MARK: - Creating buffers
 
+	/// Notepad++'s untitled name in a session entry, or nil when the entry names a file.
+	///
+	/// A session stores `new 1` for an untitled buffer and a full path for a file; a path always has
+	/// a separator (`/`, `\\`) or a drive colon, so the pattern is unambiguous.
+	public static func untitledName(forSessionName name: String) -> String? {
+		guard name.hasPrefix(untitledPrefix),
+			!name.contains("/"), !name.contains("\\"), !name.contains(":")
+		else {
+			return nil
+		}
+		let number = name.dropFirst(untitledPrefix.count)
+		guard !number.isEmpty, number.allSatisfy({ $0.isNumber }) else { return nil }
+		return name
+	}
+
+	/// A buffer restored from a snapshot payload under its untitled name: it has no file, so Save
+	/// asks for a path and nothing checks the disk (VIEW-LAUNCH-1).
+	@discardableResult
+	public func openUntitledBuffer(
+		named name: String, contents: Data, options: NPCLoadOptions
+	) throws -> Buffer {
+		let loaded = try DocumentIO.load(
+			data: contents, url: URL(fileURLWithPath: name), options: options)
+		return try makeBuffer(
+			name: name, fileURL: nil,
+			encoding: EncodingState(
+				uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM),
+			eol: loaded.detectedEOL == .unknown ? Buffer.newDocumentEOL : loaded.detectedEOL,
+			isLargeFile: loaded.isLargeFile, isReadOnly: false,
+			documentBytes: loaded.documentBytes)
+	}
+
+	/// Drops a buffer nothing references: a restore that could not finish must not leave a document
+	/// in the store that no view shows and no one can reach.
+	func discard(_ buffer: Buffer) {
+		guard references(of: buffer).isEmpty else { return }
+		release(buffer)
+	}
+
 	/// A new empty document, numbered the way Notepad++ numbers untitled buffers.
 	@discardableResult
 	public func newUntitledBuffer() throws -> Buffer {
+		if failsUntitledCreation {
+			throw BufferError.engineUnavailable
+		}
 		let buffer = try makeBuffer(
 			name: "\(Self.untitledPrefix)\(nextUntitledNumber())", fileURL: nil,
 			encoding: EncodingState(
@@ -131,6 +177,25 @@ public final class BufferStore {
 			diskIdentity: fileProbe.identity(standardized))
 	}
 
+	/// A buffer for a session entry whose bytes did not come from the file itself: a snapshot payload
+	/// that stands in for the file (VIEW-LAUNCH-1). The buffer keeps the file's own path and name, so
+	/// recovery never writes the payload back to disk under a different name.
+	@discardableResult
+	public func openBuffer(url: URL, contents: Data, options: NPCLoadOptions) throws -> Buffer {
+		let standardized = url.standardizedFileURL
+		let loaded = try DocumentIO.load(data: contents, url: standardized, options: options)
+		return try makeBuffer(
+			name: loaded.url.lastPathComponent,
+			fileURL: loaded.url,
+			encoding: EncodingState(
+				uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM),
+			eol: loaded.detectedEOL == .unknown ? Buffer.newDocumentEOL : loaded.detectedEOL,
+			isLargeFile: loaded.isLargeFile,
+			isReadOnly: loaded.isReadOnly,
+			documentBytes: loaded.documentBytes,
+			diskIdentity: fileProbe.identity(standardized))
+	}
+
 	private func makeBuffer(
 		name: String, fileURL: URL?, encoding: EncodingState, eol: EOLType, isLargeFile: Bool,
 		isReadOnly: Bool, documentBytes: Data? = nil,
@@ -145,7 +210,8 @@ public final class BufferStore {
 		let buffer = Buffer(
 			id: nextID, store: self, document: document, name: name, fileURL: fileURL,
 			encoding: encoding, eol: eol, isLargeFile: isLargeFile, isFileReadOnly: isReadOnly,
-			diskModificationDate: diskIdentity.modificationDate)
+			diskModificationDate: diskIdentity.modificationDate,
+			diskModificationTicks: diskIdentity.modificationTicks ?? 0)
 
 		// The document's own settings, before any byte arrives: one code page (UTF-8) for its whole
 		// life (ADR 0006) and the buffer's EOL break. The buffer joins the store only once the
@@ -231,6 +297,7 @@ public final class BufferStore {
 			pane.detach()
 		}
 		if scratchBuffer === buffer {
+			scratch.documentOwner = nil
 			scratch.attach(nil)
 			scratchBuffer = nil
 		}
@@ -273,6 +340,7 @@ public final class BufferStore {
 	private func attachScratch(to buffer: Buffer) {
 		guard scratchBuffer !== buffer else { return }
 		scratch.attach(buffer.document)
+		scratch.documentOwner = buffer
 		scratchBuffer = buffer
 	}
 

@@ -1,7 +1,7 @@
 upstream_path,tessera_path,class,reason,milestone
 scintilla/src/*,Sources/NppEngine/scintilla/src/*,unchanged,compiled as-is,M0
 scintilla/include/*,Sources/NppEngine/scintilla/include/*,unchanged,compiled as-is,M0
-scintilla/cocoa/{ScintillaCocoa,ScintillaView,PlatCocoa,InfoBar}.mm,Sources/NppEngine/scintilla/cocoa/,unchanged,official Cocoa layer,M0
+"scintilla/cocoa/{ScintillaCocoa,ScintillaView,PlatCocoa,InfoBar}.mm",Sources/NppEngine/scintilla/cocoa/,unchanged,official Cocoa layer,M0
 lexilla/lexlib/*,Sources/NppEngine/lexilla/lexlib/*,unchanged,compiled as-is,M0
 lexilla/lexers/*,Sources/NppEngine/lexilla/lexers/*,unchanged,compiled as-is,M0
 lexilla/lexers/LexUser.cxx,Sources/NppEngine/lexilla/lexers/LexUser.cxx,compat-shim,includes <windows.h>; satisfied by Sources/NppEngine/compat/windows.h without editing the file,M0
@@ -28,3 +28,18 @@ PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp,Sources/NppCore/search/,ex
 PowerEditor/src/ScintillaComponent/FindReplaceDlg.h,Sources/NppCore/search/,extracted,"FindOption, FindReplaceInfo, MatchPosition, the search enums and Searching declarations copied as written",M3
 PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp,Sources/NppCore/search/,extracted,"only the ADR 0008 member list (search and replace targets, selection text, word range, marked text to clipboard), copied as written; execute sends an Objective-C message to the view and str2Clipboard is a host call",M3
 PowerEditor/src/ScintillaComponent/Buffer.cpp,Sources/NppCore/bridge/NPCEncoding.mm,rewritten,"load, save, detection and EOL logic of copyFileContentToScintilla, saveBuffer, detectCodepage and getEOLFormatForm re-implemented over the vendored Utf8_16, uchardet and EncodingMapper (05-encodings.md cites each rule); upstream is interleaved with Buffer and Scintilla view state",M1
+PowerEditor/src/NppXml.h,Sources/NppCore/upstream/NppXml.h,unchanged,byte-identical XML wrapper hashed in upstream.lock (ADR 0007),M2b
+PowerEditor/src/pugixml/*,Sources/NppCore/upstream/pugixml/*,unchanged,byte-identical pinned parser and MIT licence hashed in upstream.lock (ADR 0007),M2b
+PowerEditor/src/Parameters.h:86-171,Sources/NppCore/session/NppSessionTypes.h,extracted,session types and defaults; FILETIME two-DWORD layout declared locally instead of windows.h,M2b
+PowerEditor/src/Parameters.cpp:3416-3755,Sources/NppCore/session/NppSession.cpp,extracted,session reader; HWND/HINSTANCE and shutdown-dependent dialog eligibility delegated to host callback (3443-3470),M2b
+PowerEditor/src/Parameters.cpp:3477-3509;3543-3575,Sources/NppCore/session/NppSession.cpp,extracted,network whitelist dialog replaced by injected callback; default allow as ADR 0007 specifies,M2b
+PowerEditor/src/Parameters.cpp:3541,Sources/NppCore/session/NppSession.cpp,extracted,backup path conversion uses caller-owned string2wstring instead of the process-wide mutable WcharMbcsConvertor buffer,M2b
+PowerEditor/src/Parameters.cpp:3577-3621,Sources/NppCore/session/NppSession.cpp,extracted,Win32 path normalization and confinement replaced by POSIX lexical helpers recognizing both separator forms,M2b
+PowerEditor/src/Parameters.cpp:3689-3717,Sources/NppCore/session/NppSession.cpp,extracted,file-browser path handling uses the same injected host question and string/path compat helpers,M2b
+PowerEditor/src/Parameters.cpp:3746-3751,Sources/NppCore/session/NppSession.cpp,extracted,reader returns needsFileUpdate instead of directly rewriting the session file,M2b
+PowerEditor/src/Parameters.cpp:4830-4958,Sources/NppCore/session/NppSession.cpp,extracted,writer builds upstream schema and attribute order; serializes to bytes for caller-owned backup/verification and atomic file replacement,M2b
+PowerEditor/src/Parameters.cpp:4917-4922,Sources/NppCore/session/NppSession.cpp,extracted,mark set serialized in sorted line order for deterministic output instead of unordered_set iteration,M2b
+PowerEditor/src/Parameters.cpp:4830-4958,Sources/NppCore/session/NppSession.cpp,rewritten,unknown XML merge extension required by session spec; file and Mark/Fold metadata matched by identity rather than position,M2b
+PowerEditor/src/MISC/Common/Common.cpp:605-630;816-821,Sources/NppCore/session/NppSession.cpp,extracted,caller-owned UTF conversion helpers and code-unit lowercase replace Windows locale dependency; no shared conversion storage,M2b
+PowerEditor/src/Parameters.cpp:4833-4997,Sources/EditorKit/Session.swift,rewritten,SES-WRITE-1 file procedure with atomic replacement and SES-EX-2 preservation of last readable recovery copy,M2b
+PowerEditor/src/ScintillaComponent/Buffer.cpp:1287-1434,Sources/EditorKit/Session.swift,rewritten,snapshot lifecycle over existing document/encoding APIs; SES-EX-1 exclusively reserves colliding payload filenames,M2b

@@ -16,6 +16,20 @@ public enum LanguageCatalog {
 		}
 	}
 
+	/// The language name a session stores for this file (`langs.xml`'s name, Parameters.cpp:4871).
+	/// Notepad++ calls plain text "Normal Text".
+	public static func displayName(forFileNamed name: String?) -> String {
+		lexerName(forFileNamed: name) == "cpp" ? "C++" : "Normal Text"
+	}
+
+	/// The lexer a session's language name asks for, nil for plain text (the names M1 knows).
+	public static func lexerName(forLanguageName name: String) -> String? {
+		switch name {
+		case "C++", "cpp": "cpp"
+		default: nil
+		}
+	}
+
 	/// Keyword list 0 of the cpp lexer. Notepad++ keeps this list in langs.model.xml; M1 carries the
 	/// C++ core words so the cpp files it styles look like M0's.
 	public static let cppKeywords = [

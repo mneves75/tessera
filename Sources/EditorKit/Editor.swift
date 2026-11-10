@@ -133,6 +133,11 @@ public final class Editor: NSObject {
 	/// Called for every notification the engine sends, on the main actor.
 	public var onNotification: ((EditorNotification) -> Void)?
 
+	/// The buffer whose document this view holds. A text change is recorded on it here, because the
+	/// change arrives whichever view holds the document — a pane showing the buffer, or the store's
+	/// scratch view while no pane shows it (Buffer.cpp:841-847).
+	public weak var documentOwner: Buffer?
+
 	/// Fails when Scintilla's Cocoa view cannot be created; `NPEEditorView` logs the reason.
 	/// The frame is only a starting size: the hosting view decides the final one.
 	public init?(frame: NSRect = NSRect(x: 0, y: 0, width: 800, height: 600)) {
@@ -439,6 +444,12 @@ extension Editor: NPEEditorViewDelegate {
 	public func editorView(
 		_ editorView: NPEEditorView, didReceive notification: NPENotification
 	) {
+		// "for the backup system" (NppNotification.cpp:73): the text changed since the last snapshot.
+		if notification.code == Sci.SCN_MODIFIED,
+			notification.modificationType & (Sci.SC_MOD_INSERTTEXT | Sci.SC_MOD_DELETETEXT) != 0
+		{
+			documentOwner?.markChangedSinceSnapshot()
+		}
 		onNotification?(
 			EditorNotification(
 				code: notification.code,

@@ -40,6 +40,7 @@ public final class EditorPane {
 			store.setViewState(editor.readViewState(), for: current, in: view)
 		}
 		buffer = next
+		editor.documentOwner = next
 		guard let next else {
 			editor.attach(nil)
 			return
@@ -65,6 +66,7 @@ public final class EditorPane {
 	/// Drops this pane's reference without storing per-view state: the buffer is being closed.
 	func detach() {
 		buffer = nil
+		editor.documentOwner = nil
 		editor.attach(nil)
 	}
 
@@ -94,7 +96,9 @@ public final class EditorPane {
 	/// (`ScintillaBase::DocumentLexState()`, ScintillaBase.cxx:642-647).
 	private func applyLanguage(of buffer: Buffer) {
 		let lexerName = buffer.isLargeFile
-			? "null" : (LanguageCatalog.lexerName(forFileNamed: buffer.name) ?? "null")
+			? "null"
+			: (LanguageCatalog.lexerName(forLanguageName: buffer.languageName)
+				?? LanguageCatalog.lexerName(forFileNamed: buffer.name) ?? "null")
 		var lexerChanged = false
 		if lexerName != buffer.appliedLexerName {
 			do {

@@ -86,8 +86,10 @@ let package = Package(
 				"upstream/uchardet/GB2312Freq.tab",
 				"upstream/uchardet/JISFreq.tab",
 				"upstream/uchardet/README.TXT",
+				// pugixml's licence, vendored byte-identical beside its sources (ADR 0007); not a build input.
+				"upstream/pugixml/LICENSE.md",
 			],
-			sources: ["upstream", "compat", "bridge"],
+			sources: ["upstream", "compat", "bridge", "session"],
 			publicHeadersPath: "include",
 			cSettings: [
 				.define("NDEBUG", .when(configuration: .release)),
@@ -96,7 +98,11 @@ let package = Package(
 				.headerSearchPath("upstream"),
 				.headerSearchPath("upstream/MISC/Common"),
 				.headerSearchPath("upstream/uchardet"),
+				// NppXml.h includes <pugixml.hpp>, as upstream's build does (ADR 0007).
+				.headerSearchPath("upstream/pugixml"),
 				.headerSearchPath("compat"),
+				// The session extract: the bridge reads the C++ side through NppSession.h.
+				.headerSearchPath("session"),
 				// EncodingMapper.cpp includes Scintilla.h for SC_CP_UTF8; the engine target already
 				// vendors Scintilla's public header, so read it there instead of copying it.
 				.headerSearchPath("../NppEngine/scintilla/include"),
