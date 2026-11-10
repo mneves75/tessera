@@ -9,7 +9,7 @@ public struct LoadedDocument: Sendable {
 	public let codePage: Int
 	public let hasBOM: Bool
 	/// What `getEOLFormatForm` saw; `unknown` when the file has no line break, and the buffer then
-	/// takes the new-document default (Buffer.cpp:246-252).
+	/// takes the new-document default (Buffer.cpp:2197-2210).
 	public let detectedEOL: EOLType
 	public let fileSize: Int64
 	public let isReadOnly: Bool
