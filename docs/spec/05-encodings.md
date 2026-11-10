@@ -155,9 +155,10 @@ ICU are not used for these code pages, and an unknown code page is an error, nev
 | 10007 | unicode.org `VENDORS/APPLE/CYRILLIC.TXT` | round trip, default `?` | Windows' table may differ; unverified |
 | 51949 | 949 restricted to lead and trail bytes `A1–FE` | round trip, default `?` | unverified |
 
-Findings in the Microsoft data: `bestfit932.txt` declares two lead-byte ranges but lists only
-`0x81–0x9F`; its `DBCSTABLE` blocks run to `0xFC`, so the generator assigns lead bytes by table order
-and checks each against the block's comment. It has no best-fit record for U+0100, so U+0100 saves
+Findings in the Microsoft data: `bestfit932.txt` declares two lead-byte ranges and lists the second
+(`0xE0–0xFC`) only after the first range's `DBCSTABLE` blocks (line 5288), so the generator must
+accept a range record at that point. It assigns lead bytes from the `DBCSRANGE` records, by table
+order, and checks each against the block's comment. It has no best-fit record for U+0100, so U+0100 saves
 as `?` in 932 (not `A` as in 1252).
 
 Invalid or unassigned input bytes convert to the table's default Unicode character (`?`, or U+30FB
@@ -201,6 +202,14 @@ undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is dis
   real tail and, at end of file, converts the dangling bytes once with the lenient (flags 0)
   conversion, so no bytes vanish or repeat. Fixture `ENC-EOF-01`.
 - ENC-EX-3 — atomic save, never in place (ENC-SAVE-1).
+- ENC-EX-5 — UTF-8 file whose first block ends inside a character (data safety). Notepad++ judges
+  the first 131,076-byte block alone, and a sequence cut by the block's end counts as invalid
+  (`Utf8_16.cpp:73–102`), so a BOM-less UTF-8 file is loaded as the default code page
+  (`Buffer.cpp:2305–2339`); with a double-byte default the next save rewrites its bytes. Tessera
+  leaves a truncated sequence at the very end of block one out of the UTF-8 check and of the bytes
+  given to uchardet, when the file continues. Any other invalid byte is judged as upstream does.
+  Fixture ENC-EX5-01/02: 131,075 `a` + `F0 9F 98 80 0A` under defaults 1252 and 932 loads as UTF-8
+  and saves byte-identical.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces

@@ -12,7 +12,8 @@ Objective-C headers: buffer ids, explicit-length bytes, commands, immutable resu
 Swift owns AppKit, SwiftUI, orchestration and file coordination.
 
 Each extracted file is classified in `docs/spec/portability-ledger.csv` as unchanged, compat-shim,
-extracted (copied with Win32 calls replaced, diff kept), or rewritten (with the reason).
+extracted (copied with Win32 calls replaced, diff kept), rewritten (with the reason), or generated
+(written by a tool in `tools/` from pinned inputs, never edited by hand).
 
 ## Why
 
