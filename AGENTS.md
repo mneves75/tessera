@@ -24,6 +24,7 @@ the product, not a legacy concern.
 ```bash
 swift build --scratch-path ~/Library/Developer/Tessera/build
 swift test  --scratch-path ~/Library/Developer/Tessera/test-build
+TESSERA_SNAPSHOT_DIR=<dir> swift test --scratch-path ~/Library/Developer/Tessera/test-build --filter SnapshotTests  # window PNGs, light and dark
 ./build.sh [--debug] [--open]          # installs ~/Applications/Tessera.app
 swift tools/gen-sci-constants.swift    # regenerates Sources/EditorKit/SciConstants.swift
 (cd Sources/NppEngine && sed -n '5,/^# Sources\/NppCore\/upstream/p' ../../upstream.lock | grep -v '^#' | shasum -a 256 -c --quiet)  # vendored NppEngine files pristine

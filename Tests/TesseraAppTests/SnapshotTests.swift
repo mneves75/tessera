@@ -1,0 +1,398 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import EditorKit
+@testable import Tessera
+
+/// Renders the real workspace window offscreen, in light and dark, for a fixed set of states, so a
+/// reviewer can read the UI as pixels.
+///
+/// The window is never ordered in: `AppModel.promptWindow` falls back to any visible window, and a
+/// visible one would give other suites' prompts a real sheet to wait on. `cacheDisplay(in:to:)` draws
+/// the hosting view, its SwiftUI chrome and Scintilla's engine view into a bitmap built here at 2×,
+/// so the scale does not depend on the attached screen.
+///
+/// The assertions catch a broken render — wrong size, a blank image, an empty tab or status strip, an
+/// appearance that did not reach the view — never exact pixels. With `TESSERA_SNAPSHOT_DIR` set, each
+/// render is also written as `<dir>/<state>-<light|dark>.png`.
+@MainActor
+@Suite(.serialized)
+struct SnapshotTests {
+	init() {
+		_ = NSApplication.shared
+	}
+
+	enum Look: String, CaseIterable {
+		case light, dark
+
+		var appearance: NSAppearance? {
+			NSAppearance(named: self == .light ? .aqua : .darkAqua)
+		}
+	}
+
+	/// One rendered window: its bitmap and where the editor views sit in it, in points.
+	struct Snapshot {
+		let bitmap: NSBitmapImageRep
+		let editorFrames: [CGRect]
+	}
+
+	nonisolated static let scale = 2
+	static let standardSize = CGSize(width: 1100, height: 720)
+
+	// MARK: - States
+
+	@Test func oneTab() async throws {
+		let shots = try await render("one-tab") { app, _ in
+			let workspace = try #require(app.workspace)
+			try #require(workspace.tabs(.main).buffers.count == 1)
+		}
+		try checkChrome(shots)
+	}
+
+	@Test func sixTabs() async throws {
+		let shots = try await render("six-tabs") { app, directory in
+			let workspace = try #require(app.workspace)
+			var buffers: [Buffer] = []
+			for (index, name) in ["main.cpp", "notes.txt", "config.h", "readme.md", "locked.txt", "todo.txt"]
+				.enumerated()
+			{
+				let url = try write("\(name) contents\n", to: name, in: directory)
+				if index == 4 {
+					try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+				}
+				buffers.append(try #require(await workspace.open(url: url)))
+			}
+			try #require(workspace.tabs(.main).buffers.count == 6)
+			// The second tab is edited, the fifth is read-only, the third is active.
+			await workspace.activate(buffers[1].id, in: .main)
+			try workspace.pane(.main).editor.setText(Data("edited contents\n".utf8))
+			try #require(buffers[1].isDirty)
+			try #require(buffers[4].isReadOnly)
+			await workspace.activate(buffers[2].id, in: .main)
+			try #require(workspace.tabs(.main).activeIndex == 2)
+		}
+		try checkChrome(shots)
+	}
+
+	@Test func overflow() async throws {
+		let shots = try await render("overflow") { app, directory in
+			let workspace = try #require(app.workspace)
+			for number in 1...30 {
+				let name = String(format: "document-%02d.txt", number)
+				_ = try #require(await workspace.open(url: try write("\(name)\n", to: name, in: directory)))
+			}
+			let tabs = workspace.tabs(.main)
+			try #require(tabs.buffers.count == 30)
+			try #require(tabs.activeIndex == 29)
+		}
+		try checkChrome(shots)
+	}
+
+	@Test func longName() async throws {
+		let shots = try await render("long-name") { app, directory in
+			let workspace = try #require(app.workspace)
+			let name = "quarterly-revenue-forecast-with-regional-breakdown-final.txt"
+			try #require(name.count == 60)
+			let buffer = try #require(await workspace.open(url: try write("long name\n", to: name, in: directory)))
+			try #require(buffer.name == name)
+			try #require(workspace.tabs(.main).buffers.count == 1)
+		}
+		try checkChrome(shots)
+	}
+
+	@Test func twoViews() async throws {
+		let shots = try await render("two-views") { app, directory in
+			let workspace = try #require(app.workspace)
+			_ = try #require(await workspace.open(url: try write("first\n", to: "first.txt", in: directory)))
+			let second = try #require(
+				await workspace.open(url: try write("second\n", to: "second.txt", in: directory)))
+			try #require(workspace.tabs(.main).buffers.count == 2)
+			await workspace.activate(second.id, in: .main)
+			await workspace.moveActiveToOtherView()
+			try #require(workspace.isVisible(.main) && workspace.isVisible(.sub))
+			try #require(workspace.tabs(.main).buffers.count == 1)
+			try #require(workspace.tabs(.sub).buffers == [second.id])
+			try #require(workspace.activeView == .sub)
+		}
+		try checkChrome(shots)
+		for shot in shots.values {
+			#expect(shot.editorFrames.count == 2)
+		}
+	}
+
+	@Test func cppFile() async throws {
+		let shots = try await render("cpp-file") { app, directory in
+			let workspace = try #require(app.workspace)
+			let buffer = try #require(
+				await workspace.open(url: try write(Self.cppSource, to: "inventory.cpp", in: directory)))
+			try #require(buffer.appliedLexerName == "cpp")
+			// Select "std::vector<Item> items" on the `class` body's first member line.
+			let editor = workspace.pane(.main).editor
+			let text = String(decoding: editor.text, as: UTF8.self)
+			let range = try #require(text.range(of: "std::vector<Item> items"))
+			let start = text.utf8.distance(from: text.startIndex, to: range.lowerBound)
+			let end = text.utf8.distance(from: text.startIndex, to: range.upperBound)
+			editor.send(Sci.SCI_SETSEL, wParam: start, lParam: end)
+			app.refresh()
+		}
+		try checkChrome(shots)
+		for (look, shot) in shots {
+			let frame = try #require(shot.editorFrames.first, "\(look): no editor view")
+			let region = Stats(shot.bitmap, rect: frame, scale: Self.scale)
+			// Syntax-coloured text on the editor background: many colours, and a real share of pixels
+			// that are not the region's background (its most common colour).
+			#expect(region.distinctColours > 16, "\(look): editor region has \(region.distinctColours) colours")
+			#expect(
+				region.nonDominantFraction > 0.02,
+				"\(look): editor region is \(region.nonDominantFraction) non-background")
+		}
+	}
+
+	@Test func narrow() async throws {
+		let shots = try await render("narrow", size: CGSize(width: 540, height: 400)) { app, _ in
+			let workspace = try #require(app.workspace)
+			try #require(workspace.tabs(.main).buffers.count == 1)
+		}
+		try checkChrome(shots)
+	}
+
+	// MARK: - Assertions
+
+	/// What every state must show: a non-blank image, a tab strip and a status strip with something
+	/// drawn in them, and a dark render that is darker than the light one.
+	private func checkChrome(_ shots: [Look: Snapshot]) throws {
+		for (look, shot) in shots {
+			let bitmap = shot.bitmap
+			let height = CGFloat(bitmap.pixelsHigh / Self.scale)
+			let width = CGFloat(bitmap.pixelsWide / Self.scale)
+			let whole = Stats(bitmap, rect: CGRect(x: 0, y: 0, width: width, height: height), scale: Self.scale)
+			#expect(whole.distinctColours > 16, "\(look): \(whole.distinctColours) colours overall")
+			// Top-left origin: the tab bar is the top 27 points, the status bar the bottom ~27.
+			let tabs = Stats(bitmap, rect: CGRect(x: 0, y: 0, width: width, height: 26), scale: Self.scale)
+			let status = Stats(
+				bitmap, rect: CGRect(x: 0, y: height - 24, width: width, height: 24), scale: Self.scale)
+			#expect(tabs.distinctColours > 4, "\(look): tab strip has \(tabs.distinctColours) colours")
+			#expect(status.distinctColours > 4, "\(look): status strip has \(status.distinctColours) colours")
+		}
+		let light = try #require(shots[.light])
+		let dark = try #require(shots[.dark])
+		let lightLuminance = Stats(light.bitmap).meanLuminance
+		let darkLuminance = Stats(dark.bitmap).meanLuminance
+		#expect(darkLuminance + 0.2 < lightLuminance, "dark \(darkLuminance) vs light \(lightLuminance)")
+	}
+
+	// MARK: - Rendering
+
+	/// Builds the state once per appearance in a fresh model and window, renders it, checks its size
+	/// and writes the PNG when asked to.
+	private func render(
+		_ state: String, size: CGSize = standardSize,
+		build: (AppModel, URL) async throws -> Void
+	) async throws -> [Look: Snapshot] {
+		var shots: [Look: Snapshot] = [:]
+		for look in Look.allCases {
+			let directory = try temporaryDirectory()
+			defer { try? FileManager.default.removeItem(at: directory) }
+
+			let app = AppModel(decisions: Self.decliningDecisions, prompts: Self.decliningPrompts)
+			let window = NSWindow(
+				contentRect: NSRect(origin: .zero, size: size),
+				styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+				defer: false)
+			// The test owns the window; one that releases itself on close would leave this dangling.
+			window.isReleasedWhenClosed = false
+			window.appearance = look.appearance
+			let host = NSHostingView(rootView: WorkspaceWindow(app: app))
+			window.contentView = host
+			window.setContentSize(size)
+			defer {
+				window.contentView = nil
+				window.close()
+			}
+
+			try await build(app, directory)
+			let bitmap = await settle(host)
+
+			#expect(bitmap.pixelsWide == Int(size.width) * Self.scale, "\(state)-\(look) width")
+			#expect(bitmap.pixelsHigh == Int(size.height) * Self.scale, "\(state)-\(look) height")
+
+			let editors = app.workspace.map { workspace in
+				EditorViewID.allCases.filter { workspace.isVisible($0) }.map { workspace.pane($0).editor.view }
+			} ?? []
+			let frames = editors.filter { $0.window === window }.map { view in
+				topLeftFrame(of: view, in: host)
+			}
+			shots[look] = Snapshot(bitmap: bitmap, editorFrames: frames)
+			try writeIfAsked(bitmap, name: "\(state)-\(look.rawValue)")
+		}
+		return shots
+	}
+
+	/// Lays out and draws until two consecutive captures are identical, bounded by a count rather than
+	/// a clock: the machine may be loaded, and nothing here asserts on time.
+	private func settle(_ host: NSView) async -> NSBitmapImageRep {
+		var previous: Data?
+		var bitmap = capture(host)
+		for _ in 0..<40 {
+			host.layoutSubtreeIfNeeded()
+			host.displayIfNeeded()
+			CATransaction.flush()
+			// A short suspension lets the main queue run SwiftUI's pending updates and Scintilla's idle
+			// work before the next capture.
+			try? await Task.sleep(for: .milliseconds(10))
+			bitmap = capture(host)
+			let data = Data(bytes: bitmap.bitmapData!, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+			if data == previous {
+				break
+			}
+			previous = data
+		}
+		return bitmap
+	}
+
+	/// Draws the view into a bitmap of exactly `scale` pixels per point.
+	private func capture(_ view: NSView) -> NSBitmapImageRep {
+		let bounds = view.bounds
+		let bitmap = NSBitmapImageRep(
+			bitmapDataPlanes: nil, pixelsWide: Int(bounds.width) * Self.scale,
+			pixelsHigh: Int(bounds.height) * Self.scale, bitsPerSample: 8, samplesPerPixel: 4,
+			hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32)!
+		bitmap.size = bounds.size
+		view.cacheDisplay(in: bounds, to: bitmap)
+		return bitmap
+	}
+
+	/// The view's frame in the host, with the origin at the top left as the bitmap's rows run.
+	private func topLeftFrame(of view: NSView, in host: NSView) -> CGRect {
+		let frame = host.convert(view.bounds, from: view)
+		return host.isFlipped
+			? frame
+			: CGRect(x: frame.minX, y: host.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+	}
+
+	private func writeIfAsked(_ bitmap: NSBitmapImageRep, name: String) throws {
+		guard let path = ProcessInfo.processInfo.environment["TESSERA_SNAPSHOT_DIR"], !path.isEmpty else {
+			return
+		}
+		let directory = URL(fileURLWithPath: path, isDirectory: true)
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let png = try #require(bitmap.representation(using: .png, properties: [:]))
+		try png.write(to: directory.appendingPathComponent("\(name).png"))
+	}
+
+	// MARK: - Pixels
+
+	/// Colour statistics over a rectangle of the bitmap, given in top-left points.
+	struct Stats {
+		let distinctColours: Int
+		let nonDominantFraction: Double
+		let meanLuminance: Double
+
+		init(_ bitmap: NSBitmapImageRep, rect: CGRect? = nil, scale: Int = SnapshotTests.scale) {
+			let full = CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+			let pixels = rect.map {
+				CGRect(
+					x: $0.minX * CGFloat(scale), y: $0.minY * CGFloat(scale),
+					width: $0.width * CGFloat(scale), height: $0.height * CGFloat(scale))
+			}?.intersection(full).integral ?? full
+			let data = bitmap.bitmapData!
+			let bytesPerRow = bitmap.bytesPerRow
+			let bytesPerPixel = bitmap.bitsPerPixel / 8
+			var counts: [UInt32: Int] = [:]
+			var luminance = 0.0
+			for y in Int(pixels.minY)..<Int(pixels.maxY) {
+				let row = data + y * bytesPerRow
+				for x in Int(pixels.minX)..<Int(pixels.maxX) {
+					let p = row + x * bytesPerPixel
+					let r = UInt32(p[0])
+					let g = UInt32(p[1])
+					let b = UInt32(p[2])
+					let a = UInt32(p[3])
+					counts[r << 24 | g << 16 | b << 8 | a, default: 0] += 1
+					luminance += (0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)) / 255
+				}
+			}
+			let total = max(1, Int(pixels.width) * Int(pixels.height))
+			distinctColours = counts.count
+			nonDominantFraction = 1 - Double(counts.values.max() ?? 0) / Double(total)
+			meanLuminance = luminance / Double(total)
+		}
+	}
+
+	// MARK: - Fixtures
+
+	private func temporaryDirectory() throws -> URL {
+		let directory = FileManager.default.temporaryDirectory
+			.appendingPathComponent("TesseraSnapshots-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		return directory
+	}
+
+	private func write(_ text: String, to name: String, in directory: URL) throws -> URL {
+		let url = directory.appendingPathComponent(name)
+		try Data(text.utf8).write(to: url)
+		return url
+	}
+
+	/// Nothing is saved, nothing is created, nothing asks: no AppKit dialog appears in a test.
+	static let decliningDecisions = WorkspaceDecisions(
+		saveBeforeClose: { _ in .discard },
+		saveBeforeCloseMany: { _, _ in .discard },
+		save: { _ in true },
+		reloadModified: { _ in false },
+		keepDeletedFile: { _ in true },
+		createMissingFile: { _ in false },
+		reportError: { _ in })
+
+	static let decliningPrompts = BufferPrompts(
+		saveCurrentModification: { false }, loseUndoAbility: { false },
+		reloadLosingChanges: { false }, save: { _ in false })
+
+	/// About forty lines of C++ with every token class the lexer colours.
+	static let cppSource = """
+		#include <iostream>
+		#include <string>
+		#include <vector>
+
+		// An inventory of items, each with a name, a count and a unit price.
+		namespace shop {
+
+		struct Item {
+			std::string name;
+			int count = 0;
+			double price = 0.0;
+		};
+
+		/* Totals are computed on demand,
+		   never cached. */
+		class Inventory {
+		public:
+			std::vector<Item> items;
+
+			void add(const std::string& name, int count, double price) {
+				items.push_back({name, count, price});
+			}
+
+			double total() const {
+				double sum = 0.0;
+				for (const auto& item : items) {
+					sum += item.count * item.price;
+				}
+				return sum;
+			}
+		};
+
+		}  // namespace shop
+
+		int main() {
+			shop::Inventory inventory;
+			inventory.add("widget", 12, 2.50);
+			inventory.add("gadget", 3, 19.99);
+			std::cout << "Total: " << inventory.total() << '\\n';
+			return 0x00;
+		}
+
+		"""
+}
