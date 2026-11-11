@@ -22,6 +22,7 @@ the product, not a legacy concern.
 ## Commands
 
 ```bash
+./init.sh [--app] [--fuzz N]           # every check below in one run; results in tests.json; progress in progress.md
 swift build --scratch-path ~/Library/Developer/Tessera/build
 swift test  --scratch-path ~/Library/Developer/Tessera/test-build
 TESSERA_SNAPSHOT_DIR=<dir> swift test --scratch-path ~/Library/Developer/Tessera/test-build --filter SnapshotTests  # window PNGs, light and dark
