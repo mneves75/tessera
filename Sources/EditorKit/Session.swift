@@ -281,8 +281,12 @@ public final class SnapshotStore {
 	/// The clock behind the payload's name; a test fixes it.
 	public var now: () -> Date = Date.init
 	public var timeZone: TimeZone = .current
-	/// The bytes land atomically (`Buffer.cpp:1389-1400`, and this repository's rule for every write).
-	public var writeBytes: @MainActor (Data, URL) throws -> Void = SnapshotStore.writeAtomically
+	/// The bytes land atomically and durably (`Buffer.cpp:1389-1400`, and this repository's rule for
+	/// every write). Set in `init` to `writeAtomically` with this store's `syncFile`.
+	public var writeBytes: @MainActor (Data, URL) throws -> Void = { _, _ in }
+	/// Flushes a written file to disk before it is moved into place (X6). A test replaces it to see
+	/// that it runs, and when.
+	public var syncFile: @MainActor (URL) throws -> Void = SnapshotStore.fsyncFile
 	public var fileExists: @MainActor (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
 	public var removeFile: @MainActor (URL) throws -> Void = {
 		try FileManager.default.removeItem(at: $0)
@@ -290,6 +294,9 @@ public final class SnapshotStore {
 
 	public init(directory: SettingsDirectory) {
 		self.directory = directory
+		writeBytes = { [unowned self] data, url in
+			try SnapshotStore.writeAtomically(data, to: url, sync: self.syncFile)
+		}
 	}
 
 	/// `<file name>@YYYY-MM-DD_HHMMSS` in local time (`Buffer.cpp:1330-1336`).
@@ -377,19 +384,25 @@ public final class SnapshotStore {
 		try? removeFile(URL(fileURLWithPath: path))
 	}
 
-	/// Writes beside the target and renames, so a payload is never half written.
+	/// Writes beside the target, syncs, and renames, so a payload is never half written and survives a
+	/// power loss once it is in place.
 	///
 	/// The temporary name is random and is never reused, so a file planted at a predictable name can
 	/// neither be followed nor truncated. The target may already exist: SES-EX-1 reserves the path
-	/// first, and the bytes then replace the reservation atomically.
+	/// first (mode 0600), and the bytes then replace the reservation, keeping its mode. A symbolic link
+	/// at the target is not followed: the replacement refuses it. The temporary file is synced with
+	/// `sync` before the move, as DocumentIO's writer syncs before its rename; a failed sync removes it.
 	@MainActor
-	public static func writeAtomically(_ data: Data, to url: URL) throws {
+	public static func writeAtomically(
+		_ data: Data, to url: URL, sync: @MainActor (URL) throws -> Void = SnapshotStore.fsyncFile
+	) throws {
 		try FileManager.default.createDirectory(
 			at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 		let temporary = url.deletingLastPathComponent().appendingPathComponent(
 			"\(url.lastPathComponent).tmp.\(UUID().uuidString)")
 		try data.write(to: temporary, options: .atomic)
 		do {
+			try sync(temporary)
 			if FileManager.default.fileExists(atPath: url.path) {
 				_ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
 			} else {
@@ -398,6 +411,18 @@ public final class SnapshotStore {
 		} catch {
 			try? FileManager.default.removeItem(at: temporary)
 			throw error
+		}
+	}
+
+	/// `fsync` on the file at `url`, opened without following a link.
+	public static func fsyncFile(_ url: URL) throws {
+		let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+		guard descriptor >= 0 else {
+			throw SessionStoreError.writeFailed(String(cString: strerror(errno)))
+		}
+		defer { close(descriptor) }
+		guard fsync(descriptor) == 0 else {
+			throw SessionStoreError.writeFailed(String(cString: strerror(errno)))
 		}
 	}
 }

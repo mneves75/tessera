@@ -103,14 +103,20 @@ struct StatusBarTests {
 
 	/// The five sets, from all fields down to the always-shown ones, in the order they give way.
 	@Test func setsGiveWayInTheSpecsOrder() {
-		#expect(StatusLayout.allCases == [.all, .withoutSize, .withoutPosition, .withoutLanguage, .withoutSelection])
+		#expect(
+			StatusLayout.allCases
+				== [.all, .withoutSize, .withoutPosition, .withoutLanguage, .withoutSelection, .lockOnly])
 		let s = Self.widest
 		#expect(StatusLayout.all.fields(for: s) == [.language, .caret, .position, .size, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutSize.fields(for: s) == [.language, .caret, .position, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutPosition.fields(for: s) == [.language, .caret, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutLanguage.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutSelection.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.lockOnly.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutLanguage.showsSelection && !StatusLayout.withoutSelection.showsSelection)
+		#expect(!StatusLayout.lockOnly.showsSelection)
+		// Only the last set draws Read-Only as its lock glyph alone.
+		#expect(StatusLayout.allCases.filter { !$0.showsReadOnlyText } == [.lockOnly])
 		// Read-Only shows only for a read-only buffer, in every set.
 		#expect(!StatusLayout.all.fields(for: Self.shortest).contains(.readOnly))
 	}
@@ -120,7 +126,7 @@ struct StatusBarTests {
 	@Test func requiredWidthAddsTheFieldsSeparatorsAndInsets() {
 		let w = StatusWidths(
 			language: 50, lineColumn: 60, selection: 70, position: 40, length: 45, lines: 35, eol: 55,
-			encoding: 65, readOnly: 66)
+			encoding: 65, readOnly: 66, lock: 10)
 		// all: 24 + (50 + 14) + (60 + 8 + 70) + 40 + (45 + 8 + 35) + 55 + 65 + 66 + 5 × 14.
 		#expect(StatusLayout.all.requiredWidth(w) == 610)
 		#expect(StatusLayout.withoutSize.requiredWidth(w) == 508)
@@ -128,10 +134,12 @@ struct StatusBarTests {
 		// No language: no flexible-space minimum either.
 		#expect(StatusLayout.withoutLanguage.requiredWidth(w) == 390)
 		#expect(StatusLayout.withoutSelection.requiredWidth(w) == 312)
+		// The lock glyph alone in place of the 66 pt glyph and words.
+		#expect(StatusLayout.lockOnly.requiredWidth(w) == 256)
 		// No selection and not read-only: those widths are zero and take no separator.
 		let plain = StatusWidths(
 			language: 50, lineColumn: 60, selection: 0, position: 40, length: 45, lines: 35, eol: 55,
-			encoding: 65, readOnly: 0)
+			encoding: 65, readOnly: 0, lock: 0)
 		#expect(StatusLayout.withoutLanguage.requiredWidth(plain) == 232)
 	}
 
@@ -153,7 +161,7 @@ struct StatusBarTests {
 			let next = StatusLayout.allCases.indices.first { $0 > index && required[$0] <= below }
 			#expect(
 				StatusLayout.choose(available: below, widths: widths)
-					== next.map { StatusLayout.allCases[$0] } ?? .withoutSelection,
+					== next.map { StatusLayout.allCases[$0] } ?? .lockOnly,
 				"at \(below) pt: required \(required)")
 		}
 		if widestValues {
@@ -162,10 +170,12 @@ struct StatusBarTests {
 		} else {
 			// No selection: dropping it changes nothing.
 			#expect(required[3] == required[4], "\(required)")
+			// Not read-only: the glyph-only set changes nothing either.
+			#expect(required[4] == required[5], "\(required)")
 		}
 		#expect(StatusLayout.choose(available: 2_000, widths: widths) == .all)
 		// Below the narrowest set, the always-shown fields stay and truncate.
-		#expect(StatusLayout.choose(available: 100, widths: widths) == .withoutSelection)
+		#expect(StatusLayout.choose(available: 100, widths: widths) == .lockOnly)
 	}
 
 	/// The widest values need more than the old 720 pt for every field and more than 560 pt without
@@ -176,6 +186,55 @@ struct StatusBarTests {
 		#expect(StatusLayout.withoutSize.requiredWidth(widths) > 560)
 		#expect(StatusLayout.choose(available: 720, widths: widths) != .all)
 		#expect(StatusLayout.choose(available: 560, widths: widths) != .withoutSize)
+	}
+
+	/// At the window's 400 pt minimum, the widest fixture values fit whole once Read-Only is its lock
+	/// glyph alone; where the fifth set fits, it is still chosen.
+	@Test func lockGlyphAloneFitsTheWidestValuesAt400() {
+		let widths = StatusMeasure.widths(of: Self.widest, locale: Self.english)
+		#expect(StatusLayout.withoutSelection.requiredWidth(widths) > 400)
+		#expect(StatusLayout.lockOnly.requiredWidth(widths) <= 400, "\(StatusLayout.lockOnly.requiredWidth(widths))")
+		#expect(StatusLayout.choose(available: 400, widths: widths) == .lockOnly)
+		let fifth = StatusLayout.withoutSelection.requiredWidth(widths)
+		#expect(StatusLayout.choose(available: fifth, widths: widths) == .withoutSelection)
+	}
+
+	/// The rendered bar at 400 pt with the widest values lays out at its full measured width: the
+	/// leading ink sits where the chosen set's measured width puts it (the bar is trailing-aligned with
+	/// no language), so no field was compressed and the encoding is drawn whole. A truncated field would
+	/// pull the content out to the 12 pt leading inset instead.
+	@Test func renderedBarAt400DrawsTheWidestValuesWhole() async throws {
+		let widths = StatusMeasure.widths(of: Self.widest, locale: Self.english)
+		let required = StatusLayout.lockOnly.requiredWidth(widths)
+		let ink = try await Self.renderedInk(of: Self.widest, width: 400)
+		let slack = 400 - required
+		#expect(slack >= 2, "required \(required)")
+		#expect(ink.leading >= 12 + slack - 1, "leading ink \(ink.leading) pt; required \(required) pt")
+		#expect(ink.trailing >= 12, "trailing inset \(ink.trailing) pt")
+	}
+
+	/// Values wider than the fixture (an eight-digit line and a seven-digit column) do not fit even with
+	/// the lock glyph alone: the bar keeps both insets, so the encoding truncates rather than running
+	/// past the window, and `Ln, Col` keeps its measured width (it is never compressed).
+	@Test func valuesBeyondTheFixtureTruncateTheEncodingNotTheCaret() async throws {
+		var status = Self.widest
+		status.line = 12_345_678
+		status.column = 1_234_567
+		let widths = StatusMeasure.widths(of: status, locale: Self.english)
+		try #require(StatusLayout.lockOnly.requiredWidth(widths) > 400, "\(StatusLayout.lockOnly.requiredWidth(widths))")
+		#expect(StatusLayout.choose(available: 400, widths: widths) == .lockOnly)
+		let ink = try await Self.renderedInk(of: status, width: 400)
+		// Both insets hold, and the drawn content is narrower than its measured width: a field was
+		// compressed. Only the end-of-line and encoding menus can be (every other field is fixed-size).
+		#expect(ink.leading >= 12, "leading ink \(ink.leading) pt")
+		#expect(ink.trailing >= 12, "trailing inset \(ink.trailing) pt")
+		let drawn = 400 - ink.leading - ink.trailing
+		let measured = StatusLayout.lockOnly.requiredWidth(widths) - 2 * Chrome.edgeInset
+		#expect(drawn < measured - 1, "drawn \(drawn) pt of \(measured) pt measured")
+		// Ln, Col is drawn at its measured width: its ink starts at the leading inset and ends no
+		// earlier than its measured width allows (side bearings under 1.5 pt).
+		let caretEnd = try await Self.firstGapAfterLeadingInk(of: status, width: 400)
+		#expect(caretEnd >= 12 + widths.lineColumn - 1.5, "Ln, Col ink ends at \(caretEnd) pt; measured \(widths.lineColumn) pt")
 	}
 
 	/// The rendered bar, with the widest values, at half a point above and below every step and at the
@@ -192,30 +251,69 @@ struct StatusBarTests {
 			probes += [required + 0.5, required - 0.5].map { $0.rounded(.down) }
 		}
 		for width in probes where width >= 400 {
-			let bar = StatusBar(app: app, status: Self.widest, locale: Self.english)
-			let host = NSHostingView(rootView: bar.frame(width: width, height: Chrome.statusHeight))
-			host.frame = NSRect(x: 0, y: 0, width: width, height: Chrome.statusHeight)
-			host.appearance = NSAppearance(named: .aqua)
-			for _ in 0..<5 {
-				host.layoutSubtreeIfNeeded()
-				try? await Task.sleep(for: .milliseconds(10))
-			}
-			let ink = try #require(Self.inkExtent(of: host), "\(width) pt: nothing drawn")
-			let leading: CGFloat = ink.leading
-			let trailing: CGFloat = ink.trailing
-			#expect(leading >= 12, "\(width) pt: leading ink at \(leading) pt")
-			#expect(trailing >= 12, "\(width) pt: trailing inset \(trailing) pt")
+			let ink = try await Self.renderedInk(of: Self.widest, width: width, app: app)
+			#expect(ink.leading >= 12, "\(width) pt: leading ink at \(ink.leading) pt")
+			#expect(ink.trailing >= 12, "\(width) pt: trailing inset \(ink.trailing) pt")
 		}
+	}
+
+	/// Hosts the bar alone at a width, light appearance, and lays it out.
+	private static func renderedHost(of status: StatusLine, width: CGFloat, app: AppModel? = nil) async -> NSView {
+		let model = app ?? AppModel(
+			decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts,
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let bar = StatusBar(app: model, status: status, locale: english)
+		let host = NSHostingView(rootView: bar.frame(width: width, height: Chrome.statusHeight))
+		host.frame = NSRect(x: 0, y: 0, width: width, height: Chrome.statusHeight)
+		host.appearance = NSAppearance(named: .aqua)
+		for _ in 0..<5 {
+			host.layoutSubtreeIfNeeded()
+			try? await Task.sleep(for: .milliseconds(10))
+		}
+		return host
+	}
+
+	private static func renderedInk(of status: StatusLine, width: CGFloat, app: AppModel? = nil) async throws
+		-> (leading: CGFloat, trailing: CGFloat)
+	{
+		let host = await renderedHost(of: status, width: width, app: app)
+		let ink = try #require(inkExtent(of: host), "\(width) pt: nothing drawn")
+		return (ink.leading, ink.trailing)
+	}
+
+	/// Where the first run of ink from the leading edge ends: the first blank stretch of at least 5 pt
+	/// after the leading ink, in points. Inside `Ln 12,345,678, Col 1,234,567` no gap is that wide.
+	private static func firstGapAfterLeadingInk(of status: StatusLine, width: CGFloat) async throws -> CGFloat {
+		let host = await renderedHost(of: status, width: width)
+		let columns = try #require(inkColumns(of: host))
+		guard let first = columns.firstIndex(of: true) else { return 0 }
+		var x = first
+		var blank = 0
+		while x < columns.count {
+			blank = columns[x] ? 0 : blank + 1
+			if blank >= 10 { return CGFloat(x - blank + 1) / 2 }
+			x += 1
+		}
+		return CGFloat(columns.count) / 2
 	}
 
 	/// The first and last columns, in points, that differ from the bar's fill below the hairline.
 	private static func inkExtent(of view: NSView) -> (leading: CGFloat, trailing: CGFloat)? {
+		guard let columns = inkColumns(of: view), let first = columns.firstIndex(of: true),
+			let last = columns.lastIndex(of: true)
+		else { return nil }
+		return (CGFloat(first) / 2, CGFloat(columns.count - 1 - last) / 2)
+	}
+
+	/// For each pixel column at 2×, whether anything differs from the bar's fill below the hairline.
+	private static func inkColumns(of view: NSView) -> [Bool]? {
 		let scale = 2
 		let bounds = view.bounds
-		let bitmap = NSBitmapImageRep(
+		guard let bitmap = NSBitmapImageRep(
 			bitmapDataPlanes: nil, pixelsWide: Int(bounds.width) * scale, pixelsHigh: Int(bounds.height) * scale,
 			bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-			bytesPerRow: 0, bitsPerPixel: 32)!
+			bytesPerRow: 0, bitsPerPixel: 32)
+		else { return nil }
 		bitmap.size = bounds.size
 		view.cacheDisplay(in: bounds, to: bitmap)
 		let data = bitmap.bitmapData!
@@ -224,18 +322,8 @@ struct StatusBarTests {
 			return UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3])
 		}
 		let fill = pixel(1, bitmap.pixelsHigh - 2)
-		var first: Int?
-		var last: Int?
-		for x in 0..<bitmap.pixelsWide {
-			// Skip the hairline rows at the top.
-			for y in 4..<bitmap.pixelsHigh where pixel(x, y) != fill {
-				first = first ?? x
-				last = x
-				break
-			}
-		}
-		guard let first, let last else { return nil }
-		return (CGFloat(first) / CGFloat(scale), CGFloat(bitmap.pixelsWide - 1 - last) / CGFloat(scale))
+		// Skip the hairline rows at the top.
+		return (0..<bitmap.pixelsWide).map { x in (4..<bitmap.pixelsHigh).contains { pixel(x, $0) != fill } }
 	}
 
 	// MARK: - Values from the editor

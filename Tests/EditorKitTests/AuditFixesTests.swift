@@ -254,3 +254,123 @@ extension AuditFixesTests {
 		#expect(!buffer.isReadOnly)
 	}
 }
+
+extension AuditFixesTests {
+	// MARK: - X6
+
+	private struct SyncFailed: Error {}
+
+	private func mode(of path: String) throws -> Int {
+		let attributes = try FileManager.default.attributesOfItem(atPath: path)
+		return (attributes[.posixPermissions] as? NSNumber)?.intValue ?? -1
+	}
+
+	/// The payload's temporary file is synced before it is moved into place. This pins that the sync
+	/// step runs once, on the temporary file, before the move; it cannot show that the kernel flushed.
+	@Test func x6ThePayloadIsSyncedOnceOnTheTemporaryFileBeforeTheMove() async throws {
+		let fixture = try sessionFixture()
+		defer { try? FileManager.default.removeItem(at: fixture.root) }
+		let controller = fixture.controller
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(
+			await workspace.open(url: try TestSupport.write("one\n", to: "a.txt", in: fixture.root)))
+		try buffer.editor.setText(Data("edited\n".utf8))
+
+		var synced: [(file: URL, bytes: Data?, payloadNames: [String])] = []
+		controller.snapshots.syncFile = { file in
+			let backup = fixture.directory.backupDirectory.path
+			synced.append(
+				(file, try? Data(contentsOf: file),
+				 (try? FileManager.default.contentsOfDirectory(atPath: backup)) ?? []))
+			try SnapshotStore.fsyncFile(file)
+		}
+		_ = try controller.snapshot(buffer, of: workspace)
+
+		let payload = try #require(buffer.backupFilePath)
+		try #require(synced.count == 1)
+		let sync = synced[0]
+		#expect(sync.file.path != payload)
+		#expect(sync.file.deletingLastPathComponent().path == (payload as NSString).deletingLastPathComponent)
+		#expect(sync.bytes == Data("edited\n".utf8))
+		// At the sync, the payload's final path held only its empty reservation, not the new bytes.
+		#expect(sync.payloadNames.contains((payload as NSString).lastPathComponent))
+		#expect(try Data(contentsOf: URL(fileURLWithPath: payload)) == Data("edited\n".utf8))
+		#expect(!FileManager.default.fileExists(atPath: sync.file.path))
+	}
+
+	/// A sync that fails fails the write: no payload and no temporary file are left, and the failure
+	/// reaches the error handler (X3's path).
+	@Test func x6ASyncFailureFailsTheWriteAndLeavesNothing() async throws {
+		let fixture = try sessionFixture()
+		defer { try? FileManager.default.removeItem(at: fixture.root) }
+		let controller = fixture.controller
+		var errors: [Error] = []
+		controller.reportError = { errors.append($0) }
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(
+			await workspace.open(url: try TestSupport.write("one\n", to: "a.txt", in: fixture.root)))
+		try buffer.editor.setText(Data("edited\n".utf8))
+		var calls = 0
+		controller.snapshots.syncFile = { _ in
+			calls += 1
+			throw SyncFailed()
+		}
+
+		#expect(throws: (any Error).self) { _ = try controller.snapshot(buffer, of: workspace) }
+		#expect(calls == 1)
+		#expect(errors.count == 1)
+		#expect(buffer.backupFilePath == nil)
+		#expect(buffer.hasChangedSinceSnapshot)
+		let left = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.backupDirectory.path)
+		#expect(left.isEmpty)
+	}
+
+	/// Pins what the writer already did before X6 and must keep: a payload is 0600 after a write and a
+	/// rewrite, and no temporary file is left beside it.
+	@Test func x6APayloadStaysPrivateAcrossARewrite() async throws {
+		let fixture = try sessionFixture()
+		defer { try? FileManager.default.removeItem(at: fixture.root) }
+		let controller = fixture.controller
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(
+			await workspace.open(url: try TestSupport.write("one\n", to: "a.txt", in: fixture.root)))
+
+		try buffer.editor.setText(Data("first\n".utf8))
+		_ = try controller.snapshot(buffer, of: workspace)
+		let payload = try #require(buffer.backupFilePath)
+		#expect(try mode(of: payload) == 0o600)
+		try buffer.editor.setText(Data("second\n".utf8))
+		_ = try controller.snapshot(buffer, of: workspace)
+		#expect(buffer.backupFilePath == payload)
+		#expect(try Data(contentsOf: URL(fileURLWithPath: payload)) == Data("second\n".utf8))
+		#expect(try mode(of: payload) == 0o600)
+		let names = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.backupDirectory.path)
+		#expect(names == [(payload as NSString).lastPathComponent])
+	}
+
+	/// Pins what the writer already did before X6 and must keep: a symbolic link planted at the payload
+	/// name is refused, and the file it points to is untouched.
+	@Test func x6ALinkPlantedAtThePayloadNameIsRefused() async throws {
+		let fixture = try sessionFixture()
+		defer { try? FileManager.default.removeItem(at: fixture.root) }
+		let controller = fixture.controller
+		var errors: [Error] = []
+		controller.reportError = { errors.append($0) }
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(
+			await workspace.open(url: try TestSupport.write("one\n", to: "a.txt", in: fixture.root)))
+		try buffer.editor.setText(Data("first\n".utf8))
+		_ = try controller.snapshot(buffer, of: workspace)
+		let payload = try #require(buffer.backupFilePath)
+
+		let victim = try TestSupport.write("victim\n", to: "victim.txt", in: fixture.root)
+		try FileManager.default.removeItem(atPath: payload)
+		try FileManager.default.createSymbolicLink(atPath: payload, withDestinationPath: victim.path)
+		try buffer.editor.setText(Data("second\n".utf8))
+
+		#expect(throws: (any Error).self) { _ = try controller.snapshot(buffer, of: workspace) }
+		#expect(errors.count == 1)
+		#expect(try Data(contentsOf: victim) == Data("victim\n".utf8))
+		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: payload) == victim.path)
+	}
+}

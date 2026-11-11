@@ -96,7 +96,10 @@ struct StatusWidths: Equatable {
 	var lines: CGFloat
 	var eol: CGFloat
 	var encoding: CGFloat
+	/// The lock glyph, 4 pt and the words.
 	var readOnly: CGFloat
+	/// The lock glyph alone.
+	var lock: CGFloat
 }
 
 /// Measures the status elements with the status font, the way the bar draws them.
@@ -113,7 +116,8 @@ enum StatusMeasure {
 			language: width(.language), lineColumn: width(.lineColumn), selection: width(.selection),
 			position: width(.position), length: width(.length), lines: width(.lines), eol: width(.eol),
 			encoding: width(.encoding),
-			readOnly: status.isReadOnly ? lockWidth + 4 + width(.readOnly) : 0)
+			readOnly: status.isReadOnly ? lockWidth + 4 + width(.readOnly) : 0,
+			lock: status.isReadOnly ? lockWidth : 0)
 	}
 
 	static func textWidth(_ text: String) -> CGFloat {
@@ -131,15 +135,18 @@ enum StatusMeasure {
 
 /// The sets of fields the status bar can show, in the order they give way when the window narrows
 /// (docs/specs/ui-chrome/spec.md, slice 2c): all fields; without field 5 (length and lines); also
-/// without field 4 (position); also without the language; also without the selection. `Ln, Col`,
-/// the end-of-line format, the encoding and Read-Only always show.
+/// without field 4 (position); also without the language; also without the selection; and last,
+/// with Read-Only as its lock glyph alone. `Ln, Col`, the end-of-line format, the encoding and
+/// Read-Only always show.
 enum StatusLayout: CaseIterable {
-	case all, withoutSize, withoutPosition, withoutLanguage, withoutSelection
+	case all, withoutSize, withoutPosition, withoutLanguage, withoutSelection, lockOnly
 
 	var showsSize: Bool { self == .all }
 	var showsPosition: Bool { self == .all || self == .withoutSize }
 	var showsLanguage: Bool { showsPosition || self == .withoutPosition }
-	var showsSelection: Bool { self != .withoutSelection }
+	var showsSelection: Bool { self != .withoutSelection && self != .lockOnly }
+	/// The last set draws Read-Only as its lock glyph alone; VoiceOver still reads "Read-only".
+	var showsReadOnlyText: Bool { self != .lockOnly }
 
 	/// The fields this set shows for a status, leading to trailing.
 	func fields(for status: StatusLine) -> [StatusField] {
@@ -158,7 +165,7 @@ enum StatusLayout: CaseIterable {
 		if showsPosition { trailing.append(w.position) }
 		if showsSize { trailing.append(w.length + 8 + w.lines) }
 		trailing += [w.eol, w.encoding]
-		if w.readOnly > 0 { trailing.append(w.readOnly) }
+		if w.readOnly > 0 { trailing.append(showsReadOnlyText ? w.readOnly : w.lock) }
 		let language = showsLanguage ? w.language + 14 : 0
 		return 2 * Chrome.edgeInset + language + trailing.reduce(0, +)
 			+ StatusLayout.separatorWidth * CGFloat(trailing.count - 1)
@@ -166,10 +173,10 @@ enum StatusLayout: CaseIterable {
 
 	static let separatorWidth: CGFloat = 14
 
-	/// The first set whose measured width fits; the last one when none does, whose end-of-line and
-	/// encoding fields then truncate.
+	/// The first set whose measured width fits; the last one when none does, whose encoding and then
+	/// end-of-line fields truncate.
 	static func choose(available: CGFloat, widths: StatusWidths) -> StatusLayout {
-		allCases.first { $0.requiredWidth(widths) <= available } ?? .withoutSelection
+		allCases.first { $0.requiredWidth(widths) <= available } ?? .lockOnly
 	}
 }
 
@@ -862,7 +869,9 @@ struct StatusBar: View {
 			HStack(spacing: 4) {
 				Image(systemName: "lock.fill")
 					.font(.system(size: 10))
-				Text(StatusPresentation.text(.readOnly, of: status, locale: locale) ?? "")
+				if layout.showsReadOnlyText {
+					Text(StatusPresentation.text(.readOnly, of: status, locale: locale) ?? "")
+				}
 			}
 			.fixedSize()
 			.accessibilityElement(children: .ignore)

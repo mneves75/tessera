@@ -181,7 +181,8 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   same two menus from those status bar fields on a double-click or a right-click
   (`NppNotification.cpp:982–1065`).
 - A narrow window drops fields by measured fit, least needed first: `Length`/`Lines`, `Pos`, the
-  language, then `Sel`. Line and column, end-of-line format, encoding and `Read-Only` always show.
+  language, then `Sel`, and last the words `Read-Only`, leaving its lock. Line and column,
+  end-of-line format, encoding and the read-only mark always show.
   Nothing is clipped. The window's content is at least 400 pt wide, the narrowest width at which
   the always-shown fields fit.
 - To VoiceOver each field is its own element with a full label ("Line 12, column 8").

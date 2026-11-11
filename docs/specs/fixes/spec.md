@@ -67,26 +67,22 @@ Fix: `newDocumentEOL` is `.unix`. It also applies where a loaded file has no lin
 a one-line file with no line break loads as `.unix`. Tests that pin `.windows` for a new or
 break-less document move to `.unix`; tests about files that contain CR LF do not change.
 
-## X6 — Snapshot payloads are written durably (not applied)
+## X6 — Snapshot payloads are written durably (applied 2026-11-11)
 
-`SnapshotStore.writeAtomically` (`Sources/EditorKit/Session.swift`) writes with
-`Data.write(options: .atomic)`, which does not `fsync`; `DocumentIO`'s writer does. A
-crash-recovery payload should survive power loss.
+`SnapshotStore.writeAtomically` (`Sources/EditorKit/Session.swift`) keeps its behaviour (random
+temporary name beside the target, a link at the payload name refused, mode 0600, replace or move
+into place) and now syncs the temporary file (`fsync`, as `DocumentIO`'s writer does) before the
+move. The sync step is the store's `syncFile` seam.
 
-Not applied on 2026-11-11, under this spec's own rule: no test could be made to fail on the
-current code.
+Tests (`AuditFixesTests`): one write syncs exactly once, on the temporary file, while the payload's
+path still holds only its reservation; a failed sync fails the write, leaves no payload and no
+temporary file, and is reported through X3's path. Two more pin what the writer already did: 0600
+after a write and a rewrite, and a link planted at the payload name refused with its target
+untouched. The tests pin that the sync step runs before the move, not that the kernel flushed.
 
-- The payload's mode is already 0600 after a first write and after a rewrite.
-- A link cannot be planted at the temporary name: it is a random UUID.
-- A link planted at the payload name is refused by the current writer. `DocumentIO`'s writer
-  resolves links on purpose (a document saved through a symbolic link must reach its target), so
-  routing payloads through it, as this section first proposed, would follow that link and
-  overwrite its target. The proposed fix was wrong.
-- `fsync` itself is not observable from a test.
-
-It stays on the owner's review list: the remaining gap is durability only, and closing it means
-adding an `fsync` to the payload writer on trust, without a test that can fail. It belongs with
-the M2b correction, which owns `Session.swift`.
+Rejected: routing payloads through `DocumentIO`'s writer, as this section first proposed. That
+writer follows symbolic links on purpose, so it would overwrite the target of a link planted at
+the payload name, which the payload writer refuses.
 
 ## X7 — The save panel is a sheet when there is a window
 

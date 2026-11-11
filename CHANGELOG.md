@@ -52,6 +52,7 @@ Window chrome redesign, colours for every language Notepad++ knows (M4a), and th
   (`Python`, `Shell`, `None (Normal Text)`); a value Tessera does not know is kept on rewrite.
 - `session.xml` stores the user's read-only choice, not the file's permissions.
 - A failed snapshot payload write is reported instead of being ignored.
+- A snapshot payload is synced to disk before it replaces the previous one.
 
 ### Not in this release
 
