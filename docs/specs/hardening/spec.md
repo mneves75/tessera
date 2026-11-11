@@ -174,6 +174,54 @@ Every existing `EncodingTests`, `SaveBindingTests`, `SaveBlockTests` and app tes
 Races are driven through injected hooks at each step (one seam: an optional closure called with a
 step name), not by timing.
 
+### K7.1 — Correction after the review of `18bb78d` (K7's second and last fix)
+
+Source: `.scratch/security-gate/2026-11-11-hardening/codex-k7-review-18bb78d.md`, plus the
+automated review of the same commit. Earlier findings 1–4 are closed. These are not:
+
+1. **Folder identity (F1).**
+   - A file binding records the folder's device and inode as well as the file's.
+   - Load opens the parent with `O_DIRECTORY | O_NOFOLLOW_ANY` and the file with `openat` from it,
+     and both identities come from those descriptors.
+   - Save opens the resolved folder with `O_NOFOLLOW_ANY` and compares its `fstat` with the
+     binding before anything else.
+   - A Save onto nothing, Save As, or a kept deletion records the folder identity too. For Save As,
+     that is when the panel returns.
+   - A mismatch is `fileChangedOnDisk`.
+   - The save writes to the folder recorded at load, after a symlink at load is resolved
+     (ENC-SAVE-1 unchanged).
+2. **Never delete what is not proven ours (F2, F3, F7).**
+   - The staging directory must be empty when opened (no entry besides `.` and `..`), or the save
+     fails before anything else changes there.
+   - Cleanup unlinks `doc` only when its `fstatat` identity equals the staged file's.
+   - After an undone swap, if `doc` is not the staged file, it is kept, together with the staging
+     directory. The thrown error names that path, so the user can recover it. Add a
+     `DocumentIOError` case or a field for this.
+   - Directory removal stays as it is (F7 is Low): record it in VIEW-EXT-1's limits.
+3. **Fail closed on capture (F4).**
+   - `FileBinding.destination` and any other capture distinguish ENOENT (`absent`) from every other
+     error.
+   - Any other error refuses the Save As or copy with a reported error. It never becomes `unknown`.
+   - Snapshot restore binds to what the path names at restore. Any probe error binds `absent`, so a
+     file found later is a change.
+   - `.unknown` remains only where no file was read and no path was named (tests).
+4. **Group (F5).**
+   - When `fchown` cannot keep the original's group (EPERM), the staged file's group permission
+     bits are cleared before publication.
+   - A test injects the EPERM through the existing step seam, or a narrow seam on the chown call.
+5. **F6** (ENOTSUP fallback window) stays a documented residual: VIEW-EXT-1 already says so.
+
+Tests, each failing first:
+- parent folder swapped to one holding a hard link to the bound file;
+- Save As to a new name, parent swapped after the panel returned;
+- a staging-name substitution with a non-empty owner directory (nothing in it is deleted);
+- rollback after a second change (the original survives and its kept path is in the error);
+- a Save As capture that fails with EACCES (refused);
+- snapshot restore onto a path that now names another file (Save asks instead of writing);
+- group refusal (no group bits on the published file).
+
+All existing tests still pass.
+
 ## Needs the owner (not in this pass)
 
 `SECURITY.md` with a contact (SEC-20); the statement on secrets (SEC-12); an incident runbook
