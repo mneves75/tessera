@@ -68,7 +68,7 @@ struct WorkspaceCommands: Commands {
 			Divider()
 			// Notepad++ keeps EOL Conversion in the Edit menu (Notepad_plus.rc, "EOL Conversion").
 			Menu("EOL Conversion") {
-				ForEach(EOLType.allCases.filter { $0 != .unknown }, id: \.self) { eol in
+				ForEach(EOLType.conversionChoices, id: \.self) { eol in
 					Button(eol.displayName) { app.convertActiveEOL(to: eol) }
 				}
 			}
@@ -105,10 +105,9 @@ struct EncodingCommands: Commands {
 		CommandMenu("Encoding") {
 			Button("Encode in ANSI") {}
 				.disabled(true)
-			Button("Encode in UTF-8") { Task { await app.encodeActive(in: .utf8NoBOM) } }
-			Button("Encode in UTF-8-BOM") { Task { await app.encodeActive(in: .utf8) } }
-			Button("Encode in UTF-16 BE BOM") { Task { await app.encodeActive(in: .utf16BE) } }
-			Button("Encode in UTF-16 LE BOM") { Task { await app.encodeActive(in: .utf16LE) } }
+			ForEach(EncodingMenuEntry.encodeIn) { entry in
+				Button(entry.title) { Task { await app.encodeActive(in: entry.mode) } }
+			}
 
 			Divider()
 
@@ -128,10 +127,38 @@ struct EncodingCommands: Commands {
 
 			Button("Convert to ANSI") {}
 				.disabled(true)
-			Button("Convert to UTF-8") { app.convertActive(to: .utf8NoBOM) }
-			Button("Convert to UTF-8-BOM") { app.convertActive(to: .utf8) }
-			Button("Convert to UTF-16 BE BOM") { app.convertActive(to: .utf16BE) }
-			Button("Convert to UTF-16 LE BOM") { app.convertActive(to: .utf16LE) }
+			ForEach(EncodingMenuEntry.convertTo) { entry in
+				Button(entry.title) { app.convertActive(to: entry.mode) }
+			}
 		}
 	}
+}
+
+/// The Encoding menu's enabled "Encode in" and "Convert to" entries, in menu order. The menu bar and
+/// the status bar's encoding menu both list these, so the two cannot drift apart. The ANSI entries
+/// are not here: they are disabled (ENC-SYS-1), and only the menu bar shows them.
+struct EncodingMenuEntry: Identifiable {
+	let title: String
+	let mode: UniMode
+
+	var id: String { title }
+
+	static let encodeIn = [
+		EncodingMenuEntry(title: "Encode in UTF-8", mode: .utf8NoBOM),
+		EncodingMenuEntry(title: "Encode in UTF-8-BOM", mode: .utf8),
+		EncodingMenuEntry(title: "Encode in UTF-16 BE BOM", mode: .utf16BE),
+		EncodingMenuEntry(title: "Encode in UTF-16 LE BOM", mode: .utf16LE),
+	]
+
+	static let convertTo = [
+		EncodingMenuEntry(title: "Convert to UTF-8", mode: .utf8NoBOM),
+		EncodingMenuEntry(title: "Convert to UTF-8-BOM", mode: .utf8),
+		EncodingMenuEntry(title: "Convert to UTF-16 BE BOM", mode: .utf16BE),
+		EncodingMenuEntry(title: "Convert to UTF-16 LE BOM", mode: .utf16LE),
+	]
+}
+
+extension EOLType {
+	/// The formats Edit > EOL Conversion and the status bar's EOL menu offer.
+	static let conversionChoices: [EOLType] = [.windows, .macintosh, .unix]
 }

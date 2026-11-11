@@ -254,6 +254,39 @@ struct SnapshotTests {
 		try checkChrome(shots)
 	}
 
+	/// The status bar at the spec's three widths (slice 2c), each plain and in its widest state: a
+	/// selection, read-only, and the longest end-of-line and encoding names (CR LF, UTF-16 LE BOM).
+	@Test(arguments: [1_100, 700, 540], [false, true])
+	func statusBar(width: Int, busy: Bool) async throws {
+		let name = "status-\(width)-\(busy ? "selection-read-only" : "plain")"
+		let size = CGSize(width: CGFloat(width), height: 400)
+		let shots = try await render(name, size: size) { app, directory in
+			let workspace = try #require(app.workspace)
+			guard busy else {
+				_ = try #require(
+					await workspace.open(url: try write(Self.cppSource, to: "plain.cpp", in: directory)))
+				return
+			}
+			// The widest values: "Normal Text", UTF-16 LE with a BOM, CR LF breaks, five-digit line and
+			// position numbers and a selection of thousands of characters over thousands of lines.
+			let lines = (1...12_000).map { "Line \($0) of a long plain-text document." }
+			let text = lines.joined(separator: "\r\n") + "\r\n"
+			let url = directory.appendingPathComponent("locked.txt")
+			try (Data([0xFF, 0xFE]) + text.data(using: .utf16LittleEndian)!).write(to: url)
+			try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+			let buffer = try #require(await workspace.open(url: url))
+			try #require(buffer.isReadOnly && buffer.eol == .windows && buffer.encoding.uniMode == .utf16LE)
+			try #require(buffer.languageName == "Normal Text")
+			let editor = workspace.pane(.main).editor
+			let start = editor.send(Sci.SCI_POSITIONFROMLINE, wParam: 99)
+			let end = editor.send(Sci.SCI_POSITIONFROMLINE, wParam: 10_998) + 17
+			editor.send(Sci.SCI_SETSEL, wParam: start, lParam: end)
+			app.refresh()
+			try #require(app.status?.selection != nil)
+		}
+		try checkChrome(shots)
+	}
+
 	// MARK: - Assertions
 
 	/// What every state must show: a non-blank image, a tab strip and a status strip with something
@@ -265,14 +298,21 @@ struct SnapshotTests {
 			let width = CGFloat(bitmap.pixelsWide / Self.scale)
 			let whole = Stats(bitmap, rect: CGRect(x: 0, y: 0, width: width, height: height), scale: Self.scale)
 			#expect(whole.distinctColours > 16, "\(look): \(whole.distinctColours) colours overall")
-			// Top-left origin: the tab bar is the top `Chrome.barHeight` points, the status bar the
-			// bottom ~27.
+				// Top-left origin: the tab bar is the top `Chrome.barHeight` points, the status bar the
+			// bottom `Chrome.statusHeight`.
 			let tabs = Stats(
 				bitmap, rect: CGRect(x: 0, y: 0, width: width, height: Chrome.barHeight), scale: Self.scale)
 			let status = Stats(
-				bitmap, rect: CGRect(x: 0, y: height - 24, width: width, height: 24), scale: Self.scale)
+				bitmap, rect: CGRect(x: 0, y: height - Chrome.statusHeight, width: width, height: Chrome.statusHeight),
+				scale: Self.scale)
 			#expect(tabs.distinctColours > 4, "\(look): tab strip has \(tabs.distinctColours) colours")
 			#expect(status.distinctColours > 4, "\(look): status strip has \(status.distinctColours) colours")
+			// The status bar is exactly `Chrome.statusHeight` tall, with its hairline on the top pixel row:
+			// that row differs from the bar's fill one pixel below it.
+			let top = Int(height - Chrome.statusHeight) * Self.scale
+			#expect(
+				dominantColour(bitmap, pixelRow: top) != dominantColour(bitmap, pixelRow: top + 2),
+				"\(look): no hairline at the top of a \(Chrome.statusHeight) pt status bar")
 		}
 		let light = try #require(shots[.light])
 		let dark = try #require(shots[.dark])
@@ -402,6 +442,19 @@ struct SnapshotTests {
 			longest = max(longest, current)
 		}
 		return longest / Self.scale
+	}
+
+	/// The most common colour on one pixel row (top-left origin).
+	private func dominantColour(_ bitmap: NSBitmapImageRep, pixelRow: Int) -> UInt32? {
+		let data = bitmap.bitmapData!
+		let bytesPerPixel = bitmap.bitsPerPixel / 8
+		let line = data + pixelRow * bitmap.bytesPerRow
+		var counts: [UInt32: Int] = [:]
+		for x in 0..<bitmap.pixelsWide {
+			let p = line + x * bytesPerPixel
+			counts[UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3]), default: 0] += 1
+		}
+		return counts.max(by: { $0.value < $1.value })?.key
 	}
 
 	/// Colour statistics over a rectangle of the bitmap, given in top-left points.

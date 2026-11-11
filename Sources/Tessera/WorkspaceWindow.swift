@@ -3,13 +3,140 @@ import EditorKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The status bar's four sections, formatted the way `Notepad_plus::updateStatusBar` and
-/// `setDisplayFormat`/`setUniModeText` format them (Notepad_plus.cpp:3258-3329, 4592-4700).
+/// What the status bar shows for the active buffer, as values; `StatusPresentation` formats them
+/// (`Notepad_plus::updateStatusBar`, Notepad_plus.cpp:4592-4700).
 struct StatusLine: Equatable {
-	var eol = ""
-	var encoding = ""
-	var position = "Ln: 1    Col: 1    Pos: 1"
-	var size = "length: 0    lines: 1"
+	/// A non-empty selection: its characters and the lines it touches
+	/// (`ScintillaEditView::getSelectedCharsAndLinesCount`, ScintillaEditView.cpp:4676).
+	struct Selection: Equatable {
+		var characters: Int
+		var lines: Int
+	}
+
+	var languageName: String
+	/// One-based, as Notepad++ shows them.
+	var line: Int
+	var column: Int
+	/// One-based caret position (`currPos + 1`).
+	var position: Int
+	var selection: Selection?
+	var length: Int
+	var lineCount: Int
+	var eol: EOLType
+	var encoding: EncodingState
+	var isReadOnly: Bool
+}
+
+/// One accessibility element of the status bar, leading to trailing.
+enum StatusElement: CaseIterable {
+	case language, lineColumn, selection, position, length, lines, eol, encoding, readOnly
+}
+
+/// One field of the status bar as the spec numbers them (field 2 is the flexible space).
+enum StatusField: Hashable {
+	case language, caret, position, size, eol, encoding, readOnly
+}
+
+/// The status bar's pure decisions: each element's text and VoiceOver label, and which fields fit a
+/// width (docs/specs/ui-chrome/spec.md, slice 2c).
+enum StatusPresentation {
+	/// `commafyInt` (Common.cpp:72-78) imbues the system locale, so the thousands separator follows
+	/// it, as in Notepad++.
+	static func commafy(_ value: Int, locale: Locale = .current) -> String {
+		value.formatted(.number.grouping(.automatic).locale(locale))
+	}
+
+	/// The element's text, or nil when it is not shown (no selection, not read-only).
+	static func text(_ element: StatusElement, of status: StatusLine, locale: Locale = .current) -> String? {
+		let n = { commafy($0, locale: locale) }
+		return switch element {
+		case .language: status.languageName
+		case .lineColumn: "Ln \(n(status.line)), Col \(n(status.column))"
+		case .selection: status.selection.map { "Sel \(n($0.characters)) | \(n($0.lines))" }
+		case .position: "Pos \(n(status.position))"
+		case .length: "Length \(n(status.length))"
+		case .lines: "Lines \(n(status.lineCount))"
+		case .eol: status.eol.displayName
+		case .encoding: status.encoding.displayName
+		case .readOnly: status.isReadOnly ? "Read-Only" : nil
+		}
+	}
+
+	/// What VoiceOver reads for the element: the words the abbreviations stand for.
+	static func accessibilityLabel(
+		_ element: StatusElement, of status: StatusLine, locale: Locale = .current
+	) -> String? {
+		let n = { commafy($0, locale: locale) }
+		let counted = { (count: Int, noun: String) in "\(n(count)) \(noun)\(count == 1 ? "" : "s")" }
+		return switch element {
+		case .language: "Language: \(status.languageName)"
+		case .lineColumn: "Line \(n(status.line)), column \(n(status.column))"
+		case .selection:
+			status.selection.map {
+				"Selection \(counted($0.characters, "character")), \(counted($0.lines, "line"))"
+			}
+		case .position: "Position \(n(status.position))"
+		case .length: "Length \(n(status.length))"
+		case .lines: "Lines \(n(status.lineCount))"
+		case .eol: "End of line: \(status.eol.displayName)"
+		case .encoding: "Encoding: \(status.encoding.displayName)"
+		case .readOnly: status.isReadOnly ? "Read-only" : nil
+		}
+	}
+
+	/// The fields shown at a window width, leading to trailing: below 720 pt the length and line
+	/// count hide, below 560 pt the position too.
+	static func visibleFields(width: CGFloat, status: StatusLine) -> [StatusField] {
+		var fields: [StatusField] = [.language, .caret]
+		if width >= 560 { fields.append(.position) }
+		if width >= 720 { fields.append(.size) }
+		fields += [.eol, .encoding]
+		if status.isReadOnly { fields.append(.readOnly) }
+		return fields
+	}
+}
+
+/// One item of a status-bar menu: its title, whether it shows a checkmark, and the menu bar's own
+/// action for it.
+struct StatusMenuItem: Identifiable {
+	let title: String
+	/// False for an action entry ("Convert to"), which never shows a checkmark.
+	let isCheckable: Bool
+	let isChecked: Bool
+	let run: @MainActor (AppModel) async -> Void
+
+	var id: String { title }
+}
+
+/// The items of the status bar's two menus, built from the same entries as the menu bar and running
+/// the same `AppModel` actions, so the prompt gate's guards apply unchanged.
+enum StatusMenus {
+	/// Edit > EOL Conversion's three formats; the buffer's own is checked.
+	static func eolItems(current: EOLType) -> [StatusMenuItem] {
+		EOLType.conversionChoices.map { eol in
+			StatusMenuItem(
+				title: eol.displayName, isCheckable: true, isChecked: eol == current,
+				run: { app in app.convertActiveEOL(to: eol) })
+		}
+	}
+
+	/// The Encoding menu's enabled "Encode in" entries, the buffer's mode checked, then its enabled
+	/// "Convert to" entries.
+	static func encodingItems(current: EncodingState) -> [[StatusMenuItem]] {
+		[
+			EncodingMenuEntry.encodeIn.map { entry in
+				StatusMenuItem(
+					title: entry.title, isCheckable: true,
+					isChecked: current.codePage == -1 && current.uniMode == entry.mode,
+					run: { app in await app.encodeActive(in: entry.mode) })
+			},
+			EncodingMenuEntry.convertTo.map { entry in
+				StatusMenuItem(
+					title: entry.title, isCheckable: false, isChecked: false,
+					run: { app in app.convertActive(to: entry.mode) })
+			},
+		]
+	}
 }
 
 /// What the window's title bar shows for the active buffer (MAC-CHROME-2): its name alone, the file
@@ -65,8 +192,7 @@ private struct WorkspaceContent: View {
 					draggedTab: $draggedTab)
 				}
 			}
-			Divider()
-			StatusBar(status: app.status, isReadOnly: app.isReadOnly)
+			StatusBar(app: app, status: app.status)
 		}
 		.background(WindowConfigurator(state: app.windowState))
 		// VIEW-EXT-1: check the files on app activation; there is no file-system watcher.
@@ -575,33 +701,149 @@ private struct TabContextMenu: View {
 	}
 }
 
-/// Notepad++'s status bar text: end-of-line format, encoding, caret/selection and document size
-/// (Notepad_plus.cpp:3258-3329 and 4592-4700), for the active view.
+/// The active view's status bar (docs/specs/ui-chrome/spec.md, slice 2c): language, then caret and
+/// selection, position, size, and the end-of-line and encoding menus, with the read-only mark last
+/// (Notepad_plus.cpp:3258-3329 and 4592-4700).
 struct StatusBar: View {
-	let status: StatusLine
-	let isReadOnly: Bool
+	@ObservedObject var app: AppModel
+	let status: StatusLine?
+	var locale: Locale = .current
 
 	var body: some View {
-		HStack(spacing: 14) {
-			Text(status.position)
-			Spacer(minLength: 12)
-			Text(status.size)
-			Text(status.eol)
-			Text(status.encoding)
-			if isReadOnly {
-				Text("read-only")
+		// The bar spans the window, so its width is the window's. The geometry reader takes the width it
+		// is offered and never asks for more, so the fields never widen the window they are fitted to.
+		GeometryReader { proxy in
+			HStack(spacing: 0) {
+				if let status {
+					let trailing = StatusPresentation.visibleFields(width: proxy.size.width, status: status)
+						.filter { $0 != .language }
+					element(.language, of: status)
+						.truncationMode(.tail)
+						.layoutPriority(-1)
+					Spacer(minLength: 14)
+					ForEach(Array(trailing.enumerated()), id: \.element) { index, field in
+						if index > 0 {
+							StatusSeparator()
+						}
+						self.field(field, of: status)
+							.fixedSize()
+					}
+				}
 			}
+			.padding(.horizontal, Chrome.edgeInset)
+			.frame(width: proxy.size.width, height: proxy.size.height)
 		}
-		.font(.system(size: 11))
-		.foregroundStyle(.secondary)
+		.font(Chrome.statusFont)
+		.foregroundStyle(Chrome.quietText)
 		.lineLimit(1)
-		.padding(.horizontal, 12)
-		// macOS rounds a window's bottom corners; keep the text clear of them.
-		.padding(.top, 4)
-		.padding(.bottom, 9)
+		.frame(height: Chrome.statusHeight)
 		.background(.bar)
-		.accessibilityElement(children: .combine)
-		.accessibilityLabel("Document status")
+		.overlay(alignment: .top) { Chrome.Hairline(axis: .horizontal) }
+		.accessibilityElement(children: .contain)
+		.accessibilityLabel("Status bar")
+	}
+
+	@ViewBuilder
+	private func field(_ field: StatusField, of status: StatusLine) -> some View {
+		switch field {
+		case .language:
+			element(.language, of: status)
+		case .caret:
+			HStack(spacing: 8) {
+				element(.lineColumn, of: status)
+				if status.selection != nil {
+					element(.selection, of: status)
+				}
+			}
+		case .position:
+			element(.position, of: status)
+		case .size:
+			HStack(spacing: 8) {
+				element(.length, of: status)
+				element(.lines, of: status)
+			}
+		case .eol:
+			StatusMenu(
+				app: app, title: status.eol.displayName,
+				label: label(.eol, of: status), groups: [StatusMenus.eolItems(current: status.eol)])
+		case .encoding:
+			StatusMenu(
+				app: app, title: status.encoding.displayName,
+				label: label(.encoding, of: status),
+				groups: StatusMenus.encodingItems(current: status.encoding))
+		case .readOnly:
+			HStack(spacing: 4) {
+				Image(systemName: "lock.fill")
+					.font(.system(size: 10))
+				Text(StatusPresentation.text(.readOnly, of: status, locale: locale) ?? "")
+			}
+			.accessibilityElement(children: .ignore)
+			.accessibilityLabel(label(.readOnly, of: status))
+		}
+	}
+
+	private func element(_ element: StatusElement, of status: StatusLine) -> some View {
+		Text(StatusPresentation.text(element, of: status, locale: locale) ?? "")
+			.accessibilityLabel(label(element, of: status))
+	}
+
+	private func label(_ element: StatusElement, of status: StatusLine) -> String {
+		StatusPresentation.accessibilityLabel(element, of: status, locale: locale) ?? ""
+	}
+}
+
+/// 14 pt of space between two status fields with a 12 pt hairline centred in it.
+private struct StatusSeparator: View {
+	var body: some View {
+		Chrome.Hairline(axis: .vertical)
+			.frame(height: 12)
+			.frame(width: 14)
+			.accessibilityHidden(true)
+	}
+}
+
+/// A borderless menu button that reads like the fields beside it, with `hoverFill` under the pointer.
+/// Its items are the menu bar's own entries; checkable ones show the current value checked.
+private struct StatusMenu: View {
+	@ObservedObject var app: AppModel
+	let title: String
+	let label: String
+	let groups: [[StatusMenuItem]]
+	@State private var isHovered = false
+
+	var body: some View {
+		Menu {
+			ForEach(Array(groups.enumerated()), id: \.offset) { index, items in
+				if index > 0 {
+					Divider()
+				}
+				ForEach(items) { item in
+					if item.isCheckable {
+						Toggle(
+							item.title,
+							isOn: Binding(
+								get: { item.isChecked },
+								set: { _ in Task { await item.run(app) } }))
+					} else {
+						Button(item.title) { Task { await item.run(app) } }
+					}
+				}
+			}
+		} label: {
+			Text(title)
+		}
+		.menuStyle(.button)
+		.buttonStyle(.plain)
+		.menuIndicator(.hidden)
+		.fixedSize()
+		.background {
+			RoundedRectangle(cornerRadius: 4)
+				.fill(isHovered ? Chrome.hoverFill : Color.clear)
+				.padding(.horizontal, -4)
+				.frame(height: 18)
+		}
+		.onHover { isHovered = $0 }
+		.accessibilityLabel(label)
 	}
 }
 

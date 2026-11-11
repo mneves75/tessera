@@ -17,9 +17,9 @@ final class AppModel: ObservableObject {
 	/// an editor.
 	let workspace: Workspace?
 
-	@Published private(set) var status = StatusLine()
+	/// Nil when no buffer is active.
+	@Published private(set) var status: StatusLine?
 	@Published private(set) var windowState = WindowState()
-	@Published private(set) var isReadOnly = false
 
 	/// Files waiting to open, in arrival order. A request that a question owns the workspace for stays
 	/// here and is retried when the gate closes, so a file handed over during a prompt is never lost
@@ -249,51 +249,39 @@ final class AppModel: ObservableObject {
 
 	// MARK: - Status bar
 
-	/// Notepad++'s status bar text for the active view: end-of-line format, encoding,
-	/// caret/selection and document size (Notepad_plus.cpp:3258-3329, 4592-4700).
+	/// The status bar's values for the active view: caret, selection, document size, end-of-line
+	/// format, encoding, language and read-only state (Notepad_plus.cpp:3258-3329, 4592-4700).
 	func refreshStatus() {
 		guard let workspace, let buffer = workspace.activeBuffer else {
-			status = StatusLine()
+			status = nil
 			windowState = WindowState()
-			isReadOnly = false
 			return
 		}
 		let editor = workspace.pane(workspace.activeView).editor
 		let caret = editor.send(Sci.SCI_GETCURRENTPOS)
-		let line = editor.send(Sci.SCI_LINEFROMPOSITION, wParam: caret) + 1
-		let column = editor.send(Sci.SCI_GETCOLUMN, wParam: caret) + 1
-		let length = editor.send(Sci.SCI_GETLENGTH)
-		let lines = editor.send(Sci.SCI_GETLINECOUNT)
-
 		let selectionStart = editor.send(Sci.SCI_GETSELECTIONSTART)
 		let selectionEnd = editor.send(Sci.SCI_GETSELECTIONEND)
-		let position: String
-		if selectionStart == selectionEnd {
-			position = "Ln: \(Self.commafy(line))    Col: \(Self.commafy(column))"
-				+ "    Pos: \(Self.commafy(caret + 1))"
-		} else {
-			let characters = editor.send(
-				Sci.SCI_COUNTCHARACTERS, wParam: selectionStart, lParam: selectionEnd)
-			let selectedLines =
-				editor.send(Sci.SCI_LINEFROMPOSITION, wParam: selectionEnd)
-				- editor.send(Sci.SCI_LINEFROMPOSITION, wParam: selectionStart) + 1
-			position = "Ln: \(Self.commafy(line))    Col: \(Self.commafy(column))"
-				+ "    Sel: \(Self.commafy(characters)) | \(Self.commafy(selectedLines))"
+		var selection: StatusLine.Selection?
+		if selectionStart != selectionEnd {
+			selection = StatusLine.Selection(
+				characters: editor.send(Sci.SCI_COUNTCHARACTERS, wParam: selectionStart, lParam: selectionEnd),
+				lines: editor.send(Sci.SCI_LINEFROMPOSITION, wParam: selectionEnd)
+					- editor.send(Sci.SCI_LINEFROMPOSITION, wParam: selectionStart) + 1)
 		}
 
 		status = StatusLine(
-			eol: buffer.eol.displayName,
-			encoding: buffer.encoding.displayName,
-			position: position,
-			size: "length: \(Self.commafy(length))    lines: \(Self.commafy(lines))")
+			languageName: buffer.languageName,
+			line: editor.send(Sci.SCI_LINEFROMPOSITION, wParam: caret) + 1,
+			column: editor.send(Sci.SCI_GETCOLUMN, wParam: caret) + 1,
+			position: caret + 1,
+			selection: selection,
+			length: editor.send(Sci.SCI_GETLENGTH),
+			lineCount: editor.send(Sci.SCI_GETLINECOUNT),
+			eol: buffer.eol,
+			encoding: buffer.encoding,
+			isReadOnly: buffer.isReadOnly)
 		windowState = WindowState(
 			title: buffer.name, representedURL: buffer.fileURL, isEdited: buffer.isDirty)
-		isReadOnly = buffer.isReadOnly
-	}
-
-	/// `commafyInt` (Notepad_plus.cpp:4592): thousands separators, as Notepad++ shows counts.
-	private static func commafy(_ value: Int) -> String {
-		value.formatted(.number.grouping(.automatic))
 	}
 
 	// MARK: - Decisions

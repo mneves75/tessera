@@ -169,6 +169,24 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   [windows-mapping.md](windows-mapping.md); Save As keeps ⇧⌘S, which macOS reserves for it, so
   Save All takes ⌥⌘S.
 
+### MAC-CHROME-3 — Status bar (M2a chrome)
+
+- Notepad++'s status bar facts (`Notepad_plus::updateStatusBar`, `Notepad_plus.cpp:3258–3329`,
+  `4592–4700`) in one 24 pt bar, leading to trailing: language; `Ln`, `Col` and, with a
+  selection, `Sel characters | lines`; `Pos`; `Length` and `Lines`; end-of-line format; encoding;
+  `Read-Only` when it applies. Numbers keep thousands separators in the system locale.
+- The end-of-line and encoding fields are menus. Their items are the Edit > EOL Conversion formats
+  and the Encoding menu's enabled *Encode in* and *Convert to* entries, built from the same lists
+  and calling the same commands as the menu bar, under the same prompt gate. Notepad++ opens the
+  same two menus from those status bar fields on a double-click or a right-click
+  (`NppNotification.cpp:982–1065`).
+- Narrow windows drop fields from the least needed: `Length`/`Lines` below 720 pt, `Pos` below
+  560 pt, then the language. Nothing overlaps.
+- To VoiceOver each field is its own element with a full label ("Line 12, column 8").
+- Tests: `StatusBarTests` (formatting, width rule, labels, the menus' items against the menu-bar
+  commands, refusal while the gate is held) and the `status-*` snapshots. Not proved: the menus'
+  pop-up role as VoiceOver announces it.
+
 ## Safety additions (owner decision, 2026-11-09)
 
 These add a prompt or a copy that Notepad++ does not have. The owner accepted them as exceptions
