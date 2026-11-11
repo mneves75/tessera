@@ -222,6 +222,41 @@ Tests, each failing first:
 
 All existing tests still pass.
 
+### K7.2 — Targeted round after the review of `9feefe4` (owner, 2026-11-11)
+
+Source: `.scratch/security-gate/2026-11-11-hardening/codex-k71-review-9feefe4.md`. The owner
+approved one more round past the two-fix rule. After one more independent review, anything still
+open is recorded as residual risk without asking again.
+
+1. **N1: bind the name.**
+   - A file binding also records the resolved final name: what `realpath` gave at load, or at the
+     last save, inside the bound folder.
+   - At Save, a resolved name different from the bound one is `fileChangedOnDisk`.
+   - The same applies to a Save As or copy destination captured when the panel returns.
+   - A symlink present at load keeps working, because its resolved name is the one recorded.
+   - Test: in the same folder, a hard link `q` to the bound file, then `p` swapped for a link to
+     `q` and restored before the comparison. Drive it through the step seam.
+2. **N2: owner-only on group refusal.**
+   - When the original's group cannot be kept (EPERM, ENOTSUP), the published mode is
+     `original & 0o700`: group and other bits are both cleared.
+   - Test: an original of 0604 publishes as 0600 on a refusal.
+3. **N3: create the missing file exclusively.**
+   - The "Create it?" route (`Workspace.swift` ~529-540) creates the file with
+     `O_CREAT | O_EXCL | O_NOFOLLOW` through the writer's folder helper, not with
+     `FileManager.createFile`.
+   - An entry that appeared during the prompt is not touched. The file is then opened as an
+     ordinary existing file, by the normal open path, so its bytes are shown and nothing is
+     truncated.
+   - Test: an entry planted between the probe and the answer survives with its bytes.
+4. **N4: volumes that ignore ownership.**
+   - Before staging, `fstatfs` on the folder descriptor. If `MNT_IGNORE_OWNERSHIP` is set (check
+     the SDK's `sys/mount.h`), the save uses the ENOTSUP path (checked `renameat`, F6's documented
+     window), because the private staging directory gives no isolation there.
+   - VIEW-EXT-1's limits say so.
+   - Test: the volume check, injected through the seam.
+
+Each test fails first. All existing tests still pass.
+
 ## Needs the owner (not in this pass)
 
 `SECURITY.md` with a contact (SEC-20); the statement on secrets (SEC-12); an incident runbook
