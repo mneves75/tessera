@@ -41,6 +41,21 @@
 			</array>
 		</dict>
 	</array>
+	<!-- A dragged tab travels as its own type, so tab drop targets never take a text drop meant for
+	     the editor (docs/specs/ui-chrome/spec.md, slice 2a). -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.mneves.tessera.tab</string>
+			<key>UTTypeDescription</key>
+			<string>Tessera tab</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

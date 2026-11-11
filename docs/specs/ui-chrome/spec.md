@@ -39,7 +39,8 @@ use. Everything else stays a literal where it is used.
 | `titleFont` | system 12 pt |
 | `statusFont` | system 11 pt, monospaced digits |
 | `hairline` | 1 px (`1 / displayScale`), `Color(nsColor: .separatorColor)` |
-| `barFill` | `Color(nsColor: .windowBackgroundColor)` |
+| `barFill` | `Color.primary.opacity(0.05)` over `Color(nsColor: .windowBackgroundColor)` |
+| `quietText` | `Color.primary.opacity(0.68)` (inactive titles and glyphs; `.secondary` measures 3.9:1 on the light bar, below WCAG 1.4.3) |
 | `hoverFill` | `Color.primary.opacity(0.06)` |
 | `edgeInset` | 12 |
 
@@ -52,23 +53,30 @@ Layout
 - Tabs are the full bar height. Width: minimum 96, maximum 220, otherwise the title's width plus
   padding. Title truncates in the middle.
 - Tab content, leading to trailing: 10 pt horizontal padding; lock glyph when read-only
-  (`lock.fill`, 10 pt, `.secondary`), 4 pt gap; title; 6 pt gap; the trailing slot.
+  (`lock.fill`, 10 pt, `quietText`), 4 pt gap; title; 6 pt gap; the trailing slot.
 - The trailing slot is 16×16 visible inside a 24×24 hit area. It shows:
-  - a close glyph (`xmark`, 9 pt, semibold, `.secondary`) when the pointer is over the tab or the
+  - a close glyph (`xmark`, 9 pt, semibold, `quietText`) when the pointer is over the tab or the
     tab is active;
-  - otherwise a filled 7 pt circle (`.secondary`) when the buffer is dirty;
+  - otherwise a filled 7 pt circle (`quietText`) when the buffer is dirty;
   - otherwise nothing (the slot keeps its width).
   The close glyph gets a 4 pt-radius `hoverFill` background while the pointer is over the slot.
 - A hairline separates neighbouring tabs, except on either side of the active tab.
-- A trailing `plus` button (12 pt, 24×24 hit area, `.secondary`) after the last tab creates a new
-  document in that view; its tooltip is "New".
+- A `plus` button (12 pt, 24×24 hit area, `quietText`, `hoverFill` at 4 pt radius under the
+  pointer) creates a new document in that view; its tooltip is "New". It follows the last tab
+  while the tabs fit and stays pinned at the bar's trailing edge when they overflow, so it is
+  always visible.
 
 States
-- Active tab in the focused view: fill `Color(nsColor: .textBackgroundColor)`, title `.primary`,
-  medium weight; no bottom hairline under it, so it joins the editor.
-- Active tab in the unfocused view: same fill, title `.secondary`, regular weight.
-- Inactive tab: no fill, title `.secondary`; `hoverFill` under the pointer.
-- No accent underline anywhere. The dirty asterisk is removed from the tab title.
+- Active tab, either view: filled with the editor's own background colour (the `Palette`
+  background today, the theme's Default Style background after Phase 3), with no bottom hairline
+  under it, so it joins the editor. `windowBackgroundColor` and `textBackgroundColor` are the same
+  colour on macOS 26, which is why the bar is tinted and the tab takes the editor's colour.
+- Active tab in the focused view: title `.primary`, medium weight, and a 2 pt accent-coloured line
+  along its top edge. The line is the only mark of which view has keyboard focus.
+- Active tab in the unfocused view: title `quietText`, regular weight, no accent line.
+- Inactive tab: no fill, title `quietText`; `hoverFill` under the pointer.
+- The lock glyph, the dirty dot and the close glyph use `quietText`.
+- No underline. The dirty asterisk is removed from the tab title.
 
 Behaviour
 - Selecting a tab scrolls it fully into view (`ScrollViewReader`).
@@ -77,6 +85,10 @@ Behaviour
 - While a tab is dragged over the bar, a 2 pt accent-coloured vertical line marks the insertion
   point. While it is dragged over the other view's editor, that editor gets an accent overlay at
   8% opacity. The `isTargeted: nil` arguments are replaced by real state.
+- A dragged tab travels as its own pasteboard type, `com.mneves.tessera.tab`, declared as an
+  exported type in `Info.plist.in`. The drop targets accept only that type. Plain text dragged
+  from the editor or from another app is therefore never taken by a tab drop target and reaches
+  Scintilla, which handles text drops itself.
 - ⌥ while dropping clones instead of moving. This is the macOS form of Notepad++'s Ctrl
   (`NppNotification.cpp:797`): record it in `03-editing.md` as an adaptation.
 
@@ -113,7 +125,7 @@ File: `Sources/Tessera/WorkspaceWindow.swift` (`StatusBar`), `Sources/Tessera/Te
 (`refreshStatus`, `StatusLine`).
 
 - Height 24, material `.bar`, hairline along the top, `edgeInset` horizontal padding, font
-  `statusFont`, colour `.secondary`. No bottom-padding workaround.
+  `statusFont`, colour `quietText`. No bottom-padding workaround.
 - `StatusLine` carries values, not formatted sentences. Fields, leading to trailing:
   1. Language name (`Normal Text`, `C++`, …). Leading-aligned.
   2. Flexible space.
@@ -137,29 +149,23 @@ and off; a test that choosing an EOL item converts the active buffer.
 
 ## Slice 2d — Editor surround
 
-Files: `Sources/Tessera/EditorPaneView.swift`, `Sources/EditorKit/Editor.swift`.
+Runs after Phase 3 (M4a). The theme files then own every colour around the text — selection,
+current line, caret, fold margin, line-number margin ([stylers.md](../../spec/02-formats/stylers.md),
+"Global styles") — so this slice sets no colour. It covers the two things the theme does not.
+
+Files: `Sources/Tessera/EditorPaneView.swift`, `Sources/EditorKit/Editor.swift`, the compat
+`ScintillaEditView` from ADR 0009.
 
 - Line-number margin width is Notepad++'s dynamic width
   (`ScintillaEditView::updateLineNumberWidth`, `ScintillaEditView.cpp:3581-3611`): 8 px plus the
   width of the digit "8" in `STYLE_LINENUMBER` times the digit count of the last visible document
-  line, with a minimum of 3 digits. It is recomputed on scroll, resize and edits that change the
-  digit count.
-- Line numbers: the margin's background equals the editor background; numbers use the palette's
-  line-number colour.
-- Fold margin and its highlight colour equal the editor background.
-- Text starts 6 px from the margin (`SCI_SETMARGINLEFT`).
-- Selection: `NSColor.selectedTextBackgroundColor` while the view has focus,
-  `NSColor.unemphasizedSelectedTextBackgroundColor` otherwise; selected text keeps its colours.
-- Current line: background at 5% of the text colour over the editor background, only in the
-  focused view.
-- Caret: 2 px wide, text colour.
-- These are applied again when the system appearance or accent colour changes.
+  line, with a minimum of 3 digits. The function joins the extract as written. It is recomputed on
+  scroll, resize and edits that change the digit count. The fixed 48 px width goes.
+- Text starts 6 px from the margin (`SCI_SETMARGINLEFT`). This is a macOS adaptation: Notepad++'s
+  default left padding is 0; record it in `12-macos-integration.md`.
 
-Phase 3 replaces the hardcoded `Palette` with Notepad++'s `GlobalStyles`; this slice only fixes
-the surround and must keep its values in one place so Phase 3 can swap the source.
-
-Acceptance: snapshots of a 5-line and a 12,000-line C++ file with a selection, focused and
-unfocused, light and dark.
+Acceptance: snapshots of a 5-line and a 12,000-line C++ file, light and dark; a test that the
+margin width follows the digit count of the last visible line.
 
 ## Slice 2e — Menus and prompts
 

@@ -80,12 +80,17 @@ public enum CloseResult: Sendable, Equatable {
 	case cancelled
 }
 
-/// A workspace command that cannot run because a question for the workspace is still open.
+/// A workspace command that cannot run: a question for the workspace is still open, or the view it
+/// targets is hidden.
 public enum WorkspaceError: Error, Equatable, LocalizedError {
 	case busy
+	case viewHidden
 
 	public var errorDescription: String? {
-		"Another question about the workspace is still open."
+		switch self {
+		case .busy: "Another question about the workspace is still open."
+		case .viewHidden: "That view is hidden."
+		}
 	}
 }
 
@@ -458,13 +463,21 @@ public final class Workspace {
 	/// (`loadBufferIntoView(id, currentView(), true)`, NppIO.cpp:2416-2424).
 	@discardableResult
 	public func newDocument() async throws -> Buffer {
+		try await newDocument(in: activeView)
+	}
+
+	/// A new untitled buffer appended to `view`, which becomes the active view: the tab bar's "+" and
+	/// a double-click on its empty part (`IDM_FILE_NEW` from the bar, TabBar.cpp:1215-1243).
+	@discardableResult
+	public func newDocument(in view: EditorViewID) async throws -> Buffer {
 		guard !isAsking else { throw WorkspaceError.busy }
+		guard isVisible(view) else { throw WorkspaceError.viewHidden }
 		let buffer = try store.newUntitledBuffer()
-		var tabs = tabs(activeView)
+		var tabs = tabs(view)
 		tabs.append(buffer.id)
-		setTabs(tabs, in: activeView)
-		store.addReference(buffer, in: activeView)
-		await activateNow(buffer.id, in: activeView)
+		setTabs(tabs, in: view)
+		store.addReference(buffer, in: view)
+		await activateNow(buffer.id, in: view)
 		return buffer
 	}
 

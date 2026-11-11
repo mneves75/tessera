@@ -121,6 +121,37 @@ BBEdit carries `com.apple.security.cs.disable-library-validation` to load third-
 modules under the hardened runtime. Tessera's plugin chapter must state the same entitlement, or
 choose out-of-process plugins instead.
 
+## Window chrome (owner decision, 2026-11-10)
+
+Notepad++ compatibility is about files and behavior, so the chrome takes the macOS form wherever
+the effect is the same. These rules cite Notepad++ only where they keep one of its behaviors. The
+exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
+
+### MAC-CHROME-1 — Tab bar (M2a chrome)
+
+- One tab bar per view, 30 pt high, tinted against the window background. The active tab takes
+  the editor's background colour and has no line under it, so it joins the editor.
+- Keyboard focus is marked on the tab bar and nowhere else: the focused view's active tab carries
+  a 2 pt accent-coloured line along its top edge and a medium-weight title.
+- A tab is 96 to 220 pt wide; a longer name is truncated in the middle. Its trailing slot shows
+  the close button under the pointer and on the active tab, a dot while the buffer has unsaved
+  changes, and nothing otherwise. A read-only buffer shows a lock before its name.
+- Selecting a tab scrolls it into view.
+- A "+" button creates a document in that view and gives it the focus; so does a double-click on
+  the empty part of the bar, as Notepad++'s tab bar sends `IDM_FILE_NEW`
+  (`WinControls/TabBar/TabBar.cpp:1215–1243`). The "+" follows the last tab while the tabs fit
+  and stays at the bar's trailing edge when they overflow.
+- A dragged tab travels as the app's own pasteboard type (`com.mneves.tessera.tab`, exported in
+  `Info.plist.in`). Tab drop targets accept nothing else, so text dragged from the editor or from
+  another app always reaches Scintilla. While a tab is over a bar, a 2 pt accent line marks where
+  it will land; move and clone follow VIEW-MOVE-1.
+- To VoiceOver a tab is one element: its name, then "edited" and "read-only" when they apply,
+  selected when active, with a "Close" action.
+- Inactive titles and glyphs keep at least 4.5:1 contrast against the bar in both appearances.
+- Tests: `TabBarTests` (slot rule, labels, insertion line against `ViewTabs.move`, new document
+  in a view, pasteboard type) and `SnapshotTests` (`six-tabs`, `overflow`, `long-name`,
+  `two-views`). Not proved: a live drag in the running app.
+
 ## Safety additions (owner decision, 2026-11-09)
 
 These add a prompt or a copy that Notepad++ does not have. The owner accepted them as exceptions

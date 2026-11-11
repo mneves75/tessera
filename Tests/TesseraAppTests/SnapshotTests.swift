@@ -88,6 +88,16 @@ struct SnapshotTests {
 			try #require(tabs.activeIndex == 29)
 		}
 		try checkChrome(shots)
+		// The bar's bottom hairline runs under every tab but the active one, which joins the editor:
+		// on the hairline's pixel row the active tab is the one wide (≥ 96 pt, a tab's minimum) run off
+		// the hairline colour. With the last tab scrolled out of view there is no such run. (The fill
+		// cannot tell: `windowBackgroundColor` and `textBackgroundColor` are the same colour here.)
+		let hairlineRow = Int(Chrome.barHeight) * Self.scale - 1
+		for (look, shot) in shots {
+			let width = shot.bitmap.pixelsWide / Self.scale
+			let run = longestNonDominantRun(shot.bitmap, pixelRow: hairlineRow)
+			#expect(run >= 96, "\(look): the widest gap in the bar's hairline is \(run) of \(width) points")
+		}
 	}
 
 	@Test func longName() async throws {
@@ -169,8 +179,10 @@ struct SnapshotTests {
 			let width = CGFloat(bitmap.pixelsWide / Self.scale)
 			let whole = Stats(bitmap, rect: CGRect(x: 0, y: 0, width: width, height: height), scale: Self.scale)
 			#expect(whole.distinctColours > 16, "\(look): \(whole.distinctColours) colours overall")
-			// Top-left origin: the tab bar is the top 27 points, the status bar the bottom ~27.
-			let tabs = Stats(bitmap, rect: CGRect(x: 0, y: 0, width: width, height: 26), scale: Self.scale)
+			// Top-left origin: the tab bar is the top `Chrome.barHeight` points, the status bar the
+			// bottom ~27.
+			let tabs = Stats(
+				bitmap, rect: CGRect(x: 0, y: 0, width: width, height: Chrome.barHeight), scale: Self.scale)
 			let status = Stats(
 				bitmap, rect: CGRect(x: 0, y: height - 24, width: width, height: 24), scale: Self.scale)
 			#expect(tabs.distinctColours > 4, "\(look): tab strip has \(tabs.distinctColours) colours")
@@ -283,6 +295,28 @@ struct SnapshotTests {
 	}
 
 	// MARK: - Pixels
+
+	/// The longest horizontal run, in points, of pixels that differ from the row's most common colour,
+	/// on one pixel row (top-left origin).
+	private func longestNonDominantRun(_ bitmap: NSBitmapImageRep, pixelRow: Int) -> Int {
+		let data = bitmap.bitmapData!
+		let bytesPerPixel = bitmap.bitsPerPixel / 8
+		let line = data + pixelRow * bitmap.bytesPerRow
+		let colours = (0..<bitmap.pixelsWide).map { x -> UInt32 in
+			let p = line + x * bytesPerPixel
+			return UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3])
+		}
+		var counts: [UInt32: Int] = [:]
+		for colour in colours { counts[colour, default: 0] += 1 }
+		guard let dominant = counts.max(by: { $0.value < $1.value })?.key else { return 0 }
+		var longest = 0
+		var current = 0
+		for colour in colours {
+			current = colour == dominant ? 0 : current + 1
+			longest = max(longest, current)
+		}
+		return longest / Self.scale
+	}
 
 	/// Colour statistics over a rectangle of the bitmap, given in top-left points.
 	struct Stats {

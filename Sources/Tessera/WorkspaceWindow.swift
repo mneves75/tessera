@@ -1,6 +1,7 @@
 import AppKit
 import EditorKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The status bar's four sections, formatted the way `Notepad_plus::updateStatusBar` and
 /// `setDisplayFormat`/`setUniModeText` format them (Notepad_plus.cpp:3258-3329, 4592-4700).
@@ -34,19 +35,26 @@ private struct WorkspaceContent: View {
 	@ObservedObject var app: AppModel
 	let workspace: Workspace
 	let colorScheme: ColorScheme
+	/// The tab being dragged, set when its drag starts, so drop targets can tell where it came from
+	/// before the drop delivers its payload.
+	@State private var draggedTab: DragPayload?
 
 	var body: some View {
 		VStack(spacing: 0) {
 			HStack(spacing: 0) {
 				// Either view can be hidden (`canHideView`): the other one then fills the window.
 				if workspace.isVisible(.main) {
-					EditorColumn(app: app, workspace: workspace, view: .main, colorScheme: colorScheme)
+					EditorColumn(
+					app: app, workspace: workspace, view: .main, colorScheme: colorScheme,
+					draggedTab: $draggedTab)
 				}
 				if workspace.isVisible(.main) && workspace.isVisible(.sub) {
 					Divider()
 				}
 				if workspace.isVisible(.sub) {
-					EditorColumn(app: app, workspace: workspace, view: .sub, colorScheme: colorScheme)
+					EditorColumn(
+					app: app, workspace: workspace, view: .sub, colorScheme: colorScheme,
+					draggedTab: $draggedTab)
 				}
 			}
 			Divider()
@@ -69,121 +77,411 @@ private struct EditorColumn: View {
 	let workspace: Workspace
 	let view: EditorViewID
 	let colorScheme: ColorScheme
+	@Binding var draggedTab: DragPayload?
+	@State private var barDropSpot: DropSpot?
+	@State private var isEditorTargeted = false
 
 	var body: some View {
 		VStack(spacing: 0) {
-			TabBar(app: app, workspace: workspace, view: view)
+			TabBar(
+				app: app, workspace: workspace, view: view, draggedTab: $draggedTab,
+				dropSpot: $barDropSpot)
 			EditorPaneView(pane: workspace.pane(view), colorScheme: colorScheme)
+				.overlay {
+					// A tab from the other view dropped here moves (or with ⌥ clones) into this view.
+					if isEditorTargeted, let draggedTab, draggedTab.view != view {
+						Color.accentColor.opacity(0.08)
+							.allowsHitTesting(false)
+					}
+				}
 				.onTapGesture {
 					workspace.activate(view: view)
 				}
 				.onDrop(
-					of: [.plainText],
+					of: BufferDropTarget.acceptedTypes,
 					delegate: BufferDropTarget(
-						target: .intoView(view), app: app, workspace: workspace, isTargeted: nil))
+						target: .intoView(view), app: app, workspace: workspace, draggedTab: $draggedTab,
+						isTargeted: $isEditorTargeted))
 		}
 		.frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
 	}
 }
 
-/// The tab bar above one view (VIEW-TAB-1): the tabs in order, the active one marked, and the
-/// `active` buffer's title shown with Notepad++'s asterisk while it is dirty.
-private struct TabBar: View {
+/// The tab bar above one view (VIEW-TAB-1): the tabs in order, the active one joined to the editor,
+/// a "+" that creates a document in this view, and the insertion line while a tab is dragged.
+struct TabBar: View {
 	@ObservedObject var app: AppModel
 	let workspace: Workspace
 	let view: EditorViewID
+	@Binding var draggedTab: DragPayload?
+	@Binding var dropSpot: DropSpot?
+	/// The scroll view's width, so the bar's empty part reaches its trailing edge.
+	@State private var visibleWidth: CGFloat = 0
+	/// The tabs' own width and the bar's: when the tabs and the "+" do not fit, the "+" is pinned at
+	/// the trailing edge outside the scroller, so it stays visible.
+	@State private var tabsWidth: CGFloat = 0
+	@State private var barWidth: CGFloat = 0
 
 	var body: some View {
 		let tabs = workspace.tabs(view)
-		let isActiveView = workspace.activeView == view && workspace.isVisible(view)
+		let count = tabs.buffers.count
+		let isFocusedView = workspace.activeView == view && workspace.isVisible(view)
+		let overflows = tabsWidth + NewDocumentButton.width > barWidth
+		let gap = dropSpot.flatMap { spot in
+			draggedTab.flatMap { dragged in
+				TabPresentation.insertionGap(
+					dragging: dragged.id, from: dragged.view, over: spot, in: view, tabs: tabs)
+			}
+		}
 		HStack(spacing: 0) {
-			ScrollView(.horizontal, showsIndicators: false) {
-				HStack(spacing: 1) {
-					ForEach(Array(tabs.buffers.enumerated()), id: \.element) { index, id in
-						if let buffer = workspace.store.buffer(id: id) {
-							TabItem(
-								title: buffer.isDirty ? "*\(buffer.name)" : buffer.name,
-								isReadOnly: buffer.isReadOnly,
-								isActive: tabs.activeIndex == index && isActiveView,
-								help: buffer.fileURL?.path ?? buffer.name,
-								onActivate: {
-									Task { await workspace.activate(id, in: view) }
-								},
-								onClose: {
-									Task { await workspace.close(id, in: view) }
-								})
-								.contextMenu {
-									TabContextMenu(
-										workspace: workspace, view: view, id: id,
-										index: index, count: tabs.buffers.count)
+			ScrollViewReader { proxy in
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 0) {
+						HStack(spacing: 0) {
+							ForEach(Array(tabs.buffers.enumerated()), id: \.element) { index, id in
+								if let buffer = workspace.store.buffer(id: id) {
+									TabItem(
+										name: buffer.name,
+										isDirty: buffer.isDirty,
+										isReadOnly: buffer.isReadOnly,
+										isActive: tabs.activeIndex == index,
+										isFocusedView: isFocusedView,
+										showsLeadingSeparator: index > 0 && tabs.activeIndex != index
+											&& tabs.activeIndex != index - 1,
+										insertionEdge: gap == index
+											? .leading : (gap == count && index == count - 1 ? .trailing : nil),
+										help: buffer.fileURL?.path ?? buffer.name,
+										onActivate: {
+											Task { await workspace.activate(id, in: view) }
+										},
+										onClose: {
+											Task { await workspace.close(id, in: view) }
+										})
+										.id(id)
+										.contextMenu {
+											TabContextMenu(
+												workspace: workspace, view: view, id: id,
+												index: index, count: count)
+										}
+										.onDrag {
+											let payload = DragPayload(view: view, id: id)
+											draggedTab = payload
+											return payload.itemProvider()
+										}
+										.onDrop(
+											of: BufferDropTarget.acceptedTypes,
+											delegate: BufferDropTarget(
+												target: .tab(view, index), app: app, workspace: workspace,
+												draggedTab: $draggedTab, isTargeted: isTargeted(.tab(index))))
 								}
-								.onDrag {
-									NSItemProvider(
-										object: DragPayload(view: view, id: id).encoded as NSString)
+							}
+						}
+						.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabsWidth = $0 }
+						if !overflows {
+							newDocumentButton
+						}
+					}
+					.frame(minWidth: overflows ? nil : visibleWidth, maxHeight: .infinity, alignment: .leading)
+					// The empty part of the bar, behind the tabs, which exists only while they fit: a
+					// double-click creates a document, and a tab dropped here goes to the end.
+					.background {
+						if !overflows {
+							Color.clear
+								.contentShape(Rectangle())
+								.onTapGesture(count: 2) {
+									Task { await Self.newDocument(in: view, of: workspace) }
 								}
 								.onDrop(
-									of: [.plainText],
+									of: BufferDropTarget.acceptedTypes,
 									delegate: BufferDropTarget(
-										target: .tab(view, index), app: app, workspace: workspace,
-										isTargeted: nil))
+										target: .intoView(view), app: app, workspace: workspace,
+										draggedTab: $draggedTab, isTargeted: isTargeted(.end)))
 						}
 					}
 				}
-				.padding(.trailing, 12)
+				.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { visibleWidth = $0 }
+				.onChange(of: tabs.activeID, initial: true) { _, active in
+					if let active {
+						proxy.scrollTo(active)
+					}
+				}
 			}
-			Spacer(minLength: 0)
+			if overflows {
+				newDocumentButton
+			}
 		}
-		.frame(height: 27)
-		.background(isActiveView ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .windowBackgroundColor))
+		.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+		.frame(height: Chrome.barHeight)
+		// Behind the tabs, so the active tab's fill covers the hairline and joins the editor.
+		.background(alignment: .bottom) {
+			ZStack(alignment: .bottom) {
+				Chrome.BarFill()
+				Chrome.Hairline(axis: .horizontal)
+			}
+		}
+		.accessibilityElement(children: .contain)
 		.accessibilityLabel("\(view == .main ? "Main" : "Sub") view tabs")
+	}
+
+	private var newDocumentButton: some View {
+		NewDocumentButton {
+			Task { await Self.newDocument(in: view, of: workspace) }
+		}
+	}
+
+	/// The "+" button and a double-click on the empty bar: a new document in this view, which takes
+	/// the focus (`IDM_FILE_NEW` from the tab bar, TabBar.cpp:1215-1243).
+	static func newDocument(in view: EditorViewID, of workspace: Workspace) async {
+		do {
+			try await workspace.newDocument(in: view)
+		} catch {
+			NSAlert(error: error).runModal()
+		}
+	}
+
+	/// One drop spot's share of `dropSpot`: an exit clears it only while it is still this spot, since
+	/// the next spot's enter can arrive first.
+	private func isTargeted(_ spot: DropSpot) -> Binding<Bool> {
+		Binding(
+			get: { dropSpot == spot },
+			set: { isOn in
+				if isOn {
+					dropSpot = spot
+				} else if dropSpot == spot {
+					dropSpot = nil
+				}
+			})
+	}
+}
+
+/// The tab bar's pure decisions, kept out of the views so they can be tested.
+enum TabPresentation {
+	/// What the tab's trailing slot shows: the close glyph under the pointer or on the active tab,
+	/// otherwise a dot for unsaved changes, otherwise nothing (the slot keeps its width).
+	static func trailingSlot(isHovered: Bool, isActive: Bool, isDirty: Bool) -> TabTrailingSlot {
+		if isHovered || isActive { return .close }
+		return isDirty ? .dirtyDot : .empty
+	}
+
+	/// VoiceOver's label for a tab: its name, then "edited" and "read-only" when they apply.
+	static func accessibilityLabel(name: String, isDirty: Bool, isReadOnly: Bool) -> String {
+		var parts = [name]
+		if isDirty { parts.append("edited") }
+		if isReadOnly { parts.append("read-only") }
+		return parts.joined(separator: ", ")
+	}
+
+	/// Where the insertion line goes while tab `id` from `source` is over `spot` in `view`: the gap
+	/// before tab `n` (`tabs.buffers.count` is after the last one), or nil when the drop would leave
+	/// the order as it is.
+	///
+	/// In the same view the drop is `ViewTabs.move`, which leaves the tab at the hovered index. From
+	/// the other view it is `moveOrClone`, which appends the tab, or only activates it when this view
+	/// already holds the buffer.
+	static func insertionGap(
+		dragging id: Buffer.ID, from source: EditorViewID, over spot: DropSpot, in view: EditorViewID,
+		tabs: ViewTabs
+	) -> Int? {
+		let count = tabs.buffers.count
+		guard source == view else {
+			return tabs.contains(id) ? nil : count
+		}
+		guard let current = tabs.index(of: id) else { return nil }
+		let landing = min(spot.destination(count: count), count - 1)
+		if landing == current { return nil }
+		return landing > current ? landing + 1 : landing
+	}
+}
+
+enum TabTrailingSlot: Equatable {
+	case close
+	case dirtyDot
+	case empty
+}
+
+/// Where a dragged tab is over a tab bar: on one tab, or on the empty part after the last one.
+enum DropSpot: Equatable {
+	case tab(Int)
+	case end
+
+	/// The index `Workspace.moveTab` is given for a drop here.
+	func destination(count: Int) -> Int {
+		switch self {
+		case let .tab(index): index
+		case .end: count
+		}
 	}
 }
 
 private struct TabItem: View {
-	let title: String
+	let name: String
+	let isDirty: Bool
 	let isReadOnly: Bool
 	let isActive: Bool
+	let isFocusedView: Bool
+	let showsLeadingSeparator: Bool
+	let insertionEdge: HorizontalEdge?
 	let help: String
 	let onActivate: () -> Void
 	let onClose: () -> Void
 
+	@State private var isHovered = false
+	@State private var isSlotHovered = false
+	@Environment(\.colorScheme) private var colorScheme
+
+	/// The active tab of the focused view; the unfocused view's active tab keeps the fill only.
+	private var isEmphasized: Bool { isActive && isFocusedView }
+
 	var body: some View {
-		HStack(spacing: 5) {
-			Text(title)
-				.font(.system(size: 11))
-				.lineLimit(1)
-				.truncationMode(.middle)
-			if isReadOnly {
-				Image(systemName: "lock.fill")
-					.font(.system(size: 8))
-					.foregroundStyle(.secondary)
-					.accessibilityLabel("read-only")
+		ClampedWidth(minimum: 96, maximum: 220) {
+			HStack(spacing: 0) {
+				if isReadOnly {
+					Image(systemName: "lock.fill")
+						.font(.system(size: 10))
+						.foregroundStyle(Chrome.quietText)
+						.padding(.trailing, 4)
+				}
+				title
+				// 6 pt to the slot's visible 16 pt, which sits centred in its 24 pt hit area; the same
+				// 4 pt comes off the trailing padding, so the glyph is 10 pt from the edge.
+				Spacer(minLength: 2)
+				trailingSlot
 			}
-			Button(action: onClose) {
-				Image(systemName: "xmark")
-					.font(.system(size: 8, weight: .bold))
-					.foregroundStyle(.secondary)
-			}
-			.buttonStyle(.plain)
-			.help("Close")
-			.accessibilityLabel("Close \(title)")
+			.padding(.leading, 10)
+			.padding(.trailing, 6)
+			.frame(height: Chrome.barHeight)
 		}
-		.padding(.horizontal, 8)
-		.frame(height: 25)
-		.background(
-			isActive
-				? Color(nsColor: .textBackgroundColor)
-				: Color(nsColor: .windowBackgroundColor))
-		.overlay(alignment: .bottom) {
+		.background {
+			// The active tab, in either view, takes the editor's own background, so it joins the editor.
 			if isActive {
+				Palette(colorScheme).backgroundColor
+			} else if isHovered {
+				Chrome.hoverFill
+			}
+		}
+		.overlay(alignment: .top) {
+			// The only mark of which view has the keyboard focus.
+			if isEmphasized {
 				Rectangle()
 					.fill(Color.accentColor)
 					.frame(height: 2)
 			}
 		}
+		.overlay(alignment: .leading) {
+			if showsLeadingSeparator {
+				Chrome.Hairline(axis: .vertical)
+			}
+		}
+		.overlay(alignment: insertionEdge == .trailing ? .trailing : .leading) {
+			if insertionEdge != nil {
+				Rectangle()
+					.fill(Color.accentColor)
+					.frame(width: 2)
+			}
+		}
 		.contentShape(Rectangle())
+		.onHover { isHovered = $0 }
 		.onTapGesture(perform: onActivate)
 		.help(help)
+		.accessibilityElement(children: .ignore)
+		.accessibilityLabel(TabPresentation.accessibilityLabel(name: name, isDirty: isDirty, isReadOnly: isReadOnly))
+		.accessibilityAddTraits(isActive ? .isSelected : [])
+		.accessibilityAction(.default, onActivate)
+		.accessibilityAction(named: "Close", onClose)
+	}
+
+	/// The title, sized by its medium-weight width so activating a tab does not move its neighbours.
+	private var title: some View {
+		ZStack(alignment: .leading) {
+			Text(name)
+				.fontWeight(.medium)
+				.hidden()
+			Text(name)
+				.fontWeight(isEmphasized ? .medium : .regular)
+				.foregroundStyle(isEmphasized ? Color.primary : Chrome.quietText)
+		}
+		.font(Chrome.titleFont)
+		.lineLimit(1)
+		.truncationMode(.middle)
+	}
+
+	@ViewBuilder private var trailingSlot: some View {
+		switch TabPresentation.trailingSlot(isHovered: isHovered, isActive: isActive, isDirty: isDirty) {
+		case .close:
+			Button(action: onClose) {
+				Image(systemName: "xmark")
+					.font(.system(size: 9, weight: .semibold))
+					.foregroundStyle(Chrome.quietText)
+					.frame(width: 16, height: 16)
+					.background(
+						RoundedRectangle(cornerRadius: 4)
+							.fill(isSlotHovered && isHovered ? Chrome.hoverFill : .clear))
+					.frame(width: 24, height: 24)
+					.contentShape(Rectangle())
+			}
+			.buttonStyle(.plain)
+			.onHover { isSlotHovered = $0 }
+			.help("Close")
+		case .dirtyDot:
+			Circle()
+				.fill(Chrome.quietText)
+				.frame(width: 7, height: 7)
+				.frame(width: 24, height: 24)
+		case .empty:
+			Color.clear
+				.frame(width: 24, height: 24)
+		}
+	}
+}
+
+/// The "+" after the last tab, or pinned at the bar's trailing edge when the tabs overflow: a new
+/// document in this view.
+private struct NewDocumentButton: View {
+	static let width: CGFloat = 24
+
+	let action: () -> Void
+	@State private var isHovered = false
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: "plus")
+				.font(.system(size: 12))
+				.foregroundStyle(Chrome.quietText)
+				.frame(width: Self.width, height: 24)
+				.background(RoundedRectangle(cornerRadius: 4).fill(isHovered ? Chrome.hoverFill : .clear))
+				.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+		.onHover { isHovered = $0 }
+		.help("New")
+		.accessibilityLabel("New")
+	}
+}
+
+extension Palette {
+	/// The editor's background as a SwiftUI colour, for chrome that joins the editor.
+	var backgroundColor: Color {
+		Color(
+			red: Double((background >> 16) & 0xFF) / 255, green: Double((background >> 8) & 0xFF) / 255,
+			blue: Double(background & 0xFF) / 255)
+	}
+}
+
+/// Lays out its one child at the child's ideal width clamped to `minimum...maximum`, so a long title
+/// truncates instead of widening the tab, and a short one still gets a tab wide enough to hit.
+private struct ClampedWidth: Layout {
+	let minimum: CGFloat
+	let maximum: CGFloat
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+		guard let child = subviews.first else { return .zero }
+		let width = min(max(child.sizeThatFits(.unspecified).width, minimum), maximum)
+		let height = child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height)).height
+		return CGSize(width: width, height: height)
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+		subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
 	}
 }
 
@@ -323,8 +621,14 @@ private final class WindowReader: NSView {
 
 // MARK: - Drag and drop
 
+extension UTType {
+	/// A dragged tab, exported in `Info.plist.in`. Its own type keeps tab drops apart from text drops,
+	/// which Scintilla handles itself.
+	static let tesseraTab = UTType(exportedAs: "com.mneves.tessera.tab", conformingTo: .data)
+}
+
 /// What a dragged tab carries: which view it came from and which buffer it is.
-private struct DragPayload {
+struct DragPayload: Equatable {
 	let view: EditorViewID
 	let id: Buffer.ID
 
@@ -345,38 +649,77 @@ private struct DragPayload {
 		self.view = view
 		self.id = id
 	}
+
+	/// The drag's item: the payload as UTF-8 data under `UTType.tesseraTab` only, visible to this
+	/// process alone.
+	func itemProvider() -> NSItemProvider {
+		let data = Data(encoded.utf8)
+		let provider = NSItemProvider()
+		provider.registerDataRepresentation(forTypeIdentifier: UTType.tesseraTab.identifier, visibility: .ownProcess) {
+			completion in
+			completion(data, nil)
+			return nil
+		}
+		return provider
+	}
 }
 
 /// Where a dragged tab is dropped: onto one tab of a view (reorder, or move/clone when it comes from
 /// the other view) or into a view's editor area (move/clone to the end).
-private struct BufferDropTarget: DropDelegate {
+struct BufferDropTarget: DropDelegate {
 	enum Target {
 		case tab(EditorViewID, Int)
 		case intoView(EditorViewID)
 	}
 
+	/// The only type a tab drop target takes.
+	static let acceptedTypes: [UTType] = [.tesseraTab]
+
 	let target: Target
 	let app: AppModel
 	let workspace: Workspace
-	var isTargeted: Binding<Bool>?
+	let draggedTab: Binding<DragPayload?>
+	let isTargeted: Binding<Bool>
+
+	/// Whether a drag carries a tab; plain text never does, whatever it spells.
+	static func accepts(_ providers: [NSItemProvider]) -> Bool {
+		providers.contains { $0.hasItemConformingToTypeIdentifier(UTType.tesseraTab.identifier) }
+	}
+
+	/// The tab a drag carries, read from its `UTType.tesseraTab` data; nil for anything else.
+	static func payload(from providers: [NSItemProvider]) async -> DragPayload? {
+		guard let provider = providers.first(where: { accepts([$0]) }) else { return nil }
+		let data: Data? = await withCheckedContinuation { continuation in
+			_ = provider.loadDataRepresentation(forTypeIdentifier: UTType.tesseraTab.identifier) { data, _ in
+				continuation.resume(returning: data)
+			}
+		}
+		return data.flatMap { DragPayload(String(decoding: $0, as: UTF8.self)) }
+	}
+
+	func validateDrop(info: DropInfo) -> Bool {
+		info.hasItemsConforming(to: Self.acceptedTypes)
+	}
 
 	func dropEntered(info: DropInfo) {
-		isTargeted?.wrappedValue = true
+		isTargeted.wrappedValue = true
 	}
 
 	func dropExited(info: DropInfo) {
-		isTargeted?.wrappedValue = false
+		isTargeted.wrappedValue = false
 	}
 
 	func performDrop(info: DropInfo) -> Bool {
-		isTargeted?.wrappedValue = false
-		guard let provider = info.itemProviders(for: [.plainText]).first else { return false }
+		isTargeted.wrappedValue = false
+		draggedTab.wrappedValue = nil
+		let providers = info.itemProviders(for: Self.acceptedTypes)
+		guard Self.accepts(providers) else { return false }
 
 		// Dropping with ⌥ clones instead of moving, as Ctrl does in Notepad++ (NppNotification.cpp:797).
 		let clones = NSEvent.modifierFlags.contains(.option)
 
 		Task { @MainActor in
-			guard let payload = DragPayload(await Self.text(from: provider)) else { return }
+			guard let payload = await Self.payload(from: providers) else { return }
 			switch target {
 			case let .tab(view, index):
 				if payload.view == view {
@@ -394,13 +737,5 @@ private struct BufferDropTarget: DropDelegate {
 			app.refresh()
 		}
 		return true
-	}
-
-	private static func text(from provider: NSItemProvider) async -> String {
-		await withCheckedContinuation { continuation in
-			provider.loadObject(ofClass: NSString.self) { object, _ in
-				continuation.resume(returning: (object as? NSString).map(String.init) ?? "")
-			}
-		}
 	}
 }
