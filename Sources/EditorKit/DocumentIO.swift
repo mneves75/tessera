@@ -41,26 +41,51 @@ public struct NodeIdentity: Equatable, Sendable {
 	}
 }
 
-/// The file a save is bound to (VIEW-EXT-1's safety addition, hardening K7, K7.1 and K7.2): the folder
-/// and the file, each a device and inode taken from the descriptors that read or wrote the bytes, and
-/// the file's resolved name in that folder; no file in a known folder (a deletion was found, or the
-/// path named nothing); or nothing known.
+/// A file's permission bits and group, taken from the same `fstat` as its identity.
+public struct FilePermissions: Equatable, Sendable {
+	/// The `0o777` bits.
+	let mode: mode_t
+	let group: gid_t
+
+	init(_ info: stat) {
+		mode = info.st_mode & 0o777
+		group = info.st_gid
+	}
+}
+
+/// The file a save is bound to (VIEW-EXT-1's safety addition, hardening K7, K7.1, K7.2 and K8): the
+/// folder and the file, each a device and inode taken from the descriptors that read or wrote the
+/// bytes, the file's resolved name in that folder and its permissions; no file in a known folder (a
+/// deletion was found, or the path named nothing); or nothing known.
 public enum FileBinding: Equatable, Sendable {
 	/// No file was read and no path was named (tests). The writer then takes whatever it finds.
 	case unknown
 	/// No file at the name. `folder` is nil when the folder could not be looked up either: any folder
-	/// found later is then a change.
-	case absent(folder: NodeIdentity?)
-	/// `name` is the final name resolution gave (a link at the path followed): another name in the
-	/// same folder, a hard link to the same file included, is not this binding (K7.2, N1).
-	case file(folder: NodeIdentity, file: NodeIdentity, name: String)
+	/// found later is then a change. `previous` holds the permissions of the file that was found
+	/// deleted, which a save recreates it with; nil for a genuinely new file, which gets
+	/// `0666 & ~umask` (K8, N6).
+	case absent(folder: NodeIdentity?, previous: FilePermissions?)
+	/// `name` is the final name resolution gave (a link at the path followed), as the file system's
+	/// bytes: another name in the same folder, a hard link to the same file included, is not this
+	/// binding (K7.2, N1), and neither is a canonically equivalent spelling with other bytes (K8, N5).
+	case file(folder: NodeIdentity, file: NodeIdentity, name: [UInt8], permissions: FilePermissions)
 
 	/// The folder the binding holds, where it holds one.
 	var folder: NodeIdentity? {
 		switch self {
 		case .unknown: nil
-		case let .absent(folder): folder
-		case let .file(folder, _, _): folder
+		case let .absent(folder, _): folder
+		case let .file(folder, _, _, _): folder
+		}
+	}
+
+	/// What the binding becomes once its file is found deleted: no file, in the same folder, to be
+	/// recreated with the permissions the file last had.
+	var deleted: FileBinding {
+		switch self {
+		case .unknown: .absent(folder: nil, previous: nil)
+		case .absent: self
+		case let .file(folder, _, _, permissions): .absent(folder: folder, previous: permissions)
 		}
 	}
 
@@ -83,11 +108,13 @@ public enum FileBinding: Equatable, Sendable {
 		var info = stat()
 		guard fstatat(folder.descriptor, folder.name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
 			guard errno == ENOENT else { throw refused(errno) }
-			return .absent(folder: folder.identity)
+			return .absent(folder: folder.identity, previous: nil)
 		}
 		// Resolution follows a link that leads somewhere; one still here leads nowhere.
 		guard info.st_mode & S_IFMT != S_IFLNK else { throw refused(ELOOP) }
-		return .file(folder: folder.identity, file: NodeIdentity(info), name: folder.name)
+		return .file(
+			folder: folder.identity, file: NodeIdentity(info), name: Array(folder.name.utf8),
+			permissions: FilePermissions(info))
 	}
 }
 
@@ -216,7 +243,9 @@ public enum DocumentIO {
 		try step?(.read)
 		return try load(
 			data: data, url: url, options: options,
-			binding: .file(folder: folder.identity, file: NodeIdentity(info), name: folder.name))
+			binding: .file(
+				folder: folder.identity, file: NodeIdentity(info), name: Array(folder.name.utf8),
+				permissions: FilePermissions(info)))
 	}
 
 	/// The same load for bytes that did not come from `url` itself: a snapshot payload restored
@@ -228,7 +257,7 @@ public enum DocumentIO {
 	) throws -> LoadedDocument {
 		try load(
 			data: data, url: url, options: options,
-			binding: (try? FileBinding.destination(url)) ?? .absent(folder: nil))
+			binding: (try? FileBinding.destination(url)) ?? .absent(folder: nil, previous: nil))
 	}
 
 	private static func load(
@@ -358,9 +387,10 @@ public enum DocumentIO {
 			throw changed
 		}
 		let name = folder.name
-		// Then the name: in the bound folder, a link put at the path for resolution to follow, then
-		// taken away, would otherwise name another hard link to the bound file (K7.2, N1).
-		if case let .file(_, _, boundName) = binding, boundName != name {
+		// Then the name, byte for byte: in the bound folder, a link put at the path for resolution to
+		// follow, then taken away, would otherwise name another hard link to the bound file (K7.2, N1),
+		// and a `String` comparison would let a canonically equivalent spelling pass (K8, N5).
+		if case let .file(_, _, boundName, _) = binding, boundName != Array(name.utf8) {
 			throw changed
 		}
 
@@ -383,7 +413,7 @@ public enum DocumentIO {
 			expected = nil
 		case (.unknown, true):
 			expected = NodeIdentity(originalInfo)
-		case let (.file(_, file, _), true) where file == NodeIdentity(originalInfo):
+		case let (.file(_, file, _, _), true) where file == NodeIdentity(originalInfo):
 			expected = file
 		default:
 			throw changed
@@ -436,9 +466,13 @@ public enum DocumentIO {
 			}
 		}
 
-		// A new file is created 0666 so the umask applies as a plain create would; the staging
-		// directory, not the mode, keeps it private until it is in place.
-		let staged = try createStagedFile(in: stage, mode: original >= 0 ? 0o600 : 0o666, path: path)
+		// A kept deletion comes back with the permissions its file last had (K8, N6).
+		let previous: FilePermissions? = if case let .absent(_, previous) = binding { previous } else { nil }
+		// A genuinely new file is created 0666 so the umask applies as a plain create would; the
+		// staging directory, not the mode, keeps it private until it is in place. Any other gets its
+		// bits by `fchmod` below, which the umask does not narrow.
+		let staged = try createStagedFile(
+			in: stage, mode: original >= 0 || previous != nil ? 0o600 : 0o666, path: path)
 		removable = staged.identity
 		defer { close(staged.descriptor) }
 		try clearInheritedACL(of: staged.descriptor, path: path)
@@ -456,6 +490,8 @@ public enum DocumentIO {
 		if original >= 0 {
 			try copyMetadata(
 				from: original, info: originalInfo, to: staged.descriptor, path: path, step: step)
+		} else if let previous {
+			try keepPermissions(previous, on: staged.descriptor, path: path, step: step)
 		}
 
 		/// The swap step's errno: the hook's stand-in when it throws one, the system call's otherwise;
@@ -517,7 +553,9 @@ public enum DocumentIO {
 		var publishedInfo = stat()
 		guard fstat(staged.descriptor, &publishedInfo) == 0 else { throw failure(errno) }
 		try step?(.written)
-		return .file(folder: folder.identity, file: NodeIdentity(publishedInfo), name: name)
+		return .file(
+			folder: folder.identity, file: NodeIdentity(publishedInfo), name: Array(name.utf8),
+			permissions: FilePermissions(publishedInfo))
 	}
 
 	/// The empty file the user agreed to create at a path that named nothing (VIEW-OPEN-1 step 2):
@@ -713,16 +751,6 @@ public enum DocumentIO {
 		func failure() -> DocumentIOError {
 			.writeFailed(path: path, reason: String(cString: strerror(errno)))
 		}
-		/// `fchown`'s result, or the hook's stand-in errno.
-		func chownGroup() throws -> Int32 {
-			do {
-				try step?(.group)
-			} catch let error as POSIXError {
-				errno = error.code.rawValue
-				return -1
-			}
-			return fchown(staged, uid_t.max, info.st_gid)
-		}
 		// ENOENT: the original has no ACL, and the staged file's is already empty.
 		if let acl = acl_get_fd_np(original, ACL_TYPE_EXTENDED) {
 			defer { acl_free(UnsafeMutableRawPointer(acl)) }
@@ -734,19 +762,7 @@ public enum DocumentIO {
 		else {
 			throw failure()
 		}
-		// The group, where the user belongs to it (a new file takes the folder's). Where it cannot be
-		// kept (EPERM: the user is not in it; ENOTSUP: the volume has no owners) the staged file keeps
-		// the folder's group, which must not gain the original group's access (K7.1, F5); nor may the
-		// original group's members, whom a group without access excluded, read it through "other" once
-		// the group is another: only the owner's bits stay (K7.2, N2).
-		var stagedInfo = stat()
-		guard fstat(staged, &stagedInfo) == 0 else { throw failure() }
-		var mode = info.st_mode & 0o777
-		if stagedInfo.st_gid != info.st_gid, try chownGroup() != 0 {
-			guard errno == EPERM || errno == ENOTSUP else { throw failure() }
-			mode &= 0o700
-		}
-		guard fchmod(staged, mode) == 0 else { throw failure() }
+		try keepPermissions(FilePermissions(info), on: staged, path: path, step: step)
 		let flags = info.st_flags & UInt32(UF_NODUMP | UF_HIDDEN)
 		guard flags == 0 || fchflags(staged, flags) == 0 else { throw failure() }
 		var list = attrlist()
@@ -754,6 +770,40 @@ public enum DocumentIO {
 		list.commonattr = attrgroup_t(ATTR_CMN_CRTIME)
 		var created = info.st_birthtimespec
 		_ = fsetattrlist(staged, &list, &created, MemoryLayout<timespec>.size, 0)
+	}
+
+	/// The group and permission bits of the file the save replaces, or of the one a kept deletion
+	/// recreates (K8, N6), onto the staged file, by `fchmod` so the umask does not narrow them.
+	///
+	/// The group is kept where the user belongs to it (a new file takes the folder's). Where it cannot
+	/// be (EPERM: the user is not in it; ENOTSUP: the volume has no owners) the staged file keeps the
+	/// folder's group, which must not gain the original group's access (K7.1, F5); nor may the
+	/// original group's members, whom a group without access excluded, read it through "other" once
+	/// the group is another: only the owner's bits stay (K7.2, N2).
+	private static func keepPermissions(
+		_ permissions: FilePermissions, on staged: Int32, path: String, step: StepHook?
+	) throws {
+		func failure() -> DocumentIOError {
+			.writeFailed(path: path, reason: String(cString: strerror(errno)))
+		}
+		/// `fchown`'s result, or the hook's stand-in errno.
+		func chownGroup() throws -> Int32 {
+			do {
+				try step?(.group)
+			} catch let error as POSIXError {
+				errno = error.code.rawValue
+				return -1
+			}
+			return fchown(staged, uid_t.max, permissions.group)
+		}
+		var stagedInfo = stat()
+		guard fstat(staged, &stagedInfo) == 0 else { throw failure() }
+		var mode = permissions.mode
+		if stagedInfo.st_gid != permissions.group, try chownGroup() != 0 {
+			guard errno == EPERM || errno == ENOTSUP else { throw failure() }
+			mode &= 0o700
+		}
+		guard fchmod(staged, mode) == 0 else { throw failure() }
 	}
 
 	/// A directory's inheritable ACL entries are copied onto every new item, and they grant access
@@ -774,8 +824,8 @@ public enum DocumentIO {
 	}
 
 	/// Writes every byte of `bytes` to `descriptor`, retrying the interrupted writes. A zero or
-	/// negative result is a failure: the caller cleans up.
-	private static func writeAll(_ bytes: Data, toDescriptor descriptor: Int32, path: String) throws {
+	/// negative result is a failure: the caller cleans up. The snapshot writer uses it too.
+	static func writeAll(_ bytes: Data, toDescriptor descriptor: Int32, path: String) throws {
 		try bytes.withUnsafeBytes { rawBuffer in
 			var offset = 0
 			while offset < rawBuffer.count {

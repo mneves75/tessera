@@ -377,6 +377,13 @@ final class AppModel: ObservableObject {
 			await workspace?.reactToChangeFoundBySave(buffer)
 			refresh()
 			return false
+		} catch let DocumentIOError.fileChangedOnDiskKeptAside(path, keptAt) {
+			// The path changed twice and a file was kept aside: the path holds another file, so the
+			// same question is asked (hardening K8, H-14); the error naming the kept file then goes to
+			// the caller's report, as every failed save's does.
+			await workspace?.reactToChangeFoundBySave(buffer)
+			refresh()
+			throw DocumentIOError.fileChangedOnDiskKeptAside(path: path, keptAt: keptAt)
 		} catch let failure as DocumentIOError {
 			switch failure {
 			case .directoryNotWritable, .notEnoughRoom, .notWritable:

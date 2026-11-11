@@ -907,4 +907,101 @@ struct SaveBindingTests {
 		#expect(try Self.read(document) == "mine\n")
 		#expect(!buffer.isDirty)
 	}
+
+	// MARK: - Hardening K8: the correction after the third verification
+
+	/// N6: a private file renamed away by someone who may rename entries in its folder, kept, then
+	/// saved, comes back with the permission bits it had, not `0666 & ~umask`: renaming a file is no
+	/// permission to read the next version of it. A group-writable file keeps its group bits too,
+	/// which a create would narrow under the usual umask 022.
+	@Test(arguments: [mode_t(0o600), mode_t(0o660)])
+	func aKeptDeletionComesBackWithItsPreviousMode(mode: mode_t) async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
+		try #require(chmod(document.path, mode) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try #require(rename(document.path, directory.appendingPathComponent("doc.aside").path) == 0)
+		#expect(buffer.checkFileState())
+		#expect(buffer.fileStatus == .deleted)
+		try Self.edit(buffer, to: "private + edit\n")
+
+		try buffer.save()
+
+		var info = stat()
+		try #require(stat(document.path, &info) == 0)
+		#expect(info.st_mode & 0o777 == mode)
+		#expect(try Self.read(document) == "private + edit\n")
+		#expect(!buffer.isDirty)
+	}
+
+	/// N6, group: a 0640 file in a group other than the folder's comes back in that group with 0640;
+	/// when the group cannot be given back (EPERM), only the owner's bits stay, as for a replaced file.
+	@Test(arguments: [false, true])
+	func aKeptDeletionComesBackInItsGroup(refused: Bool) async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
+		var folderInfo = stat()
+		try #require(stat(directory.path, &folderInfo) == 0)
+		var groups = [gid_t](repeating: 0, count: 64)
+		let groupCount = Int(getgroups(Int32(groups.count), &groups))
+		let group = try #require(groups.prefix(max(groupCount, 0)).first { $0 != folderInfo.st_gid })
+		try #require(chown(document.path, uid_t.max, group) == 0)
+		try #require(chmod(document.path, 0o640) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try #require(rename(document.path, directory.appendingPathComponent("doc.aside").path) == 0)
+		#expect(buffer.checkFileState())
+		try Self.edit(buffer, to: "private + edit\n")
+		if refused {
+			workspace.store.ioStep = { if $0 == .group { throw POSIXError(.EPERM) } }
+		}
+
+		try buffer.save()
+
+		var info = stat()
+		try #require(stat(document.path, &info) == 0)
+		#expect(info.st_mode & 0o777 == (refused ? 0o600 : 0o640))
+		#expect(info.st_gid == (refused ? folderInfo.st_gid : group))
+	}
+
+	/// N5: the bound name is compared as bytes. The file is renamed to a spelling of its name that is
+	/// canonically equivalent but differs in bytes (precomposed é to e + combining acute); a Swift
+	/// `String` comparison calls the two equal. APFS keeps the new bytes, so the save sees another
+	/// name: nothing is written.
+	@Test func aNameRespelledWithEquivalentButDifferentBytesIsAChange() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let composed = "caf\u{E9}.txt"
+		let decomposed = "cafe\u{301}.txt"
+		// Foundation decomposes every file URL's path, so the composed name is created and renamed
+		// through plain strings and POSIX; the buffer opens it through a URL, as the app does.
+		let composedPath = directory.path + "/" + composed
+		let document = URL(fileURLWithPath: composedPath)
+		let descriptor = open(composedPath, O_CREAT | O_EXCL | O_WRONLY, 0o644)
+		try #require(descriptor >= 0)
+		try #require(write(descriptor, "opened\n", 7) == 7)
+		close(descriptor)
+		// A volume that normalizes names would make this test prove nothing: it must fail loudly.
+		func listed() throws -> [[UInt8]] {
+			try FileManager.default.contentsOfDirectory(atPath: directory.path).map { Array($0.utf8) }
+		}
+		try #require(try listed() == [Array(composed.utf8)])
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		try #require(rename(composedPath, directory.path + "/" + decomposed) == 0)
+		try #require(try listed() == [Array(decomposed.utf8)])
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "opened\n")
+		#expect(buffer.isDirty)
+	}
 }

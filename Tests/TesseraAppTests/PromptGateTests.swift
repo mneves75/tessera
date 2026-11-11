@@ -198,6 +198,69 @@ struct PromptGateTests {
 		#expect(!workspace.isAsking)
 	}
 
+	/// Hardening K8, H-14: a save whose undone swap took out a file that is not its own (the path
+	/// changed twice) keeps that file aside and names it. The path holds another file now, so the
+	/// user is asked VIEW-EXT-1's question inside the save's gate, as for any change a save finds,
+	/// and the error naming the kept file still reaches the error report.
+	@Test func aSaveThatKeepsAFileAsideAlsoAsksTheReloadQuestion() async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try write("opened\n", to: "bound.txt", in: directory)
+		let aside = directory.appendingPathComponent("bound.aside")
+		let mineAside = directory.appendingPathComponent("mine.aside")
+
+		let box = ModelBox()
+		var reloadAsks: [Bool] = []
+		var errors: [Error] = []
+		let decisions = WorkspaceDecisions(
+			saveBeforeClose: { _ in .discard },
+			saveBeforeCloseMany: { _, _ in .discard },
+			save: { [weak box] buffer in try await box?.app?.save(buffer) ?? false },
+			reloadModified: { [weak box] _ in
+				reloadAsks.append(box?.workspace?.isAsking ?? false)
+				return false
+			},
+			keepDeletedFile: { _ in true },
+			createMissingFile: { _ in false },
+			reportError: { errors.append($0) })
+		let app = AppModel(
+			decisions: decisions, panels: cancellingPanels(PanelLog()) {},
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		box.app = app
+		let workspace = try #require(app.workspace)
+		box.workspace = workspace
+
+		let buffer = try #require(await workspace.open(url: document))
+		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
+		workspace.store.ioStep = { step in
+			switch step {
+			case .swap:
+				try #require(rename(document.path, aside.path) == 0)
+				let racer = try self.write("theirs\n", to: "racer.new", in: directory)
+				try #require(rename(racer.path, document.path) == 0)
+			case .undoing:
+				try #require(rename(document.path, mineAside.path) == 0)
+				try #require(rename(aside.path, document.path) == 0)
+			default:
+				break
+			}
+		}
+
+		#expect(await workspace.saveActive() == false)
+
+		#expect(reloadAsks == [true])
+		#expect(errors.count == 1)
+		guard case let .fileChangedOnDiskKeptAside(path, keptAt)? = errors.first as? DocumentIOError else {
+			Issue.record("expected the kept-aside error, got \(errors)")
+			return
+		}
+		#expect(path == document.path)
+		#expect(try Data(contentsOf: URL(fileURLWithPath: keptAt)) == Data("opened\n".utf8))
+		#expect(try Data(contentsOf: document) == Data("theirs\n".utf8))
+		#expect(buffer.isDirty)
+		#expect(!workspace.isAsking)
+	}
+
 	/// Hardening K7, finding 5: the destination the Save As and Save a Copy As panels approved is
 	/// bound when the panel returns. A racer who renames another file over it before the write gets
 	/// their file back untouched, and the app reports a failed save without asking anything.

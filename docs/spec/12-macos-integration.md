@@ -121,6 +121,50 @@ BBEdit carries `com.apple.security.cs.disable-library-validation` to load third-
 modules under the hardened runtime. Tessera's plugin chapter must state the same entitlement, or
 choose out-of-process plugins instead.
 
+### MAC-REST-1 — Document text the app keeps at rest (hardening K8, SEC-16)
+
+No BBEdit counterpart was read for this rule; it answers the security gate's SEC-16.
+
+- The folder that holds document text, `<settings>/backup/` (snapshot payloads), is exactly 0700,
+  and every file in it (payloads, their reservations, their temporary files while they hold the
+  bytes) exactly 0600, whatever the umask and whatever mode an earlier run left the folder with.
+- A document save stages its bytes in a 0700 directory as a 0600 file (ENC-EX-3), then publishes
+  them with the replaced file's permissions, a kept deletion with its previous ones (VIEW-EXT-1),
+  and a genuinely new document with `0666 & ~umask`, as any program creating a file.
+- Everything else follows the umask: the settings folder, `session.xml`, its `.tmp.*` while it is
+  written, `session.xml.inCaseOfCorruption.bak`, `session.xml.fail2Load` and the `launching`
+  marker. They hold paths, positions and settings, not document text. The production settings
+  folder is under `~/Library`, which macOS creates 0700.
+- Permissions are access control, not encryption. Encryption at rest is the volume's (FileVault);
+  whether that satisfies SEC-16 for user-managed storage is the owner's record to make, not this
+  rule's.
+
+The files and folders the app creates, by `lstat` under umask 022 (2026-11-11, a temporary probe
+over a test settings folder and document folder; the payload's `.tmp.*` mode read at its sync).
+Rows marked "source" were read from the code, not measured:
+
+| Created | Holds | Before K8 | Now |
+|---|---|---|---|
+| settings folder | the rest | 0755 | 0755 |
+| `backup/` | payloads | 0755 | 0700 |
+| `backup/<payload>` | document text | 0600 | 0600 |
+| `backup/<payload>.tmp.<uuid>` | document text | 0644 | 0600 |
+| Foundation's own intermediate file for `Data.write(.atomic)` (source) | document text | 0644 | none: no longer used |
+| a payload published with no reservation | document text | 0644 | 0600 |
+| `session.xml`, its `.bak` | paths, positions | 0644 | 0644 |
+| `session.xml.tmp.<hex>` (source: `NppSession.cpp` creates it with the existing file's mode, else 0644 narrowed by the umask) | paths, positions | 0644 | 0644 |
+| `session.xml.fail2Load` (source: a move, keeps the mode) | paths, positions | 0644 | 0644 |
+| `launching` | nothing | 0644 | 0644 |
+| `<folder>/.tessera-<uuid>/` | document text, during a save | 0700 | 0700 |
+| `<folder>/.tessera-<uuid>/doc` | document text, during a save | 0600, or 0644 for a kept deletion | 0600 |
+| a kept deletion of a 0600 document | document text | 0644 | 0600 |
+| Save As onto no file, "Create it?" | document text | 0644 | 0644 |
+
+Fixture: `SessionFileTests.snapshotTextIsPrivateAtRestWhateverTheFolderWasBefore` (a `backup/`
+left 0755 comes back 0700; the temporary file at its sync, the payload and an unreserved payload
+are 0600); `SessionFileTests.aBackupFolderRemovedMidSessionComesBackPrivate`;
+`SaveBindingTests.aKeptDeletionComesBackWithItsPreviousMode` and `aKeptDeletionComesBackInItsGroup`.
+
 ## Window chrome (owner decision, 2026-11-10)
 
 Notepad++ compatibility is about files and behavior, so the chrome takes the macOS form wherever

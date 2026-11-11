@@ -9,7 +9,8 @@ unverified until its fixture exists ([14-conformance.md](../14-conformance.md)).
 
 `<settings>/session.xml`, never moved to the cloud folder. A named session saved through File >
 Save Session uses the same schema at a user-chosen path. Snapshot payloads live in
-`<settings>/backup/`.
+`<settings>/backup/`, which Tessera keeps 0700 with every file in it 0600 (MAC-REST-1 in
+[12-macos-integration.md](../12-macos-integration.md)).
 
 ## Schema (as v8.9.9 writes it)
 

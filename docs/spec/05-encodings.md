@@ -134,7 +134,9 @@ place. Tessera never does:
 5. Swap it in with `renameatx_np(RENAME_SWAP)` and remove the old file and the staging directory;
    an entry there that is not the save's own is never removed (VIEW-EXT-1).
    A new file is renamed in with `RENAME_EXCL` and gets mode `0666 & ~umask`; created inside the
-   staging directory, it does not take the folder's inheritable ACL entries. A volume that has
+   staging directory, it does not take the folder's inheritable ACL entries. A kept deletion goes
+   in the same way but gets, as in step 4, the group and permission bits of the file the buffer
+   last read or wrote (VIEW-EXT-1, hardening K8 N6). A volume that has
    neither rename (FAT, ExFAT), or that ignores ownership (`MNT_IGNORE_OWNERSHIP`, where the
    staging directory keeps nobody out), gets a checked `renameat` instead (VIEW-EXT-1's limits).
 6. If the folder does not accept the staging directory, the save fails with a typed error, the

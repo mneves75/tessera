@@ -575,6 +575,63 @@ struct SessionFileTests {
 		try custom.createIfNeeded()
 		#expect(FileManager.default.fileExists(atPath: custom.backupDirectory.path))
 	}
+
+	private static func mode(_ path: String) throws -> mode_t {
+		var info = stat()
+		try #require(lstat(path, &info) == 0)
+		return info.st_mode & 0o7777
+	}
+
+	/// SEC-16 (hardening K8): the folder that holds document text, `backup/`, is 0700 and every file
+	/// in it 0600, whatever the umask and whatever mode an earlier run left the folder with: the
+	/// payload, its temporary file while it holds the bytes, and a payload published where no
+	/// reservation was.
+	@Test func snapshotTextIsPrivateAtRestWhateverTheFolderWasBefore() async throws {
+		let fixture = try SessionFixture()
+		let backup = fixture.directory.backupDirectory
+		try #require(chmod(backup.path, 0o755) == 0)
+		let controller = fixture.controller()
+		#expect(try Self.mode(backup.path) == 0o700)
+
+		var stagedModes: [mode_t] = []
+		controller.snapshots.syncFile = { file in
+			stagedModes.append(try Self.mode(file.path))
+			try SnapshotStore.fsyncFile(file)
+		}
+		let buffer = try await fixture.open("doc.txt")
+		try fixture.edit(buffer, "secret\n")
+		_ = try controller.snapshot(buffer, of: fixture.workspace)
+
+		let payload = try #require(buffer.backupFilePath)
+		#expect(stagedModes == [0o600])
+		#expect(try Self.mode(payload) == 0o600)
+
+		let unreserved = backup.appendingPathComponent("unreserved.txt@2026-01-01_000000")
+		try SnapshotStore.writeAtomically(Data("secret\n".utf8), to: unreserved)
+		#expect(try Self.mode(unreserved.path) == 0o600)
+		#expect(try Self.mode(backup.path) == 0o700)
+	}
+
+	/// A buffer that already has a payload path keeps snapshotting when `backup/` is gone mid-session:
+	/// the folder comes back, 0700, and the payload 0600.
+	@Test func aBackupFolderRemovedMidSessionComesBackPrivate() async throws {
+		let fixture = try SessionFixture()
+		let backup = fixture.directory.backupDirectory
+		let controller = fixture.controller()
+		let buffer = try await fixture.open("doc.txt")
+		try fixture.edit(buffer, "first\n")
+		_ = try controller.snapshot(buffer, of: fixture.workspace)
+		let payload = try #require(buffer.backupFilePath)
+		try FileManager.default.removeItem(at: backup)
+
+		try fixture.edit(buffer, "second\n")
+		_ = try controller.snapshot(buffer, of: fixture.workspace)
+
+		#expect(buffer.backupFilePath == payload)
+		#expect(try Data(contentsOf: URL(fileURLWithPath: payload)) == Data("second\n".utf8))
+		#expect(try Self.mode(payload) == 0o600)
+		#expect(try Self.mode(backup.path) == 0o700)
+	}
 }
 
 /// A small counter a `@Sendable` closure can consume.

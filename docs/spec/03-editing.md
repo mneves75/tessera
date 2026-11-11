@@ -156,8 +156,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
   with `O_NOFOLLOW_ANY` (a link put anywhere in the resolved path fails the open). Its device and
   inode must be the bound folder's before anything else, so a hard link to the bound file in
   another folder swapped in for this one is refused; then the resolved name must be the bound
-  name, so a link put at the path to a hard link of the bound file in the same folder, and taken
-  away once resolution named it, is refused too. Everything after goes through that
+  name, byte for byte, so a link put at the path to a hard link of the bound file in the same
+  folder, and taken away once resolution named it, is refused too, and so is a canonically
+  equivalent spelling of the name stored with other bytes (hardening K8, N5). Everything after goes through that
   descriptor. The entry at the name is opened without following links. A different folder, a
   different file, no file where one was recorded, or a file where a deletion was recorded
   (VIEW-EXT-1's "file back"), is an external change: nothing is written, the buffer
@@ -177,9 +178,16 @@ whatever the path names at save time): Save stays bound to the file that was ope
   untouched, and the save fails as above. The undo exchanges whatever is at the name by then, so
   it counts as done only when the save's own file comes back; otherwise the file it took out stays
   in the staging directory, which is kept, and the error names that path so the user can recover
-  it. Cleanup removes an entry from the staging directory only when it is the one the save expects
-  there (its own file, or the bound original after a verified swap). A new file (or a kept
-  deletion) goes in with `RENAME_EXCL`, so an entry that appeared is a change.
+  it; the path then holds another file, so the question above is asked too, inside the save's
+  gate, and the error is reported (hardening K8, H-14). Cleanup removes an entry from the staging
+  directory only when it is the one the save expects there (its own file, or the bound original
+  after a verified swap). A new file (or a kept deletion) goes in with `RENAME_EXCL`, so an entry
+  that appeared is a change.
+- A kept deletion is recreated with the permission bits and group of the file the buffer last read
+  or wrote, taken from the same descriptor `fstat` as its identity (where the group cannot be kept,
+  only the owner's bits stay, as ENC-EX-3 step 4 says); only a genuinely new file gets
+  `0666 & ~umask`. Renaming a private file away is no permission to read its next version
+  (hardening K8, N6).
 - Save As and Save a Copy As bind the destination the moment the panel returns: the file the path
   names then (a link there is followed, as Save follows one), its resolved name and its real
   folder, or no file in that folder. Only "no such file" at the name reads as no file: a destination that cannot be
@@ -207,13 +215,14 @@ whatever the path names at save time): Save stays bound to the file that was ope
     Only empty directories are at stake.
   - A racer running as the same user can do anything the user can, the staging directory included;
     the staging directory's protection is against other users.
-  - The bound name is compared as a Swift string, which treats canonically equivalent Unicode
-    spellings as equal. On a file system that stores two such spellings as distinct entries (a
-    non-normalizing network mount; not APFS), a hard-link alias under the other spelling passes the
-    check. Comparing the bytes would close it.
-  - A kept deletion is recreated as a new file (mode 0666 narrowed by the umask, no ACL), so a
-    document that was private before someone renamed it away comes back with default permissions.
-    Recreating with the previous mode would close it.
+  - A kept deletion comes back with its previous permission bits and group, but not its ACL,
+    extended attributes or flags, which are not kept from the deleted file: an ACL entry that
+    granted or denied access beside the mode is not restored. (Added by K8; not part of the
+    acceptance below.)
+  - The name a save binds after creating a file (a kept deletion, Save As onto no file) is the one
+    it gave; a volume that stores names in another normalization (HFS+) answers the next
+    resolution with the stored bytes, so the first Save after that may ask VIEW-EXT-1's question
+    once, spuriously. (Added by K8 with the byte comparison; not part of the acceptance below.)
   - These limits were accepted as residual risk for 0.2.0 by the owner on 2026-11-11, after the
     final review of `49d0c25`
     (`.scratch/security-gate/2026-11-11-hardening/codex-k72-review-49d0c25.md`).

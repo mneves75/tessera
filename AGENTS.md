@@ -22,7 +22,8 @@ the product, not a legacy concern.
 ## Commands
 
 ```bash
-./init.sh [--app] [--fuzz N]           # every check below in one run; results in tests.json; progress in progress.md
+./init.sh [--app] [--fuzz N] [--json PATH] [--print-plan]  # every check below in one run; results in tests.json; progress in progress.md
+TESSERA_BUILD_ROOT=<dir> TESSERA_SWIFTPM_NO_SANDBOX=1 ./init.sh  # same, every path under <dir> (for a sandboxed verifier; --app refused)
 swift build --scratch-path ~/Library/Developer/Tessera/build
 swift test  --scratch-path ~/Library/Developer/Tessera/test-build
 TESSERA_SNAPSHOT_DIR=<dir> swift test --scratch-path ~/Library/Developer/Tessera/test-build --filter SnapshotTests  # window PNGs, light and dark

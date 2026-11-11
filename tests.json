@@ -1,18 +1,15 @@
 {
-  "commit": "0ffe9d93f6e2b8bfbad4cde82c653fa74ac878d0",
-  "dirtyTree": false,
-  "ranAt": "2026-11-11T19:47:14Z",
+  "commit": "76b6e520ebdf2765185432b1261e263383a5c1ce",
+  "dirtyTree": true,
+  "ranAt": "2026-11-11T21:20:27Z",
   "checks": [
-    {"name":"build","status":"pass","seconds":77,"last":"Build complete! (73,31 seg)"},
-    {"name":"test","status":"pass","seconds":178,"last":"✔ Test run with 363 tests in 24 suites passed after 22.237 seconds."},
-    {"name":"release-build","status":"pass","seconds":63,"last":"Build complete! (60,74 seg)"},
+    {"name":"build","status":"pass","seconds":29,"last":"Build complete! (27,97 seg)"},
+    {"name":"test","status":"pass","seconds":112,"last":"✔ Test run with 371 tests in 24 suites passed after 20.013 seconds."},
+    {"name":"release-build","status":"pass","seconds":43,"last":"Build complete! (40,08 seg)"},
     {"name":"engine-lock","status":"pass","seconds":0,"last":"NppEngine vendored files pristine"},
     {"name":"core-lock","status":"pass","seconds":0,"last":"NppCore vendored files pristine"},
     {"name":"language-menu","status":"pass","seconds":1,"last":"gen-language-menu: 98 commands, header is current"},
     {"name":"sign-args","status":"pass","seconds":0,"last":"-"},
-    {"name":"diff-check","status":"pass","seconds":0,"last":""},
-    {"name":"install","status":"pass","seconds":6,"last":"/Users/mneves/Applications/Tessera.app"},
-    {"name":"launch-window","status":"pass","seconds":8,"last":"PASS  open -g -n, with a file: 1 workspace window"},
-    {"name":"fuzz","status":"pass","seconds":217,"last":"fuzz: lexers clean (exit 0)"}
+    {"name":"diff-check","status":"pass","seconds":0,"last":""}
   ]
 }

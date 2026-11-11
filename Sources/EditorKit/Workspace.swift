@@ -1109,8 +1109,9 @@ public final class Workspace {
 		return ids
 	}
 
-	/// A Save that found its file replaced (`DocumentIOError.fileChangedOnDisk`) asks VIEW-EXT-1's question
-	/// for the status the save recorded, as the activation check would.
+	/// A Save that found its file replaced (`DocumentIOError.fileChangedOnDisk`, or
+	/// `.fileChangedOnDiskKeptAside` when it also kept a file aside) asks VIEW-EXT-1's question for the
+	/// status the save recorded, as the activation check would.
 	///
 	/// Not gated by `isAsking`: the save that found the change already holds the gate, and the question
 	/// nests inside it.

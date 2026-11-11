@@ -525,8 +525,9 @@ public final class Buffer: Identifiable {
 			isMarkedDirty = true
 			diskModificationDate = nil
 			sessionFileTime = 0
-			// No file, in the folder the buffer was bound to: the save writes there or nowhere (K7.1).
-			fileBinding = .absent(folder: fileBinding.folder)
+			// No file, in the folder the buffer was bound to: the save writes there or nowhere (K7.1),
+			// and recreates the file with the permissions it last had (K8, N6).
+			fileBinding = fileBinding.deleted
 			store.notifyChange()
 			return true
 		}

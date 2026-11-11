@@ -33,10 +33,14 @@ public struct SettingsDirectory: Sendable, Equatable {
 	/// MAC-LAUNCH-1's marker: present while a launch is in progress.
 	public var launchingMarker: URL { url.appendingPathComponent("launching") }
 
-	/// Creates the settings folder and its `backup/` folder, on demand.
+	/// Creates the settings folder and its `backup/` folder, on demand. `backup/` holds document text,
+	/// so it is made exactly 0700 whatever the umask, and whatever mode an earlier run left it with
+	/// (SEC-16, MAC-REST-1 in 12-macos-integration.md).
 	public func createIfNeeded() throws {
 		try FileManager.default.createDirectory(
 			at: backupDirectory, withIntermediateDirectories: true)
+		try FileManager.default.setAttributes(
+			[.posixPermissions: 0o700], ofItemAtPath: backupDirectory.path)
 	}
 }
 
@@ -295,6 +299,8 @@ public final class SnapshotStore {
 	public init(directory: SettingsDirectory) {
 		self.directory = directory
 		writeBytes = { [unowned self] data, url in
+			// A `backup/` removed while a buffer keeps its payload path comes back, 0700.
+			try self.directory.createIfNeeded()
 			try SnapshotStore.writeAtomically(data, to: url, sync: self.syncFile)
 		}
 	}
@@ -334,13 +340,17 @@ public final class SnapshotStore {
 		throw SessionStoreError.writeFailed("No free snapshot name for “\(buffer.name)”.")
 	}
 
-	/// Creates `url` if and only if nothing is there, and never follows a link at that path.
+	/// Creates `url` if and only if nothing is there, never following a link at that path, exactly
+	/// 0600 whatever the umask.
 	private func reserveExclusively(_ url: URL) -> Bool {
-		try? FileManager.default.createDirectory(
-			at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-		let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+		try? directory.createIfNeeded()
+		let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
 		guard descriptor >= 0 else { return false }
-		close(descriptor)
+		defer { close(descriptor) }
+		guard fchmod(descriptor, 0o600) == 0 else {
+			Darwin.unlink(url.path)
+			return false
+		}
 		return true
 	}
 
@@ -387,20 +397,34 @@ public final class SnapshotStore {
 	/// Writes beside the target, syncs, and renames, so a payload is never half written and survives a
 	/// power loss once it is in place.
 	///
-	/// The temporary name is random and is never reused, so a file planted at a predictable name can
-	/// neither be followed nor truncated. The target may already exist: SES-EX-1 reserves the path
-	/// first (mode 0600), and the bytes then replace the reservation, keeping its mode. A symbolic link
-	/// at the target is not followed: the replacement refuses it. The temporary file is synced with
-	/// `sync` before the move, as DocumentIO's writer syncs before its rename; a failed sync removes it.
+	/// The temporary name is random and is never reused, and the temporary file is created exclusively
+	/// without following a link, so a file planted at a predictable name can neither be followed nor
+	/// truncated. It holds document text, so it is exactly 0600 whatever the umask (SEC-16). The
+	/// target may already exist: SES-EX-1 reserves the path first (mode 0600), and the bytes then
+	/// replace the reservation, keeping its mode. A symbolic link at the target is not followed: the
+	/// replacement refuses it. The temporary file is synced with `sync` before the move, as
+	/// DocumentIO's writer syncs before its rename; any failure removes it.
 	@MainActor
 	public static func writeAtomically(
 		_ data: Data, to url: URL, sync: @MainActor (URL) throws -> Void = SnapshotStore.fsyncFile
 	) throws {
-		try FileManager.default.createDirectory(
-			at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 		let temporary = url.deletingLastPathComponent().appendingPathComponent(
 			"\(url.lastPathComponent).tmp.\(UUID().uuidString)")
-		try data.write(to: temporary, options: .atomic)
+		let descriptor = open(
+			temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+		guard descriptor >= 0 else {
+			throw SessionStoreError.writeFailed(String(cString: strerror(errno)))
+		}
+		do {
+			defer { close(descriptor) }
+			guard fchmod(descriptor, 0o600) == 0 else {
+				throw SessionStoreError.writeFailed(String(cString: strerror(errno)))
+			}
+			try DocumentIO.writeAll(data, toDescriptor: descriptor, path: temporary.path)
+		} catch {
+			try? FileManager.default.removeItem(at: temporary)
+			throw error
+		}
 		do {
 			try sync(temporary)
 			if FileManager.default.fileExists(atPath: url.path) {
