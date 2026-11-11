@@ -467,17 +467,26 @@ public final class Buffer: Identifiable {
 		guard let url = fileURL else { throw BufferError.untitledHasNoFile }
 		guard !isReadOnly else { throw BufferError.readOnly }
 		try requireBoundFile(at: url)
-		try save(to: url)
+		// The same check again right before the write, so a change made while the temporary file was
+		// written is still found.
+		try save(to: url, replace: nil, beforeWriting: { try self.requireBoundFile(at: url) })
 	}
 
 	/// VIEW-EXT-1's safety addition: Save writes only to the file the buffer was bound to. A path that
 	/// now resolves to another device or inode, to nothing where a file was recorded, or to a file
 	/// where a deletion was recorded, is an external change: the status is recorded as the activation
 	/// check would record it (a deletion binds the buffer to "absent", a replacement does not move
-	/// the binding) and nothing is written.
+	/// the binding) and nothing is written. Where a deletion was recorded, any directory entry at the
+	/// path counts as a file, a dangling symbolic link included: `stat` follows the link and reads
+	/// absent, `lstat` sees the entry.
 	private func requireBoundFile(at url: URL) throws {
 		let identity = store.fileProbe.identity(url)
+		var entry = stat()
 		switch (fileBinding, identity.binding) {
+		case (.absent, .absent) where lstat(url.path, &entry) == 0:
+			_ = checkFileState()
+			fileStatus = .modified
+			store.notifyChange()
 		case (.unknown, _), (_, .unknown), (.absent, .absent):
 			return
 		case let (.file(bound), .file(current)) where bound == current:
@@ -497,14 +506,18 @@ public final class Buffer: Identifiable {
 		try save(to: url, replace: nil)
 	}
 
-	/// `replace` exists for the test that has to reach the replacement's failure path.
-	func save(to url: URL, replace: DocumentIO.ReplaceOperation?) throws {
+	/// `replace` exists for the test that has to reach the replacement's failure path;
+	/// `beforeWriting` is Save's binding check, run again by the write just before the file changes.
+	func save(
+		to url: URL, replace: DocumentIO.ReplaceOperation?,
+		beforeWriting: (() throws -> Void)? = nil
+	) throws {
 		// A failed save leaves the original untouched and the buffer dirty: the error is thrown
 		// before any state changes.
 		let documentBytes = editor.text
 		try DocumentIO.save(
 			documentBytes: documentBytes, uniMode: encoding.uniMode, codePage: encoding.codePage,
-			to: url, replace: replace)
+			to: url, replace: replace, beforeWriting: beforeWriting)
 
 		fileURL = url
 		name = url.lastPathComponent

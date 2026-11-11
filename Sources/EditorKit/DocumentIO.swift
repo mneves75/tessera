@@ -128,12 +128,15 @@ public enum DocumentIO {
 	/// the target with `O_CREAT | O_EXCL`, fsyncs it, and only then swaps it in with
 	/// `replaceItemAt`, which keeps the original's permissions, extended attributes and creation
 	/// date. A symlink is resolved so the target is replaced and the link survives.
+	///
+	/// `beforeWriting` runs after the temporary file is written and immediately before the target is
+	/// replaced or created; an error it throws stops the save with nothing changed (VIEW-EXT-1).
 	public static func save(
 		documentBytes: Data, uniMode: UniMode, codePage: Int, to url: URL,
-		replace: ReplaceOperation? = nil
+		replace: ReplaceOperation? = nil, beforeWriting: (() throws -> Void)? = nil
 	) throws {
 		let bytes = try fileBytes(documentBytes: documentBytes, uniMode: uniMode, codePage: codePage)
-		try writeAtomically(bytes, to: url, replace: replace)
+		try writeAtomically(bytes, to: url, replace: replace, beforeWriting: beforeWriting)
 	}
 
 	/// What the volume says about free space. `unknown` means it did not answer, and then there is
@@ -161,7 +164,7 @@ public enum DocumentIO {
 	/// testable; the app leaves them nil and the volume answers.
 	public static func writeAtomically(
 		_ bytes: Data, to url: URL, freeSpace: FreeSpace? = nil,
-		replace: ReplaceOperation? = nil
+		replace: ReplaceOperation? = nil, beforeWriting: (() throws -> Void)? = nil
 	) throws {
 		let fileManager = FileManager.default
 		// The link itself is never written: its target is, so a symlinked file keeps its link.
@@ -195,6 +198,12 @@ public enum DocumentIO {
 			// the save path never reopens a path for writing.
 			let temporary = try writeTemporaryFile(bytes, in: directory)
 			do {
+				try beforeWriting?()
+			} catch {
+				try? fileManager.removeItem(at: temporary)
+				throw error
+			}
+			do {
 				if let replace {
 					try replace(target, temporary)
 				} else {
@@ -209,6 +218,7 @@ public enum DocumentIO {
 					path: target.path, reason: (error as NSError).localizedDescription)
 			}
 		} else {
+			try beforeWriting?()
 			try writeNewFile(bytes, to: target)
 		}
 	}

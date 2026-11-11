@@ -98,6 +98,93 @@ struct SaveBindingTests {
 		#expect(buffer.fileStatus == .modified)
 	}
 
+	/// A kept deletion, then a *dangling* link planted where the file was. `stat` follows the link and
+	/// finds nothing, so the path still reads absent; the entry itself is the change, and the link's
+	/// target is never created.
+	@Test func aDanglingSymlinkPlantedAfterAKeptDeletionCreatesNothing() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let planted = directory.appendingPathComponent("planted.txt")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try FileManager.default.removeItem(at: document)
+		#expect(buffer.checkFileState())
+		#expect(buffer.fileStatus == .deleted)
+		try FileManager.default.createSymbolicLink(at: document, withDestinationURL: planted)
+
+		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(!FileManager.default.fileExists(atPath: planted.path))
+		#expect(buffer.isDirty)
+		#expect(buffer.fileStatus == .modified)
+	}
+
+	// MARK: - A change between Save's check and the write
+
+	/// A probe that runs `change` at the start of its second question: Save's first check is
+	/// answered before the change, and the check the write runs sees it. It stands in for another
+	/// program that acts while the temporary file is written.
+	private static func probeChangingBeforeTheSecondCheck(
+		_ change: @escaping () throws -> Void
+	) -> FileProbe {
+		var calls = 0
+		return FileProbe(
+			identity: { url in
+				calls += 1
+				if calls == 2 {
+					try? change()
+				}
+				return FileIdentity.system(of: url)
+			},
+			isDirectory: FileProbe.system.isDirectory)
+	}
+
+	@Test func aReplacementBetweenTheCheckAndTheWriteIsNotWrittenOver() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("one\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.fileProbe = Self.probeChangingBeforeTheSecondCheck {
+			let fresh = try TestSupport.write("theirs\n", to: "doc.txt.new", in: directory)
+			guard rename(fresh.path, document.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+		}
+
+		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(buffer.isDirty)
+		#expect(buffer.fileStatus == .modified)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
+	}
+
+	@Test func aFileCreatedBetweenTheCheckAndTheWriteOfAKeptDeletionIsNotWrittenOver() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("one\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try FileManager.default.removeItem(at: document)
+		#expect(buffer.checkFileState())
+		workspace.store.fileProbe = Self.probeChangingBeforeTheSecondCheck {
+			try TestSupport.write("theirs\n", to: "doc.txt", in: directory)
+		}
+
+		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(buffer.isDirty)
+		#expect(buffer.fileStatus == .modified)
+	}
+
 	// MARK: - What must keep working
 
 	@Test func aSymlinkThatWasThereAtOpenStillReachesItsTarget() async throws {

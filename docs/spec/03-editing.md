@@ -155,8 +155,13 @@ names at save time): Save stays bound to the file that was opened.
   identity is the one recorded.
 - An editor-style atomic replacement by the same user (a new inode at the same path) is such a
   change too, as MAC-SAVE-2 already asks for a changed file.
-- Not covered: the moment between this check and the replacement itself; an in-place write that
-  keeps the inode (MAC-SAVE-2's last-write-time clause covers that case).
+- Where a deletion was recorded, any directory entry at the path is a file back, a dangling
+  symbolic link included (`lstat`, not `stat`).
+- The same check runs a second time inside the write, after the temporary file is written and
+  immediately before the target is replaced or created.
+- Not covered: residual risk — `replaceItemAt` resolves the path again after that second check, so
+  a change made in that last moment is still written over; an in-place write that keeps the inode
+  (MAC-SAVE-2's last-write-time clause covers that case).
 - Tests: `SaveBindingTests`.
 
 ## Snapshots (VIEW-SNAP-1)
