@@ -452,14 +452,15 @@ struct ViewTests {
 		// so a second file of the same language needs the same setup as the first.
 		#expect(workspace.tabs(.main).activeID == b.id)
 		let editor = workspace.pane(.main).editor
-		#expect(editor.style(at: 0) == Sci.SCE_C_WORD)
+		// `int` is in the cpp language's type words, keyword set 1 (langs.model.xml, setCppLexer).
+		#expect(editor.style(at: 0) == Sci.SCE_C_WORD2)
 		#expect(
 			editor.send(Sci.SCI_GETFOLDLEVEL, wParam: 0) & Sci.SC_FOLDLEVELHEADERFLAG != 0)
 
 		// Each document keeps its own: switching back finds the first one styled and foldable.
 		await workspace.activate(a.id, in: .main)
 		let back = workspace.pane(.main).editor
-		#expect(back.style(at: 0) == Sci.SCE_C_WORD)
+		#expect(back.style(at: 0) == Sci.SCE_C_WORD2)
 		#expect(
 			back.send(Sci.SCI_GETFOLDLEVEL, wParam: 0) & Sci.SC_FOLDLEVELHEADERFLAG != 0)
 	}

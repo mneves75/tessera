@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import NppCore
 import NppEngine
 import Testing
 
@@ -36,30 +37,34 @@ struct EngineTests {
 	}
 
 	@Test func unknownLexerIsRejected() throws {
-		let editor = try makeEditor()
-		#expect(throws: EditorError.self) {
-			try editor.setLexer("no-such-lexer")
+		let view = try #require(try makeEditor().view as? NPEEditorView)
+		#expect(throws: (any Error).self) {
+			try view.setLexerNamed("no-such-lexer")
 		}
+	}
+
+	private static var lightStyles: NPCLanguageStyles {
+		LanguageStyles.load(from: TestSupport.modelsDirectory).styles(for: .light)
 	}
 
 	// MARK: - Styling
 
 	@Test func cppLexerStylesKeywordButNotIdentifier() throws {
 		let editor = try makeEditor()
-		try editor.setText(Data("int x;".utf8))
-		try editor.setLexer("cpp")
-		editor.setKeywords(["int"], forList: 0)
+		try editor.setText(Data("return x;".utf8))
+		try Self.lightStyles.apply(language: "cpp", to: editor.engineView)
 		editor.colourise()
 
 		#expect(editor.style(at: 0) == Sci.SCE_C_WORD)
-		#expect(editor.style(at: 4) != Sci.SCE_C_WORD)
+		#expect(editor.style(at: 7) != Sci.SCE_C_WORD)
 	}
 
 	// MARK: - Font
 
+	/// The model's Courier New becomes Menlo (STYLE-FONT-1), which is monospaced.
 	@Test func defaultFontIsMonospaced() throws {
 		let editor = try makeEditor()
-		editor.setDefaultFont(name: Editor.defaultFontName, size: Editor.defaultFontSize)
+		try Self.lightStyles.apply(language: "normal", to: editor.engineView)
 
 		let narrow = textWidth(of: "iiiiiiiiii", in: editor)
 		let wide = textWidth(of: "MMMMMMMMMM", in: editor)
@@ -243,11 +248,12 @@ struct EngineTests {
 
 	// MARK: - Caret
 
-	@Test func caretColourIsSetThroughWParam() throws {
+	/// The styles file's *Caret colour* (8000FF in stylers.model.xml) reaches the view as a COLORREF.
+	@Test func caretColourComesFromTheStylesFile() throws {
 		let editor = try makeEditor()
-		editor.setCaretColour(0xFF0000)
-		// COLORREF is 0x00BBGGRR, so pure red arrives as 0x0000FF.
-		#expect(editor.send(Sci.SCI_GETCARETFORE) == 0x0000FF)
+		try Self.lightStyles.applyGlobalStyles(to: editor.engineView)
+		// COLORREF is 0x00BBGGRR, so 0x8000FF arrives as 0xFF0080.
+		#expect(editor.send(Sci.SCI_GETCARETFORE) == 0xFF0080)
 	}
 
 	// MARK: - Document loading

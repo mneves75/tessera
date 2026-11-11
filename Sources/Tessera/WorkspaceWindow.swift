@@ -157,7 +157,11 @@ struct WorkspaceWindow: View {
 	var body: some View {
 		Group {
 			if let workspace = app.workspace {
-				WorkspaceContent(app: app, workspace: workspace, colorScheme: colorScheme)
+				WorkspaceContent(app: app, workspace: workspace)
+					// Every view takes the styles file of the window's appearance (STYLE-APPEAR-1).
+					.onChange(of: colorScheme, initial: true) { _, scheme in
+						workspace.appearance = Appearance(scheme)
+					}
 			} else {
 				Text("The editing engine could not be created.")
 					.foregroundStyle(.secondary)
@@ -170,7 +174,6 @@ struct WorkspaceWindow: View {
 private struct WorkspaceContent: View {
 	@ObservedObject var app: AppModel
 	let workspace: Workspace
-	let colorScheme: ColorScheme
 	/// The tab being dragged, set when its drag starts, so drop targets can tell where it came from
 	/// before the drop delivers its payload.
 	@State private var draggedTab: DragPayload?
@@ -183,13 +186,11 @@ private struct WorkspaceContent: View {
 			HSplitView {
 				if workspace.isVisible(.main) {
 					EditorColumn(
-					app: app, workspace: workspace, view: .main, colorScheme: colorScheme,
-					draggedTab: $draggedTab)
+					app: app, workspace: workspace, view: .main, draggedTab: $draggedTab)
 				}
 				if workspace.isVisible(.sub) {
 					EditorColumn(
-					app: app, workspace: workspace, view: .sub, colorScheme: colorScheme,
-					draggedTab: $draggedTab)
+					app: app, workspace: workspace, view: .sub, draggedTab: $draggedTab)
 				}
 			}
 			StatusBar(app: app, status: app.status)
@@ -209,7 +210,6 @@ private struct EditorColumn: View {
 	@ObservedObject var app: AppModel
 	let workspace: Workspace
 	let view: EditorViewID
-	let colorScheme: ColorScheme
 	@Binding var draggedTab: DragPayload?
 	@State private var barDropSpot: DropSpot?
 	@State private var isEditorTargeted = false
@@ -219,7 +219,7 @@ private struct EditorColumn: View {
 			TabBar(
 				app: app, workspace: workspace, view: view, draggedTab: $draggedTab,
 				dropSpot: $barDropSpot)
-			EditorPaneView(pane: workspace.pane(view), colorScheme: colorScheme)
+			EditorPaneView(pane: workspace.pane(view))
 				.overlay {
 					// A tab from the other view dropped here moves (or with ⌥ clones) into this view.
 					if isEditorTargeted, let draggedTab, draggedTab.view != view {
@@ -257,6 +257,7 @@ struct TabBar: View {
 	/// The last tab's trailing edge in the scroller's visible coordinates, so a drag from the other
 	/// view can tell whether a line on that tab would be in sight.
 	@State private var tabsTrailingEdge: CGFloat = 0
+	@Environment(\.colorScheme) private var colorScheme
 
 	private static let scrollerSpace = "TabBar.scroller"
 
@@ -264,6 +265,10 @@ struct TabBar: View {
 		let tabs = workspace.tabs(view)
 		let count = tabs.buffers.count
 		let isFocusedView = workspace.activeView == view && workspace.isVisible(view)
+		// The active tab takes the editor's Default Style background in this bar's own appearance, so
+		// it joins the editor (STYLE-TAB-1).
+		let activeFill = Color(
+			rgb: workspace.store.languageStyles.defaultBackgroundRGB(for: Appearance(colorScheme)))
 		let overflows = tabsWidth + NewDocumentButton.width > barWidth
 		let gap = dropSpot.flatMap { spot in
 			draggedTab.flatMap { dragged in
@@ -287,6 +292,7 @@ struct TabBar: View {
 										isDirty: buffer.isDirty,
 										isReadOnly: buffer.isReadOnly,
 										isActive: tabs.activeIndex == index,
+										activeFill: activeFill,
 										isFocusedView: isFocusedView,
 										showsLeadingSeparator: index > 0 && tabs.activeIndex != index
 											&& tabs.activeIndex != index - 1,
@@ -498,6 +504,7 @@ private struct TabItem: View {
 	let isDirty: Bool
 	let isReadOnly: Bool
 	let isActive: Bool
+	let activeFill: Color
 	let isFocusedView: Bool
 	let showsLeadingSeparator: Bool
 	let insertionEdge: HorizontalEdge?
@@ -507,7 +514,6 @@ private struct TabItem: View {
 
 	@State private var isHovered = false
 	@State private var isSlotHovered = false
-	@Environment(\.colorScheme) private var colorScheme
 
 	/// The active tab of the focused view; the unfocused view's active tab keeps the fill only.
 	private var isEmphasized: Bool { isActive && isFocusedView }
@@ -534,7 +540,7 @@ private struct TabItem: View {
 		.background {
 			// The active tab, in either view, takes the editor's own background, so it joins the editor.
 			if isActive {
-				Palette(colorScheme).backgroundColor
+				activeFill
 			} else if isHovered {
 				Chrome.hoverFill
 			}
@@ -635,15 +641,6 @@ private struct NewDocumentButton: View {
 		.onHover { isHovered = $0 }
 		.help("New")
 		.accessibilityLabel("New")
-	}
-}
-
-extension Palette {
-	/// The editor's background as a SwiftUI colour, for chrome that joins the editor.
-	var backgroundColor: Color {
-		Color(
-			red: Double((background >> 16) & 0xFF) / 255, green: Double((background >> 8) & 0xFF) / 255,
-			blue: Double(background & 0xFF) / 255)
 	}
 }
 

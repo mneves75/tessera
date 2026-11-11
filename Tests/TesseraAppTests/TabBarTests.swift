@@ -162,7 +162,7 @@ struct TabBarTests {
 			.appendingPathComponent("TesseraTabBarTests-\(UUID().uuidString)", isDirectory: true)
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		var opened: [Buffer] = []
 		for name in ["first.txt", "second.txt"] {
@@ -191,7 +191,7 @@ struct TabBarTests {
 
 	/// A hidden view has no bar; asking it for a document is refused, not sent to the other view.
 	@Test func newDocumentInAHiddenViewIsRefused() async throws {
-		let workspace = try #require(Workspace())
+		let workspace = try #require(Workspace(modelsDirectory: SnapshotTests.modelsDirectory))
 		try #require(!workspace.isVisible(.sub))
 		let mainBefore = workspace.tabs(.main).buffers
 		await #expect(throws: WorkspaceError.viewHidden) {

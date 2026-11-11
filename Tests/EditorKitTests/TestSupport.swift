@@ -89,8 +89,16 @@ enum TestSupport {
 		return url
 	}
 
+	/// The repository's pristine copies of Notepad++'s three model files, so every test gets real
+	/// languages and styles (ADR 0009).
+	static let modelsDirectory = URL(fileURLWithPath: #filePath)
+		.deletingLastPathComponent()  // EditorKitTests
+		.deletingLastPathComponent()  // Tests
+		.deletingLastPathComponent()  // repository root
+		.appendingPathComponent("Sources/NppCore/upstream/models", isDirectory: true)
+
 	static func workspace(_ decisions: TestDecisions = TestDecisions()) throws -> Workspace {
-		try #require(Workspace(decisions: decisions.decisions))
+		try #require(Workspace(decisions: decisions.decisions, modelsDirectory: modelsDirectory))
 	}
 
 }

@@ -549,7 +549,7 @@ public final class SessionController {
 	private func entry(for buffer: Buffer, in view: EditorViewID, of workspace: Workspace) -> NPCSessionFile {
 		let entry = NPCSessionFile()
 		entry.fileName = buffer.fileURL?.path ?? buffer.name
-		entry.languageName = buffer.languageName
+		entry.languageName = workspace.store.languageStyles.sessionName(forLanguage: buffer.languageName)
 		entry.encoding = buffer.encoding.codePage
 		// `userReadOnly` is written as `isUserReadOnly && !isMonitoring` (Parameters.cpp:4874).
 		entry.isUserReadOnly = buffer.isReadOnly
@@ -777,7 +777,7 @@ public final class SessionController {
 	private func apply(
 		_ entry: NPCSessionFile, to buffer: Buffer, in view: EditorViewID, of workspace: Workspace
 	) {
-		buffer.setLanguageName(entry.languageName)
+		buffer.setLanguageName(workspace.store.languageStyles.language(forSessionName: entry.languageName))
 		if entry.encoding != -1 {
 			buffer.adoptSessionCodePage(entry.encoding)
 		}

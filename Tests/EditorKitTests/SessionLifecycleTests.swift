@@ -97,7 +97,7 @@ struct SessionLifecycleTests {
 		#expect(workspace.isSubViewVisible)
 		let restoredA = try #require(workspace.activeBuffer(.main))
 		#expect(restoredA.fileURL?.lastPathComponent == "a.cpp")
-		#expect(restoredA.languageName == "C++")
+		#expect(restoredA.languageName == "cpp")
 		let restoredB = try #require(workspace.activeBuffer(.sub))
 		#expect(restoredB.fileURL?.lastPathComponent == "b.txt")
 		#expect(restoredA.isPinned)

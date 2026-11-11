@@ -19,15 +19,29 @@ public final class EditorPane {
 
 	private unowned let store: BufferStore
 
+	/// The language and appearance this view's styles were last set for. Colours belong to the view,
+	/// so a clone shown in the other view needs its own setup (ScintillaEditView::defineDocType).
+	private var appliedStyling: LanguageStyling?
+
 	/// Called for every engine notification: the status bar and the tab titles follow it.
 	public var onNotification: ((EditorNotification) -> Void)?
+
+	/// Text starts this far from the margins. Notepad++'s default left padding is 0; this is a macOS
+	/// adaptation (docs/spec/12-macos-integration.md, ui-chrome slice 2d).
+	public static let textInset = 6
 
 	init?(view: EditorViewID, store: BufferStore) {
 		guard let editor = Editor() else { return nil }
 		self.view = view
 		self.editor = editor
 		self.store = store
+		editor.send(Sci.SCI_SETMARGINLEFT, lParam: Self.textInset)
 		editor.onNotification = { [weak self] notification in
+			// Every paint follows a scroll, a resize or an edit, any of which can change the last
+			// visible line; Notepad++ re-sizes the margin there (NppNotification.cpp:566-589).
+			if notification.code == Sci.SCN_PAINTED {
+				self?.updateLineNumberWidth()
+			}
 			self?.onNotification?(notification)
 		}
 		store.register(self)
@@ -86,53 +100,66 @@ public final class EditorPane {
 		editor.apply(store.viewState(for: buffer, in: view) ?? .initial)
 	}
 
-	/// `ScintillaEditView::activateBuffer`'s `defineDocType`/`setWordChars`/`setCRLF` steps: the
-	/// lexer and word characters belong to the document, the EOL mode to the document too.
+	/// The shown buffer's language changed: set the view up for it now (`bufferUpdated`'s
+	/// BufferChangeLanguage step, ScintillaEditView.cpp:2457-2461).
+	func languageDidChange(of buffer: Buffer) {
+		guard self.buffer === buffer else { return }
+		applyLanguage(of: buffer)
+	}
+
+	/// The appearance changed: the shown buffer is set up again with the other styles file
+	/// (STYLE-APPEAR-1).
+	func appearanceDidChange() {
+		guard let buffer else { return }
+		applyLanguage(of: buffer)
+	}
+
+	/// `ScintillaEditView::activateBuffer`'s `defineDocType`/`setCRLF` steps.
 	///
-	/// The document is styled only when its lexer changed or it has not been styled since its text
-	/// last changed (`bufferUpdated`'s BufferChangeLexing step, ScintillaEditView.cpp:2462-2469), so
-	/// switching back to a tab does not re-lex the whole document. What was configured is recorded on
-	/// the buffer, because the lexer belongs to the Scintilla document, not to this view
-	/// (`ScintillaBase::DocumentLexState()`, ScintillaBase.cxx:642-647).
+	/// Notepad++ runs `defineDocType` on every activation. Here the setup runs when this view's colours
+	/// or the document's lexer are not already for the buffer's language in the current appearance;
+	/// a fresh lexer takes new word lists and unstyles the whole document, so setting up a document
+	/// that already had it would cost a full re-lex on every tab switch. After a setup, or when the
+	/// text changed since the last styling, the document is styled again (`bufferUpdated`'s
+	/// BufferChangeLexing step, ScintillaEditView.cpp:2463-2469).
 	private func applyLanguage(of buffer: Buffer) {
-		let lexerName = buffer.isLargeFile
-			? "null"
-			: (LanguageCatalog.lexerName(forLanguageName: buffer.languageName)
-				?? LanguageCatalog.lexerName(forFileNamed: buffer.name) ?? "null")
-		var lexerChanged = false
-		if lexerName != buffer.appliedLexerName {
+		// A large file keeps the `null` lexer whatever language it is given (Buffer.cpp:350-354).
+		let language = buffer.isLargeFile ? LanguageStyles.plainText : buffer.languageName
+		let styling = LanguageStyling(language: language, appearance: store.appearance)
+		var setUp = false
+		if styling != appliedStyling || styling != buffer.appliedStyling {
+			let styles = store.languageStyles.styles(for: styling.appearance)
 			do {
-				try editor.setLexer(lexerName)
-				if lexerName == "cpp" {
-					editor.setKeywords(LanguageCatalog.cppKeywords, forList: 0)
-				}
-				// Fold levels come from the lexer's "fold" property, which Notepad++ sets per language in
-				// langs.xml. It has to follow the lexer, because the property belongs to the lexer
-				// instance (`LexState::PropSet`, ScintillaBase.cxx:706-713), and precedes the styling
-				// that computes the levels.
-				setLexerProperty("fold", "1")
-				buffer.markLanguageApplied(lexerName)
-				lexerChanged = true
+				try styles.apply(language: styling.language, to: editor.engineView)
+				try styles.applyGlobalStyles(to: editor.engineView)
 			} catch {
-				NSLog("Tessera: lexer unavailable: %@", String(describing: error))
+				NSLog(
+					"Tessera: the %@ language could not be set up: %@", styling.language,
+					String(describing: error))
 			}
+			appliedStyling = styling
+			buffer.markStyled(styling)
+			setUp = true
 		}
-		if lexerChanged || buffer.needsLexing {
+		if setUp || buffer.needsLexing {
 			editor.colourise()
 			buffer.markRestyled()
 		}
 		editor.send(Sci.SCI_SETEOLMODE, wParam: buffer.eol.scintillaEOLMode)
+		// The line-number style's font may have changed with the setup.
+		updateLineNumberWidth()
 	}
 
-	/// Sets a lexer property on the document (`SCI_SETPROPERTY`, which lexers read as `GetProperty`),
-	/// the way Notepad++ applies langs.xml's lexer settings.
-	private func setLexerProperty(_ name: String, _ value: String) {
-		_ = name.withCString { key in
-			value.withCString { text in
-				editor.send(
-					Sci.SCI_SETPROPERTY, wParam: Int(bitPattern: key),
-					lParam: Int(bitPattern: text))
-			}
+	// MARK: - Line-number margin (ui-chrome slice 2d)
+
+	/// Notepad++'s dynamic line-number width (ScintillaEditView::updateLineNumberWidth,
+	/// ScintillaEditView.cpp:3581-3611), which follows the last visible line's digits. It does nothing
+	/// while no line is on screen, so the paint that follows the first layout sizes it.
+	func updateLineNumberWidth() {
+		do {
+			try store.languageStyles.styles(for: store.appearance).updateLineNumberWidth(of: editor.engineView)
+		} catch {
+			NSLog("Tessera: the line-number margin could not be sized: %@", String(describing: error))
 		}
 	}
 

@@ -89,6 +89,17 @@ for name in mac_cursor_busy mac_cursor_flipped info_bar_bg; do
 	tiffutil -cathidpicheck "$source_1x" "$source_2x" -out "$staging/Contents/Resources/$name.tiff" > /dev/null
 done
 
+# Notepad++'s language and style models, which the app reads from its resources (ADR 0009): the
+# languages file and the light and dark styles files, pristine copies hashed in upstream.lock.
+models="$repo/Sources/NppCore/upstream/models"
+for name in langs.model.xml stylers.model.xml DarkModeDefault.xml; do
+	if [[ ! -f "$models/$name" ]]; then
+		print -u2 "build.sh: missing model file $name"
+		exit 1
+	fi
+	cp "$models/$name" "$staging/Contents/Resources/$name"
+done
+
 # Resource forks and Finder info break codesign; the binary is unsigned until this point.
 xattr -cr "$staging"
 if [[ -n "${TESSERA_SIGN_IDENTITY:-}" ]]; then

@@ -170,9 +170,12 @@ public final class Buffer: Identifiable {
 	/// `Buffer::_isModified`: the text changed since the last snapshot was written
 	/// (NppNotification.cpp:73, cleared at Buffer.cpp:1402). Not the save point's dirty flag.
 	public private(set) var hasChangedSinceSnapshot = false
-	/// The buffer's language as Notepad++ names it in `langs.xml` ("C++", "Normal Text"), which is
-	/// what a session stores (Parameters.cpp:4871).
+	/// The buffer's language by its `langs.xml` name ("cpp", "python", "normal"), which keys the
+	/// styles object (02-formats/langs.md, "Names of a language").
 	public private(set) var languageName: String
+	/// `_hasLangBeenSetFromMenu` (Buffer.cpp:349): a picked language is never replaced by the file
+	/// name or content rules. A language restored from a session counts as picked (LANG-USER-1).
+	private var isLanguagePicked = false
 	/// Notepad++'s `_isPinned`, `_isRTL` and `_individualTabColour`, carried through a session
 	/// round trip; the tab bar grows their commands in a later milestone.
 	public private(set) var isPinned = false
@@ -278,15 +281,14 @@ public final class Buffer: Identifiable {
 	/// (`ScintillaEditView::bufferUpdated`'s BufferChangeLexing step, ScintillaEditView.cpp:2462-2469).
 	public private(set) var needsLexing = true
 
-	/// The lexer this buffer's document has installed, together with its word lists and its fold
-	/// property.
+	/// The language and appearance this buffer's document was last set up for: its lexer, keyword
+	/// sets, substyles and properties.
 	///
 	/// The lexer belongs to the Scintilla document, not to the view that shows it:
 	/// `ScintillaBase::DocumentLexState()` answers from `pdoc` (ScintillaBase.cxx:642-647), and
-	/// SCI_SETILEXER, SCI_SETKEYWORDS and SCI_SETPROPERTY all write there. So this state is per
-	/// document, never per view: a view that showed another file of the same language must still
-	/// configure this document, and a tab switch back to a configured one needs nothing.
-	public private(set) var appliedLexerName: String?
+	/// SCI_SETILEXER, SCI_SETKEYWORDS and SCI_SETPROPERTY all write there. So this record is per
+	/// document; the colours are per view, and each pane keeps its own record of those.
+	private(set) var appliedStyling: LanguageStyling?
 
 	/// The view that runs document commands for this buffer: a pane showing it, whose editor holds
 	/// the same document without a swap, or the store's hidden scratch view otherwise (Notepad++'s
@@ -316,7 +318,7 @@ public final class Buffer: Identifiable {
 	init(
 		id: Int, store: BufferStore, document: NPEDocument, name: String, fileURL: URL?,
 		encoding: EncodingState, eol: EOLType, isLargeFile: Bool, isFileReadOnly: Bool = false,
-		diskModificationDate: Date? = nil, diskModificationTicks: UInt64 = 0
+		diskModificationDate: Date? = nil, diskModificationTicks: UInt64 = 0, languageName: String
 	) {
 		self.id = id
 		self.store = store
@@ -329,7 +331,7 @@ public final class Buffer: Identifiable {
 		self.isFileReadOnly = isFileReadOnly
 		self.diskModificationDate = diskModificationDate
 		self.sessionFileTime = diskModificationTicks
-		self.languageName = LanguageCatalog.displayName(forFileNamed: fileURL?.lastPathComponent ?? name)
+		self.languageName = languageName
 	}
 
 	// MARK: - Loading
@@ -388,7 +390,7 @@ public final class Buffer: Identifiable {
 		let identity = store.fileProbe.identity(url)
 		diskModificationDate = identity.modificationDate
 		sessionFileTime = identity.modificationTicks ?? 0
-		languageName = LanguageCatalog.displayName(forFileNamed: name)
+		// A reload keeps the buffer's language (`reloadBuffer` passes it in, Buffer.cpp:1097).
 		encoding = EncodingState(
 			uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM)
 		setEOL(loaded.detectedEOL == .unknown ? Self.newDocumentEOL : loaded.detectedEOL)
@@ -422,8 +424,9 @@ public final class Buffer: Identifiable {
 	func save(to url: URL, replace: DocumentIO.ReplaceOperation?) throws {
 		// A failed save leaves the original untouched and the buffer dirty: the error is thrown
 		// before any state changes.
+		let documentBytes = editor.text
 		try DocumentIO.save(
-			documentBytes: editor.text, uniMode: encoding.uniMode, codePage: encoding.codePage,
+			documentBytes: documentBytes, uniMode: encoding.uniMode, codePage: encoding.codePage,
 			to: url, replace: replace)
 
 		fileURL = url
@@ -436,7 +439,13 @@ public final class Buffer: Identifiable {
 		fileStatus = .regular
 		diskModificationDate = identity.modificationDate
 		sessionFileTime = identity.modificationTicks ?? 0
-		languageName = LanguageCatalog.displayName(forFileNamed: name)
+		// `setFileName` asks for the language by the new name, then `saveBuffer` by the saved text
+		// while that is still plain text (Buffer.cpp:345-359, 1712-1724); a picked language stays.
+		if !isLanguagePicked {
+			changeLanguage(
+				to: store.languageName(
+					forFileNamed: name, firstBytes: documentBytes, isLargeFile: isLargeFile))
+		}
 		isMarkedDirty = false
 		isSavePointDirty = false
 		encoding.hasBOM = encoding.uniMode.writesBOM
@@ -678,9 +687,22 @@ public final class Buffer: Identifiable {
 		store.notifyChange()
 	}
 
-	/// Restored from a session: the language name it stored.
+	/// Restored from a session: the language it stored, by its `langs.xml` name. It counts as picked
+	/// (LANG-USER-1).
 	public func setLanguageName(_ name: String) {
+		isLanguagePicked = true
+		changeLanguage(to: name)
+	}
+
+	/// A new language for the document: every view showing it is set up again now, not on the next
+	/// tab switch (`BufferChangeLanguage`, ScintillaEditView::bufferUpdated, ScintillaEditView.cpp:2457-2461).
+	private func changeLanguage(to name: String) {
+		guard name != languageName else { return }
 		languageName = name
+		for pane in store.panes(showing: self) {
+			pane.languageDidChange(of: self)
+		}
+		store.notifyChange()
 	}
 
 	/// Restored from a session: the FILETIME halves it stored, kept as ticks so a round trip is exact.
@@ -728,9 +750,9 @@ public final class Buffer: Identifiable {
 		needsLexing = false
 	}
 
-	/// Records the lexer this document now carries, so showing it again installs nothing.
-	func markLanguageApplied(_ lexerName: String) {
-		appliedLexerName = lexerName
+	/// Records what this document is now set up for, so showing it again sets up nothing.
+	func markStyled(_ styling: LanguageStyling) {
+		appliedStyling = styling
 	}
 }
 

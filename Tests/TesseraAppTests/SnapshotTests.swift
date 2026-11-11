@@ -39,6 +39,14 @@ struct SnapshotTests {
 	}
 
 	nonisolated static let scale = 2
+
+	/// The repository's pristine copies of Notepad++'s model files, which the app bundle carries
+	/// (ADR 0009); the test runner's own bundle has none.
+	static let modelsDirectory = URL(fileURLWithPath: #filePath)
+		.deletingLastPathComponent()  // TesseraAppTests
+		.deletingLastPathComponent()  // Tests
+		.deletingLastPathComponent()  // repository root
+		.appendingPathComponent("Sources/NppCore/upstream/models", isDirectory: true)
 	static let standardSize = CGSize(width: 1100, height: 720)
 
 	// MARK: - States
@@ -184,7 +192,7 @@ struct SnapshotTests {
 	@Test func dragFromTheOtherViewOverAnOverflowingBar() async throws {
 		let directory = try temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let app = AppModel(decisions: Self.decliningDecisions, prompts: Self.decliningPrompts)
+		let app = AppModel(decisions: Self.decliningDecisions, prompts: Self.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		var first: Buffer?
 		for number in 1...30 {
@@ -223,7 +231,7 @@ struct SnapshotTests {
 			let workspace = try #require(app.workspace)
 			let buffer = try #require(
 				await workspace.open(url: try write(Self.cppSource, to: "inventory.cpp", in: directory)))
-			try #require(buffer.appliedLexerName == "cpp")
+			try #require(buffer.languageName == "cpp")
 			// Select "std::vector<Item> items" on the `class` body's first member line.
 			let editor = workspace.pane(.main).editor
 			let text = String(decoding: editor.text, as: UTF8.self)
@@ -234,16 +242,56 @@ struct SnapshotTests {
 			app.refresh()
 		}
 		try checkChrome(shots)
-		for (look, shot) in shots {
-			let frame = try #require(shot.editorFrames.first, "\(look): no editor view")
-			let region = Stats(shot.bitmap, rect: frame, scale: Self.scale)
-			// Syntax-coloured text on the editor background: many colours, and a real share of pixels
-			// that are not the region's background (its most common colour).
-			#expect(region.distinctColours > 16, "\(look): editor region has \(region.distinctColours) colours")
-			#expect(
-				region.nonDominantFraction > 0.02,
-				"\(look): editor region is \(region.nonDominantFraction) non-background")
+		try checkColouredEditor(shots)
+		checkActiveTabJoinsTheEditor(shots)
+	}
+
+	/// The other languages of M4a's exit check, each coloured from Notepad++'s model files
+	/// (ADR 0009): about thirty lines with keywords, strings, comments and numbers.
+	@Test(arguments: [
+		("python-file", "inventory.py", "python"), ("json-file", "inventory.json", "json"),
+		("xml-file", "inventory.xml", "xml"), ("bash-file", "inventory.sh", "bash"),
+		("sql-file", "inventory.sql", "sql"),
+	])
+	func languageFile(state: String, name: String, language: String) async throws {
+		let source = try #require(Self.languageSources[name])
+		let shots = try await render(state) { app, directory in
+			let workspace = try #require(app.workspace)
+			let buffer = try #require(await workspace.open(url: try write(source, to: name, in: directory)))
+			try #require(buffer.languageName == language)
+			app.refresh()
 		}
+		try checkChrome(shots)
+		try checkColouredEditor(shots)
+		checkActiveTabJoinsTheEditor(shots)
+	}
+
+	/// Slice 2d: the line-number margin fits the last visible line's digits — three for a 5-line file,
+	/// five at the end of a 12,000-line one.
+	@Test(arguments: [("cpp-5-lines", 5, 3), ("cpp-12000-lines", 12_000, 5)])
+	func lineNumberMargin(state: String, lines: Int, digits: Int) async throws {
+		var editor: Editor?
+		let shots = try await render(state) { app, directory in
+			let workspace = try #require(app.workspace)
+			let text = (1...lines).map { "int value\($0) = \($0); // line \($0)" }.joined(separator: "\n") + "\n"
+			_ = try #require(await workspace.open(url: try write(text, to: "lines.cpp", in: directory)))
+			let pane = workspace.pane(.main).editor
+			editor = pane
+			// Scintilla scrolls to the caret only once SwiftUI has given the view its size; wait for that
+			// by a bounded count, not a clock.
+			for _ in 0..<40 where pane.send(Sci.SCI_LINESONSCREEN) == 0 {
+				pane.view.window?.contentView?.layoutSubtreeIfNeeded()
+				try? await Task.sleep(for: .milliseconds(10))
+			}
+			try #require(pane.send(Sci.SCI_LINESONSCREEN) > 0)
+			pane.send(Sci.SCI_DOCUMENTEND)
+		}
+		try checkChrome(shots)
+		let view = try #require(editor)
+		let eight = "8".withCString { pointer in
+			view.send(Sci.SCI_TEXTWIDTH, wParam: Sci.STYLE_LINENUMBER, lParam: Int(bitPattern: pointer))
+		}
+		#expect(view.send(Sci.SCI_GETMARGINWIDTHN, wParam: 0) == 8 + digits * eight)
 	}
 
 	@Test func narrow() async throws {
@@ -267,7 +315,7 @@ struct SnapshotTests {
 					await workspace.open(url: try write(Self.cppSource, to: "plain.cpp", in: directory)))
 				return
 			}
-			// The widest values: "Normal Text", UTF-16 LE with a BOM, CR LF breaks, five-digit line and
+			// The widest values: "Normal text", UTF-16 LE with a BOM, CR LF breaks, five-digit line and
 			// position numbers and a selection of thousands of characters over thousands of lines.
 			let lines = (1...12_000).map { "Line \($0) of a long plain-text document." }
 			let text = lines.joined(separator: "\r\n") + "\r\n"
@@ -276,7 +324,7 @@ struct SnapshotTests {
 			try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
 			let buffer = try #require(await workspace.open(url: url))
 			try #require(buffer.isReadOnly && buffer.eol == .windows && buffer.encoding.uniMode == .utf16LE)
-			try #require(buffer.languageName == "Normal Text")
+			try #require(buffer.languageName == "normal")
 			let editor = workspace.pane(.main).editor
 			let start = editor.send(Sci.SCI_POSITIONFROMLINE, wParam: 99)
 			let end = editor.send(Sci.SCI_POSITIONFROMLINE, wParam: 10_998) + 17
@@ -321,6 +369,37 @@ struct SnapshotTests {
 		#expect(darkLuminance + 0.2 < lightLuminance, "dark \(darkLuminance) vs light \(lightLuminance)")
 	}
 
+	/// STYLE-TAB-1: the active (first) tab is filled with the editor's Default Style background, the
+	/// same bytes as the editor's empty area at the window's right edge.
+	private func checkActiveTabJoinsTheEditor(_ shots: [Look: Snapshot]) {
+		for (look, shot) in shots {
+			let bitmap = shot.bitmap
+			let tab = rawPixel(bitmap, x: 40 * Self.scale, y: 8 * Self.scale)
+			let editor = rawPixel(
+				bitmap, x: bitmap.pixelsWide - 20 * Self.scale, y: Int(Chrome.barHeight + 300) * Self.scale)
+			#expect(tab == editor, "\(look): active tab \(String(tab, radix: 16)) vs editor \(String(editor, radix: 16))")
+		}
+	}
+
+	/// One pixel's stored bytes (top-left origin), with no colour conversion.
+	private func rawPixel(_ bitmap: NSBitmapImageRep, x: Int, y: Int) -> UInt32 {
+		let p = bitmap.bitmapData! + y * bitmap.bytesPerRow + x * (bitmap.bitsPerPixel / 8)
+		return UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3])
+	}
+
+	/// Syntax-coloured text on the editor background: many colours, and a real share of pixels that
+	/// are not the region's background (its most common colour).
+	private func checkColouredEditor(_ shots: [Look: Snapshot]) throws {
+		for (look, shot) in shots {
+			let frame = try #require(shot.editorFrames.first, "\(look): no editor view")
+			let region = Stats(shot.bitmap, rect: frame, scale: Self.scale)
+			#expect(region.distinctColours > 16, "\(look): editor region has \(region.distinctColours) colours")
+			#expect(
+				region.nonDominantFraction > 0.02,
+				"\(look): editor region is \(region.nonDominantFraction) non-background")
+		}
+	}
+
 	// MARK: - Rendering
 
 	/// Builds the state once per appearance in a fresh model and window, renders it, checks its size
@@ -334,7 +413,7 @@ struct SnapshotTests {
 			let directory = try temporaryDirectory()
 			defer { try? FileManager.default.removeItem(at: directory) }
 
-			let app = AppModel(decisions: Self.decliningDecisions, prompts: Self.decliningPrompts)
+			let app = AppModel(decisions: Self.decliningDecisions, prompts: Self.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 			let window = NSWindow(
 				contentRect: NSRect(origin: .zero, size: size),
 				styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
@@ -568,4 +647,164 @@ struct SnapshotTests {
 		}
 
 		"""
+
+	static let languageSources: [String: String] = [
+		"inventory.py": """
+			#!/usr/bin/env python3
+			# An inventory of items, each with a name, a count and a unit price.
+			from dataclasses import dataclass
+
+
+			@dataclass
+			class Item:
+			    name: str
+			    count: int
+			    price: float
+
+
+			class Inventory:
+			    \"\"\"Items in stock; the total is computed on demand.\"\"\"
+
+			    def __init__(self):
+			        self.items = []
+
+			    def add(self, name, count, price):
+			        self.items.append(Item(name, count, price))
+
+			    def total(self):
+			        return sum(item.count * item.price for item in self.items)
+
+
+			if __name__ == "__main__":
+			    inventory = Inventory()
+			    inventory.add("widget", 12, 2.50)
+			    inventory.add("gadget", 3, 19.99)
+			    print(f"Total: {inventory.total():.2f}")
+
+			""",
+		"inventory.json": """
+			{
+			  "shop": "tessera",
+			  "currency": "EUR",
+			  "open": true,
+			  "rating": null,
+			  "items": [
+			    {
+			      "name": "widget",
+			      "count": 12,
+			      "price": 2.50,
+			      "tags": ["metal", "small"]
+			    },
+			    {
+			      "name": "gadget",
+			      "count": 3,
+			      "price": 19.99,
+			      "tags": ["plastic"]
+			    },
+			    {
+			      "name": "sprocket",
+			      "count": 140,
+			      "price": 0.35,
+			      "tags": []
+			    }
+			  ],
+			  "location": {
+			    "city": "Lisbon",
+			    "latitude": 38.7223,
+			    "longitude": -9.1393
+			  }
+			}
+
+			""",
+		"inventory.xml": """
+			<?xml version="1.0" encoding="UTF-8"?>
+			<!-- An inventory of items, each with a name, a count and a unit price. -->
+			<inventory shop="tessera" currency="EUR">
+			    <item id="1">
+			        <name>widget</name>
+			        <count>12</count>
+			        <price>2.50</price>
+			    </item>
+			    <item id="2">
+			        <name>gadget</name>
+			        <count>3</count>
+			        <price>19.99</price>
+			    </item>
+			    <item id="3" discontinued="true">
+			        <name>sprocket</name>
+			        <count>140</count>
+			        <price>0.35</price>
+			    </item>
+			    <notes><![CDATA[Prices exclude VAT & shipping.]]></notes>
+			    <location city="Lisbon">
+			        <latitude>38.7223</latitude>
+			        <longitude>-9.1393</longitude>
+			    </location>
+			</inventory>
+
+			""",
+		"inventory.sh": """
+			#!/bin/bash
+			# Prints an inventory's total from a file of "name count price" lines.
+			set -euo pipefail
+
+			file="${1:-inventory.txt}"
+			total=0
+
+			if [[ ! -f "$file" ]]; then
+			    echo "No inventory at $file" >&2
+			    exit 1
+			fi
+
+			while read -r name count price; do
+			    case "$name" in
+			        ""|"#"*) continue ;;
+			    esac
+			    line=$(echo "$count * $price" | bc)
+			    total=$(echo "$total + $line" | bc)
+			    printf '%-10s %4d x %6.2f\\n' "$name" "$count" "$price"
+			done < "$file"
+
+			for unit in EUR USD; do
+			    echo "Total ($unit): $total"
+			done
+
+			function cleanup() {
+			    rm -f /tmp/inventory.$$
+			}
+			trap cleanup EXIT
+
+			""",
+		"inventory.sql": """
+			-- An inventory of items, each with a name, a count and a unit price.
+			CREATE TABLE item (
+			    id      INTEGER PRIMARY KEY,
+			    name    VARCHAR(64) NOT NULL UNIQUE,
+			    count   INTEGER NOT NULL DEFAULT 0,
+			    price   DECIMAL(10, 2) NOT NULL
+			);
+
+			INSERT INTO item (name, count, price) VALUES
+			    ('widget', 12, 2.50),
+			    ('gadget', 3, 19.99),
+			    ('sprocket', 140, 0.35);
+
+			/* Items worth restocking: few left, or cheap and popular. */
+			SELECT name,
+			       count,
+			       price,
+			       count * price AS value
+			FROM item
+			WHERE count < 10
+			   OR (price < 1.00 AND count > 100)
+			ORDER BY value DESC;
+
+			UPDATE item SET count = count - 1 WHERE name = 'widget';
+
+			DELETE FROM item WHERE count = 0;
+
+			SELECT SUM(count * price) AS total FROM item;
+
+			""",
+	]
 }

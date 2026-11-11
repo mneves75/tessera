@@ -304,8 +304,10 @@ public final class Workspace {
 	/// The current walk down the MRU order, so repeated ⌃Tab keeps going instead of toggling.
 	private var mruWalk: (view: EditorViewID, order: [Buffer.ID], position: Int)?
 
-	public init?(decisions: WorkspaceDecisions = .declining) {
-		guard let store = BufferStore() else { return nil }
+	/// `modelsDirectory` holds Notepad++'s three model files (`LanguageStyles`); the app passes its
+	/// bundle's resources, tests the repository's `Sources/NppCore/upstream/models`.
+	public init?(decisions: WorkspaceDecisions = .declining, modelsDirectory: URL) {
+		guard let store = BufferStore(modelsDirectory: modelsDirectory) else { return nil }
 		guard let mainPane = EditorPane(view: .main, store: store),
 			let subPane = EditorPane(view: .sub, store: store)
 		else {
@@ -329,6 +331,12 @@ public final class Workspace {
 		store.isViewVisible = { [weak self] view in self?.isVisible(view) ?? true }
 		// Typing works before the first click: the main view owns the keyboard from the start.
 		focusActivePane()
+	}
+
+	/// The window's appearance: light or dark styles in every view (STYLE-APPEAR-1).
+	public var appearance: Appearance {
+		get { store.appearance }
+		set { store.appearance = newValue }
 	}
 
 	// MARK: - Queries

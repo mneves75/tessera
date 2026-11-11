@@ -188,6 +188,19 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   commands, refusal while the gate is held) and the `status-*` snapshots. Not proved: the menus'
   pop-up role as VoiceOver announces it.
 
+### MAC-CHROME-4 — Editor surround (M4a, ui-chrome slice 2d)
+
+- Colours around the text come from the appearance's styles file (STYLE-APPEAR-1); the active
+  tab's fill is its Default Style background (STYLE-TAB-1).
+- The line-number margin is Notepad++'s dynamic width
+  (`ScintillaEditView::updateLineNumberWidth`, `ScintillaEditView.cpp:3581–3611`), re-run after
+  every paint as Notepad++ does on `SCN_PAINTED` (`NppNotification.cpp:566–589`).
+- Text starts 6 px from the margins (`SCI_SETMARGINLEFT`). This is a macOS adaptation: Notepad++'s
+  default left padding is 0.
+- Tests: `LanguageAdoptionTests` (`theMarginFollowsTheLastVisibleLine`,
+  `theTextInsetSurvivesALanguage`, `anAppearanceChangeReappliesEveryView`) and the
+  `cpp-5-lines`/`cpp-12000-lines` snapshots.
+
 ## Safety additions (owner decision, 2026-11-09)
 
 These add a prompt or a copy that Notepad++ does not have. The owner accepted them as exceptions

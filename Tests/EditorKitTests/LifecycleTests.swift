@@ -13,7 +13,7 @@ struct LifecycleTests {
 	}
 
 	private func makeStore() throws -> BufferStore {
-		try #require(BufferStore())
+		try #require(BufferStore(modelsDirectory: TestSupport.modelsDirectory))
 	}
 
 	private func dirtyBuffer(_ store: BufferStore) throws -> Buffer {

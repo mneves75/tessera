@@ -34,7 +34,7 @@ struct WindowStateTests {
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: directory) }
 
-		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		let window = NSWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),

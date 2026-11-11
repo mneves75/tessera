@@ -45,7 +45,7 @@ struct EncodingTests {
 
 	/// One store per test: it owns the buffers and their Scintilla documents, as the app's store does.
 	private func makeStore() throws -> BufferStore {
-		try #require(BufferStore())
+		try #require(BufferStore(modelsDirectory: TestSupport.modelsDirectory))
 	}
 
 	/// A private directory per test, removed afterwards.

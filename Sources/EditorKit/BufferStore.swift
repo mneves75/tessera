@@ -30,6 +30,20 @@ public final class BufferStore {
 	/// The hidden view that creates documents and runs their commands when no pane shows them.
 	public let scratch: Editor
 
+	/// Notepad++'s languages and styles, light and dark (ADR 0009).
+	public let languageStyles: LanguageStyles
+
+	/// Which styles file colours the views. A change sets every view that shows a buffer up again
+	/// (STYLE-APPEAR-1).
+	public var appearance: Appearance = .light {
+		didSet {
+			guard appearance != oldValue else { return }
+			for pane in panes {
+				pane.appearanceDidChange()
+			}
+		}
+	}
+
 	/// Load settings: auto-detection on, and the default code page the first macOS preferred language
 	/// implies (ENC-SYS-1). Preferences override both in M7.
 	public var loadOptions: NPCLoadOptions
@@ -67,9 +81,11 @@ public final class BufferStore {
 	private var panes: [EditorPane] = []
 
 	/// Fails when the engine cannot create the scratch view, which the window then reports.
-	public init?(loadOptions: NPCLoadOptions? = nil) {
+	/// `modelsDirectory` holds `langs.model.xml`, `stylers.model.xml` and `DarkModeDefault.xml`.
+	public init?(modelsDirectory: URL, loadOptions: NPCLoadOptions? = nil) {
 		guard let scratch = Editor() else { return nil }
 		self.scratch = scratch
+		self.languageStyles = LanguageStyles.load(from: modelsDirectory)
 		if let loadOptions {
 			self.loadOptions = loadOptions
 		} else {
@@ -133,7 +149,7 @@ public final class BufferStore {
 				uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM),
 			eol: loaded.detectedEOL == .unknown ? Buffer.newDocumentEOL : loaded.detectedEOL,
 			isLargeFile: loaded.isLargeFile, isReadOnly: false,
-			documentBytes: loaded.documentBytes)
+			documentBytes: loaded.documentBytes, leadingBytes: loaded.leadingBytes)
 	}
 
 	/// Drops a buffer nothing references: a restore that could not finish must not leave a document
@@ -174,6 +190,7 @@ public final class BufferStore {
 			isLargeFile: loaded.isLargeFile,
 			isReadOnly: loaded.isReadOnly,
 			documentBytes: loaded.documentBytes,
+			leadingBytes: loaded.leadingBytes,
 			diskIdentity: fileProbe.identity(standardized))
 	}
 
@@ -193,12 +210,13 @@ public final class BufferStore {
 			isLargeFile: loaded.isLargeFile,
 			isReadOnly: loaded.isReadOnly,
 			documentBytes: loaded.documentBytes,
+			leadingBytes: loaded.leadingBytes,
 			diskIdentity: fileProbe.identity(standardized))
 	}
 
 	private func makeBuffer(
 		name: String, fileURL: URL?, encoding: EncodingState, eol: EOLType, isLargeFile: Bool,
-		isReadOnly: Bool, documentBytes: Data? = nil,
+		isReadOnly: Bool, documentBytes: Data? = nil, leadingBytes: Data? = nil,
 		diskIdentity: FileIdentity = FileIdentity(exists: false, modificationDate: nil, isReadOnly: false)
 	) throws -> Buffer {
 		let document: NPEDocument
@@ -211,7 +229,9 @@ public final class BufferStore {
 			id: nextID, store: self, document: document, name: name, fileURL: fileURL,
 			encoding: encoding, eol: eol, isLargeFile: isLargeFile, isFileReadOnly: isReadOnly,
 			diskModificationDate: diskIdentity.modificationDate,
-			diskModificationTicks: diskIdentity.modificationTicks ?? 0)
+			diskModificationTicks: diskIdentity.modificationTicks ?? 0,
+			languageName: languageName(
+				forFileNamed: name, firstBytes: leadingBytes, isLargeFile: isLargeFile))
 
 		// The document's own settings, before any byte arrives: one code page (UTF-8) for its whole
 		// life (ADR 0006) and the buffer's EOL break. The buffer joins the store only once the
@@ -244,6 +264,14 @@ public final class BufferStore {
 		buffers.append(buffer)
 		nextID += 1
 		return buffer
+	}
+
+	/// The language a file gets from its name and first bytes (Buffer::setFileName, Buffer.cpp:311-362).
+	/// A large file is plain text, and its content is never examined (Buffer.cpp:350-354, 2274-2278).
+	func languageName(forFileNamed name: String, firstBytes: Data?, isLargeFile: Bool) -> String {
+		guard !isLargeFile else { return LanguageStyles.plainText }
+		return languageStyles.languageName(
+			forFileName: name, firstBytes: firstBytes.map { Data($0.prefix(LoadedDocument.leadingByteCount)) })
 	}
 
 	/// The lowest free number for an untitled buffer (Buffer.cpp:1747-1795): the lowest number from 1

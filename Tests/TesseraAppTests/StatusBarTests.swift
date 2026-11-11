@@ -113,7 +113,7 @@ struct StatusBarTests {
 	@Test func refreshStatusCarriesTheEditorsValues() async throws {
 		let directory = try temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		let url = try write("int a;\nint bb;\nint ccc;\n", to: "values.cpp", in: directory)
 		_ = try #require(await workspace.open(url: url))
@@ -174,7 +174,7 @@ struct StatusBarTests {
 	@Test func choosingAnEOLItemConvertsTheActiveBuffer() async throws {
 		let directory = try temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		let buffer = try #require(await workspace.open(url: try write("a\nb\n", to: "eol.txt", in: directory)))
 		try #require(buffer.eol == .unix)
@@ -196,9 +196,9 @@ struct StatusBarTests {
 
 		for (group, index) in [(0, 1), (1, 3), (1, 1)] {
 			let viaStatus = AppModel(
-				decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+				decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 			let viaMenu = AppModel(
-				decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+				decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 			let a = try #require(
 				await viaStatus.workspace?.open(url: try write(text, to: "s\(group)\(index).txt", in: directory)))
 			let b = try #require(
@@ -225,7 +225,7 @@ struct StatusBarTests {
 	@Test func statusMenusAreRefusedWhileTheWorkspaceIsAsking() async throws {
 		let directory = try temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		let buffer = try #require(await workspace.open(url: try write("a\nb\n", to: "gate.txt", in: directory)))
 

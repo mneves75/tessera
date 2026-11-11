@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import NppCore
 import NppEngine
 
 /// A notification from Notepad++'s engine, flattened to plain values.
@@ -45,7 +46,6 @@ public struct EditorNotification: Equatable, Sendable {
 
 /// Failures raised by the engine façade.
 public enum EditorError: Error, Equatable, Sendable, CustomStringConvertible {
-	case lexerUnavailable(name: String, reason: String)
 	case documentIsReadOnly
 	case emptyPattern
 	case invalidRange(start: Int, end: Int, length: Int)
@@ -55,8 +55,6 @@ public enum EditorError: Error, Equatable, Sendable, CustomStringConvertible {
 
 	public var description: String {
 		switch self {
-		case let .lexerUnavailable(name, reason):
-			"Lexer \"\(name)\" is unavailable: \(reason)"
 		case .documentIsReadOnly:
 			"The document is read-only."
 		case .emptyPattern:
@@ -122,12 +120,6 @@ public struct EditorViewState: Equatable, Sendable {
 /// and never keeps a copy of the document.
 @MainActor
 public final class Editor: NSObject {
-	/// Menlo, because it is an installed family with a real face for every weight. "SF Mono" is not:
-	/// CoreText silently substitutes a proportional face for it, which also breaks bold text
-	/// (scintilla/cocoa/QuartzTextStyleAttribute.h resolves the family).
-	public static let defaultFontName = "Menlo"
-	public static let defaultFontSize = 13
-
 	private let editorView: NPEEditorView
 
 	/// Called for every notification the engine sends, on the main actor.
@@ -151,6 +143,9 @@ public final class Editor: NSObject {
 
 	/// The view to host in SwiftUI or AppKit. The editor is its delegate and its owner.
 	public var view: NSView { editorView }
+
+	/// The same view as NppCore's extracted lexer setup addresses it (ADR 0009).
+	var engineView: any NPCScintillaMessaging { editorView }
 
 	// MARK: - Document
 
@@ -277,26 +272,6 @@ public final class Editor: NSObject {
 	/// Every lexer this build of Lexilla provides, including Notepad++'s user-defined-language lexer.
 	public static var lexerNames: [String] { NPEEditorView.lexerNames }
 
-	public func setLexer(_ name: String) throws {
-		do {
-			_ = try editorView.setLexerNamed(name)
-		} catch {
-			throw EditorError.lexerUnavailable(
-				name: name, reason: (error as NSError).localizedDescription)
-		}
-	}
-
-	/// Replaces one of the lexer's word lists. Notepad++ raises Scintilla's KEYWORDSET_MAX from 8 to
-	/// 30, so `list` ranges over 0...`Sci.KEYWORDSET_MAX` (the cpp lexer's primary words are list 0,
-	/// its secondary words list 1); a list outside that range is stored by the engine but never read.
-	public func setKeywords(_ keywords: [String], forList list: Int) {
-		let joined = keywords.joined(separator: " ")
-		joined.withCString { pointer in
-			_ = send(
-				Sci.SCI_SETKEYWORDS, wParam: list, lParam: Int(bitPattern: pointer))
-		}
-	}
-
 	/// Re-runs the lexer over `range` (the whole document by default).
 	public func colourise(_ range: Range<Int>? = nil) {
 		send(
@@ -372,41 +347,7 @@ public final class Editor: NSObject {
 		status == Sci.SC_STATUS_OK ? nil : .engineFailure(status: status)
 	}
 
-	// MARK: - Presentation
-
-	/// Sets the base font. Call `setStyle`/`colourise` afterwards.
-	public func setDefaultFont(name: String, size: Int) {
-		name.withCString { pointer in
-			_ = send(
-				Sci.SCI_STYLESETFONT, wParam: Sci.STYLE_DEFAULT, lParam: Int(bitPattern: pointer))
-		}
-		send(Sci.SCI_STYLESETSIZE, wParam: Sci.STYLE_DEFAULT, lParam: size)
-	}
-
-	/// Sets a style's colours from 0xRRGGBB values. `bold` is always applied.
-	public func setStyle(
-		_ style: Int, foreground: Int? = nil, background: Int? = nil, bold: Bool = false
-	) {
-		if let foreground {
-			send(Sci.SCI_STYLESETFORE, wParam: style, lParam: Self.colorRef(foreground))
-		}
-		if let background {
-			send(Sci.SCI_STYLESETBACK, wParam: style, lParam: Self.colorRef(background))
-		}
-		send(Sci.SCI_STYLESETBOLD, wParam: style, lParam: bold ? 1 : 0)
-	}
-
-	/// Shows the line-number margin at this width.
-	public func setLineNumberMargin(width: Int) {
-		send(Sci.SCI_SETMARGINTYPEN, wParam: 0, lParam: Sci.SC_MARGIN_NUMBER)
-		send(Sci.SCI_SETMARGINWIDTHN, wParam: 0, lParam: width)
-	}
-
-	/// Sets the caret colour from a 0xRRGGBB value. SCI_SETCARETFORE takes the colour in wParam
-	/// (Scintilla.iface SetCaretFore, Editor.cxx:8083).
-	public func setCaretColour(_ rgb: Int) {
-		send(Sci.SCI_SETCARETFORE, wParam: Self.colorRef(rgb))
-	}
+	// MARK: - Undo collection
 
 	/// Turns the undo history on or off. The store's scratch view turns it off, as Notepad++ does for
 	/// `_pscratchTilla` (Buffer.cpp:841-847): the view only loads, saves and creates documents.
@@ -427,16 +368,6 @@ public final class Editor: NSObject {
 	public func send(_ message: Int, wParam: Int = 0, lParam: Int = 0) -> Int {
 		editorView.message(
 			UInt32(truncatingIfNeeded: message), wParam: UInt(bitPattern: wParam), lParam: lParam)
-	}
-
-	// MARK: - Helpers
-
-	/// Scintilla colours are COLORREF: 0x00BBGGRR.
-	private static func colorRef(_ rgb: Int) -> Int {
-		let red = (rgb >> 16) & 0xFF
-		let green = (rgb >> 8) & 0xFF
-		let blue = rgb & 0xFF
-		return red | (green << 8) | (blue << 16)
 	}
 }
 

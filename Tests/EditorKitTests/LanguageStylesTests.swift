@@ -6,10 +6,6 @@ import Testing
 
 @testable import EditorKit
 
-// The engine view already answers both methods with these exact selectors; T2 moves this conformance
-// into EditorKit (docs/specs/m4a/tickets.md, T1 item 4).
-extension NPEEditorView: @retroactive NPCScintillaMessaging {}
-
 /// The fixtures of docs/spec/02-formats/langs.md (LANG-01…05) and stylers.md (STYLE-01…05), run
 /// against Notepad++'s extracted readers, language choice and lexer setup (ADR 0009).
 @MainActor

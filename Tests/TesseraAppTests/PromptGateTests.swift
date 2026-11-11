@@ -124,7 +124,7 @@ struct PromptGateTests {
 			decisions: decliningDecisions(), prompts: prompts,
 			panels: cancellingPanels(log) {
 				observed.append("panel-shown")
-			})
+			}, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		box.app = app
 		box.workspace = workspace
@@ -179,7 +179,7 @@ struct PromptGateTests {
 			decisions: decliningDecisions(), prompts: prompts,
 			panels: cancellingPanels(log) {
 				observed.append("panel-shown")
-			})
+			}, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		box.app = app
 		box.workspace = workspace
@@ -213,7 +213,7 @@ struct PromptGateTests {
 			decisions: decliningDecisions(),
 			prompts: BufferPrompts(
 				saveCurrentModification: { true }, loseUndoAbility: { true },
-				reloadLosingChanges: { false }, save: { _ in false }))
+				reloadLosingChanges: { false }, save: { _ in false }), modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		let buffer = try #require(await workspace.open(url: first))
 		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
@@ -263,7 +263,7 @@ struct PromptGateTests {
 			decisions: decliningDecisions(),
 			prompts: BufferPrompts(
 				saveCurrentModification: { true }, loseUndoAbility: { true },
-				reloadLosingChanges: { false }, save: { _ in true }), panels: panels)
+				reloadLosingChanges: { false }, save: { _ in true }), panels: panels, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		box.app = app
 		box.workspace = workspace
@@ -320,7 +320,7 @@ struct PromptGateTests {
 				return false
 			},
 			save: { _ in true })
-		let app = AppModel(decisions: decliningDecisions(), prompts: prompts)
+		let app = AppModel(decisions: decliningDecisions(), prompts: prompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		box.app = app
 		box.workspace = workspace
@@ -374,7 +374,7 @@ struct PromptGateTests {
 
 		let app = AppModel(decisions: decliningDecisions(), prompts: BufferPrompts(
 			saveCurrentModification: { true }, loseUndoAbility: { true },
-			reloadLosingChanges: { false }, save: { _ in true }))
+			reloadLosingChanges: { false }, save: { _ in true }), modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 
 		app.queueExternalOpen([first, second])
@@ -429,7 +429,7 @@ struct PromptGateTests {
 			reportError: { _ in })
 		let app = AppModel(decisions: decisions, prompts: BufferPrompts(
 			saveCurrentModification: { true }, loseUndoAbility: { true },
-			reloadLosingChanges: { false }, save: { _ in true }))
+			reloadLosingChanges: { false }, save: { _ in true }), modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		box.app = app
 		box.workspace = workspace
@@ -470,7 +470,7 @@ struct PromptGateTests {
 				try buffer.save()
 				return true
 			})
-		let app = AppModel(decisions: decliningDecisions(saving: true), prompts: prompts)
+		let app = AppModel(decisions: decliningDecisions(saving: true), prompts: prompts, modelsDirectory: SnapshotTests.modelsDirectory)
 		let workspace = try #require(app.workspace)
 		box.app = app
 		box.workspace = workspace

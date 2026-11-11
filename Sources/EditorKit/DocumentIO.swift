@@ -13,6 +13,12 @@ public struct LoadedDocument: Sendable {
 	public let detectedEOL: EOLType
 	public let fileSize: Int64
 	public let isReadOnly: Bool
+	/// The start of the bytes as read, before any conversion: what the first-line language rules
+	/// look at (LANG-HEAD-1, `detectLanguageFromTextBeginning` on the loaded block, Buffer.cpp:2274-2278).
+	public let leadingBytes: Data
+
+	/// More than the first-line rules ever examine.
+	public static let leadingByteCount = 1024
 
 	/// Large-file mode starts here (docs/spec/05-encodings.md, "a file of 200 MB").
 	public static let largeFileThreshold: Int64 = 200 * 1024 * 1024
@@ -90,7 +96,8 @@ public enum DocumentIO {
 			hasBOM: result.hasBOM,
 			detectedEOL: EOLType(result.eol),
 			fileSize: Int64(data.count),
-			isReadOnly: !FileManager.default.isWritableFile(atPath: url.resolvingSymlinksInPath().path))
+			isReadOnly: !FileManager.default.isWritableFile(atPath: url.resolvingSymlinksInPath().path),
+			leadingBytes: Data(data.prefix(LoadedDocument.leadingByteCount)))
 	}
 
 	// MARK: - Save

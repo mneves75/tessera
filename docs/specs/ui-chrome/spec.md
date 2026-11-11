@@ -67,8 +67,8 @@ Layout
   always visible.
 
 States
-- Active tab, either view: filled with the editor's own background colour (the `Palette`
-  background today, the theme's Default Style background after Phase 3), with no bottom hairline
+- Active tab, either view: filled with the editor's own background colour (the current
+  appearance's Default Style background, STYLE-TAB-1), with no bottom hairline
   under it, so it joins the editor. `windowBackgroundColor` and `textBackgroundColor` are the same
   colour on macOS 26, which is why the bar is tinted and the tab takes the editor's colour.
 - Active tab in the focused view: title `.primary`, medium weight, and a 2 pt accent-coloured line

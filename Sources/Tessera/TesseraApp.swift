@@ -11,7 +11,12 @@ import SwiftUI
 final class AppModel: ObservableObject {
 	/// The one model the window and the app delegate share. A `static let` cannot be deallocated
 	/// behind the delegate's back the way a weak reference to an initializer's instance can.
-	static let shared = AppModel()
+	static let shared = AppModel(modelsDirectory: bundledModelsDirectory)
+
+	/// Where `build.sh` puts Notepad++'s three model files: the bundle's resources.
+	static var bundledModelsDirectory: URL {
+		Bundle.main.resourceURL ?? Bundle.main.bundleURL
+	}
 
 	/// Nil only when the engine cannot be built at all; the window then says so instead of showing
 	/// an editor.
@@ -45,14 +50,16 @@ final class AppModel: ObservableObject {
 	/// The panels the commands show, replaceable for the same reason.
 	private let panels: AppPanels
 
+	/// `modelsDirectory` holds Notepad++'s model files: the bundle's resources in the app, the
+	/// repository's copies in tests.
 	init(
 		decisions: WorkspaceDecisions? = nil, prompts: BufferPrompts? = nil,
-		panels: AppPanels = .system
+		panels: AppPanels = .system, modelsDirectory: URL
 	) {
 		self.decisionsOverride = decisions
 		self.promptsOverride = prompts
 		self.panels = panels
-		let workspace = Workspace(decisions: .declining)
+		let workspace = Workspace(decisions: .declining, modelsDirectory: modelsDirectory)
 		self.workspace = workspace
 		guard let workspace else { return }
 
@@ -270,7 +277,7 @@ final class AppModel: ObservableObject {
 		}
 
 		status = StatusLine(
-			languageName: buffer.languageName,
+			languageName: workspace.store.languageStyles.shortName(forLanguage: buffer.languageName),
 			line: editor.send(Sci.SCI_LINEFROMPOSITION, wParam: caret) + 1,
 			column: editor.send(Sci.SCI_GETCOLUMN, wParam: caret) + 1,
 			position: caret + 1,
