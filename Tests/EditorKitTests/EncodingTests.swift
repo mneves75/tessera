@@ -1209,7 +1209,7 @@ struct EncodingTests {
 		#expect(buffer.isReadOnly)
 		#expect(buffer.needsSaveAs)
 
-		try buffer.save(to: copy, binding: .absent)
+		try buffer.save(to: copy, binding: try .destination(copy))
 
 		// The new file's attributes decide (Buffer.cpp:1730-1731, ScintillaEditView.cpp:2478): the
 		// copy is editable and Save writes in place instead of routing to Save As.

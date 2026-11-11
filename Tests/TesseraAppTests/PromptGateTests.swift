@@ -248,6 +248,60 @@ struct PromptGateTests {
 		#expect(!workspace.isAsking)
 	}
 
+	/// Hardening K7.1, F4: the destination cannot be looked up when the panel returns (its folder was
+	/// made unsearchable for that moment). The Save As or copy is refused and reported; it never
+	/// goes on to write whatever file the path names once the folder can be searched again.
+	@Test(arguments: [false, true])
+	func aDestinationThatCannotBeCapturedIsRefused(copy: Bool) async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try write("opened\n", to: "source.txt", in: directory)
+		let unrelated = try write("private\n", to: "unrelated.txt", in: directory)
+		let locked = directory.appendingPathComponent("locked", isDirectory: true)
+		try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+		defer { chmod(locked.path, 0o755) }
+		let destination = locked.appendingPathComponent("destination.txt")
+
+		var errors: [Error] = []
+		let decisions = WorkspaceDecisions(
+			saveBeforeClose: { _ in .discard },
+			saveBeforeCloseMany: { _, _ in .discard },
+			save: { _ in true },
+			reloadModified: { _ in false },
+			keepDeletedFile: { _ in true },
+			createMissingFile: { _ in false },
+			reportError: { errors.append($0) })
+		let app = AppModel(
+			decisions: decisions,
+			panels: AppPanels(
+				open: { _ in [] },
+				save: { _, _ in
+					chmod(locked.path, 0)
+					return destination
+				}),
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		let buffer = try #require(await workspace.open(url: document))
+		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
+		workspace.store.ioStep = { step in
+			guard step == .resolving else { return }
+			chmod(locked.path, 0o755)
+			try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: unrelated)
+		}
+
+		if copy {
+			await app.saveCopyAsActive()
+		} else {
+			#expect(await app.saveAsActive() == false)
+		}
+
+		#expect(try Data(contentsOf: unrelated) == Data("private\n".utf8))
+		#expect(errors.count == 1)
+		#expect(buffer.isDirty)
+		#expect(buffer.fileURL == document.standardizedFileURL)
+		#expect(!workspace.isAsking)
+	}
+
 	/// Save As onto a symbolic link that is there when the panel returns writes the link's target and
 	/// keeps the link, as Save does (ENC-SAVE-1): the destination is bound to the file the link names.
 	@Test func saveAsOntoAnExistingSymlinkWritesItsTarget() async throws {

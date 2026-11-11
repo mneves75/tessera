@@ -184,10 +184,10 @@ final class AppModel: ObservableObject {
 			guard let url = await panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name, promptWindow) else {
 				return
 			}
-			// The destination is bound the moment the panel approves it (hardening K7).
-			let binding = FileBinding.destination(url)
+			// The destination is bound the moment the panel approves it (hardening K7); a destination
+			// that cannot be looked up is refused (K7.1).
 			do {
-				try buffer.writeCopy(to: url, binding: binding)
+				try buffer.writeCopy(to: url, binding: try FileBinding.destination(url))
 			} catch {
 				workspace.decisions.reportError(error)
 			}
@@ -395,8 +395,18 @@ final class AppModel: ObservableObject {
 		}
 		// The destination is bound the moment the panel approves it, before anything else can await:
 		// a file swapped in afterwards is refused by the writer and reported as a failed save, with no
-		// new question (hardening K7).
-		let binding = FileBinding.destination(url)
+		// new question (hardening K7). A destination that cannot be looked up is refused (K7.1).
+		let binding: FileBinding
+		do {
+			binding = try FileBinding.destination(url)
+		} catch {
+			if let workspace {
+				workspace.decisions.reportError(error)
+			} else {
+				present(error)
+			}
+			return false
+		}
 		// Save As onto a path another buffer already holds is refused, and that buffer is activated
 		// instead (`fileSaveAs`, NppIO.cpp:2048-2087).
 		guard await workspace?.canSave(buffer, to: url) ?? true else { return false }

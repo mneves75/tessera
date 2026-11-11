@@ -17,8 +17,8 @@ public struct LoadedDocument: Sendable {
 	/// at on open (LANG-HEAD-1). Upstream's first `fread` fills one block (Buffer.cpp:2239) and
 	/// `detectLanguageFromTextBeginning` gets exactly that block (:2278).
 	public let leadingBytes: Data
-	/// The file the bytes were read from, taken from the descriptor that read them; `unknown` when
-	/// they did not come from the file (a snapshot payload).
+	/// The file the bytes were read from and its folder, taken from the descriptors that read them;
+	/// for bytes that did not come from the file (a snapshot payload), what the path names at restore.
 	public let binding: FileBinding
 
 	/// Upstream's load block, `blockSize = 128 * 1024 + 4` (Buffer.cpp:56).
@@ -30,27 +30,61 @@ public struct LoadedDocument: Sendable {
 	public var isLargeFile: Bool { fileSize >= Self.largeFileThreshold }
 }
 
-/// The file a save is bound to (VIEW-EXT-1's safety addition, hardening K7): a device and inode
-/// taken from the descriptor that read or wrote the bytes, no file at all (a deletion was found, or
-/// the path named nothing), or nothing known (bytes that came from no file).
-public enum FileBinding: Equatable, Sendable {
-	case unknown
-	case absent
-	case file(device: Int64, inode: UInt64)
+/// A file or folder as the file system names it: device and inode.
+public struct NodeIdentity: Equatable, Sendable {
+	let device: Int64
+	let inode: UInt64
 
 	init(_ info: stat) {
-		self = .file(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
+		device = Int64(info.st_dev)
+		inode = UInt64(info.st_ino)
+	}
+}
+
+/// The file a save is bound to (VIEW-EXT-1's safety addition, hardening K7 and K7.1): the folder and
+/// the file, each a device and inode taken from the descriptors that read or wrote the bytes; no file
+/// in a known folder (a deletion was found, or the path named nothing); or nothing known.
+public enum FileBinding: Equatable, Sendable {
+	/// No file was read and no path was named (tests). The writer then takes whatever it finds.
+	case unknown
+	/// No file at the name. `folder` is nil when the folder could not be looked up either: any folder
+	/// found later is then a change.
+	case absent(folder: NodeIdentity?)
+	case file(folder: NodeIdentity, file: NodeIdentity)
+
+	/// The folder the binding holds, where it holds one.
+	var folder: NodeIdentity? {
+		switch self {
+		case .unknown: nil
+		case let .absent(folder): folder
+		case let .file(folder, _): folder
+		}
 	}
 
 	/// The destination a Save As panel approved, taken the moment the panel returns: the file the
-	/// path names (a link there is followed, as Save follows one, ENC-SAVE-1), `absent` when nothing
-	/// is there, and `unknown` when the folder cannot be searched.
-	public static func destination(_ url: URL) -> FileBinding {
-		var info = stat()
-		if stat(url.path, &info) == 0 {
-			return FileBinding(info)
+	/// path names (a link there is followed, as Save follows one, ENC-SAVE-1) in its real folder, or
+	/// no file in that folder. Only "no such file" at the final name reads as absent; any other
+	/// failure (a folder that cannot be searched, a link that leads nowhere) refuses the destination
+	/// rather than leaving it unchecked (hardening K7.1, F4).
+	public static func destination(_ url: URL) throws -> FileBinding {
+		func refused(_ code: Int32) -> DocumentIOError {
+			.writeFailed(path: url.path, reason: String(cString: strerror(code)))
 		}
-		return errno == ENOENT || errno == ENOTDIR ? .absent : .unknown
+		let folder: DocumentIO.OpenedFolder
+		do throws(POSIXError) {
+			folder = try DocumentIO.openFolder(of: url, following: true)
+		} catch {
+			throw refused(error.code.rawValue)
+		}
+		defer { close(folder.descriptor) }
+		var info = stat()
+		guard fstatat(folder.descriptor, folder.name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+			guard errno == ENOENT else { throw refused(errno) }
+			return .absent(folder: folder.identity)
+		}
+		// Resolution follows a link that leads somewhere; one still here leads nowhere.
+		guard info.st_mode & S_IFMT != S_IFLNK else { throw refused(ELOOP) }
+		return .file(folder: folder.identity, file: NodeIdentity(info))
 	}
 }
 
@@ -68,6 +102,10 @@ public enum DocumentIOError: Error, Equatable, LocalizedError {
 	/// The path no longer names the file the save is bound to, or names one where none was bound
 	/// (VIEW-EXT-1's safety addition, hardening K7): nothing was written.
 	case fileChangedOnDisk(path: String)
+	/// The path changed twice during the save, and undoing the swap took out a file that is not the
+	/// save's own. Nothing was written to the path; that file is kept at `keptAt`, inside the staging
+	/// directory, for the user to recover (hardening K7.1).
+	case fileChangedOnDiskKeptAside(path: String, keptAt: String)
 
 	public var errorDescription: String? {
 		switch self {
@@ -85,6 +123,9 @@ public enum DocumentIOError: Error, Equatable, LocalizedError {
 			"“\(path)” could not be written: \(reason)"
 		case let .fileChangedOnDisk(path):
 			"“\(path)” was replaced on disk after it was opened. It was not saved."
+		case let .fileChangedOnDiskKeptAside(path, keptAt):
+			"“\(path)” was replaced on disk twice while it was being saved. It was not saved, and the file "
+				+ "found at its place is kept at “\(keptAt)”."
 		}
 	}
 }
@@ -101,10 +142,17 @@ public enum DocumentIO {
 		case read
 		/// A save is about to resolve the path.
 		case resolving
+		/// The staging directory was created by name and is about to be opened.
+		case stagingCreated
 		/// The bytes are durable in the staging directory, before the original's metadata is copied.
 		case staged
+		/// Immediately before the original's group is given to the staged file; a `POSIXError` a hook
+		/// throws stands in for `fchown`'s errno.
+		case group
 		/// Immediately before the swap, or the exclusive rename of a new file.
 		case swap
+		/// The swap took out another file and is about to be undone.
+		case undoing
 		/// The file is in place; the staging directory is removed right after.
 		case written
 	}
@@ -117,14 +165,23 @@ public enum DocumentIO {
 		try load(url: url, options: options, step: nil)
 	}
 
-	/// The bytes and the binding come from one descriptor: what the buffer holds is what it is bound
-	/// to, whatever the path names a moment later (hardening K7, finding 4).
+	/// The bytes and the binding come from descriptors: the real folder, opened without following any
+	/// link, and the file opened from it. What the buffer holds is what it is bound to, whatever the
+	/// path names a moment later (hardening K7, finding 4; K7.1, F1).
 	static func load(url: URL, options: NPCLoadOptions, step: StepHook?) throws -> LoadedDocument {
 		func failure(_ reason: String) -> DocumentIOError {
 			.notReadable(path: url.path, reason: reason)
 		}
+		let folder: OpenedFolder
+		do throws(POSIXError) {
+			folder = try openFolder(of: url, following: true)
+		} catch {
+			throw failure(String(cString: strerror(error.code.rawValue)))
+		}
+		defer { close(folder.descriptor) }
 		// O_NONBLOCK: a FIFO at the path must not hang the main actor; it is refused below.
-		let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+		let descriptor = openat(
+			folder.descriptor, folder.name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
 		guard descriptor >= 0 else { throw failure(String(cString: strerror(errno))) }
 		defer { close(descriptor) }
 		var info = stat()
@@ -149,15 +206,21 @@ public enum DocumentIO {
 			data.append(contentsOf: chunk[0..<count])
 		}
 		try step?(.read)
-		return try load(data: data, url: url, options: options, binding: FileBinding(info))
+		return try load(
+			data: data, url: url, options: options,
+			binding: .file(folder: folder.identity, file: NodeIdentity(info)))
 	}
 
 	/// The same load for bytes that did not come from `url` itself: a snapshot payload restored
-	/// under the file's own name (VIEW-LAUNCH-1). No file was read, so the binding is `unknown`.
+	/// under the file's own name (VIEW-LAUNCH-1). No file was read, so the binding is what the path
+	/// names at restore; when that cannot be found out, no file, so a file found later is a change
+	/// (hardening K7.1).
 	public static func load(
 		data: Data, url: URL, options: NPCLoadOptions = NPCLoadOptions()
 	) throws -> LoadedDocument {
-		try load(data: data, url: url, options: options, binding: .unknown)
+		try load(
+			data: data, url: url, options: options,
+			binding: (try? FileBinding.destination(url)) ?? .absent(folder: nil))
 	}
 
 	private static func load(
@@ -233,20 +296,25 @@ public enum DocumentIO {
 		return .reported(plain)
 	}
 
-	/// The writer every save goes through (ENC-EX-3, VIEW-EXT-1's safety addition, hardening K7).
+	/// The writer every save goes through (ENC-EX-3, VIEW-EXT-1's safety addition, hardening K7 and
+	/// K7.1).
 	///
 	/// Notepad++ truncates and rewrites the target. Tessera never does, and never trusts a path twice:
 	/// 1. The path is resolved once, to a real folder and a final name (a link at the name is followed,
-	///    ENC-SAVE-1; for a kept deletion the name is taken as written). The folder is opened, and
-	///    everything after goes through that descriptor.
+	///    ENC-SAVE-1; for a kept deletion the name is taken as written). The folder is opened without
+	///    following any link and must be the bound folder; everything after goes through its
+	///    descriptor.
 	/// 2. The entry at the name is opened without following and must be the bound file (`unknown`:
 	///    whatever is there, checked again at the swap); a mismatch is `fileChangedOnDisk`.
-	/// 3. The bytes go into `doc` inside a private staging directory (0700, this user's, ACL cleared
-	///    before anything is created in it), are fsynced, then get the original's mode, ACL, extended
-	///    attributes, flags and creation date.
+	/// 3. The bytes go into `doc` inside a private staging directory (0700, this user's, empty when
+	///    opened, ACL cleared before anything is created in it), are fsynced, then get the original's
+	///    mode, ACL, extended attributes, flags and creation date.
 	/// 4. `renameatx_np(RENAME_SWAP)` swaps it in; the entry swapped out must be the bound file, or the
 	///    swap is undone and nothing the racer put there is lost. A new file goes in with
 	///    `RENAME_EXCL`. A volume without either (ENOTSUP) gets one more check, then `renameat`.
+	/// 5. Cleanup removes `doc` only when it is the entry the save expects there: the staged file, or
+	///    the bound original once the swap was verified. Anything else stays, with the staging
+	///    directory, and the error names it.
 	///
 	/// Free space, read-only and directory refusals come before anything is created. `freeSpace`
 	/// lets a test supply the volume's answer.
@@ -262,14 +330,28 @@ public enum DocumentIO {
 		}
 
 		try step?(.resolving)
-		let (folderPath, name) = try resolve(url, following: binding != .absent)
-		let folder = open(folderPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-		guard folder >= 0 else { throw failure(errno) }
-		defer { close(folder) }
+		let folder: OpenedFolder
+		do throws(POSIXError) {
+			if case .absent = binding {
+				folder = try openFolder(of: url, following: false)
+			} else {
+				folder = try openFolder(of: url, following: true)
+			}
+		} catch {
+			// ELOOP: a link appeared in the resolved path after resolution.
+			throw error.code == .ELOOP ? changed : failure(error.code.rawValue)
+		}
+		defer { close(folder.descriptor) }
+		// The folder before anything else: a hard link to the bound file in another folder has the
+		// file's identity, but not the folder's (K7.1, F1).
+		if binding != .unknown, binding.folder != folder.identity {
+			throw changed
+		}
+		let name = folder.name
 
 		// The entry at the name, never followed: a link here is not the one resolution followed.
 		var originalInfo = stat()
-		let original = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+		let original = openat(folder.descriptor, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
 		if original < 0, errno != ENOENT {
 			// ELOOP: a link that resolution did not follow (dangling, or planted after it).
 			throw errno == ELOOP ? changed : failure(errno)
@@ -279,26 +361,29 @@ public enum DocumentIO {
 			throw failure(errno)
 		}
 
-		let expected: FileBinding
+		/// The file the swap must take out; nil when no file may be at the name.
+		let expected: NodeIdentity?
 		switch (binding, original >= 0) {
 		case (.absent, false), (.unknown, false):
-			expected = .absent
+			expected = nil
 		case (.unknown, true):
-			expected = FileBinding(originalInfo)
-		case (.file, true) where FileBinding(originalInfo) == binding:
-			expected = binding
+			expected = NodeIdentity(originalInfo)
+		case let (.file(_, file), true) where file == NodeIdentity(originalInfo):
+			expected = file
 		default:
 			throw changed
 		}
 
 		if original >= 0 {
 			// A directory would be swapped for the file and lost; nothing else is a document either.
-			guard originalInfo.st_mode & S_IFMT == S_IFREG, faccessat(folder, name, W_OK, 0) == 0 else {
+			guard originalInfo.st_mode & S_IFMT == S_IFREG,
+				faccessat(folder.descriptor, name, W_OK, 0) == 0
+			else {
 				throw DocumentIOError.notWritable(path: path)
 			}
 		}
 		if case let .reported(available) =
-			freeSpace ?? volumeFreeSpace(of: URL(fileURLWithPath: folderPath, isDirectory: true)),
+			freeSpace ?? volumeFreeSpace(of: URL(fileURLWithPath: folder.path, isDirectory: true)),
 			available < Int64(bytes.count)
 		{
 			throw DocumentIOError.notEnoughRoom(
@@ -307,25 +392,43 @@ public enum DocumentIO {
 
 		let stageName = ".tessera-\(UUID().uuidString)"
 		let stage = try makeStagingDirectory(
-			in: folder, named: stageName, folderPath: url.deletingLastPathComponent().path)
-		// `doc` in the staging directory is removed when the save ends, unless an undone swap failed
-		// and it is someone else's file.
-		var keepsStagedEntry = false
+			in: folder.descriptor, named: stageName, folderPath: url.deletingLastPathComponent().path,
+			step: step)
+		/// The entry cleanup may remove from the staging directory: the one the save expects there.
+		var removable: NodeIdentity?
+		/// An entry that is not the save's own is in the staging directory: both stay.
+		var keepsStage = false
 		defer {
-			if !keepsStagedEntry {
-				unlinkat(stage, "doc", 0)
+			if keepsStage {
+				close(stage)
+			} else {
+				if let removable, identity(of: "doc", in: stage) == removable {
+					unlinkat(stage, "doc", 0)
+				}
+				removeStagingDirectory(stage, named: stageName, in: folder.descriptor)
 			}
-			removeStagingDirectory(stage, named: stageName, in: folder)
 		}
 
 		// A new file is created 0666 so the umask applies as a plain create would; the staging
 		// directory, not the mode, keeps it private until it is in place.
-		let staged = try writeStagedFile(
-			bytes, in: stage, mode: original >= 0 ? 0o600 : 0o666, path: path)
+		let staged = try createStagedFile(in: stage, mode: original >= 0 ? 0o600 : 0o666, path: path)
+		removable = staged.identity
 		defer { close(staged.descriptor) }
+		try clearInheritedACL(of: staged.descriptor, path: path)
+		try writeAll(bytes, toDescriptor: staged.descriptor, path: path)
+		var writtenInfo = stat()
+		guard fsync(staged.descriptor) == 0, fstat(staged.descriptor, &writtenInfo) == 0 else {
+			throw failure(errno)
+		}
+		// A volume that numbers files by their first cluster (FAT) gives the file its identity only
+		// once it holds bytes, and another one once it is renamed: the identity is read again here and
+		// after publication.
+		let written = NodeIdentity(writtenInfo)
+		removable = written
 		try step?(.staged)
 		if original >= 0 {
-			try copyMetadata(from: original, info: originalInfo, to: staged.descriptor, path: path)
+			try copyMetadata(
+				from: original, info: originalInfo, to: staged.descriptor, path: path, step: step)
 		}
 
 		/// The swap step's errno: the hook's stand-in when it throws one, the system call's otherwise.
@@ -337,65 +440,106 @@ public enum DocumentIO {
 			} catch {
 				throw DocumentIOError.writeFailed(path: path, reason: "\(error)")
 			}
-			return renameatx_np(stage, "doc", folder, name, UInt32(flags)) == 0 ? 0 : errno
+			return renameatx_np(stage, "doc", folder.descriptor, name, UInt32(flags)) == 0 ? 0 : errno
 		}
 		/// A volume without the swap: the name is checked once more through the folder's descriptor,
 		/// then renamed over. The window between the two calls is the one VIEW-EXT-1's limits name.
 		func checkedRename() throws {
-			var now = stat()
-			let present = fstatat(folder, name, &now, AT_SYMLINK_NOFOLLOW) == 0
-			guard present ? FileBinding(now) == expected : (errno == ENOENT && expected == .absent)
+			guard identity(of: name, in: folder.descriptor) == expected,
+				expected != nil || errno == ENOENT
 			else {
 				throw changed
 			}
-			guard renameat(stage, "doc", folder, name) == 0 else { throw failure(errno) }
+			guard renameat(stage, "doc", folder.descriptor, name) == 0 else { throw failure(errno) }
 		}
 
-		if expected == .absent {
+		if let expected {
+			switch try rename(RENAME_SWAP) {
+			case 0:
+				guard identity(of: "doc", in: stage) == expected else {
+					// Not the bound file: put it back. The undo exchanges whatever is at the name by
+					// then, so only the save's own file coming back proves it worked (K7.1, F3).
+					try step?(.undoing)
+					if renameatx_np(stage, "doc", folder.descriptor, name, UInt32(RENAME_SWAP)) == 0,
+						identity(of: "doc", in: stage) == written
+					{
+						throw changed
+					}
+					keepsStage = true
+					throw DocumentIOError.fileChangedOnDiskKeptAside(
+						path: path,
+						keptAt: ((folder.path as NSString).appendingPathComponent(stageName) as NSString)
+							.appendingPathComponent("doc"))
+				}
+				removable = expected
+			case ENOTSUP:
+				try checkedRename()
+			case let code:
+				throw failure(code)
+			}
+		} else {
 			switch try rename(RENAME_EXCL) {
 			case 0: break
 			case EEXIST: throw changed
 			case ENOTSUP: try checkedRename()
 			case let code: throw failure(code)
 			}
-		} else {
-			switch try rename(RENAME_SWAP) {
-			case 0:
-				var out = stat()
-				guard fstatat(stage, "doc", &out, AT_SYMLINK_NOFOLLOW) == 0, FileBinding(out) == expected
-				else {
-					// Not the bound file: put it back. If even that fails, its entry stays in the
-					// staging directory rather than being deleted.
-					keepsStagedEntry = renameatx_np(stage, "doc", folder, name, UInt32(RENAME_SWAP)) != 0
-					throw changed
-				}
-			case ENOTSUP:
-				try checkedRename()
-			case let code:
-				throw failure(code)
-			}
 		}
+		var publishedInfo = stat()
+		guard fstat(staged.descriptor, &publishedInfo) == 0 else { throw failure(errno) }
 		try step?(.written)
-		return staged.binding
+		return .file(folder: folder.identity, file: NodeIdentity(publishedInfo))
 	}
 
-	/// The real folder and the final name `url` names now. `following` is false for a kept deletion
-	/// and a Save As onto nothing: the name is then taken as written, so an entry planted there is a
-	/// change, never a link to follow.
-	private static func resolve(_ url: URL, following: Bool) throws -> (folder: String, name: String) {
+	/// A folder resolved once and opened: its descriptor (search only, so a folder that can be searched
+	/// but not listed still works), its identity and real path, and the final name in it.
+	struct OpenedFolder {
+		let descriptor: Int32
+		let identity: NodeIdentity
+		let path: String
+		let name: String
+	}
+
+	/// Resolves `url` once to a real folder and a final name, and opens the folder with
+	/// `O_NOFOLLOW_ANY`: the resolved path holds no link, so a link put anywhere in it afterwards
+	/// fails the open (ELOOP) instead of being followed. `following` is false for a kept deletion and
+	/// a Save As onto nothing: the name is then taken as written, so an entry planted there is a
+	/// change, never a link to follow. A name that resolves to nothing is taken as written too.
+	nonisolated static func openFolder(of url: URL, following: Bool) throws(POSIXError) -> OpenedFolder {
+		func posix(_ code: Int32) -> POSIXError {
+			POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+		}
 		func real(_ path: String) -> String? {
 			guard let resolved = realpath(path, nil) else { return nil }
 			defer { free(resolved) }
 			return String(cString: resolved)
 		}
+		let folderPath: String
+		let name: String
 		if following, let target = real(url.path) {
 			let resolved = target as NSString
-			return (resolved.deletingLastPathComponent, resolved.lastPathComponent)
+			(folderPath, name) = (resolved.deletingLastPathComponent, resolved.lastPathComponent)
+		} else {
+			guard let folder = real(url.deletingLastPathComponent().path) else { throw posix(errno) }
+			(folderPath, name) = (folder, url.lastPathComponent)
 		}
-		guard let folder = real(url.deletingLastPathComponent().path) else {
-			throw DocumentIOError.writeFailed(path: url.path, reason: String(cString: strerror(errno)))
+		let descriptor = open(folderPath, O_SEARCH | O_NOFOLLOW_ANY | O_CLOEXEC)
+		guard descriptor >= 0 else { throw posix(errno) }
+		var info = stat()
+		guard fstat(descriptor, &info) == 0 else {
+			let code = errno
+			close(descriptor)
+			throw posix(code)
 		}
-		return (folder, url.lastPathComponent)
+		return OpenedFolder(
+			descriptor: descriptor, identity: NodeIdentity(info), path: folderPath, name: name)
+	}
+
+	/// The identity of the entry `name` in `directory`, never followed; nil when there is none (or it
+	/// cannot be read: `errno` says which).
+	private static func identity(of name: String, in directory: Int32) -> NodeIdentity? {
+		var info = stat()
+		return fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 ? NodeIdentity(info) : nil
 	}
 
 	/// The volume's answer for `directory`: the important-usage value when it is positive, otherwise
@@ -414,12 +558,15 @@ public enum DocumentIO {
 	/// Creates the save's private directory in `folder` and returns its descriptor.
 	///
 	/// `mkdirat` never follows and fails on any existing entry, a planted link included. The
-	/// directory is opened `O_NOFOLLOW`, must be a directory this user owns (not one swapped in
-	/// between the two calls), and loses any ACL it inherited before anything is created inside it.
+	/// directory is opened `O_NOFOLLOW`, must be a directory this user owns and must be empty (not
+	/// another directory swapped in between the two calls, whose contents the save would otherwise
+	/// clean up; K7.1, F2), and loses any ACL it inherited before anything is created inside it.
 	/// From then on nobody else can look a name up in it, so nobody can open, read or replace the
 	/// staged file by name, and a descriptor opened on the directory before the clear cannot look one
 	/// up either (hardening K7, findings 2 and 3).
-	static func makeStagingDirectory(in folder: Int32, named name: String, folderPath: String) throws -> Int32 {
+	static func makeStagingDirectory(
+		in folder: Int32, named name: String, folderPath: String, step: StepHook? = nil
+	) throws -> Int32 {
 		let path = (folderPath as NSString).appendingPathComponent(name)
 		guard mkdirat(folder, name, 0o700) == 0 else {
 			if errno == EEXIST {
@@ -427,10 +574,11 @@ public enum DocumentIO {
 			}
 			throw DocumentIOError.directoryNotWritable(path: folderPath)
 		}
+		try step?(.stagingCreated)
 		let stage = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
 		var info = stat()
 		guard stage >= 0, fstat(stage, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-			info.st_uid == geteuid()
+			info.st_uid == geteuid(), isEmptyDirectory(stage)
 		else {
 			if stage >= 0 { close(stage) }
 			throw DocumentIOError.writeFailed(path: path, reason: "the staging directory was replaced")
@@ -448,6 +596,24 @@ public enum DocumentIO {
 		return stage
 	}
 
+	/// Whether `directory` holds no entry besides `.` and `..`, listed through a descriptor of its own
+	/// so the caller's keeps its offset.
+	private static func isEmptyDirectory(_ directory: Int32) -> Bool {
+		let listing = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+		guard listing >= 0, let stream = fdopendir(listing) else {
+			if listing >= 0 { close(listing) }
+			return false
+		}
+		defer { closedir(stream) }
+		while let entry = readdir(stream) {
+			let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+				String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+			}
+			if name != ".", name != ".." { return false }
+		}
+		return true
+	}
+
 	/// Removes the staging directory by name only while the name is still this directory, then closes
 	/// it. A racer's entry at that name is left alone.
 	private static func removeStagingDirectory(_ stage: Int32, named name: String, in folder: Int32) {
@@ -461,29 +627,25 @@ public enum DocumentIO {
 		close(stage)
 	}
 
-	/// Creates `doc` in the staging directory with `O_CREAT | O_EXCL | O_NOFOLLOW`, clears any ACL,
-	/// writes every byte and fsyncs, all through the descriptor that created it. Returns that
-	/// descriptor, still open for the metadata, and the file's binding.
-	private static func writeStagedFile(
-		_ bytes: Data, in stage: Int32, mode: mode_t, path: String
-	) throws -> (descriptor: Int32, binding: FileBinding) {
+	/// Creates `doc` in the staging directory with `O_CREAT | O_EXCL | O_NOFOLLOW` and returns its
+	/// descriptor and identity, taken before anything else can happen to it: from then on cleanup knows
+	/// which entry is the save's own.
+	private static func createStagedFile(
+		in stage: Int32, mode: mode_t, path: String
+	) throws -> (descriptor: Int32, identity: NodeIdentity) {
 		let descriptor = openat(
 			stage, "doc", O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, mode)
 		guard descriptor >= 0 else {
 			throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(errno)))
 		}
-		do {
-			try clearInheritedACL(of: descriptor, path: path)
-			try writeAll(bytes, toDescriptor: descriptor, path: path)
-			var info = stat()
-			guard fsync(descriptor) == 0, fstat(descriptor, &info) == 0 else {
-				throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(errno)))
-			}
-			return (descriptor, FileBinding(info))
-		} catch {
+		var info = stat()
+		guard fstat(descriptor, &info) == 0 else {
+			let code = errno
 			close(descriptor)
-			throw error
+			unlinkat(stage, "doc", 0)
+			throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(code)))
 		}
+		return (descriptor, NodeIdentity(info))
 	}
 
 	/// The original's ACL, extended attributes (`fcopyfile`), group, permission bits, hidden and
@@ -493,10 +655,20 @@ public enum DocumentIO {
 	/// without ACLs or extended attributes answers ENOTSUP and has nothing to keep; the creation
 	/// date is kept where the volume takes it.
 	private static func copyMetadata(
-		from original: Int32, info: stat, to staged: Int32, path: String
+		from original: Int32, info: stat, to staged: Int32, path: String, step: StepHook?
 	) throws {
 		func failure() -> DocumentIOError {
 			.writeFailed(path: path, reason: String(cString: strerror(errno)))
+		}
+		/// `fchown`'s result, or the hook's stand-in errno.
+		func chownGroup() throws -> Int32 {
+			do {
+				try step?(.group)
+			} catch let error as POSIXError {
+				errno = error.code.rawValue
+				return -1
+			}
+			return fchown(staged, uid_t.max, info.st_gid)
 		}
 		// ENOENT: the original has no ACL, and the staged file's is already empty.
 		if let acl = acl_get_fd_np(original, ACL_TYPE_EXTENDED) {
@@ -509,12 +681,18 @@ public enum DocumentIO {
 		else {
 			throw failure()
 		}
-		// The group, where the user belongs to it (a new file takes the folder's); EPERM otherwise, and
-		// the folder's group stays, as it would for any other program's save.
-		guard fchown(staged, uid_t.max, info.st_gid) == 0 || errno == EPERM || errno == ENOTSUP else {
-			throw failure()
+		// The group, where the user belongs to it (a new file takes the folder's). Where it cannot be
+		// kept (EPERM: the user is not in it; ENOTSUP: the volume has no owners) the staged file keeps
+		// the folder's group, which must not gain the original group's access: the group bits are
+		// cleared (K7.1, F5).
+		var stagedInfo = stat()
+		guard fstat(staged, &stagedInfo) == 0 else { throw failure() }
+		var mode = info.st_mode & 0o777
+		if stagedInfo.st_gid != info.st_gid, try chownGroup() != 0 {
+			guard errno == EPERM || errno == ENOTSUP else { throw failure() }
+			mode &= ~mode_t(0o070)
 		}
-		guard fchmod(staged, info.st_mode & 0o777) == 0 else { throw failure() }
+		guard fchmod(staged, mode) == 0 else { throw failure() }
 		let flags = info.st_flags & UInt32(UF_NODUMP | UF_HIDDEN)
 		guard flags == 0 || fchflags(staged, flags) == 0 else { throw failure() }
 		var list = attrlist()

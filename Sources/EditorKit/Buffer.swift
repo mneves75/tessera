@@ -434,20 +434,24 @@ public final class Buffer: Identifiable {
 		do {
 			try save(to: url, binding: fileBinding)
 		} catch let error as DocumentIOError {
-			if case .fileChangedOnDisk = error {
+			switch error {
+			case .fileChangedOnDisk, .fileChangedOnDiskKeptAside:
 				recordChangeFoundBySave(at: url)
+			default:
+				break
 			}
 			throw error
 		}
 	}
 
 	/// A refused Save records the file's status as the activation check would, so VIEW-EXT-1's question
-	/// can be asked: a deletion binds the buffer to "absent", a replacement leaves the binding where it
+	/// can be asked: a deletion binds the buffer to "absent" in its folder, a replacement leaves the binding where it
 	/// was. Where a deletion was recorded, any entry at the path counts as a file, a dangling link
 	/// included (`stat` follows it and reads absent, `lstat` sees the entry).
 	private func recordChangeFoundBySave(at url: URL) {
 		var entry = stat()
-		let entryIsThere = fileBinding == .absent && lstat(url.path, &entry) == 0
+		let deletionWasRecorded = if case .absent = fileBinding { true } else { false }
+		let entryIsThere = deletionWasRecorded && lstat(url.path, &entry) == 0
 		_ = checkFileState()
 		if entryIsThere || store.fileProbe.identity(url).exists {
 			fileStatus = .modified
@@ -521,7 +525,8 @@ public final class Buffer: Identifiable {
 			isMarkedDirty = true
 			diskModificationDate = nil
 			sessionFileTime = 0
-			fileBinding = .absent
+			// No file, in the folder the buffer was bound to: the save writes there or nowhere (K7.1).
+			fileBinding = .absent(folder: fileBinding.folder)
 			store.notifyChange()
 			return true
 		}

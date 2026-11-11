@@ -138,20 +138,25 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
   prompt.
 - Tessera's dialog strings replace "Notepad++" with the product name.
 
-Tessera safety addition (hardening K1 and K7; Notepad++ has no equivalent and rewrites whatever the
-path names at save time): Save stays bound to the file that was opened.
+Tessera safety addition (hardening K1, K7 and K7.1; Notepad++ has no equivalent and rewrites
+whatever the path names at save time): Save stays bound to the file that was opened.
 
-- The binding is the device and inode of the file whose bytes the buffer holds, taken from the
-  descriptor that read them (load, reload) or wrote them (save), never from a later look at the
-  path. A deletion found by the check above records that no file is there, so Save recreates a
-  file the user kept while the path still names nothing (MAC-SAVE-2: a missing file is not a
-  change). Bytes that came from no file (a snapshot payload restored under the file's name) bind
-  to nothing known, and the save then binds to whatever it finds at the name, checked again at the
-  swap.
-- At Save the path is resolved once, to a real folder and a final name, and the folder is opened;
-  everything after goes through that descriptor. The entry at the name is opened without following
-  links. A different device or inode, no file where one was recorded, or a file where a deletion
-  was recorded (VIEW-EXT-1's "file back"), is an external change: nothing is written, the buffer
+- The binding is the device and inode of the file whose bytes the buffer holds and of its real
+  folder, taken from the descriptors that read them (load, reload: the folder opened with
+  `O_NOFOLLOW_ANY` after the path is resolved, the file with `openat` from it) or wrote them
+  (save), never from a later look at the path. A deletion found by the check above records that no
+  file is there, in the folder already bound, so Save recreates a file the user kept while the
+  path still names nothing, in that folder (MAC-SAVE-2: a missing file is not a change). Bytes
+  that came from no file (a snapshot payload restored under the file's name) bind to what the path
+  names at restore: that file and folder, or no file there; when even that cannot be looked up,
+  no file in no known folder, so any folder or file found later is a change.
+- At Save the path is resolved once, to a real folder and a final name, and the folder is opened
+  with `O_NOFOLLOW_ANY` (a link put anywhere in the resolved path fails the open). Its device and
+  inode must be the bound folder's before anything else, so a hard link to the bound file in
+  another folder swapped in for this one is refused. Everything after goes through that
+  descriptor. The entry at the name is opened without following links. A different folder, a
+  different file, no file where one was recorded, or a file where a deletion was recorded
+  (VIEW-EXT-1's "file back"), is an external change: nothing is written, the buffer
   stays dirty, its status becomes *modified* (or *deleted*), and the question above for that status
   is asked inside the save's own prompt gate. A *No* keeps the edits; the binding is not moved, so
   the next Save asks again until the user reloads or uses Save As.
@@ -162,15 +167,21 @@ path names at save time): Save stays bound to the file that was opened.
   change too, as MAC-SAVE-2 already asks for a changed file.
 - Where a deletion was recorded, the name is not followed: any entry there is a file back, a
   dangling symbolic link included.
-- The bytes are staged in a private directory beside the file (ENC-EX-3) and swapped in with
-  `renameatx_np(RENAME_SWAP)`. The entry the swap took out must be the bound file; if it is not,
-  the swap is undone at once, the racer's file is back at the path untouched, and the save fails as
-  above. A new file (or a kept deletion) goes in with `RENAME_EXCL`, so an entry that appeared is a
-  change.
+- The bytes are staged in a private directory beside the file (ENC-EX-3), which must be empty
+  when opened, and swapped in with `renameatx_np(RENAME_SWAP)`. The entry the swap took out must
+  be the bound file; if it is not, the swap is undone at once, the racer's file is back at the path
+  untouched, and the save fails as above. The undo exchanges whatever is at the name by then, so
+  it counts as done only when the save's own file comes back; otherwise the file it took out stays
+  in the staging directory, which is kept, and the error names that path so the user can recover
+  it. Cleanup removes an entry from the staging directory only when it is the one the save expects
+  there (its own file, or the bound original after a verified swap). A new file (or a kept
+  deletion) goes in with `RENAME_EXCL`, so an entry that appeared is a change.
 - Save As and Save a Copy As bind the destination the moment the panel returns: the file the path
-  names then (a link there is followed, as Save follows one), or no file. A file swapped in after
-  the approval is refused by the same writer and reported as a failed save; nothing new is asked.
-  A dangling link at the chosen name is refused the same way.
+  names then (a link there is followed, as Save follows one) and its real folder, or no file in
+  that folder. Only "no such file" at the name reads as no file: a destination that cannot be
+  looked up (a folder that cannot be searched, a link that leads nowhere) is refused and reported,
+  never left unchecked. A folder or file swapped in after the approval is refused by the same
+  writer and reported as a failed save; nothing new is asked.
 - Limits. What remains for a local user who controls the folder and races the save:
   - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
     ExFAT, some network volumes), the name is checked once more through the folder's descriptor,
@@ -178,9 +189,13 @@ path names at save time): Save stays bound to the file that was opened.
   - A write in place that keeps the inode (another program truncating and rewriting the file) is
     the same file, so the binding does not see it; MAC-SAVE-2's last-write-time question, not
     implemented yet, would cover it.
-  - Bytes restored from a snapshot payload carry no binding (they came from no file), so their
-    first Save writes whatever file the name holds then; the swap still refuses a change made
-    during that save. The app does not restore snapshots yet.
+  - Bytes restored from a snapshot payload are bound to whatever the path names at restore, which
+    is not necessarily the file they were taken from. The app does not restore snapshots yet.
+  - The staging directory is removed by name after checking that the name is still its directory;
+    a racer who swaps an empty directory of the user's in between those two calls gets that empty
+    directory removed instead. An empty directory of the user's swapped in for the staging
+    directory right after it is created is used as the staging directory and removed the same way.
+    Only empty directories are at stake.
   - A racer running as the same user can do anything the user can, the staging directory included;
     the staging directory's protection is against other users.
 - Tests: `SaveBindingTests`; the Save As routes in `PromptGateTests`.
