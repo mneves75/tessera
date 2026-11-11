@@ -119,8 +119,9 @@ macOS adaptation (exception ENC-EX-3, data safety): Notepad++ truncates the targ
 place. Tessera never does:
 
 1. Free-space check as above, without the credit: the original stays on disk until the replace.
-2. Create a temporary file in the target's directory with `O_CREAT | O_EXCL`, mode `0600`, write
-   the bytes, `fsync`.
+2. Create a temporary file in the target's directory with `O_CREAT | O_EXCL`, mode `0600` and an
+   empty ACL set before the first byte (a directory's inheritable ACL entries would otherwise
+   grant access beside the mode; hardening K2), write the bytes, `fsync`.
 3. Replace the original with `FileManager.replaceItemAt`, which keeps the original's permissions,
    extended attributes and creation date; a symlink is resolved and its target replaced. A new
    file gets mode `0666 & ~umask`.

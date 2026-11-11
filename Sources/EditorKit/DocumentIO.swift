@@ -262,8 +262,8 @@ public enum DocumentIO {
 	/// Creates the file a save writes into and writes it through that same descriptor.
 	///
 	/// `O_CREAT | O_EXCL` on a name of its own, `O_NOFOLLOW` so a symlink planted at that name cannot
-	/// redirect the bytes, `O_CLOEXEC` so a child process cannot inherit it, and mode `0600` so nobody
-	/// else can read the document before it becomes the file. The bytes, `fsync` and `close` all go
+	/// redirect the bytes, `O_CLOEXEC` so a child process cannot inherit it, and mode `0600` with an
+	/// empty ACL so nobody else can read the document before it becomes the file. The bytes, `fsync` and `close` all go
 	/// through the descriptor that created it; the URL is returned only once the bytes are durable.
 	/// Nothing in the save path opens an existing path for writing.
 	public static func writeTemporaryFile(_ bytes: Data, in directory: URL) throws -> URL {
@@ -284,6 +284,7 @@ public enum DocumentIO {
 		}
 
 		do {
+			try clearInheritedACL(of: descriptor, path: url.path)
 			// open() masks the mode with the umask; the file must be exactly 0600.
 			guard fchmod(descriptor, 0o600) == 0 else {
 				throw DocumentIOError.writeFailed(
@@ -306,6 +307,23 @@ public enum DocumentIO {
 			throw DocumentIOError.writeFailed(path: url.path, reason: reason)
 		}
 		return url
+	}
+
+	/// A directory's inheritable ACL entries are copied onto every new file, and they grant access
+	/// beside the mode: an empty ACL removes them before any byte is written (hardening K2). A volume
+	/// without ACLs (FAT, ExFAT) answers ENOTSUP: nothing was inherited, so the save goes on.
+	/// `setACL` exists so the test can reach the refusals a local volume never gives.
+	static func clearInheritedACL(
+		of descriptor: Int32, path: String,
+		setACL: (Int32, acl_t) -> Int32 = { acl_set_fd($0, $1) }
+	) throws {
+		guard let emptyACL = acl_init(0) else {
+			throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(errno)))
+		}
+		defer { acl_free(UnsafeMutableRawPointer(emptyACL)) }
+		guard setACL(descriptor, emptyACL) == 0 || errno == ENOTSUP else {
+			throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(errno)))
+		}
 	}
 
 	/// Writes every byte of `bytes` to `descriptor`, retrying the interrupted writes. A zero or

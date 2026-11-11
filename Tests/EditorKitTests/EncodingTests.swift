@@ -639,6 +639,74 @@ struct EncodingTests {
 		try FileManager.default.removeItem(at: temporary)
 	}
 
+	/// A volume without ACLs (FAT, ExFAT; measured on an MS-DOS image: `acl_set_fd` fails with
+	/// ENOTSUP) inherits nothing, so the save goes on there; any other refusal stops the save before a
+	/// byte is written.
+	@Test func clearingTheACLIsSkippedOnlyWhereACLsAreNotSupported() throws {
+		try DocumentIO.clearInheritedACL(of: -1, path: "/fat/doc.txt") { _, _ in
+			errno = ENOTSUP
+			return -1
+		}
+		#expect(throws: DocumentIOError.self) {
+			try DocumentIO.clearInheritedACL(of: -1, path: "/apfs/doc.txt") { _, _ in
+				errno = EPERM
+				return -1
+			}
+		}
+	}
+
+	/// The number of entries in a file's extended ACL; macOS reports a file with none as ENOENT.
+	private static func aclEntryCount(atPath path: String) throws -> Int {
+		guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else {
+			let error = errno
+			guard error == ENOENT else {
+				throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(error)))
+			}
+			return 0
+		}
+		defer { acl_free(UnsafeMutableRawPointer(acl)) }
+		var entry: acl_entry_t?
+		var count = 0
+		var result = acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry)
+		while result == 0 {
+			count += 1
+			result = acl_get_entry(acl, ACL_NEXT_ENTRY.rawValue, &entry)
+		}
+		return count
+	}
+
+	/// Hardening K2: a directory whose ACL hands a read entry to every new file must not give it to
+	/// the temporary file, whose bytes are the document's before they become the file. The ACL is
+	/// read through the replacement seam, once the bytes are synced and before the swap.
+	@Test func temporaryFileCarriesNoInheritedACL() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let chmod = Process()
+		chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+		chmod.arguments = ["+a", "everyone allow read,file_inherit", directory.path]
+		try chmod.run()
+		chmod.waitUntilExit()
+		#expect(chmod.terminationStatus == 0)
+		// The positive control: a file created here the ordinary way does inherit the entry.
+		let original = try write(Self.data("old\n"), to: "doc.txt", in: directory)
+		#expect(try Self.aclEntryCount(atPath: original.path) == 1)
+
+		var temporaryEntries: Int?
+		var temporaryMode: Int?
+		try DocumentIO.writeAtomically(Self.data("new\n"), to: original) { target, temporary in
+			temporaryEntries = try Self.aclEntryCount(atPath: temporary.path)
+			temporaryMode = (try FileManager.default.attributesOfItem(atPath: temporary.path)[
+				.posixPermissions] as? NSNumber)?.intValue
+			_ = try FileManager.default.replaceItemAt(target, withItemAt: temporary)
+		}
+
+		#expect(temporaryEntries == 0)
+		#expect(temporaryMode == 0o600)
+		#expect(try Data(contentsOf: original) == Self.data("new\n"))
+		// The replacement gives the file the original's ACL back, as it does its mode (ENC-EX-3).
+		#expect(try Self.aclEntryCount(atPath: original.path) == 1)
+	}
+
 	@Test func temporaryFileCreationRefusesAnExistingName() throws {
 		// O_EXCL: a name already taken is an error, never a reused (and truncated) file.
 		let directory = try makeTemporaryDirectory()
