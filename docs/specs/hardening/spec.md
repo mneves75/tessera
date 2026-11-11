@@ -98,6 +98,82 @@ package names, versions and upstream commits. A component OSV does not index (uc
 by Notepad++, possibly Scintilla and Lexilla) is printed `NOT COVERED` with the reason and does
 not fail the run; each such gap is listed under SEC-13 in the gate record (owner, 2026-11-11).
 
+## K7 — A save writer that cannot be raced (owner, 2026-11-11: "rewrite the writer")
+
+Source: Codex's adversarial review of `f23b2bb`, `c671dd6` and `c140362`
+(`.scratch/security-gate/2026-11-11-hardening/codex-save-binding-review.md`). It traced five ways a
+local user who controls the document's directory can still redirect or read a save by racing it.
+Path-based checks around `replaceItemAt` cannot close them, because that call resolves the path
+again. Writing in place would drop ENC-EX-3's atomic save. The writer is rebuilt around directory
+descriptors and an atomic swap that is verified after the fact.
+
+Design (in `DocumentIO`, still the only writer; callers keep one entry point):
+
+1. **Binding from the descriptor that read or wrote the bytes.**
+   - Load and reload open the file, read it, and `fstat` that same descriptor. The binding is that
+     device and inode.
+   - Save takes the binding from the new file's own descriptor.
+   - No later path probe sets a binding.
+   - Session restore binds the same way, or `.unknown` when it read no file.
+2. **Resolve once.** At Save, the path is resolved once to a real directory and a final name. A link
+   present at load is still followed (ENC-SAVE-1). The directory is opened
+   `O_DIRECTORY | O_CLOEXEC`, and from then on everything goes through that descriptor
+   (`openat`, `fstatat` with `AT_SYMLINK_NOFOLLOW`, `mkdirat`, `renameatx_np`, `unlinkat`).
+3. **Private staging.**
+   - `mkdirat(dir, ".tessera-<uuid>", 0700)`, opened with `O_DIRECTORY | O_NOFOLLOW`.
+   - `fstat` confirms it is a directory owned by this user, and its ACL is cleared before anything
+     is created inside it.
+   - The temporary file is `openat(stage, "doc", O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, 0600)`,
+     with its ACL cleared, written, and fsynced.
+   - Nobody else can look up a name inside the staging directory. This closes the early reader and
+     the substituted temporary entry.
+4. **Metadata.**
+   - The original is opened with `openat(dir, name, O_RDONLY | O_NOFOLLOW)`, and its `fstat` must
+     equal the binding (no follow at this step: a link here was not there at load). A mismatch is
+     `fileChangedOnDisk`.
+   - Mode, ACL, extended attributes and flags are copied from that descriptor to the temporary one
+     (`fcopyfile` with the metadata flags). The creation date is kept, as `replaceItemAt` kept it.
+   - The tests in `EncodingTests` that pin metadata keep passing.
+5. **Atomic swap, verified, undone on mismatch.**
+   - `renameatx_np(stage, "doc", dir, name, RENAME_SWAP)`.
+   - Then `fstatat(stage, "doc", AT_SYMLINK_NOFOLLOW)`, which is now the entry that was swapped out,
+     must equal the binding.
+   - If it does not, swap back at once with the same call and throw `fileChangedOnDisk`. Nothing the
+     racer put there is lost, and the document is not marked saved.
+   - On success, unlink the old file from the staging directory and remove the staging directory.
+   - Every failure path removes the staging directory.
+6. **No file at the name** (a new file, or a kept deletion):
+   - `renameatx_np(..., RENAME_EXCL)`. If an entry appeared, that is `fileChangedOnDisk`.
+   - The umask applies as a plain create would (ENC-EX-3's current new-file rule).
+7. **Volumes without swap support** (`renameatx_np` answers ENOTSUP, e.g. FAT/ExFAT, some network
+   volumes):
+   - Re-check with `fstatat` on the descriptor, then `renameat`.
+   - This keeps a small window. It is written down in VIEW-EXT-1's limits and tested through an
+     injected ENOTSUP.
+8. **Save As and Save a Copy As.**
+   - When the panel returns, the destination's binding is taken: the file there, with no follow
+     beyond what the panel resolved, or "absent".
+   - The same writer enforces it, so a swap after approval is `fileChangedOnDisk`.
+   - The app reports that as a failed save; nothing new is asked.
+9. **Free space, read-only and directory refusals, and error types stay as they are.**
+   `beforeWriting` and the path-based second check go away, replaced by step 5.
+
+Tests, each failing first on the current writer:
+- target swapped, then restored before the write (finding 1);
+- the temporary entry replaced (finding 2: show the staging directory cannot be entered by name);
+- an ACL reader (finding 3: a file inside a 0700 staging directory with a cleared ACL cannot be
+  opened by path; prove it with a second process or `access` under a different identity if
+  available, otherwise by the directory's mode and ACL at the moment of writing);
+- identity taken from the reading descriptor (finding 4: a swap between read and probe no longer
+  rebinds);
+- Save As destination swapped after approval (finding 5);
+- swap mismatch undone: the racer's file is intact and the buffer is dirty;
+- the ENOTSUP fallback.
+
+Every existing `EncodingTests`, `SaveBindingTests`, `SaveBlockTests` and app test still passes.
+Races are driven through injected hooks at each step (one seam: an optional closure called with a
+step name), not by timing.
+
 ## Needs the owner (not in this pass)
 
 `SECURITY.md` with a contact (SEC-20); the statement on secrets (SEC-12); an incident runbook
