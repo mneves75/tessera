@@ -23,23 +23,29 @@ Branch `spec/v8.9.9`. Check results: `tests.json`, written by `./init.sh`. Evide
 - [x] Final Codex review of K7–K7.2: residuals N4, N5, N6, F6, F7 recorded in VIEW-EXT-1;
       hardening criteria H1–H7 frozen in the verification record
 
-## Next
-- [ ] Freeze the candidate (tree hash); fresh `mneves-verify` (Codex, screen unlocked)
-- [ ] New full `mneves-security` deploy gate with independent acceptance
+- [x] K8 (`df0a2f7`): N5, N6, H-14, MAC-REST-1, `init.sh` build root
+- [x] Verification round 4 on `1d73c70`: FAIL on A4 (7-digit line/column at 400 pt clips the
+      encoding), H7 BLOCKED (tests.json provenance); everything else PASS. Loop exhausted.
+- [x] Gate acceptance 2 on `1d73c70`: PASS; G1, G2 confirmed Medium
+- [x] Owner records: SEC-16 signed off; SEC-12/17/21 waived until distribution; `SECURITY.md`
+
+## Next (needs the owner's decision on the A4 failure)
+- [ ] A4: let the status bar give way further for 7-digit line/column values; regenerate
+      `tests.json` with `./init.sh --app --fuzz 60` on the final candidate (H7)
+- [ ] A new verification round and a new full deploy gate on that candidate
 - [ ] On a verify PASS and a gate PASS or WAIVED: create `main`, delete `spec/v8.9.9`, tag `v0.2.0`,
       build signed with the Developer ID identity, install
 - [ ] Leftovers gate; remove superseded handoffs and `.scratch/fuzz-reproducers` once cited
 
 ## Blocked on the owner
 
-- Git remote URL (push)
-- `SECURITY.md` contact (SEC-20), secrets statement (SEC-12), incident runbook (SEC-21),
-  notarization credential, or a named waiver (owner, reason, expiry) for each
+- Git remote URL: push, and turning on GitHub private vulnerability reporting (SEC-20)
+- Whether to open a new verification loop for A4, or accept the miss
 
 ## Later milestones
 
-- Save writer follow-ups (cheap): compare the bound name by bytes (N5); recreate a kept deletion
-  with its previous mode (N6)
+- Save writer follow-ups: G1 (keep the ACL on a recreated file) and G2 (don't overwrite a mode
+  changed after load), both Medium
 
 - M2b app integration and its six recorded core defects; M3a search (Boost.Regex advisory
   OSV-2024-914 becomes relevant there); upstream reports for the six vendored sanitizer findings
