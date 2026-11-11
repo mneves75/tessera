@@ -302,9 +302,32 @@ struct SnapshotTests {
 		try checkChrome(shots)
 	}
 
-	/// The status bar at the spec's three widths (slice 2c), each plain and in its widest state: a
-	/// selection, read-only, and the longest end-of-line and encoding names (CR LF, UTF-16 LE BOM).
-	@Test(arguments: [1_100, 700, 540], [false, true])
+	/// The window's content is at least 400 pt wide (slice 2c): asked for 240 pt, the window keeps 400.
+	/// Below that, even the always-shown status fields have no honest layout.
+	@Test func windowContentIsAtLeast400Wide() async throws {
+		let app = AppModel(
+			decisions: Self.decliningDecisions, prompts: Self.decliningPrompts,
+			modelsDirectory: Self.modelsDirectory)
+		let window = NSWindow(
+			contentRect: NSRect(origin: .zero, size: Self.standardSize),
+			styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		let host = NSHostingView(rootView: WorkspaceWindow(app: app))
+		window.contentView = host
+		defer {
+			window.contentView = nil
+			window.close()
+		}
+		window.setContentSize(CGSize(width: 240, height: 400))
+		_ = await settle(host)
+		#expect(host.frame.width >= 400, "content is \(host.frame.width) pt wide")
+		#expect(host.fittingSize.width >= 400, "fitting width is \(host.fittingSize.width) pt")
+	}
+
+	/// The status bar from 1,100 pt down to the window's 400 pt minimum (slice 2c), each plain and in
+	/// its widest state: a selection, read-only, and the longest end-of-line and encoding names (CR LF,
+	/// UTF-16 LE BOM). The fields give way by measured fit, so the widths straddle its steps.
+	@Test(arguments: [1_100, 700, 610, 560, 540, 400], [false, true])
 	func statusBar(width: Int, busy: Bool) async throws {
 		let name = "status-\(width)-\(busy ? "selection-read-only" : "plain")"
 		let size = CGSize(width: CGFloat(width), height: 400)

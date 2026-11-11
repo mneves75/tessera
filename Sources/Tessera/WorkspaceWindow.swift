@@ -37,8 +37,8 @@ enum StatusField: Hashable {
 	case language, caret, position, size, eol, encoding, readOnly
 }
 
-/// The status bar's pure decisions: each element's text and VoiceOver label, and which fields fit a
-/// width (docs/specs/ui-chrome/spec.md, slice 2c).
+/// The status bar's pure text decisions: each element's text and VoiceOver label
+/// (docs/specs/ui-chrome/spec.md, slice 2c). Which fields fit is `StatusLayout`'s.
 enum StatusPresentation {
 	/// `commafyInt` (Common.cpp:72-78) imbues the system locale, so the thousands separator follows
 	/// it, as in Notepad++.
@@ -83,16 +83,93 @@ enum StatusPresentation {
 		case .readOnly: status.isReadOnly ? "Read-only" : nil
 		}
 	}
+}
 
-	/// The fields shown at a window width, leading to trailing: below 720 pt the length and line
-	/// count hide, below 560 pt the position too.
-	static func visibleFields(width: CGFloat, status: StatusLine) -> [StatusField] {
-		var fields: [StatusField] = [.language, .caret]
-		if width >= 560 { fields.append(.position) }
-		if width >= 720 { fields.append(.size) }
+/// The measured width, in points, of each status element as the bar draws it; zero for one that is
+/// not shown (no selection, not read-only).
+struct StatusWidths: Equatable {
+	var language: CGFloat
+	var lineColumn: CGFloat
+	var selection: CGFloat
+	var position: CGFloat
+	var length: CGFloat
+	var lines: CGFloat
+	var eol: CGFloat
+	var encoding: CGFloat
+	var readOnly: CGFloat
+}
+
+/// Measures the status elements with the status font, the way the bar draws them.
+enum StatusMeasure {
+	/// `Chrome.statusFont`: the system font at 11 pt with monospaced digits.
+	static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+
+	static func widths(of status: StatusLine, locale: Locale = .current) -> StatusWidths {
+		func width(_ element: StatusElement) -> CGFloat {
+			guard let text = StatusPresentation.text(element, of: status, locale: locale) else { return 0 }
+			return textWidth(text)
+		}
+		return StatusWidths(
+			language: width(.language), lineColumn: width(.lineColumn), selection: width(.selection),
+			position: width(.position), length: width(.length), lines: width(.lines), eol: width(.eol),
+			encoding: width(.encoding),
+			readOnly: status.isReadOnly ? lockWidth + 4 + width(.readOnly) : 0)
+	}
+
+	static func textWidth(_ text: String) -> CGFloat {
+		NSAttributedString(string: text, attributes: [.font: font]).size().width.rounded(.up)
+	}
+
+	/// The `lock.fill` glyph at 10 pt, as the Read-Only field draws it.
+	static let lockWidth: CGFloat = {
+		let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+		let image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+			.withSymbolConfiguration(configuration)
+		return (image?.size.width ?? 10).rounded(.up)
+	}()
+}
+
+/// The sets of fields the status bar can show, in the order they give way when the window narrows
+/// (docs/specs/ui-chrome/spec.md, slice 2c): all fields; without field 5 (length and lines); also
+/// without field 4 (position); also without the language; also without the selection. `Ln, Col`,
+/// the end-of-line format, the encoding and Read-Only always show.
+enum StatusLayout: CaseIterable {
+	case all, withoutSize, withoutPosition, withoutLanguage, withoutSelection
+
+	var showsSize: Bool { self == .all }
+	var showsPosition: Bool { self == .all || self == .withoutSize }
+	var showsLanguage: Bool { showsPosition || self == .withoutPosition }
+	var showsSelection: Bool { self != .withoutSelection }
+
+	/// The fields this set shows for a status, leading to trailing.
+	func fields(for status: StatusLine) -> [StatusField] {
+		var fields: [StatusField] = showsLanguage ? [.language, .caret] : [.caret]
+		if showsPosition { fields.append(.position) }
+		if showsSize { fields.append(.size) }
 		fields += [.eol, .encoding]
 		if status.isReadOnly { fields.append(.readOnly) }
 		return fields
+	}
+
+	/// The width this set needs: the edge insets, the language and the flexible space's 14 pt minimum,
+	/// the trailing fields, 14 pt per separator, and 8 pt inside fields 3 and 5.
+	func requiredWidth(_ w: StatusWidths) -> CGFloat {
+		var trailing = [w.lineColumn + (showsSelection && w.selection > 0 ? 8 + w.selection : 0)]
+		if showsPosition { trailing.append(w.position) }
+		if showsSize { trailing.append(w.length + 8 + w.lines) }
+		trailing += [w.eol, w.encoding]
+		if w.readOnly > 0 { trailing.append(w.readOnly) }
+		let language = showsLanguage ? w.language + 14 : 0
+		return 2 * Chrome.edgeInset + language + trailing.reduce(0, +)
+			+ StatusLayout.separatorWidth * CGFloat(trailing.count - 1)
+	}
+
+	static let separatorWidth: CGFloat = 14
+
+	/// The first set whose measured width fits; the last one when none does, whose end-of-line and
+	/// encoding fields then truncate.
+	static func choose(available: CGFloat, widths: StatusWidths) -> StatusLayout {
+		allCases.first { $0.requiredWidth(widths) <= available } ?? .withoutSelection
 	}
 }
 
@@ -195,6 +272,9 @@ private struct WorkspaceContent: View {
 			}
 			StatusBar(app: app, status: app.status)
 		}
+		// Slice 2c: below 400 pt even the status bar's always-shown fields have no honest layout. Two
+		// visible views still need 240 pt each.
+		.frame(minWidth: 400)
 		.background(WindowConfigurator(state: app.windowState))
 		// VIEW-EXT-1: check the files on app activation; there is no file-system watcher.
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -712,18 +792,20 @@ struct StatusBar: View {
 		GeometryReader { proxy in
 			HStack(spacing: 0) {
 				if let status {
-					let trailing = StatusPresentation.visibleFields(width: proxy.size.width, status: status)
-						.filter { $0 != .language }
-					element(.language, of: status)
-						.truncationMode(.tail)
-						.layoutPriority(-1)
-					Spacer(minLength: 14)
+					let layout = StatusLayout.choose(
+						available: proxy.size.width, widths: StatusMeasure.widths(of: status, locale: locale))
+					let trailing = layout.fields(for: status).filter { $0 != .language }
+					if layout.showsLanguage {
+						element(.language, of: status)
+							.truncationMode(.tail)
+							.layoutPriority(-1)
+					}
+					Spacer(minLength: layout.showsLanguage ? 14 : 0)
 					ForEach(Array(trailing.enumerated()), id: \.element) { index, field in
 						if index > 0 {
 							StatusSeparator()
 						}
-						self.field(field, of: status)
-							.fixedSize()
+						self.field(field, of: status, layout: layout)
 					}
 				}
 			}
@@ -740,40 +822,49 @@ struct StatusBar: View {
 		.accessibilityLabel("Status bar")
 	}
 
+	/// One trailing field. Every field keeps its measured width except the end-of-line and encoding
+	/// menus: when even the narrowest set does not fit, they truncate, the encoding first (lowest
+	/// priority), and `Ln, Col` never does.
 	@ViewBuilder
-	private func field(_ field: StatusField, of status: StatusLine) -> some View {
+	private func field(_ field: StatusField, of status: StatusLine, layout: StatusLayout) -> some View {
 		switch field {
 		case .language:
 			element(.language, of: status)
 		case .caret:
 			HStack(spacing: 8) {
 				element(.lineColumn, of: status)
-				if status.selection != nil {
+				if layout.showsSelection, status.selection != nil {
 					element(.selection, of: status)
 				}
 			}
+			.fixedSize()
 		case .position:
 			element(.position, of: status)
+				.fixedSize()
 		case .size:
 			HStack(spacing: 8) {
 				element(.length, of: status)
 				element(.lines, of: status)
 			}
+			.fixedSize()
 		case .eol:
 			StatusMenu(
 				app: app, title: status.eol.displayName,
 				label: label(.eol, of: status), groups: [StatusMenus.eolItems(current: status.eol)])
+				.layoutPriority(2)
 		case .encoding:
 			StatusMenu(
 				app: app, title: status.encoding.displayName,
 				label: label(.encoding, of: status),
 				groups: StatusMenus.encodingItems(current: status.encoding))
+				.layoutPriority(1)
 		case .readOnly:
 			HStack(spacing: 4) {
 				Image(systemName: "lock.fill")
 					.font(.system(size: 10))
 				Text(StatusPresentation.text(.readOnly, of: status, locale: locale) ?? "")
 			}
+			.fixedSize()
 			.accessibilityElement(children: .ignore)
 			.accessibilityLabel(label(.readOnly, of: status))
 		}
@@ -828,11 +919,12 @@ private struct StatusMenu: View {
 			}
 		} label: {
 			Text(title)
+				.truncationMode(.tail)
 		}
 		.menuStyle(.button)
 		.buttonStyle(.plain)
 		.menuIndicator(.hidden)
-		.fixedSize()
+		.fixedSize(horizontal: false, vertical: true)
 		.background {
 			RoundedRectangle(cornerRadius: 4)
 				.fill(isHovered ? Chrome.hoverFill : Color.clear)

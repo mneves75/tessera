@@ -166,6 +166,10 @@ File: `Sources/Tessera/WorkspaceWindow.swift` (`StatusBar`), `Sources/Tessera/Te
   `Read-Only` always show. Nothing is clipped and nothing overlaps at any width down to the
   window's minimum; tests cover widths just above and below each step with the widest and the
   shortest values.
+- The window's content is at least 400 pt wide. The always-shown fields measure 409 pt with the
+  widest values, so at 400 pt the encoding truncates with an ellipsis and everything else is
+  whole; below that there is no honest layout (measured at 240 pt: the end-of-line label cut to
+  one letter). Two visible views still need 240 pt each.
 - Thousands separators follow the system locale, as Notepad++'s do: a pt-BR Mac shows `1.204`.
 - VoiceOver: each field is its own element with a full label ("Line 12, column 8"); the two
   menus are announced as pop-up buttons.

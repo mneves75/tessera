@@ -87,25 +87,155 @@ struct StatusBarTests {
 
 	// MARK: - Width
 
-	/// Below 720 pt field 5 (length and lines) hides; below 560 field 4 (position) hides too.
-	@Test func narrowWidthsHideTheSizeThenThePosition() {
-		var s = Self.sample
-		s.isReadOnly = false
-		let all: [StatusField] = [.language, .caret, .position, .size, .eol, .encoding]
-		#expect(StatusPresentation.visibleFields(width: 1_100, status: s) == all)
-		#expect(StatusPresentation.visibleFields(width: 720, status: s) == all)
-		#expect(
-			StatusPresentation.visibleFields(width: 719.5, status: s)
-				== [.language, .caret, .position, .eol, .encoding])
-		#expect(
-			StatusPresentation.visibleFields(width: 560, status: s)
-				== [.language, .caret, .position, .eol, .encoding])
-		#expect(
-			StatusPresentation.visibleFields(width: 559.5, status: s) == [.language, .caret, .eol, .encoding])
-		s.isReadOnly = true
-		#expect(
-			StatusPresentation.visibleFields(width: 540, status: s)
-				== [.language, .caret, .eol, .encoding, .readOnly])
+	/// The widest values a status bar shows: a read-only UTF-16 LE BOM file with CR LF breaks, 12,000
+	/// lines, the caret deep in it and a selection of hundreds of thousands of characters.
+	static let widest = StatusLine(
+		languageName: "Normal text", line: 10_999, column: 18, position: 461_826,
+		selection: StatusLine.Selection(characters: 457_874, lines: 10_900), length: 504_894,
+		lineCount: 12_001, eol: .windows,
+		encoding: EncodingState(uniMode: .utf16LE, codePage: -1, hasBOM: true), isReadOnly: true)
+
+	/// The shortest: a one-letter language, an empty document, no selection, writable.
+	static let shortest = StatusLine(
+		languageName: "C", line: 1, column: 1, position: 1, selection: nil, length: 0, lineCount: 1,
+		eol: .unix, encoding: EncodingState(uniMode: .utf8NoBOM, codePage: -1, hasBOM: false),
+		isReadOnly: false)
+
+	/// The five sets, from all fields down to the always-shown ones, in the order they give way.
+	@Test func setsGiveWayInTheSpecsOrder() {
+		#expect(StatusLayout.allCases == [.all, .withoutSize, .withoutPosition, .withoutLanguage, .withoutSelection])
+		let s = Self.widest
+		#expect(StatusLayout.all.fields(for: s) == [.language, .caret, .position, .size, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.withoutSize.fields(for: s) == [.language, .caret, .position, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.withoutPosition.fields(for: s) == [.language, .caret, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.withoutLanguage.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.withoutSelection.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.withoutLanguage.showsSelection && !StatusLayout.withoutSelection.showsSelection)
+		// Read-Only shows only for a read-only buffer, in every set.
+		#expect(!StatusLayout.all.fields(for: Self.shortest).contains(.readOnly))
+	}
+
+	/// A set's width is the two edge insets, the language and its 14 pt flexible-space minimum, every
+	/// trailing field, 14 pt per separator, and 8 pt inside fields 3 and 5.
+	@Test func requiredWidthAddsTheFieldsSeparatorsAndInsets() {
+		let w = StatusWidths(
+			language: 50, lineColumn: 60, selection: 70, position: 40, length: 45, lines: 35, eol: 55,
+			encoding: 65, readOnly: 66)
+		// all: 24 + (50 + 14) + (60 + 8 + 70) + 40 + (45 + 8 + 35) + 55 + 65 + 66 + 5 × 14.
+		#expect(StatusLayout.all.requiredWidth(w) == 610)
+		#expect(StatusLayout.withoutSize.requiredWidth(w) == 508)
+		#expect(StatusLayout.withoutPosition.requiredWidth(w) == 454)
+		// No language: no flexible-space minimum either.
+		#expect(StatusLayout.withoutLanguage.requiredWidth(w) == 390)
+		#expect(StatusLayout.withoutSelection.requiredWidth(w) == 312)
+		// No selection and not read-only: those widths are zero and take no separator.
+		let plain = StatusWidths(
+			language: 50, lineColumn: 60, selection: 0, position: 40, length: 45, lines: 35, eol: 55,
+			encoding: 65, readOnly: 0)
+		#expect(StatusLayout.withoutLanguage.requiredWidth(plain) == 232)
+	}
+
+	/// Just at each set's measured width it shows; half a point below, the next set does. With the
+	/// widest values the steps are far above the old fixed 720/560 pt thresholds.
+	@Test(arguments: [true, false])
+	func eachStepGivesWayByMeasuredFit(widestValues: Bool) {
+		let status = widestValues ? Self.widest : Self.shortest
+		let widths = StatusMeasure.widths(of: status, locale: Self.english)
+		let required = StatusLayout.allCases.map { $0.requiredWidth(widths) }
+		for (index, layout) in StatusLayout.allCases.enumerated() {
+			// A set that is no narrower than the one before it (no selection to drop) is never chosen.
+			if index > 0, required[index] >= required[index - 1] { continue }
+			#expect(
+				StatusLayout.choose(available: required[index], widths: widths) == layout,
+				"at \(required[index]) pt: required \(required)")
+			// Half a point below, the next narrower set shows; below the last one, the last one stays.
+			let below = required[index] - 0.5
+			let next = StatusLayout.allCases.indices.first { $0 > index && required[$0] <= below }
+			#expect(
+				StatusLayout.choose(available: below, widths: widths)
+					== next.map { StatusLayout.allCases[$0] } ?? .withoutSelection,
+				"at \(below) pt: required \(required)")
+		}
+		if widestValues {
+			// Every set is strictly narrower than the one before it.
+			#expect(zip(required, required.dropFirst()).allSatisfy { $0 > $1 }, "\(required)")
+		} else {
+			// No selection: dropping it changes nothing.
+			#expect(required[3] == required[4], "\(required)")
+		}
+		#expect(StatusLayout.choose(available: 2_000, widths: widths) == .all)
+		// Below the narrowest set, the always-shown fields stay and truncate.
+		#expect(StatusLayout.choose(available: 100, widths: widths) == .withoutSelection)
+	}
+
+	/// The widest values need more than the old 720 pt for every field and more than 560 pt without
+	/// the size: the review's finding, measured with the status font.
+	@Test func widestValuesNeedMoreThanTheOldThresholds() {
+		let widths = StatusMeasure.widths(of: Self.widest, locale: Self.english)
+		#expect(StatusLayout.all.requiredWidth(widths) > 720)
+		#expect(StatusLayout.withoutSize.requiredWidth(widths) > 560)
+		#expect(StatusLayout.choose(available: 720, widths: widths) != .all)
+		#expect(StatusLayout.choose(available: 560, widths: widths) != .withoutSize)
+	}
+
+	/// The rendered bar, with the widest values, at half a point above and below every step and at the
+	/// window's 400 pt minimum: the outermost ink keeps the 12 pt inset on both sides, so nothing runs
+	/// past the window or is clipped. This is what proves the measurement matches what SwiftUI draws.
+	@Test func renderedBarKeepsItsInsetsAtEveryStep() async throws {
+		let app = AppModel(
+			decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts,
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let widths = StatusMeasure.widths(of: Self.widest, locale: Self.english)
+		var probes: [CGFloat] = [1_100, 400]
+		for layout in StatusLayout.allCases {
+			let required = layout.requiredWidth(widths).rounded(.up)
+			probes += [required + 0.5, required - 0.5].map { $0.rounded(.down) }
+		}
+		for width in probes where width >= 400 {
+			let bar = StatusBar(app: app, status: Self.widest, locale: Self.english)
+			let host = NSHostingView(rootView: bar.frame(width: width, height: Chrome.statusHeight))
+			host.frame = NSRect(x: 0, y: 0, width: width, height: Chrome.statusHeight)
+			host.appearance = NSAppearance(named: .aqua)
+			for _ in 0..<5 {
+				host.layoutSubtreeIfNeeded()
+				try? await Task.sleep(for: .milliseconds(10))
+			}
+			let ink = try #require(Self.inkExtent(of: host), "\(width) pt: nothing drawn")
+			let leading: CGFloat = ink.leading
+			let trailing: CGFloat = ink.trailing
+			#expect(leading >= 12, "\(width) pt: leading ink at \(leading) pt")
+			#expect(trailing >= 12, "\(width) pt: trailing inset \(trailing) pt")
+		}
+	}
+
+	/// The first and last columns, in points, that differ from the bar's fill below the hairline.
+	private static func inkExtent(of view: NSView) -> (leading: CGFloat, trailing: CGFloat)? {
+		let scale = 2
+		let bounds = view.bounds
+		let bitmap = NSBitmapImageRep(
+			bitmapDataPlanes: nil, pixelsWide: Int(bounds.width) * scale, pixelsHigh: Int(bounds.height) * scale,
+			bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+			bytesPerRow: 0, bitsPerPixel: 32)!
+		bitmap.size = bounds.size
+		view.cacheDisplay(in: bounds, to: bitmap)
+		let data = bitmap.bitmapData!
+		func pixel(_ x: Int, _ y: Int) -> UInt32 {
+			let p = data + y * bitmap.bytesPerRow + x * 4
+			return UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3])
+		}
+		let fill = pixel(1, bitmap.pixelsHigh - 2)
+		var first: Int?
+		var last: Int?
+		for x in 0..<bitmap.pixelsWide {
+			// Skip the hairline rows at the top.
+			for y in 4..<bitmap.pixelsHigh where pixel(x, y) != fill {
+				first = first ?? x
+				last = x
+				break
+			}
+		}
+		guard let first, let last else { return nil }
+		return (CGFloat(first) / CGFloat(scale), CGFloat(bitmap.pixelsWide - 1 - last) / CGFloat(scale))
 	}
 
 	// MARK: - Values from the editor
