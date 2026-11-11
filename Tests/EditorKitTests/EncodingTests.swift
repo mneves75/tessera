@@ -594,6 +594,17 @@ struct EncodingTests {
 			setxattr(url.path, attributeName, buffer.baseAddress, buffer.count, 0, 0)
 		}
 		try #require(attached == 0)
+		let created = Date(timeIntervalSince1970: 1_000_000_000)
+		let modified = Date(timeIntervalSince1970: 1_100_000_000)
+		try FileManager.default.setAttributes(
+			[.creationDate: created, .modificationDate: modified], ofItemAtPath: url.path)
+		// A group of the user's that is not the folder's, which a new file would take instead.
+		var folderInfo = stat()
+		try #require(stat(directory.path, &folderInfo) == 0)
+		var groups = [gid_t](repeating: 0, count: 64)
+		let groupCount = Int(getgroups(Int32(groups.count), &groups))
+		let group = try #require(groups.prefix(max(groupCount, 0)).first { $0 != folderInfo.st_gid })
+		try #require(chown(url.path, uid_t.max, group) == 0)
 
 		try DocumentIO.save(
 			documentBytes: Self.data("new\n"), uniMode: .utf8NoBOM, codePage: -1, to: url)
@@ -601,6 +612,11 @@ struct EncodingTests {
 		#expect(try Data(contentsOf: url) == Self.data("new\n"))
 		let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
 		#expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o640)
+		#expect((attributes[.groupOwnerAccountID] as? NSNumber)?.uint32Value == group)
+		// The creation date is the original's, as `replaceItemAt` kept it; the modification time is
+		// the save's own, never the original's (hardening K7: no `COPYFILE_STAT`).
+		#expect(attributes[.creationDate] as? Date == created)
+		#expect((attributes[.modificationDate] as? Date).map { $0 > modified } == true)
 		let size = attributeValue.count
 		var readBack = Data(count: size)
 		let read = readBack.withUnsafeMutableBytes { destination in
@@ -626,17 +642,34 @@ struct EncodingTests {
 		#expect(try Data(contentsOf: link) == Self.data("new\n"))
 	}
 
-	@Test func temporaryFileIsCreatedWithMode0600() throws {
-		// The bytes must not be readable by anyone else while the save writes them, and they are
-		// written through the descriptor that created the file.
+	/// The entry a save creates in the folder, seen at the moment the bytes are durable: a directory
+	/// of this user's, 0700, holding the staged file, 0600. The bytes go in through the descriptor
+	/// that created the file (hardening K7).
+	@Test func theStagedBytesLiveInAPrivateDirectory() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("old\n"), to: "doc.txt", in: directory)
 
-		let temporary = try DocumentIO.writeTemporaryFile(Self.data("bytes\n"), in: directory)
-		let attributes = try FileManager.default.attributesOfItem(atPath: temporary.path)
-		#expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-		#expect(try Data(contentsOf: temporary) == Self.data("bytes\n"))
-		try FileManager.default.removeItem(at: temporary)
+		var seen: [String] = []
+		try DocumentIO.writeAtomically(Self.data("bytes\n"), to: url) { step in
+			guard step == .staged else { return }
+			for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
+			where name.hasPrefix(".tessera-") {
+				let stage = directory.appendingPathComponent(name)
+				let doc = stage.appendingPathComponent("doc")
+				let stageAttributes = try FileManager.default.attributesOfItem(atPath: stage.path)
+				let docAttributes = try FileManager.default.attributesOfItem(atPath: doc.path)
+				seen.append(
+					"\(stageAttributes[.type] as? FileAttributeType == .typeDirectory) "
+						+ "\(String((stageAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0, radix: 8)) "
+						+ "\((stageAttributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()) "
+						+ "\(String((docAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0, radix: 8)) "
+						+ String(decoding: try Data(contentsOf: doc), as: UTF8.self))
+			}
+		}
+
+		#expect(seen == ["true 700 true 600 bytes\n"])
+		#expect(try Data(contentsOf: url) == Self.data("bytes\n"))
 	}
 
 	/// A volume without ACLs (FAT, ExFAT; measured on an MS-DOS image: `acl_set_fd` fails with
@@ -655,93 +688,76 @@ struct EncodingTests {
 		}
 	}
 
-	/// The number of entries in a file's extended ACL; macOS reports a file with none as ENOENT.
-	private static func aclEntryCount(atPath path: String) throws -> Int {
-		guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else {
-			let error = errno
-			guard error == ENOENT else {
-				throw DocumentIOError.writeFailed(path: path, reason: String(cString: strerror(error)))
-			}
-			return 0
-		}
-		defer { acl_free(UnsafeMutableRawPointer(acl)) }
-		var entry: acl_entry_t?
-		var count = 0
-		var result = acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry)
-		while result == 0 {
-			count += 1
-			result = acl_get_entry(acl, ACL_NEXT_ENTRY.rawValue, &entry)
-		}
-		return count
-	}
-
-	/// Hardening K2: a directory whose ACL hands a read entry to every new file must not give it to
-	/// the temporary file, whose bytes are the document's before they become the file. The ACL is
-	/// read through the replacement seam, once the bytes are synced and before the swap.
-	@Test func temporaryFileCarriesNoInheritedACL() throws {
+	/// Hardening K2: a directory whose ACL hands a read entry to every new item must not give it to
+	/// the staging directory or the staged file, whose bytes are the document's before they become
+	/// the file. Both ACLs are read once the bytes are synced, before the swap.
+	@Test func theStagedFileCarriesNoInheritedACL() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let chmod = Process()
-		chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
-		chmod.arguments = ["+a", "everyone allow read,file_inherit", directory.path]
-		try chmod.run()
-		chmod.waitUntilExit()
-		#expect(chmod.terminationStatus == 0)
+		try TestSupport.addACL("everyone allow read,search,file_inherit,directory_inherit", to: directory)
 		// The positive control: a file created here the ordinary way does inherit the entry.
 		let original = try write(Self.data("old\n"), to: "doc.txt", in: directory)
-		#expect(try Self.aclEntryCount(atPath: original.path) == 1)
+		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 1)
 
-		var temporaryEntries: Int?
-		var temporaryMode: Int?
-		try DocumentIO.writeAtomically(Self.data("new\n"), to: original) { target, temporary in
-			temporaryEntries = try Self.aclEntryCount(atPath: temporary.path)
-			temporaryMode = (try FileManager.default.attributesOfItem(atPath: temporary.path)[
-				.posixPermissions] as? NSNumber)?.intValue
-			_ = try FileManager.default.replaceItemAt(target, withItemAt: temporary)
+		var entries: [Int] = []
+		try DocumentIO.writeAtomically(Self.data("new\n"), to: original) { step in
+			guard step == .staged else { return }
+			for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
+			where name.hasPrefix(".tessera-") {
+				let stage = directory.appendingPathComponent(name)
+				entries.append(try TestSupport.aclEntryCount(atPath: stage.path))
+				entries.append(
+					try TestSupport.aclEntryCount(atPath: stage.appendingPathComponent("doc").path))
+			}
 		}
 
-		#expect(temporaryEntries == 0)
-		#expect(temporaryMode == 0o600)
+		#expect(entries == [0, 0])
 		#expect(try Data(contentsOf: original) == Self.data("new\n"))
-		// The replacement gives the file the original's ACL back, as it does its mode (ENC-EX-3).
-		#expect(try Self.aclEntryCount(atPath: original.path) == 1)
+		// The file gets the original's ACL back, as it gets its mode (ENC-EX-3).
+		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 1)
 	}
 
-	@Test func temporaryFileCreationRefusesAnExistingName() throws {
-		// O_EXCL: a name already taken is an error, never a reused (and truncated) file.
+	/// `mkdirat` fails on a name already taken: a staging directory is never reused.
+	@Test func theStagingDirectoryRefusesAnExistingName() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
+		let taken = try write(Self.data("first\n"), to: ".tessera-probe", in: directory)
+		let folder = open(directory.path, O_RDONLY | O_DIRECTORY)
+		try #require(folder >= 0)
+		defer { close(folder) }
 
-		let first = try DocumentIO.writeTemporaryFile(Self.data("first\n"), named: "probe.tmp", in: directory)
 		#expect(throws: DocumentIOError.self) {
-			try DocumentIO.writeTemporaryFile(Self.data("second\n"), named: "probe.tmp", in: directory)
+			try DocumentIO.makeStagingDirectory(
+				in: folder, named: ".tessera-probe", folderPath: directory.path)
 		}
-		#expect(try Data(contentsOf: first) == Self.data("first\n"))
-		try FileManager.default.removeItem(at: first)
+		#expect(try Data(contentsOf: taken) == Self.data("first\n"))
 	}
 
-	@Test func aSymlinkPlantedAtTheTemporaryNameIsRefused() throws {
-		// O_CREAT | O_EXCL | O_NOFOLLOW: a symlink sitting at the name the save is about to use makes
-		// the creation fail, and the symlink's target keeps its bytes.
+	/// A link planted at the staging name, pointing at a folder the save must not touch: `mkdirat`
+	/// never follows, so the creation fails and nothing appears in the linked folder.
+	@Test func aSymlinkPlantedAtTheStagingNameIsRefused() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let victim = try write(Self.data("victim\n"), to: "victim.txt", in: directory)
-		let planted = directory.appendingPathComponent("planted.tmp")
+		let victim = directory.appendingPathComponent("victim", isDirectory: true)
+		try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: false)
+		let planted = directory.appendingPathComponent(".tessera-planted")
 		try FileManager.default.createSymbolicLink(at: planted, withDestinationURL: victim)
+		let folder = open(directory.path, O_RDONLY | O_DIRECTORY)
+		try #require(folder >= 0)
+		defer { close(folder) }
 
 		#expect(throws: DocumentIOError.self) {
-			try DocumentIO.writeTemporaryFile(
-				Self.data("document bytes\n"), named: "planted.tmp", in: directory)
+			try DocumentIO.makeStagingDirectory(
+				in: folder, named: ".tessera-planted", folderPath: directory.path)
 		}
-
-		#expect(try Data(contentsOf: victim) == Self.data("victim\n"))
+		#expect(try FileManager.default.contentsOfDirectory(atPath: victim.path).isEmpty)
 		#expect(
 			try FileManager.default.destinationOfSymbolicLink(atPath: planted.path) == victim.path)
 	}
 
 	@Test func aSaveLeavesNoTemporaryFileBehind() throws {
-		// The temporary file is replaced into place (or removed when the replacement fails): no
-		// .tessera-*.tmp may survive either path.
+		// The staged file is swapped into place (or removed when the swap fails), and the staging
+		// directory goes either way: no .tessera-* may survive.
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("original\n"), to: "document.txt", in: directory)
@@ -755,7 +771,7 @@ struct EncodingTests {
 		#expect(throws: (any Error).self) {
 			try DocumentIO.save(
 				documentBytes: Self.data("replacement\n"), uniMode: .utf8NoBOM, codePage: -1, to: url,
-				replace: { _, _ in throw ReplaceRefused() })
+				step: { if $0 == .swap { throw ReplaceRefused() } })
 		}
 		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["document.txt"])
 		#expect(try Data(contentsOf: url) == Self.data("saved\n"))
@@ -825,8 +841,8 @@ struct EncodingTests {
 
 	@Test func saveFailureDuringTheReplaceKeepsTheOriginalAndTheBufferDirty() throws {
 		let store = try makeStore()
-		// The temporary file is written, then the replacement fails: the original must be untouched,
-		// the buffer dirty, and the temporary file removed.
+		// The bytes are staged, then the swap fails: the original must be untouched, the buffer dirty,
+		// and the staging directory removed.
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("original\n"), to: "target.txt", in: directory)
@@ -836,8 +852,9 @@ struct EncodingTests {
 		#expect(buffer.isDirty)
 
 		struct ReplaceRefused: Error {}
+		store.ioStep = { if $0 == .swap { throw ReplaceRefused() } }
 		#expect(throws: (any Error).self) {
-			try buffer.save(to: url, replace: { _, _ in throw ReplaceRefused() })
+			try buffer.save()
 		}
 
 		#expect(buffer.isDirty)
@@ -848,7 +865,7 @@ struct EncodingTests {
 	}
 
 	@Test func savingOverADirectoryIsRefused() throws {
-		// replaceItemAt would swap an empty directory for the file: refuse before writing.
+		// The swap would trade an empty directory for the file: refuse before writing.
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let target = directory.appendingPathComponent("a-directory")
@@ -1192,7 +1209,7 @@ struct EncodingTests {
 		#expect(buffer.isReadOnly)
 		#expect(buffer.needsSaveAs)
 
-		try buffer.save(to: copy)
+		try buffer.save(to: copy, binding: .absent)
 
 		// The new file's attributes decide (Buffer.cpp:1730-1731, ScintillaEditView.cpp:2478): the
 		// copy is editable and Save writes in place instead of routing to Save As.

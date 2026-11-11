@@ -102,6 +102,33 @@ enum TestSupport {
 		try #require(Workspace(decisions: decisions.decisions, modelsDirectory: modelsDirectory))
 	}
 
+	/// The number of entries in an item's extended ACL; macOS reports an item with none as ENOENT.
+	static func aclEntryCount(atPath path: String) throws -> Int {
+		guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else {
+			let error = errno
+			guard error == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
+			return 0
+		}
+		defer { acl_free(UnsafeMutableRawPointer(acl)) }
+		var entry: acl_entry_t?
+		var count = 0
+		var result = acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry)
+		while result == 0 {
+			count += 1
+			result = acl_get_entry(acl, ACL_NEXT_ENTRY.rawValue, &entry)
+		}
+		return count
+	}
+
+	/// Adds an ACL entry to `url` with `chmod +a`, the way a user or an administrator would.
+	static func addACL(_ entry: String, to url: URL) throws {
+		let chmod = Process()
+		chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+		chmod.arguments = ["+a", entry, url.path]
+		try chmod.run()
+		chmod.waitUntilExit()
+		try #require(chmod.terminationStatus == 0)
+	}
 }
 
 /// One session test's own world: a temporary root (removed when the fixture goes), its settings

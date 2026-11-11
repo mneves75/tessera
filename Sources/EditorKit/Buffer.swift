@@ -8,17 +8,12 @@ public enum BufferError: Error, Equatable, LocalizedError {
 	case engineUnavailable
 	case untitledHasNoFile
 	case readOnly
-	/// Save found the path resolving to another file than the one the buffer was bound to, or to
-	/// none (VIEW-EXT-1's safety addition): nothing was written.
-	case fileChangedOnDisk(path: String)
 
 	public var errorDescription: String? {
 		switch self {
 		case .engineUnavailable: "The editing engine could not be created."
 		case .untitledHasNoFile: "This document has no file yet; use Save As."
 		case .readOnly: "The document is read-only."
-		case let .fileChangedOnDisk(path):
-			"“\(path)” was replaced on disk after it was opened. It was not saved."
 		}
 	}
 }
@@ -75,46 +70,14 @@ public struct FileIdentity: Equatable, Sendable {
 	/// Comparing ticks instead of dates is what keeps a 100 ns value from a session from looking
 	/// different from the file it names.
 	public var modificationTicks: UInt64?
-	/// Which file the path resolves to: its device and inode after following symbolic links. Nil
-	/// when the file is missing or the probe does not know (a test's value); Save compares it only
-	/// when both sides have one (VIEW-EXT-1's safety addition).
-	public var fileID: FileID?
-
-	/// A file's device and inode, as `stat` reports them.
-	public struct FileID: Equatable, Sendable {
-		public var device: Int64
-		public var inode: UInt64
-
-		public init(device: Int64, inode: UInt64) {
-			self.device = device
-			self.inode = inode
-		}
-	}
-
-	/// What Save is bound to (VIEW-EXT-1's safety addition): the file the path resolved to, no file
-	/// at all (a deletion was found, or the path named nothing), or nothing known (a probe that
-	/// reports no device and inode, such as a test's).
-	public enum Binding: Equatable, Sendable {
-		case unknown
-		case absent
-		case file(FileID)
-	}
-
-	/// The binding this identity describes.
-	public var binding: Binding {
-		guard exists else { return .absent }
-		return fileID.map(Binding.file) ?? .unknown
-	}
 
 	public init(
-		exists: Bool, modificationDate: Date?, isReadOnly: Bool, modificationTicks: UInt64? = nil,
-		fileID: FileID? = nil
+		exists: Bool, modificationDate: Date?, isReadOnly: Bool, modificationTicks: UInt64? = nil
 	) {
 		self.exists = exists
 		self.modificationDate = modificationDate
 		self.isReadOnly = isReadOnly
 		self.modificationTicks = modificationTicks
-		self.fileID = fileID
 	}
 
 	/// The real file system. Notepad++ reads the same two things (`WIN32_FILE_ATTRIBUTE_DATA`).
@@ -139,8 +102,7 @@ public struct FileIdentity: Equatable, Sendable {
 			isReadOnly: access(url.path, W_OK) != 0,
 			modificationTicks: try? NPCSession.fileTime(
 				unixSeconds: Int64(info.st_mtimespec.tv_sec),
-				nanoseconds: Int64(info.st_mtimespec.tv_nsec)),
-			fileID: FileID(device: Int64(info.st_dev), inode: UInt64(info.st_ino)))
+				nanoseconds: Int64(info.st_mtimespec.tv_nsec)))
 	}
 }
 
@@ -205,9 +167,10 @@ public final class Buffer: Identifiable {
 	/// `Buffer::_timeStamp`: the file's last-write time this buffer is in sync with, in full
 	/// precision — Notepad++ compares nothing else (Buffer.cpp:521-541).
 	public private(set) var diskModificationDate: Date?
-	/// The file Save is bound to: what the path resolved to at load, reload or the last save, and
-	/// `absent` once the file is found deleted (VIEW-EXT-1's safety addition).
-	public private(set) var fileBinding: FileIdentity.Binding
+	/// The file Save is bound to: the one whose bytes the last load, reload or save read or wrote
+	/// (taken from that descriptor, never from a later look at the path), and `absent` once the file
+	/// is found deleted (VIEW-EXT-1's safety addition, hardening K7).
+	public private(set) var fileBinding: FileBinding
 
 	/// `Buffer::_backupFileName`: the snapshot payload this buffer's unsaved edits live in, or nil
 	/// when it has none (VIEW-SNAP-1).
@@ -370,7 +333,7 @@ public final class Buffer: Identifiable {
 		id: Int, store: BufferStore, document: NPEDocument, name: String, fileURL: URL?,
 		encoding: EncodingState, eol: EOLType, isLargeFile: Bool, isFileReadOnly: Bool = false,
 		diskModificationDate: Date? = nil, diskModificationTicks: UInt64 = 0,
-		fileBinding: FileIdentity.Binding = .unknown, languageName: String
+		fileBinding: FileBinding = .unknown, languageName: String
 	) {
 		self.id = id
 		self.store = store
@@ -422,7 +385,7 @@ public final class Buffer: Identifiable {
 	/// that grew past the large-file threshold keeps the document it was opened with, because
 	/// Scintilla fixes that option when the document is created (Editor.cxx:8449-8455).
 	private func load(contentsOf url: URL, options: NPCLoadOptions) throws {
-		let loaded = try DocumentIO.load(url: url, options: options)
+		let loaded = try DocumentIO.load(url: url, options: options, step: store.ioStep)
 		let editor = self.editor
 
 		// NppIO.cpp:606-637: every view showing the buffer saves its position before the reload and
@@ -443,7 +406,7 @@ public final class Buffer: Identifiable {
 		let identity = store.fileProbe.identity(url)
 		diskModificationDate = identity.modificationDate
 		sessionFileTime = identity.modificationTicks ?? 0
-		fileBinding = identity.binding
+		fileBinding = loaded.binding
 		// A reload keeps the buffer's language (`reloadBuffer` passes it in, Buffer.cpp:1097).
 		encoding = EncodingState(
 			uniMode: loaded.uniMode, codePage: loaded.codePage, hasBOM: loaded.hasBOM)
@@ -463,61 +426,45 @@ public final class Buffer: Identifiable {
 	/// Writes to the buffer's file. A read-only file routes to Save As, as in Notepad++.
 	public var needsSaveAs: Bool { fileURL == nil || isReadOnly }
 
+	/// Save: the writer is bound to the file this buffer read or last wrote, and refuses anything else
+	/// at the path (VIEW-EXT-1's safety addition, hardening K7).
 	public func save() throws {
 		guard let url = fileURL else { throw BufferError.untitledHasNoFile }
 		guard !isReadOnly else { throw BufferError.readOnly }
-		try requireBoundFile(at: url)
-		// The same check again right before the write, so a change made while the temporary file was
-		// written is still found.
-		try save(to: url, replace: nil, beforeWriting: { try self.requireBoundFile(at: url) })
+		do {
+			try save(to: url, binding: fileBinding)
+		} catch let error as DocumentIOError {
+			if case .fileChangedOnDisk = error {
+				recordChangeFoundBySave(at: url)
+			}
+			throw error
+		}
 	}
 
-	/// VIEW-EXT-1's safety addition: Save writes only to the file the buffer was bound to. A path that
-	/// now resolves to another device or inode, to nothing where a file was recorded, or to a file
-	/// where a deletion was recorded, is an external change: the status is recorded as the activation
-	/// check would record it (a deletion binds the buffer to "absent", a replacement does not move
-	/// the binding) and nothing is written. Where a deletion was recorded, any directory entry at the
-	/// path counts as a file, a dangling symbolic link included: `stat` follows the link and reads
-	/// absent, `lstat` sees the entry.
-	private func requireBoundFile(at url: URL) throws {
-		let identity = store.fileProbe.identity(url)
+	/// A refused Save records the file's status as the activation check would, so VIEW-EXT-1's question
+	/// can be asked: a deletion binds the buffer to "absent", a replacement leaves the binding where it
+	/// was. Where a deletion was recorded, any entry at the path counts as a file, a dangling link
+	/// included (`stat` follows it and reads absent, `lstat` sees the entry).
+	private func recordChangeFoundBySave(at url: URL) {
 		var entry = stat()
-		switch (fileBinding, identity.binding) {
-		case (.absent, .absent) where lstat(url.path, &entry) == 0:
-			_ = checkFileState()
-			fileStatus = .modified
-			store.notifyChange()
-		case (.unknown, _), (_, .unknown), (.absent, .absent):
-			return
-		case let (.file(bound), .file(current)) where bound == current:
-			return
-		case (.file, .absent):
-			_ = checkFileState()
-		case (.file, .file), (.absent, .file):
-			_ = checkFileState()
+		let entryIsThere = fileBinding == .absent && lstat(url.path, &entry) == 0
+		_ = checkFileState()
+		if entryIsThere || store.fileProbe.identity(url).exists {
 			fileStatus = .modified
 			store.notifyChange()
 		}
-		throw BufferError.fileChangedOnDisk(path: url.path)
 	}
 
-	/// Writes the document to `url` and makes it the buffer's file.
-	public func save(to url: URL) throws {
-		try save(to: url, replace: nil)
-	}
-
-	/// `replace` exists for the test that has to reach the replacement's failure path;
-	/// `beforeWriting` is Save's binding check, run again by the write just before the file changes.
-	func save(
-		to url: URL, replace: DocumentIO.ReplaceOperation?,
-		beforeWriting: (() throws -> Void)? = nil
-	) throws {
+	/// Writes the document to `url` and makes it the buffer's file. `binding` is what the writer may
+	/// replace there: the buffer's own binding for Save, the destination as the Save As panel
+	/// returned it (`FileBinding.destination`) for Save As.
+	public func save(to url: URL, binding: FileBinding) throws {
 		// A failed save leaves the original untouched and the buffer dirty: the error is thrown
 		// before any state changes.
 		let documentBytes = editor.text
-		try DocumentIO.save(
+		let written = try DocumentIO.save(
 			documentBytes: documentBytes, uniMode: encoding.uniMode, codePage: encoding.codePage,
-			to: url, replace: replace, beforeWriting: beforeWriting)
+			to: url, binding: binding, step: store.ioStep)
 
 		fileURL = url
 		name = url.lastPathComponent
@@ -530,7 +477,7 @@ public final class Buffer: Identifiable {
 		fileStatus = .regular
 		diskModificationDate = identity.modificationDate
 		sessionFileTime = identity.modificationTicks ?? 0
-		fileBinding = identity.binding
+		fileBinding = written
 		// `setFileName` asks for the language by the new name, then `saveBuffer` by the saved text
 		// while that is still plain text (Buffer.cpp:345-359, 1712-1724); a picked language stays.
 		if !isLanguagePicked {
@@ -545,11 +492,11 @@ public final class Buffer: Identifiable {
 		store.notifyChange()
 	}
 
-	/// Save a Copy As: writes the bytes without adopting the new file.
-	public func writeCopy(to url: URL) throws {
+	/// Save a Copy As: writes the bytes without adopting the new file, bound like Save As.
+	public func writeCopy(to url: URL, binding: FileBinding) throws {
 		try DocumentIO.save(
 			documentBytes: editor.text, uniMode: encoding.uniMode, codePage: encoding.codePage,
-			to: url)
+			to: url, binding: binding, step: store.ioStep)
 	}
 
 	// MARK: - External change (VIEW-EXT-1)

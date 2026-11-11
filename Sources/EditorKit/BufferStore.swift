@@ -50,6 +50,9 @@ public final class BufferStore {
 
 	/// The file-system answers the external-change check and the open path ask. Tests replace it.
 	public var fileProbe: FileProbe = .system
+	/// The one seam a test races loads and saves through, called at each `DocumentIO.Step` (hardening
+	/// K7); nil in the app.
+	var ioStep: DocumentIO.StepHook?
 
 	/// Whether two paths are the same file when only their case differs: the volume's answer, unless
 	/// a test states it. Notepad++ compares case-insensitively because Windows volumes do, so this
@@ -179,7 +182,8 @@ public final class BufferStore {
 	@discardableResult
 	public func openBuffer(url: URL, options: NPCLoadOptions? = nil) throws -> Buffer {
 		let standardized = url.standardizedFileURL
-		let loaded = try DocumentIO.load(url: standardized, options: options ?? loadOptions)
+		let loaded = try DocumentIO.load(
+			url: standardized, options: options ?? loadOptions, step: ioStep)
 		return try makeBuffer(
 			name: loaded.url.lastPathComponent,
 			fileURL: loaded.url,
@@ -191,7 +195,7 @@ public final class BufferStore {
 			isReadOnly: loaded.isReadOnly,
 			documentBytes: loaded.documentBytes,
 			leadingBytes: loaded.leadingBytes,
-			diskIdentity: fileProbe.identity(standardized))
+			diskIdentity: fileProbe.identity(standardized), binding: loaded.binding)
 	}
 
 	/// A buffer for a session entry whose bytes did not come from the file itself: a snapshot payload
@@ -211,13 +215,14 @@ public final class BufferStore {
 			isReadOnly: loaded.isReadOnly,
 			documentBytes: loaded.documentBytes,
 			leadingBytes: loaded.leadingBytes,
-			diskIdentity: fileProbe.identity(standardized))
+			diskIdentity: fileProbe.identity(standardized), binding: loaded.binding)
 	}
 
 	private func makeBuffer(
 		name: String, fileURL: URL?, encoding: EncodingState, eol: EOLType, isLargeFile: Bool,
 		isReadOnly: Bool, documentBytes: Data? = nil, leadingBytes: Data? = nil,
-		diskIdentity: FileIdentity = FileIdentity(exists: false, modificationDate: nil, isReadOnly: false)
+		diskIdentity: FileIdentity = FileIdentity(exists: false, modificationDate: nil, isReadOnly: false),
+		binding: FileBinding = .unknown
 	) throws -> Buffer {
 		let document: NPEDocument
 		do {
@@ -230,7 +235,7 @@ public final class BufferStore {
 			encoding: encoding, eol: eol, isLargeFile: isLargeFile, isFileReadOnly: isReadOnly,
 			diskModificationDate: diskIdentity.modificationDate,
 			diskModificationTicks: diskIdentity.modificationTicks ?? 0,
-			fileBinding: diskIdentity.binding,
+			fileBinding: binding,
 			languageName: languageName(
 				forFileNamed: name, firstBytes: leadingBytes, isLargeFile: isLargeFile))
 

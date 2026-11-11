@@ -138,43 +138,52 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
   prompt.
 - Tessera's dialog strings replace "Notepad++" with the product name.
 
-Tessera safety addition (hardening K1; Notepad++ has no equivalent and rewrites whatever the path
-names at save time): Save stays bound to the file that was opened.
+Tessera safety addition (hardening K1 and K7; Notepad++ has no equivalent and rewrites whatever the
+path names at save time): Save stays bound to the file that was opened.
 
-- The buffer records the identity of the file its path resolves to — device and inode, after
-  following symbolic links — when the file is loaded, reloaded or saved. A deletion found by the
-  check above records that no file is there, so Save recreates a file the user kept while the path
-  still names nothing (MAC-SAVE-2: a missing file is not a change).
-- At Save (not Save As), before any byte is written, the path is resolved again. A different device
-  or inode, no file where one was recorded, or a file where a deletion was recorded (VIEW-EXT-1's
-  "file back"), is an external change: nothing is written, the
-  buffer stays dirty, its status becomes *modified* (or *deleted*), and the question above for that
-  status is asked inside the save's own prompt gate. A *No* keeps the edits; the identity is not
-  moved, so the next Save asks again until the user reloads or uses Save As.
-- A symbolic link that was there at load is followed at Save as before (ENC-SAVE-1): its target's
-  identity is the one recorded.
+- The binding is the device and inode of the file whose bytes the buffer holds, taken from the
+  descriptor that read them (load, reload) or wrote them (save), never from a later look at the
+  path. A deletion found by the check above records that no file is there, so Save recreates a
+  file the user kept while the path still names nothing (MAC-SAVE-2: a missing file is not a
+  change). Bytes that came from no file (a snapshot payload restored under the file's name) bind
+  to nothing known, and the save then binds to whatever it finds at the name, checked again at the
+  swap.
+- At Save the path is resolved once, to a real folder and a final name, and the folder is opened;
+  everything after goes through that descriptor. The entry at the name is opened without following
+  links. A different device or inode, no file where one was recorded, or a file where a deletion
+  was recorded (VIEW-EXT-1's "file back"), is an external change: nothing is written, the buffer
+  stays dirty, its status becomes *modified* (or *deleted*), and the question above for that status
+  is asked inside the save's own prompt gate. A *No* keeps the edits; the binding is not moved, so
+  the next Save asks again until the user reloads or uses Save As.
+- A symbolic link that is there at Save is followed once by the resolution (ENC-SAVE-1), so a link
+  that was there at load still reaches its target; a link swapped in afterwards resolves to a file
+  with another identity and is refused.
 - An editor-style atomic replacement by the same user (a new inode at the same path) is such a
   change too, as MAC-SAVE-2 already asks for a changed file.
-- Where a deletion was recorded, any directory entry at the path is a file back, a dangling
-  symbolic link included (`lstat`, not `stat`).
-- The same check runs a second time inside the write, after the temporary file is written and
-  immediately before the target is replaced or created.
-- Limits. The binding stops a change that is still in place when Save runs. It does not stop a
-  local user who controls the directory and races the save. An independent review on 2026-11-11
-  traced the following interleavings from source; none was executed:
-  - The write resolves the target path once and caches it. A link can be swapped in before the
-    second check and the original restored before that check runs.
-  - The temporary file's directory entry can be replaced after creation, and `replaceItemAt`
-    then takes whatever entry holds that name.
-  - A reader can open the temporary file before its inherited ACL is cleared.
-  - The identity is probed after the bytes are read or written, not on the same descriptor.
-  - Save As and Save a Copy As take no binding at all.
-  - `replaceItemAt` resolves the path again after the second check.
-  - An in-place write that keeps the inode is not detected; MAC-SAVE-2's last-write-time question,
-    not implemented yet, would cover it.
-  Closing these needs a writer that works through directory descriptors (`openat`, `fstat`,
-  `renameat`) instead of path resolution.
-- Tests: `SaveBindingTests`.
+- Where a deletion was recorded, the name is not followed: any entry there is a file back, a
+  dangling symbolic link included.
+- The bytes are staged in a private directory beside the file (ENC-EX-3) and swapped in with
+  `renameatx_np(RENAME_SWAP)`. The entry the swap took out must be the bound file; if it is not,
+  the swap is undone at once, the racer's file is back at the path untouched, and the save fails as
+  above. A new file (or a kept deletion) goes in with `RENAME_EXCL`, so an entry that appeared is a
+  change.
+- Save As and Save a Copy As bind the destination the moment the panel returns: the file the path
+  names then (a link there is followed, as Save follows one), or no file. A file swapped in after
+  the approval is refused by the same writer and reported as a failed save; nothing new is asked.
+  A dangling link at the chosen name is refused the same way.
+- Limits. What remains for a local user who controls the folder and races the save:
+  - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
+    ExFAT, some network volumes), the name is checked once more through the folder's descriptor,
+    then `renameat` replaces it. An entry swapped in between those two calls is replaced.
+  - A write in place that keeps the inode (another program truncating and rewriting the file) is
+    the same file, so the binding does not see it; MAC-SAVE-2's last-write-time question, not
+    implemented yet, would cover it.
+  - Bytes restored from a snapshot payload carry no binding (they came from no file), so their
+    first Save writes whatever file the name holds then; the swap still refuses a change made
+    during that save. The app does not restore snapshots yet.
+  - A racer running as the same user can do anything the user can, the staging directory included;
+    the staging directory's protection is against other users.
+- Tests: `SaveBindingTests`; the Save As routes in `PromptGateTests`.
 
 ## Snapshots (VIEW-SNAP-1)
 

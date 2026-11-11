@@ -95,7 +95,7 @@ struct LanguageAdoptionTests {
 		let editor = workspace.pane(.main).editor
 		try editor.setText(Data("return 0;\n".utf8))
 		#expect(buffer.languageName == "normal")
-		try buffer.save(to: directory.appendingPathComponent("x.cpp"))
+		try buffer.save(to: directory.appendingPathComponent("x.cpp"), binding: .absent)
 		#expect(buffer.languageName == "cpp")
 		#expect(editor.style(at: 0) == Sci.SCE_C_WORD)
 	}
@@ -107,7 +107,7 @@ struct LanguageAdoptionTests {
 		let workspace = try TestSupport.workspace()
 		let buffer = try #require(workspace.activeBuffer)
 		try workspace.pane(.main).editor.setText(Data("<?xml version=\"1.0\"?>\n<a/>\n".utf8))
-		try buffer.save(to: directory.appendingPathComponent("notes"))
+		try buffer.save(to: directory.appendingPathComponent("notes"), binding: .absent)
 		#expect(buffer.languageName == "xml")
 	}
 
@@ -153,7 +153,7 @@ struct LanguageAdoptionTests {
 		let workspace = try TestSupport.workspace()
 		let buffer = try #require(workspace.activeBuffer)
 		try workspace.pane(.main).editor.setText(Data(Self.xmlAfter(spaces: Self.firstBlock + 10).utf8))
-		try buffer.save(to: directory.appendingPathComponent("notes"))
+		try buffer.save(to: directory.appendingPathComponent("notes"), binding: .absent)
 		#expect(buffer.languageName == "xml")
 	}
 
@@ -172,7 +172,7 @@ struct LanguageAdoptionTests {
 		let editor = workspace.pane(.main).editor
 		#expect(editor.style(at: 0) == Sci.SCE_P_WORD)
 
-		try buffer.save(to: directory.appendingPathComponent("renamed.cpp"))
+		try buffer.save(to: directory.appendingPathComponent("renamed.cpp"), binding: .absent)
 		#expect(buffer.languageName == "python")
 		#expect(editor.style(at: 0) == Sci.SCE_P_WORD)
 	}

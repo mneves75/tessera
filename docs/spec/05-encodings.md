@@ -118,18 +118,28 @@ document length, crediting the existing file's size on a plain Save (`Buffer.cpp
 macOS adaptation (exception ENC-EX-3, data safety): Notepad++ truncates the target and writes in
 place. Tessera never does:
 
-1. Free-space check as above, without the credit: the original stays on disk until the replace.
-2. Create a temporary file in the target's directory with `O_CREAT | O_EXCL`, mode `0600` and an
-   empty ACL set before the first byte (a directory's inheritable ACL entries would otherwise
-   grant access beside the mode; hardening K2), write the bytes, `fsync`.
-3. Replace the original with `FileManager.replaceItemAt`, which keeps the original's permissions,
-   extended attributes and creation date; a symlink is resolved and its target replaced. A new
-   file gets mode `0666 & ~umask`.
-4. If the directory does not accept a temporary file, the save fails with a typed error, the
-   original stays untouched, the buffer stays dirty, and the app offers Save As.
+1. Resolve the path once to a real folder and a final name (a symlink is followed and its target
+   replaced; the link survives) and open the folder. Everything after goes through that
+   descriptor (hardening K7; VIEW-EXT-1's safety addition decides which file may be replaced).
+2. Free-space check as above, without the credit: the original stays on disk until the swap.
+3. Create a staging directory `.tessera-<uuid>` in the folder (`mkdirat`, mode `0700`), confirm it
+   is this user's directory, and clear its ACL before anything is created in it (a directory's
+   inheritable ACL entries would otherwise grant access beside the mode; hardening K2). Create
+   `doc` in it with `O_CREAT | O_EXCL | O_NOFOLLOW`, clear its ACL, write the bytes, `fsync`.
+4. Give the staged file the original's group (where the user belongs to it), permission bits, ACL
+   (inherited entries included), extended attributes, hidden and no-dump flags, and creation date. Its modification time is the
+   save's own.
+5. Swap it in with `renameatx_np(RENAME_SWAP)` and remove the old file and the staging directory.
+   A new file is renamed in with `RENAME_EXCL` and gets mode `0666 & ~umask`; created inside the
+   staging directory, it does not take the folder's inheritable ACL entries. A volume that has
+   neither rename (FAT, ExFAT) gets a checked `renameat` instead (VIEW-EXT-1's limits).
+6. If the folder does not accept the staging directory, the save fails with a typed error, the
+   original stays untouched, the buffer stays dirty, and the app offers Save As. Every failure
+   removes the staging directory.
 
-What the replace does not keep, unlike an in-place write: the inode (other hard links keep the old
-bytes) and the owner, when the saving user is not the file's owner.
+What the swap does not keep, unlike an in-place write: the inode (other hard links keep the old
+bytes), the owner when it is not the saving user, the group when the saving user does not belong to
+it, and the setuid, setgid and sticky bits.
 
 ## Reload (ENC-RELOAD-1)
 

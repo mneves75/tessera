@@ -184,10 +184,12 @@ final class AppModel: ObservableObject {
 			guard let url = await panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name, promptWindow) else {
 				return
 			}
+			// The destination is bound the moment the panel approves it (hardening K7).
+			let binding = FileBinding.destination(url)
 			do {
-				try buffer.writeCopy(to: url)
+				try buffer.writeCopy(to: url, binding: binding)
 			} catch {
-				present(error)
+				workspace.decisions.reportError(error)
 			}
 		}
 	}
@@ -369,9 +371,9 @@ final class AppModel: ObservableObject {
 			try buffer.save()
 			refresh()
 			return true
-		} catch BufferError.fileChangedOnDisk {
-			// The path resolves to another file than the one opened: nothing was written, and the
-			// user answers VIEW-EXT-1's question inside this save's gate.
+		} catch DocumentIOError.fileChangedOnDisk {
+			// The path names another file than the one the buffer read or last wrote: nothing was
+			// written, and the user answers VIEW-EXT-1's question inside this save's gate.
 			await workspace?.reactToChangeFoundBySave(buffer)
 			refresh()
 			return false
@@ -391,15 +393,23 @@ final class AppModel: ObservableObject {
 		guard let url = await panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name, promptWindow) else {
 			return false
 		}
+		// The destination is bound the moment the panel approves it, before anything else can await:
+		// a file swapped in afterwards is refused by the writer and reported as a failed save, with no
+		// new question (hardening K7).
+		let binding = FileBinding.destination(url)
 		// Save As onto a path another buffer already holds is refused, and that buffer is activated
 		// instead (`fileSaveAs`, NppIO.cpp:2048-2087).
 		guard await workspace?.canSave(buffer, to: url) ?? true else { return false }
 		do {
-			try buffer.save(to: url)
+			try buffer.save(to: url, binding: binding)
 			refresh()
 			return true
 		} catch {
-			present(error)
+			if let workspace {
+				workspace.decisions.reportError(error)
+			} else {
+				present(error)
+			}
 			return false
 		}
 	}

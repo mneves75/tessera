@@ -198,6 +198,85 @@ struct PromptGateTests {
 		#expect(!workspace.isAsking)
 	}
 
+	/// Hardening K7, finding 5: the destination the Save As and Save a Copy As panels approved is
+	/// bound when the panel returns. A racer who renames another file over it before the write gets
+	/// their file back untouched, and the app reports a failed save without asking anything.
+	@Test(arguments: [false, true])
+	func aDestinationSwappedAfterThePanelApprovedItIsNotWritten(copy: Bool) async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try write("opened\n", to: "source.txt", in: directory)
+		let destination = try write("approved\n", to: "destination.txt", in: directory)
+
+		var errors: [Error] = []
+		var reloadAsks = 0
+		let decisions = WorkspaceDecisions(
+			saveBeforeClose: { _ in .discard },
+			saveBeforeCloseMany: { _, _ in .discard },
+			save: { _ in true },
+			reloadModified: { _ in
+				reloadAsks += 1
+				return false
+			},
+			keepDeletedFile: { _ in true },
+			createMissingFile: { _ in false },
+			reportError: { errors.append($0) })
+		let app = AppModel(
+			decisions: decisions,
+			panels: AppPanels(open: { _ in [] }, save: { _, _ in destination }),
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		let buffer = try #require(await workspace.open(url: document))
+		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
+		workspace.store.ioStep = { step in
+			guard step == .resolving else { return }
+			let racer = try self.write("theirs\n", to: "racer.new", in: directory)
+			try #require(rename(racer.path, destination.path) == 0)
+		}
+
+		if copy {
+			await app.saveCopyAsActive()
+		} else {
+			#expect(await app.saveAsActive() == false)
+		}
+
+		#expect(try Data(contentsOf: destination) == Data("theirs\n".utf8))
+		#expect(errors.map { $0 as? DocumentIOError } == [.fileChangedOnDisk(path: destination.path)])
+		#expect(reloadAsks == 0)
+		#expect(buffer.isDirty)
+		#expect(buffer.fileURL == document.standardizedFileURL)
+		#expect(!workspace.isAsking)
+	}
+
+	/// Save As onto a symbolic link that is there when the panel returns writes the link's target and
+	/// keeps the link, as Save does (ENC-SAVE-1): the destination is bound to the file the link names.
+	@Test func saveAsOntoAnExistingSymlinkWritesItsTarget() async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try write("opened\n", to: "source.txt", in: directory)
+		let target = try write("old\n", to: "target.txt", in: directory)
+		let link = directory.appendingPathComponent("link.txt")
+		try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+		var errors: [Error] = []
+		let decisions = WorkspaceDecisions(
+			saveBeforeClose: { _ in .discard }, saveBeforeCloseMany: { _, _ in .discard },
+			save: { _ in true }, reloadModified: { _ in false }, keepDeletedFile: { _ in true },
+			createMissingFile: { _ in false }, reportError: { errors.append($0) })
+		let app = AppModel(
+			decisions: decisions, panels: AppPanels(open: { _ in [] }, save: { _, _ in link }),
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		_ = try #require(await workspace.open(url: document))
+		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
+
+		#expect(await app.saveAsActive())
+
+		#expect(errors.isEmpty)
+		#expect(try Data(contentsOf: target) == Data("edited\n".utf8))
+		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+	}
+
 	// MARK: - Encoding
 
 	@Test func anEncodingQuestionOwnsTheWorkspaceUntilItIsAnswered() async throws {

@@ -44,7 +44,7 @@ struct SaveBindingTests {
 		try FileManager.default.removeItem(at: document)
 		try FileManager.default.createSymbolicLink(at: document, withDestinationURL: unrelated)
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(try Self.read(unrelated) == "private\n")
@@ -66,7 +66,7 @@ struct SaveBindingTests {
 		try FileManager.default.removeItem(at: document)
 		try FileManager.default.createSymbolicLink(at: document, withDestinationURL: planted)
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(!FileManager.default.fileExists(atPath: planted.path))
@@ -90,7 +90,7 @@ struct SaveBindingTests {
 		#expect(buffer.fileStatus == .deleted)
 		try FileManager.default.createSymbolicLink(at: document, withDestinationURL: unrelated)
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(try Self.read(unrelated) == "private\n")
@@ -114,7 +114,7 @@ struct SaveBindingTests {
 		#expect(buffer.fileStatus == .deleted)
 		try FileManager.default.createSymbolicLink(at: document, withDestinationURL: planted)
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(!FileManager.default.fileExists(atPath: planted.path))
@@ -122,27 +122,9 @@ struct SaveBindingTests {
 		#expect(buffer.fileStatus == .modified)
 	}
 
-	// MARK: - A change between Save's check and the write
+	// MARK: - A change while the bytes are staged
 
-	/// A probe that runs `change` at the start of its second question: Save's first check is
-	/// answered before the change, and the check the write runs sees it. It stands in for another
-	/// program that acts while the temporary file is written.
-	private static func probeChangingBeforeTheSecondCheck(
-		_ change: @escaping () throws -> Void
-	) -> FileProbe {
-		var calls = 0
-		return FileProbe(
-			identity: { url in
-				calls += 1
-				if calls == 2 {
-					try? change()
-				}
-				return FileIdentity.system(of: url)
-			},
-			isDirectory: FileProbe.system.isDirectory)
-	}
-
-	@Test func aReplacementBetweenTheCheckAndTheWriteIsNotWrittenOver() async throws {
+	@Test func aReplacementWhileTheBytesAreStagedIsNotWrittenOver() async throws {
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("one\n", to: "doc.txt", in: directory)
@@ -150,12 +132,13 @@ struct SaveBindingTests {
 		let workspace = try TestSupport.workspace()
 		let buffer = try #require(await workspace.open(url: document))
 		try Self.edit(buffer, to: "mine\n")
-		workspace.store.fileProbe = Self.probeChangingBeforeTheSecondCheck {
+		workspace.store.ioStep = { step in
+			guard step == .staged else { return }
 			let fresh = try TestSupport.write("theirs\n", to: "doc.txt.new", in: directory)
-			guard rename(fresh.path, document.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+			try #require(rename(fresh.path, document.path) == 0)
 		}
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(try Self.read(document) == "theirs\n")
@@ -164,7 +147,7 @@ struct SaveBindingTests {
 		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
 	}
 
-	@Test func aFileCreatedBetweenTheCheckAndTheWriteOfAKeptDeletionIsNotWrittenOver() async throws {
+	@Test func aFileCreatedWhileTheBytesOfAKeptDeletionAreStagedIsNotWrittenOver() async throws {
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("one\n", to: "doc.txt", in: directory)
@@ -173,11 +156,12 @@ struct SaveBindingTests {
 		let buffer = try #require(await workspace.open(url: document))
 		try FileManager.default.removeItem(at: document)
 		#expect(buffer.checkFileState())
-		workspace.store.fileProbe = Self.probeChangingBeforeTheSecondCheck {
+		workspace.store.ioStep = { step in
+			guard step == .staged else { return }
 			try TestSupport.write("theirs\n", to: "doc.txt", in: directory)
 		}
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(try Self.read(document) == "theirs\n")
@@ -251,7 +235,7 @@ struct SaveBindingTests {
 		try TestSupport.write("replaced\n", to: "doc.txt", in: directory)
 		try Self.edit(buffer, to: "mine\n")
 
-		try buffer.save(to: elsewhere)
+		try buffer.save(to: elsewhere, binding: .destination(elsewhere))
 
 		#expect(try Self.read(elsewhere) == "mine\n")
 		#expect(try Self.read(document) == "replaced\n")
@@ -279,7 +263,7 @@ struct SaveBindingTests {
 		let fresh = try TestSupport.write("theirs\n", to: "doc.txt.new", in: directory)
 		#expect(rename(fresh.path, document.path) == 0)
 
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(try Self.read(document) == "theirs\n")
@@ -294,7 +278,7 @@ struct SaveBindingTests {
 		#expect(buffer.text == Data("mine\n".utf8))
 
 		// The identity did not move: the next Save asks again rather than writing.
-		#expect(throws: BufferError.fileChangedOnDisk(path: document.path)) {
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
 			try buffer.save()
 		}
 		#expect(try Self.read(document) == "theirs\n")
@@ -306,5 +290,292 @@ struct SaveBindingTests {
 		try Self.edit(buffer, to: "after reload\n")
 		try buffer.save()
 		#expect(try Self.read(document) == "after reload\n")
+	}
+
+	// MARK: - Hardening K7: a writer that cannot be raced
+	//
+	// Another program is played through the store's one seam, called at each named step of a load or
+	// a save, never by timing.
+
+	/// The entries a save created in `directory` (the staging directory, or an old writer's temporary
+	/// file), named by Tessera's prefix.
+	private static func savesOwnEntries(in directory: URL) throws -> [String] {
+		try FileManager.default.contentsOfDirectory(atPath: directory.path)
+			.filter { $0.hasPrefix(".tessera-") }.sorted()
+	}
+
+	/// Finding 1: the target is swapped for a link to another file before the save resolves the path,
+	/// then restored before the write. The other file is never written.
+	@Test func aTargetSwappedThenRestoredBeforeTheWriteIsNeverWritten() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let shared = directory.appendingPathComponent("shared", isDirectory: true)
+		let other = directory.appendingPathComponent("private", isDirectory: true)
+		try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+		try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: shared)
+		let unrelated = try TestSupport.write("private\n", to: "secret.txt", in: other)
+		let aside = shared.appendingPathComponent("doc.aside")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			switch step {
+			case .resolving:
+				try #require(rename(document.path, aside.path) == 0)
+				try FileManager.default.createSymbolicLink(at: document, withDestinationURL: unrelated)
+			case .staged:
+				try #require(unlink(document.path) == 0)
+				try #require(rename(aside.path, document.path) == 0)
+			default:
+				break
+			}
+		}
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(unrelated) == "private\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// Finding 2: whoever controls the folder renames the save's own entry aside and puts one of their
+	/// own, with other bytes, at its name. The bytes that become the file are the document's.
+	@Test func theStagedBytesCannotBeSubstitutedByName() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		var substituted: [String] = []
+		workspace.store.ioStep = { step in
+			guard step == .staged else { return }
+			for name in try Self.savesOwnEntries(in: directory) {
+				let entry = directory.appendingPathComponent(name)
+				let moved = directory.appendingPathComponent(name + ".moved")
+				var isDirectory: ObjCBool = false
+				_ = FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDirectory)
+				try #require(rename(entry.path, moved.path) == 0)
+				if isDirectory.boolValue {
+					try FileManager.default.createDirectory(at: entry, withIntermediateDirectories: false)
+					for child in try FileManager.default.contentsOfDirectory(atPath: moved.path) {
+						try TestSupport.write("substituted\n", to: child, in: entry)
+					}
+				} else {
+					try TestSupport.write("substituted\n", to: name, in: directory)
+				}
+				substituted.append(name)
+			}
+		}
+
+		try buffer.save()
+
+		#expect(substituted.count == 1)
+		#expect(try Self.read(document) == "mine\n")
+		#expect(!buffer.isDirty)
+	}
+
+	/// Finding 3: the folder's ACL hands every new item a read entry. At the moment the bytes are
+	/// durable, the save's only entry in the folder is a directory of this user's, mode 0700, with an
+	/// empty ACL, and the file inside it has an empty ACL too: nobody else can look its name up, so no
+	/// reader can open it (a second identity is not available to the tests; this is the spec's
+	/// fallback proof).
+	@Test func aReaderTheFolderACLWouldAdmitCannotReachTheStagedBytes() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		try TestSupport.addACL(
+			"everyone allow read,list,search,readattr,readextattr,file_inherit,directory_inherit",
+			to: directory)
+		// The positive control: an item created here the ordinary way does inherit the entry.
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		#expect(try TestSupport.aclEntryCount(atPath: document.path) == 1)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		struct Seen: Equatable {
+			var isDirectory: Bool
+			var owner: uid_t
+			var mode: mode_t
+			var aclEntries: Int
+			var children: [String: Int]
+		}
+		var seen: [Seen] = []
+		workspace.store.ioStep = { step in
+			guard step == .staged else { return }
+			for name in try Self.savesOwnEntries(in: directory) {
+				let entry = directory.appendingPathComponent(name)
+				var info = stat()
+				try #require(lstat(entry.path, &info) == 0)
+				let isDirectory = (info.st_mode & S_IFMT) == S_IFDIR
+				var children: [String: Int] = [:]
+				if isDirectory {
+					for child in try FileManager.default.contentsOfDirectory(atPath: entry.path) {
+						children[child] = try TestSupport.aclEntryCount(
+							atPath: entry.appendingPathComponent(child).path)
+					}
+				}
+				seen.append(
+					Seen(
+						isDirectory: isDirectory, owner: info.st_uid, mode: info.st_mode & 0o7777,
+						aclEntries: try TestSupport.aclEntryCount(atPath: entry.path),
+						children: children))
+			}
+		}
+
+		try buffer.save()
+
+		#expect(seen == [Seen(isDirectory: true, owner: getuid(), mode: 0o700, aclEntries: 0, children: ["doc": 0])])
+		#expect(try Self.read(document) == "mine\n")
+		// The file gets the original's ACL back, as it gets its mode (ENC-EX-3).
+		#expect(try TestSupport.aclEntryCount(atPath: document.path) == 1)
+		#expect(try Self.savesOwnEntries(in: directory).isEmpty)
+	}
+
+	/// Finding 4, at load: the path is swapped for a link to another file right after the bytes were
+	/// read. The buffer holds the first file's bytes, so it is bound to that file, and Save refuses.
+	@Test func theBindingComesFromTheDescriptorThatReadTheBytes() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let unrelated = try TestSupport.write("private\n", to: "secret.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		var swapped = false
+		workspace.store.ioStep = { step in
+			guard step == .read, !swapped else { return }
+			swapped = true
+			try FileManager.default.removeItem(at: document)
+			try FileManager.default.createSymbolicLink(at: document, withDestinationURL: unrelated)
+		}
+		let buffer = try #require(await workspace.open(url: document))
+		#expect(swapped)
+		#expect(buffer.text == Data("opened\n".utf8))
+		try Self.edit(buffer, to: "mine\n")
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(unrelated) == "private\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// Finding 4, after a save: the path is swapped for a link the moment the save put the file in
+	/// place. The buffer stays bound to the file it wrote, so the next Save refuses.
+	@Test func aSaveBindsToTheFileItWroteNotToWhatThePathNamesAfterwards() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let unrelated = try TestSupport.write("private\n", to: "secret.txt", in: directory)
+		let aside = directory.appendingPathComponent("doc.aside")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "first\n")
+		var swapped = false
+		workspace.store.ioStep = { step in
+			guard step == .written, !swapped else { return }
+			swapped = true
+			try #require(rename(document.path, aside.path) == 0)
+			try FileManager.default.createSymbolicLink(at: document, withDestinationURL: unrelated)
+		}
+		try buffer.save()
+		#expect(swapped)
+		#expect(try Self.read(aside) == "first\n")
+		try Self.edit(buffer, to: "second\n")
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(unrelated) == "private\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// The swap itself finds another file: a racer renamed theirs over the path after every check.
+	/// The swap is undone, their file is back at the path untouched, and the buffer stays dirty.
+	@Test func aSwapThatTakesOutAnotherFileIsUndone() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			guard step == .swap else { return }
+			let racer = try TestSupport.write("theirs\n", to: "racer.new", in: directory)
+			try #require(rename(racer.path, document.path) == 0)
+		}
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(buffer.isDirty)
+		#expect(buffer.fileStatus == .modified)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
+	}
+
+	/// A volume without the swap (FAT, ExFAT, some network volumes) answers ENOTSUP: the save checks
+	/// the name once more through the folder's descriptor and renames. A file that changed by then is
+	/// refused; an unchanged one is saved, and the next Save works too.
+	@Test func aVolumeWithoutTheSwapSavesThroughTheCheckedRename() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		var racing = true
+		workspace.store.ioStep = { step in
+			guard step == .swap else { return }
+			if racing {
+				let racer = try TestSupport.write("theirs\n", to: "racer.new", in: directory)
+				try #require(rename(racer.path, document.path) == 0)
+			}
+			throw POSIXError(.ENOTSUP)
+		}
+		try Self.edit(buffer, to: "mine\n")
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
+
+		// Yes to the reload, then two saves on the same volume.
+		try buffer.reload(options: workspace.store.loadOptions, forcedCodePage: -1, autodetect: true)
+		racing = false
+		for text in ["mine\n", "again\n"] {
+			try Self.edit(buffer, to: text)
+			try buffer.save()
+			#expect(try Self.read(document) == text)
+			#expect(!buffer.isDirty)
+		}
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
+	}
+
+	/// The same volume, a kept deletion: no exclusive rename either, so the name is checked to be
+	/// still free and the file is created.
+	@Test func aVolumeWithoutTheSwapRecreatesAKeptDeletion() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try FileManager.default.removeItem(at: document)
+		#expect(buffer.checkFileState())
+		workspace.store.ioStep = { step in
+			if step == .swap { throw POSIXError(.ENOTSUP) }
+		}
+
+		try buffer.save()
+
+		#expect(try Self.read(document) == "opened\n")
+		#expect(!buffer.isDirty)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
 	}
 }
