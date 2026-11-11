@@ -159,9 +159,21 @@ names at save time): Save stays bound to the file that was opened.
   symbolic link included (`lstat`, not `stat`).
 - The same check runs a second time inside the write, after the temporary file is written and
   immediately before the target is replaced or created.
-- Not covered: residual risk — `replaceItemAt` resolves the path again after that second check, so
-  a change made in that last moment is still written over; an in-place write that keeps the inode
-  (MAC-SAVE-2's last-write-time clause covers that case).
+- Limits. The binding stops a change that is still in place when Save runs. It does not stop a
+  local user who controls the directory and races the save. An independent review on 2026-11-11
+  traced the following interleavings from source; none was executed:
+  - The write resolves the target path once and caches it. A link can be swapped in before the
+    second check and the original restored before that check runs.
+  - The temporary file's directory entry can be replaced after creation, and `replaceItemAt`
+    then takes whatever entry holds that name.
+  - A reader can open the temporary file before its inherited ACL is cleared.
+  - The identity is probed after the bytes are read or written, not on the same descriptor.
+  - Save As and Save a Copy As take no binding at all.
+  - `replaceItemAt` resolves the path again after the second check.
+  - An in-place write that keeps the inode is not detected; MAC-SAVE-2's last-write-time question,
+    not implemented yet, would cover it.
+  Closing these needs a writer that works through directory descriptors (`openat`, `fstat`,
+  `renameat`) instead of path resolution.
 - Tests: `SaveBindingTests`.
 
 ## Snapshots (VIEW-SNAP-1)
