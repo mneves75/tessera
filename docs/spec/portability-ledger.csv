@@ -43,3 +43,41 @@ PowerEditor/src/Parameters.cpp:4830-4958,Sources/NppCore/session/NppSession.cpp,
 PowerEditor/src/MISC/Common/Common.cpp:605-630;816-821,Sources/NppCore/session/NppSession.cpp,extracted,caller-owned UTF conversion helpers and code-unit lowercase replace Windows locale dependency; no shared conversion storage,M2b
 PowerEditor/src/Parameters.cpp:4833-4997,Sources/EditorKit/Session.swift,rewritten,SES-WRITE-1 file procedure with atomic replacement and SES-EX-2 preservation of last readable recovery copy,M2b
 PowerEditor/src/ScintillaComponent/Buffer.cpp:1287-1434,Sources/EditorKit/Session.swift,rewritten,snapshot lifecycle over existing document/encoding APIs; SES-EX-1 exclusively reserves colliding payload filenames,M2b
+PowerEditor/src/langs.model.xml,Sources/NppCore/upstream/models/langs.model.xml,unchanged,byte-identical model hashed in upstream.lock; test fixture and default languages file (ADR 0009),M4a
+PowerEditor/src/stylers.model.xml,Sources/NppCore/upstream/models/stylers.model.xml,unchanged,byte-identical light theme hashed in upstream.lock (ADR 0009),M4a
+PowerEditor/installer/themes/DarkModeDefault.xml,Sources/NppCore/upstream/models/DarkModeDefault.xml,unchanged,byte-identical dark theme hashed in upstream.lock (ADR 0009),M4a
+PowerEditor/src/MISC/PluginsManager/Notepad_plus_msgs.h:27-44,Sources/NppCore/editview/LangType.h,extracted,LangType enum copied as written,M4a
+PowerEditor/src/ScintillaComponent/colors.h:19-59,Sources/NppCore/editview/colors.h,extracted,colour constants copied as written,M4a
+PowerEditor/src/Parameters.h:334-493;903-969;971-1028,Sources/NppCore/editview/NppStyleTypes.h,extracted,Style/LexerStyler/StyleArray/ScintillaViewParams/Lang copied as written,M4a
+PowerEditor/src/Parameters.h:718-900,Sources/NppCore/editview/NppStyleTypes.h,compat-shim,NppGUI reduced to the five fields the extracted functions read with upstream defaults,M4a
+PowerEditor/src/Parameters.h:1417-1533,Sources/NppCore/editview/NppParameters.h,compat-shim,NppParameters holds only the language and style state; getInstance returns the thread's current instance set by a scoped guard instead of the process singleton,M4a
+PowerEditor/src/Parameters.cpp:658-700;716-730;4457-4481;5276-5323;5437-5530;5764-5787;5982-6034,Sources/NppCore/editview/NppParameters.cpp,extracted,langs.xml and stylers.xml readers and extension lookup copied as written,M4a
+PowerEditor/src/Parameters.cpp:664,Sources/NppCore/editview/NppParameters.cpp,extracted,strtol result clamped to the 32-bit range Windows' long has before narrowing,M4a
+PowerEditor/src/Parameters.cpp:5292-5297,Sources/NppCore/editview/NppParameters.cpp,extracted,excluded-external-lexer branch left out (no plugins),M4a
+PowerEditor/src/Parameters.cpp:5484-5487,Sources/NppCore/editview/NppParameters.cpp,extracted,UDL globalMappper style name replaced by the converted name attribute (no UDL in M4a),M4a
+PowerEditor/src/Parameters.cpp:2144-2155,Sources/NppCore/editview/NppParameters.cpp,compat-shim,isInFontList asks the host's installed-face question instead of the Win32 font list; Courier New always maps to the substitute (STYLE-FONT-1),M4a
+PowerEditor/src/Parameters.cpp:2058-2066,Sources/NppCore/editview/NppParameters.cpp,compat-shim,getExternalLangIndexFromName returns -1 (no external lexers),M4a
+PowerEditor/src/ScintillaComponent/Buffer.cpp:311-344;1947-2039,Sources/NppCore/editview/BufferLanguage.cpp,extracted,file-name language rules and detectLanguageFromTextBeginning copied as written,M4a
+PowerEditor/src/ScintillaComponent/Buffer.cpp:292;313,Sources/NppCore/editview/BufferLanguage.cpp,compat-shim,PathFindFileName and PathFindExtension reimplemented with Wine's semantics on both separators,M4a
+PowerEditor/src/ScintillaComponent/Buffer.cpp:318-329,Sources/NppCore/editview/BufferLanguage.cpp,extracted,user-defined-language extension lookup left out (M4),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:70-82;231-239;376-381;470-473;563-580;645;662-677;696;698;705;728-748;751-1106;1118-1141;1156-1157,Sources/NppCore/editview/ScintillaEditView.h,extracted,declarations and inline styling wrappers copied as written,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:242-283;709-711,Sources/NppCore/editview/ScintillaEditView.h,compat-shim,the view wraps a ScintillaHost instead of deriving from Window and calling the Scintilla direct function; execute keeps upstream's exception guard and -1,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:70-329;861-1094;1242-1603;1656-2187;2331-2339;3041-3061;3173-3381;3581-3621;4436-4451;4645-4661,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,lexer setup / setStyle / makeStyle / defineDocType / performGlobalStyles / updateLineNumberWidth / setTabSettings copied as written,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:861,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,DEFAULT_FONT_NAME is Menlo (STYLE-FONT-1),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:893,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,font size scaled by 96/72 and rounded (STYLE-FONT-2),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1096-1240;1880-1886;2146-2149,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,setUserLexer / setExternalLexer and their calls left out (M4 and no plugins),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1701;1746,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,Win32 redraw left out; the host redraws,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1816-1827,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,isCJK code-page switch left out,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:1925-1930,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,.nfo code-page reload left out; the nfo style part is kept,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2337,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,SCI_SETILEXER with CreateLexer becomes the host's createLexer,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:3050-3057,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,DPI scaling of margin widths left out (Cocoa margins are points),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:3243,Sources/NppCore/editview/ScintillaEditView.cpp,extracted,NPPM_INTERNAL_EDGEMULTISETSIZE message to the main window left out,M4a
+PowerEditor/src/MISC/Common/Common.h:47-49;194,Sources/NppCore/compat/Common.h,compat-shim,declarations of string2wstring / wstring2string / isInList / nbDigitsFromNbLines added,M4a
+PowerEditor/src/MISC/Common/Common.cpp:324-359;605-631;1549-1570,Sources/NppCore/compat/Common.cpp,extracted,isInList / string conversions / nbDigitsFromNbLines copied as written,M4a
+,Sources/NppCore/compat/windows.h,compat-shim,WPARAM / LPARAM / LRESULT for the extracted view,M4a
+,Package.swift,compat-shim,_wcsicmp mapped to wcscasecmp by a target define (same semantics on one code unit per element),M4a
+PowerEditor/src/Parameters.cpp:2157-2192,Sources/NppCore/editview/NppLanguageStyles.cpp,rewritten,loads caller bytes with NppXml's flags and calls feedKeyWordsParameters and feedStylerArray; updateFromModelXml and addDefaultStyles left out (M4),M4a
+,Sources/NppCore/bridge/NPCStyles.mm,rewritten,Objective-C bridge: NSError for malformed XML / missing lexer / C++ exceptions,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:671-673;681-684;729;749-750;1107-1116,Sources/NppCore/editview/ScintillaEditView.h,extracted,word-character functions / isCJK / restyleBuffer / setUserLexer / setExternalLexer / setSearchResultLexer declarations left out with their bodies,M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.h:382,Sources/NppCore/editview/ScintillaEditView.h,extracted,showChangeHistoryMargin declaration not copied (no extracted caller),M4a
+PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp;ScintillaEditView.h;PowerEditor/src/Parameters.h,Sources/NppCore/editview/ScintillaEditView.cpp;ScintillaEditView.h;NppStyleTypes.h,extracted,copied lines are LF with trailing blanks stripped so git diff --check passes; the one re-indented line is marked at ScintillaEditView.cpp:2146-2149,M4a

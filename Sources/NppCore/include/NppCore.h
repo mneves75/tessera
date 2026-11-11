@@ -301,4 +301,100 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 
 @end
 
+// MARK: - Languages and styles (ADR 0009, 02-formats/langs.md, 02-formats/stylers.md)
+//
+// Notepad++ v8.9.9's langs.xml/stylers.xml readers, its file-to-language rules and its lexer setup
+// (ScintillaEditView::defineDocType and performGlobalStyles), extracted into NppCore. Swift hands the
+// XML over as bytes and a view to style; it never sees XML, a LangType or a C++ type.
+
+/// The view a language is applied to. Every Scintilla message the extract sends goes through
+/// `message:wParam:lParam:` (ADR 0008's method), with Scintilla's own wParam/lParam conventions
+/// (strings as `const char *` pointers valid for the duration of the call). The lexer is installed by
+/// name, because Lexilla lives in the engine. `NPEEditorView` already answers both.
+NS_SWIFT_UI_ACTOR
+@protocol NPCScintillaMessaging <NSObject>
+
+- (NSInteger)message:(uint32_t)message wParam:(NSUInteger)wParam lParam:(NSInteger)lParam;
+
+/// Lexilla's lexer with this name becomes the view's lexer. NO, with an error, when there is none.
+- (BOOL)setLexerNamed:(NSString *)name error:(NSError *_Nullable *_Nullable)error;
+
+@end
+
+/// One languages file and one styles file, parsed once by Notepad++'s own readers
+/// (feedKeyWordsParameters, Parameters.cpp:5982; feedStylerArray, Parameters.cpp:5276). Immutable.
+///
+/// Languages are named by their langs.xml name (`_langName` in ScintillaEditView.cpp:99-204: "cpp",
+/// "python", "normal" for plain text). A name the table does not know is plain text, as upstream's
+/// getLangIDFromStr decides (Parameters.cpp:5765).
+@interface NPCLanguageStyles : NSObject
+
+/// Fails with an NSError only when either file is not well-formed XML. A well-formed file without
+/// `<NotepadPlus><Languages>` or `<LexerStyles>` yields no languages or no styles, as upstream does.
+///
+/// `fontInstalled` answers "is this face installed" for every face a style names (STYLE-FONT-1). Nil
+/// treats every face as installed. Courier New, the models' default, always counts as not installed,
+/// so it and every face the host does not have are sent as Menlo. It is called on the thread that
+/// applies a language, during the apply.
++ (nullable instancetype)stylesWithLanguagesData:(NSData *)languagesData
+                                      stylesData:(NSData *)stylesData
+                                   fontInstalled:(BOOL (^_Nullable)(NSString *fontName))fontInstalled
+                                           error:(NSError *_Nullable *_Nullable)error
+	NS_SWIFT_NAME(init(languagesData:stylesData:fontInstalled:));
+
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
+/// The `name` of every `<Language>` read, in the file's order (at most 100, LANG-KW-3).
+@property (nonatomic, readonly, copy) NSArray<NSString *> *languageNames;
+
+/// The language Notepad++ gives a file: its extension and exact name (Buffer::setFileName,
+/// Buffer.cpp:311-344), then, while that is still plain text and `firstBytes` is given, the start of
+/// the content (detectLanguageFromTextBeginning, Buffer.cpp:1947-2039). `fileName` may be a full path.
+/// Whether a file is too large for content detection is the caller's decision (Buffer.cpp:2274).
+- (NSString *)languageNameForFileName:(NSString *)fileName firstBytes:(nullable NSData *)firstBytes
+	NS_SWIFT_NAME(languageName(forFileName:firstBytes:));
+
+/// The columns of `_langNameInfoArray` (ScintillaEditView.cpp:99-204) for a language: its short
+/// name ("C++", "Shell", "Normal text"; what the status bar shows, Notepad_plus.cpp:3025), its long
+/// name, and the Lexilla lexer it uses ("cpp", "bash", "null"). Nil for a name the table lacks.
+///
+/// None of them is the name session.xml stores: that is the Language menu's text
+/// (Notepad_plus::getLangFromMenu, Notepad_plus.cpp:7387-7404), which comes from the localised menu.
+- (nullable NSString *)shortNameForLanguage:(NSString *)languageName;
+- (nullable NSString *)longNameForLanguage:(NSString *)languageName;
+- (nullable NSString *)lexerNameForLanguage:(NSString *)languageName;
+
+/// The *Default Style* widget (styleID 32) as the styles file writes it. Colours are 0xRRGGBB; -1 when
+/// the file has no such style or leaves the colour out. The face and size are the file's, before
+/// STYLE-FONT-1 and STYLE-FONT-2 are applied ("Courier New", 10). Nil and -1 when absent.
+@property (nonatomic, readonly) NSInteger defaultForegroundRGB;
+@property (nonatomic, readonly) NSInteger defaultBackgroundRGB;
+@property (nonatomic, readonly, copy, nullable) NSString *defaultFontName;
+@property (nonatomic, readonly) NSInteger defaultFontSize;
+
+/// ScintillaEditView::defineDocType (ScintillaEditView.cpp:1750-2187) for this language: the default
+/// style, SCI_STYLECLEARALL, the indicator styles, the language's lexer, styles, keyword sets,
+/// substyles and properties, the global styles that follow, and the tab settings. Re-lexing the
+/// document afterwards is the caller's. NO when the view could not create the lexer.
+- (BOOL)applyLanguage:(NSString *)languageName
+               toView:(id<NPCScintillaMessaging>)view
+                error:(NSError *_Nullable *_Nullable)error
+	NS_SWIFT_NAME(apply(language:to:));
+
+/// ScintillaEditView::performGlobalStyles (ScintillaEditView.cpp:3173-3381): caret line, selection,
+/// caret, edge, fold margin, bookmark and change-history margins, markers, URL hover, fold markers,
+/// whitespace and representation colours.
+- (BOOL)applyGlobalStylesToView:(id<NPCScintillaMessaging>)view
+                          error:(NSError *_Nullable *_Nullable)error
+	NS_SWIFT_NAME(applyGlobalStyles(to:));
+
+/// ScintillaEditView::updateLineNumberWidth (ScintillaEditView.cpp:3581-3611): the line-number margin
+/// sized for the visible lines' digits (at least three), measured with the line-number style's "8".
+- (BOOL)updateLineNumberWidthOfView:(id<NPCScintillaMessaging>)view
+                              error:(NSError *_Nullable *_Nullable)error
+	NS_SWIFT_NAME(updateLineNumberWidth(of:));
+
+@end
+
 NS_ASSUME_NONNULL_END

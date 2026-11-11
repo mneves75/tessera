@@ -225,3 +225,95 @@ const char* WcharMbcsConvertor::wchar2char(const wchar_t* wcharStr2Convert, size
 		*lenOut = len;
 	return _multiByteStr;
 }
+
+// Common.cpp:324-359, for the languages-and-styles extract (ADR 0009). _wcsicmp is wcscasecmp
+// through a target define (Package.swift).
+bool isInList(const wchar_t* token, const wchar_t* list)
+{
+	if ((!token) || (!list))
+		return false;
+
+	static constexpr size_t wordLen = 64;
+	const size_t listLen = std::wcslen(list);
+
+	wchar_t word[wordLen] = { L'\0' };
+	size_t i = 0;
+	size_t j = 0;
+
+	for (; i <= listLen; ++i)
+	{
+		if ((list[i] == L' ') || (list[i] == L'\0'))
+		{
+			if (j != 0)
+			{
+				word[j] = '\0';
+				j = 0;
+
+				if (!::_wcsicmp(token, word))
+					return true;
+			}
+		}
+		else
+		{
+			word[j] = list[i];
+			++j;
+
+			if (j >= wordLen)
+				return false;
+		}
+	}
+	return false;
+}
+
+// Common.cpp:605-631
+std::wstring string2wstring(const std::string& rString, UINT codepage)
+{
+	// includes null terminator
+	const int len = ::MultiByteToWideChar(codepage, 0, rString.c_str(), -1, nullptr, 0);
+	if (len > 0)
+	{
+		auto str = std::wstring(len, L'\0');
+		::MultiByteToWideChar(codepage, 0, rString.c_str(), -1, str.data(), len);
+		str.resize(static_cast<size_t>(len) - 1); // remove extra null terminator
+		return str;
+	}
+	return L"";
+}
+
+std::string wstring2string(const std::wstring& rwString, UINT codepage)
+{
+	// includes null terminator
+	const int len = ::WideCharToMultiByte(codepage, 0, rwString.c_str(), -1, nullptr, 0, nullptr, nullptr);
+	if (len > 0)
+	{
+		auto str = std::string(len, '\0');
+		::WideCharToMultiByte(codepage, 0, rwString.c_str(), -1, str.data(), len, nullptr, nullptr);
+		str.resize(static_cast<size_t>(len) - 1); // remove extra null terminator
+		return str;
+	}
+	return "";
+}
+
+// Common.cpp:1549-1570
+int nbDigitsFromNbLines(size_t nbLines)
+{
+	int nbDigits = 0; // minimum number of digit should be 4
+	if (nbLines < 10) nbDigits = 1;
+	else if (nbLines < 100) nbDigits = 2;
+	else if (nbLines < 1000) nbDigits = 3;
+	else if (nbLines < 10000) nbDigits = 4;
+	else if (nbLines < 100000) nbDigits = 5;
+	else if (nbLines < 1000000) nbDigits = 6;
+	else // rare case
+	{
+		nbDigits = 7;
+		nbLines /= 10000000;
+
+		while (nbLines)
+		{
+			nbLines /= 10;
+			++nbDigits;
+		}
+	}
+	return nbDigits;
+}

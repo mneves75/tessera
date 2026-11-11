@@ -132,9 +132,13 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
 
 ## Fixtures (M4a)
 
-`STYLE-01` every style of the `cpp`, `python`, `xml`, `json`, `bash`, `sql` and `markdown` lexers
+`STYLE-01` every style of the `cpp`, `python`, `xml`, `json`, `bash` and `sql` lexers
 reads back from the view (`SCI_STYLEGETFORE`/`BACK`/`BOLD`/`ITALIC`) as the file says, in both
 appearances; `STYLE-02` the keyword sets a C++ view receives, set by set (the remapping of
 STYLE-LEX-3); `STYLE-03` a styles file without the language's `<LexerType>`; `STYLE-04` font
-mapping and size scaling; `STYLE-05` the edge-case colours; snapshots of the seven languages in
+mapping and size scaling; `STYLE-05` the edge-case colours; snapshots of the six languages in
 both appearances.
+
+Markdown is not among them: Notepad++ v8.9.9 has no built-in Markdown language. It is absent
+from `langs.model.xml`, `stylers.model.xml` and `_langNameInfoArray`, and ships as a user-defined
+language, which is M4. A `.md` file is plain text in M4a.

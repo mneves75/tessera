@@ -1,0 +1,3 @@
+# Notepad++'s model files are vendored byte-identical (upstream.lock): they keep their CR LF line
+# endings, so no end-of-line conversion and no whitespace check applies to them.
+Sources/NppCore/upstream/models/* -text -whitespace

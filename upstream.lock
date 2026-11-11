@@ -464,6 +464,9 @@ c4f7572ff70a0ae3dbe7743dd7eaaff40b794aa73e78eac2f4e4d5e8e7989c58  ./MISC/Common/
 bca1613a1305cb5c1dd2fd57bb447e3d7fb544f8005cc37d1ae6eac7ede350b2  ./Utf8.h
 e7a7ca448c236ed8f5abc63fc21ea3604f2975f13adcf68fac543bf01ce38b4d  ./Utf8_16.cpp
 58824ff41a4c687b2fc2a6a1ad1d1680a575ed436673dbd0e7e68411ea7a39fb  ./Utf8_16.h
+85c22263c3237b0319d5b5dee4a45f234e489a6d1c6a71ad77a7a44199ef3632  ./models/DarkModeDefault.xml
+fb2a98a1cd701cf5c05723e337666b786ed9d5cb5dbd6c93c11e0d5c80a8a671  ./models/langs.model.xml
+58fae88e672f389a6cad72a4a2edaffe34cb1b09b1941adcf2d4f9228ea0a536  ./models/stylers.model.xml
 90974fbb120e966b452654eaae3ba6ee55f3647db3b28918a7649733ee99da97  ./pugixml/LICENSE.md
 f751ce3f4fcf6f5958bfd98e6e171fdd87a735d924e5ce7fcb633c5282120b51  ./pugixml/pugiconfig.hpp
 5a2aeffd2aec60ff9dd34968ea1da40fa6da0956c81cdb23401fd480908d6b59  ./pugixml/pugixml.cpp

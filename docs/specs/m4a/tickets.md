@@ -4,8 +4,8 @@ Normative text: [langs.md](../../spec/02-formats/langs.md), [stylers.md](../../s
 [ADR 0009](../../adr/0009-languages-and-styles-extract.md). These tickets say what each dispatch
 builds and how it is accepted. This file is deleted in the commit that finishes M4a.
 
-Two tickets, in order. T1 leaves the app exactly as it is; T2 switches the app over. One writer in
-the tree at a time.
+Three tickets, in order. T1 leaves the app exactly as it is; T2 switches the app over; T3 gives
+`session.xml` Notepad++'s own language names. One writer in the tree at a time.
 
 ## T1 — The extract and its bridge (NppCore only)
 
@@ -81,8 +81,27 @@ the chapter (the chapter may be wrong: say which line).
    text and logs one error; the app still opens.
 6. UI spec slice 2d: line-number margin width through the extracted `updateLineNumberWidth`, and
    the 6 px text inset.
-7. Snapshot states for cpp, python, json, xml, markdown, bash and sql in both appearances.
+7. Snapshot states for cpp, python, json, xml, bash and sql in both appearances (Markdown is a
+   user-defined language in Notepad++, so `.md` stays plain text until M4).
 
-Done when: the full suite passes; the seven language snapshots show coloured text in both
+Done when: the full suite passes; the six language snapshots show coloured text in both
 appearances; on the installed build a `.py` file shows colours (window capture);
 `tools/check-launch-window.sh` passes; both `upstream.lock` checks exit 0.
+
+## T3 — `session.xml` stores the Language menu text
+
+Notepad++ writes the Language menu's item text as a file's `lang` (`Notepad_plus::getLangFromMenu`,
+`Notepad_plus.cpp:7387–7404`) and reads it back through the menu (`getLangFromMenuName`, `:7360`):
+`None (Normal Text)`, `C++`, `Shell`. Tessera writes `Normal Text` for plain text, which Notepad++
+does not find in its menu.
+
+1. Extract `NppParameters::langTypeToCommandID` (`Parameters.cpp:8548`) as written.
+2. A generated table of the English menu strings for the `IDM_LANG_*` commands, produced by a
+   tool in `tools/` from the pinned `Notepad_plus.rc` (the way `tools/gen-codepages.swift` produces
+   its tables), never edited by hand; ledger rows.
+3. The bridge answers the session name of a language and the language of a session name.
+4. `Session.swift` writes and reads `lang` through them.
+
+Tests first: a session captured with a `.py`, a `.sh` and an untitled document stores `Python`,
+`Shell` and `None (Normal Text)`; a session with `lang="Shell"` restores a bash buffer; an unknown
+`lang` restores plain text and the unknown value is not lost on rewrite if the file is unchanged.

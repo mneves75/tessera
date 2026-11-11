@@ -49,7 +49,9 @@ The model has 96 `<Language>` elements.
 
 ## Which language a file gets
 
-- LANG-EXT-1. The extension is the text after the last dot of the file name. A user-defined
+- LANG-EXT-1. The extension is what `PathFindExtension` finds: the text after the last dot of the
+  file name, except that a dot followed by a space or a path separator does not start an
+  extension. A user-defined
   language that claims it wins (`Buffer.cpp:313–329`); user-defined languages are M4, so this
   step finds nothing in M4a.
 - LANG-EXT-2. Otherwise `getLangFromExt` (`Parameters.cpp:4457–4480`) checks, in order:
@@ -73,6 +75,21 @@ The model has 96 `<Language>` elements.
 - LANG-USER-1. A language the user picked from the menu is not replaced by these rules
   (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). Tessera has no language menu until M5; a
   language restored from `session.xml` counts as picked.
+
+## Names of a language
+
+A language has four names, and they are not interchangeable:
+
+| Name | Example | Used for |
+|---|---|---|
+| `langs.xml` name (`_langName`) | `cpp`, `normal` | the key of a `<Language>` and of a `<LexerType>` |
+| short name (`_shortName`) | `C++`, `Normal text` | the status bar (`Notepad_plus.cpp:3025`) |
+| long name (`_longName`) | `C++ source file` | file-type descriptions |
+| Language menu text | `C++`, `None (Normal Text)` | the `lang` attribute of `session.xml` (`Notepad_plus::getLangFromMenu`, `Notepad_plus.cpp:7387–7404`, read back by `getLangFromMenuName`, `:7360`) |
+
+The menu text comes from `Notepad_plus.rc` through `NppParameters::langTypeToCommandID`
+(`Parameters.cpp:8548`). Ticket T3 of M4a extracts that mapping; until it lands Tessera's
+`session.xml` writes a name Notepad++ does not recognise for plain text.
 
 ## macOS adaptation
 

@@ -95,5 +95,5 @@ user style files, which M4 must read at run time.
 - NppCore grows by roughly 2,400 extracted lines and their ledger rows.
 - ADR 0008's search extract adds its members to the shared compat class instead of creating it.
 - Exit checks: every language in `langs.model.xml` resolves to a lexer the engine has; snapshots
-  for cpp, python, json, xml, markdown, bash and sql in both appearances; a non-C file is coloured
-  in the installed app.
+  for cpp, python, json, xml, bash and sql in both appearances; a non-C file is coloured in the
+  installed app. (Markdown is a user-defined language in Notepad++ and stays plain text until M4.)

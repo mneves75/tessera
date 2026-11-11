@@ -88,8 +88,13 @@ let package = Package(
 				"upstream/uchardet/README.TXT",
 				// pugixml's licence, vendored byte-identical beside its sources (ADR 0007); not a build input.
 				"upstream/pugixml/LICENSE.md",
+				// Notepad++'s language and style models, vendored byte-identical (ADR 0009). They are
+				// data the app bundle carries and Swift hands to the bridge as bytes, not build inputs.
+				"upstream/models/langs.model.xml",
+				"upstream/models/stylers.model.xml",
+				"upstream/models/DarkModeDefault.xml",
 			],
-			sources: ["upstream", "compat", "bridge", "session"],
+			sources: ["upstream", "compat", "bridge", "session", "editview"],
 			publicHeadersPath: "include",
 			cSettings: [
 				.define("NDEBUG", .when(configuration: .release)),
@@ -103,12 +108,22 @@ let package = Package(
 				.headerSearchPath("compat"),
 				// The session extract: the bridge reads the C++ side through NppSession.h.
 				.headerSearchPath("session"),
+				// The languages-and-styles extract (ADR 0009): the bridge reads it through
+				// NppParameters.h and ScintillaEditView.h.
+				.headerSearchPath("editview"),
 				// EncodingMapper.cpp includes Scintilla.h for SC_CP_UTF8; the engine target already
 				// vendors Scintilla's public header, so read it there instead of copying it.
 				.headerSearchPath("../NppEngine/scintilla/include"),
+				// The lexer setup names Lexilla's SCE_* style numbers (SciLexer.h), which the engine
+				// target vendors too. Headers only: NppCore never links Lexilla (ADR 0008, ADR 0009).
+				.headerSearchPath("../NppEngine/lexilla/include"),
 				// MSVC's _stricmp is POSIX strcasecmp, which Notepad++ uses to compare charset names
 				// (EncodingMapper.cpp:92). Its only include, <string.h>, declares strcasecmp here.
 				.define("_stricmp", to: "strcasecmp"),
+				// MSVC's _wcsicmp is POSIX wcscasecmp: both fold case code unit by code unit in the C
+				// locale, which is what isInList and Buffer::setFileName compare names with
+				// (Common.cpp:346, Buffer.cpp:334-343). <wchar.h> declares it.
+				.define("_wcsicmp", to: "wcscasecmp"),
 				.define("NDEBUG", .when(configuration: .release)),
 			],
 		),

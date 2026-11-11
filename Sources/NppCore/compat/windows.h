@@ -33,6 +33,11 @@ typedef intptr_t LONG_PTR;
 typedef uintptr_t ULONG_PTR;
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
+/* Window-message parameter types, which ScintillaEditView::execute takes (ADR 0009): UINT_PTR,
+ * LONG_PTR and LONG_PTR on Windows, pointer-sized here as there. */
+typedef uintptr_t WPARAM;
+typedef intptr_t LPARAM;
+typedef intptr_t LRESULT;
 
 #ifndef FALSE
 #define FALSE 0

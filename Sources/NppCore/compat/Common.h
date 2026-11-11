@@ -91,3 +91,12 @@ protected:
 	StringBuffer<char> _multiByteStr;
 	StringBuffer<wchar_t> _wideCharStr;
 };
+
+// MISC/Common/Common.h:47-49 and 194, declared as upstream does, for the languages-and-styles extract
+// (ADR 0009). The bodies are in Common.cpp, copied from Common.cpp:324-359, 605-631 and 1549-1570.
+// A wchar_t string holds one UTF-16 code unit per element (see compat/windows.h).
+std::wstring string2wstring(const std::string& rString, UINT codepage = CP_UTF8);
+std::string wstring2string(const std::wstring& rwString, UINT codepage = CP_UTF8);
+bool isInList(const wchar_t* token, const wchar_t* list);
+
+int nbDigitsFromNbLines(size_t nbLines);
