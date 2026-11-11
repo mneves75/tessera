@@ -62,7 +62,9 @@ A clone shares text and undo with its original: one buffer, one Scintilla docume
    `Buffer.cpp:2468–2482`). Tessera compares canonical paths (symlinks resolved), case-insensitively
    only when the volume is case-insensitive.
 2. A path that does not exist, in a folder that does: ask `"<path>" doesn't exist. Create it?`;
-   Yes creates an empty file and opens it, No does nothing. Missing folder: error
+   Yes creates an empty file and opens it, No does nothing. Tessera creates it exclusively
+   (`O_CREAT | O_EXCL | O_NOFOLLOW` in the real folder; hardening K7.2): a file that appeared at
+   the path while the question was open is not touched, and is opened as it is. Missing folder: error
    `"<path>" cannot be opened: Folder "<dir>" doesn't exist.` (`NppIO.cpp:364–425`).
 3. If the target view has exactly one tab and its buffer is untitled and not dirty, the opened
    buffer takes that tab and the untitled buffer is closed (`Notepad_plus.cpp:4931–4952`).
@@ -138,11 +140,11 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
   prompt.
 - Tessera's dialog strings replace "Notepad++" with the product name.
 
-Tessera safety addition (hardening K1, K7 and K7.1; Notepad++ has no equivalent and rewrites
+Tessera safety addition (hardening K1, K7, K7.1 and K7.2; Notepad++ has no equivalent and rewrites
 whatever the path names at save time): Save stays bound to the file that was opened.
 
 - The binding is the device and inode of the file whose bytes the buffer holds and of its real
-  folder, taken from the descriptors that read them (load, reload: the folder opened with
+  folder, and the file's resolved name in that folder (a link at the path followed), taken from the descriptors that read them (load, reload: the folder opened with
   `O_NOFOLLOW_ANY` after the path is resolved, the file with `openat` from it) or wrote them
   (save), never from a later look at the path. A deletion found by the check above records that no
   file is there, in the folder already bound, so Save recreates a file the user kept while the
@@ -153,7 +155,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - At Save the path is resolved once, to a real folder and a final name, and the folder is opened
   with `O_NOFOLLOW_ANY` (a link put anywhere in the resolved path fails the open). Its device and
   inode must be the bound folder's before anything else, so a hard link to the bound file in
-  another folder swapped in for this one is refused. Everything after goes through that
+  another folder swapped in for this one is refused; then the resolved name must be the bound
+  name, so a link put at the path to a hard link of the bound file in the same folder, and taken
+  away once resolution named it, is refused too. Everything after goes through that
   descriptor. The entry at the name is opened without following links. A different folder, a
   different file, no file where one was recorded, or a file where a deletion was recorded
   (VIEW-EXT-1's "file back"), is an external change: nothing is written, the buffer
@@ -177,8 +181,8 @@ whatever the path names at save time): Save stays bound to the file that was ope
   there (its own file, or the bound original after a verified swap). A new file (or a kept
   deletion) goes in with `RENAME_EXCL`, so an entry that appeared is a change.
 - Save As and Save a Copy As bind the destination the moment the panel returns: the file the path
-  names then (a link there is followed, as Save follows one) and its real folder, or no file in
-  that folder. Only "no such file" at the name reads as no file: a destination that cannot be
+  names then (a link there is followed, as Save follows one), its resolved name and its real
+  folder, or no file in that folder. Only "no such file" at the name reads as no file: a destination that cannot be
   looked up (a folder that cannot be searched, a link that leads nowhere) is refused and reported,
   never left unchecked. A folder or file swapped in after the approval is refused by the same
   writer and reported as a failed save; nothing new is asked.
@@ -186,6 +190,11 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
     ExFAT, some network volumes), the name is checked once more through the folder's descriptor,
     then `renameat` replaces it. An entry swapped in between those two calls is replaced.
+  - A volume that ignores ownership (`MNT_IGNORE_OWNERSHIP`, Finder's "Ignore ownership on this
+    volume") treats every user as the owner of every file, so the staging directory keeps nobody
+    out. Such a volume saves the same way, through the checked `renameat`, with the same window;
+    and while the bytes are staged another user can read or rewrite them, which the save does not
+    detect.
   - A write in place that keeps the inode (another program truncating and rewriting the file) is
     the same file, so the binding does not see it; MAC-SAVE-2's last-write-time question, not
     implemented yet, would cover it.

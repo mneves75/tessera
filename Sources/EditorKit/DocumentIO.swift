@@ -41,23 +41,26 @@ public struct NodeIdentity: Equatable, Sendable {
 	}
 }
 
-/// The file a save is bound to (VIEW-EXT-1's safety addition, hardening K7 and K7.1): the folder and
-/// the file, each a device and inode taken from the descriptors that read or wrote the bytes; no file
-/// in a known folder (a deletion was found, or the path named nothing); or nothing known.
+/// The file a save is bound to (VIEW-EXT-1's safety addition, hardening K7, K7.1 and K7.2): the folder
+/// and the file, each a device and inode taken from the descriptors that read or wrote the bytes, and
+/// the file's resolved name in that folder; no file in a known folder (a deletion was found, or the
+/// path named nothing); or nothing known.
 public enum FileBinding: Equatable, Sendable {
 	/// No file was read and no path was named (tests). The writer then takes whatever it finds.
 	case unknown
 	/// No file at the name. `folder` is nil when the folder could not be looked up either: any folder
 	/// found later is then a change.
 	case absent(folder: NodeIdentity?)
-	case file(folder: NodeIdentity, file: NodeIdentity)
+	/// `name` is the final name resolution gave (a link at the path followed): another name in the
+	/// same folder, a hard link to the same file included, is not this binding (K7.2, N1).
+	case file(folder: NodeIdentity, file: NodeIdentity, name: String)
 
 	/// The folder the binding holds, where it holds one.
 	var folder: NodeIdentity? {
 		switch self {
 		case .unknown: nil
 		case let .absent(folder): folder
-		case let .file(folder, _): folder
+		case let .file(folder, _, _): folder
 		}
 	}
 
@@ -84,7 +87,7 @@ public enum FileBinding: Equatable, Sendable {
 		}
 		// Resolution follows a link that leads somewhere; one still here leads nowhere.
 		guard info.st_mode & S_IFMT != S_IFLNK else { throw refused(ELOOP) }
-		return .file(folder: folder.identity, file: NodeIdentity(info))
+		return .file(folder: folder.identity, file: NodeIdentity(info), name: folder.name)
 	}
 }
 
@@ -142,6 +145,11 @@ public enum DocumentIO {
 		case read
 		/// A save is about to resolve the path.
 		case resolving
+		/// The path is resolved and its folder opened; nothing has been compared yet.
+		case resolved
+		/// The folder's volume is asked whether it enforces ownership; a `POSIXError(.ENOTSUP)` a hook
+		/// throws stands in for a volume that ignores it (`MNT_IGNORE_OWNERSHIP`).
+		case volume
 		/// The staging directory was created by name and is about to be opened.
 		case stagingCreated
 		/// The bytes are durable in the staging directory, before the original's metadata is copied.
@@ -208,7 +216,7 @@ public enum DocumentIO {
 		try step?(.read)
 		return try load(
 			data: data, url: url, options: options,
-			binding: .file(folder: folder.identity, file: NodeIdentity(info)))
+			binding: .file(folder: folder.identity, file: NodeIdentity(info), name: folder.name))
 	}
 
 	/// The same load for bytes that did not come from `url` itself: a snapshot payload restored
@@ -296,14 +304,14 @@ public enum DocumentIO {
 		return .reported(plain)
 	}
 
-	/// The writer every save goes through (ENC-EX-3, VIEW-EXT-1's safety addition, hardening K7 and
-	/// K7.1).
+	/// The writer every save goes through (ENC-EX-3, VIEW-EXT-1's safety addition, hardening K7, K7.1
+	/// and K7.2).
 	///
 	/// Notepad++ truncates and rewrites the target. Tessera never does, and never trusts a path twice:
 	/// 1. The path is resolved once, to a real folder and a final name (a link at the name is followed,
 	///    ENC-SAVE-1; for a kept deletion the name is taken as written). The folder is opened without
-	///    following any link and must be the bound folder; everything after goes through its
-	///    descriptor.
+	///    following any link and must be the bound folder, and the name must be the bound name;
+	///    everything after goes through its descriptor.
 	/// 2. The entry at the name is opened without following and must be the bound file (`unknown`:
 	///    whatever is there, checked again at the swap); a mismatch is `fileChangedOnDisk`.
 	/// 3. The bytes go into `doc` inside a private staging directory (0700, this user's, empty when
@@ -311,7 +319,8 @@ public enum DocumentIO {
 	///    mode, ACL, extended attributes, flags and creation date.
 	/// 4. `renameatx_np(RENAME_SWAP)` swaps it in; the entry swapped out must be the bound file, or the
 	///    swap is undone and nothing the racer put there is lost. A new file goes in with
-	///    `RENAME_EXCL`. A volume without either (ENOTSUP) gets one more check, then `renameat`.
+	///    `RENAME_EXCL`. A volume without either (ENOTSUP), or one that ignores ownership (where the
+	///    staging directory isolates nothing), gets one more check, then `renameat`.
 	/// 5. Cleanup removes `doc` only when it is the entry the save expects there: the staged file, or
 	///    the bound original once the swap was verified. Anything else stays, with the staging
 	///    directory, and the error names it.
@@ -342,12 +351,18 @@ public enum DocumentIO {
 			throw error.code == .ELOOP ? changed : failure(error.code.rawValue)
 		}
 		defer { close(folder.descriptor) }
+		try step?(.resolved)
 		// The folder before anything else: a hard link to the bound file in another folder has the
 		// file's identity, but not the folder's (K7.1, F1).
 		if binding != .unknown, binding.folder != folder.identity {
 			throw changed
 		}
 		let name = folder.name
+		// Then the name: in the bound folder, a link put at the path for resolution to follow, then
+		// taken away, would otherwise name another hard link to the bound file (K7.2, N1).
+		if case let .file(_, _, boundName) = binding, boundName != name {
+			throw changed
+		}
 
 		// The entry at the name, never followed: a link here is not the one resolution followed.
 		var originalInfo = stat()
@@ -368,7 +383,7 @@ public enum DocumentIO {
 			expected = nil
 		case (.unknown, true):
 			expected = NodeIdentity(originalInfo)
-		case let (.file(_, file), true) where file == NodeIdentity(originalInfo):
+		case let (.file(_, file, _), true) where file == NodeIdentity(originalInfo):
 			expected = file
 		default:
 			throw changed
@@ -388,6 +403,18 @@ public enum DocumentIO {
 		{
 			throw DocumentIOError.notEnoughRoom(
 				path: path, needed: Int64(bytes.count), available: available)
+		}
+
+		// A volume that ignores ownership treats every user as the owner of every file, so the
+		// staging directory isolates nothing: such a volume saves as one without the swap (K7.2, N4).
+		let ignoresOwnership: Bool
+		do {
+			try step?(.volume)
+			var volume = statfs()
+			guard fstatfs(folder.descriptor, &volume) == 0 else { throw failure(errno) }
+			ignoresOwnership = volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0
+		} catch let error as POSIXError where error.code == .ENOTSUP {
+			ignoresOwnership = true
 		}
 
 		let stageName = ".tessera-\(UUID().uuidString)"
@@ -431,7 +458,8 @@ public enum DocumentIO {
 				from: original, info: originalInfo, to: staged.descriptor, path: path, step: step)
 		}
 
-		/// The swap step's errno: the hook's stand-in when it throws one, the system call's otherwise.
+		/// The swap step's errno: the hook's stand-in when it throws one, the system call's otherwise;
+		/// ENOTSUP, without the call, on a volume that ignores ownership.
 		func rename(_ flags: Int32) throws -> Int32 {
 			do {
 				try step?(.swap)
@@ -440,6 +468,7 @@ public enum DocumentIO {
 			} catch {
 				throw DocumentIOError.writeFailed(path: path, reason: "\(error)")
 			}
+			if ignoresOwnership { return ENOTSUP }
 			return renameatx_np(stage, "doc", folder.descriptor, name, UInt32(flags)) == 0 ? 0 : errno
 		}
 		/// A volume without the swap: the name is checked once more through the folder's descriptor,
@@ -488,7 +517,31 @@ public enum DocumentIO {
 		var publishedInfo = stat()
 		guard fstat(staged.descriptor, &publishedInfo) == 0 else { throw failure(errno) }
 		try step?(.written)
-		return .file(folder: folder.identity, file: NodeIdentity(publishedInfo))
+		return .file(folder: folder.identity, file: NodeIdentity(publishedInfo), name: name)
+	}
+
+	/// The empty file the user agreed to create at a path that named nothing (VIEW-OPEN-1 step 2):
+	/// created `O_CREAT | O_EXCL | O_NOFOLLOW` in the real folder, so an entry that appeared while the
+	/// question was open is not touched (EEXIST is no error: the caller opens what is there). Mode
+	/// `0666 & ~umask`, as a plain create (hardening K7.2, N3).
+	static func createMissingFile(at url: URL) throws {
+		func failure(_ code: Int32) -> DocumentIOError {
+			.writeFailed(path: url.path, reason: String(cString: strerror(code)))
+		}
+		let folder: OpenedFolder
+		do throws(POSIXError) {
+			folder = try openFolder(of: url, following: false)
+		} catch {
+			throw failure(error.code.rawValue)
+		}
+		defer { close(folder.descriptor) }
+		let descriptor = openat(
+			folder.descriptor, folder.name, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, 0o666)
+		guard descriptor >= 0 else {
+			guard errno == EEXIST else { throw failure(errno) }
+			return
+		}
+		close(descriptor)
 	}
 
 	/// A folder resolved once and opened: its descriptor (search only, so a folder that can be searched
@@ -683,14 +736,15 @@ public enum DocumentIO {
 		}
 		// The group, where the user belongs to it (a new file takes the folder's). Where it cannot be
 		// kept (EPERM: the user is not in it; ENOTSUP: the volume has no owners) the staged file keeps
-		// the folder's group, which must not gain the original group's access: the group bits are
-		// cleared (K7.1, F5).
+		// the folder's group, which must not gain the original group's access (K7.1, F5); nor may the
+		// original group's members, whom a group without access excluded, read it through "other" once
+		// the group is another: only the owner's bits stay (K7.2, N2).
 		var stagedInfo = stat()
 		guard fstat(staged, &stagedInfo) == 0 else { throw failure() }
 		var mode = info.st_mode & 0o777
 		if stagedInfo.st_gid != info.st_gid, try chownGroup() != 0 {
 			guard errno == EPERM || errno == ENOTSUP else { throw failure() }
-			mode &= ~mode_t(0o070)
+			mode &= 0o700
 		}
 		guard fchmod(staged, mode) == 0 else { throw failure() }
 		let flags = info.st_flags & UInt32(UF_NODUMP | UF_HIDDEN)

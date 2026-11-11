@@ -765,13 +765,15 @@ struct SaveBindingTests {
 		#expect(buffer.fileStatus == .modified)
 	}
 
-	/// F5: the original's group cannot be kept (EPERM: the user left that group), so the staged file
-	/// keeps the folder's group; its group permission bits are cleared before it is published.
-	@Test func aGroupThatCannotBeKeptLosesItsPermissionBits() throws {
+	/// F5 and K7.2 N2: the original's group cannot be kept (EPERM: the user left that group), so the
+	/// staged file keeps the folder's group. Group and other bits both go: a 0604 original excluded
+	/// its group's members, who would otherwise read the file through "other" once the group is the
+	/// folder's.
+	@Test func aGroupThatCannotBeKeptLeavesTheOwnerOnly() throws {
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("old\n", to: "doc.txt", in: directory)
-		try #require(chmod(document.path, 0o664) == 0)
+		try #require(chmod(document.path, 0o604) == 0)
 		// The original's group differs from the folder's, as it does when the group was refused.
 		var folderInfo = stat()
 		try #require(stat(directory.path, &folderInfo) == 0)
@@ -786,8 +788,123 @@ struct SaveBindingTests {
 
 		var info = stat()
 		try #require(stat(document.path, &info) == 0)
-		#expect(info.st_mode & 0o777 == 0o604)
+		#expect(info.st_mode & 0o777 == 0o600)
 		#expect(info.st_gid == folderInfo.st_gid)
 		#expect(try Self.read(document) == "new\n")
+	}
+
+	// MARK: - Hardening K7.2: the round after the review of 9feefe4
+
+	/// N1: in the bound folder, a hard link `q` to the bound file. Before the save resolves the path,
+	/// `p` is swapped for a link to `q`; once resolution has named `q`, `p` is put back. Folder and
+	/// file identities both match, but the name is not the bound one: nothing is written, at either
+	/// name.
+	@Test func aSameFolderHardLinkAliasIsNotWritten() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "p", in: directory)
+		let alias = directory.appendingPathComponent("q")
+		let aside = directory.appendingPathComponent("p.aside")
+		try #require(link(document.path, alias.path) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			switch step {
+			case .resolving:
+				try #require(rename(document.path, aside.path) == 0)
+				try FileManager.default.createSymbolicLink(at: document, withDestinationURL: alias)
+			case .resolved:
+				try #require(unlink(document.path) == 0)
+				try #require(rename(aside.path, document.path) == 0)
+			default:
+				break
+			}
+		}
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "opened\n")
+		#expect(try Self.read(alias) == "opened\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// N1 for a Save As destination: the same alias, after the panel returned.
+	@Test func aSaveAsDestinationAliasedAfterThePanelReturnedIsNotWritten() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let destination = try TestSupport.write("there\n", to: "p", in: directory)
+		let alias = directory.appendingPathComponent("q")
+		let aside = directory.appendingPathComponent("p.aside")
+		try #require(link(destination.path, alias.path) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		let binding = try FileBinding.destination(destination)
+		workspace.store.ioStep = { step in
+			switch step {
+			case .resolving:
+				try #require(rename(destination.path, aside.path) == 0)
+				try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: alias)
+			case .resolved:
+				try #require(unlink(destination.path) == 0)
+				try #require(rename(aside.path, destination.path) == 0)
+			default:
+				break
+			}
+		}
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: destination.path)) {
+			try buffer.save(to: destination, binding: binding)
+		}
+		#expect(try Self.read(destination) == "there\n")
+		#expect(try Self.read(alias) == "there\n")
+		#expect(buffer.fileURL == document.standardizedFileURL)
+	}
+
+	/// N4: on a volume that ignores ownership, the private staging directory isolates nothing, so the
+	/// save takes the path of a volume without the swap: the name is checked, then renamed over. A
+	/// file swapped in before that is refused by the check, never swapped out and back.
+	@Test func aVolumeThatIgnoresOwnershipSavesThroughTheCheckedRename() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		var racing = true
+		var undone = false
+		workspace.store.ioStep = { step in
+			switch step {
+			case .volume:
+				throw POSIXError(.ENOTSUP)
+			case .swap where racing:
+				let racer = try TestSupport.write("theirs\n", to: "racer.new", in: directory)
+				try #require(rename(racer.path, document.path) == 0)
+			case .undoing:
+				undone = true
+			default:
+				break
+			}
+		}
+		try Self.edit(buffer, to: "mine\n")
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(!undone)
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["doc.txt"])
+
+		// Unraced, the same volume saves.
+		try buffer.reload(options: workspace.store.loadOptions, forcedCodePage: -1, autodetect: true)
+		racing = false
+		try Self.edit(buffer, to: "mine\n")
+		try buffer.save()
+		#expect(try Self.read(document) == "mine\n")
+		#expect(!buffer.isDirty)
 	}
 }

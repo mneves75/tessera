@@ -120,7 +120,7 @@ place. Tessera never does:
 
 1. Resolve the path once to a real folder and a final name (a symlink is followed and its target
    replaced; the link survives) and open the folder with `O_NOFOLLOW_ANY`; it must be the folder
-   the buffer is bound to. Everything after goes through that descriptor (hardening K7 and K7.1;
+   the buffer is bound to, and the name the name it is bound to. Everything after goes through that descriptor (hardening K7 and K7.1;
    VIEW-EXT-1's safety addition decides which folder and file may be replaced).
 2. Free-space check as above, without the credit: the original stays on disk until the swap.
 3. Create a staging directory `.tessera-<uuid>` in the folder (`mkdirat`, mode `0700`), confirm it
@@ -128,14 +128,15 @@ place. Tessera never does:
    inheritable ACL entries would otherwise grant access beside the mode; hardening K2). Create
    `doc` in it with `O_CREAT | O_EXCL | O_NOFOLLOW`, clear its ACL, write the bytes, `fsync`.
 4. Give the staged file the original's group (where the user belongs to it; otherwise it keeps the
-   folder's group and loses its group permission bits), permission bits, ACL
+   folder's group and keeps only the owner's permission bits), permission bits, ACL
    (inherited entries included), extended attributes, hidden and no-dump flags, and creation date. Its modification time is the
    save's own.
 5. Swap it in with `renameatx_np(RENAME_SWAP)` and remove the old file and the staging directory;
    an entry there that is not the save's own is never removed (VIEW-EXT-1).
    A new file is renamed in with `RENAME_EXCL` and gets mode `0666 & ~umask`; created inside the
    staging directory, it does not take the folder's inheritable ACL entries. A volume that has
-   neither rename (FAT, ExFAT) gets a checked `renameat` instead (VIEW-EXT-1's limits).
+   neither rename (FAT, ExFAT), or that ignores ownership (`MNT_IGNORE_OWNERSHIP`, where the
+   staging directory keeps nobody out), gets a checked `renameat` instead (VIEW-EXT-1's limits).
 6. If the folder does not accept the staging directory, the save fails with a typed error, the
    original stays untouched, the buffer stays dirty, and the app offers Save As. Every failure
    removes the staging directory, except an undone swap that took out another file: that file and
@@ -143,7 +144,8 @@ place. Tessera never does:
 
 What the swap does not keep, unlike an in-place write: the inode (other hard links keep the old
 bytes), the owner when it is not the saving user, the group when the saving user does not belong to
-it (the group permission bits are then cleared, so the folder's group gains nothing), and the
+it (only the owner's permission bits are then kept: the folder's group gains nothing, and members
+of the original group whom it excluded cannot read the file through "other"), and the
 setuid, setgid and sticky bits.
 
 ## Reload (ENC-RELOAD-1)

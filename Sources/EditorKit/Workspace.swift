@@ -537,7 +537,11 @@ public final class Workspace {
 			guard await withPromptGate({ await decisions.createMissingFile(standardized) }) else {
 				return nil
 			}
-			guard FileManager.default.createFile(atPath: standardized.path, contents: nil) else {
+			// Exclusive: a file put at the path while the question was open is opened as it is, never
+			// emptied (hardening K7.2, N3).
+			do {
+				try DocumentIO.createMissingFile(at: standardized)
+			} catch {
 				decisions.reportError(
 					DocumentOpenError.notReadable(
 						path: standardized.path, reason: "the file could not be created"))
