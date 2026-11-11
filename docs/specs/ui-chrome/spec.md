@@ -106,6 +106,15 @@ the sub view.
 
 Files: `Sources/Tessera/WorkspaceWindow.swift`, `Sources/EditorKit/Buffer.swift:311-312`.
 
+- The workspace window always exists after launch. Today it does not when the app is launched
+  without being activated: `open -g -n ~/Applications/Tessera.app` leaves a running app with no
+  window (CoreGraphics lists none after 15 s), `tell application "Tessera" to activate` does not
+  create it, and only a reopen event (`open -a`, a Dock click) does. macOS decides whether a
+  launch activates, so an ordinary launch can hit this too; it did on 2026-11-10 at 22:55, when
+  `open -n` left the app not frontmost with zero windows. This is a bug fix: reproduce with
+  `open -g -n` first, find the cause, then fix. First candidate:
+  `.defaultLaunchBehavior(.presented)` on the `Window` scene; it is a candidate, not a finding.
+  The window appears without taking focus from the frontmost app on a background launch.
 - The two views sit in a resizable split with a draggable divider; each side has a 240 minimum.
   A hidden view takes no space and shows no divider.
 - Window title is the buffer name alone. `Buffer.windowTitle` is deleted; the title is set in one
@@ -117,7 +126,8 @@ Files: `Sources/Tessera/WorkspaceWindow.swift`, `Sources/EditorKit/Buffer.swift:
   move to the new rule in the same change.
 
 Acceptance: snapshots with one and two views; a test that the window's title, represented URL
-and edited flag follow the active buffer through open, edit, save and tab switch.
+and edited flag follow the active buffer through open, edit, save and tab switch; and on the
+installed build, `open -g -n` yields one workspace window within 10 s, with and without a file.
 
 ## Slice 2c — Status bar
 
@@ -171,8 +181,11 @@ margin width follows the digit count of the last visible line.
 
 Files: `Sources/Tessera/WorkspaceCommands.swift`, `Sources/Tessera/TesseraApp.swift:405-551`.
 
-- File menu: one Close item. The system's own "Close" from the window group is removed, since
-  ⌘W closes the tab and closing the window quits (VIEW-WIN-1).
+- One View menu. The installed 0.1.0 shows two menus titled "View": the system's (Enter Full
+  Screen) and the app's `CommandMenu("View")` (read from the running app's menu bar on
+  2026-11-10: `Apple, Tessera, File, Edit, View, View, Encoding, Window, Help`). The app's items
+  move into the system View menu, above Enter Full Screen, with a divider between them.
+- The File menu already has a single Close (checked in the running app); nothing to remove.
 - Shortcuts, from Notepad++'s defaults (`Parameters.cpp:115-122`) with Ctrl→⌘ and Alt→⌥
   (`windows-mapping.md`): Reload from Disk ⌘R (Ctrl+R); Close All ⇧⌘W (Ctrl+Shift+W). Notepad++
   has Save As on Ctrl+Alt+S and Save All on Ctrl+Shift+S; macOS reserves ⇧⌘S for Save As, so the
@@ -183,7 +196,8 @@ Files: `Sources/Tessera/WorkspaceCommands.swift`, `Sources/Tessera/TesseraApp.sw
 - Every prompt that has a window is a sheet on it; `runModal` remains only when no window exists.
 
 Acceptance: a test per prompt that the answer maps to the right decision (the existing
-`PromptGateTests` pattern), and a menu snapshot is not required.
+`PromptGateTests` pattern); and, on the installed build, the menu bar titles and each menu's item
+names and shortcuts read back through the accessibility API match this section.
 
 ## Verification for every slice
 
