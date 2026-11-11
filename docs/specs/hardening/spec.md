@@ -57,6 +57,11 @@ accessibility children through AppKit's own accessibility API in process
 label is its name with ", edited" and ", read-only" when they apply, the active tab is selected,
 and the "+" button's label is "New". The test fails on the current code.
 
+Outcome (2026-11-11): disproved. In process, and live on the installed build of `b018da2` read by
+an outside AX client that sets `AXEnhancedUserInterface` as VoiceOver does, each tab's
+`AXDescription` is its name, the active tab is `AXSelected`, and "+" reads "New". The earlier live
+read did not set that attribute. `TabBarTests` keeps the in-process check as a regression test.
+
 ## K4 — A Developer ID build has the hardened runtime (SEC-17, part)
 
 `build.sh` signs with `codesign --force --sign "$TESSERA_SIGN_IDENTITY"`. With an identity set it
@@ -88,8 +93,10 @@ not patched.
 
 `tools/check-advisories.sh` queries OSV for each component and version pinned in `upstream.lock`
 (Scintilla, Lexilla, Boost.Regex, pugixml, uchardet, Notepad++), prints what it queried and the
-result per component, and exits non-zero on a hit or on a query it could not make. It sends only
-public package names and versions.
+result per component, and exits 1 on a hit and 2 on a request that failed. It sends only public
+package names, versions and upstream commits. A component OSV does not index (uchardet as vendored
+by Notepad++, possibly Scintilla and Lexilla) is printed `NOT COVERED` with the reason and does
+not fail the run; each such gap is listed under SEC-13 in the gate record (owner, 2026-11-11).
 
 ## Needs the owner (not in this pass)
 
