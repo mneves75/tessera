@@ -4,6 +4,12 @@
 #   ./build.sh            release build, install, print the path
 #   ./build.sh --open     also launch the installed app
 #   ./build.sh --debug    debug build
+#   ./build.sh --print-sign-args
+#                         print the codesign arguments for this environment, one per line, and
+#                         build nothing
+#
+# TESSERA_SIGN_IDENTITY names a signing identity; with it the bundle gets the hardened runtime and
+# a secure timestamp (ADR 0010). Without it the signature is ad hoc.
 #
 # Build products stay outside the repository, in ~/Library/Developer/Tessera.
 
@@ -18,21 +24,35 @@ fi
 
 configuration="release"
 open_after=0
+print_sign_args=0
 
 for argument in "$@"; do
 	case "$argument" in
 		--debug) configuration="debug" ;;
 		--open) open_after=1 ;;
+		--print-sign-args) print_sign_args=1 ;;
 		-h|--help)
-			print -u2 "usage: $0 [--debug] [--open]"
+			print -u2 "usage: $0 [--debug] [--open] [--print-sign-args]"
 			exit 0
 			;;
 		*)
-			print -u2 "usage: $0 [--debug] [--open]"
+			print -u2 "usage: $0 [--debug] [--open] [--print-sign-args]"
 			exit 2
 			;;
 	esac
 done
+
+# The one place the signing arguments are decided: the real signing and the dry run both use it.
+if [[ -n "${TESSERA_SIGN_IDENTITY:-}" ]]; then
+	sign_args=(--force --sign "$TESSERA_SIGN_IDENTITY" --options runtime --timestamp)
+else
+	sign_args=(--force --sign -)
+fi
+
+if (( print_sign_args )); then
+	print -rl -- "${sign_args[@]}"
+	exit 0
+fi
 
 repo="${0:A:h}"
 scratch="$HOME/Library/Developer/Tessera/build"
@@ -102,11 +122,7 @@ done
 
 # Resource forks and Finder info break codesign; the binary is unsigned until this point.
 xattr -cr "$staging"
-if [[ -n "${TESSERA_SIGN_IDENTITY:-}" ]]; then
-	codesign --force --sign "$TESSERA_SIGN_IDENTITY" "$staging"
-else
-	codesign --force --sign - "$staging"
-fi
+codesign "${sign_args[@]}" "$staging"
 codesign --verify --strict "$staging"
 
 # Everything succeeded: swap the new bundle in, keeping the old one until the move is done. A failed
