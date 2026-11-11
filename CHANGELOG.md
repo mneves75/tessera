@@ -38,7 +38,9 @@ Window chrome redesign, colours for every language Notepad++ knows (M4a), and th
 - The line-number margin is as wide as its numbers need.
 - The Save panel and the Save As offer are sheets on the window.
 - A narrow window drops status bar fields instead of clipping them; the window is at least
-  400 points wide.
+  400 points wide. In the narrowest window the end of line shows as `CR LF`, `LF` or `CR` and the
+  caret as `line : column`, so a 9-digit line and column still fit; VoiceOver reads the full
+  labels.
 - Dragged tabs travel as their own pasteboard type, so the tab drop targets never take a text
   drag meant for the editor.
 
