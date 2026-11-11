@@ -72,6 +72,12 @@ The model has 96 `<Language>` elements.
   function's; the first-line table is, in order: `<?xml` → XML, `<?php` → PHP, `<html` → HTML,
   `<!DOCTYPE html` → HTML, `<?` → PHP, each only at position 0 of the examined text. A shebang
   line that names none of the known interpreters stays plain text.
+  The examined text is bounded by what upstream hands the function. On load it is the first
+  block read from the file, before any conversion: `blockSize` is 128 KiB + 4 bytes
+  (`Buffer.cpp:56`), the first `fread` fills it (`:2239`) and the block goes to the function as
+  read (`:2278`), so a signature after leading whitespace is found anywhere inside those
+  131,076 bytes and never after them. On save it is the whole document
+  (`SCI_GETCHARACTERPOINTER` and the document length, `:1583–1584`, passed at `:1718`).
 - LANG-USER-1. A language the user picked from the menu is not replaced by these rules
   (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). Tessera has no language menu until M5; a
   language restored from `session.xml` counts as picked.

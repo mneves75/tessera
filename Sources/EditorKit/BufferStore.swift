@@ -266,12 +266,13 @@ public final class BufferStore {
 		return buffer
 	}
 
-	/// The language a file gets from its name and first bytes (Buffer::setFileName, Buffer.cpp:311-362).
-	/// A large file is plain text, and its content is never examined (Buffer.cpp:350-354, 2274-2278).
-	func languageName(forFileNamed name: String, firstBytes: Data?, isLargeFile: Bool) -> String {
+	/// The language a file gets from its name and content (Buffer::setFileName, Buffer.cpp:311-362).
+	/// `content` is passed whole, as upstream does: the first load block on open (Buffer.cpp:2278),
+	/// the whole saved document on save (:1583-1584, 1718). A large file is plain text, and its
+	/// content is never examined (Buffer.cpp:350-354, 2274-2278).
+	func languageName(forFileNamed name: String, firstBytes content: Data?, isLargeFile: Bool) -> String {
 		guard !isLargeFile else { return LanguageStyles.plainText }
-		return languageStyles.languageName(
-			forFileName: name, firstBytes: firstBytes.map { Data($0.prefix(LoadedDocument.leadingByteCount)) })
+		return languageStyles.languageName(forFileName: name, firstBytes: content)
 	}
 
 	/// The lowest free number for an untitled buffer (Buffer.cpp:1747-1795): the lowest number from 1

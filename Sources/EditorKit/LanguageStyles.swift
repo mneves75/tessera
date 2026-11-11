@@ -34,10 +34,15 @@ public final class LanguageStyles {
 
 	private let light: NPCLanguageStyles
 	private let dark: NPCLanguageStyles
+	/// False when a model file was missing, unreadable or malformed. Then no rule picks a language:
+	/// every file and every session entry is plain text, with the `null` lexer (langs.md "Blank",
+	/// stylers.md "Edge cases").
+	let isLoaded: Bool
 
-	private init(light: NPCLanguageStyles, dark: NPCLanguageStyles) {
+	private init(light: NPCLanguageStyles, dark: NPCLanguageStyles, isLoaded: Bool) {
 		self.light = light
 		self.dark = dark
+		self.isLoaded = isLoaded
 	}
 
 	/// The styles in `directory`, which holds the three model files. Both objects are immutable, so
@@ -63,7 +68,8 @@ public final class LanguageStyles {
 				light: try NPCLanguageStyles(
 					languagesData: languages, stylesData: lightStyles, fontInstalled: isInstalled),
 				dark: try NPCLanguageStyles(
-					languagesData: languages, stylesData: darkStyles, fontInstalled: isInstalled))
+					languagesData: languages, stylesData: darkStyles, fontInstalled: isInstalled),
+				isLoaded: true)
 		} catch {
 			NSLog(
 				"Tessera: the language and style files in %@ could not be read, so every file is plain text: %@",
@@ -74,7 +80,7 @@ public final class LanguageStyles {
 			else {
 				preconditionFailure("NppCore refused an empty, well-formed languages file")
 			}
-			return LanguageStyles(light: none, dark: none)
+			return LanguageStyles(light: none, dark: none, isLoaded: false)
 		}
 	}
 
@@ -92,9 +98,11 @@ public final class LanguageStyles {
 
 	/// The language Notepad++ gives a file from its name, then from its first bytes while that is still
 	/// plain text (LANG-EXT-*, LANG-NAME-1, LANG-HEAD-1). Both appearances read the same languages
-	/// file, so either answers.
+	/// file, so either answers. Without the model files every file is plain text: the exact-name and
+	/// first-line rules are code, so they are bypassed here rather than left to the empty tables.
 	public func languageName(forFileName fileName: String, firstBytes: Data?) -> String {
-		light.languageName(forFileName: fileName, firstBytes: firstBytes)
+		guard isLoaded else { return Self.plainText }
+		return light.languageName(forFileName: fileName, firstBytes: firstBytes)
 	}
 
 	/// What the status bar shows: the language's short name ("C++", "Normal text").
@@ -119,7 +127,10 @@ public final class LanguageStyles {
 	}
 
 	public func language(forSessionName name: String) -> String {
-		light.language(forSessionName: name)
+		// Without the model files a session's language reads as plain text too; the stored value is
+		// kept for write-back, because it no longer reads back (Buffer.unreadSessionLanguage).
+		guard isLoaded else { return Self.plainText }
+		return light.language(forSessionName: name)
 	}
 
 	/// The `langs.xml` name of plain text.

@@ -111,6 +111,52 @@ struct LanguageAdoptionTests {
 		#expect(buffer.languageName == "xml")
 	}
 
+	// MARK: - The content window (LANG-HEAD-1)
+
+	/// Upstream's first load block: `blockSize` is 128 KiB + 4 (Buffer.cpp:56), the first `fread`
+	/// fills it (:2239) and the detector gets exactly that block (:2278).
+	private static let firstBlock = 128 * 1024 + 4
+
+	private static func xmlAfter(spaces count: Int) -> String {
+		String(repeating: " ", count: count) + "<?xml version=\"1.0\"?>\n<a/>\n"
+	}
+
+	/// The detector skips leading whitespace across the whole first block, not a short prefix.
+	@Test(arguments: [1_020, 2_000])
+	func leadingWhitespaceInsideTheFirstBlockIsSkipped(spaces: Int) async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let workspace = try TestSupport.workspace()
+		let buffer = try await open(Self.xmlAfter(spaces: spaces), as: "feed", in: directory, workspace: workspace)
+		#expect(buffer.languageName == "xml", "\(spaces) spaces")
+	}
+
+	/// The bound is upstream's block: `<?xml` ending on the block's last byte is still XML; starting
+	/// on the byte after the block, the detector sees only whitespace and answers plain text.
+	@Test func aSignatureAfterTheFirstBlockIsNotSeen() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let workspace = try TestSupport.workspace()
+		let atTheEdge = try await open(
+			Self.xmlAfter(spaces: Self.firstBlock - 5), as: "edge", in: directory, workspace: workspace)
+		#expect(atTheEdge.languageName == "xml")
+		let past = try await open(
+			Self.xmlAfter(spaces: Self.firstBlock), as: "past", in: directory, workspace: workspace)
+		#expect(past.languageName == "normal")
+	}
+
+	/// On save the detector gets the whole saved document (Buffer.cpp:1583-1584, 1718), so even a
+	/// signature past the load block is seen.
+	@Test func saveDetectsFromTheWholeDocument() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(workspace.activeBuffer)
+		try workspace.pane(.main).editor.setText(Data(Self.xmlAfter(spaces: Self.firstBlock + 10).utf8))
+		try buffer.save(to: directory.appendingPathComponent("notes"))
+		#expect(buffer.languageName == "xml")
+	}
+
 	// MARK: - session.xml (LANG-USER-1)
 
 	/// A language restored from a session is kept: neither the file's name on open nor a Save As to
@@ -189,6 +235,77 @@ struct LanguageAdoptionTests {
 		#expect(workspace.pane(.main).editor.style(at: 0) == 0)
 		#expect(workspace.store.languageStyles.shortName(forLanguage: buffer.languageName) == "Normal text")
 		#expect(workspace.store.languageStyles.defaultBackgroundRGB(for: .dark) == 0xFFFFFF)
+	}
+
+	/// The lexer the view's document carries (SCI_GETLEXERLANGUAGE).
+	private func lexerName(_ editor: Editor) -> String {
+		let length = editor.send(Sci.SCI_GETLEXERLANGUAGE)
+		var bytes = [CChar](repeating: 0, count: length + 1)
+		bytes.withUnsafeMutableBufferPointer { pointer in
+			_ = editor.send(Sci.SCI_GETLEXERLANGUAGE, lParam: Int(bitPattern: pointer.baseAddress))
+		}
+		return String(decoding: bytes.prefix(length).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+	}
+
+	/// How a models directory can fail: one of the three files missing, or one not well-formed.
+	enum ModelFailure: String, CaseIterable, Sendable {
+		case noLanguages, noLightStyles, noDarkStyles, malformedLanguages, malformedLightStyles
+	}
+
+	private func modelsDirectory(_ failure: ModelFailure, in directory: URL) throws -> URL {
+		let models = directory.appendingPathComponent("models-\(failure.rawValue)", isDirectory: true)
+		try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+		for name in [
+			LanguageStyles.languagesFileName, LanguageStyles.lightStylesFileName, LanguageStyles.darkStylesFileName,
+		] {
+			try FileManager.default.copyItem(
+				at: TestSupport.modelsDirectory.appendingPathComponent(name),
+				to: models.appendingPathComponent(name))
+		}
+		func file(_ name: String) -> URL { models.appendingPathComponent(name) }
+		switch failure {
+		case .noLanguages: try FileManager.default.removeItem(at: file(LanguageStyles.languagesFileName))
+		case .noLightStyles: try FileManager.default.removeItem(at: file(LanguageStyles.lightStylesFileName))
+		case .noDarkStyles: try FileManager.default.removeItem(at: file(LanguageStyles.darkStylesFileName))
+		case .malformedLanguages:
+			try Data("<NotepadPlus><Languages>".utf8).write(to: file(LanguageStyles.languagesFileName))
+		case .malformedLightStyles:
+			try Data("<NotepadPlus><LexerStyles>".utf8).write(to: file(LanguageStyles.lightStylesFileName))
+		}
+		return models
+	}
+
+	/// With any model file missing or malformed, no rule picks a language: exact names, shebangs,
+	/// extensions and first lines all open as plain text with the `null` lexer, in both appearances,
+	/// and a session's language reads as plain text too (langs.md and stylers.md, "Edge cases").
+	/// The one logged error is not observable here; the directory is read once, so it is logged once.
+	@Test(arguments: ModelFailure.allCases)
+	func aFailedModelLoadForcesPlainText(failure: ModelFailure) async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let models = try modelsDirectory(failure, in: directory)
+		let workspace = try #require(Workspace(modelsDirectory: models))
+		let styles = workspace.store.languageStyles
+		#expect(LanguageStyles.load(from: models) === styles)
+		#expect(styles.language(forSessionName: "Python") == "normal")
+		let files = [
+			("Makefile", "all:\n\techo done\n"), ("runme", "#!/usr/bin/env python3\nprint(1)\n"),
+			("x.py", "def f():\n    pass\n"), ("feed", "<?xml version=\"1.0\"?>\n<a/>\n"),
+		]
+		for appearance in [Appearance.light, .dark] {
+			workspace.appearance = appearance
+			for (name, text) in files {
+				let url = try TestSupport.write(text, to: "\(appearance)-\(name)", in: directory)
+				let renamed = url.deletingLastPathComponent()
+					.appendingPathComponent("\(appearance)", isDirectory: true)
+				try FileManager.default.createDirectory(at: renamed, withIntermediateDirectories: true)
+				let target = renamed.appendingPathComponent(name)
+				try FileManager.default.moveItem(at: url, to: target)
+				let buffer = try #require(await workspace.open(url: target))
+				#expect(buffer.languageName == "normal", "\(failure) \(appearance) \(name)")
+				#expect(lexerName(workspace.pane(.main).editor) == "null", "\(failure) \(appearance) \(name)")
+			}
+		}
 	}
 
 	// MARK: - Line-number margin and inset (ui-chrome slice 2d)
