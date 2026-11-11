@@ -5,68 +5,17 @@ import Testing
 
 @testable import EditorKit
 
-/// What the app does with `session.xml` and the snapshot payloads: SES-WRITE-1, SES-READ-1,
-/// VIEW-SNAP-1's three moments and VIEW-CLOSE-1 step 3.
-///
-/// Every test runs against a temporary settings root; nothing here reads or writes the real
-/// `~/Library/Application Support/Tessera/`.
+/// What the app does with the snapshot payloads and the session's close hooks: SES-SNAP-1,
+/// VIEW-SNAP-1's three moments, VIEW-CLOSE-1 step 3, capture (VIEW-QUIT-1 step 2), the settings and
+/// the settings directory.
 @MainActor
 struct SessionFileTests {
 	init() {
 		_ = NSApplication.shared
 	}
 
-	// MARK: - Helpers
-
-	@MainActor
-	private struct Fixture {
-		let root: URL
-		let directory: SettingsDirectory
-		let workspace: Workspace
-		let decisions: TestDecisions
-	}
-
-	private func fixture() throws -> Fixture {
-		let root = try TestSupport.temporaryDirectory()
-		let directory = SettingsDirectory(url: root.appendingPathComponent("settings", isDirectory: true))
-		try directory.createIfNeeded()
-		let decisions = TestDecisions()
-		let workspace = try TestSupport.workspace(decisions)
-		return Fixture(root: root, directory: directory, workspace: workspace, decisions: decisions)
-	}
-
-	private func controller(_ fixture: Fixture, settings: SessionSettings = SessionSettings()) -> SessionController {
-		let controller = SessionController(directory: fixture.directory, settings: settings)
-		try? controller.prepareDirectories()
-		return controller
-	}
-
-	private func open(_ name: String, in fixture: Fixture, contents: Data? = nil, codePage: Int? = nil) async throws -> Buffer {
-		let url = fixture.root.appendingPathComponent(name)
-		let data = contents ?? Data("one\ntwo\nthree\n".utf8)
-		try data.write(to: url)
-		let options = NPCLoadOptions()
-		options.defaultCodePage = 1252
-		options.detectsEncoding = true
-		if let codePage {
-			options.forcedCodePage = codePage
-		}
-		let opened = await fixture.workspace.open(url: url, options: options)
-		return try #require(opened)
-	}
-
-	/// Edits the buffer's own document, whichever view shows it (or the store's scratch view).
-	private func edit(_ buffer: Buffer, _ text: String, in workspace: Workspace) throws {
-		try buffer.editor.setText(Data(text.utf8))
-	}
-
 	private func contents(_ url: URL) -> Data? {
 		try? Data(contentsOf: url)
-	}
-
-	private func payloads(_ directory: SettingsDirectory) -> [String] {
-		let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.backupDirectory.path)) ?? []
-		return files.sorted()
 	}
 
 	// MARK: - Payload naming (Buffer.cpp:1309-1340)
@@ -93,25 +42,24 @@ struct SessionFileTests {
 	// MARK: - Snapshot bytes (SES-SNAP-1, Buffer.cpp:1302-1384)
 
 	@Test func aPayloadHoldsTheDocumentInTheBuffersOwnEncoding() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
 		// One moment, so every payload name is predictable.
 		let date = Date(timeIntervalSince1970: 1_709_307_296)
 		controller.snapshots.now = { date }
 
 		let text = "café\n"
 		// UTF-8 without BOM: the document's own bytes, copied as they are.
-		let plain = try await open("plain.txt", in: fixture, contents: Data(text.utf8))
-		try edit(plain, text, in: fixture.workspace)
+		let plain = try await fixture.open("plain.txt", contents: Data(text.utf8))
+		try fixture.edit(plain, text)
 		let plainResult = try controller.snapshot(plain, of: fixture.workspace)
 		let plainPath = try #require(plainResult.url)
 		#expect(contents(plainPath) == Data(text.utf8))
 
 		// UTF-8 with BOM.
-		let bom = try await open(
-			"bom.txt", in: fixture, contents: Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8))
-		try edit(bom, text, in: fixture.workspace)
+		let bom = try await fixture.open(
+			"bom.txt", contents: Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8))
+		try fixture.edit(bom, text)
 		let bomResult = try controller.snapshot(bom, of: fixture.workspace)
 		let bomPath = try #require(bomResult.url)
 		#expect(contents(bomPath) == Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8))
@@ -122,15 +70,16 @@ struct SessionFileTests {
 			utf16.append(UInt8(unit & 0xFF))
 			utf16.append(UInt8(unit >> 8))
 		}
-		let wide = try await open("wide.txt", in: fixture, contents: utf16)
-		try edit(wide, text, in: fixture.workspace)
+		let wide = try await fixture.open("wide.txt", contents: utf16)
+		try fixture.edit(wide, text)
 		let wideResult = try controller.snapshot(wide, of: fixture.workspace)
 		let widePath = try #require(wideResult.url)
 		#expect(contents(widePath) == utf16)
 
 		// A 1252 buffer: UTF-8 without BOM written back in its code page (Buffer.cpp:1370-1384).
-		let ansi = try await open("ansi.txt", in: fixture, contents: Data(text.utf8), codePage: 1252)
-		try edit(ansi, text, in: fixture.workspace)
+		let ansi = try await fixture.open(
+			"ansi.txt", contents: Data(text.utf8), codePage: 1252)
+		try fixture.edit(ansi, text)
 		let ansiResult = try controller.snapshot(ansi, of: fixture.workspace)
 		let ansiPath = try #require(ansiResult.url)
 		#expect(contents(ansiPath) == Data([0x63, 0x61, 0x66, 0xE9, 0x0A]))
@@ -139,13 +88,12 @@ struct SessionFileTests {
 	// MARK: - The three moments (VIEW-SNAP-1)
 
 	@Test func onlyTheActiveBufferIsSnapshottedOnTheTimerMoment() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
-		let first = try await open("first.txt", in: fixture)
-		let second = try await open("second.txt", in: fixture)
-		try edit(first, "first edited\n", in: fixture.workspace)
-		try edit(second, "second edited\n", in: fixture.workspace)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let first = try await fixture.open("first.txt")
+		let second = try await fixture.open("second.txt")
+		try fixture.edit(first, "first edited\n")
+		try fixture.edit(second, "second edited\n")
 		try await fixture.workspace.activate(first.id, in: .main)
 		#expect(fixture.workspace.activeBuffer === first)
 
@@ -153,18 +101,17 @@ struct SessionFileTests {
 
 		#expect(first.backupFilePath != nil)
 		#expect(second.backupFilePath == nil)
-		#expect(payloads(fixture.directory).count == 1)
+		#expect(fixture.payloads().count == 1)
 	}
 
 	@Test func switchingTabsSnapshotsTheOutgoingBuffer() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
 		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
-		let first = try await open("first.txt", in: fixture)
-		let second = try await open("second.txt", in: fixture)
-		try edit(first, "first edited\n", in: fixture.workspace)
-		try edit(second, "second edited\n", in: fixture.workspace)
+		let first = try await fixture.open("first.txt")
+		let second = try await fixture.open("second.txt")
+		try fixture.edit(first, "first edited\n")
+		try fixture.edit(second, "second edited\n")
 		try await fixture.workspace.activate(first.id, in: .main)
 
 		// Activating the other tab snapshots the one being left (Notepad_plus.cpp:5265-5270). The
@@ -175,15 +122,14 @@ struct SessionFileTests {
 
 		#expect(first.backupFilePath != nil)
 		#expect(second.backupFilePath == secondPayload)
-		#expect(payloads(fixture.directory).count == 2)
+		#expect(fixture.payloads().count == 2)
 	}
 
 	@Test func anUnchangedDirtyBufferIsNotWrittenAgain() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
-		let buffer = try await open("a.txt", in: fixture)
-		try edit(buffer, "edited\n", in: fixture.workspace)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
 		let firstResult = try controller.snapshot(buffer, of: fixture.workspace)
 		let first = try #require(firstResult.url)
 		let firstWrite = try FileManager.default.attributesOfItem(atPath: first.path)[.modificationDate] as? Date
@@ -195,7 +141,7 @@ struct SessionFileTests {
 		#expect(firstWrite == secondWrite)
 
 		// One more edit writes the same payload again.
-		try edit(buffer, "edited twice\n", in: fixture.workspace)
+		try fixture.edit(buffer, "edited twice\n")
 		let thirdResult = try controller.snapshot(buffer, of: fixture.workspace)
 		let third = try #require(thirdResult.url)
 		#expect(third == first)
@@ -203,11 +149,10 @@ struct SessionFileTests {
 	}
 
 	@Test func savingABufferDeletesItsPayloadAtTheNextSnapshotMoment() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
-		let buffer = try await open("a.txt", in: fixture)
-		try edit(buffer, "edited\n", in: fixture.workspace)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
 		let snapshotResult = try controller.snapshot(buffer, of: fixture.workspace)
 		let payload = try #require(snapshotResult.url)
 		#expect(FileManager.default.fileExists(atPath: payload.path))
@@ -225,23 +170,21 @@ struct SessionFileTests {
 	}
 
 	@Test func aLargeFileIsNeverSnapshotted() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
-		let buffer = try await open("a.txt", in: fixture)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let buffer = try await fixture.open("a.txt")
 		buffer.markLargeFileForTesting()
-		try edit(buffer, "edited\n", in: fixture.workspace)
+		try fixture.edit(buffer, "edited\n")
 		let result = try controller.snapshot(buffer, of: fixture.workspace)
 		#expect(result.url == nil)
-		#expect(payloads(fixture.directory).isEmpty)
+		#expect(fixture.payloads().isEmpty)
 	}
 
 	@Test func aSnapshotRewritesSessionXMLSoACrashStillFindsThePayload() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
-		let buffer = try await open("a.txt", in: fixture)
-		try edit(buffer, "edited\n", in: fixture.workspace)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
 		let snapshotResult = try controller.snapshot(buffer, of: fixture.workspace)
 		let payload = try #require(snapshotResult.url)
 
@@ -252,15 +195,83 @@ struct SessionFileTests {
 		#expect(entry.fileName == fixture.root.appendingPathComponent("a.txt").path)
 	}
 
+	// MARK: - A failed session write is retried (SES-WRITE-1)
+
+	@Test func aFailedSessionWriteIsRetriedAtTheNextSnapshotMoment() async throws {
+		let fixture = try SessionFixture()
+		let failures = ConcurrencyCounter(start: 1)
+		var operations = SessionFileOperations.system
+		let realWrite = operations.write
+		operations.write = { session, url in
+			if failures.take() {
+				throw SessionStoreError.writeFailed("injected")
+			}
+			try realWrite(session, url)
+		}
+		let controller = fixture.controller(operations: operations)
+		var reported: [Error] = []
+		controller.reportError = { reported.append($0) }
+
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
+		// The first snapshot writes the payload, then fails to publish it in session.xml.
+		#expect(throws: (any Error).self) { try controller.snapshot(buffer, of: fixture.workspace) }
+		#expect(!FileManager.default.fileExists(atPath: fixture.directory.sessionFile.path))
+		#expect(reported.count == 1)
+
+		// The next moment has nothing new to write, and still publishes the payload.
+		_ = try controller.snapshot(buffer, of: fixture.workspace)
+		let published = try #require(try controller.session.read())
+		#expect(published.mainViewFiles.first?.backupFilePath == buffer.backupFilePath)
+
+		// A crash now recovers the edits.
+		let (workspace, _, relaunched) = try fixture.relaunch()
+		_ = await relaunched.restore(into: workspace)
+		#expect(workspace.activeBuffer?.text == Data("edited\n".utf8))
+	}
+
+	// MARK: - SES-EX-1: two payloads for two files with one basename
+
+	@Test func twoBuffersWithOneBasenameGetDistinctPayloadsAndBothRestore() async throws {
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let instant = Date(timeIntervalSince1970: 1_709_307_296)
+		controller.snapshots.now = { instant }
+
+		let first = try await fixture.open("one/report.txt", contents: Data("first\n".utf8))
+		try fixture.edit(first, "first edited\n")
+		let second = try await fixture.open("two/report.txt", contents: Data("second\n".utf8))
+		try fixture.edit(second, "second edited\n")
+
+		let firstResult = try controller.snapshot(first, of: fixture.workspace)
+		let secondResult = try controller.snapshot(second, of: fixture.workspace)
+		let firstPayload = try #require(firstResult.url)
+		let secondPayload = try #require(secondResult.url)
+		#expect(firstPayload != secondPayload)
+		#expect(firstPayload.lastPathComponent.hasSuffix("report.txt@2024-03-01_123456"))
+		#expect(secondPayload.lastPathComponent.hasSuffix("report.txt@2024-03-01_123456-2"))
+		#expect(try Data(contentsOf: firstPayload) == Data("first edited\n".utf8))
+		#expect(try Data(contentsOf: secondPayload) == Data("second edited\n".utf8))
+		let firstOriginal = try Data(contentsOf: try #require(first.fileURL))
+		let secondOriginal = try Data(contentsOf: try #require(second.fileURL))
+
+		// A crash and a relaunch restore both, each with its own bytes.
+		let (workspace, _, relaunched) = try fixture.relaunch()
+		_ = await relaunched.restore(into: workspace)
+		let texts = workspace.store.buffers.map { String(decoding: $0.text, as: UTF8.self) }.sorted()
+		#expect(texts == ["first edited\n", "second edited\n"])
+		#expect(try Data(contentsOf: try #require(first.fileURL)) == firstOriginal)
+		#expect(try Data(contentsOf: try #require(second.fileURL)) == secondOriginal)
+	}
+
 	// MARK: - Closing (VIEW-CLOSE-1 step 3)
 
 	@Test func closingACloneKeepsThePayloadAndTheLastCloseDeletesIt() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
 		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
-		let buffer = try await open("a.txt", in: fixture)
-		try edit(buffer, "edited\n", in: fixture.workspace)
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
 		let snapshotResult = try controller.snapshot(buffer, of: fixture.workspace)
 		let payload = try #require(snapshotResult.url)
 
@@ -279,12 +290,11 @@ struct SessionFileTests {
 	}
 
 	@Test func closingABufferWithSnapshotOffKeepsThePayload() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
 		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
-		let buffer = try await open("a.txt", in: fixture)
-		try edit(buffer, "edited\n", in: fixture.workspace)
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
 		let snapshotResult = try controller.snapshot(buffer, of: fixture.workspace)
 		let payload = try #require(snapshotResult.url)
 
@@ -295,73 +305,119 @@ struct SessionFileTests {
 		#expect(FileManager.default.fileExists(atPath: payload.path))
 	}
 
-	// MARK: - SES-WRITE-1
+	// MARK: - Membership is published after every committed close
 
-	@Test func writingASessionKeepsThePreviousFileAsTheCorruptionBackup() throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let store = SessionStore(directory: fixture.directory)
-		let first = NPCSessionData()
-		first.mainViewFiles = [Self.file("/tmp/a.txt")]
-		try store.write(first)
-		let firstBytes = try #require(contents(fixture.directory.sessionFile))
+	@Test func aClosedBufferIsNotRestoredAfterACrash() async throws {
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
+		let buffer = try await fixture.open("a.txt")
+		let other = try await fixture.open("b.txt")
+		try fixture.edit(buffer, "edited\n")
+		_ = try controller.snapshot(buffer, of: fixture.workspace)
+		try controller.writeSession(of: fixture.workspace)
 
-		let second = NPCSessionData()
-		second.mainViewFiles = [Self.file("/tmp/b.txt")]
-		try store.write(second)
+		fixture.decisions.saveBeforeCloseAnswer = .discard
+		#expect(await fixture.workspace.close(buffer.id, in: .main) == .closed)
 
-		#expect(contents(fixture.directory.sessionBackupFile) == firstBytes)
-		let written = try store.read()
-		#expect(try #require(written).mainViewFiles.first?.fileName == "/tmp/b.txt")
+		// The crash: whatever the last session write recorded is what a relaunch sees.
+		let (workspace, _, relaunched) = try fixture.relaunch()
+		_ = await relaunched.restore(into: workspace)
+		let names = workspace.store.buffers.compactMap { $0.fileURL?.lastPathComponent }.sorted()
+		#expect(names == ["b.txt"])
+		#expect(workspace.store.buffers.allSatisfy { !$0.isDirty })
+		_ = other
 	}
 
-	@Test func aFailedWriteLeavesFail2LoadAndRestoresTheBackup() throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let store = SessionStore(directory: fixture.directory)
-		let first = NPCSessionData()
-		first.mainViewFiles = [Self.file("/tmp/a.txt")]
-		try store.write(first)
-		try store.write(first)  // so a backup exists
-		let good = try #require(contents(fixture.directory.sessionFile))
-		#expect(contents(fixture.directory.sessionBackupFile) == good)
+	@Test func aFailedCloseKeepsThePayloadAndTheSessionEntry() async throws {
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
+		let buffer = try await fixture.open("a.txt")
+		try fixture.edit(buffer, "edited\n")
+		let payloadResult = try controller.snapshot(buffer, of: fixture.workspace)
+		let payload = try #require(payloadResult.url)
 
-		// The write itself fails: SES-WRITE-1 step 4 moves the failed file aside and restores the
-		// backup (Parameters.cpp:4986-4995).
-		var operations = SessionFileOperations.system
-		operations.write = { _, _ in throw SessionStoreError.writeFailed("injected") }
-		store.operations = operations
-		#expect(throws: (any Error).self) { try store.write(first) }
+		// The view's only tab, and the fresh buffer that would replace it cannot be made.
+		fixture.workspace.store.failsUntitledCreation = true
+		fixture.decisions.saveBeforeCloseAnswer = .discard
+		#expect(await fixture.workspace.close(buffer.id, in: .main) == .cancelled)
+		fixture.workspace.store.failsUntitledCreation = false
 
-		#expect(FileManager.default.fileExists(atPath: fixture.directory.sessionFailedFile.path))
-		#expect(contents(fixture.directory.sessionFile) == good)
-		let restored = try store.read()
-		#expect(try #require(restored).mainViewFiles.first?.fileName == "/tmp/a.txt")
+		#expect(FileManager.default.fileExists(atPath: payload.path))
+		#expect(buffer.backupFilePath == payload.path)
+		#expect(fixture.workspace.tabs(.main).contains(buffer.id))
+		let session = try #require(try controller.session.read())
+		#expect(session.mainViewFiles.contains { $0.backupFilePath == payload.path })
 	}
 
-	@Test func aSessionCorruptOnDiskLoadsFromItsBackup() throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let store = SessionStore(directory: fixture.directory)
-		let session = NPCSessionData()
-		session.mainViewFiles = [Self.file("/tmp/a.txt")]
-		try store.write(session)
-		try store.write(session)  // a valid backup of the same content
-		try Data("<NotepadPlus><Session>".utf8).write(to: fixture.directory.sessionFile)
+	@Test func closingACleanBufferRemovesItFromThePersistedSession() async throws {
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
+		let a = try await fixture.open("A.txt")
+		let b = try await fixture.open("B.txt")
+		#expect(!a.isDirty)
+		try controller.writeSession(of: fixture.workspace)
+		#expect(try #require(try controller.session.read()).mainViewFiles.count == 2)
 
-		let read = try store.read()
-		let recovered = try #require(read)
-		#expect(recovered.mainViewFiles.first?.fileName == "/tmp/a.txt")
+		fixture.decisions.saveBeforeCloseAnswer = .discard
+		#expect(await fixture.workspace.close(a.id, in: .main) == .closed)
+
+		let persisted = try #require(try controller.session.read())
+		let names = persisted.mainViewFiles.compactMap(\.fileName)
+		#expect(names == [try #require(b.fileURL).path])
+	}
+
+	@Test func closingOneCloneRemovesThatEntryAndKeepsTheOtherWithItsPayload() async throws {
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
+		let a = try await fixture.open("A.txt")
+		try a.editor.setText(Data("edited\n".utf8))
+		let payloadResult = try controller.snapshot(a, of: fixture.workspace)
+		let payload = try #require(payloadResult.url)
+		await fixture.workspace.cloneActiveToOtherView()
+		#expect(fixture.workspace.tabs(.sub).contains(a.id))
+		try controller.writeSession(of: fixture.workspace)
+
+		// Closing the main view's tab leaves the buffer open in the sub view.
+		fixture.decisions.saveBeforeCloseAnswer = .discard
+		#expect(await fixture.workspace.close(a.id, in: .main) == .closed)
+
+		let persisted = try #require(try controller.session.read())
+		#expect(persisted.mainViewFiles.isEmpty)
+		#expect(persisted.subViewFiles.count == 1)
+		#expect(persisted.subViewFiles.first?.backupFilePath == payload.path)
+		#expect(FileManager.default.fileExists(atPath: payload.path))
+	}
+
+	@Test func aCancelledCloseLeavesMembershipAndPayloadUnchanged() async throws {
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		fixture.workspace.sessionHooks = controller.hooks(of: fixture.workspace)
+		let a = try await fixture.open("A.txt")
+		try a.editor.setText(Data("edited\n".utf8))
+		let payloadResult = try controller.snapshot(a, of: fixture.workspace)
+		let payload = try #require(payloadResult.url)
+		try controller.writeSession(of: fixture.workspace)
+		let before = try Data(contentsOf: fixture.directory.sessionFile)
+
+		fixture.decisions.saveBeforeCloseAnswer = .cancel
+		#expect(await fixture.workspace.close(a.id, in: .main) == .cancelled)
+
+		#expect(try Data(contentsOf: fixture.directory.sessionFile) == before)
+		#expect(FileManager.default.fileExists(atPath: payload.path))
+		#expect(a.backupFilePath == payload.path)
 	}
 
 	// MARK: - Capture (VIEW-QUIT-1 step 2)
 
 	@Test func captureRecordsBothViewsAndEverythingABufferRemembers() async throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
-		let a = try await open(
-			"a.cpp", in: fixture, contents: Data("void f() {\nint x = 1;\n}\n".utf8))
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
+		let a = try await fixture.open(
+			"a.cpp", contents: Data("void f() {\nint x = 1;\n}\n".utf8))
 		// The state a.cpp is shown with: bookmarks are marker 20 (ScintillaEditView.h:84), and the
 		// folds and the selection belong to this view (Buffer::setPosition, Parameters.cpp:3666).
 		let editor = fixture.workspace.pane(.main).editor
@@ -409,10 +465,54 @@ struct SessionFileTests {
 		#expect(!withoutEmpty.mainViewFiles.contains { $0.fileName == empty.name })
 	}
 
+	@Test func captureKeepsNonDefaultScrollAndMapMetadata() async throws {
+		let fixture = try SessionFixture()
+		let url = fixture.root.appendingPathComponent("a.txt")
+		try Data("one\ntwo\nthree\n".utf8).write(to: url)
+
+		// A session with values this build has no engine for yet.
+		let xml = """
+			<?xml version="1.0" encoding="UTF-8"?>
+			<NotepadPlus>
+			    <Session activeView="0">
+			        <mainView activeIndex="0">
+			            <File firstVisibleLine="2" xOffset="9" scrollWidth="37" startPos="1" endPos="5" selMode="0" offset="1234" wrapCount="3" lang="Normal Text" encoding="-1" userReadOnly="no" filename="\(url.path)" backupFilePath="" originalFileLastModifTimestamp="0" originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no" mapFirstVisibleDisplayLine="7" mapFirstVisibleDocLine="8" mapLastVisibleDocLine="9" mapNbLine="10" mapHigherPos="11" mapWidth="12" mapHeight="13" mapKByteInDoc="14" mapWrapIndentMode="15" mapIsWrap="yes" />
+			        </mainView>
+			        <subView activeIndex="0" />
+			    </Session>
+			</NotepadPlus>
+
+			"""
+		try SessionXML.write(xml, to: fixture.directory.sessionFile)
+
+		let controller = fixture.controller()
+		controller.settings.enablesSessionSnapshot = false
+		_ = await controller.restore(into: fixture.workspace)
+		let captured = controller.captureSession(of: fixture.workspace)
+		let entry = try #require(captured.mainViewFiles.first)
+		#expect(entry.position.firstVisibleLine == 2)
+		#expect(entry.position.xOffset == 9)
+		#expect(entry.position.scrollWidth == 37)
+		#expect(entry.position.offset == 1234)
+		#expect(entry.position.wrapCount == 3)
+		#expect(entry.mapPosition.firstVisibleDisplayLine == 7)
+		#expect(entry.mapPosition.firstVisibleDocLine == 8)
+		#expect(entry.mapPosition.lastVisibleDocLine == 9)
+		#expect(entry.mapPosition.nbLine == 10)
+		#expect(entry.mapPosition.higherPos == 11)
+		#expect(entry.mapPosition.width == 12)
+		#expect(entry.mapPosition.height == 13)
+		#expect(entry.mapPosition.kByteInDoc == 14)
+		#expect(entry.mapPosition.wrapIndentMode == 15)
+		#expect(entry.mapPosition.isWrap)
+		// The engine-backed values are the ones the view really shows.
+		#expect(entry.position.startPos == 1)
+		#expect(entry.position.endPos == 5)
+	}
+
 	@Test func captureKeepsTheFileBrowserBlockOfThePreviousSession() throws {
-		let fixture = try fixture()
-		defer { try? FileManager.default.removeItem(at: fixture.root) }
-		let controller = controller(fixture)
+		let fixture = try SessionFixture()
+		let controller = fixture.controller()
 		let previous = NPCSessionData()
 		previous.includeFileBrowser = true
 		previous.fileBrowserSelectedItem = #"C:\src"#
@@ -456,6 +556,8 @@ struct SessionFileTests {
 		#expect(!forgetful.writesSession)
 	}
 
+	// MARK: - Directories
+
 	@Test func theSettingsDirectoryIsTesserasOwnApplicationSupportFolder() throws {
 		let directory = SettingsDirectory.applicationSupport
 		#expect(directory.url.lastPathComponent == "Tessera")
@@ -473,12 +575,23 @@ struct SessionFileTests {
 		try custom.createIfNeeded()
 		#expect(FileManager.default.fileExists(atPath: custom.backupDirectory.path))
 	}
+}
 
-	// MARK: - Fixtures
+/// A small counter a `@Sendable` closure can consume.
+private final class ConcurrencyCounter: @unchecked Sendable {
+	private let lock = NSLock()
+	private var remaining: Int
 
-	private static func file(_ name: String) -> NPCSessionFile {
-		let file = NPCSessionFile()
-		file.fileName = name
-		return file
+	init(start: Int) {
+		remaining = start
+	}
+
+	/// True when the counter still had one, and consumes it.
+	func take() -> Bool {
+		lock.lock()
+		defer { lock.unlock() }
+		guard remaining > 0 else { return false }
+		remaining -= 1
+		return true
 	}
 }

@@ -608,17 +608,16 @@ public final class Buffer: Identifiable {
 	public func convert(to mode: UniMode, ansiCodePage: Int) throws {
 		guard !isReadOnly else { throw BufferError.readOnly }
 		guard mode != .ansi else { return }  // Convert to ANSI is disabled (ENC-SYS-1)
+		// A mode the buffer already records changes nothing.
+		guard mode != encoding.uniMode else { return }
 		let editor = self.editor
 
 		if encoding.codePage != -1 {
 			// The document is already UTF-8; only the recorded mode changes.
-			guard mode != encoding.uniMode else { return }
 			applyEncoding(mode: mode, codePage: -1)
 		} else {
-			guard mode != encoding.uniMode else { return }
-
 			let wasANSI = encoding.uniMode == .ansi || encoding.uniMode == .ascii7Bit
-			if wasANSI && mode != .ansi {
+			if wasANSI {
 				// The document holds ANSI bytes: decode them into UTF-8 text, which is what
 				// Notepad++'s cut-and-paste through Scintilla's UTF-8 code page achieves.
 				let utf8 = try DocumentIO.documentBytes(fromBytes: editor.text, codePage: ansiCodePage)

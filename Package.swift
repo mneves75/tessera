@@ -47,6 +47,9 @@ let package = Package(
 			// Scintilla's Cocoa layer (CLANG_ENABLE_OBJC_ARC=YES upstream) requires; no flag needed.
 			cSettings: [
 				.headerSearchPath("compat"),
+				// The bridge's test-only load refusal (#if DEBUG in bridge/NPEEditorView.mm and in
+				// include/NppEngineTesting.h) exists in debug builds only.
+				.define("DEBUG", .when(configuration: .debug)),
 				// Upstream's release builds define NDEBUG (scintilla/win32/Scintilla.vcxproj:149), so
 				// the vendored asserts compile out here too; a debug build keeps them.
 				.define("NDEBUG", .when(configuration: .release)),
@@ -73,7 +76,8 @@ let package = Package(
 				.linkedFramework("CoreText"),
 			]
 		),
-		// Swift view of the engine: generated Scintilla constants and a typed editor.
+		// Notepad++'s compatibility logic — encoding, session XML, languages and styles — behind a
+		// pure Objective-C façade (ADR 0002, 0007, 0009).
 		.target(
 			name: "NppCore",
 			path: "Sources/NppCore",

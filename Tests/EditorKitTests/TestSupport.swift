@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import NppCore
 import Testing
 
 @testable import EditorKit
@@ -101,4 +102,111 @@ enum TestSupport {
 		try #require(Workspace(decisions: decisions.decisions, modelsDirectory: modelsDirectory))
 	}
 
+}
+
+/// One session test's own world: a temporary root (removed when the fixture goes), its settings
+/// directory, a workspace, the decisions it records and the controller built over them. Nothing here
+/// reads or writes the real `~/Library/Application Support/Tessera/`.
+@MainActor
+final class SessionFixture {
+	let root: URL
+	let directory: SettingsDirectory
+	let workspace: Workspace
+	let decisions: TestDecisions
+
+	init() throws {
+		root = try TestSupport.temporaryDirectory()
+		directory = SettingsDirectory(url: root.appendingPathComponent("settings", isDirectory: true))
+		try directory.createIfNeeded()
+		decisions = TestDecisions()
+		workspace = try TestSupport.workspace(decisions)
+	}
+
+	deinit {
+		try? FileManager.default.removeItem(at: root)
+	}
+
+	func controller(
+		settings: SessionSettings = SessionSettings(),
+		operations: SessionFileOperations = .system
+	) -> SessionController {
+		let controller = SessionController(
+			directory: directory, settings: settings, operations: operations)
+		try? controller.prepareDirectories()
+		return controller
+	}
+
+	/// Writes `path` under the fixture's root, creating its folders, and opens it.
+	func open(
+		_ path: String, contents: Data = Data("one\ntwo\nthree\n".utf8), codePage: Int? = nil
+	) async throws -> Buffer {
+		let url = root.appendingPathComponent(path)
+		try FileManager.default.createDirectory(
+			at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try contents.write(to: url)
+		let options = NPCLoadOptions()
+		if let codePage {
+			options.forcedCodePage = codePage
+		}
+		let opened = await workspace.open(url: url, options: options)
+		return try #require(opened)
+	}
+
+	/// Edits the buffer's own document, whichever view shows it (or the store's scratch view).
+	func edit(_ buffer: Buffer, _ text: String) throws {
+		try buffer.editor.setText(Data(text.utf8))
+	}
+
+	/// A second launch over the same settings root: a fresh workspace and controller, as the app has
+	/// after it is started again.
+	func relaunch() throws -> (
+		workspace: Workspace, decisions: TestDecisions, controller: SessionController
+	) {
+		let decisions = TestDecisions()
+		let workspace = try TestSupport.workspace(decisions)
+		let controller = SessionController(directory: directory)
+		try controller.prepareDirectories()
+		return (workspace, decisions, controller)
+	}
+
+	/// The payload file names in the backup folder, sorted.
+	func payloads() -> [String] {
+		((try? FileManager.default.contentsOfDirectory(atPath: directory.backupDirectory.path)) ?? [])
+			.sorted()
+	}
+}
+
+/// The `session.xml` fragments the session tests write by hand, in Notepad++'s attribute order and
+/// with its four-space indentation (Parameters.cpp:4868-4911, NppXml.h:47-48).
+enum SessionXML {
+	/// A session with one `<File>` per entry, all in the main view.
+	static func session(_ entries: [String], activeView: Int = 0) -> String {
+		"""
+		<?xml version="1.0" encoding="UTF-8"?>
+		<NotepadPlus>
+		    <Session activeView="\(activeView)">
+		        <mainView activeIndex="0">
+		\(entries.joined(separator: "\n"))
+		        </mainView>
+		        <subView activeIndex="0" />
+		    </Session>
+		</NotepadPlus>
+
+		"""
+	}
+
+	/// One `<File>` element with every attribute Notepad++ writes for a plain buffer.
+	static func file(
+		_ path: String, payload: String = "", renamed: Bool = false, extra: String = "",
+		children: String = ""
+	) -> String {
+		let renamedAttribute = renamed ? #" untitleTabRenamed="yes""# : ""
+		return """
+		            <File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="0" lang="Normal Text" encoding="-1" userReadOnly="no" filename="\(path)" backupFilePath="\(payload)" originalFileLastModifTimestamp="0" originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no"\(renamedAttribute) mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1" mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512" mapWrapIndentMode="-1" mapIsWrap="no"\(extra)>\(children)</File>
+		"""
+	}
+
+	static func write(_ text: String, to url: URL) throws {
+		try Data(text.utf8).write(to: url)
+	}
 }

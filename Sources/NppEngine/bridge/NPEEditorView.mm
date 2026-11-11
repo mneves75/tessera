@@ -26,6 +26,7 @@ enum {
 
 static NSString *const NPEEngineErrorDomain = @"com.mneves.tessera.NppEngine";
 
+#if DEBUG
 /// Set by NPETestRefuseNextDocumentLoad, and by nothing in the app: it lets a test reach the load
 /// failure path, which no file on disk can provoke on demand.
 static BOOL NPETestRefusesNextDocumentLoad = NO;
@@ -33,6 +34,7 @@ static BOOL NPETestRefusesNextDocumentLoad = NO;
 extern "C" void NPETestRefuseNextDocumentLoad(void) {
 	NPETestRefusesNextDocumentLoad = YES;
 }
+#endif
 
 /// SCI_GETBOOSTREGEXERRMSG, with the semantics of scintilla/win32/ScintillaWin.cxx:2264-2275:
 /// lParam 0 reports the required size (length + 1), otherwise the message is copied into the
@@ -293,13 +295,16 @@ static BOOL NPEIsUnsafePointerMessage(uint32_t message) {
 - (BOOL)setDocumentBytes:(NSData *)bytes error:(NSError **)error {
 	[self rawMessage:SCI_SETSTATUS wParam:SC_STATUS_OK lParam:0];
 	[self rawMessage:SCI_CLEARALL wParam:0 lParam:0];
+#if DEBUG
 	if (NPETestRefusesNextDocumentLoad) {
 		// Test-only: the failure an append can hit, reported the way the engine reports it — through
 		// its own status — and without appending the bytes, which leaves the document cleared. Nothing
 		// in the app sets this flag.
 		NPETestRefusesNextDocumentLoad = NO;
 		[self rawMessage:SCI_SETSTATUS wParam:SC_STATUS_FAILURE lParam:0];
-	} else if (bytes.length > 0) {
+	} else
+#endif
+	if (bytes.length > 0) {
 		// SCI_APPENDTEXT takes a counted string, unlike SCI_SETTEXT's NUL-terminated one.
 		[self rawMessage:SCI_APPENDTEXT
 			 wParam:bytes.length

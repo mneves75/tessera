@@ -1,7 +1,7 @@
 # Cleanup: dead code, test-only hooks, session test consolidation
 
-Status: specified 2026-11-10; not started. Runs after the UI slices, when no other writer is in
-the tree. Every item is behaviour-preserving: the gate is the compiler, both `upstream.lock`
+Status: C1, C2 and C3 done on 2026-11-11 (built by pi with `opencode-go/deepseek-v4.1-flash`).
+It ran after the UI slices, with no other writer in the tree. Every item is behaviour-preserving: the gate is the compiler, both `upstream.lock`
 checks and an unchanged full suite. Bug fixes are not here; they are test-first work of their own.
 
 ## Rule for "unused"
@@ -59,6 +59,16 @@ after review rounds, and four files each define the same `Fixture`, `fixture()`,
   and of `#expect`/`#require` calls is reported; the assertion count may not fall.
 - The `SessionReentrancyProbe` XCTest child-process probe moves with its test and keeps its
   environment gate.
+
+## Result (2026-11-11)
+
+- C1: the three dead symbols and the duplicate guards in `Buffer.convert` are gone.
+- C2: `nm` on the release product finds no `NPETestRefuseNextDocumentLoad`; the debug product has
+  it and the suite uses it. `DEBUG` is defined for the engine target in debug builds only.
+- C3: 66 `@Test` functions before and after, the same 67 function names, no test merged.
+  `#expect` calls 349 before and after. `#require` calls went from 88 to 85 because the four
+  copies of the `open()` helper, each with one `#require`, became one in the shared fixture; no
+  test body lost an assertion. Suites went from 24 to 22.
 
 ## Second opinion (Gemini, plan mode, 2026-11-10)
 

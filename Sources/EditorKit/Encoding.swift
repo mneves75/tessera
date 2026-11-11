@@ -25,13 +25,6 @@ public enum UniMode: Int, Sendable, CaseIterable {
 		}
 	}
 
-	public var isUTF16: Bool {
-		switch self {
-		case .utf16BE, .utf16LE, .utf16BENoBOM, .utf16LENoBOM: true
-		default: false
-		}
-	}
-
 	init(_ mode: NPCUniMode) {
 		self = UniMode(rawValue: mode.rawValue) ?? .ansi
 	}
@@ -55,15 +48,6 @@ public enum EOLType: Int, Sendable, CaseIterable {
 		case .macintosh: "Macintosh (CR)"
 		case .unix: "Unix (LF)"
 		case .unknown: "Unknown"
-		}
-	}
-
-	/// The bytes an EOL conversion writes for one line break (Edit > EOL Conversion).
-	public var lineBreak: String {
-		switch self {
-		case .windows: "\r\n"
-		case .macintosh: "\r"
-		case .unix, .unknown: "\n"
 		}
 	}
 

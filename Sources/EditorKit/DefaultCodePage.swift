@@ -26,11 +26,6 @@ public enum DefaultCodePage {
 		(1252, ["en"]),
 	]
 
-	/// Every language the table names outside the 1252 row, so the fallback stays one place.
-	public static var namedLanguages: [String] {
-		table.filter { $0.codePage != 1252 }.flatMap(\.languages)
-	}
-
 	/// The code page for a language identifier such as "pt-BR", "zh-Hans-CN" or "sr_Latn_RS".
 	///
 	/// A script subtag wins when the table has one ("zh-Hans" before "zh"), then the bare language.
