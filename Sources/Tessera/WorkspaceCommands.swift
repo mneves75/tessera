@@ -26,21 +26,27 @@ struct WorkspaceCommands: Commands {
 				.disabled(!hasActiveBuffer)
 			Button("Save a Copy As…") { Task { await app.saveCopyAsActive() } }
 				.disabled(!hasActiveBuffer)
+			// Notepad++ has Save All on Ctrl+Shift+S and Save As on Ctrl+Alt+S (Parameters.cpp:117-119);
+			// macOS reserves ⇧⌘S for Save As, so Save All takes ⌥⌘S.
 			Button("Save All") { Task { await app.workspace?.saveAll() } }
+				.keyboardShortcut("s", modifiers: [.command, .option])
 				.disabled(!hasBuffers)
 			Button("Reload from Disk") { Task { await app.reloadActiveFromDisk() } }
+				.keyboardShortcut("r", modifiers: .command)
 				.disabled(!hasActiveBuffer)
 			Divider()
 			Button("Close") { Task { await app.workspace?.closeActive() } }
 				.keyboardShortcut("w", modifiers: .command)
 				.disabled(!hasActiveBuffer)
 			Button("Close All") { Task { await app.workspace?.closeAll() } }
+				.keyboardShortcut("w", modifiers: [.command, .shift])
 				.disabled(!hasBuffers)
 			Button("Close All But Current") { Task { await app.workspace?.closeAllButCurrent() } }
 				.disabled(!hasActiveBuffer)
 		}
 
-		CommandMenu("View") {
+		// The system View menu, above Enter Full Screen: one View menu, not a second one beside it.
+		CommandGroup(before: .sidebar) {
 			Button("Move to Other View") {
 				Task { await app.workspace?.moveActiveToOtherView() }
 			}
@@ -49,13 +55,13 @@ struct WorkspaceCommands: Commands {
 				Task { await app.workspace?.cloneActiveToOtherView() }
 			}
 			.disabled(!hasActiveBuffer)
-			Divider()
 			Button("Next Tab") { Task { await app.workspace?.activateNextTab() } }
 				.keyboardShortcut(.tab, modifiers: .control)
 				.disabled(!hasActiveBuffer)
 			Button("Previous Tab") { Task { await app.workspace?.activatePreviousTab() } }
 				.keyboardShortcut(.tab, modifiers: [.control, .shift])
 				.disabled(!hasActiveBuffer)
+			Divider()
 		}
 
 		CommandGroup(after: .pasteboard) {
@@ -79,7 +85,7 @@ struct WorkspaceCommands: Commands {
 			do {
 				_ = try await app.workspace?.newDocument()
 			} catch {
-				NSAlert(error: error).runModal()
+				app.present(error)
 			}
 		}
 	}

@@ -337,19 +337,19 @@ final class AppModel: ObservableObject {
 	private func encodingPrompts() -> BufferPrompts {
 		BufferPrompts(
 			saveCurrentModification: { [weak self] in
-				await self?.ask(
+				await self?.askYesNo(
 					message: "Save Current Modification",
 					text: "You should save the current modification.\nAll the saved modifications cannot be undone.\n\nContinue?"
 				) ?? false
 			},
 			loseUndoAbility: { [weak self] in
-				await self?.ask(
+				await self?.askYesNo(
 					message: "Lose Undo Ability Warning",
 					text: "You should save the current modification.\nAll the saved modifications cannot be undone.\n\nContinue?"
 				) ?? false
 			},
 			reloadLosingChanges: { [weak self] in
-				await self?.ask(
+				await self?.askYesNo(
 					message: "Reload",
 					text: "Are you sure you want to reload the current file and lose the changes made in Tessera?"
 				) ?? false
@@ -377,7 +377,7 @@ final class AppModel: ObservableObject {
 			switch failure {
 			case .directoryNotWritable, .notEnoughRoom, .notWritable:
 				// ENC-SAVE-1: the original stays untouched and the buffer dirty; offer Save As.
-				guard offerSaveAs(after: failure) else { return false }
+				guard await offerSaveAs(after: failure) else { return false }
 				return await saveAs(buffer)
 			default:
 				throw failure
@@ -408,126 +408,65 @@ final class AppModel: ObservableObject {
 	/// quitting.
 	func askToSave(_ buffer: Buffer) async -> TerminationPlan.Answer {
 		guard let window = promptWindow else { return .cancel }
-		let alert = NSAlert()
-		alert.messageText = "Save file “\(buffer.name)”?"
-		alert.informativeText = "Your changes will be lost if you don't save them."
-		alert.addButton(withTitle: "Save")
-		alert.addButton(withTitle: "Don't Save")
-		alert.addButton(withTitle: "Cancel")
-		return await withCheckedContinuation { continuation in
-			alert.beginSheetModal(for: window) { response in
-				switch response {
-				case .alertFirstButtonReturn: continuation.resume(returning: .save)
-				case .alertSecondButtonReturn: continuation.resume(returning: .discard)
-				default: continuation.resume(returning: .cancel)
-				}
-			}
-		}
+		let alert = PromptAlert.save(named: buffer.name, isMulti: false)
+		return PromptAnswer.save(await sheet(alert, on: window))
 	}
 
 	/// The same question for the Close All family, which adds *Yes to all* and *No to all* when more
 	/// than one buffer is dirty (`DoSaveOrNotBox`, NppIO.cpp:1223-1231).
 	func askToSaveMany(_ buffer: Buffer, isMulti: Bool) async -> SaveManyDecision {
 		guard let window = promptWindow else { return .cancel }
-		let alert = NSAlert()
-		alert.messageText = "Save file “\(buffer.name)”?"
-		alert.informativeText = "Your changes will be lost if you don't save them."
-		alert.addButton(withTitle: "Save")
-		alert.addButton(withTitle: "Don't Save")
-		alert.addButton(withTitle: "Cancel")
-		if isMulti {
-			alert.addButton(withTitle: "Yes to All")
-			alert.addButton(withTitle: "No to All")
-		}
-		return await withCheckedContinuation { continuation in
-			alert.beginSheetModal(for: window) { response in
-				switch response {
-				case .alertFirstButtonReturn: continuation.resume(returning: .save)
-				case .alertSecondButtonReturn: continuation.resume(returning: .discard)
-				case .alertThirdButtonReturn: continuation.resume(returning: .cancel)
-				case NSApplication.ModalResponse(rawValue: 1003):
-					continuation.resume(returning: .saveAll)
-				case NSApplication.ModalResponse(rawValue: 1004):
-					continuation.resume(returning: .discardAll)
-				default: continuation.resume(returning: .cancel)
-				}
-			}
-		}
+		let alert = PromptAlert.save(named: buffer.name, isMulti: isMulti)
+		return PromptAnswer.saveMany(await sheet(alert, on: window))
 	}
 
 	/// *"<path>" This file has been modified by another program. Do you want to reload it?*
 	/// A dirty buffer gets the longer wording with **No** as the default (Notepad_plus.cpp:2650-2668).
 	private func askToReload(_ buffer: Buffer) async -> Bool {
-		guard let window = promptWindow else { return false }
 		let path = buffer.fileURL?.path ?? buffer.name
-		let alert = NSAlert()
-		alert.messageText = buffer.isDirty
-			? "“\(path)” This file has been modified by another program.\nDo you want to reload it and lose the changes made in Tessera?"
-			: "“\(path)” This file has been modified by another program.\nDo you want to reload it?"
-		alert.addButton(withTitle: "Yes")
-		let no = alert.addButton(withTitle: "No")
-		if buffer.isDirty {
-			alert.buttons.first?.keyEquivalent = ""
-			no.keyEquivalent = "\r"
-		}
-		return await withCheckedContinuation { continuation in
-			alert.beginSheetModal(for: window) { response in
-				continuation.resume(returning: response == .alertFirstButtonReturn)
-			}
-		}
+		return await askYesNo(
+			message: buffer.isDirty
+				? "“\(path)” This file has been modified by another program.\nDo you want to reload it and lose the changes made in Tessera?"
+				: "“\(path)” This file has been modified by another program.\nDo you want to reload it?",
+			noIsDefault: buffer.isDirty)
 	}
 
-	/// *The file "<path>" doesn't exist anymore. Keep this file in editor?*
+	/// *The file "<path>" doesn't exist anymore. Keep this file in editor?* Without a window the file
+	/// stays, which loses nothing.
 	private func askToKeepDeletedFile(_ buffer: Buffer) async -> Bool {
-		guard let window = promptWindow else { return true }
-		let alert = NSAlert()
-		alert.messageText =
-			"The file “\(buffer.fileURL?.path ?? buffer.name)” doesn't exist anymore.\nKeep this file in editor?"
-		alert.addButton(withTitle: "Yes")
-		alert.addButton(withTitle: "No")
-		return await withCheckedContinuation { continuation in
-			alert.beginSheetModal(for: window) { response in
-				continuation.resume(returning: response == .alertFirstButtonReturn)
-			}
-		}
+		await askYesNo(
+			message:
+				"The file “\(buffer.fileURL?.path ?? buffer.name)” doesn't exist anymore.\nKeep this file in editor?",
+			withoutWindow: true)
 	}
 
 	/// *"<path>" doesn't exist. Create it?* (VIEW-OPEN-1 step 2)
 	private func askToCreateFile(_ url: URL) async -> Bool {
-		guard let window = promptWindow else { return false }
-		let alert = NSAlert()
-		alert.messageText = "“\(url.path)” doesn't exist. Create it?"
-		alert.addButton(withTitle: "Yes")
-		alert.addButton(withTitle: "No")
-		return await withCheckedContinuation { continuation in
-			alert.beginSheetModal(for: window) { response in
-				continuation.resume(returning: response == .alertFirstButtonReturn)
-			}
-		}
+		await askYesNo(message: "“\(url.path)” doesn't exist. Create it?")
 	}
 
-	private func ask(message: String, text: String) async -> Bool {
-		guard let window = promptWindow else { return false }
-		let alert = NSAlert()
-		alert.messageText = message
-		alert.informativeText = text
-		alert.addButton(withTitle: "Yes")
-		alert.addButton(withTitle: "No")
-		return await withCheckedContinuation { continuation in
-			alert.beginSheetModal(for: window) { response in
-				continuation.resume(returning: response == .alertFirstButtonReturn)
-			}
-		}
+	/// Every Yes/No question: true for Yes. `withoutWindow` is the answer when there is no window to
+	/// ask on.
+	private func askYesNo(
+		message: String, text: String? = nil, noIsDefault: Bool = false, withoutWindow: Bool = false
+	) async -> Bool {
+		guard let window = promptWindow else { return withoutWindow }
+		let alert = PromptAlert.yesNo(message: message, text: text, noIsDefault: noIsDefault)
+		return PromptAnswer.yes(await sheet(alert, on: window))
 	}
 
-	private func offerSaveAs(after failure: DocumentIOError) -> Bool {
-		guard promptWindow != nil else { return false }
-		let alert = NSAlert()
-		alert.messageText = "The file could not be replaced."
-		alert.informativeText = failure.errorDescription ?? ""
-		alert.addButton(withTitle: "Save As…")
-		alert.addButton(withTitle: "Cancel")
-		return alert.runModal() == .alertFirstButtonReturn
+	/// ENC-SAVE-1's offer. Without a window nothing is offered and the save stays failed.
+	private func offerSaveAs(after failure: DocumentIOError) async -> Bool {
+		guard let window = promptWindow else { return false }
+		return PromptAnswer.yes(await sheet(PromptAlert.saveAsOffer(after: failure), on: window))
+	}
+
+	private func sheet(_ alert: NSAlert, on window: NSWindow) async -> NSApplication.ModalResponse {
+		await withCheckedContinuation { continuation in
+			alert.beginSheetModal(for: window) { response in
+				continuation.resume(returning: response)
+			}
+		}
 	}
 
 	/// The workspace window, so a prompt always has a sheet host even when the app is not active.
@@ -535,13 +474,9 @@ final class AppModel: ObservableObject {
 		NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible }
 	}
 
-	/// A save that failed during the quit is shown before the quit is cancelled, never swallowed
-	/// (VIEW-QUIT-1 step 3).
-	func presentForQuit(_ error: Error) {
-		present(error)
-	}
-
-	private func present(_ error: Error) {
+	/// An error, as a sheet on the workspace window, or as a modal alert when there is none. A save
+	/// that failed during the quit comes here too, before the quit is cancelled (VIEW-QUIT-1 step 3).
+	func present(_ error: Error) {
 		guard let window = promptWindow else {
 			NSAlert(error: error).runModal()
 			return
@@ -594,8 +529,90 @@ final class AppModel: ObservableObject {
 					guard let self else { return false }
 					return try await self.save(buffer)
 				},
-				reportError: { [weak self] error in self?.presentForQuit(error) })
+				reportError: { [weak self] error in self?.present(error) })
 		}
+	}
+}
+
+// MARK: - Prompt alerts and their answers
+
+extension NSApplication.ModalResponse {
+	/// NSAlert numbers its buttons from 1000 in the order they are added; AppKit names only the first
+	/// three. The Close All question's *Yes to All* and *No to All* are the fourth and fifth.
+	static let alertFourthButtonReturn = Self(rawValue: 1003)
+	static let alertFifthButtonReturn = Self(rawValue: 1004)
+}
+
+/// The prompts' alerts, built without a window so a test can read their buttons. Some wording is
+/// Notepad++'s on purpose; keep it as it is.
+enum PromptAlert {
+	/// Save / Don't Save / Cancel, plus *Yes to All* and *No to All* when more than one buffer is
+	/// dirty (`DoSaveOrNotBox`, NppIO.cpp:1223-1231).
+	static func save(named name: String, isMulti: Bool) -> NSAlert {
+		let alert = NSAlert()
+		alert.messageText = "Save file “\(name)”?"
+		alert.informativeText = "Your changes will be lost if you don't save them."
+		alert.addButton(withTitle: "Save")
+		alert.addButton(withTitle: "Don't Save")
+		alert.addButton(withTitle: "Cancel")
+		if isMulti {
+			alert.addButton(withTitle: "Yes to All")
+			alert.addButton(withTitle: "No to All")
+		}
+		return alert
+	}
+
+	/// Yes / No. `noIsDefault` moves Return to No, as Notepad++ does for a reload that loses changes.
+	static func yesNo(message: String, text: String?, noIsDefault: Bool) -> NSAlert {
+		let alert = NSAlert()
+		alert.messageText = message
+		if let text {
+			alert.informativeText = text
+		}
+		let yes = alert.addButton(withTitle: "Yes")
+		let no = alert.addButton(withTitle: "No")
+		if noIsDefault {
+			yes.keyEquivalent = ""
+			no.keyEquivalent = "\r"
+		}
+		return alert
+	}
+
+	/// The offer after a save the file system refused (ENC-SAVE-1).
+	static func saveAsOffer(after failure: DocumentIOError) -> NSAlert {
+		let alert = NSAlert()
+		alert.messageText = "The file could not be replaced."
+		alert.informativeText = failure.errorDescription ?? ""
+		alert.addButton(withTitle: "Save As…")
+		alert.addButton(withTitle: "Cancel")
+		return alert
+	}
+}
+
+/// What each prompt's buttons mean. Anything else, such as a sheet ended by its window closing, is
+/// the safe answer: cancel, or No.
+enum PromptAnswer {
+	static func save(_ response: NSApplication.ModalResponse) -> TerminationPlan.Answer {
+		switch response {
+		case .alertFirstButtonReturn: .save
+		case .alertSecondButtonReturn: .discard
+		default: .cancel
+		}
+	}
+
+	static func saveMany(_ response: NSApplication.ModalResponse) -> SaveManyDecision {
+		switch response {
+		case .alertFirstButtonReturn: .save
+		case .alertSecondButtonReturn: .discard
+		case .alertFourthButtonReturn: .saveAll
+		case .alertFifthButtonReturn: .discardAll
+		default: .cancel
+		}
+	}
+
+	/// Yes, or the Save As offer's *Save As…*: the first button.
+	static func yes(_ response: NSApplication.ModalResponse) -> Bool {
+		response == .alertFirstButtonReturn
 	}
 }
 
