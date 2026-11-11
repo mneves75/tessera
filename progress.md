@@ -29,18 +29,20 @@ Branch `spec/v8.9.9`. Check results: `tests.json`, written by `./init.sh`. Evide
 - [x] Gate acceptance 2 on `1d73c70`: PASS; G1, G2 confirmed Medium
 - [x] Owner records: SEC-16 signed off; SEC-12/17/21 waived until distribution; `SECURITY.md`
 
-## Next (needs the owner's decision on the A4 failure)
-- [ ] A4: let the status bar give way further for 7-digit line/column values; regenerate
-      `tests.json` with `./init.sh --app --fuzz 60` on the final candidate (H7)
-- [ ] A new verification round and a new full deploy gate on that candidate
+- [x] A4 correction (`87ba8e2`): two more give-way steps; 9-digit line/column fit at 400 pt
+- [x] Lexer fuzz harness empties the undo buffer (`98ac11e`); 1800 s per harness clean
+- [x] `tests.json` from `./init.sh --app --fuzz 60` at `9af5ac5` (H7); installed build 89
+- [x] Private repository github.com/mneves75/tessera; SEC-20 waived until it goes public
+
+## Next
+- [ ] Verification round 5 and a new full deploy gate on the candidate
 - [ ] On a verify PASS and a gate PASS or WAIVED: create `main`, delete `spec/v8.9.9`, tag `v0.2.0`,
       build signed with the Developer ID identity, install
 - [ ] Leftovers gate; remove superseded handoffs and `.scratch/fuzz-reproducers` once cited
 
 ## Blocked on the owner
 
-- Git remote URL: push, and turning on GitHub private vulnerability reporting (SEC-20)
-- Whether to open a new verification loop for A4, or accept the miss
+- Nothing open; waivers SEC-12/17/20/21 expire before any distribution or a public repository
 
 ## Later milestones
 
