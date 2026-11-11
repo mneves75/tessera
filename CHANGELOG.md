@@ -48,6 +48,21 @@ Window chrome redesign, colours for every language Notepad++ knows (M4a), and th
   in the background or with the screen locked.
 - Saving an untitled document under a name with a known extension now colours it at once.
 - A document command could read another document's state after its own document was released.
+- After a launch with files, the window title showed "new 1" until the first tab switch.
+
+### Security (hardening pass after the first security gate)
+
+- Save writes only to the file that was opened. If the path now leads to another file (a
+  symbolic link swapped in, a replacement, a link planted after a deletion), nothing is written
+  and the external-change question is asked. Save checks once before writing the temporary file
+  and again just before the replace.
+- The save's temporary file drops any access-control entries inherited from its folder before
+  the first byte is written.
+- A build signed with `TESSERA_SIGN_IDENTITY` gets the hardened runtime and a secure timestamp
+  ([ADR 0010](docs/adr/0010-sandbox-and-hardened-runtime.md): not sandboxed).
+- `tools/fuzz.sh` fuzzes the file loader and every lexer under AddressSanitizer and
+  UndefinedBehaviorSanitizer. `tools/check-advisories.sh` queries OSV for the vendored
+  components.
 
 ### Session code (in the tree, not connected to the app yet)
 
