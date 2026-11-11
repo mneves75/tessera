@@ -161,7 +161,9 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   `Notepad_plus.cpp:4360–4390`). Tessera shows the same facts in the macOS form: the title is the
   active buffer's name alone; a file on disk is the window's represented file, which gives the
   proxy icon and the path menu; unsaved changes set the window's edited state (the dot in the
-  close button) instead of the asterisk. An untitled buffer has no represented file.
+  close button) instead of the asterisk. An untitled buffer has no represented file. A launch
+  with files changes the active buffer before the window exists; the window shows the latest
+  state when it attaches (`WindowStateTests.stateChangedBeforeTheWindowAttachesIsShownOnAttach`).
 - The two views share the window through a divider the user can drag; each keeps at least 240 pt.
   A hidden view takes no space.
 - Menus: one View menu holds the app's view commands above Enter Full Screen. Shortcuts follow

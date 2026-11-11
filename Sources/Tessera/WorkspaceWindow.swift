@@ -958,40 +958,50 @@ private struct WindowConfigurator: NSViewRepresentable {
 
 	final class Coordinator {
 		var isConfigured = false
+		/// The latest state, written by every update. The view is built before it is in a window on a
+		/// launch with files, and the closure `makeNSView` captures holds the launch's state, so the
+		/// window reads this one when it attaches.
+		var state: WindowState
 		let closeHandler = CloseHandler()
+
+		init(state: WindowState) {
+			self.state = state
+		}
 	}
 
 	func makeCoordinator() -> Coordinator {
-		Coordinator()
+		Coordinator(state: state)
 	}
 
 	func makeNSView(context: Context) -> WindowReader {
 		let reader = WindowReader()
-		reader.onWindow = { window in configure(window, coordinator: context.coordinator) }
+		let coordinator = context.coordinator
+		reader.onWindow = { window in Self.configure(window, coordinator: coordinator) }
 		return reader
 	}
 
 	func updateNSView(_ nsView: WindowReader, context: Context) {
+		context.coordinator.state = state
 		if let window = nsView.window {
-			apply(to: window)
+			Self.apply(state, to: window)
 		}
 	}
 
 	/// The one place the title is set.
-	private func apply(to window: NSWindow) {
+	private static func apply(_ state: WindowState, to window: NSWindow) {
 		window.title = state.title
 		window.representedURL = state.representedURL
 		window.isDocumentEdited = state.isEdited
 	}
 
-	private func configure(_ window: NSWindow, coordinator: Coordinator) {
+	private static func configure(_ window: NSWindow, coordinator: Coordinator) {
 		guard !coordinator.isConfigured else { return }
 		coordinator.isConfigured = true
 		// The tabs are Notepad++'s two tab bars, not macOS window tabs.
 		window.tabbingMode = .disallowed
 		// Tessera restores its own workspace (M2b), never AppKit's copy of this window.
 		window.isRestorable = false
-		apply(to: window)
+		apply(coordinator.state, to: window)
 		window.identifier = NSUserInterfaceItemIdentifier("tessera-workspace")
 		// Closing the workspace window quits, as closing Notepad++'s window exits it.
 		if let closeButton = window.standardWindowButton(.closeButton) {
