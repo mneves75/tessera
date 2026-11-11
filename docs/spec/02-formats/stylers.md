@@ -1,0 +1,140 @@
+# 02 — `stylers.xml` and themes (M4a: read path)
+
+Owner of the format in Notepad++ v8.9.9: `NppParameters::feedStylerArray`
+(`Parameters.cpp:5276–5324`), `LexerStylerArray::addLexerStyler` (`:5437–5461`) and
+`StyleArray::addStyler` (`:5463–5530`). The consumer is `ScintillaEditView::defineDocType`
+(`ScintillaEditView.cpp:1750–2187`) with `setStyle` (`:896–969`), `setSpecialStyle` (`:863–894`),
+`setLexer` (`:1524–1585`), `makeStyle` (`:1587`) and `performGlobalStyles` (`:3173–3381`). How the
+code reaches Tessera is [ADR 0009](../../adr/0009-languages-and-styles-extract.md): these
+functions are extracted, not re-expressed, so this chapter states the contract the extract must
+keep and the macOS adaptations. Every rule below is unverified until its fixture exists
+([14-conformance.md](../14-conformance.md)).
+
+Scope of M4a: Tessera reads the pristine `stylers.model.xml` and `themes/DarkModeDefault.xml`
+shipped in the app bundle. A user's `<settings>/stylers.xml`, other themes, the model-to-user
+merge (`updateFromModelXml`, `Parameters.cpp:2195`), the Style Configurator and any write are M4.
+
+## Schema (as v8.9.9 ships it)
+
+```xml
+<NotepadPlus modelDate="20260525">
+  <LexerStyles>
+    <LexerType name="actionscript" desc="ActionScript" ext="">
+      <WordsStyle name="INSTRUCTION WORD" styleID="5" fgColor="0000FF" bgColor="FFFFFF"
+                  fontName="" fontStyle="1" fontSize="" keywordClass="instre1" />
+    </LexerType>
+  </LexerStyles>
+  <GlobalStyles>
+    <WidgetStyle name="Default Style" styleID="32" fgColor="000000" bgColor="FFFFFF"
+                 fontName="Courier New" fontStyle="0" fontSize="10" />
+    <WidgetStyle name="Current line background colour" styleID="0" bgColor="E8E8FF" />
+  </GlobalStyles>
+</NotepadPlus>
+```
+
+The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault.xml` has the same
+93 lexer types.
+
+- STYLE-READ-1. A `<LexerType>` without `name` is skipped. `ext` is that lexer's user extension
+  list ([langs.md](langs.md), LANG-EXT-2); it is empty for every lexer in the model.
+- STYLE-READ-2. A `<WordsStyle>` or `<WidgetStyle>` without `styleID` is skipped
+  (`Parameters.cpp:5455–5459`, `:5316–5320`). A `<WidgetStyle>` whose `name` was already read is
+  skipped: the first one wins (`:5312–5314`).
+- STYLE-READ-3. Per style (`Parameters.cpp:5463–5530`):
+
+| Attribute | Rule |
+|---|---|
+| `fgColor`, `bgColor` | six hex digits `RRGGBB`, parsed base 16 and stored as a `COLORREF` (`RGB(r, g, b)`, blue in the high byte). Absent: the style's default |
+| `colorStyle` | default 3 (`COLORSTYLE_ALL`). Bit 1: the foreground is applied; bit 2: the background is applied |
+| `fontName` | applied only when not empty |
+| `fontStyle` | bit mask: 1 bold, 2 italic, 4 underline. Absent (−1): the font style is left alone |
+| `fontSize` | points; applied only when greater than 0 |
+| `keywordClass` | a keyword-list name, mapped as in [langs.md](langs.md) LANG-KW-1 |
+| element text | the style's own extra keywords |
+
+## Applying a language to a view
+
+- STYLE-LEX-1. Order (`ScintillaEditView.cpp:1750–1763`, `:2153–2186`): the *Default Style* widget
+  is applied to `STYLE_DEFAULT` with both colours forced on; `SCI_STYLECLEARALL` copies it to
+  every style; the indicator styles are set; the language's lexer is created and its styles
+  applied; then the *Indent guideline*, *Brace highlight*, *Bad brace* and *Line number margin*
+  widgets; then the language's tab settings ([langs.md](langs.md), `tabSettings`).
+- STYLE-LEX-2. A lexer's styles are found by the language's name in `_langNameInfoArray`
+  (`makeStyle`, `:1587–1590`). When the styles file has no `<LexerType>` of that name, nothing is
+  applied and the language's text keeps the default style. Languages share styles where the table
+  says so (for example `json5` uses `json`'s, `jsp` uses `html`'s).
+- STYLE-LEX-3. Keyword sets. On the generic path (`setLexer`, `:1524–1585`) the word-table slot
+  number is the Scintilla keyword-set number, and only the slots a language's wrapper names are
+  sent. The C family, Objective-C, Tcl, TypeScript, JSON and the HTML/XML/PHP/ASP family use their
+  own functions (`:971–1507`), which send slots to different set numbers and add embedded
+  languages; the extract keeps them as written.
+- STYLE-LEX-4. The words sent for a set are the style's own keywords, a space, then the
+  language's list for that slot (`concatToBuildKeywordList`, `:3614–3621`).
+- STYLE-LEX-5. Substyles: `SCI_ALLOCATESUBSTYLES` on the base style, then one
+  `SCI_SETIDENTIFIERS` per substyle from slots `substyle1`… (`populateSubStyleKeywords`,
+  `:1508–1522`).
+- STYLE-LEX-6. The generic path ends by setting the lexer properties `fold=1`, `fold.compact=0`
+  and `fold.comment=1` (`:1582–1584`); language wrappers add their own.
+- STYLE-OVR-1. `setStyle` (`:896–969`) applies the *Global override* widget over every style
+  according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
+  default, so the override does nothing until `config.xml` is read (M7).
+
+## Global styles
+
+`performGlobalStyles` (`ScintillaEditView.cpp:3173–3381`) maps widget styles by name:
+
+| Widget | Drives |
+|---|---|
+| Current line background colour | `SC_ELEMENT_CARET_LINE_BACK`, when current-line highlighting is on |
+| Selected text colour | `SC_ELEMENT_SELECTION_BACK` and `SC_ELEMENT_SELECTION_INACTIVE_BACK` (background); the text elements only when "selected text foreground single colour" is on |
+| Multi-selected text color | `SC_ELEMENT_SELECTION_ADDITIONAL_BACK` |
+| Caret colour · Multi-edit carets color | `SC_ELEMENT_CARET` · `SC_ELEMENT_CARET_ADDITIONAL` |
+| Edge colour | `SCI_SETEDGECOLOUR` |
+| Fold margin | `SCI_SETFOLDMARGINCOLOUR` and `SCI_SETFOLDMARGINHICOLOUR` |
+| Bookmark margin · Change History margin | `SCI_SETMARGINBACKN`; each falls back to *Line number margin*'s background |
+| Change History modified / revert modified / revert origin / saved | marker and indicator colours |
+| URL hovered | `SCI_INDICSETHOVERFORE` |
+| Fold · Fold active | fold marker colours (`getFoldColor`, `:4645`) |
+| White space symbol · EOL custom color · Non-printing characters custom color | whitespace and representation colours |
+
+- STYLE-GLOBAL-1. A widget missing from the file leaves the colour `performGlobalStyles`
+  initialises it with; the extract keeps those initial values.
+- STYLE-GLOBAL-2. The view settings these functions read (`ScintillaViewParams`, `NppGUI`) take
+  Notepad++'s defaults until `config.xml` is read (M7). Each default is set in the compat
+  `NppParameters` with its upstream source line.
+- STYLE-GLOBAL-3. The widgets that colour Notepad++'s own Win32 controls (the *Active tab*,
+  *Inactive tabs*, *Tab color* and *Find status* families) are read and kept, and drive nothing:
+  Tessera's chrome follows the system appearance
+  ([12-macos-integration.md](../12-macos-integration.md)).
+
+## macOS adaptation
+
+- STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses
+  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`). A change of
+  the system appearance re-applies the language to every view. A theme picker is M4.
+- STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
+  (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
+  `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and
+  uses every other installed face as written. The name in the file is never changed.
+- STYLE-FONT-2. Point sizes are multiplied by 96/72 and rounded to the nearest integer: a Windows
+  point is 1/72 inch at 96 pixels per inch, a macOS point is one pixel at 1x. The model's 10 pt is
+  13 pt in Tessera.
+- STYLE-TAB-1. The active tab's fill in the tab bar is the *Default Style* background of the
+  current appearance, so the tab joins the editor (`docs/specs/ui-chrome/spec.md`, slice 2a).
+
+## Edge cases
+
+- Blank or malformed file: no styles; every view shows Scintilla's built-in default style, with
+  one logged error, and the app still opens.
+- A colour that is not six hex digits: whatever `hexStrVal` yields, as upstream; the fixture pins
+  `""`, `"FFF"` and `"GGGGGG"`.
+- Huge: a style's keyword text of any length is passed through unchanged.
+
+## Fixtures (M4a)
+
+`STYLE-01` every style of the `cpp`, `python`, `xml`, `json`, `bash`, `sql` and `markdown` lexers
+reads back from the view (`SCI_STYLEGETFORE`/`BACK`/`BOLD`/`ITALIC`) as the file says, in both
+appearances; `STYLE-02` the keyword sets a C++ view receives, set by set (the remapping of
+STYLE-LEX-3); `STYLE-03` a styles file without the language's `<LexerType>`; `STYLE-04` font
+mapping and size scaling; `STYLE-05` the edge-case colours; snapshots of the seven languages in
+both appearances.

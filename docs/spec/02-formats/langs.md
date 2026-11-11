@@ -1,0 +1,98 @@
+# 02 — `langs.xml` (M4a: read path)
+
+Owner of the format in Notepad++ v8.9.9: `NppParameters::feedKeyWordsParameters`
+(`Parameters.cpp:5982–6034`, reader). The language of a file is decided by `Buffer::setFileName`
+(`Buffer.cpp:281–345`), `NppParameters::getLangFromExt` (`Parameters.cpp:4457–4480`) and
+`FileManager::detectLanguageFromTextBeginning` (`Buffer.cpp:1947–2040`). The lexer setup that
+consumes the result is in [stylers.md](stylers.md). How the code reaches Tessera is
+[ADR 0009](../../adr/0009-languages-and-styles-extract.md). Every rule below is unverified until
+its fixture exists ([14-conformance.md](../14-conformance.md)).
+
+Scope of M4a: Tessera reads the pristine `langs.model.xml` shipped in the app bundle. A user's
+`<settings>/langs.xml`, the model-to-user merge and any write are M4.
+
+## Schema (as v8.9.9 ships it)
+
+```xml
+<NotepadPlus modelDate="20261005">
+  <Languages>
+    <Language name="normal" ext="txt"/>
+    <Language name="python" ext="py pyw pyx pxd pxi pyi" commentLine="#" tabSettings="132">
+      <Keywords name="instre1">and as assert …</Keywords>
+      <Keywords name="type1">…</Keywords>
+    </Language>
+  </Languages>
+</NotepadPlus>
+```
+
+The model has 96 `<Language>` elements.
+
+| Attribute | Meaning | Rule |
+|---|---|---|
+| `name` | language name; resolved to a `LangType` by `getLangIDFromStr` (`Parameters.cpp:5765`) against `_langNameInfoArray` (`ScintillaEditView.cpp:99–204`) | a `<Language>` without `name` is skipped (`:5994–5995`) |
+| `ext` | extensions, separated by spaces, without the dot | default `""` |
+| `commentLine`, `commentStart`, `commentEnd` | comment markers for the comment commands (M5) | default `""`; read and kept, unused until M5 |
+| `tabSettings` | per-language tab override | default −1. Low 7 bits are the tab size, bit `0x80` means spaces instead of tabs; ignored when −1 or when the size bits are 0 (`Parameters.h:997–1005`). The model sets it for `python` and `yaml` only (132: four spaces) |
+| `backspaceUnindent` | Backspace removes one indent level | boolean, default false |
+
+`<Keywords name="…">` holds one keyword list as text.
+
+- LANG-KW-1. The list name maps to an index through `getKwClassFromName`
+  (`Parameters.cpp:675–697`): `instre1` 0, `instre2` 1, `type1`…`type7` 2…8,
+  `substyle1`…`substyle8` 9…16, and a single digit `0`…`8` is that index. Any other name is −1.
+- LANG-KW-2. A list is stored only when its text is not empty and its index is within
+  0…`KEYWORDSET_MAX` (`Parameters.cpp:6025–6028`).
+- LANG-KW-3. At most `NB_LANG` = 100 languages are read; later ones are ignored
+  (`Parameters.cpp:5992`, `Parameters.h:1363`).
+- LANG-KW-4. An index is a slot in the language's word table, not a Scintilla keyword-set number.
+  The lexer setup decides which set each slot goes to ([stylers.md](stylers.md), STYLE-LEX-3).
+
+## Which language a file gets
+
+- LANG-EXT-1. The extension is the text after the last dot of the file name. A user-defined
+  language that claims it wins (`Buffer.cpp:313–329`); user-defined languages are M4, so this
+  step finds nothing in M4a.
+- LANG-EXT-2. Otherwise `getLangFromExt` (`Parameters.cpp:4457–4480`) checks, in order:
+  1. each lexer's user extension list (the `ext` attribute of `<LexerType>` in the styles file),
+     in the styles file's sorted order;
+  2. each language's `ext` list, scanning the languages **from last to first**, so a later
+     `<Language>` wins a duplicated extension.
+- LANG-EXT-3. List matching is `isInList` (`Common.cpp:324–359`): words are separated by single
+  spaces, comparison ignores case (`_wcsicmp`), and a list containing a word of 64 or more
+  characters stops the search with "not found".
+- LANG-NAME-1. When the result is still plain text, exact file names are tried, ignoring case
+  (`Buffer.cpp:332–343`): `makefile`, `GNUmakefile` → Makefile; `CmakeLists.txt` → CMake;
+  `SConstruct`, `SConscript`, `wscript` → Python; `Rakefile`, `Vagrantfile` → Ruby; `crontab`,
+  `PKGBUILD`, `APKBUILD` → Bash.
+- LANG-HEAD-1. When the result is still plain text, the start of the content decides
+  (`Buffer.cpp:1947–2040`; called on load at `:2278` and on save at `:1718`). The exact skipping
+  of a BOM and leading whitespace, the length examined, and the shebang table are the extracted
+  function's; the first-line table is, in order: `<?xml` → XML, `<?php` → PHP, `<html` → HTML,
+  `<!DOCTYPE html` → HTML, `<?` → PHP, each only at position 0 of the examined text. A shebang
+  line that names none of the known interpreters stays plain text.
+- LANG-USER-1. A language the user picked from the menu is not replaced by these rules
+  (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). Tessera has no language menu until M5; a
+  language restored from `session.xml` counts as picked.
+
+## macOS adaptation
+
+- The file is found in the app bundle, not in `%APPDATA%`. `<settings>/langs.xml` is read from M4.
+- File names compare without case on Windows; Tessera keeps `_wcsicmp` semantics for LANG-EXT-3
+  and LANG-NAME-1 so the same file gets the same language on both systems, even on a
+  case-sensitive volume.
+
+## Edge cases
+
+- Blank: an empty or unreadable file yields no languages; every file is plain text and the app
+  still opens.
+- Malformed: XML that does not parse yields no languages, with one logged error; a `<Language>`
+  with an unknown `name` resolves to plain text (`getLangIDFromStr` falls back to `L_TEXT`).
+- Huge: a keyword list of any length is passed through unchanged; the 100-language cap is
+  LANG-KW-3.
+
+## Fixtures (M4a)
+
+`LANG-01` every `<Language>` in `langs.model.xml` resolves to a lexer id the engine can create;
+`LANG-02` extension lookup, including a duplicated extension resolved by reverse order and a
+63- and 64-character word in a list; `LANG-03` the exact-name table in mixed case; `LANG-04` each
+first-line pattern at position 0 and at position 1; `LANG-05` `tabSettings` 132, −1 and 128.
