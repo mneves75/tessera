@@ -257,6 +257,51 @@ open is recorded as residual risk without asking again.
 
 Each test fails first. All existing tests still pass.
 
+## K8 — Correction after the third verification and the gate's acceptance (candidate `ce78552`)
+
+This is the one correction `mneves-verify` allows. Sources:
+- `.scratch/verify-20261111-r3/verdict.md`: FAIL on A1 and A7, BLOCKED on H7;
+- `.scratch/security-gate/2026-11-11-ce78552/acceptance/verdict.md`: N6 confirmed Medium, SEC-16
+  unsupported;
+- the gate report's H-14.
+
+A7 is settled by the owner's ruling on X4. A1 did not reproduce in 17 launches (0.5–0.8 s each, at
+load 46); the main session times the first launch after the next install.
+
+1. **H7: `init.sh` runs where a verifier can run it.**
+   - `TESSERA_BUILD_ROOT` replaces `~/Library/Developer/Tessera` for every SwiftPM scratch path,
+     defaulting to the current one.
+   - `--json <path>` writes the results somewhere other than `tests.json`, which stays the
+     default.
+   - SwiftPM gets `--disable-sandbox` only when `TESSERA_SWIFTPM_NO_SANDBOX=1`.
+   - `--app` refuses to run when `TESSERA_BUILD_ROOT` is set, because it installs outside any
+     sandbox.
+   - `BuildScriptTests`, or a new test beside it, pins the dry behaviour: a `--print-plan` mode that
+     lists the commands it would run with their paths, and builds nothing.
+2. **N6: a kept deletion comes back with its previous mode.**
+   - The buffer keeps the permission bits of the file it last read or wrote, from the same
+     descriptor `fstat`.
+   - A kept deletion is recreated with those bits. Only a genuinely new file uses 0666 narrowed by
+     the umask.
+   - Test: a 0600 file renamed away, Keep, then Save, recreates it as 0600 under umask 022.
+3. **N5: the bound name is compared as bytes**, not as a Swift `String`.
+   - Test: two spellings that are canonically equivalent but differ in bytes are a change. Drive it
+     with injected names if the volume normalizes.
+4. **H-14: a save that kept a file aside also asks VIEW-EXT-1's question**, as
+   `fileChangedOnDisk` does. The error that names the kept path is still reported.
+   - Test in `PromptGateTests`.
+5. **SEC-16: data at rest.**
+   - Find every file and folder the app itself creates: the settings folder, `session.xml`, the
+     snapshot payloads, and anything else (grep `Session.swift`, `SnapshotStore`, `FileManager`
+     calls).
+   - Report the modes they get.
+   - A folder holding document text (snapshots) must be 0700 and its files 0600, whatever the umask.
+     If they are not, fix it test-first.
+   - Record the result in `docs/spec/12-macos-integration.md` (or the chapter that owns the
+     settings folder) as the data-at-rest rule, with its evidence.
+
+Each change is test-first. Then comes one fresh, full re-verify and a fresh gate.
+
 ## Needs the owner (not in this pass)
 
 `SECURITY.md` with a contact (SEC-20); the statement on secrets (SEC-12); an incident runbook
