@@ -230,6 +230,7 @@ public final class BufferStore {
 			encoding: encoding, eol: eol, isLargeFile: isLargeFile, isFileReadOnly: isReadOnly,
 			diskModificationDate: diskIdentity.modificationDate,
 			diskModificationTicks: diskIdentity.modificationTicks ?? 0,
+			fileBinding: diskIdentity.binding,
 			languageName: languageName(
 				forFileNamed: name, firstBytes: leadingBytes, isLargeFile: isLargeFile))
 

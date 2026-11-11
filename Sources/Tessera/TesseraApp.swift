@@ -369,6 +369,12 @@ final class AppModel: ObservableObject {
 			try buffer.save()
 			refresh()
 			return true
+		} catch BufferError.fileChangedOnDisk {
+			// The path resolves to another file than the one opened: nothing was written, and the
+			// user answers VIEW-EXT-1's question inside this save's gate.
+			await workspace?.reactToChangeFoundBySave(buffer)
+			refresh()
+			return false
 		} catch let failure as DocumentIOError {
 			switch failure {
 			case .directoryNotWritable, .notEnoughRoom, .notWritable:

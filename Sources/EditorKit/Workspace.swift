@@ -1105,6 +1105,16 @@ public final class Workspace {
 		return ids
 	}
 
+	/// A Save that found its file replaced (`BufferError.fileChangedOnDisk`) asks VIEW-EXT-1's question
+	/// for the status the save recorded, as the activation check would.
+	///
+	/// Not gated by `isAsking`: the save that found the change already holds the gate, and the question
+	/// nests inside it.
+	public func reactToChangeFoundBySave(_ buffer: Buffer) async {
+		await react(to: buffer)
+		onChange?()
+	}
+
 	/// `Notepad_plus::notifyBufferChanged` (Notepad_plus.cpp:6808-6935).
 	private func react(to buffer: Buffer) async {
 		switch buffer.fileStatus {

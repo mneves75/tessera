@@ -138,6 +138,27 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
   prompt.
 - Tessera's dialog strings replace "Notepad++" with the product name.
 
+Tessera safety addition (hardening K1; Notepad++ has no equivalent and rewrites whatever the path
+names at save time): Save stays bound to the file that was opened.
+
+- The buffer records the identity of the file its path resolves to — device and inode, after
+  following symbolic links — when the file is loaded, reloaded or saved. A deletion found by the
+  check above records that no file is there, so Save recreates a file the user kept while the path
+  still names nothing (MAC-SAVE-2: a missing file is not a change).
+- At Save (not Save As), before any byte is written, the path is resolved again. A different device
+  or inode, no file where one was recorded, or a file where a deletion was recorded (VIEW-EXT-1's
+  "file back"), is an external change: nothing is written, the
+  buffer stays dirty, its status becomes *modified* (or *deleted*), and the question above for that
+  status is asked inside the save's own prompt gate. A *No* keeps the edits; the identity is not
+  moved, so the next Save asks again until the user reloads or uses Save As.
+- A symbolic link that was there at load is followed at Save as before (ENC-SAVE-1): its target's
+  identity is the one recorded.
+- An editor-style atomic replacement by the same user (a new inode at the same path) is such a
+  change too, as MAC-SAVE-2 already asks for a changed file.
+- Not covered: the moment between this check and the replacement itself; an in-place write that
+  keeps the inode (MAC-SAVE-2's last-write-time clause covers that case).
+- Tests: `SaveBindingTests`.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in

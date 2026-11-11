@@ -237,6 +237,14 @@ Notepad++ overwrites when its detection is off or the reload question was answer
 - Save As to another path never asks. A missing file is not a change (VIEW-EXT-1 handles deletion).
 - Fixture MAC-12: answer No to the reload question, then Save → the question; Cancel leaves the
   on-disk bytes intact.
+- Identity clause (hardening K1, implemented ahead of the rest of this rule): when the path now
+  resolves to a different file — another device or inode than the one recorded at load, reload or
+  last save, no file where one was recorded, or a file where a deletion was recorded — Save never
+  writes, whatever the setting, and
+  asks VIEW-EXT-1's question for that buffer instead of "Overwrite" / "Cancel". This covers a
+  symbolic link swapped in after the file was opened and an atomic replacement by another program.
+  The rule, its limits and its tests are in [03-editing.md](03-editing.md) under VIEW-EXT-1. The
+  last-write-time question and its setting above are not implemented yet.
 
 ### MAC-RESCUE-1 — Keep discarded untitled text for a while (M7)
 

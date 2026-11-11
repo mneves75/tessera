@@ -152,6 +152,52 @@ struct PromptGateTests {
 		#expect(edited.isDirty)
 	}
 
+	// MARK: - Save bound to the opened file (VIEW-EXT-1's safety addition)
+
+	/// The app's one save path (menus, close and quit questions, encoding prompts) turns a save that
+	/// found its file replaced into VIEW-EXT-1's reload question, asked inside the save's gate, and
+	/// reports the save as not done.
+	@Test func aSaveThatFindsItsFileReplacedAsksTheReloadQuestionInsideTheGate() async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try write("opened\n", to: "bound.txt", in: directory)
+		let unrelated = try write("private\n", to: "unrelated.txt", in: directory)
+
+		let box = ModelBox()
+		var reloadAsks: [Bool] = []
+		var errors: [Error] = []
+		let decisions = WorkspaceDecisions(
+			saveBeforeClose: { _ in .discard },
+			saveBeforeCloseMany: { _, _ in .discard },
+			save: { _ in true },
+			reloadModified: { [weak box] _ in
+				reloadAsks.append(box?.workspace?.isAsking ?? false)
+				return false
+			},
+			keepDeletedFile: { _ in true },
+			createMissingFile: { _ in false },
+			reportError: { errors.append($0) })
+		let app = AppModel(
+			decisions: decisions, panels: cancellingPanels(PanelLog()) {},
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		box.workspace = workspace
+
+		let buffer = try #require(await workspace.open(url: document))
+		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
+		try FileManager.default.removeItem(at: document)
+		try FileManager.default.createSymbolicLink(at: document, withDestinationURL: unrelated)
+
+		let saved = try await workspace.withPromptGate { try await app.save(buffer) }
+
+		#expect(!saved)
+		#expect(reloadAsks == [true])
+		#expect(errors.isEmpty)
+		#expect(try Data(contentsOf: unrelated) == Data("private\n".utf8))
+		#expect(buffer.isDirty)
+		#expect(!workspace.isAsking)
+	}
+
 	// MARK: - Encoding
 
 	@Test func anEncodingQuestionOwnsTheWorkspaceUntilItIsAnswered() async throws {
