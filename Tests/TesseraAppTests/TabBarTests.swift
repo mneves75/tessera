@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -187,6 +188,114 @@ struct TabBarTests {
 		#expect(!subBefore.contains(created))
 		#expect(sub.activeID == created)
 		#expect(workspace.activeView == .sub)
+	}
+
+	// MARK: - What VoiceOver gets from the hosted bar (MAC-CHROME-1, hardening K3)
+
+	/// One element of the hosted accessibility tree, as AppKit reports it in process.
+	struct ExposedElement: Equatable {
+		var role: String
+		var label: String
+		var title: String
+		var isSelected: Bool
+	}
+
+	/// Every element under `root`, depth first, through AppKit's own accessibility methods
+	/// (`accessibilityChildren()`, `accessibilityRole()`, `accessibilityLabel()`,
+	/// `isAccessibilitySelected()`). SwiftUI's elements implement them without declaring the
+	/// protocol to Swift, so they are read by their Objective-C names.
+	static func exposedElements(under root: Any) -> [ExposedElement] {
+		var found: [ExposedElement] = []
+		func visit(_ node: Any, depth: Int) {
+			guard depth < 40, let element = node as? NSObject,
+				element.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren))
+			else { return }
+			func read(_ key: String) -> Any? {
+				element.responds(to: NSSelectorFromString(key)) ? element.value(forKey: key) : nil
+			}
+			found.append(
+				ExposedElement(
+					role: read("accessibilityRole") as? String ?? "",
+					label: read("accessibilityLabel") as? String ?? "",
+					title: read("accessibilityTitle") as? String ?? "",
+					isSelected: element.responds(to: #selector(NSAccessibilityProtocol.isAccessibilitySelected))
+						&& (element.value(forKey: "accessibilitySelected") as? Bool ?? false)))
+			for child in read("accessibilityChildren") as? [Any] ?? [] {
+				visit(child, depth: depth + 1)
+			}
+		}
+		visit(root, depth: 0)
+		return found
+	}
+
+	/// Hosts one tab bar in an offscreen window and reads it the way VoiceOver would: each tab is a
+	/// button whose label is its name with ", edited" and ", read-only" when they apply, the active
+	/// tab is selected, and the "+" is labelled "New". `TabPresentation`'s label test proves the text;
+	/// this proves the hosted view hands it to AppKit's in-process accessibility methods.
+	///
+	/// Not proved: what an outside client reads. On the installed build VoiceOver's client found no
+	/// `AXDescription` or `AXTitle` on the tabs while this test passes on the same code (hardening
+	/// K3, open), so the loss is past this boundary and needs the running app to find.
+	@Test func theHostedBarExposesEachTabsLabelAndTheNewButton() async throws {
+		let directory = FileManager.default.temporaryDirectory
+			.appendingPathComponent("TesseraTabBarTests-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let app = AppModel(
+			decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts,
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		var opened: [Buffer] = []
+		for name in ["plain.txt", "edited.txt", "locked.txt"] {
+			let url = directory.appendingPathComponent(name)
+			try Data("\(name)\n".utf8).write(to: url)
+			if name == "locked.txt" {
+				try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+			}
+			opened.append(try #require(await workspace.open(url: url)))
+		}
+		await workspace.activate(opened[1].id, in: .main)
+		try workspace.pane(.main).editor.setText(Data("changed\n".utf8))
+		await workspace.activate(opened[0].id, in: .main)
+		try #require(opened[1].isDirty && opened[2].isReadOnly && !opened[0].isDirty)
+
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 800, height: Chrome.barHeight),
+			styleMask: [.titled], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		let host = NSHostingView(
+			rootView: TabBar(
+				app: app, workspace: workspace, view: .main, draggedTab: .constant(nil),
+				dropSpot: .constant(nil)
+			).frame(width: 800))
+		window.contentView = host
+		defer {
+			window.contentView = nil
+			window.close()
+		}
+		// SwiftUI publishes no accessibility children until an assistive client asks for the enhanced
+		// interface, which VoiceOver does by setting this attribute on the app; without it even a plain
+		// Button exposes nothing in process. Put back afterwards.
+		let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+		NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+		defer { NSApplication.shared.accessibilitySetValue(false, forAttribute: enhanced) }
+		// The tree is built level by level on later passes: ask, let the main queue run, and ask again,
+		// a fixed number of times (a count, not a clock).
+		var elements: [ExposedElement] = []
+		for _ in 0..<25 {
+			host.layoutSubtreeIfNeeded()
+			elements = Self.exposedElements(under: host)
+			try? await Task.sleep(for: .milliseconds(20))
+		}
+		// The positive control: the tabs are in the tree (three selectable buttons, one selected), so
+		// a missing label below is the defect, not an empty tree.
+		let buttons = elements.filter { $0.role == NSAccessibility.Role.button.rawValue }
+		#expect(buttons.count == 4, "elements: \(elements)")
+		#expect(buttons.filter(\.isSelected).count == 1, "buttons: \(buttons)")
+
+		let labels = buttons.map(\.label)
+		#expect(labels == ["plain.txt", "edited.txt, edited", "locked.txt, read-only", "New"], "buttons: \(buttons)")
+		#expect(buttons.first(where: \.isSelected)?.label == "plain.txt", "buttons: \(buttons)")
 	}
 
 	/// A hidden view has no bar; asking it for a document is refused, not sent to the other view.
