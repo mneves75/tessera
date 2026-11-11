@@ -158,10 +158,14 @@ File: `Sources/Tessera/WorkspaceWindow.swift` (`StatusBar`), `Sources/Tessera/Te
   8. `Read-Only`, with `lock.fill`, only when the buffer is read-only.
 - Fields are separated by 14 pt of space and a centred hairline 12 pt tall.
 - Numbers keep Notepad++'s thousands separators (`commafyInt`, `Notepad_plus.cpp:4592`).
-- Below 720 pt of window width, field 5 hides; below 560, field 4 hides too. When the remaining
-  fields still do not fit (the widest case measured: a 12,000-line read-only file in UTF-16 LE
-  BOM with a selection, at 540 pt), the language field gives way first and may disappear;
-  nothing overlaps and nothing is clipped.
+- Fields give way by measured fit, not at fixed widths (independent review of `aad1e1f`: with
+  fixed thresholds the widest read-only selection needs over 608 pt and was clipped at 560 pt).
+  The bar shows the first of these sets whose measured width fits the window: all fields; without
+  field 5 (`Length`, `Lines`); also without field 4 (`Pos`); also without the language; also
+  without the `Sel` part of field 3. `Ln, Col`, the end-of-line format, the encoding and
+  `Read-Only` always show. Nothing is clipped and nothing overlaps at any width down to the
+  window's minimum; tests cover widths just above and below each step with the widest and the
+  shortest values.
 - Thousands separators follow the system locale, as Notepad++'s do: a pt-BR Mac shows `1.204`.
 - VoiceOver: each field is its own element with a full label ("Line 12, column 8"); the two
   menus are announced as pop-up buttons.

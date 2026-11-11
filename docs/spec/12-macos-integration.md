@@ -180,8 +180,9 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   and calling the same commands as the menu bar, under the same prompt gate. Notepad++ opens the
   same two menus from those status bar fields on a double-click or a right-click
   (`NppNotification.cpp:982–1065`).
-- Narrow windows drop fields from the least needed: `Length`/`Lines` below 720 pt, `Pos` below
-  560 pt, then the language. Nothing overlaps.
+- A narrow window drops fields by measured fit, least needed first: `Length`/`Lines`, `Pos`, the
+  language, then `Sel`. Line and column, end-of-line format, encoding and `Read-Only` always show.
+  Nothing is clipped.
 - To VoiceOver each field is its own element with a full label ("Line 12, column 8").
 - Tests: `StatusBarTests` (formatting, width rule, labels, the menus' items against the menu-bar
   commands, refusal while the gate is held) and the `status-*` snapshots. Not proved: the menus'
