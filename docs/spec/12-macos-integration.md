@@ -152,6 +152,23 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   in a view, pasteboard type) and `SnapshotTests` (`six-tabs`, `overflow`, `long-name`,
   `two-views`). Not proved: a live drag in the running app.
 
+### MAC-CHROME-2 — Window (M2a chrome)
+
+- The workspace window exists after every launch, whether or not macOS activates the app, and a
+  launch that is not activated does not take the focus. Fixture MAC-04: `open -g -n` on the
+  installed app yields one workspace window within 10 s, with and without a file argument.
+- Title. Notepad++ shows `*<path or name> - Notepad++` (`Notepad_plus::setTitle`,
+  `Notepad_plus.cpp:4360–4390`). Tessera shows the same facts in the macOS form: the title is the
+  active buffer's name alone; a file on disk is the window's represented file, which gives the
+  proxy icon and the path menu; unsaved changes set the window's edited state (the dot in the
+  close button) instead of the asterisk. An untitled buffer has no represented file.
+- The two views share the window through a divider the user can drag; each keeps at least 240 pt.
+  A hidden view takes no space.
+- Menus: one View menu holds the app's view commands above Enter Full Screen. Shortcuts follow
+  Notepad++'s defaults (`Parameters.cpp:115–122`) through the Ctrl→⌘ rule of
+  [windows-mapping.md](windows-mapping.md); Save As keeps ⇧⌘S, which macOS reserves for it, so
+  Save All takes ⌥⌘S.
+
 ## Safety additions (owner decision, 2026-11-09)
 
 These add a prompt or a copy that Notepad++ does not have. The owner accepted them as exceptions

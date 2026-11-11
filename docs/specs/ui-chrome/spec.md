@@ -104,6 +104,14 @@ the sub view.
 
 ## Slice 2b — Window
 
+Carried over from the independent review of slice 2a (Codex, on `78f96f9`): when a tab from the
+other view is dragged over a bar whose tabs overflow, the insertion line is attached to the last
+tab, which can be scrolled out of sight, so the bar shows no feedback. Rule: for a drag from the
+other view the line is drawn at the trailing edge of the visible tab area (just before the pinned
+"+") whenever the last tab's trailing edge is not visible, and after the last tab otherwise. A
+regression test covers the overflow case. `TabBar.newDocument(in:of:)` presents its error through
+`AppModel.present(_:)` like every other command.
+
 Files: `Sources/Tessera/WorkspaceWindow.swift`, `Sources/EditorKit/Buffer.swift:311-312`.
 
 - The workspace window always exists after launch. Today it does not when the app is launched
