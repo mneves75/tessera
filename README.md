@@ -8,13 +8,16 @@ for macOS 26 and later. It aims to read and write Notepad++'s settings, themes, 
 languages, shortcuts and sessions, and to behave the same way when you edit, search and convert
 encodings.
 
-Status: M2a (tabs and two views) is implemented; its final GUI acceptance is in progress.
-M2b (session recovery) and M3a (current-document search) remain next. See the
-[roadmap](docs/spec/15-roadmap.md) and [current verification](docs/verification/2026-11-10-m2a-part-b.md).
+Status: version 0.2.0. Tabs and two views (M2a) and syntax colours for every built-in Notepad++
+language (M4a) are in the app. Session recovery (M2b) is in the tree but not connected to the app
+or accepted yet; search (M3) is next. See the [changelog](CHANGELOG.md), the
+[roadmap](docs/spec/15-roadmap.md) and the
+[current verification](docs/verification/2026-11-11-ui-m4a-fixes.md).
 
 - Spec: [docs/spec/](docs/spec/) — start at [00-overview.md](docs/spec/00-overview.md)
 - Decisions: [docs/adr/](docs/adr/)
-- Build: `./build.sh --open` (Swift 6.2+, macOS 26+)
+- Build: `./build.sh --open` (Swift 6.2+, macOS 26+); `tools/check-launch-window.sh` checks the
+  installed app
 
 Prior art: [Nextpad++](https://github.com/nextpad-plus-plus/nextpad-plus-plus-macos), an Objective-C++
 port. Tessera differs in tracking Notepad++'s own code for exact v8.9.9 behavior; see

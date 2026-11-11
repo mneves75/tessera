@@ -337,7 +337,7 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
 - Menu commands and shortcuts in M3a: Find… ⌘F (Ctrl+F); Replace… ⌥⌘F (Ctrl+H, because ⌘H hides
   the app); Find Next ⌘G and F3; Find Previous ⇧⌘G and ⇧F3; Mark… with no default shortcut
   (Ctrl+M maps to ⌘M, which minimizes); Copy Marked Text with none, as in Notepad++. The full key
-  table is [06-commands.md](06-commands.md) (M5).
+  table is chapter 06-commands (M5, not written yet).
 - The Find pasteboard and Use Selection for Find (⌘E) follow MAC-FIND-1
   ([12-macos-integration.md](12-macos-integration.md)).
 - Macro recording (`saveInMacro`) is M5. The extract's macro pause around the selection change

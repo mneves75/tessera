@@ -1,0 +1,67 @@
+# Changelog
+
+Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver.org); while the
+version is below 1.0, a minor release may change behavior. Milestones are those of
+[docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
+
+## 0.2.0 — 2026-11-11
+
+Window chrome redesign, colours for every language Notepad++ knows (M4a), and the fixes of the
+2026-11-10 audit. Verification record:
+[docs/verification/2026-11-11-ui-m4a-fixes.md](docs/verification/2026-11-11-ui-m4a-fixes.md).
+
+### Added
+
+- Syntax colours for every built-in Notepad++ language, in the light and the dark appearance,
+  from Notepad++'s own `langs.model.xml`, `stylers.model.xml` and `DarkModeDefault.xml`, through
+  Notepad++'s own lexer setup ([ADR 0009](docs/adr/0009-languages-and-styles-extract.md)). A
+  file's language comes from its extension, its exact name or its first line.
+- Tab bar: a "+" button and a double-click on the empty bar create a document in that view; the
+  active tab scrolls into view; an insertion line shows where a dragged tab will land; unsaved
+  documents show a dot and read-only ones a lock.
+- Status bar: the language, and menus on the end-of-line format and the encoding that run the
+  same conversions as the menu bar.
+- Shortcuts: Save All ⌥⌘S, Reload from Disk ⌘R, Close All ⇧⌘W.
+- The split between the two views can be dragged.
+- The window shows the document's proxy icon, and its close button shows unsaved changes.
+- `tools/check-launch-window.sh` checks that a launch shows one window; offscreen snapshot tests
+  render the window to PNG in both appearances.
+
+### Changed
+
+- The window title is the document's name; the app name and the asterisk are gone.
+- One View menu instead of two with the same title.
+- A new document, and a file with no line break, use LF, this system's line ending.
+- The line-number margin is as wide as its numbers need.
+- The Save panel and the Save As offer are sheets on the window.
+- A narrow window drops status bar fields instead of clipping them; the window is at least
+  400 points wide.
+- Dragged tabs travel as their own pasteboard type, so the tab drop targets never take a text
+  drag meant for the editor.
+
+### Fixed
+
+- The app could start with no window when macOS did not activate it, for example when launched
+  in the background or with the screen locked.
+- Saving an untitled document under a name with a known extension now colours it at once.
+- A document command could read another document's state after its own document was released.
+
+### Session code (in the tree, not connected to the app yet)
+
+- `session.xml` stores a file's language as Notepad++ does, as the Language menu's text
+  (`Python`, `Shell`, `None (Normal Text)`); a value Tessera does not know is kept on rewrite.
+- `session.xml` stores the user's read-only choice, not the file's permissions.
+- A failed snapshot payload write is reported instead of being ignored.
+
+### Not in this release
+
+- Session recovery is not connected to the app yet: the session code (M2b) is in the tree,
+  checkpointed and not accepted. Search (M3) has not started.
+- Markdown is a user-defined language in Notepad++; `.md` files are plain text until
+  user-defined languages arrive (M4).
+
+## 0.1.0 — 2026-11-10
+
+M0 to M2a: Notepad++'s Scintilla, Lexilla and Boost.Regex search built by SwiftPM; open, edit
+and save with Notepad++'s encoding detection, 46 code pages and EOL handling; tabs, two views,
+clone and move, external-change detection, and the close and quit prompts.
