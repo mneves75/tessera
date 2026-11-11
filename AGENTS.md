@@ -28,6 +28,7 @@ TESSERA_SNAPSHOT_DIR=<dir> swift test --scratch-path ~/Library/Developer/Tessera
 ./build.sh [--debug] [--open]          # installs ~/Applications/Tessera.app
 tools/check-launch-window.sh           # installed app shows one window on a background launch (MAC-04)
 swift tools/gen-sci-constants.swift    # regenerates Sources/EditorKit/SciConstants.swift
+swift tools/gen-language-menu.swift [--check]  # regenerates Sources/NppCore/editview/LanguageMenuStrings.h
 (cd Sources/NppEngine && sed -n '5,/^# Sources\/NppCore\/upstream/p' ../../upstream.lock | grep -v '^#' | shasum -a 256 -c --quiet)  # vendored NppEngine files pristine
 (cd Sources/NppCore/upstream && sed -n '/^# Sources\/NppCore\/upstream/,$p' ../../../upstream.lock | grep -v '^#' | shasum -a 256 -c --quiet)  # vendored NppCore files pristine
 ```
@@ -38,8 +39,12 @@ swift tools/gen-sci-constants.swift    # regenerates Sources/EditorKit/SciConsta
   `upstream.lock`. Never edit them. Portability goes in `Sources/NppEngine/compat/` (shim headers)
   or `Sources/NppEngine/bridge/`; an unavoidable patch is recorded in
   `docs/spec/portability-ledger.csv` first.
-- Swift sees only the pure Objective-C header `Sources/NppEngine/include/NppEngine.h`. No STL type,
-  Scintilla pointer or C++ exception crosses it.
+- Swift sees only the pure Objective-C headers `Sources/NppEngine/include/NppEngine.h` and
+  `Sources/NppCore/include/NppCore.h`. No STL type, Scintilla pointer or C++ exception crosses them.
+- `Sources/NppCore/upstream` holds pristine Notepad++ files, hashed in `upstream.lock`. Notepad++
+  logic taken out of its Win32 classes lives in `Sources/NppCore/{session,editview}`: copied as
+  written, each change marked `// upstream <file>:<line>: <what changed>` with a ledger row (ADR
+  0007, 0009). Generated files there are never edited by hand.
 - Scintilla owns document text and undo. SwiftUI state holds metadata, never the document's text.
 - Every behavior cites its Notepad++ source (`path:line` at tag `v8.9.9`) in the spec chapter that
   owns it, and ships with a test that fails without it.
@@ -47,3 +52,7 @@ swift tools/gen-sci-constants.swift    # regenerates Sources/EditorKit/SciConsta
   [docs/spec/01-architecture.md](docs/spec/01-architecture.md), the ADRs in [docs/adr/](docs/adr/),
   and the milestone in [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 - Upstream reference clones live in git-ignored `.scratch/upstream/` (data only, never built).
+- The UI is accepted on images: `SnapshotTests` renders the window offscreen in both appearances.
+  The chrome's rules are `MAC-CHROME-*` in `docs/spec/12-macos-integration.md`.
+- The prompt gate (`Workspace.isAsking`, `withPromptGate`) protects unsaved work: a change to it
+  needs a failing test first.

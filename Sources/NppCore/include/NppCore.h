@@ -88,7 +88,8 @@ typedef NS_ENUM(NSInteger, NPCEolType) {
 /// page mode (Buffer.cpp:2309-2340, ADR 0006): BOM first, then uchardet when enabled (ignoring
 /// TIS-620), then Utf8_16's own detection, in 128 KiB + 4 blocks with an incomplete multibyte
 /// character carried into the next block. A `uni8Bit` block is converted from
-/// `options.defaultCodePage`; pure ASCII gets code page 65001. HTML/XML declared encodings are M2.
+/// `options.defaultCodePage`; pure ASCII gets code page 65001. HTML/XML declared encodings (05-encodings.md,
+/// detection step 4) are not implemented yet.
 /// An unsupported code page is an error, never a substitute.
 + (nullable NPCLoadResult *)loadBytes:(NSData *)bytes
                               options:(NPCLoadOptions *)options
