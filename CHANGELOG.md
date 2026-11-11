@@ -52,12 +52,18 @@ Window chrome redesign, colours for every language Notepad++ knows (M4a), and th
 
 ### Security (hardening pass after the first security gate)
 
-- Save writes only to the file that was opened. If the path now leads to another file (a
-  symbolic link swapped in, a replacement, a link planted after a deletion), nothing is written
-  and the external-change question is asked. Save checks once before writing the temporary file
-  and again just before the replace.
-- The save's temporary file drops any access-control entries inherited from its folder before
-  the first byte is written.
+- Save writes only to the file that was opened: the same folder, name and file as when it was
+  read. If the path now leads elsewhere (a link swapped in, a replacement, a hard-link alias, a
+  swapped parent folder), nothing is written and the external-change question is asked.
+- The save writer works through folder descriptors. It stages the bytes in a private folder,
+  swaps the file in atomically, checks what it swapped out, and undoes the swap on a mismatch. It
+  never deletes an entry it did not create; anything it had to set aside is named in the error.
+  Save As and Save a Copy As check their destination the same way.
+- On volumes without the atomic swap (FAT, ExFAT) or that ignore ownership, a checked rename is
+  used. That leaves a short window, recorded in VIEW-EXT-1.
+- "Create it?" for a missing file never empties a file that appeared while it was asked.
+- Staged bytes carry no access-control entries inherited from the folder. When a file's group
+  cannot be kept, it is saved readable by its owner only.
 - A build signed with `TESSERA_SIGN_IDENTITY` gets the hardened runtime and a secure timestamp
   ([ADR 0010](docs/adr/0010-sandbox-and-hardened-runtime.md): not sandboxed).
 - `tools/fuzz.sh` fuzzes the file loader and every lexer under AddressSanitizer and

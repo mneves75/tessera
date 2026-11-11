@@ -17,15 +17,13 @@ Branch `spec/v8.9.9`. Check results: `tests.json`, written by `./init.sh`. Evide
 - [x] K5 fuzzing (`tools/fuzz.sh`), K6 advisory query (`tools/check-advisories.sh`)
 - [x] K7 race-proof save writer (`18bb78d`); K7.1 correction after its review (`9feefe4`)
 - [x] `init.sh`, `tests.json`, `progress.md`
+- [x] K7.2 (`49d0c25`): name binding, owner-only on group refusal, exclusive "Create it?",
+      ignore-ownership volumes; installed as build 78, live save checked
 
-## In progress
-
-- [ ] Codex adversarial review of K7 + K7.1. This is K7's last fix: a new break stops the work
-      and goes to the owner.
+- [x] Final Codex review of K7–K7.2: residuals N4, N5, N6, F6, F7 recorded in VIEW-EXT-1;
+      hardening criteria H1–H7 frozen in the verification record
 
 ## Next
-
-- [ ] Reinstall (`./init.sh --app`) and live-check a save
 - [ ] Freeze the candidate (tree hash); fresh `mneves-verify` (Codex, screen unlocked)
 - [ ] New full `mneves-security` deploy gate with independent acceptance
 - [ ] On a verify PASS and a gate PASS or WAIVED: create `main`, delete `spec/v8.9.9`, tag `v0.2.0`,
@@ -39,6 +37,9 @@ Branch `spec/v8.9.9`. Check results: `tests.json`, written by `./init.sh`. Evide
   notarization credential, or a named waiver (owner, reason, expiry) for each
 
 ## Later milestones
+
+- Save writer follow-ups (cheap): compare the bound name by bytes (N5); recreate a kept deletion
+  with its previous mode (N6)
 
 - M2b app integration and its six recorded core defects; M3a search (Boost.Regex advisory
   OSV-2024-914 becomes relevant there); upstream reports for the six vendored sanitizer findings

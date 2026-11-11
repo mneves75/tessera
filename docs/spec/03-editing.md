@@ -207,6 +207,16 @@ whatever the path names at save time): Save stays bound to the file that was ope
     Only empty directories are at stake.
   - A racer running as the same user can do anything the user can, the staging directory included;
     the staging directory's protection is against other users.
+  - The bound name is compared as a Swift string, which treats canonically equivalent Unicode
+    spellings as equal. On a file system that stores two such spellings as distinct entries (a
+    non-normalizing network mount; not APFS), a hard-link alias under the other spelling passes the
+    check. Comparing the bytes would close it.
+  - A kept deletion is recreated as a new file (mode 0666 narrowed by the umask, no ACL), so a
+    document that was private before someone renamed it away comes back with default permissions.
+    Recreating with the previous mode would close it.
+  - These limits were accepted as residual risk for 0.2.0 by the owner on 2026-11-11, after the
+    final review of `49d0c25`
+    (`.scratch/security-gate/2026-11-11-hardening/codex-k72-review-49d0c25.md`).
 - Tests: `SaveBindingTests`; the Save As routes in `PromptGateTests`.
 
 ## Snapshots (VIEW-SNAP-1)
