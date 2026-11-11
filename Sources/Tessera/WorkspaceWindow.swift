@@ -12,6 +12,15 @@ struct StatusLine: Equatable {
 	var size = "length: 0    lines: 1"
 }
 
+/// What the window's title bar shows for the active buffer (MAC-CHROME-2): its name alone, the file
+/// on disk as the represented file (proxy icon and path menu), and unsaved changes as the edited
+/// state, which Notepad++ shows as `*` in its title (`Notepad_plus::setTitle`).
+struct WindowState: Equatable {
+	var title = "Tessera"
+	var representedURL: URL?
+	var isEdited = false
+}
+
 /// Notepad++'s window: two views side by side, each with its own tab bar, and the active view's
 /// status bar (VIEW-WIN-1, VIEW-TAB-1).
 struct WorkspaceWindow: View {
@@ -41,15 +50,14 @@ private struct WorkspaceContent: View {
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 0) {
-				// Either view can be hidden (`canHideView`): the other one then fills the window.
+			// The two views share the window through a divider the user drags; each keeps its 240 pt
+			// minimum (MAC-CHROME-2). Either view can be hidden (`canHideView`): the other one then fills
+			// the window, with no divider.
+			HSplitView {
 				if workspace.isVisible(.main) {
 					EditorColumn(
 					app: app, workspace: workspace, view: .main, colorScheme: colorScheme,
 					draggedTab: $draggedTab)
-				}
-				if workspace.isVisible(.main) && workspace.isVisible(.sub) {
-					Divider()
 				}
 				if workspace.isVisible(.sub) {
 					EditorColumn(
@@ -60,8 +68,7 @@ private struct WorkspaceContent: View {
 			Divider()
 			StatusBar(status: app.status, isReadOnly: app.isReadOnly)
 		}
-		.navigationTitle(app.title)
-		.background(WindowConfigurator(app: app))
+		.background(WindowConfigurator(state: app.windowState))
 		// VIEW-EXT-1: check the files on app activation; there is no file-system watcher.
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
 			Task { await app.workspace?.checkExternalChanges() }
@@ -121,6 +128,11 @@ struct TabBar: View {
 	/// the trailing edge outside the scroller, so it stays visible.
 	@State private var tabsWidth: CGFloat = 0
 	@State private var barWidth: CGFloat = 0
+	/// The last tab's trailing edge in the scroller's visible coordinates, so a drag from the other
+	/// view can tell whether a line on that tab would be in sight.
+	@State private var tabsTrailingEdge: CGFloat = 0
+
+	private static let scrollerSpace = "TabBar.scroller"
 
 	var body: some View {
 		let tabs = workspace.tabs(view)
@@ -133,6 +145,10 @@ struct TabBar: View {
 					dragging: dragged.id, from: dragged.view, over: spot, in: view, tabs: tabs)
 			}
 		}
+		let mark = TabPresentation.insertionMark(
+			gap: gap, count: count, fromOtherView: draggedTab.map { $0.view != view } ?? false,
+			lastTabTrailingIsVisible: TabPresentation.isTrailingEdgeVisible(
+				lastTabMaxX: tabsTrailingEdge, visibleWidth: visibleWidth))
 		HStack(spacing: 0) {
 			ScrollViewReader { proxy in
 				ScrollView(.horizontal, showsIndicators: false) {
@@ -148,8 +164,8 @@ struct TabBar: View {
 										isFocusedView: isFocusedView,
 										showsLeadingSeparator: index > 0 && tabs.activeIndex != index
 											&& tabs.activeIndex != index - 1,
-										insertionEdge: gap == index
-											? .leading : (gap == count && index == count - 1 ? .trailing : nil),
+										insertionEdge: mark == .beforeTab(index)
+											? .leading : (mark == .afterLastTab && index == count - 1 ? .trailing : nil),
 										help: buffer.fileURL?.path ?? buffer.name,
 										onActivate: {
 											Task { await workspace.activate(id, in: view) }
@@ -177,6 +193,11 @@ struct TabBar: View {
 							}
 						}
 						.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabsWidth = $0 }
+						.onGeometryChange(for: CGFloat.self) {
+							$0.frame(in: .named(Self.scrollerSpace)).maxX
+						} action: {
+							tabsTrailingEdge = $0
+						}
 						if !overflows {
 							newDocumentButton
 						}
@@ -189,7 +210,7 @@ struct TabBar: View {
 							Color.clear
 								.contentShape(Rectangle())
 								.onTapGesture(count: 2) {
-									Task { await Self.newDocument(in: view, of: workspace) }
+									Task { await Self.newDocument(in: view, of: workspace, app: app) }
 								}
 								.onDrop(
 									of: BufferDropTarget.acceptedTypes,
@@ -199,7 +220,18 @@ struct TabBar: View {
 						}
 					}
 				}
+				.coordinateSpace(.named(Self.scrollerSpace))
 				.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { visibleWidth = $0 }
+				// The end of the visible tab area, just before the pinned "+", while the last tab is out
+				// of sight.
+				.overlay(alignment: .trailing) {
+					if mark == .visibleTrailingEdge {
+						Rectangle()
+							.fill(Color.accentColor)
+							.frame(width: 2)
+							.allowsHitTesting(false)
+					}
+				}
 				.onChange(of: tabs.activeID, initial: true) { _, active in
 					if let active {
 						proxy.scrollTo(active)
@@ -225,17 +257,17 @@ struct TabBar: View {
 
 	private var newDocumentButton: some View {
 		NewDocumentButton {
-			Task { await Self.newDocument(in: view, of: workspace) }
+			Task { await Self.newDocument(in: view, of: workspace, app: app) }
 		}
 	}
 
 	/// The "+" button and a double-click on the empty bar: a new document in this view, which takes
 	/// the focus (`IDM_FILE_NEW` from the tab bar, TabBar.cpp:1215-1243).
-	static func newDocument(in view: EditorViewID, of workspace: Workspace) async {
+	static func newDocument(in view: EditorViewID, of workspace: Workspace, app: AppModel) async {
 		do {
 			try await workspace.newDocument(in: view)
 		} catch {
-			NSAlert(error: error).runModal()
+			app.present(error)
 		}
 	}
 
@@ -291,6 +323,28 @@ enum TabPresentation {
 		if landing == current { return nil }
 		return landing > current ? landing + 1 : landing
 	}
+
+	/// Where the insertion line is drawn for `gap` (from `insertionGap`): before a tab, after the last
+	/// one, or, for a drag from the other view while the last tab's trailing edge is scrolled out of
+	/// sight, at the trailing edge of the visible tab area, so the bar still shows where the tab goes.
+	static func insertionMark(
+		gap: Int?, count: Int, fromOtherView: Bool, lastTabTrailingIsVisible: Bool
+	) -> InsertionMark? {
+		guard let gap, count > 0 else { return nil }
+		if gap < count { return .beforeTab(gap) }
+		return fromOtherView && !lastTabTrailingIsVisible ? .visibleTrailingEdge : .afterLastTab
+	}
+
+	/// Whether the last tab's trailing edge, in the scroller's visible coordinates, is in sight.
+	static func isTrailingEdgeVisible(lastTabMaxX: CGFloat, visibleWidth: CGFloat) -> Bool {
+		lastTabMaxX <= visibleWidth + 0.5
+	}
+}
+
+enum InsertionMark: Equatable {
+	case beforeTab(Int)
+	case afterLastTab
+	case visibleTrailingEdge
 }
 
 enum TabTrailingSlot: Equatable {
@@ -553,14 +607,14 @@ struct StatusBar: View {
 
 // MARK: - Window bookkeeping
 
-/// Gives the window its title, turns macOS window tabbing off, and sends a close attempt to the quit
+/// Gives the window its title, represented file and edited state, turns macOS window tabbing off, and sends a close attempt to the quit
 /// check that Notepad++ runs when its window is closed (VIEW-WIN-1).
 ///
 /// The close button is the hook, not the window delegate: SwiftUI's window controller is the
 /// delegate, and taking that role away leaves the scene without a window whenever the app is
 /// launched by opening a file.
 private struct WindowConfigurator: NSViewRepresentable {
-	let app: AppModel
+	let state: WindowState
 
 	final class Coordinator {
 		var isConfigured = false
@@ -578,7 +632,16 @@ private struct WindowConfigurator: NSViewRepresentable {
 	}
 
 	func updateNSView(_ nsView: WindowReader, context: Context) {
-		nsView.window?.title = app.title
+		if let window = nsView.window {
+			apply(to: window)
+		}
+	}
+
+	/// The one place the title is set.
+	private func apply(to window: NSWindow) {
+		window.title = state.title
+		window.representedURL = state.representedURL
+		window.isDocumentEdited = state.isEdited
 	}
 
 	private func configure(_ window: NSWindow, coordinator: Coordinator) {
@@ -588,7 +651,7 @@ private struct WindowConfigurator: NSViewRepresentable {
 		window.tabbingMode = .disallowed
 		// Tessera restores its own workspace (M2b), never AppKit's copy of this window.
 		window.isRestorable = false
-		window.title = app.title
+		apply(to: window)
 		window.identifier = NSUserInterfaceItemIdentifier("tessera-workspace")
 		// Closing the workspace window quits, as closing Notepad++'s window exits it.
 		if let closeButton = window.standardWindowButton(.closeButton) {

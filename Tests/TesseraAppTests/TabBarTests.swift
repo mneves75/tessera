@@ -90,6 +90,37 @@ struct TabBarTests {
 		}
 	}
 
+	/// Slice 2b's review finding: from the other view the line marks the end, and when the bar's tabs
+	/// overflow with the last one scrolled out of sight, a line on that tab would be invisible, so it
+	/// goes to the trailing edge of the visible tab area instead.
+	@Test func insertionLineFromTheOtherViewStaysVisibleWhenTheTabsOverflow() {
+		let count = 30
+		#expect(
+			TabPresentation.insertionMark(gap: count, count: count, fromOtherView: true, lastTabTrailingIsVisible: false)
+				== .visibleTrailingEdge)
+		#expect(
+			TabPresentation.insertionMark(gap: count, count: count, fromOtherView: true, lastTabTrailingIsVisible: true)
+				== .afterLastTab)
+		// In the same view the hovered tab is the one under the pointer, so it is in sight.
+		#expect(
+			TabPresentation.insertionMark(gap: count, count: count, fromOtherView: false, lastTabTrailingIsVisible: false)
+				== .afterLastTab)
+		#expect(
+			TabPresentation.insertionMark(gap: 4, count: count, fromOtherView: false, lastTabTrailingIsVisible: false)
+				== .beforeTab(4))
+		#expect(
+			TabPresentation.insertionMark(gap: nil, count: count, fromOtherView: true, lastTabTrailingIsVisible: false)
+				== nil)
+	}
+
+	/// The last tab's trailing edge, in the scroller's visible coordinates, is in sight when it does not
+	/// pass the scroller's width (half a point of rounding allowed).
+	@Test func lastTabTrailingEdgeVisibility() {
+		#expect(TabPresentation.isTrailingEdgeVisible(lastTabMaxX: 400, visibleWidth: 800))
+		#expect(TabPresentation.isTrailingEdgeVisible(lastTabMaxX: 800.4, visibleWidth: 800))
+		#expect(!TabPresentation.isTrailingEdgeVisible(lastTabMaxX: 3_000, visibleWidth: 800))
+	}
+
 	// MARK: - Drag pasteboard type
 
 	/// A dragged tab travels as `com.mneves.tessera.tab` only, and the drop target reads it back.
@@ -131,7 +162,8 @@ struct TabBarTests {
 			.appendingPathComponent("TesseraTabBarTests-\(UUID().uuidString)", isDirectory: true)
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: directory) }
-		let workspace = try #require(Workspace())
+		let app = AppModel(decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts)
+		let workspace = try #require(app.workspace)
 		var opened: [Buffer] = []
 		for name in ["first.txt", "second.txt"] {
 			let url = directory.appendingPathComponent(name)
@@ -146,7 +178,7 @@ struct TabBarTests {
 		let mainBefore = workspace.tabs(.main).buffers
 		let subBefore = workspace.tabs(.sub).buffers
 
-		await TabBar.newDocument(in: .sub, of: workspace)
+		await TabBar.newDocument(in: .sub, of: workspace, app: app)
 
 		#expect(workspace.tabs(.main).buffers == mainBefore)
 		let sub = workspace.tabs(.sub)

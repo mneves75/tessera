@@ -308,9 +308,6 @@ public final class Buffer: Identifiable {
 	/// (VIEW-OPEN-1 step 3, Notepad_plus.cpp:4931-4952).
 	public var canBeReplacedByOpen: Bool { isUntitled && !isDirty && isEmpty }
 
-	/// Window title: "*name - Tessera" while dirty (the asterisk is Notepad++'s marker).
-	public var windowTitle: String { "\(isDirty ? "*" : "")\(name) - Tessera" }
-
 	public var text: Data { editor.text }
 
 	/// `SCI_CANUNDO`, which the encoding prompts ask about (NppCommands.cpp:3055).

@@ -18,7 +18,7 @@ final class AppModel: ObservableObject {
 	let workspace: Workspace?
 
 	@Published private(set) var status = StatusLine()
-	@Published private(set) var title = "Tessera"
+	@Published private(set) var windowState = WindowState()
 	@Published private(set) var isReadOnly = false
 
 	/// Files waiting to open, in arrival order. A request that a question owns the workspace for stays
@@ -254,7 +254,7 @@ final class AppModel: ObservableObject {
 	func refreshStatus() {
 		guard let workspace, let buffer = workspace.activeBuffer else {
 			status = StatusLine()
-			title = "Tessera"
+			windowState = WindowState()
 			isReadOnly = false
 			return
 		}
@@ -286,7 +286,8 @@ final class AppModel: ObservableObject {
 			encoding: buffer.encoding.displayName,
 			position: position,
 			size: "length: \(Self.commafy(length))    lines: \(Self.commafy(lines))")
-		title = buffer.windowTitle
+		windowState = WindowState(
+			title: buffer.name, representedURL: buffer.fileURL, isEdited: buffer.isDirty)
 		isReadOnly = buffer.isReadOnly
 	}
 
@@ -656,6 +657,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			in: Array(CommandLine.arguments.dropFirst()),
 			currentDirectory: FileManager.default.currentDirectoryPath)
 		AppModel.shared.queueExternalOpen(urls)
+		// After this returns, AppKit finishes the launch event; a window it builds is visible by the
+		// next turn of the main queue.
+		DispatchQueue.main.async { Self.presentWorkspaceIfMissing() }
+	}
+
+	/// MAC-CHROME-2: the workspace window exists after every launch.
+	///
+	/// SwiftUI builds the scene's window while AppKit handles the launch's files, or in the delegate's
+	/// untitled-file step, which a reopen (a Dock click, `open -a`) also runs. A launch with no file
+	/// that macOS does not activate (`open -g`, a locked screen) skips that step, and the app then
+	/// runs with no window. This runs the same step when no window was built; the scene is a single
+	/// `Window`, so the step never makes a second one. Ordering a window in does not activate the
+	/// app, so a background launch keeps the focus where it was.
+	static func presentWorkspaceIfMissing() {
+		guard !NSApp.windows.contains(where: \.isVisible) else { return }
+		_ = NSApp.delegate?.applicationOpenUntitledFile?(NSApp)
 	}
 
 	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

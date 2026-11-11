@@ -132,6 +132,92 @@ struct SnapshotTests {
 		}
 	}
 
+	/// MAC-CHROME-2: at the narrow width both views keep their 240 pt minimum.
+	@Test func twoViewsNarrow() async throws {
+		let size = CGSize(width: 540, height: 400)
+		let shots = try await render("two-views-narrow", size: size) { app, directory in
+			let workspace = try #require(app.workspace)
+			_ = try #require(await workspace.open(url: try write("first\n", to: "first.txt", in: directory)))
+			let second = try #require(
+				await workspace.open(url: try write("second\n", to: "second.txt", in: directory)))
+			await workspace.activate(second.id, in: .main)
+			await workspace.moveActiveToOtherView()
+			try #require(workspace.isVisible(.main) && workspace.isVisible(.sub))
+		}
+		try checkChrome(shots)
+		for (look, shot) in shots {
+			#expect(shot.editorFrames.count == 2, "\(look)")
+			for frame in shot.editorFrames {
+				#expect(frame.width >= 240, "\(look): an editor is \(frame.width) pt wide")
+			}
+			#expect(shot.editorFrames.map(\.width).reduce(0, +) <= size.width, "\(look): \(shot.editorFrames)")
+		}
+	}
+
+	/// When the sub view's last tab goes back to the main view, the sub view hides and the main view
+	/// takes the whole width: no divider, no space kept for the hidden view.
+	@Test func twoViewsBackToOne() async throws {
+		let shots = try await render("two-views-back-to-one") { app, directory in
+			let workspace = try #require(app.workspace)
+			_ = try #require(await workspace.open(url: try write("first\n", to: "first.txt", in: directory)))
+			let second = try #require(
+				await workspace.open(url: try write("second\n", to: "second.txt", in: directory)))
+			await workspace.activate(second.id, in: .main)
+			await workspace.moveActiveToOtherView()
+			try #require(workspace.isVisible(.sub))
+			// Let the split lay out with both views before one goes away.
+			for _ in 0..<5 { try? await Task.sleep(for: .milliseconds(10)) }
+			await workspace.moveActiveToOtherView()
+			try #require(workspace.isVisible(.main) && !workspace.isVisible(.sub))
+		}
+		try checkChrome(shots)
+		for (look, shot) in shots {
+			#expect(shot.editorFrames.count == 1, "\(look)")
+			let frame = try #require(shot.editorFrames.first)
+			#expect(frame.minX <= 0.5 && frame.width >= Self.standardSize.width - 0.5, "\(look): \(frame)")
+		}
+	}
+
+	/// Slice 2b's review finding, in pixels: a tab from the other view over a bar whose last tab is
+	/// scrolled out of sight draws its insertion line at the end of the visible tab area, just before
+	/// the pinned "+". Without the drag, that column is plain bar.
+	@Test func dragFromTheOtherViewOverAnOverflowingBar() async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let app = AppModel(decisions: Self.decliningDecisions, prompts: Self.decliningPrompts)
+		let workspace = try #require(app.workspace)
+		var first: Buffer?
+		for number in 1...30 {
+			let name = String(format: "document-%02d.txt", number)
+			let buffer = try #require(await workspace.open(url: try write("\(name)\n", to: name, in: directory)))
+			first = first ?? buffer
+		}
+		// The first tab active keeps the scroller at its start, so the last tab is out of sight.
+		await workspace.activate(try #require(first).id, in: .main)
+		try #require(workspace.tabs(.main).activeIndex == 0)
+
+		let width: CGFloat = 800
+		var columns: [Bool: Double] = [:]
+		for dragging in [false, true] {
+			let bar = TabBar(
+				app: app, workspace: workspace, view: .main,
+				draggedTab: .constant(dragging ? DragPayload(view: .sub, id: 9_999) : nil),
+				dropSpot: .constant(dragging ? .tab(0) : nil))
+			let host = NSHostingView(rootView: bar.frame(width: width))
+			host.frame = NSRect(x: 0, y: 0, width: width, height: Chrome.barHeight)
+			host.appearance = Look.light.appearance
+			let bitmap = await settle(host)
+			try writeIfAsked(bitmap, name: "drag-overflow-\(dragging ? "dragging" : "idle")")
+			// The 2 pt line ends where the pinned "+" begins; sample its inner point column at mid-height.
+			let x = Int((width - 24 - 1) * CGFloat(Self.scale))
+			let colour = try #require(bitmap.colorAt(x: x, y: Int(Chrome.barHeight) * Self.scale / 2)?
+				.usingColorSpace(.sRGB))
+			columns[dragging] = colour.blueComponent - colour.redComponent
+		}
+		#expect((columns[true] ?? 0) > 0.3, "dragging: blue minus red is \(columns[true] ?? 0)")
+		#expect((columns[false] ?? 1) < 0.1, "idle: blue minus red is \(columns[false] ?? 1)")
+	}
+
 	@Test func cppFile() async throws {
 		let shots = try await render("cpp-file") { app, directory in
 			let workspace = try #require(app.workspace)

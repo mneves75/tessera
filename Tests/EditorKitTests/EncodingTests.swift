@@ -1189,7 +1189,6 @@ struct EncodingTests {
 		#expect(buffer.eol == .windows)
 		#expect(!buffer.isReadOnly)
 		#expect(!buffer.isDirty)
-		#expect(buffer.windowTitle == "utf16.txt - Tessera")
 	}
 
 	@Test func readOnlyFileOpensReadOnlyAndIsNotDirty() throws {
@@ -1229,7 +1228,7 @@ struct EncodingTests {
 
 		#expect(try Data(contentsOf: url) == Self.data([0xEF, 0xBB, 0xBF]) + Self.data("first\n"))
 		#expect(!buffer.isDirty)
-		#expect(buffer.windowTitle == "save-me.txt - Tessera")
+		#expect(buffer.name == "save-me.txt")
 	}
 
 	@Test func reopeningASavedUTF16LEFileShowsItsEncodingAndEOL() throws {
