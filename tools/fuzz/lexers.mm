@@ -137,6 +137,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 				        error.localizedDescription.UTF8String);
 				abort();
 			}
+			// As Editor.swift does after every load: without it each input's ClearAll keeps the
+			// previous input in the undo history, and the views grow until the RSS limit.
+			[view message:SCI_EMPTYUNDOBUFFER wParam:0 lParam:0];
 			[view message:SCI_COLOURISE wParam:0 lParam:-1];
 		}
 	}
