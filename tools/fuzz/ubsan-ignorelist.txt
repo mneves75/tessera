@@ -1,0 +1,43 @@
+# Compile-time sanitizer ignore list for tools/fuzz.sh. Every entry is a reported finding in a
+# pristine vendored file (never patched, AGENTS.md); it is listed here only so fuzzing can reach
+# past it. Keep each entry to one check and the files it occurs in. Reproducers and stacks are in
+# the K5 verification record.
+
+# uchardet (vendored by Notepad++ v8.9.9): nsSMState names states 0-2, but every coding state
+# machine's table holds intermediate states (up to 9). NextState casts them to the enum
+# (nsCodingStateMachine.h:78) and every prober stores the result (nsUTF8Prober.cpp:54, ...). An
+# enum without a fixed underlying type covers 0-3, so the load is undefined behavior on ordinary
+# input: the one-byte file 0xF3 reaches it.
+[enum]
+src:*/uchardet/*
+
+# Lexilla LexBasic.cxx (BlitzBasic, PureBasic, FreeBasic) and LexHollywood.cxx, which shares the
+# code: IsSpace and its siblings index character_classification[128] with a plain char read from
+# the document (LexBasic.cxx:69 from Fold at :524; LexHollywood.cxx:187 from Fold at :482). char is
+# signed on arm64 macOS (and on Windows), so any byte at or above 0x80 is a negative index: a read
+# before the array. The one-byte file 0xFF reaches both. (LexAPDL.cxx and LexAbaqus.cxx carry the
+# same pattern; the language table names neither, so neither is fuzzed.)
+[bounds]
+src:*/lexilla/lexers/LexBasic.cxx
+src:*/lexilla/lexers/LexHollywood.cxx
+
+# Lexilla LexCaml.cxx: a number that starts with 0 looks up its base with
+# strchr("bBoOxX", sc.chNext); at the end of the document chNext is '\0', which strchr finds (the
+# terminator), so baseT[tolower(0) - 'a'] reads baseT[-97], before the array (LexCaml.cxx:111-112).
+# The one-byte file "0" reaches it.
+[bounds]
+src:*/lexilla/lexers/LexCaml.cxx
+
+# Lexilla LexErlang.cxx: the radix prefix of a number accumulates in an int with no bound
+# (radix_digits *= 10, LexErlang.cxx:330); eleven digits overflow it. The file "99999999999"
+# reaches it.
+[signed-integer-overflow]
+src:*/lexilla/lexers/LexErlang.cxx
+
+# Lexilla LexNsis.cxx: classifyWordNsis copies the word with styler[start + i] (LexNsis.cxx:199-201)
+# for a range that can run past the accessor's filled buffer, so LexAccessor::operator[]
+# (LexAccessor.h:81) reads buf[4001] of char[4001], inside the accessor object (ASan cannot see
+# it). The check fires in the shared header, so the entry names the translation unit, not the
+# header: every other lexer keeps the check. Reproducer: a 3,907-byte file.
+[bounds]
+mainfile:*/lexilla/lexers/LexNsis.cxx
