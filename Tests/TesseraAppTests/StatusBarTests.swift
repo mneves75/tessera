@@ -41,6 +41,24 @@ struct StatusBarTests {
 		#expect(text(.readOnly) == "Read-Only")
 	}
 
+	/// The short forms the last two sets draw (A4); the other elements have none.
+	@Test func shortFormsDropTheWords() {
+		var s = Self.sample
+		s.line = 1_000_001
+		s.column = 1_000_001
+		func short(_ element: StatusElement) -> String? {
+			StatusPresentation.text(element, of: s, short: true, locale: Self.english)
+		}
+		#expect(short(.lineColumn) == "1,000,001 : 1,000,001")
+		let eols: [EOLType: String] = [.windows: "CR LF", .unix: "LF", .macintosh: "CR"]
+		for (eol, expected) in eols {
+			s.eol = eol
+			#expect(short(.eol) == expected)
+		}
+		#expect(short(.encoding) == "UTF-8")
+		#expect(short(.language) == "C++")
+	}
+
 	@Test func selectionAndReadOnlyShowOnlyWhenPresent() {
 		var s = Self.sample
 		s.selection = nil
@@ -101,11 +119,15 @@ struct StatusBarTests {
 		eol: .unix, encoding: EncodingState(uniMode: .utf8NoBOM, codePage: -1, hasBOM: false),
 		isReadOnly: false)
 
-	/// The five sets, from all fields down to the always-shown ones, in the order they give way.
+	/// The sets, from all fields down to the always-shown ones in their shortest forms, in the order
+	/// they give way.
 	@Test func setsGiveWayInTheSpecsOrder() {
 		#expect(
 			StatusLayout.allCases
-				== [.all, .withoutSize, .withoutPosition, .withoutLanguage, .withoutSelection, .lockOnly])
+				== [
+					.all, .withoutSize, .withoutPosition, .withoutLanguage, .withoutSelection, .lockOnly, .shortEOL,
+					.bareCaret,
+				])
 		let s = Self.widest
 		#expect(StatusLayout.all.fields(for: s) == [.language, .caret, .position, .size, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutSize.fields(for: s) == [.language, .caret, .position, .eol, .encoding, .readOnly])
@@ -113,10 +135,15 @@ struct StatusBarTests {
 		#expect(StatusLayout.withoutLanguage.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutSelection.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.lockOnly.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.shortEOL.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
+		#expect(StatusLayout.bareCaret.fields(for: s) == [.caret, .eol, .encoding, .readOnly])
 		#expect(StatusLayout.withoutLanguage.showsSelection && !StatusLayout.withoutSelection.showsSelection)
-		#expect(!StatusLayout.lockOnly.showsSelection)
-		// Only the last set draws Read-Only as its lock glyph alone.
-		#expect(StatusLayout.allCases.filter { !$0.showsReadOnlyText } == [.lockOnly])
+		#expect(StatusLayout.allCases.filter(\.showsSelection) == [.all, .withoutSize, .withoutPosition, .withoutLanguage])
+		// From the sixth set on, Read-Only is its lock glyph alone.
+		#expect(StatusLayout.allCases.filter { !$0.showsReadOnlyText } == [.lockOnly, .shortEOL, .bareCaret])
+		// The last two sets draw the end of line short, and the last the caret bare.
+		#expect(StatusLayout.allCases.filter(\.showsShortEOL) == [.shortEOL, .bareCaret])
+		#expect(StatusLayout.allCases.filter(\.showsBareCaret) == [.bareCaret])
 		// Read-Only shows only for a read-only buffer, in every set.
 		#expect(!StatusLayout.all.fields(for: Self.shortest).contains(.readOnly))
 	}
@@ -126,7 +153,7 @@ struct StatusBarTests {
 	@Test func requiredWidthAddsTheFieldsSeparatorsAndInsets() {
 		let w = StatusWidths(
 			language: 50, lineColumn: 60, selection: 70, position: 40, length: 45, lines: 35, eol: 55,
-			encoding: 65, readOnly: 66, lock: 10)
+			shortEOL: 25, bareCaret: 44, encoding: 65, readOnly: 66, lock: 10)
 		// all: 24 + (50 + 14) + (60 + 8 + 70) + 40 + (45 + 8 + 35) + 55 + 65 + 66 + 5 × 14.
 		#expect(StatusLayout.all.requiredWidth(w) == 610)
 		#expect(StatusLayout.withoutSize.requiredWidth(w) == 508)
@@ -136,10 +163,13 @@ struct StatusBarTests {
 		#expect(StatusLayout.withoutSelection.requiredWidth(w) == 312)
 		// The lock glyph alone in place of the 66 pt glyph and words.
 		#expect(StatusLayout.lockOnly.requiredWidth(w) == 256)
+		// The short end of line in place of the full one: 30 pt less; then the bare caret: 16 pt less.
+		#expect(StatusLayout.shortEOL.requiredWidth(w) == 226)
+		#expect(StatusLayout.bareCaret.requiredWidth(w) == 210)
 		// No selection and not read-only: those widths are zero and take no separator.
 		let plain = StatusWidths(
 			language: 50, lineColumn: 60, selection: 0, position: 40, length: 45, lines: 35, eol: 55,
-			encoding: 65, readOnly: 0, lock: 0)
+			shortEOL: 25, bareCaret: 44, encoding: 65, readOnly: 0, lock: 0)
 		#expect(StatusLayout.withoutLanguage.requiredWidth(plain) == 232)
 	}
 
@@ -161,7 +191,7 @@ struct StatusBarTests {
 			let next = StatusLayout.allCases.indices.first { $0 > index && required[$0] <= below }
 			#expect(
 				StatusLayout.choose(available: below, widths: widths)
-					== next.map { StatusLayout.allCases[$0] } ?? .lockOnly,
+					== next.map { StatusLayout.allCases[$0] } ?? .bareCaret,
 				"at \(below) pt: required \(required)")
 		}
 		if widestValues {
@@ -172,10 +202,12 @@ struct StatusBarTests {
 			#expect(required[3] == required[4], "\(required)")
 			// Not read-only: the glyph-only set changes nothing either.
 			#expect(required[4] == required[5], "\(required)")
+			// The short end of line and the bare caret are each narrower.
+			#expect(required[5] > required[6] && required[6] > required[7], "\(required)")
 		}
 		#expect(StatusLayout.choose(available: 2_000, widths: widths) == .all)
 		// Below the narrowest set, the always-shown fields stay and truncate.
-		#expect(StatusLayout.choose(available: 100, widths: widths) == .lockOnly)
+		#expect(StatusLayout.choose(available: 100, widths: widths) == .bareCaret)
 	}
 
 	/// The widest values need more than the old 720 pt for every field and more than 560 pt without
@@ -213,28 +245,173 @@ struct StatusBarTests {
 		#expect(ink.trailing >= 12, "trailing inset \(ink.trailing) pt")
 	}
 
-	/// Values wider than the fixture (an eight-digit line and a seven-digit column) do not fit even with
-	/// the lock glyph alone: the bar keeps both insets, so the encoding truncates rather than running
-	/// past the window, and `Ln, Col` keeps its measured width (it is never compressed).
+	/// Values past the 10-digit design target (13-digit line and column, a document of terabytes) do not
+	/// fit even in the last set: the bar keeps both insets, so the encoding truncates rather than running
+	/// past the window, and the bare caret keeps its measured width (it is never compressed).
 	@Test func valuesBeyondTheFixtureTruncateTheEncodingNotTheCaret() async throws {
 		var status = Self.widest
-		status.line = 12_345_678
-		status.column = 1_234_567
+		status.line = 1_234_567_890_123
+		status.column = 1_234_567_890_123
 		let widths = StatusMeasure.widths(of: status, locale: Self.english)
-		try #require(StatusLayout.lockOnly.requiredWidth(widths) > 400, "\(StatusLayout.lockOnly.requiredWidth(widths))")
-		#expect(StatusLayout.choose(available: 400, widths: widths) == .lockOnly)
+		try #require(StatusLayout.bareCaret.requiredWidth(widths) > 400, "\(StatusLayout.bareCaret.requiredWidth(widths))")
+		#expect(StatusLayout.choose(available: 400, widths: widths) == .bareCaret)
 		let ink = try await Self.renderedInk(of: status, width: 400)
 		// Both insets hold, and the drawn content is narrower than its measured width: a field was
 		// compressed. Only the end-of-line and encoding menus can be (every other field is fixed-size).
 		#expect(ink.leading >= 12, "leading ink \(ink.leading) pt")
 		#expect(ink.trailing >= 12, "trailing inset \(ink.trailing) pt")
 		let drawn = 400 - ink.leading - ink.trailing
-		let measured = StatusLayout.lockOnly.requiredWidth(widths) - 2 * Chrome.edgeInset
+		let measured = StatusLayout.bareCaret.requiredWidth(widths) - 2 * Chrome.edgeInset
 		#expect(drawn < measured - 1, "drawn \(drawn) pt of \(measured) pt measured")
-		// Ln, Col is drawn at its measured width: its ink starts at the leading inset and ends no
+		// The caret is drawn at its measured width: its ink starts at the leading inset and ends no
 		// earlier than its measured width allows (side bearings under 1.5 pt).
 		let caretEnd = try await Self.firstGapAfterLeadingInk(of: status, width: 400)
-		#expect(caretEnd >= 12 + widths.lineColumn - 1.5, "Ln, Col ink ends at \(caretEnd) pt; measured \(widths.lineColumn) pt")
+		#expect(caretEnd >= 12 + widths.bareCaret - 1.5, "caret ink ends at \(caretEnd) pt; measured \(widths.bareCaret) pt")
+	}
+
+	// MARK: - Values past the fixture (A4)
+
+	/// Verification round 4's values: the widest fixture with the caret at line and column 1,000,001.
+	static let roundFour: StatusLine = {
+		var status = widest
+		status.line = 1_000_001
+		status.column = 1_000_001
+		return status
+	}()
+
+	/// The design target: 10-digit line and column, read-only, CR LF, and the widest encoding name the
+	/// status bar can show (every catalog label and every UniMode name, measured with the status font).
+	static let tenDigitTarget: StatusLine = {
+		var status = widest
+		status.line = 9_999_999_999
+		status.column = 9_999_999_999
+		status.eol = .windows
+		let candidates =
+			EncodingCatalog.allEntries.map { EncodingState(uniMode: .utf8NoBOM, codePage: $0.codePage, hasBOM: false) }
+			+ UniMode.allCases.map { EncodingState(uniMode: $0, codePage: -1, hasBOM: false) }
+		status.encoding = candidates.max {
+			StatusMeasure.textWidth($0.displayName) < StatusMeasure.textWidth($1.displayName)
+		}!
+		return status
+	}()
+
+	/// After the lock glyph, the end of line gives way to its short form, then `Ln, Col` to the bare
+	/// caret: the last two sets, in that order.
+	@Test func shortEndOfLineThenBareCaretGiveWayLast() {
+		#expect(StatusLayout.allCases.suffix(3).map { "\($0)" } == ["lockOnly", "shortEOL", "bareCaret"])
+	}
+
+	/// Round 4's values at 400 pt: the chosen set fits, and the bar draws it at its measured width with
+	/// both insets, so no field is compressed (the method of `renderedBarAt400DrawsTheWidestValuesWhole`).
+	@Test func roundFourValuesRenderWholeAt400() async throws {
+		try await Self.expectWholeAt400(Self.roundFour)
+	}
+
+	/// The 10-digit design target with the widest encoding name renders whole at 400 pt.
+	@Test func tenDigitTargetRendersWholeAt400() async throws {
+		#expect(Self.tenDigitTarget.encoding.displayName == "OEM 860 : Portuguese")
+		try await Self.expectWholeAt400(Self.tenDigitTarget)
+	}
+
+	/// The guarantee for every locale: 9-digit line and column, read-only, CR LF and the widest
+	/// encoding name fit whole at 400 pt in the last set. Indian grouping (`9,99,99,99,999`) and
+	/// Burmese digits are why 10 digits are not guaranteed everywhere.
+	@Test(arguments: ["en_US", "pt_BR", "en_IN", "de_CH", "fr_FR", "ar_EG", "my_MM"])
+	func nineDigitTargetFitsAt400InEveryLocale(identifier: String) {
+		var status = Self.tenDigitTarget
+		status.line = 999_999_999
+		status.column = 999_999_999
+		let widths = StatusMeasure.widths(of: status, locale: Locale(identifier: identifier))
+		let required = StatusLayout.bareCaret.requiredWidth(widths)
+		#expect(required <= 400, "\(identifier): bare caret set needs \(required) pt")
+		#expect(StatusLayout.choose(available: 400, widths: widths) == .bareCaret, "\(identifier)")
+	}
+
+	/// 10 digits fit at 400 pt for Western digits grouped in threes (rendered in en_US above).
+	@Test(arguments: ["pt_BR", "de_CH", "fr_FR"])
+	func tenDigitTargetFitsAt400WithWesternGrouping(identifier: String) {
+		let widths = StatusMeasure.widths(of: Self.tenDigitTarget, locale: Locale(identifier: identifier))
+		let required = StatusLayout.bareCaret.requiredWidth(widths)
+		#expect(required <= 400, "\(identifier): bare caret set needs \(required) pt")
+		#expect(StatusLayout.choose(available: 400, widths: widths) == .bareCaret, "\(identifier)")
+	}
+
+	private static func expectWholeAt400(_ status: StatusLine) async throws {
+		let widths = StatusMeasure.widths(of: status, locale: english)
+		let layout = StatusLayout.choose(available: 400, widths: widths)
+		let required = layout.requiredWidth(widths)
+		#expect(required <= 400, "\(layout): required \(required) pt")
+		let ink = try await renderedInk(of: status, width: 400)
+		let slack = 400 - required
+		#expect(ink.leading >= 12 + slack - 1, "\(layout): leading ink \(ink.leading) pt; required \(required) pt")
+		#expect(ink.trailing >= 12, "\(layout): trailing inset \(ink.trailing) pt")
+	}
+
+	/// The short end of line and the bare caret are drawn only: VoiceOver still reads "Line …, column …"
+	/// and "End of line: Windows (CR LF)" in both steps, read from the hosted bar.
+	@Test(arguments: [("shortEOL", false), ("bareCaret", true)])
+	func voiceOverLabelsStayFullInTheShortSteps(step: String, tenDigits: Bool) async throws {
+		let status = tenDigits ? Self.tenDigitTarget : Self.roundFour
+		let layout = StatusLayout.choose(available: 400, widths: StatusMeasure.widths(of: status, locale: Self.english))
+		#expect("\(layout)" == step)
+		let app = AppModel(
+			decisions: SnapshotTests.decliningDecisions, prompts: SnapshotTests.decliningPrompts,
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 400, height: Chrome.statusHeight),
+			styleMask: [.titled], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		let host = NSHostingView(
+			rootView: StatusBar(app: app, status: status, locale: Self.english)
+				.frame(width: 400, height: Chrome.statusHeight))
+		window.contentView = host
+		defer {
+			window.contentView = nil
+			window.close()
+		}
+		// As in `TabBarTests.theHostedBarExposesEachTabsLabelAndTheNewButton`: SwiftUI publishes its
+		// accessibility tree only for the enhanced interface, level by level on later passes.
+		let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+		NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+		defer { NSApplication.shared.accessibilitySetValue(false, forAttribute: enhanced) }
+		var spoken: [String] = []
+		for _ in 0..<25 {
+			host.layoutSubtreeIfNeeded()
+			spoken = Self.spokenStrings(under: host)
+			try? await Task.sleep(for: .milliseconds(20))
+		}
+		let n = { StatusPresentation.commafy($0, locale: Self.english) }
+		#expect(spoken.contains("Line \(n(status.line)), column \(n(status.column))"), "\(spoken)")
+		#expect(spoken.contains("End of line: Windows (CR LF)"), "\(spoken)")
+		#expect(spoken.contains("Encoding: \(status.encoding.displayName)"), "\(spoken)")
+		#expect(spoken.contains("Read-only"), "\(spoken)")
+		// The drawn short forms never reach VoiceOver.
+		#expect(!spoken.contains("CR LF"), "\(spoken)")
+		#expect(!spoken.contains { $0.contains(" : ") && !$0.hasPrefix("Encoding: ") }, "\(spoken)")
+	}
+
+	/// Every non-empty string the hosted tree hands VoiceOver, depth first: each element's label, value
+	/// and title. SwiftUI puts a `Text`'s label in its value and a `Menu`'s in its (attributed) title.
+	private static func spokenStrings(under root: Any) -> [String] {
+		var found: [String] = []
+		func visit(_ node: Any, depth: Int) {
+			guard depth < 40, let element = node as? NSObject,
+				element.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren))
+			else { return }
+			for key in ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"]
+			where element.responds(to: NSSelectorFromString(key)) {
+				switch element.value(forKey: key) {
+				case let text as String where !text.isEmpty: found.append(text)
+				case let text as NSAttributedString where text.length > 0: found.append(text.string)
+				default: break
+				}
+			}
+			for child in element.value(forKey: "accessibilityChildren") as? [Any] ?? [] {
+				visit(child, depth: depth + 1)
+			}
+		}
+		visit(root, depth: 0)
+		return found
 	}
 
 	/// The rendered bar, with the widest values, at half a point above and below every step and at the
@@ -282,7 +459,7 @@ struct StatusBarTests {
 	}
 
 	/// Where the first run of ink from the leading edge ends: the first blank stretch of at least 5 pt
-	/// after the leading ink, in points. Inside `Ln 12,345,678, Col 1,234,567` no gap is that wide.
+	/// after the leading ink, in points. Inside `1,234,567,890,123 : 1,234,567,890,123` no gap is that wide.
 	private static func firstGapAfterLeadingInk(of status: StatusLine, width: CGFloat) async throws -> CGFloat {
 		let host = await renderedHost(of: status, width: width)
 		let columns = try #require(inkColumns(of: host))

@@ -46,16 +46,28 @@ enum StatusPresentation {
 		value.formatted(.number.grouping(.automatic).locale(locale))
 	}
 
-	/// The element's text, or nil when it is not shown (no selection, not read-only).
-	static func text(_ element: StatusElement, of status: StatusLine, locale: Locale = .current) -> String? {
+	/// The element's text, or nil when it is not shown (no selection, not read-only). `short` is the
+	/// form the last give-way steps draw: `CR LF`, `LF` or `CR` for the end of line, and the caret as
+	/// `line : column` without its words. Other elements have no short form.
+	static func text(
+		_ element: StatusElement, of status: StatusLine, short: Bool = false, locale: Locale = .current
+	) -> String? {
 		let n = { commafy($0, locale: locale) }
 		return switch element {
 		case .language: status.languageName
+		case .lineColumn where short: "\(n(status.line)) : \(n(status.column))"
 		case .lineColumn: "Ln \(n(status.line)), Col \(n(status.column))"
 		case .selection: status.selection.map { "Sel \(n($0.characters)) | \(n($0.lines))" }
 		case .position: "Pos \(n(status.position))"
 		case .length: "Length \(n(status.length))"
 		case .lines: "Lines \(n(status.lineCount))"
+		case .eol where short:
+			switch status.eol {
+			case .windows: "CR LF"
+			case .macintosh: "CR"
+			case .unix: "LF"
+			case .unknown: status.eol.displayName
+			}
 		case .eol: status.eol.displayName
 		case .encoding: status.encoding.displayName
 		case .readOnly: status.isReadOnly ? "Read-Only" : nil
@@ -95,6 +107,10 @@ struct StatusWidths: Equatable {
 	var length: CGFloat
 	var lines: CGFloat
 	var eol: CGFloat
+	/// `CR LF`, `LF` or `CR`.
+	var shortEOL: CGFloat
+	/// `line : column` without the words.
+	var bareCaret: CGFloat
 	var encoding: CGFloat
 	/// The lock glyph, 4 pt and the words.
 	var readOnly: CGFloat
@@ -108,13 +124,15 @@ enum StatusMeasure {
 	static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
 	static func widths(of status: StatusLine, locale: Locale = .current) -> StatusWidths {
-		func width(_ element: StatusElement) -> CGFloat {
-			guard let text = StatusPresentation.text(element, of: status, locale: locale) else { return 0 }
+		func width(_ element: StatusElement, short: Bool = false) -> CGFloat {
+			guard let text = StatusPresentation.text(element, of: status, short: short, locale: locale)
+			else { return 0 }
 			return textWidth(text)
 		}
 		return StatusWidths(
 			language: width(.language), lineColumn: width(.lineColumn), selection: width(.selection),
 			position: width(.position), length: width(.length), lines: width(.lines), eol: width(.eol),
+			shortEOL: width(.eol, short: true), bareCaret: width(.lineColumn, short: true),
 			encoding: width(.encoding),
 			readOnly: status.isReadOnly ? lockWidth + 4 + width(.readOnly) : 0,
 			lock: status.isReadOnly ? lockWidth : 0)
@@ -135,18 +153,21 @@ enum StatusMeasure {
 
 /// The sets of fields the status bar can show, in the order they give way when the window narrows
 /// (docs/specs/ui-chrome/spec.md, slice 2c): all fields; without field 5 (length and lines); also
-/// without field 4 (position); also without the language; also without the selection; and last,
-/// with Read-Only as its lock glyph alone. `Ln, Col`, the end-of-line format, the encoding and
-/// Read-Only always show.
+/// without field 4 (position); also without the language; also without the selection; then with
+/// Read-Only as its lock glyph alone; then with the end of line short (`CR LF`); and last, with the
+/// caret bare (`1,000,001 : 1,000,001`). `Ln, Col`, the end-of-line format, the encoding and
+/// Read-Only always show; VoiceOver reads their full labels in every set (A4).
 enum StatusLayout: CaseIterable {
-	case all, withoutSize, withoutPosition, withoutLanguage, withoutSelection, lockOnly
+	case all, withoutSize, withoutPosition, withoutLanguage, withoutSelection, lockOnly, shortEOL, bareCaret
 
 	var showsSize: Bool { self == .all }
 	var showsPosition: Bool { self == .all || self == .withoutSize }
 	var showsLanguage: Bool { showsPosition || self == .withoutPosition }
-	var showsSelection: Bool { self != .withoutSelection && self != .lockOnly }
-	/// The last set draws Read-Only as its lock glyph alone; VoiceOver still reads "Read-only".
-	var showsReadOnlyText: Bool { self != .lockOnly }
+	var showsSelection: Bool { showsLanguage || self == .withoutLanguage }
+	/// From `lockOnly` on, Read-Only is its lock glyph alone; VoiceOver still reads "Read-only".
+	var showsReadOnlyText: Bool { showsSelection || self == .withoutSelection }
+	var showsShortEOL: Bool { self == .shortEOL || self == .bareCaret }
+	var showsBareCaret: Bool { self == .bareCaret }
 
 	/// The fields this set shows for a status, leading to trailing.
 	func fields(for status: StatusLine) -> [StatusField] {
@@ -161,10 +182,12 @@ enum StatusLayout: CaseIterable {
 	/// The width this set needs: the edge insets, the language and the flexible space's 14 pt minimum,
 	/// the trailing fields, 14 pt per separator, and 8 pt inside fields 3 and 5.
 	func requiredWidth(_ w: StatusWidths) -> CGFloat {
-		var trailing = [w.lineColumn + (showsSelection && w.selection > 0 ? 8 + w.selection : 0)]
+		var trailing = [
+			(showsBareCaret ? w.bareCaret : w.lineColumn) + (showsSelection && w.selection > 0 ? 8 + w.selection : 0)
+		]
 		if showsPosition { trailing.append(w.position) }
 		if showsSize { trailing.append(w.length + 8 + w.lines) }
-		trailing += [w.eol, w.encoding]
+		trailing += [showsShortEOL ? w.shortEOL : w.eol, w.encoding]
 		if w.readOnly > 0 { trailing.append(showsReadOnlyText ? w.readOnly : w.lock) }
 		let language = showsLanguage ? w.language + 14 : 0
 		return 2 * Chrome.edgeInset + language + trailing.reduce(0, +)
@@ -174,9 +197,10 @@ enum StatusLayout: CaseIterable {
 	static let separatorWidth: CGFloat = 14
 
 	/// The first set whose measured width fits; the last one when none does, whose encoding and then
-	/// end-of-line fields truncate.
+	/// end-of-line fields truncate. At 400 pt that fallback needs a line or column of 10 digits or more
+	/// (Indian grouping, Burmese digits) or of 11 or more (Western digits grouped in threes).
 	static func choose(available: CGFloat, widths: StatusWidths) -> StatusLayout {
-		allCases.first { $0.requiredWidth(widths) <= available } ?? .lockOnly
+		allCases.first { $0.requiredWidth(widths) <= available } ?? .bareCaret
 	}
 }
 
@@ -839,7 +863,7 @@ struct StatusBar: View {
 			element(.language, of: status)
 		case .caret:
 			HStack(spacing: 8) {
-				element(.lineColumn, of: status)
+				element(.lineColumn, of: status, short: layout.showsBareCaret)
 				if layout.showsSelection, status.selection != nil {
 					element(.selection, of: status)
 				}
@@ -856,7 +880,8 @@ struct StatusBar: View {
 			.fixedSize()
 		case .eol:
 			StatusMenu(
-				app: app, title: status.eol.displayName,
+				app: app,
+				title: StatusPresentation.text(.eol, of: status, short: layout.showsShortEOL, locale: locale) ?? "",
 				label: label(.eol, of: status), groups: [StatusMenus.eolItems(current: status.eol)])
 				.layoutPriority(2)
 		case .encoding:
@@ -879,8 +904,8 @@ struct StatusBar: View {
 		}
 	}
 
-	private func element(_ element: StatusElement, of status: StatusLine) -> some View {
-		Text(StatusPresentation.text(element, of: status, locale: locale) ?? "")
+	private func element(_ element: StatusElement, of status: StatusLine, short: Bool = false) -> some View {
+		Text(StatusPresentation.text(element, of: status, short: short, locale: locale) ?? "")
 			.accessibilityLabel(label(element, of: status))
 	}
 

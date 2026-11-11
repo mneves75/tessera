@@ -162,16 +162,19 @@ File: `Sources/Tessera/WorkspaceWindow.swift` (`StatusBar`), `Sources/Tessera/Te
   fixed thresholds the widest read-only selection needs over 608 pt and was clipped at 560 pt).
   The bar shows the first of these sets whose measured width fits the window: all fields; without
   field 5 (`Length`, `Lines`); also without field 4 (`Pos`); also without the language; also
-  without the `Sel` part of field 3; and last, with `Read-Only` shown as its lock glyph alone
+  without the `Sel` part of field 3; then with `Read-Only` shown as its lock glyph alone
   (independent verification of `bda4546`: without this step the encoding was truncated at the
-  400 pt minimum with the widest fixture values). `Ln, Col`, the end-of-line format, the encoding
+  400 pt minimum with the widest fixture values); then with the end of line short (`CR LF`); and
+  last with the caret bare (`1,000,001 : 1,000,001`) (A4, `a4-extreme-values.md`: 9-digit line and
+  column fit whole at 400 pt in every locale, 10-digit ones with Western digits grouped in threes).
+  `Ln, Col`, the end-of-line format, the encoding
   and the read-only mark always show. Nothing is clipped and nothing overlaps at any width down to the
   window's minimum; tests cover widths just above and below each step with the widest and the
   shortest values.
 - The window's content is at least 400 pt wide. With the lock glyph alone the always-shown
   fields fit there whole for the widest fixture values (a read-only UTF-16 LE BOM file with CR LF,
-  12,000 lines); only values wider still (seven-digit line numbers) truncate the encoding with an
-  ellipsis, then the end-of-line format, never `Ln, Col`. Two visible views still need 240 pt each.
+  12,000 lines); wider values take the two A4 short forms, and only values past the A4 bound
+  truncate the encoding with an ellipsis, then the end-of-line format, never `Ln, Col`. Two visible views still need 240 pt each.
 - Thousands separators follow the system locale, as Notepad++'s do: a pt-BR Mac shows `1.204`.
 - VoiceOver: each field is its own element with a full label ("Line 12, column 8"); the two
   menus are announced as pop-up buttons.

@@ -227,13 +227,26 @@ exact metrics are in [docs/specs/ui-chrome/spec.md](../specs/ui-chrome/spec.md).
   same two menus from those status bar fields on a double-click or a right-click
   (`NppNotification.cpp:982–1065`).
 - A narrow window drops fields by measured fit, least needed first: `Length`/`Lines`, `Pos`, the
-  language, then `Sel`, and last the words `Read-Only`, leaving its lock. Line and column,
+  language, `Sel`, then the words `Read-Only`, leaving its lock. Two short forms follow (A4,
+  `docs/specs/ui-chrome/a4-extreme-values.md`): the end-of-line field shows `CR LF`, `LF` or `CR`
+  instead of `Windows (CR LF)`, `Unix (LF)` or `Macintosh (CR)`, and last the caret drops its words
+  (`1,000,001 : 1,000,001`). The end-of-line menu's items keep their full names. Line and column,
   end-of-line format, encoding and the read-only mark always show.
-  Nothing is clipped. The window's content is at least 400 pt wide, the narrowest width at which
-  the always-shown fields fit.
-- To VoiceOver each field is its own element with a full label ("Line 12, column 8").
-- Tests: `StatusBarTests` (formatting, width rule, labels, the menus' items against the menu-bar
-  commands, refusal while the gate is held) and the `status-*` snapshots. Not proved: the menus'
+- Nothing is clipped up to the bound. The window's content is at least 400 pt wide. At 400 pt the
+  last set fits whole, read-only, with CR LF and the widest encoding name in `EncodingCatalog`
+  (`OEM 860 : Portuguese`), for 9-digit line and column in every locale (widest measured: my_MM,
+  393 pt) and for 10-digit ones with Western digits grouped in threes (en_US, pt_BR, de_CH: 397 pt;
+  fr_FR: 387 pt). A line or column is at most the document's length, so 10 digits need a document
+  of at least ~1 GB. Past the bound (10 digits in Indian grouping, 404 pt, or Burmese digits,
+  416 pt; 11 digits anywhere) the last set stays and the encoding, then the end-of-line menu,
+  truncate; the caret never does.
+- To VoiceOver each field is its own element with a full label ("Line 12, column 8",
+  "End of line: Windows (CR LF)") in every set, short forms included.
+- Tests: `StatusBarTests` (formatting, width rule, labels, the round-4 values and the 10-digit
+  target rendered whole at 400 pt, the 9-digit bound measured in seven locales and the 10-digit one
+  in three, the full labels in the short sets, truncation past the target,
+  the menus' items against the menu-bar commands, refusal while the gate is held) and the
+  `status-*` snapshots. Not proved: the menus'
   pop-up role as VoiceOver announces it.
 
 ### MAC-CHROME-4 — Editor surround (M4a, ui-chrome slice 2d)
