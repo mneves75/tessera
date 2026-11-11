@@ -75,7 +75,7 @@ struct PromptGateTests {
 				await whileShowing()
 				return []
 			},
-			save: { _ in
+			save: { _, _ in
 				log.saves += 1
 				return nil
 			})
@@ -287,6 +287,63 @@ struct PromptGateTests {
 		// Cancelled panels change nothing.
 		#expect(buffer.isDirty)
 		#expect(buffer.fileURL == first.standardizedFileURL)
+	}
+
+	/// X7: the save panel is a sheet on the workspace window when there is one, like every other
+	/// prompt. The panel is handed the window every other prompt uses (`promptWindow`) and may suspend
+	/// while it shows; Save As, Save a Copy As and Save on an untitled buffer keep the workspace's gate
+	/// for the whole time, and a cancel changes nothing.
+	///
+	/// No window is shown here: a visible window would become `promptWindow` for the app tests that run
+	/// at the same time, and their prompts would wait on real sheets. So `promptWindow` is nil and the
+	/// sheet branch of `AppPanels.system` is not run by this test.
+	@Test func theSavePanelIsHandedTheWindowAndOwnsTheWorkspaceWhileItShows() async throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write("one\n", to: "save-sheet.txt", in: directory)
+
+		let box = ModelBox()
+		var observed: [String] = []
+		var hosts: [NSWindow?] = []
+		let panels = AppPanels(
+			open: { _ in [] },
+			save: { [weak box] _, host in
+				hosts.append(host)
+				// The panel is up and waiting for the user.
+				await Task.yield()
+				guard let box, let workspace = box.workspace, let app = box.app else { return nil }
+				observed.append("asking=\(workspace.isAsking)")
+				observed.append("close=\(await workspace.closeActive())")
+				observed.append("save=\(await app.saveActive())")
+				observed.append("quit=\(app.beginQuit() == nil)")
+				return nil
+			})
+		let app = AppModel(
+			// The app's own decisions, so File > Save on an untitled buffer reaches the panel through
+			// `save(_:)` exactly as in the app.
+			decisions: nil, prompts: nil, panels: panels,
+			modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		box.app = app
+		box.workspace = workspace
+		let buffer = try #require(await workspace.open(url: url))
+		try workspace.pane(.main).editor.setText(Data("edited\n".utf8))
+		let host = app.promptWindow
+
+		#expect(await app.saveAsActive() == false)
+		await app.saveCopyAsActive()
+		let untitled = try await workspace.newDocument()
+		try workspace.pane(.main).editor.setText(Data("new text\n".utf8))
+		#expect(await app.saveActive() == false)
+
+		#expect(hosts.count == 3)
+		#expect(hosts.allSatisfy { $0 === host })
+		let refused = ["asking=true", "close=cancelled", "save=false", "quit=true"]
+		#expect(observed == refused + refused + refused)
+		#expect(!workspace.isAsking)
+		#expect(buffer.isDirty)
+		#expect(buffer.fileURL == url.standardizedFileURL)
+		#expect(untitled.isUntitled && untitled.isDirty)
 	}
 
 	// MARK: - External opens

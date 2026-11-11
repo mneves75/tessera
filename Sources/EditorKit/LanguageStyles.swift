@@ -111,19 +111,15 @@ public final class LanguageStyles {
 
 	// MARK: - session.xml
 
-	/// The name a session stores for a language, and back. T3 switches both to Notepad++'s Language
-	/// menu text (`getLangFromMenu`, Notepad_plus.cpp:7387-7404); until then a session stores the
-	/// short name, and a stored value is read as a short name first, a `langs.xml` name second, and as
-	/// plain text otherwise.
+	/// The name a session stores for a language, and back: Notepad++'s English Language menu text
+	/// (`getLangFromMenu`, Notepad_plus.cpp:7387-7404, and `getLangFromMenuName`, :7360). A stored
+	/// value no menu item has reads as plain text. Both appearances answer the same.
 	public func sessionName(forLanguage language: String) -> String {
-		shortName(forLanguage: language)
+		light.sessionName(forLanguage: language)
 	}
 
 	public func language(forSessionName name: String) -> String {
-		if let language = light.languageNames.first(where: { light.shortName(forLanguage: $0) == name }) {
-			return language
-		}
-		return light.languageNames.contains(name) ? name : Self.plainText
+		light.language(forSessionName: name)
 	}
 
 	/// The `langs.xml` name of plain text.

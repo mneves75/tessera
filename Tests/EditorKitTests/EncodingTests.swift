@@ -1290,7 +1290,8 @@ struct EncodingTests {
 
 		#expect(buffer.encoding.uniMode == .utf8NoBOM)
 		#expect(buffer.encoding.codePage == -1)
-		#expect(buffer.eol == .windows)
+		// `osdefault` is LF on macOS (ENC-EOL-1, X5).
+		#expect(buffer.eol == .unix)
 		#expect(buffer.text.isEmpty)
 		#expect(!buffer.isDirty)
 	}

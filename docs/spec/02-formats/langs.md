@@ -88,8 +88,24 @@ A language has four names, and they are not interchangeable:
 | Language menu text | `C++`, `None (Normal Text)` | the `lang` attribute of `session.xml` (`Notepad_plus::getLangFromMenu`, `Notepad_plus.cpp:7387–7404`, read back by `getLangFromMenuName`, `:7360`) |
 
 The menu text comes from `Notepad_plus.rc` through `NppParameters::langTypeToCommandID`
-(`Parameters.cpp:8548`). Ticket T3 of M4a extracts that mapping; until it lands Tessera's
-`session.xml` writes a name Notepad++ does not recognise for plain text.
+(`Parameters.cpp:8548-8805`). A stored text is read back by finding the menu item with exactly that
+text (`getLangFromMenuName`) and mapping its command to a language (`menuID2LangType`,
+`Notepad_plus.cpp:4153-4357`), as the main view's restore does (`NppIO.cpp:2573-2590`). Tessera
+extracts all three (M4a T3, `Sources/NppCore/editview/LanguageMenu.cpp`); the English menu texts
+are generated from the vendored `Notepad_plus.rc` by `tools/gen-language-menu.swift`. Until M7
+reads Notepad++'s translations, the menu is always the English one.
+
+Two languages do not round-trip, as in Notepad++: `javascript` (`L_JS_EMBEDDED`) shares the
+*JavaScript* item with `javascript.js` (`Parameters.cpp:8567-8569`) and reads back as
+`javascript.js`, and `searchResult` has no menu item (`Parameters.cpp:8791-8792`), so its text is
+empty and reads back as plain text.
+
+**LANG-SESSION-1 (Tessera deviation, data safety; decided in the T3 brief, 2026-11-11).** A stored `lang` that does not read back as the
+language it restored (a text no menu item has, a user-defined language's name, *User-Defined*)
+restores plain text, and the buffer keeps the stored text: the next session write stores it
+unchanged as long as the buffer's language has not changed since. Notepad++ would write *None
+(Normal Text)* instead; Tessera keeps the value so a session shared with Notepad++ loses nothing
+that Tessera cannot read yet.
 
 ## macOS adaptation
 

@@ -10,8 +10,9 @@ import AppKit
 struct AppPanels {
 	/// The files the Open panel returned, or none when it was cancelled.
 	var open: @MainActor (NSWindow?) async -> [URL]
-	/// The URL the Save As panel returned, or nil when it was cancelled.
-	var save: @MainActor (String) -> URL?
+	/// The URL the Save As panel returned, or nil when it was cancelled. It is a sheet on the window
+	/// when there is one, like every other prompt, and an application-modal panel only without one.
+	var save: @MainActor (String, NSWindow?) async -> URL?
 
 	static let system = AppPanels(
 		open: { window in
@@ -25,10 +26,16 @@ struct AppPanels {
 			}
 			return response == .OK ? panel.urls : []
 		},
-		save: { suggestedName in
+		save: { suggestedName, window in
 			let panel = NSSavePanel()
 			panel.nameFieldStringValue = suggestedName
 			panel.canCreateDirectories = true
-			return panel.runModal() == .OK ? panel.url : nil
+			guard let window else {
+				return panel.runModal() == .OK ? panel.url : nil
+			}
+			let response = await withCheckedContinuation { continuation in
+				panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+			}
+			return response == .OK ? panel.url : nil
 		})
 }

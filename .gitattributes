@@ -1,3 +1,7 @@
 # Notepad++'s model files are vendored byte-identical (upstream.lock): they keep their CR LF line
 # endings, so no end-of-line conversion and no whitespace check applies to them.
 Sources/NppCore/upstream/models/* -text -whitespace
+# Notepad++'s Language menu source and command numbers, the inputs of tools/gen-language-menu.swift,
+# vendored byte-identical (upstream.lock): CR LF and upstream's trailing blanks are kept.
+Sources/NppCore/upstream/Notepad_plus.rc -text -whitespace
+Sources/NppCore/upstream/menuCmdID.h -text -whitespace

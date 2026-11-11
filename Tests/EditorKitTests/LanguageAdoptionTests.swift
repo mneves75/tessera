@@ -142,22 +142,6 @@ struct LanguageAdoptionTests {
 		#expect(workspace.pane(.main).editor.style(at: 0) == 0)
 	}
 
-	/// T2's session names: the short name is written; a stored value is read as a short name, then as
-	/// a `langs.xml` name, else plain text. No two languages share a short name, so the round trip
-	/// is exact for every language.
-	@Test func sessionNamesRoundTripEveryLanguage() throws {
-		let styles = LanguageStyles.load(from: TestSupport.modelsDirectory)
-		#expect(styles.sessionName(forLanguage: "cpp") == "C++")
-		#expect(styles.sessionName(forLanguage: "normal") == "Normal text")
-		for language in styles.styles(for: .light).languageNames {
-			#expect(styles.language(forSessionName: styles.sessionName(forLanguage: language)) == language)
-		}
-		#expect(styles.language(forSessionName: "python") == "python")
-		#expect(styles.language(forSessionName: "Normal Text") == "normal")
-		#expect(styles.language(forSessionName: "No Such Language") == "normal")
-		#expect(styles.language(forSessionName: "") == "normal")
-	}
-
 	// MARK: - Appearance (STYLE-APPEAR-1)
 
 	/// Changing the appearance sets every shown view up again from the other styles file.

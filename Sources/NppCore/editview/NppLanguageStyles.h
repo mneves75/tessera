@@ -52,6 +52,14 @@ public:
 	/// The `_langNameInfoArray` row for a langs.xml name. False when the table has no such name.
 	static bool tableRow(const std::wstring& languageName, std::wstring* shortName, std::wstring* longName, std::string* lexerName);
 
+	/// The `lang` session.xml stores for a langs.xml name: the Language menu's text for it
+	/// (Notepad_plus::getLangFromMenu). A name the table does not know is plain text's.
+	std::wstring sessionName(const std::wstring& languageName);
+
+	/// The langs.xml name of the language a stored `lang` names: the menu item with exactly that text,
+	/// as the main view's restore reads it (NppIO.cpp:2573-2590). Plain text when no item has it.
+	std::wstring languageForSessionName(const std::wstring& sessionName);
+
 	/// The Default Style widget (styleID 32) as read: colours as 0xRRGGBB, -1 when absent.
 	struct DefaultStyle
 	{

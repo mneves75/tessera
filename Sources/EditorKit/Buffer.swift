@@ -158,6 +158,10 @@ public final class Buffer: Identifiable {
 
 	/// `Buffer::_isFileReadOnly`: the file's own attribute, from the last load or check.
 	public private(set) var isFileReadOnly = false
+	/// `Buffer::_isUserReadOnly`: the user's read-only toggle, kept apart from the file's attribute
+	/// (Buffer.h). Only a session sets it until the read-only command arrives (M5). The document is
+	/// read-only while either flag is set (`Buffer::isReadOnly`).
+	public private(set) var isUserReadOnly = false
 	/// `Buffer::_currentStatus`: regular, modified by another program, or deleted (VIEW-EXT-1).
 	public private(set) var fileStatus: BufferFileStatus = .regular
 	/// `Buffer::_timeStamp`: the file's last-write time this buffer is in sync with, in full
@@ -173,6 +177,10 @@ public final class Buffer: Identifiable {
 	/// The buffer's language by its `langs.xml` name ("cpp", "python", "normal"), which keys the
 	/// styles object (02-formats/langs.md, "Names of a language").
 	public private(set) var languageName: String
+	/// The `lang` a session stored that does not read back as this buffer's language (a value no
+	/// Language menu item has, or one from a user-defined language): it is written back unchanged
+	/// until the buffer's language changes, so a round trip through Tessera does not lose it (M4a T3).
+	public private(set) var unreadSessionLanguage: String?
 	/// `_hasLangBeenSetFromMenu` (Buffer.cpp:349): a picked language is never replaced by the file
 	/// name or content rules. A language restored from a session counts as picked (LANG-USER-1).
 	private var isLanguagePicked = false
@@ -272,7 +280,9 @@ public final class Buffer: Identifiable {
 	/// Notepad++'s new-document default (Parameters.h:499-500). ADR 0006 turns an ANSI default into
 	/// UTF-8, which is what a new document is here.
 	public static let newDocumentUniMode = UniMode.utf8NoBOM
-	public static let newDocumentEOL = EOLType.windows
+	/// `EolType::osdefault` (Parameters.h:498) is this system's line ending: CR LF in the Windows build
+	/// (NppConstants.h:175), LF on macOS (ENC-EOL-1). It also applies to a file with no line break.
+	public static let newDocumentEOL = EOLType.unix
 
 	public var isUntitled: Bool { fileURL == nil }
 
@@ -380,12 +390,12 @@ public final class Buffer: Identifiable {
 		}
 
 		// The load lifts a read-only flag for its duration and puts it back; the loaded file's own
-		// attribute is what applies afterwards. A failed load leaves both untouched.
+		// attribute is the file's flag afterwards, beside the user's. A failed load leaves both untouched.
 		try editor.loadDocument(loaded.documentBytes)
-		editor.isReadOnly = loaded.isReadOnly
+		isFileReadOnly = loaded.isReadOnly
+		applyReadOnly()
 		fileURL = url
 		name = url.lastPathComponent
-		isFileReadOnly = loaded.isReadOnly
 		fileStatus = .regular
 		let identity = store.fileProbe.identity(url)
 		diskModificationDate = identity.modificationDate
@@ -431,11 +441,12 @@ public final class Buffer: Identifiable {
 
 		fileURL = url
 		name = url.lastPathComponent
-		// The saved file's own attributes decide from now on (Buffer.cpp:1712, 1730-1731): Save As
-		// onto a writable file lifts a read-only state, and Save As onto a read-only file keeps it.
+		// The saved file's own attributes decide the file's flag from now on (Buffer.cpp:1712,
+		// 1730-1731): Save As onto a writable file lifts the file's read-only state, and Save As onto a
+		// read-only file keeps it. The user's flag is not touched (saveBuffer never sets it).
 		let identity = store.fileProbe.identity(url)
 		isFileReadOnly = identity.isReadOnly
-		editor.isReadOnly = identity.isReadOnly
+		applyReadOnly()
 		fileStatus = .regular
 		diskModificationDate = identity.modificationDate
 		sessionFileTime = identity.modificationTicks ?? 0
@@ -489,7 +500,7 @@ public final class Buffer: Identifiable {
 		if fileStatus == .deleted {
 			// The document has returned from its grave (Buffer.cpp:512-527).
 			isFileReadOnly = identity.isReadOnly
-			editor.isReadOnly = identity.isReadOnly
+			applyReadOnly()
 			fileStatus = .modified
 			diskModificationDate = identity.modificationDate
 			sessionFileTime = identity.modificationTicks ?? 0
@@ -501,7 +512,7 @@ public final class Buffer: Identifiable {
 		var statusChanged = false
 		if identity.isReadOnly != isFileReadOnly {
 			isFileReadOnly = identity.isReadOnly
-			editor.isReadOnly = identity.isReadOnly
+			applyReadOnly()
 			changed = true
 		}
 		// Only the last-write time is compared (Buffer.cpp:521-541), in FILETIME's 100 ns ticks when
@@ -694,11 +705,31 @@ public final class Buffer: Identifiable {
 		changeLanguage(to: name)
 	}
 
+	/// Restored from a session: the user's read-only flag (`userReadOnly`, Parameters.cpp:4874;
+	/// `setUserReadOnly`, NppIO.cpp:2610 and 2753, without the full-read-only modes of M7).
+	public func setUserReadOnly(_ isReadOnly: Bool) {
+		isUserReadOnly = isReadOnly
+		applyReadOnly()
+	}
+
+	/// SCI_SETREADONLY from both flags: `Buffer::isReadOnly` (Buffer.h:238), which
+	/// `ScintillaEditView::bufferUpdated` sends on every read-only change (ScintillaEditView.cpp:2478).
+	private func applyReadOnly() {
+		editor.isReadOnly = isFileReadOnly || isUserReadOnly
+	}
+
+	/// Restored from a session whose `lang` does not read back as the language it restored, or nil.
+	/// Set after `setLanguageName`, which clears it when the language changes.
+	public func setUnreadSessionLanguage(_ name: String?) {
+		unreadSessionLanguage = name
+	}
+
 	/// A new language for the document: every view showing it is set up again now, not on the next
 	/// tab switch (`BufferChangeLanguage`, ScintillaEditView::bufferUpdated, ScintillaEditView.cpp:2457-2461).
 	private func changeLanguage(to name: String) {
 		guard name != languageName else { return }
 		languageName = name
+		unreadSessionLanguage = nil
 		for pane in store.panes(showing: self) {
 			pane.languageDidChange(of: self)
 		}

@@ -46,9 +46,9 @@ order so files diff cleanly against Notepad++'s.
 | `activeIndex` | active tab of that view | |
 | `firstVisibleLine`, `xOffset`, `scrollWidth`, `wrapCount` | per-view scroll state | restored on the view, not the buffer |
 | `startPos`, `endPos`, `selMode`, `offset` | selection in **byte** positions; `selMode` is Scintilla's `SC_SEL_*` | |
-| `lang` | language **name** as in `langs.xml` (UDL name for UDLs) | |
+| `lang` | the Language menu's **text** for the language (`C++`, `Shell`, `None (Normal Text)`; `getLangFromMenu`, `Notepad_plus.cpp:7387–7404`), the UDL name for UDLs; not the `langs.xml` name | read back through the menu; an unknown value restores plain text and is kept ([langs.md](langs.md), "Names of a language", LANG-SESSION-1) |
 | `encoding` | code page, `-1` = none (UniMode is re-detected on load) | |
-| `userReadOnly` | written as `isUserReadOnly && !isMonitoring` | a file in tail -f mode does not persist as read-only |
+| `userReadOnly` | written as `isUserReadOnly && !isMonitoring` (`Parameters.cpp:4874`): the user's flag only, never the file's own read-only attribute | a file in tail -f mode does not persist as read-only; restore sets the user flag, and the file's flag still applies |
 | `filename` | full path, or the untitled name (`new 1`) | Windows paths kept verbatim when unresolvable ([windows-mapping.md](../windows-mapping.md)) |
 | `backupFilePath` | snapshot payload path, empty when clean | |
 | `originalFileLastModifTimestamp` / `…High` | FILETIME low/high 32 bits (100 ns since 1601-01-01 UTC) | converted to and from `Date`; fixture covers rounding |

@@ -359,11 +359,22 @@ NS_SWIFT_UI_ACTOR
 /// name ("C++", "Shell", "Normal text"; what the status bar shows, Notepad_plus.cpp:3025), its long
 /// name, and the Lexilla lexer it uses ("cpp", "bash", "null"). Nil for a name the table lacks.
 ///
-/// None of them is the name session.xml stores: that is the Language menu's text
-/// (Notepad_plus::getLangFromMenu, Notepad_plus.cpp:7387-7404), which comes from the localised menu.
+/// None of them is the name session.xml stores: that is the session name below.
 - (nullable NSString *)shortNameForLanguage:(NSString *)languageName;
 - (nullable NSString *)longNameForLanguage:(NSString *)languageName;
 - (nullable NSString *)lexerNameForLanguage:(NSString *)languageName;
+
+/// The `lang` session.xml stores for a language: the English Language menu's text for it
+/// (Notepad_plus::getLangFromMenu, Notepad_plus.cpp:7387-7404): "C++", "Shell", "None (Normal Text)".
+/// A name the table lacks is plain text's. Empty for `searchResult`, which has no menu item.
+- (NSString *)sessionNameForLanguage:(NSString *)languageName
+	NS_SWIFT_NAME(sessionName(forLanguage:));
+
+/// The language a stored `lang` names, by its `langs.xml` name: the menu item whose text is exactly
+/// `sessionName` (getLangFromMenuName, Notepad_plus.cpp:7360, then menuID2LangType, :4153), read as the
+/// main view's restore reads it (NppIO.cpp:2573-2590). "normal" when no item has that text.
+- (NSString *)languageForSessionName:(NSString *)sessionName
+	NS_SWIFT_NAME(language(forSessionName:));
 
 /// The *Default Style* widget (styleID 32) as the styles file writes it. Colours are 0xRRGGBB; -1 when
 /// the file has no such style or leaves the colour out. The face and size are the file's, before

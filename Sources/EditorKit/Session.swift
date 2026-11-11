@@ -450,7 +450,16 @@ public final class SessionController {
 	@discardableResult
 	public func snapshot(_ buffer: Buffer, of workspace: Workspace) throws -> SnapshotStore.Result {
 		guard settings.isSnapshotMode else { return .nothing }
-		let result = try snapshots.snapshot(buffer)
+		// A payload that cannot be written is reported like a session that cannot be: the hooks
+		// discard the throw, and a lost crash-recovery copy must not go unnoticed. The buffer stays
+		// changed since its last snapshot, so the next moment tries again.
+		let result: SnapshotStore.Result
+		do {
+			result = try snapshots.snapshot(buffer)
+		} catch {
+			reportError(error)
+			throw error
+		}
 		guard result.changedSession || needsSessionPersistence else { return result }
 		guard settings.writesSession else {
 			needsSessionPersistence = false
@@ -549,10 +558,13 @@ public final class SessionController {
 	private func entry(for buffer: Buffer, in view: EditorViewID, of workspace: Workspace) -> NPCSessionFile {
 		let entry = NPCSessionFile()
 		entry.fileName = buffer.fileURL?.path ?? buffer.name
-		entry.languageName = workspace.store.languageStyles.sessionName(forLanguage: buffer.languageName)
+		entry.languageName =
+			buffer.unreadSessionLanguage
+			?? workspace.store.languageStyles.sessionName(forLanguage: buffer.languageName)
 		entry.encoding = buffer.encoding.codePage
-		// `userReadOnly` is written as `isUserReadOnly && !isMonitoring` (Parameters.cpp:4874).
-		entry.isUserReadOnly = buffer.isReadOnly
+		// `userReadOnly` is written as `isUserReadOnly && !isMonitoring` (Parameters.cpp:4874): the user's
+		// flag alone, never the file's own read-only attribute.
+		entry.isUserReadOnly = buffer.isUserReadOnly
 		entry.isMonitoring = false
 		entry.isPinned = buffer.isPinned
 		entry.isRTL = buffer.isRTL
@@ -777,11 +789,16 @@ public final class SessionController {
 	private func apply(
 		_ entry: NPCSessionFile, to buffer: Buffer, in view: EditorViewID, of workspace: Workspace
 	) {
-		buffer.setLanguageName(workspace.store.languageStyles.language(forSessionName: entry.languageName))
+		let styles = workspace.store.languageStyles
+		let language = styles.language(forSessionName: entry.languageName)
+		buffer.setLanguageName(language)
+		// A value that does not read back as `language` is kept for the next write (M4a T3).
+		buffer.setUnreadSessionLanguage(
+			styles.sessionName(forLanguage: language) == entry.languageName ? nil : entry.languageName)
 		if entry.encoding != -1 {
 			buffer.adoptSessionCodePage(entry.encoding)
 		}
-		buffer.editor.isReadOnly = entry.isUserReadOnly
+		buffer.setUserReadOnly(entry.isUserReadOnly)
 		buffer.setTabState(isPinned: entry.isPinned, isRTL: entry.isRTL, colour: entry.individualTabColour)
 		buffer.setUntitledTabRenamed(entry.isUntitledTabRenamed)
 		buffer.setSessionFileTime(

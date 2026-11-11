@@ -3,7 +3,9 @@
 #include "NppLanguageStyles.h"
 
 #include "BufferLanguage.h"
+#include "LanguageMenu.h"
 #include "NppParameters.h"
+#include "menuCmdID.h"
 #include "ScintillaEditView.h"
 
 #include <pugixml.hpp>
@@ -116,6 +118,31 @@ bool NppLanguageStyles::tableRow(const std::wstring& languageName, std::wstring*
 	if (longName) *longName = row._longName;
 	if (lexerName) *lexerName = row._lexerID;
 	return true;
+}
+
+std::wstring NppLanguageStyles::sessionName(const std::wstring& languageName)
+{
+	std::lock_guard<std::recursive_mutex> guard(_lock);
+	NppParameters::Scope scope(*_params);
+	return LanguageMenu::getLangFromMenu(NppParameters::getLangIDFromStr(languageName.c_str()));
+}
+
+std::wstring NppLanguageStyles::languageForSessionName(const std::wstring& sessionName)
+{
+	std::lock_guard<std::recursive_mutex> guard(_lock);
+	NppParameters::Scope scope(*_params);
+	// NppIO.cpp:2573-2590, the main view's restore. An unknown text keeps L_TEXT; the hidden-language
+	// list it then searches (`_excludedLangList`) is config.xml's, which is M7, so it is empty. The
+	// User-Defined item keeps L_TEXT too (no user-defined language before M4). The external-lexer
+	// adjustment (:2589-2590) needs a command in the IDM_LANG_EXTERNAL range, which the generated menu
+	// has none of, so it is left out.
+	LangType langTypeToSet = L_TEXT;
+	const int id = LanguageMenu::getLangFromMenuName(sessionName.c_str());
+	if (id != 0 && id != IDM_LANG_USER)
+		langTypeToSet = LanguageMenu::menuID2LangType(id);
+	if (langTypeToSet < L_TEXT || langTypeToSet >= L_EXTERNAL)
+		langTypeToSet = L_TEXT;
+	return ScintillaEditView::_langNameInfoArray[langTypeToSet]._langName;
 }
 
 NppLanguageStyles::DefaultStyle NppLanguageStyles::defaultStyle() const

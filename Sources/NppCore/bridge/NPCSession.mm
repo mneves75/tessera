@@ -489,9 +489,6 @@ bool loadDocument(const std::string &path, pugi::xml_document &document, std::st
 	const double interval = date.timeIntervalSince1970;
 	if (!std::isfinite(interval)) {
 		if (error)
-			*error = sessionError(NPCSessionErrorFileTimeOutOfRange,
-				@"A date that is not finite has no FILETIME.");
-		if (error)
 			*error = sessionError(NPCSessionErrorNotFinite, @"A date that is not finite has no FILETIME.");
 		return 0;
 	}

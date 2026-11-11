@@ -9,6 +9,7 @@
  *   StyleArray::addStyler ........................ Parameters.cpp:5463-5530
  *   NppParameters::getLangIDFromStr .............. Parameters.cpp:5765-5787
  *   NppParameters::feedKeyWordsParameters ........ Parameters.cpp:5982-6034
+ *   NppParameters::langTypeToCommandID ........... Parameters.cpp:8548-8805
  *
  * The bodies are upstream's. Each change carries `// upstream Parameters.cpp:<line>: <what changed>`
  * immediately above it. The compat members (getInstance, Scope, isInFontList,
@@ -19,6 +20,7 @@
 
 #include "Common.h"  // compat: string2wstring, isInList
 #include "ScintillaEditView.h"
+#include "menuCmdID.h"  // the IDM_LANG_* commands langTypeToCommandID answers
 
 #include <array>
 #include <cstdlib>
@@ -340,6 +342,266 @@ void NppParameters::feedKeyWordsParameters(const NppXml::Element& element)
 			}
 		}
 	}
+}
+
+// Parameters.cpp:8548-8805
+int NppParameters::langTypeToCommandID(LangType lt) const
+{
+	int id;
+	switch (lt)
+	{
+		case L_C :
+			id = IDM_LANG_C; break;
+		case L_CPP :
+			id = IDM_LANG_CPP; break;
+		case L_JAVA :
+			id = IDM_LANG_JAVA;	break;
+		case L_CS :
+			id = IDM_LANG_CS; break;
+		case L_OBJC :
+			id = IDM_LANG_OBJC;	break;
+		case L_HTML :
+			id = IDM_LANG_HTML;	break;
+		case L_XML :
+			id = IDM_LANG_XML; break;
+		case L_JS_EMBEDDED :
+		case L_JAVASCRIPT:
+			id = IDM_LANG_JS; break;
+		case L_JSON:
+			id = IDM_LANG_JSON; break;
+		case L_JSON5:
+			id = IDM_LANG_JSON5; break;
+		case L_PHP :
+			id = IDM_LANG_PHP; break;
+		case L_ASP :
+			id = IDM_LANG_ASP; break;
+		case L_JSP :
+			id = IDM_LANG_JSP; break;
+		case L_CSS :
+			id = IDM_LANG_CSS; break;
+		case L_LUA :
+			id = IDM_LANG_LUA; break;
+		case L_PERL :
+			id = IDM_LANG_PERL; break;
+		case L_PYTHON :
+			id = IDM_LANG_PYTHON; break;
+		case L_BATCH :
+			id = IDM_LANG_BATCH; break;
+		case L_PASCAL :
+			id = IDM_LANG_PASCAL; break;
+		case L_MAKEFILE :
+			id = IDM_LANG_MAKEFILE;	break;
+		case L_INI :
+			id = IDM_LANG_INI; break;
+		case L_ASCII :
+			id = IDM_LANG_ASCII; break;
+		case L_RC :
+			id = IDM_LANG_RC; break;
+		case L_TEX :
+			id = IDM_LANG_TEX; break;
+		case L_FORTRAN :
+			id = IDM_LANG_FORTRAN; break;
+		case L_FORTRAN_77 :
+			id = IDM_LANG_FORTRAN_77; break;
+		case L_BASH :
+			id = IDM_LANG_BASH; break;
+		case L_FLASH :
+			id = IDM_LANG_FLASH; break;
+		case L_NSIS :
+			id = IDM_LANG_NSIS; break;
+		case L_USER :
+			id = IDM_LANG_USER; break;
+		case L_SQL :
+			id = IDM_LANG_SQL; break;
+		case L_MSSQL :
+			id = IDM_LANG_MSSQL; break;
+		case L_VB :
+			id = IDM_LANG_VB; break;
+		case L_TCL :
+			id = IDM_LANG_TCL; break;
+
+		case L_LISP :
+			id = IDM_LANG_LISP; break;
+		case L_SCHEME :
+			id = IDM_LANG_SCHEME; break;
+		case L_ASM :
+			id = IDM_LANG_ASM; break;
+		case L_DIFF :
+			id = IDM_LANG_DIFF; break;
+		case L_PROPS :
+			id = IDM_LANG_PROPS; break;
+		case L_PS :
+			id = IDM_LANG_PS; break;
+		case L_RUBY :
+			id = IDM_LANG_RUBY; break;
+		case L_SMALLTALK :
+			id = IDM_LANG_SMALLTALK; break;
+		case L_VHDL :
+			id = IDM_LANG_VHDL; break;
+
+		case L_ADA :
+			id = IDM_LANG_ADA; break;
+		case L_MATLAB :
+			id = IDM_LANG_MATLAB; break;
+
+		case L_HASKELL :
+			id = IDM_LANG_HASKELL; break;
+
+		case L_KIX :
+			id = IDM_LANG_KIX; break;
+		case L_AU3 :
+			id = IDM_LANG_AU3; break;
+		case L_VERILOG :
+			id = IDM_LANG_VERILOG; break;
+		case L_CAML :
+			id = IDM_LANG_CAML; break;
+
+		case L_INNO :
+			id = IDM_LANG_INNO; break;
+
+		case L_CMAKE :
+			id = IDM_LANG_CMAKE; break;
+
+		case L_YAML :
+			id = IDM_LANG_YAML; break;
+
+		case L_COBOL :
+			id = IDM_LANG_COBOL; break;
+
+		case L_D :
+			id = IDM_LANG_D; break;
+
+		case L_GUI4CLI :
+			id = IDM_LANG_GUI4CLI; break;
+
+		case L_POWERSHELL :
+			id = IDM_LANG_POWERSHELL; break;
+
+		case L_R :
+			id = IDM_LANG_R; break;
+
+		case L_COFFEESCRIPT :
+			id = IDM_LANG_COFFEESCRIPT; break;
+
+		case L_BAANC:
+			id = IDM_LANG_BAANC; break;
+
+		case L_SREC :
+			id = IDM_LANG_SREC; break;
+
+		case L_IHEX :
+			id = IDM_LANG_IHEX; break;
+
+		case L_TEHEX :
+			id = IDM_LANG_TEHEX; break;
+
+		case L_SWIFT:
+			id = IDM_LANG_SWIFT; break;
+
+		case L_ASN1 :
+			id = IDM_LANG_ASN1; break;
+
+        case L_AVS :
+			id = IDM_LANG_AVS; break;
+
+		case L_BLITZBASIC :
+			id = IDM_LANG_BLITZBASIC; break;
+
+		case L_PUREBASIC :
+			id = IDM_LANG_PUREBASIC; break;
+
+		case L_FREEBASIC :
+			id = IDM_LANG_FREEBASIC; break;
+
+		case L_CSOUND :
+			id = IDM_LANG_CSOUND; break;
+
+		case L_ERLANG :
+			id = IDM_LANG_ERLANG; break;
+
+		case L_ESCRIPT :
+			id = IDM_LANG_ESCRIPT; break;
+
+		case L_FORTH :
+			id = IDM_LANG_FORTH; break;
+
+		case L_LATEX :
+			id = IDM_LANG_LATEX; break;
+
+		case L_MMIXAL :
+			id = IDM_LANG_MMIXAL; break;
+
+		case L_NIM :
+			id = IDM_LANG_NIM; break;
+
+		case L_NNCRONTAB :
+			id = IDM_LANG_NNCRONTAB; break;
+
+		case L_OSCRIPT :
+			id = IDM_LANG_OSCRIPT; break;
+
+		case L_REBOL :
+			id = IDM_LANG_REBOL; break;
+
+		case L_REGISTRY :
+			id = IDM_LANG_REGISTRY; break;
+
+		case L_RUST :
+			id = IDM_LANG_RUST; break;
+
+		case L_SPICE :
+			id = IDM_LANG_SPICE; break;
+
+		case L_TXT2TAGS :
+			id = IDM_LANG_TXT2TAGS; break;
+
+		case L_VISUALPROLOG:
+			id = IDM_LANG_VISUALPROLOG; break;
+
+		case L_TYPESCRIPT:
+			id = IDM_LANG_TYPESCRIPT; break;
+
+		case L_GDSCRIPT:
+			id = IDM_LANG_GDSCRIPT; break;
+
+		case L_HOLLYWOOD:
+			id = IDM_LANG_HOLLYWOOD; break;
+
+		case L_GOLANG:
+			id = IDM_LANG_GOLANG; break;
+
+		case L_RAKU:
+			id = IDM_LANG_RAKU; break;
+
+		case L_TOML:
+			id = IDM_LANG_TOML; break;
+
+		case L_SAS:
+			id = IDM_LANG_SAS; break;
+
+		case L_ERRORLIST:
+			id = IDM_LANG_ERRORLIST; break;
+
+		case L_ESCSEQ:
+			id = IDM_LANG_ESCSEQ; break;
+
+		case L_STTXT:
+			id = IDM_LANG_STTXT; break;
+
+		case L_SEARCHRESULT :
+			id = -1;	break;
+
+		case L_TEXT :
+			id = IDM_LANG_TEXT;	break;
+
+
+		default :
+			if (lt >= L_EXTERNAL && lt < L_END)
+				id = lt - L_EXTERNAL + IDM_LANG_EXTERNAL;
+			else
+				id = IDM_LANG_TEXT;
+	}
+	return id;
 }
 
 // MARK: - Compat members

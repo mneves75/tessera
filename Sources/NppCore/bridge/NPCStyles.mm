@@ -217,6 +217,24 @@ private:
 	}
 }
 
+- (NSString *)sessionNameForLanguage:(NSString *)languageName
+{
+	try {
+		return stringFromWString(_styles->sessionName(wstringFromNSString(languageName)));
+	} catch (...) {
+		return @"None (Normal Text)";
+	}
+}
+
+- (NSString *)languageForSessionName:(NSString *)sessionName
+{
+	try {
+		return stringFromWString(_styles->languageForSessionName(wstringFromNSString(sessionName)));
+	} catch (...) {
+		return @"normal";
+	}
+}
+
 /// Runs `body` with a host over `view`, and reports a lexer the view could not create or a C++
 /// exception as an error.
 - (BOOL)withView:(id<NPCScintillaMessaging>)view

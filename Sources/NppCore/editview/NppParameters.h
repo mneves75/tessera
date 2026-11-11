@@ -8,6 +8,7 @@
  *   - `ScintillaViewParams` and the `NppGUI` fields those functions read, at Notepad++'s defaults
  *     (NppStyleTypes.h names each source line);
  *   - the accessors those functions call, copied as written (Parameters.h:1445-1466, 1512-1533);
+ *   - `langTypeToCommandID` (Parameters.h:1680), which maps a language to its Language menu command;
  *   - the reader members, whose bodies are in NppParameters.cpp.
  *
  * Two Win32 or singleton accesses change, each marked where it stands:
@@ -109,6 +110,9 @@ public:
 
 	// Parameters.h:1547
 	int getExternalLangIndexFromName(const wchar_t *externalLangName) const;
+
+	// Parameters.h:1680
+	int langTypeToCommandID(LangType lt) const;
 
 	// Parameters.h:2032, 2040
 	void feedKeyWordsParameters(const NppXml::Element& element);

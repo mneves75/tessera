@@ -99,6 +99,11 @@ converted UTF-8 bytes for Unicode files and on raw bytes for code-page files. Mi
 bytes; Edit > EOL Conversion rewrites all of them. The buffer's EOL type is also Scintilla's EOL mode
 (`SCI_SETEOLMODE`), so Enter inserts that break: set on creation, load, reload and conversion.
 
+The New Document default is `EolType::osdefault` (`Parameters.h:498`): "this system's line ending",
+which Notepad++'s Windows build defines as `windows` (`NppConstants.h:175`). On macOS it is **Unix
+(LF)** (owner decision, 2026-11-10; `windows-mapping.md`). It applies to a new document and to a
+loaded file with no line break at all; a file that has a break keeps the one it has.
+
 ## Save (ENC-SAVE-1)
 
 `FileManager::saveBuffer` (`Buffer.cpp:1510–1746`) writes with `Utf8_16_Write` in the buffer's

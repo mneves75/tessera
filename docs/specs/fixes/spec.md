@@ -1,6 +1,6 @@
 # Fixes found by the 2026-11-10 audit
 
-Status: specified 2026-11-10; not started. Each fix is test-first: the test is written, seen
+Status: X1–X5 and X7 applied on 2026-11-11; X6 not applied (see its section). Each fix is test-first: the test is written, seen
 failing on the current code for the stated reason, and only then is the code changed. A fix whose
 test cannot be made to fail is not applied; it goes back to the review list with what was tried.
 A defect that survives two fixes stops the work with a failure report.
@@ -67,18 +67,26 @@ Fix: `newDocumentEOL` is `.unix`. It also applies where a loaded file has no lin
 a one-line file with no line break loads as `.unix`. Tests that pin `.windows` for a new or
 break-less document move to `.unix`; tests about files that contain CR LF do not change.
 
-## X6 — Snapshot payloads are written durably
+## X6 — Snapshot payloads are written durably (not applied)
 
-`SnapshotStore.writeAtomically` (`Sources/EditorKit/Session.swift:386–402`) writes with
-`Data.write(options: .atomic)`, which does not `fsync`; `DocumentIO`'s writer does
-(`DocumentIO.swift:220–301`). A crash-recovery payload must survive power loss.
+`SnapshotStore.writeAtomically` (`Sources/EditorKit/Session.swift`) writes with
+`Data.write(options: .atomic)`, which does not `fsync`; `DocumentIO`'s writer does. A
+crash-recovery payload should survive power loss.
 
-Fix: payload writes go through `DocumentIO`'s atomic writer and the second writer is deleted.
-Test: the existing payload tests keep passing through the shared writer, plus one that fails on
-the old code — a payload written over a symbolic link planted at the temporary name does not
-follow it, or, if the old code already resists that, a test that the payload's file mode is the
-shared writer's (0600). The report says which property the test pins and that `fsync` itself is
-not observable from a test.
+Not applied on 2026-11-11, under this spec's own rule: no test could be made to fail on the
+current code.
+
+- The payload's mode is already 0600 after a first write and after a rewrite.
+- A link cannot be planted at the temporary name: it is a random UUID.
+- A link planted at the payload name is refused by the current writer. `DocumentIO`'s writer
+  resolves links on purpose (a document saved through a symbolic link must reach its target), so
+  routing payloads through it, as this section first proposed, would follow that link and
+  overwrite its target. The proposed fix was wrong.
+- `fsync` itself is not observable from a test.
+
+It stays on the owner's review list: the remaining gap is durability only, and closing it means
+adding an `fsync` to the payload writer on trust, without a test that can fail. It belongs with
+the M2b correction, which owns `Session.swift`.
 
 ## X7 — The save panel is a sheet when there is a window
 

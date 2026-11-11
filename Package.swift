@@ -93,6 +93,9 @@ let package = Package(
 				"upstream/models/langs.model.xml",
 				"upstream/models/stylers.model.xml",
 				"upstream/models/DarkModeDefault.xml",
+				// Notepad++'s resource script, vendored byte-identical as the input of
+				// tools/gen-language-menu.swift (M4a T3); the generated LanguageMenuStrings.h is the build input.
+				"upstream/Notepad_plus.rc",
 			],
 			sources: ["upstream", "compat", "bridge", "session", "editview"],
 			publicHeadersPath: "include",

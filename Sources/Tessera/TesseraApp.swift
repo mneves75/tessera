@@ -181,7 +181,7 @@ final class AppModel: ObservableObject {
 	func saveCopyAsActive() async {
 		guard let workspace, !workspace.isAsking, let buffer = workspace.activeBuffer else { return }
 		await workspace.withPromptGate {
-			guard let url = panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name) else {
+			guard let url = await panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name, promptWindow) else {
 				return
 			}
 			do {
@@ -382,7 +382,7 @@ final class AppModel: ObservableObject {
 	}
 
 	func saveAs(_ buffer: Buffer) async -> Bool {
-		guard let url = panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name) else {
+		guard let url = await panels.save(buffer.fileURL?.lastPathComponent ?? buffer.name, promptWindow) else {
 			return false
 		}
 		// Save As onto a path another buffer already holds is refused, and that buffer is activated

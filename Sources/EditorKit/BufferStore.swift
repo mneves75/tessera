@@ -367,7 +367,9 @@ public final class BufferStore {
 
 	private func attachScratch(to buffer: Buffer) {
 		guard scratchBuffer !== buffer else { return }
-		scratch.attach(buffer.document)
+		// A released document is refused and the view keeps the one it showed (Editor.attach), so the
+		// owner stays the buffer of that document.
+		guard scratch.attach(buffer.document) else { return }
 		scratch.documentOwner = buffer
 		scratchBuffer = buffer
 	}
