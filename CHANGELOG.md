@@ -4,6 +4,21 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.2.2 — unreleased
+
+### Fixed
+
+- A question raised while an error alert was open, such as *Keep this file in editor?* after the
+  file disappeared, was shown on top of that alert. Dismissing the alert destroyed the question
+  without an answer, and the workspace then refused New, Close, Save and Quit until Force Quit, which
+  lost the kept text. Questions are now sheets on the window and wait behind an open alert.
+- *Keep this file in editor?* closes the file only when **No** is clicked. Ended any other way, it
+  keeps the file.
+- New, from the File menu or the tab bar, no longer stacks an "Another question is still open"
+  alert over an open question. It is refused silently, as Close is.
+
+These rules are in VIEW-EXT-1 ([docs/spec/03-editing.md](docs/spec/03-editing.md)).
+
 ## 0.2.1 — 2026-11-12
 
 ### Security

@@ -1,4 +1,4 @@
-# Progress — Tessera 0.2.1
+# Progress — Tessera 0.2.2 (candidate)
 
 Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
 `docs/verification/2026-11-11-ui-m4a-fixes.md`. Security gate records:
@@ -48,6 +48,14 @@ Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). C
 - [x] Security gate on `7c066a7`: WAIVED (acceptance PASS, Claude Fable 5.2); waivers renewed for
       0.2.1, SEC-16 re-signed; F6 disproved on local volumes, F7 disproved
 - [x] `main` and tag `v0.2.1` at `7c066a7`; installed build 99 (built from the gated tree)
+
+- [x] A10 investigation: round 6's closure not reproduced (12 tries of mine by AXPress and real
+      keys, after round 6's own 5), but a
+      deterministic prompt-gate defect found: a question hosted on an error alert was destroyed
+      with it and the gate stayed held (New, Close, Save, Quit refused). Fixed test-first in
+      `ef086c0` with the Keep question's fail-safe mapping and a silent New; live re-check passed
+- [ ] 0.2.2: verification round 8 (K10 against the corrected ticket plus the new rules), security
+      gate, owner renewal of the waivers and SEC-16 for 0.2.2, tag, install
 
 ## Next
 

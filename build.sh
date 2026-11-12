@@ -64,7 +64,7 @@ cd "$repo"
 swift build -c "$configuration" --scratch-path "$scratch"
 binary="$(swift build -c "$configuration" --scratch-path "$scratch" --show-bin-path)/Tessera"
 
-short_version="0.2.1"
+short_version="0.2.2"
 build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
 
 # Assemble and sign the new bundle beside the destination and move it into place only when every

@@ -140,6 +140,21 @@ Reaction (`Notepad_plus::notifyBufferChanged`, `Notepad_plus.cpp:6808–6935`):
   prompt.
 - Tessera's dialog strings replace "Notepad++" with the product name.
 
+macOS-only rules for these questions. Notepad++'s questions are application-modal message boxes,
+so none of this has an upstream line. Tessera shows them as sheets (2026-11-12, found while
+investigating verification round 6's A10 event):
+
+- Every question is a sheet on the workspace window, never on a sheet already shown on it, such as
+  an error alert. A question hosted on an alert was destroyed with that alert without an answer.
+  The prompt gate then stayed held, so New, Close, Save and Quit were all refused until Force Quit.
+  Raised while an alert is open, the question waits behind the alert and shows when the alert is
+  dismissed.
+- *Keep this file in editor?* closes the buffer only for its **No** button. Ended any other way,
+  for example by its window closing, it keeps the file, as it does when there is no window to ask
+  on. Its No is the answer that loses text.
+- New (File > New, and the tab bar's button and double-click) is refused silently while a question
+  owns the workspace, as Close is. No "busy" alert is stacked over the question.
+
 Tessera safety addition (hardening K1, K7, K7.1 and K7.2; Notepad++ has no equivalent and rewrites
 whatever the path names at save time): Save stays bound to the file that was opened.
 
