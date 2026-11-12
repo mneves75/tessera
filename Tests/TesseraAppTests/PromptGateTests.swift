@@ -809,26 +809,57 @@ struct PromptGateTests {
 		#expect(workspace.store.buffers.count == before + 1)
 	}
 
-	/// A question is a sheet on the top-level window even when the key window is an alert shown as a
-	/// sheet on it. Hosted on that alert, the question would be destroyed with it, its answer would
-	/// never arrive and the gate would stay held: nothing could be closed, saved or quit (VIEW-EXT-1).
-	@Test func aQuestionIsHostedByTheTopLevelWindowNotByASheetOnIt() throws {
-		let window = NSWindow(
-			contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
-			backing: .buffered, defer: false)
-		window.isReleasedWhenClosed = false
-		let alert = NSWindow(
-			contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
-			backing: .buffered, defer: false)
-		alert.isReleasedWhenClosed = false
-		window.beginSheet(alert)
-		defer {
-			window.endSheet(alert)
-			window.close()
+	/// A question is a sheet on the visible workspace window, whatever is key: an error alert shown
+	/// as a sheet on it, or another window such as the About panel. Hosted on either, the question
+	/// would be destroyed with it, its answer would never arrive and the gate would stay held:
+	/// nothing could be closed, saved or quit (VIEW-EXT-1). Without a workspace window it is the
+	/// top-level window under the key window's sheets.
+	///
+	/// The windows are ordered in, transparent, and closed again in the same main-actor turn (no
+	/// await), so no other test can see one as its `promptWindow`.
+	@Test func aQuestionIsHostedByTheWorkspaceWindowNotByWhateverIsKey() throws {
+		func makeWindow(_ width: CGFloat) -> NSWindow {
+			let window = NSWindow(
+				contentRect: NSRect(x: 0, y: 0, width: width, height: 100), styleMask: [.titled],
+				backing: .buffered, defer: false)
+			window.isReleasedWhenClosed = false
+			window.alphaValue = 0
+			return window
 		}
+		let workspace = makeWindow(400)
+		workspace.identifier = SheetHost.workspaceWindowID
+		let about = makeWindow(300)
+		let alert = makeWindow(200)
+		let other = makeWindow(350)
+		let otherAlert = makeWindow(150)
+		workspace.orderBack(nil)
+		about.orderBack(nil)
+		workspace.beginSheet(alert)
+		other.beginSheet(otherAlert)
+		defer {
+			workspace.endSheet(alert)
+			other.endSheet(otherAlert)
+			for window in [workspace, about, alert, other, otherAlert] {
+				window.close()
+			}
+		}
+		try #require(workspace.isVisible && alert.sheetParent === workspace)
 
-		try #require(alert.sheetParent === window)
-		#expect(AppModel.sheetHost(for: alert) === window)
-		#expect(AppModel.sheetHost(for: window) === window)
+		let windows = [about, alert, workspace]
+		#expect(SheetHost.choose(windows: windows, key: about, main: about) === workspace)
+		#expect(SheetHost.choose(windows: windows, key: alert, main: workspace) === workspace)
+		#expect(SheetHost.choose(windows: [otherAlert, other], key: otherAlert, main: nil) === other)
+		#expect(SheetHost.choose(windows: [], key: nil, main: nil) == nil)
+	}
+
+	/// A prompt waits until the window shows no sheet before it begins its own: an Open or Save panel
+	/// begun over an alert never appears and never answers (VIEW-EXT-1).
+	@Test func aPromptWaitsUntilTheWindowShowsNoOtherSheet() async {
+		var checks = 0
+		await SheetHost.waitUntilFree {
+			checks += 1
+			return checks < 4
+		}
+		#expect(checks == 4)
 	}
 }

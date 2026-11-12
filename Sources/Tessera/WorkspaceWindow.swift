@@ -1017,7 +1017,7 @@ private struct WindowConfigurator: NSViewRepresentable {
 		// Tessera restores its own workspace (M2b), never AppKit's copy of this window.
 		window.isRestorable = false
 		apply(coordinator.state, to: window)
-		window.identifier = NSUserInterfaceItemIdentifier("tessera-workspace")
+		window.identifier = SheetHost.workspaceWindowID
 		// Closing the workspace window quits, as closing Notepad++'s window exits it.
 		if let closeButton = window.standardWindowButton(.closeButton) {
 			closeButton.target = coordinator.closeHandler

@@ -490,7 +490,8 @@ final class AppModel: ObservableObject {
 	}
 
 	private func sheet(_ alert: NSAlert, on window: NSWindow) async -> NSApplication.ModalResponse {
-		await withCheckedContinuation { continuation in
+		await SheetHost.waitUntilFree(window)
+		return await withCheckedContinuation { continuation in
 			alert.beginSheetModal(for: window) { response in
 				continuation.resume(returning: response)
 			}
@@ -499,19 +500,7 @@ final class AppModel: ObservableObject {
 
 	/// The workspace window, so a prompt always has a sheet host even when the app is not active.
 	var promptWindow: NSWindow? {
-		(NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible })
-			.map(Self.sheetHost(for:))
-	}
-
-	/// The top-level window under `window`'s chain of sheets. While an alert is shown, it is the key
-	/// window; a question hosted on it would be destroyed with it, without an answer, and the gate
-	/// would stay held. On the top-level window, AppKit queues the question behind the alert.
-	static func sheetHost(for window: NSWindow) -> NSWindow {
-		var host = window
-		while let parent = host.sheetParent {
-			host = parent
-		}
-		return host
+		SheetHost.choose(windows: NSApp.windows, key: NSApp.keyWindow, main: NSApp.mainWindow)
 	}
 
 	/// File > New, or a new document in one view from its tab bar's "+" button or a double-click on its

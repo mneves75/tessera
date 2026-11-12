@@ -11,7 +11,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 - A question raised while an error alert was open, such as *Keep this file in editor?* after the
   file disappeared, was shown on top of that alert. Dismissing the alert destroyed the question
   without an answer, and the workspace then refused New, Close, Save and Quit until Force Quit, which
-  lost the kept text. Questions are now sheets on the window and wait behind an open alert.
+  lost the kept text. Questions and the Open and Save panels are now sheets on the workspace
+  window, and each waits until no other sheet is open there.
 - *Keep this file in editor?* closes the file only when **No** is clicked. Ended any other way, it
   keeps the file.
 - New, from the File menu or the tab bar, no longer stacks an "Another question is still open"

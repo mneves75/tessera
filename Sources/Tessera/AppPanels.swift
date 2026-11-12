@@ -21,6 +21,7 @@ struct AppPanels {
 			panel.allowsMultipleSelection = true
 			panel.canChooseDirectories = false
 			panel.canChooseFiles = true
+			await SheetHost.waitUntilFree(window)
 			let response = await withCheckedContinuation { continuation in
 				panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
 			}
@@ -40,6 +41,7 @@ struct AppPanels {
 			let response: NSApplication.ModalResponse
 			switch PanelPresentation(window: window) {
 			case .sheet(let host):
+				await SheetHost.waitUntilFree(host)
 				response = await withCheckedContinuation { continuation in
 					panel.beginSheetModal(for: host) { continuation.resume(returning: $0) }
 				}
@@ -47,6 +49,39 @@ struct AppPanels {
 				response = panel.runModal()
 			}
 			return response == .OK ? panel.url : nil
+		}
+	}
+}
+
+/// Where and when a prompt's sheet is shown (VIEW-EXT-1, macOS-only rules).
+@MainActor
+enum SheetHost {
+	static let workspaceWindowID = NSUserInterfaceItemIdentifier("tessera-workspace")
+
+	/// The visible workspace window; without one, the top-level window under the key window's chain
+	/// of sheets. A sheet hosted on another sheet (an error alert) or on another window (the About
+	/// panel) was destroyed with it, without an answer, and the prompt gate stayed held.
+	static func choose(windows: [NSWindow], key: NSWindow?, main: NSWindow?) -> NSWindow? {
+		if let workspace = windows.first(where: { $0.identifier == workspaceWindowID && $0.isVisible }) {
+			return workspace
+		}
+		guard var host = key ?? main ?? windows.first(where: { $0.isVisible }) else { return nil }
+		while let parent = host.sheetParent {
+			host = parent
+		}
+		return host
+	}
+
+	/// Returns once `window` shows no sheet. AppKit queues an alert begun on a window that already
+	/// shows one, but an Open or Save panel begun so never appears and never calls back, which would
+	/// hold the gate for good; so no prompt relies on the queue.
+	static func waitUntilFree(_ window: NSWindow) async {
+		await waitUntilFree { window.attachedSheet != nil }
+	}
+
+	static func waitUntilFree(_ hasSheet: () -> Bool) async {
+		while hasSheet() {
+			try? await Task.sleep(for: .milliseconds(50))
 		}
 	}
 }

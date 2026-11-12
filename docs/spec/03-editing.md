@@ -144,11 +144,16 @@ macOS-only rules for these questions. Notepad++'s questions are application-moda
 so none of this has an upstream line. Tessera shows them as sheets (2026-11-12, found while
 investigating verification round 6's A10 event):
 
-- Every question is a sheet on the workspace window, never on a sheet already shown on it, such as
-  an error alert. A question hosted on an alert was destroyed with that alert without an answer.
-  The prompt gate then stayed held, so New, Close, Save and Quit were all refused until Force Quit.
-  Raised while an alert is open, the question waits behind the alert and shows when the alert is
-  dismissed.
+- Every question and every Open or Save panel is a sheet on the visible workspace window. It is
+  never shown on a sheet already open there, such as an error alert, nor on another key window,
+  such as the About panel. Without a visible workspace window, its host is the top-level window
+  under the key window's sheets. A question hosted on an alert was destroyed with that alert
+  without an answer. The prompt gate then stayed held, so New, Close, Save and Quit were all
+  refused until Force Quit.
+- A prompt begins only once its window shows no other sheet; until then it waits. AppKit queues an
+  alert behind an open sheet, but an Open or Save panel begun that way never appears and never
+  answers, so no prompt relies on the queue. An error alert is not a prompt and is shown at once,
+  even over a question.
 - *Keep this file in editor?* closes the buffer only for its **No** button. Ended any other way,
   for example by its window closing, it keeps the file, as it does when there is no window to ask
   on. Its No is the answer that loses text.
