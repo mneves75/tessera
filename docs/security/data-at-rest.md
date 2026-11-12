@@ -2,17 +2,18 @@
 
 ## What Tessera stores
 
-- **The user's own documents**, at the paths the user chooses, normally keeping the original
-  file's permissions. Two open Medium findings are exceptions: a save that has to recreate the
-  file drops its ACL (G1), and a mode changed after the file was loaded is replaced by the mode
-  read at load (G2). A new file is created as 0666 narrowed by the umask, as any program creates
-  one.
-- **A staging folder per save** (`.tessera-<uuid>`, 0700, holding one 0600 file), next to the
+- **The user's own documents**, at the paths the user chooses. A save that replaces a file keeps
+  its permission bits, ACL and extended attributes, and its group where the user belongs to it
+  (otherwise only the owner's bits stay). A file that disappeared while open and is
+  saved again comes back owner-only: the owner's bits of its last mode, no ACL (0.2.1, hardening
+  K9). A new file is created as 0666 narrowed by the umask, as any program creates one.
+- **A staging folder per save** (`.tessera-<uuid>`, 0700, holding one file: 0600, or 0666
+  narrowed by the umask for a new document), next to the
   document. It is removed at the end of every save. If a save had to set a file aside, the
   folder is kept and the error names it.
 - **macOS's preferences file** for the app (0600, managed by the system).
-- **Snapshots of unsaved edits:** a 0700 folder of 0600 files (MAC-REST-1). The 0.2.0 app does
-  not write them yet.
+- **Snapshots of unsaved edits:** a 0700 folder of 0600 files (MAC-REST-1). The app does not
+  write them yet.
 
 ## In transit
 

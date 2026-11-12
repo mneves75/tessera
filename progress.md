@@ -1,4 +1,4 @@
-# Progress — Tessera 0.2.0
+# Progress — Tessera 0.2.1
 
 Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
 `docs/verification/2026-11-11-ui-m4a-fixes.md`. Security gate records:
@@ -40,10 +40,13 @@ Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.js
       SEC-12/17/20/21)
 - [x] `main` and tag `v0.2.0` at `cdcedfb`; `spec/v8.9.9` deleted; installed build 90 (ad hoc)
 
+- [x] K9 (`095a8cb`): a kept deletion is recreated owner-only; fixes G1 and G2
+
 ## Next
 
-- [ ] Save writer follow-ups: G1 (keep the ACL on a recreated file) and G2 (don't overwrite a
-      mode changed after load), both Medium
+- [ ] 0.2.1: `tests.json` from `./init.sh --app --fuzz 60`, security gate on the exact tree,
+      verification round 6 (K9, the dark appearance live, the status menus by mouse), then merge,
+      tag `v0.2.1`, install
 - [ ] Before any distribution or a public repository: resolve or renew the waivers
       (Developer ID signing and notarization need the owner's credentials)
 

@@ -4,10 +4,20 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.2.1 — unreleased
+
+### Security
+
+- A file that disappeared while open (renamed away by someone else) and is kept and saved comes back
+  owner-only: the owner's bits of its last mode, the folder's group, no ACL. Before, it came back
+  with the mode and group remembered from loading, which lost an ACL entry denying another user
+  (G1) and undid a `chmod` narrowing made after loading (G2). Both were Medium findings of the 0.2.0
+  security gate. Hardening K9: [ticket](docs/specs/hardening/k9-recreate-owner-only.md).
+
 ## 0.2.0 — 2026-11-12
 
-Candidate of 2026-11-11. It is held: the independent verification and the security gate did not
-pass (see the verification record).
+Verified (round 5 and its A4 live part) and released under the security gate's WAIVED verdict;
+see the verification record.
 
 Window chrome redesign, colours for every language Notepad++ knows (M4a), and the fixes of the
 2026-11-10 audit. Verification record:

@@ -20,9 +20,9 @@ Only the latest release gets security fixes.
 - Vendored components (Scintilla, Lexilla, Boost.Regex, pugixml, uchardet, files from Notepad++)
   are kept pristine and reported upstream; Tessera ships a fix by updating the vendored copy.
 - Known limits of the save writer are listed under VIEW-EXT-1 "Limits" in
-  `docs/spec/03-editing.md`; they are not new findings unless you show a way past them. Two
-  confirmed Medium findings are open, not accepted: a recreated file loses its ACL (G1), and a
-  mode changed after the file was loaded is overwritten by the save (G2).
+  `docs/spec/03-editing.md`; they are not new findings unless you show a way past them. A file
+  recreated after it disappeared comes back owner-only (0.2.1, hardening K9, which fixed the
+  0.2.0 gate's findings G1 and G2).
 - Data at rest: [docs/security/data-at-rest.md](docs/security/data-at-rest.md).
 
 ## Disclosure
