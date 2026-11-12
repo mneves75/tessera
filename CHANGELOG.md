@@ -4,7 +4,7 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
-## 0.2.0 — not released
+## 0.2.0 — 2026-11-12
 
 Candidate of 2026-11-11. It is held: the independent verification and the security gate did not
 pass (see the verification record).

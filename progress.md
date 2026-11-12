@@ -1,6 +1,6 @@
 # Progress — Tessera 0.2.0
 
-Branch `spec/v8.9.9`. Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
+Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
 `docs/verification/2026-11-11-ui-m4a-fixes.md`. Security gate records:
 `.scratch/security-gate/` (git-ignored, release evidence).
 
@@ -34,20 +34,24 @@ Branch `spec/v8.9.9`. Check results: `tests.json`, written by `./init.sh`. Evide
 - [x] `tests.json` from `./init.sh --app --fuzz 60` at `9af5ac5` (H7); installed build 89
 - [x] Private repository github.com/mneves75/tessera; SEC-20 waived until it goes public
 
+- [x] Verification round 5 (Codex): 17 PASS, A4 live BLOCKED by the locked screen; round 5b
+      (Claude Fable 5.2, Codex out of quota): A4 live PASS on build 90
+- [x] Security gate on `cdcedfb`: WAIVED (Codex acceptance PASS; waivers SEC-11 remainder,
+      SEC-12/17/20/21)
+- [x] `main` and tag `v0.2.0` at `cdcedfb`; `spec/v8.9.9` deleted; installed build 90 (ad hoc)
+
 ## Next
-- [ ] Verification round 5 and a new full deploy gate on the candidate
-- [ ] On a verify PASS and a gate PASS or WAIVED: create `main`, delete `spec/v8.9.9`, tag `v0.2.0`,
-      build signed with the Developer ID identity, install
-- [ ] Leftovers gate; remove superseded handoffs and `.scratch/fuzz-reproducers` once cited
+
+- [ ] Save writer follow-ups: G1 (keep the ACL on a recreated file) and G2 (don't overwrite a
+      mode changed after load), both Medium
+- [ ] Before any distribution or a public repository: resolve or renew the waivers
+      (Developer ID signing and notarization need the owner's credentials)
 
 ## Blocked on the owner
 
 - Nothing open; waivers SEC-12/17/20/21 expire before any distribution or a public repository
 
 ## Later milestones
-
-- Save writer follow-ups: G1 (keep the ACL on a recreated file) and G2 (don't overwrite a mode
-  changed after load), both Medium
 
 - M2b app integration and its six recorded core defects; M3a search (Boost.Regex advisory
   OSV-2024-914 becomes relevant there); upstream reports for the six vendored sanitizer findings

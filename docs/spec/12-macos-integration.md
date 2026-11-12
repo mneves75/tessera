@@ -136,8 +136,8 @@ No BBEdit counterpart was read for this rule; it answers the security gate's SEC
   marker. They hold paths, positions and settings, not document text. The production settings
   folder is under `~/Library`, which macOS creates 0700.
 - Permissions are access control, not encryption. Encryption at rest is the volume's (FileVault);
-  whether that satisfies SEC-16 for user-managed storage is the owner's record to make, not this
-  rule's.
+  the owner's SEC-16 record, [data-at-rest.md](../security/data-at-rest.md), accepts it for
+  user-managed storage.
 
 The files and folders the app creates, by `lstat` under umask 022 (2026-11-11, a temporary probe
 over a test settings folder and document folder; the payload's `.tmp.*` mode read at its sync).
