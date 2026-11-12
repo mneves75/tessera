@@ -54,6 +54,10 @@ Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). C
       deterministic prompt-gate defect found: a question hosted on an error alert was destroyed
       with it and the gate stayed held (New, Close, Save, Quit refused). Fixed test-first in
       `ef086c0` with the Keep question's fail-safe mapping and a silent New; live re-check passed
+- [x] Independent review (Claude Fable 5.2): an Open or Save panel begun over an alert never
+      appears, so the AppKit-queue approach would have wedged ⌘O and Save As; prompts now wait for a
+      free workspace window (`221acda`, `ce66c34`); re-review PASS; live ⌘O-behind-alert check passed
+      on build 105
 - [ ] 0.2.2: verification round 8 (K10 against the corrected ticket plus the new rules), security
       gate, owner renewal of the waivers and SEC-16 for 0.2.2, tag, install
 

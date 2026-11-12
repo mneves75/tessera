@@ -1,18 +1,18 @@
 {
-  "commit": "893264b565973c76bff1bd4134589cae088cb44a",
+  "commit": "ce66c3444aaf80a50612c5c04a072f5def150882",
   "dirtyTree": false,
-  "ranAt": "2026-11-12T19:24:04Z",
+  "ranAt": "2026-11-12T23:32:14Z",
   "checks": [
-    {"name":"build","status":"pass","seconds":104,"last":"Build complete! (99,89 seg)"},
-    {"name":"test","status":"pass","seconds":342,"last":"✔ Test run with 374 tests in 24 suites passed after 44.123 seconds."},
-    {"name":"release-build","status":"pass","seconds":177,"last":"Build complete! (172,36 seg)"},
+    {"name":"build","status":"pass","seconds":51,"last":"Build complete! (49,05 seg)"},
+    {"name":"test","status":"pass","seconds":103,"last":"✔ Test run with 374 tests in 24 suites passed after 13.836 seconds."},
+    {"name":"release-build","status":"pass","seconds":33,"last":"Build complete! (30,21 seg)"},
     {"name":"engine-lock","status":"pass","seconds":1,"last":"NppEngine vendored files pristine"},
     {"name":"core-lock","status":"pass","seconds":0,"last":"NppCore vendored files pristine"},
-    {"name":"language-menu","status":"pass","seconds":3,"last":"gen-language-menu: 98 commands, header is current"},
+    {"name":"language-menu","status":"pass","seconds":0,"last":"gen-language-menu: 98 commands, header is current"},
     {"name":"sign-args","status":"pass","seconds":0,"last":"-"},
     {"name":"diff-check","status":"pass","seconds":0,"last":""},
-    {"name":"install","status":"pass","seconds":5,"last":"/Users/mneves/Applications/Tessera.app"},
-    {"name":"launch-window","status":"pass","seconds":9,"last":"PASS  open -g -n, with a file: 1 workspace window"},
-    {"name":"fuzz","status":"pass","seconds":3884,"last":"fuzz: lexers clean (exit 0)"}
+    {"name":"install","status":"pass","seconds":4,"last":"/Users/mneves/Applications/Tessera.app"},
+    {"name":"launch-window","status":"pass","seconds":8,"last":"PASS  open -g -n, with a file: 1 workspace window"},
+    {"name":"fuzz","status":"pass","seconds":738,"last":"fuzz: lexers clean (exit 0)"}
   ]
 }
