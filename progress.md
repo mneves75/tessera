@@ -51,8 +51,9 @@ Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). C
 
 ## Next
 
-- [ ] N4, N4-K, N4-S (ownership-ignoring volumes) and F6 on network volumes: needs-validation;
-      resolving them needs a second local user (two-UID image test)
+- N4, N4-K, N4-S (ownership-ignoring volumes) and F6 on network volumes stay needs-validation:
+  the owner accepted them as recorded limits on 2026-11-12 (VIEW-EXT-1 "Limits"); a two-user
+  disk-image test would resolve them
 - [ ] Coverage: two single protections in `DocumentIO.swift` are each covered only by another
       (round 7 note: the staged file's own ACL clear; the non-ENOENT refusal in
       `FileBinding.destination`)
