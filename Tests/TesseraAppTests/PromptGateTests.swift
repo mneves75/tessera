@@ -862,4 +862,20 @@ struct PromptGateTests {
 		}
 		#expect(checks == 4)
 	}
+
+	/// A cancelled task still waits between checks: the window drain's task is cancelled at quit,
+	/// possibly while a question is waiting, and must not turn the wait into a busy loop.
+	@Test func aCancelledPromptStillWaitsBetweenChecks() async {
+		let task = Task { @MainActor in
+			var checks = 0
+			let start = ContinuousClock.now
+			await SheetHost.waitUntilFree {
+				checks += 1
+				return checks < 4
+			}
+			return ContinuousClock.now - start
+		}
+		task.cancel()
+		#expect(await task.value >= .milliseconds(120))
+	}
 }

@@ -79,9 +79,15 @@ enum SheetHost {
 		await waitUntilFree { window.attachedSheet != nil }
 	}
 
+	/// The pause ignores cancellation: `Task.sleep` returns at once in a cancelled task, which would
+	/// turn this loop into a busy one while a sheet stays up.
 	static func waitUntilFree(_ hasSheet: () -> Bool) async {
 		while hasSheet() {
-			try? await Task.sleep(for: .milliseconds(50))
+			await withCheckedContinuation { continuation in
+				DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+					continuation.resume()
+				}
+			}
 		}
 	}
 }
