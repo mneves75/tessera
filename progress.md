@@ -42,8 +42,6 @@ Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.js
 
 ## Next
 
-- [ ] Re-check the r5b caret jump on an unlocked screen (steps in the verification record);
-      a reproduction is a defect: failing test first, then a new verify round
 - [ ] Save writer follow-ups: G1 (keep the ACL on a recreated file) and G2 (don't overwrite a
       mode changed after load), both Medium
 - [ ] Before any distribution or a public repository: resolve or renew the waivers
@@ -51,8 +49,6 @@ Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.js
 
 ## Blocked on the owner
 
-- Whether anyone used the Mac at about 06:43 on 2026-11-12 (the r5b caret jump; see the
-  verification record)
 - Waivers SEC-11 (remainder), SEC-12/17/20/21 expire before any distribution or a public
   repository
 
