@@ -908,14 +908,15 @@ struct SaveBindingTests {
 		#expect(!buffer.isDirty)
 	}
 
-	// MARK: - Hardening K8: the correction after the third verification
+	// MARK: - Hardening K9: a kept deletion is recreated owner-only
 
-	/// N6: a private file renamed away by someone who may rename entries in its folder, kept, then
-	/// saved, comes back with the permission bits it had, not `0666 & ~umask`: renaming a file is no
-	/// permission to read the next version of it. A group-writable file keeps its group bits too,
-	/// which a create would narrow under the usual umask 022.
-	@Test(arguments: [mode_t(0o600), mode_t(0o660)])
-	func aKeptDeletionComesBackWithItsPreviousMode(mode: mode_t) async throws {
+	/// K9 (supersedes K8 N6): a file renamed away, kept, then saved, comes back with only the owner's
+	/// bits of the mode it last had: renaming a file away gives no one access to its next version.
+	@Test(arguments: [
+		(mode_t(0o600), mode_t(0o600)), (mode_t(0o660), mode_t(0o600)), (mode_t(0o644), mode_t(0o600)),
+		(mode_t(0o755), mode_t(0o700)), (mode_t(0o640), mode_t(0o600)),
+	])
+	func aKeptDeletionComesBackOwnerOnly(mode: mode_t, expected: mode_t) async throws {
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
@@ -932,15 +933,14 @@ struct SaveBindingTests {
 
 		var info = stat()
 		try #require(stat(document.path, &info) == 0)
-		#expect(info.st_mode & 0o777 == mode)
+		#expect(info.st_mode & 0o777 == expected)
 		#expect(try Self.read(document) == "private + edit\n")
 		#expect(!buffer.isDirty)
 	}
 
-	/// N6, group: a 0640 file in a group other than the folder's comes back in that group with 0640;
-	/// when the group cannot be given back (EPERM), only the owner's bits stay, as for a replaced file.
-	@Test(arguments: [false, true])
-	func aKeptDeletionComesBackInItsGroup(refused: Bool) async throws {
+	/// K9, group: a 0640 file in a group other than the folder's comes back 0600 in the folder's
+	/// group, as a new file would; the group is never changed, so the `.group` step never runs.
+	@Test func aKeptDeletionComesBackInTheFoldersGroup() async throws {
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
@@ -957,17 +957,76 @@ struct SaveBindingTests {
 		try #require(rename(document.path, directory.appendingPathComponent("doc.aside").path) == 0)
 		#expect(buffer.checkFileState())
 		try Self.edit(buffer, to: "private + edit\n")
-		if refused {
-			workspace.store.ioStep = { if $0 == .group { throw POSIXError(.EPERM) } }
-		}
+		var groupSteps = 0
+		workspace.store.ioStep = { if $0 == .group { groupSteps += 1 } }
 
 		try buffer.save()
 
 		var info = stat()
 		try #require(stat(document.path, &info) == 0)
-		#expect(info.st_mode & 0o777 == (refused ? 0o600 : 0o640))
-		#expect(info.st_gid == (refused ? folderInfo.st_gid : group))
+		#expect(info.st_mode & 0o777 == 0o600)
+		#expect(info.st_gid == folderInfo.st_gid)
+		#expect(groupSteps == 0)
 	}
+
+	/// K9, G2: a `chmod 0600` made after the file was loaded is not in the cached permissions; the
+	/// kept deletion still comes back 0600, not the cached 0644.
+	@Test func aKeptDeletionNarrowedAfterLoadingComesBackOwnerOnly() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
+		try #require(chmod(document.path, 0o644) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try #require(chmod(document.path, 0o600) == 0)
+		try #require(rename(document.path, directory.appendingPathComponent("doc.aside").path) == 0)
+		#expect(buffer.checkFileState())
+		try Self.edit(buffer, to: "private + edit\n")
+
+		try buffer.save()
+
+		var info = stat()
+		try #require(stat(document.path, &info) == 0)
+		#expect(info.st_mode & 0o777 == 0o600)
+		#expect(try Self.read(document) == "private + edit\n")
+	}
+
+	/// K9, G1: a 0644 file whose ACL denied `nobody` reading comes back 0600 with no ACL entries: the
+	/// deny entry is not restored, and the mode is what keeps other users out.
+	@Test func aKeptDeletionWhoseACLDeniedAReaderComesBackOwnerOnly() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
+		try #require(chmod(document.path, 0o644) == 0)
+		// The built-in `nobody` user, by its fixed UUID.
+		let acl = try #require(
+			acl_from_text("!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:deny:read\n"))
+		defer { acl_free(UnsafeMutableRawPointer(acl)) }
+		if acl_set_file(document.path, ACL_TYPE_EXTENDED, acl) != 0 {
+			let error = errno
+			try #require(error == ENOTSUP, "acl_set_file: \(String(cString: strerror(error)))")
+			Issue.record("Skipped: the volume has no ACLs (ENOTSUP)", severity: .warning)
+			return
+		}
+		try #require(try TestSupport.aclEntryCount(atPath: document.path) == 1)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try #require(rename(document.path, directory.appendingPathComponent("doc.aside").path) == 0)
+		#expect(buffer.checkFileState())
+		try Self.edit(buffer, to: "private + edit\n")
+
+		try buffer.save()
+
+		var info = stat()
+		try #require(stat(document.path, &info) == 0)
+		#expect(info.st_mode & 0o777 == 0o600)
+		#expect(try TestSupport.aclEntryCount(atPath: document.path) == 0)
+		#expect(try Self.read(document) == "private + edit\n")
+	}
+
+	// MARK: - Hardening K8: the correction after the third verification
 
 	/// N5: the bound name is compared as bytes. The file is renamed to a spelling of its name that is
 	/// canonically equivalent but differs in bytes (precomposed é to e + combining acute); a Swift

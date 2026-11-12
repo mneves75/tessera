@@ -526,7 +526,7 @@ public final class Buffer: Identifiable {
 			diskModificationDate = nil
 			sessionFileTime = 0
 			// No file, in the folder the buffer was bound to: the save writes there or nowhere (K7.1),
-			// and recreates the file with the permissions it last had (K8, N6).
+			// and recreates the file owner-only (K9).
 			fileBinding = fileBinding.deleted
 			store.notifyChange()
 			return true

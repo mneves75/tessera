@@ -62,8 +62,8 @@ public enum FileBinding: Equatable, Sendable {
 	case unknown
 	/// No file at the name. `folder` is nil when the folder could not be looked up either: any folder
 	/// found later is then a change. `previous` holds the permissions of the file that was found
-	/// deleted, which a save recreates it with; nil for a genuinely new file, which gets
-	/// `0666 & ~umask` (K8, N6).
+	/// deleted, whose owner's bits a save recreates it with (K9); nil for a genuinely new file, which
+	/// gets `0666 & ~umask` (K8, N6).
 	case absent(folder: NodeIdentity?, previous: FilePermissions?)
 	/// `name` is the final name resolution gave (a link at the path followed), as the file system's
 	/// bytes: another name in the same folder, a hard link to the same file included, is not this
@@ -466,7 +466,10 @@ public enum DocumentIO {
 			}
 		}
 
-		// A kept deletion comes back with the permissions its file last had (K8, N6).
+		// A kept deletion comes back owner-only: the owner's bits of the mode its file last had, the
+		// folder's group, no ACL (hardening K9, G1, G2). The moved file's current ACL and mode cannot
+		// be read, so nothing it had may widen access: renaming a file away is no permission to read
+		// its next version.
 		let previous: FilePermissions? = if case let .absent(_, previous) = binding { previous } else { nil }
 		// A genuinely new file is created 0666 so the umask applies as a plain create would; the
 		// staging directory, not the mode, keeps it private until it is in place. Any other gets its
@@ -491,7 +494,7 @@ public enum DocumentIO {
 			try copyMetadata(
 				from: original, info: originalInfo, to: staged.descriptor, path: path, step: step)
 		} else if let previous {
-			try keepPermissions(previous, on: staged.descriptor, path: path, step: step)
+			guard fchmod(staged.descriptor, previous.mode & 0o700) == 0 else { throw failure(errno) }
 		}
 
 		/// The swap step's errno: the hook's stand-in when it throws one, the system call's otherwise;
@@ -772,8 +775,8 @@ public enum DocumentIO {
 		_ = fsetattrlist(staged, &list, &created, MemoryLayout<timespec>.size, 0)
 	}
 
-	/// The group and permission bits of the file the save replaces, or of the one a kept deletion
-	/// recreates (K8, N6), onto the staged file, by `fchmod` so the umask does not narrow them.
+	/// The group and permission bits of the file the save replaces onto the staged file, by `fchmod`
+	/// so the umask does not narrow them.
 	///
 	/// The group is kept where the user belongs to it (a new file takes the folder's). Where it cannot
 	/// be (EPERM: the user is not in it; ENOTSUP: the volume has no owners) the staged file keeps the

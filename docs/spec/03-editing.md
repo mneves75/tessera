@@ -183,11 +183,13 @@ whatever the path names at save time): Save stays bound to the file that was ope
   directory only when it is the one the save expects there (its own file, or the bound original
   after a verified swap). A new file (or a kept deletion) goes in with `RENAME_EXCL`, so an entry
   that appeared is a change.
-- A kept deletion is recreated with the permission bits and group of the file the buffer last read
-  or wrote, taken from the same descriptor `fstat` as its identity (where the group cannot be kept,
-  only the owner's bits stay, as ENC-EX-3 step 4 says); only a genuinely new file gets
-  `0666 & ~umask`. Renaming a private file away is no permission to read its next version
-  (hardening K8, N6).
+- A kept deletion is recreated owner-only: the owner's bits of the mode the file had when the
+  buffer last read or wrote it (`mode & 0o700`, taken from the same descriptor `fstat` as its
+  identity), the folder's group, and no ACL. The moved file's current mode and ACL cannot be read,
+  so nothing remembered may widen access: renaming a file away is no permission to read its next
+  version, even if its mode was narrowed after loading or an ACL entry denied a reader (hardening
+  K9, gate findings G1 and G2; replaces K8's N6 rule of restoring the remembered bits and group).
+  Only a genuinely new file gets `0666 & ~umask`.
 - Save As and Save a Copy As bind the destination the moment the panel returns: the file the path
   names then (a link there is followed, as Save follows one), its resolved name and its real
   folder, or no file in that folder. Only "no such file" at the name reads as no file: a destination that cannot be
@@ -215,10 +217,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
     Only empty directories are at stake.
   - A racer running as the same user can do anything the user can, the staging directory included;
     the staging directory's protection is against other users.
-  - A kept deletion comes back with its previous permission bits and group, but not its ACL,
-    extended attributes or flags, which are not kept from the deleted file: an ACL entry that
-    granted or denied access beside the mode is not restored. (Added by K8; not part of the
-    acceptance below.)
+  - By design, a kept deletion does not get back the group or other access, ACL grants,
+    extended attributes or flags of the file it replaces; the user widens them again if wanted.
+    (K9; not part of the acceptance below.)
   - The name a save binds after creating a file (a kept deletion, Save As onto no file) is the one
     it gave; a volume that stores names in another normalization (HFS+) answers the next
     resolution with the stored bytes, so the first Save after that may ask VIEW-EXT-1's question
