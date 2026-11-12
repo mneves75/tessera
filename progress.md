@@ -1,6 +1,6 @@
 # Progress — Tessera 0.2.1
 
-Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
+Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
 `docs/verification/2026-11-11-ui-m4a-fixes.md`. Security gate records:
 `.scratch/security-gate/` (git-ignored, release evidence).
 
@@ -41,14 +41,21 @@ Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.js
 - [x] `main` and tag `v0.2.0` at `cdcedfb`; `spec/v8.9.9` deleted; installed build 90 (ad hoc)
 
 - [x] K9 (`095a8cb`): a kept deletion is recreated owner-only; fixes G1 and G2
-- [x] K10: the replaced file's ACL goes on the staged file before its bytes; fixes N4
-      (a `noowners` image showed macOS enforces ACLs there); F6/F7 disproved by the 0.2.1 gate
+- [x] K10 (`5ff83b9`): the replaced file's ACL goes on the staged file before its bytes;
+      narrows N4 (a `noowners` image showed macOS enforces ACLs there)
+- [x] Verification round 6 on `5d41f29`: 18 PASS, A4 dark BLOCKED; round 7 on `7c066a7`: 19 PASS,
+      K10 FAIL on a wrong ticket sentence, ruled a spec error by the owner (ticket corrected)
+- [x] Security gate on `7c066a7`: WAIVED (acceptance PASS, Claude Fable 5.2); waivers renewed for
+      0.2.1, SEC-16 re-signed; F6 disproved on local volumes, F7 disproved
+- [x] `main` and tag `v0.2.1` at `7c066a7`; installed build 99 (built from the gated tree)
 
 ## Next
 
-- [ ] 0.2.1: `tests.json` from `./init.sh --app --fuzz 60`, security gate on the exact tree,
-      verification round 6 (K9, the dark appearance live, the status menus by mouse), then merge,
-      tag `v0.2.1`, install
+- [ ] N4, N4-K, N4-S (ownership-ignoring volumes) and F6 on network volumes: needs-validation;
+      resolving them needs a second local user (two-UID image test)
+- [ ] Coverage: two single protections in `DocumentIO.swift` are each covered only by another
+      (round 7 note: the staged file's own ACL clear; the non-ENOENT refusal in
+      `FileBinding.destination`)
 - [ ] Before any distribution or a public repository: resolve or renew the waivers
       (Developer ID signing and notarization need the owner's credentials)
 

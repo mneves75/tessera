@@ -9,8 +9,10 @@
   K9). A new file is created as 0666 narrowed by the umask, as any program creates one.
 - **A staging folder per save** (`.tessera-<uuid>`, 0700, holding one file: 0600, or 0666
   narrowed by the umask for a new document), next to the
-  document. It is removed at the end of every save. If a save had to set a file aside, the
-  folder is kept and the error names it.
+  document. It is removed at the end of a save. If a save had to set a file aside, the folder is
+  kept and the error names it. A save that fails after staging on a file whose ACL denies the
+  user `delete` can also leave the folder behind, and that error does not name it (0.2.1 gate
+  note H-5).
 - **macOS's preferences file** for the app (0600, managed by the system).
 - **Snapshots of unsaved edits:** a 0700 folder of 0600 files (MAC-REST-1). The app does not
   write them yet.
@@ -31,6 +33,7 @@ Users should keep FileVault on.
 
 The owner judges that file permissions plus FileVault are enough for a text editor that stores
 the user's own documents where the user puts them. Application-level encryption is out of scope
-for 0.2.0.
+for 0.2.0 and 0.2.1.
 
 Signed off by the owner (mneves75) on 2026-11-11, in the session that prepared 0.2.0.
+Re-signed by the owner for 0.2.1 on 2026-11-12, accepting the text as edited that day.

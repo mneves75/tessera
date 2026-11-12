@@ -18,7 +18,10 @@ When a save replaces a file, the original's ACL is set on the staged file right 
 inherited ACL is cleared and before any byte is written. `copyMetadata` no longer copies the ACL.
 
 Writing through the descriptor that is already open is not checked against the new ACL, so an ACL
-that denies the owner writing doesn't stop the save. The other metadata (extended attributes,
+that denies the owner only `append` doesn't stop the save. A file whose ACL denies the owner
+`write` is read-only to Tessera, as before K10: the writability check that runs before staging
+refuses the save and offers Save As. (Corrected 2026-11-12 after verification round 7, by the
+owner's ruling that the earlier sentence was a spec error.) The other metadata (extended attributes,
 group, mode, flags, creation date) is still copied after the write.
 
 A kept deletion (K9) has no original to copy from. On a volume that ignores ownership, its

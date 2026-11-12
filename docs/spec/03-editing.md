@@ -174,8 +174,7 @@ whatever the path names at save time): Save stays bound to the file that was ope
   dangling symbolic link included.
 - The bytes are staged in a private directory beside the file (ENC-EX-3), which must be empty
   when opened. The staged file's inherited ACL is cleared, and when the save replaces a file, that
-  file's ACL is set on it before any byte is written (hardening K10, N4): on a volume that ignores
-  ownership the ACL is all that keeps another user out. It is then swapped in with `renameatx_np(RENAME_SWAP)`. The entry the swap took out must
+  file's ACL is set on it before any byte is written (hardening K10, N4). It is then swapped in with `renameatx_np(RENAME_SWAP)`. The entry the swap took out must
   be the bound file; if it is not, the swap is undone at once, the racer's file is back at the path
   untouched, and the save fails as above. The undo exchanges whatever is at the name by then, so
   it counts as done only when the save's own file comes back; otherwise the file it took out stays
@@ -205,9 +204,13 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - A volume that ignores ownership (`MNT_IGNORE_OWNERSHIP`, Finder's "Ignore ownership on this
     volume") treats every user as the owner of every file, so the staging directory keeps nobody
     out. Such a volume saves the same way, through the checked `renameat`, with the same window;
-    and while the bytes are staged, another user whom the original's ACL does not deny can read or
-    rewrite them, which the save does not detect. A kept deletion there has no ACL to copy, so its
-    recreated file keeps out no one (K10).
+    and while the bytes are staged another user can read or rewrite them, which the save does not
+    detect. macOS enforces ACLs there, so K10 puts the original's ACL on the staged file before its
+    bytes; but every user counts as the owner and may be able to rewrite an ACL, and the staged
+    file has no ACL between its creation and K10's step. A user the ACL denies can still put a file
+    of their own in place of the staged one. A kept deletion there has no ACL to copy, so its
+    recreated file keeps out no one. Whether a second user can rewrite such an ACL is not
+    established (gate records N4, N4-K, N4-S, 0.2.1).
   - A write in place that keeps the inode (another program truncating and rewriting the file) is
     the same file, so the binding does not see it; MAC-SAVE-2's last-write-time question, not
     implemented yet, would cover it.

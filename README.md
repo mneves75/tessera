@@ -8,7 +8,7 @@ for macOS 26 and later. It aims to read and write Notepad++'s settings, themes, 
 languages, shortcuts and sessions, and to behave the same way when you edit, search and convert
 encodings.
 
-Status: version 0.2.1, a security fix on top of 0.2.0 (released 2026-11-12, tag `v0.2.0`). Tabs and two views (M2a) and syntax colours for every built-in Notepad++
+Status: version 0.2.1, released 2026-11-12 (tag `v0.2.1`): save-security fixes on top of 0.2.0. Tabs and two views (M2a) and syntax colours for every built-in Notepad++
 language (M4a) are in the app. Session recovery (M2b) is in the tree but not connected to the app
 or accepted yet; search (M3) is next. See the [changelog](CHANGELOG.md), the
 [roadmap](docs/spec/15-roadmap.md) and the

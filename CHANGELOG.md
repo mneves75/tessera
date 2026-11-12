@@ -4,7 +4,7 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
-## 0.2.1 — unreleased
+## 0.2.1 — 2026-11-12
 
 ### Security
 
@@ -14,8 +14,9 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   (G1) and undid a `chmod` narrowing made after loading (G2). Both were Medium findings of the 0.2.0
   security gate. Hardening K9: [ticket](docs/specs/hardening/k9-recreate-owner-only.md).
 - A save puts the replaced file's ACL on the new bytes before writing them, not after. On a volume
-  set to ignore ownership, where the ACL is the only thing keeping another user out, a user denied
-  by the file's ACL could read the bytes while they were staged (N4). Hardening K10:
+  set to ignore ownership, macOS still enforces ACLs; before, a user denied by the file's ACL could
+  read the bytes while they were staged. This narrows N4; on such volumes the ACL may still not be
+  a reliable control (see VIEW-EXT-1 "Limits"). Hardening K10:
   [ticket](docs/specs/hardening/k10-acl-before-bytes.md).
 
 ## 0.2.0 — 2026-11-12

@@ -1,6 +1,6 @@
 # Fixes found by the 2026-11-10 audit
 
-Status: X1–X5 and X7 applied on 2026-11-11; X6 not applied (see its section). Each fix is test-first: the test is written, seen
+Status: X1–X7 applied on 2026-11-11 (X6 later the same day; see its section). Each fix is test-first: the test is written, seen
 failing on the current code for the stated reason, and only then is the code changed. A fix whose
 test cannot be made to fail is not applied; it goes back to the review list with what was tried.
 A defect that survives two fixes stops the work with a failure report.
