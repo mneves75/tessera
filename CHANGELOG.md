@@ -13,6 +13,10 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   with the mode and group remembered from loading, which lost an ACL entry denying another user
   (G1) and undid a `chmod` narrowing made after loading (G2). Both were Medium findings of the 0.2.0
   security gate. Hardening K9: [ticket](docs/specs/hardening/k9-recreate-owner-only.md).
+- A save puts the replaced file's ACL on the new bytes before writing them, not after. On a volume
+  set to ignore ownership, where the ACL is the only thing keeping another user out, a user denied
+  by the file's ACL could read the bytes while they were staged (N4). Hardening K10:
+  [ticket](docs/specs/hardening/k10-acl-before-bytes.md).
 
 ## 0.2.0 — 2026-11-12
 

@@ -380,9 +380,9 @@ struct SaveBindingTests {
 
 	/// Finding 3: the folder's ACL hands every new item a read entry. At the moment the bytes are
 	/// durable, the save's only entry in the folder is a directory of this user's, mode 0700, with an
-	/// empty ACL, and the file inside it has an empty ACL too: nobody else can look its name up, so no
-	/// reader can open it (a second identity is not available to the tests; this is the spec's
-	/// fallback proof).
+	/// empty ACL: nobody else can look its name up, so no reader can open the file inside it (a second
+	/// identity is not available to the tests; this is the spec's fallback proof). The file inside
+	/// already carries the original's ACL, its one inherited entry, which K10 sets before the bytes.
 	@Test func aReaderTheFolderACLWouldAdmitCannotReachTheStagedBytes() async throws {
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
@@ -428,7 +428,7 @@ struct SaveBindingTests {
 
 		try buffer.save()
 
-		#expect(seen == [Seen(isDirectory: true, owner: getuid(), mode: 0o700, aclEntries: 0, children: ["doc": 0])])
+		#expect(seen == [Seen(isDirectory: true, owner: getuid(), mode: 0o700, aclEntries: 0, children: ["doc": 1])])
 		#expect(try Self.read(document) == "mine\n")
 		// The file gets the original's ACL back, as it gets its mode (ENC-EX-3).
 		#expect(try TestSupport.aclEntryCount(atPath: document.path) == 1)
@@ -1023,6 +1023,43 @@ struct SaveBindingTests {
 		try #require(stat(document.path, &info) == 0)
 		#expect(info.st_mode & 0o777 == 0o600)
 		#expect(try TestSupport.aclEntryCount(atPath: document.path) == 0)
+		#expect(try Self.read(document) == "private + edit\n")
+	}
+
+	/// K10, N4: on a volume that ignores ownership only an ACL keeps another user out, so the original's
+	/// ACL is on the staged file before its bytes. At the `.staged` step (bytes written, metadata not
+	/// yet copied) the staged file already carries the original's deny entry.
+	@Test func theOriginalsACLIsOnTheStagedFileBeforeItsBytes() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("private\n", to: "doc.txt", in: directory)
+		let acl = try #require(
+			acl_from_text("!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:deny:read\n"))
+		defer { acl_free(UnsafeMutableRawPointer(acl)) }
+		if acl_set_file(document.path, ACL_TYPE_EXTENDED, acl) != 0 {
+			let error = errno
+			try #require(error == ENOTSUP, "acl_set_file: \(String(cString: strerror(error)))")
+			Issue.record("Skipped: the volume has no ACLs (ENOTSUP)", severity: .warning)
+			return
+		}
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "private + edit\n")
+		var stagedEntries: [Int] = []
+		workspace.store.ioStep = { step in
+			guard step == .staged else { return }
+			for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
+			where name.hasPrefix(".tessera-") {
+				let staged = directory.appendingPathComponent(name).appendingPathComponent("doc").path
+				stagedEntries.append(try TestSupport.aclEntryCount(atPath: staged))
+			}
+		}
+
+		try buffer.save()
+
+		#expect(stagedEntries == [1])
+		#expect(try TestSupport.aclEntryCount(atPath: document.path) == 1)
 		#expect(try Self.read(document) == "private + edit\n")
 	}
 

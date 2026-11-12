@@ -173,7 +173,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - Where a deletion was recorded, the name is not followed: any entry there is a file back, a
   dangling symbolic link included.
 - The bytes are staged in a private directory beside the file (ENC-EX-3), which must be empty
-  when opened, and swapped in with `renameatx_np(RENAME_SWAP)`. The entry the swap took out must
+  when opened. The staged file's inherited ACL is cleared, and when the save replaces a file, that
+  file's ACL is set on it before any byte is written (hardening K10, N4): on a volume that ignores
+  ownership the ACL is all that keeps another user out. It is then swapped in with `renameatx_np(RENAME_SWAP)`. The entry the swap took out must
   be the bound file; if it is not, the swap is undone at once, the racer's file is back at the path
   untouched, and the save fails as above. The undo exchanges whatever is at the name by then, so
   it counts as done only when the save's own file comes back; otherwise the file it took out stays
@@ -203,8 +205,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - A volume that ignores ownership (`MNT_IGNORE_OWNERSHIP`, Finder's "Ignore ownership on this
     volume") treats every user as the owner of every file, so the staging directory keeps nobody
     out. Such a volume saves the same way, through the checked `renameat`, with the same window;
-    and while the bytes are staged another user can read or rewrite them, which the save does not
-    detect.
+    and while the bytes are staged, another user whom the original's ACL does not deny can read or
+    rewrite them, which the save does not detect. A kept deletion there has no ACL to copy, so its
+    recreated file keeps out no one (K10).
   - A write in place that keeps the inode (another program truncating and rewriting the file) is
     the same file, so the binding does not see it; MAC-SAVE-2's last-write-time question, not
     implemented yet, would cover it.

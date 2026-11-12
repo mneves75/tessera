@@ -479,6 +479,20 @@ public enum DocumentIO {
 		removable = staged.identity
 		defer { close(staged.descriptor) }
 		try clearInheritedACL(of: staged.descriptor, path: path)
+		// The original's ACL goes on before any byte (hardening K10, N4): on a volume that ignores
+		// ownership it is all that keeps another user out of the staged file. The write goes through
+		// the descriptor already open, which the new ACL does not re-check.
+		if original >= 0 {
+			// ENOENT: the original has no ACL, and the staged file's is already empty.
+			if let acl = acl_get_fd_np(original, ACL_TYPE_EXTENDED) {
+				defer { acl_free(UnsafeMutableRawPointer(acl)) }
+				guard acl_set_fd_np(staged.descriptor, acl, ACL_TYPE_EXTENDED) == 0 else {
+					throw failure(errno)
+				}
+			} else if errno != ENOENT, errno != ENOTSUP {
+				throw failure(errno)
+			}
+		}
 		try writeAll(bytes, toDescriptor: staged.descriptor, path: path)
 		var writtenInfo = stat()
 		guard fsync(staged.descriptor) == 0, fstat(staged.descriptor, &writtenInfo) == 0 else {
@@ -742,9 +756,10 @@ public enum DocumentIO {
 		return (descriptor, NodeIdentity(info))
 	}
 
-	/// The original's ACL, extended attributes (`fcopyfile`), group, permission bits, hidden and
-	/// no-dump flags, and creation date, onto the staged file: what `replaceItemAt` kept. The ACL is
-	/// copied whole, entries the original inherited included, which `COPYFILE_ACL` leaves out. Not
+	/// The original's extended attributes (`fcopyfile`), group, permission bits, hidden and no-dump
+	/// flags, and creation date, onto the staged file: with the ACL, set before the bytes (K10), what
+	/// `replaceItemAt` kept. The ACL is copied whole, entries the original inherited included, which
+	/// `COPYFILE_ACL` leaves out. Not
 	/// `COPYFILE_STAT`, which would also give the new file the original's modification time. A volume
 	/// without ACLs or extended attributes answers ENOTSUP and has nothing to keep; the creation
 	/// date is kept where the volume takes it.
@@ -753,13 +768,6 @@ public enum DocumentIO {
 	) throws {
 		func failure() -> DocumentIOError {
 			.writeFailed(path: path, reason: String(cString: strerror(errno)))
-		}
-		// ENOENT: the original has no ACL, and the staged file's is already empty.
-		if let acl = acl_get_fd_np(original, ACL_TYPE_EXTENDED) {
-			defer { acl_free(UnsafeMutableRawPointer(acl)) }
-			guard acl_set_fd_np(staged, acl, ACL_TYPE_EXTENDED) == 0 else { throw failure() }
-		} else if errno != ENOENT, errno != ENOTSUP {
-			throw failure()
 		}
 		guard fcopyfile(original, staged, nil, copyfile_flags_t(COPYFILE_XATTR)) == 0 || errno == ENOTSUP
 		else {

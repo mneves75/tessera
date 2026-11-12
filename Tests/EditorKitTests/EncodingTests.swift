@@ -690,14 +690,18 @@ struct EncodingTests {
 
 	/// Hardening K2: a directory whose ACL hands a read entry to every new item must not give it to
 	/// the staging directory or the staged file, whose bytes are the document's before they become
-	/// the file. Both ACLs are read once the bytes are synced, before the swap.
+	/// the file. Both ACLs are read once the bytes are synced, before the swap. The original has no
+	/// ACL of its own, so the staged file, which gets the original's ACL before its bytes (K10), must
+	/// carry none.
 	@Test func theStagedFileCarriesNoInheritedACL() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
+		let original = try write(Self.data("old\n"), to: "doc.txt", in: directory)
 		try TestSupport.addACL("everyone allow read,search,file_inherit,directory_inherit", to: directory)
 		// The positive control: a file created here the ordinary way does inherit the entry.
-		let original = try write(Self.data("old\n"), to: "doc.txt", in: directory)
-		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 1)
+		let probe = try write(Self.data("probe\n"), to: "probe.txt", in: directory)
+		#expect(try TestSupport.aclEntryCount(atPath: probe.path) == 1)
+		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 0)
 
 		var entries: [Int] = []
 		try DocumentIO.writeAtomically(Self.data("new\n"), to: original) { step in
@@ -713,8 +717,8 @@ struct EncodingTests {
 
 		#expect(entries == [0, 0])
 		#expect(try Data(contentsOf: original) == Self.data("new\n"))
-		// The file gets the original's ACL back, as it gets its mode (ENC-EX-3).
-		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 1)
+		// The file keeps the original's (empty) ACL, as it keeps its mode (ENC-EX-3).
+		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 0)
 	}
 
 	/// `mkdirat` fails on a name already taken: a staging directory is never reused.
