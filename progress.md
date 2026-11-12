@@ -41,6 +41,8 @@ Released as `v0.2.0` (`cdcedfb`) on `main`, 2026-11-12. Check results: `tests.js
 - [x] `main` and tag `v0.2.0` at `cdcedfb`; `spec/v8.9.9` deleted; installed build 90 (ad hoc)
 
 - [x] K9 (`095a8cb`): a kept deletion is recreated owner-only; fixes G1 and G2
+- [x] K10: the replaced file's ACL goes on the staged file before its bytes; fixes N4
+      (a `noowners` image showed macOS enforces ACLs there); F6/F7 disproved by the 0.2.1 gate
 
 ## Next
 
