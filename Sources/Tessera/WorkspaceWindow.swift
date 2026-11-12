@@ -453,7 +453,7 @@ struct TabBar: View {
 							Color.clear
 								.contentShape(Rectangle())
 								.onTapGesture(count: 2) {
-									Task { await Self.newDocument(in: view, of: workspace, app: app) }
+									Task { await app.newDocument(in: view) }
 								}
 								.onDrop(
 									of: BufferDropTarget.acceptedTypes,
@@ -500,17 +500,7 @@ struct TabBar: View {
 
 	private var newDocumentButton: some View {
 		NewDocumentButton {
-			Task { await Self.newDocument(in: view, of: workspace, app: app) }
-		}
-	}
-
-	/// The "+" button and a double-click on the empty bar: a new document in this view, which takes
-	/// the focus (`IDM_FILE_NEW` from the tab bar, TabBar.cpp:1215-1243).
-	static func newDocument(in view: EditorViewID, of workspace: Workspace, app: AppModel) async {
-		do {
-			try await workspace.newDocument(in: view)
-		} catch {
-			app.present(error)
+			Task { await app.newDocument(in: view) }
 		}
 	}
 

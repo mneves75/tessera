@@ -179,7 +179,7 @@ struct TabBarTests {
 		let mainBefore = workspace.tabs(.main).buffers
 		let subBefore = workspace.tabs(.sub).buffers
 
-		await TabBar.newDocument(in: .sub, of: workspace, app: app)
+		await app.newDocument(in: .sub)
 
 		#expect(workspace.tabs(.main).buffers == mainBefore)
 		let sub = workspace.tabs(.sub)

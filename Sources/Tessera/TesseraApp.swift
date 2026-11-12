@@ -463,10 +463,12 @@ final class AppModel: ObservableObject {
 	/// *The file "<path>" doesn't exist anymore. Keep this file in editor?* Without a window the file
 	/// stays, which loses nothing.
 	private func askToKeepDeletedFile(_ buffer: Buffer) async -> Bool {
-		await askYesNo(
+		guard let window = promptWindow else { return true }
+		let alert = PromptAlert.yesNo(
 			message:
 				"The file “\(buffer.fileURL?.path ?? buffer.name)” doesn't exist anymore.\nKeep this file in editor?",
-			withoutWindow: true)
+			text: nil, noIsDefault: false)
+		return PromptAnswer.keep(await sheet(alert, on: window))
 	}
 
 	/// *"<path>" doesn't exist. Create it?* (VIEW-OPEN-1 step 2)
@@ -474,12 +476,9 @@ final class AppModel: ObservableObject {
 		await askYesNo(message: "“\(url.path)” doesn't exist. Create it?")
 	}
 
-	/// Every Yes/No question: true for Yes. `withoutWindow` is the answer when there is no window to
-	/// ask on.
-	private func askYesNo(
-		message: String, text: String? = nil, noIsDefault: Bool = false, withoutWindow: Bool = false
-	) async -> Bool {
-		guard let window = promptWindow else { return withoutWindow }
+	/// Every Yes/No question but the deleted-file one: true for Yes, false without a window to ask on.
+	private func askYesNo(message: String, text: String? = nil, noIsDefault: Bool = false) async -> Bool {
+		guard let window = promptWindow else { return false }
 		let alert = PromptAlert.yesNo(message: message, text: text, noIsDefault: noIsDefault)
 		return PromptAnswer.yes(await sheet(alert, on: window))
 	}
@@ -500,7 +499,38 @@ final class AppModel: ObservableObject {
 
 	/// The workspace window, so a prompt always has a sheet host even when the app is not active.
 	var promptWindow: NSWindow? {
-		NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible }
+		(NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible })
+			.map(Self.sheetHost(for:))
+	}
+
+	/// The top-level window under `window`'s chain of sheets. While an alert is shown, it is the key
+	/// window; a question hosted on it would be destroyed with it, without an answer, and the gate
+	/// would stay held. On the top-level window, AppKit queues the question behind the alert.
+	static func sheetHost(for window: NSWindow) -> NSWindow {
+		var host = window
+		while let parent = host.sheetParent {
+			host = parent
+		}
+		return host
+	}
+
+	/// File > New, or a new document in one view from its tab bar's "+" button or a double-click on its
+	/// empty part, which takes the focus (`IDM_FILE_NEW`, TabBar.cpp:1215-1243). While a question owns the
+	/// workspace it is refused silently, as Close is, so no alert is stacked over the question.
+	func newDocument(in view: EditorViewID? = nil) async {
+		guard let workspace else { return }
+		do {
+			if let view {
+				try await workspace.newDocument(in: view)
+			} else {
+				_ = try await workspace.newDocument()
+			}
+		} catch WorkspaceError.busy {
+			return
+		} catch {
+			workspace.decisions.reportError(error)
+		}
+		refresh()
 	}
 
 	/// An error, as a sheet on the workspace window, or as a modal alert when there is none. A save
@@ -619,7 +649,7 @@ enum PromptAlert {
 }
 
 /// What each prompt's buttons mean. Anything else, such as a sheet ended by its window closing, is
-/// the safe answer: cancel, or No.
+/// the answer that loses nothing: cancel, No, or for the deleted-file question, keep.
 enum PromptAnswer {
 	static func save(_ response: NSApplication.ModalResponse) -> TerminationPlan.Answer {
 		switch response {
@@ -642,6 +672,12 @@ enum PromptAnswer {
 	/// Yes, or the Save As offer's *Save As…*: the first button.
 	static func yes(_ response: NSApplication.ModalResponse) -> Bool {
 		response == .alertFirstButtonReturn
+	}
+
+	/// *Keep this file in editor?*: No is the answer that loses something — the buffer closes and its
+	/// file is gone — so only the No button closes it.
+	static func keep(_ response: NSApplication.ModalResponse) -> Bool {
+		response != .alertSecondButtonReturn
 	}
 }
 

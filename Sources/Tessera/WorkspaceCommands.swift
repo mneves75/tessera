@@ -11,7 +11,7 @@ struct WorkspaceCommands: Commands {
 
 	var body: some Commands {
 		CommandGroup(replacing: .newItem) {
-			Button("New") { newDocument() }
+			Button("New") { Task { await app.newDocument() } }
 				.keyboardShortcut("n", modifiers: .command)
 			Button("Open…") { Task { await app.openFromPanel() } }
 				.keyboardShortcut("o", modifiers: .command)
@@ -79,17 +79,6 @@ struct WorkspaceCommands: Commands {
 	private var hasActiveBuffer: Bool { app.workspace?.activeBuffer != nil }
 
 	private var hasBuffers: Bool { !(app.workspace?.store.buffers.isEmpty ?? true) }
-
-	private func newDocument() {
-		Task {
-			do {
-				_ = try await app.workspace?.newDocument()
-			} catch {
-				app.present(error)
-			}
-		}
-	}
-
 }
 
 /// The Encoding menu: Notepad++'s "Encode in" modes, the Character sets submenu with the 46 code

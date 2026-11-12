@@ -68,6 +68,18 @@ struct PromptAnswerTests {
 		#expect(PromptAnswer.yes(.abort) == false)
 	}
 
+	/// *Keep this file in editor?*: No closes the buffer and its text, whose file is gone, is lost. So
+	/// only the No button closes; a sheet that ends any other way keeps the file, as the question does
+	/// without a window (VIEW-EXT-1).
+	@Test func theKeepQuestionClosesOnlyOnNo() throws {
+		let alert = PromptAlert.yesNo(message: "Keep", text: nil, noIsDefault: false)
+		#expect(PromptAnswer.keep(try response("Yes", in: alert)) == true)
+		#expect(PromptAnswer.keep(try response("No", in: alert)) == false)
+		#expect(PromptAnswer.keep(.abort) == true)
+		#expect(PromptAnswer.keep(.stop) == true)
+		#expect(PromptAnswer.keep(.cancel) == true)
+	}
+
 	/// A reload that would lose changes defaults to No (Notepad_plus.cpp:2650-2668).
 	@Test func aYesNoQuestionCanMakeNoTheDefault() {
 		let usual = PromptAlert.yesNo(message: "m", text: nil, noIsDefault: false)

@@ -785,4 +785,50 @@ struct PromptGateTests {
 		#expect(!buffer.isDirty)
 		#expect(try Data(contentsOf: url) == Data("edited\n".utf8))
 	}
+
+	// MARK: - Where a question is shown, and New during one
+
+	/// File > New and the tab bar's "+" are refused silently while a question owns the workspace, as
+	/// Close is: no error alert is stacked over the question (VIEW-EXT-1).
+	@Test func newIsRefusedSilentlyWhileAQuestionOwnsTheWorkspace() async throws {
+		var reported: [String] = []
+		var decisions = decliningDecisions()
+		decisions.reportError = { reported.append(String(describing: $0)) }
+		let app = AppModel(decisions: decisions, modelsDirectory: SnapshotTests.modelsDirectory)
+		let workspace = try #require(app.workspace)
+		let before = workspace.store.buffers.count
+
+		await workspace.withPromptGate {
+			await app.newDocument()
+			await app.newDocument(in: .main)
+		}
+		#expect(reported.isEmpty)
+		#expect(workspace.store.buffers.count == before)
+
+		await app.newDocument(in: .main)
+		#expect(workspace.store.buffers.count == before + 1)
+	}
+
+	/// A question is a sheet on the top-level window even when the key window is an alert shown as a
+	/// sheet on it. Hosted on that alert, the question would be destroyed with it, its answer would
+	/// never arrive and the gate would stay held: nothing could be closed, saved or quit (VIEW-EXT-1).
+	@Test func aQuestionIsHostedByTheTopLevelWindowNotByASheetOnIt() throws {
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+			backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		let alert = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+			backing: .buffered, defer: false)
+		alert.isReleasedWhenClosed = false
+		window.beginSheet(alert)
+		defer {
+			window.endSheet(alert)
+			window.close()
+		}
+
+		try #require(alert.sheetParent === window)
+		#expect(AppModel.sheetHost(for: alert) === window)
+		#expect(AppModel.sheetHost(for: window) === window)
+	}
 }
