@@ -70,9 +70,11 @@ Released as `v0.2.2` (`80e2e04`) on `main`, 2026-11-13 (`v0.2.1` = `7c066a7`, `v
 - N4, N4-K, N4-S (ownership-ignoring volumes) and F6 on network volumes stay needs-validation:
   the owner accepted them as recorded limits on 2026-11-12 (VIEW-EXT-1 "Limits"); a two-user
   disk-image test would resolve them
-- [ ] Coverage: two single protections in `DocumentIO.swift` are each covered only by another
-      (round 7 note: the staged file's own ACL clear; the non-ENOENT refusal in
-      `FileBinding.destination`)
+- [x] Coverage: the non-ENOENT refusal in `FileBinding.destination` now has its own test
+      (`aDestinationThatCannotBeCheckedIsRefusedNotTakenAsAbsent`; fails with the refusal removed)
+- [ ] Coverage: the staged file's own ACL clear is still covered only by the staging folder's
+      clear; isolating it needs a new `DocumentIO.Step` between the two, a save-writer change that
+      needs its own gate
 - [ ] Before any distribution or a public repository: resolve or renew the waivers
       (Developer ID signing and notarization need the owner's credentials)
 

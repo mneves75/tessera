@@ -1100,4 +1100,20 @@ struct SaveBindingTests {
 		#expect(try Self.read(document) == "opened\n")
 		#expect(buffer.isDirty)
 	}
+
+	/// Only "no such file" at the final name reads as absent (F4): a name longer than NAME_MAX passes
+	/// `openFolder`, then `fstatat` answers ENAMETOOLONG, and the destination is refused there rather
+	/// than approved as absent and left to fail later (DocumentIO.swift `FileBinding.destination`).
+	@Test func aDestinationThatCannotBeCheckedIsRefusedNotTakenAsAbsent() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let destination = directory.appendingPathComponent(String(repeating: "a", count: Int(NAME_MAX) + 1))
+
+		#expect(
+			throws: DocumentIOError.writeFailed(
+				path: destination.path, reason: String(cString: strerror(ENAMETOOLONG)))
+		) {
+			try FileBinding.destination(destination)
+		}
+	}
 }
