@@ -82,6 +82,7 @@ struct SnapshotTests {
 			try #require(workspace.tabs(.main).activeIndex == 2)
 		}
 		try checkChrome(shots)
+		try checkInactiveGlyphContrast(shots)
 	}
 
 	@Test func overflow() async throws {
@@ -402,6 +403,55 @@ struct SnapshotTests {
 				bitmap, x: bitmap.pixelsWide - 20 * Self.scale, y: Int(Chrome.barHeight + 300) * Self.scale)
 			#expect(tab == editor, "\(look): active tab \(String(tab, radix: 16)) vs editor \(String(editor, radix: 16))")
 		}
+	}
+
+	/// MAC-CHROME-1: inactive titles and glyphs keep at least 4.5:1 against the bar in both
+	/// appearances. The inactive tab's dirty dot is a solid 7 pt fill, so it is measured without
+	/// text antialiasing: on the bar's middle row, runs of 10 to 18 identical pixels that are not the
+	/// bar's colour are the dot and solid glyph strokes, all in `Chrome.quietText`.
+	private func checkInactiveGlyphContrast(_ shots: [Look: Snapshot]) throws {
+		for (look, shot) in shots {
+			let bitmap = shot.bitmap
+			let row = Int(Chrome.barHeight) * Self.scale / 2
+			let bar = try #require(dominantColour(bitmap, pixelRow: row))
+			var runs: [(x: Int, length: Int, colour: UInt32)] = []
+			var start = 0
+			for x in 1...bitmap.pixelsWide {
+				let ended = x == bitmap.pixelsWide
+					|| rawPixel(bitmap, x: x, y: row) != rawPixel(bitmap, x: start, y: row)
+				guard ended else { continue }
+				let colour = rawPixel(bitmap, x: start, y: row)
+				if colour != bar, (10...18).contains(x - start) {
+					runs.append((start, x - start, colour))
+				}
+				start = x
+			}
+			// The dot and solid glyph strokes share the quiet colour, the colour most runs have.
+			var counts: [UInt32: Int] = [:]
+			for run in runs { counts[run.colour, default: 0] += 1 }
+			let quiet = try #require(counts.max { $0.value < $1.value }?.key, "\(look): no solid run")
+			let dot = try #require(runs.first { $0.colour == quiet }, "\(look): solid runs \(runs)")
+			let ratio = try contrast(
+				bitmap, x: dot.x + dot.length / 2, y: row,
+				against: (0..<bitmap.pixelsWide).first { rawPixel(bitmap, x: $0, y: row) == bar }!)
+			#expect(ratio >= 4.5, "\(look): dirty dot contrast \(ratio)")
+		}
+	}
+
+	/// WCAG relative-luminance contrast of two pixels on one row, in sRGB.
+	private func contrast(_ bitmap: NSBitmapImageRep, x: Int, y: Int, against other: Int) throws -> Double {
+		func luminance(_ px: Int) throws -> Double {
+			let c = try #require(bitmap.colorAt(x: px, y: y)?.usingColorSpace(.sRGB))
+			func linear(_ v: CGFloat) -> Double {
+				let v = Double(v)
+				return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+			}
+			return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent)
+				+ 0.0722 * linear(c.blueComponent)
+		}
+		let a = try luminance(x)
+		let b = try luminance(other)
+		return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 	}
 
 	/// One pixel's stored bytes (top-left origin), with no colour conversion.
