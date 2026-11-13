@@ -721,6 +721,38 @@ struct EncodingTests {
 		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 0)
 	}
 
+	/// The staged file clears its own ACL too, not only through the staging directory's clear: an entry
+	/// it carries when created (put there by the hook, as nothing else can after that clear) is gone
+	/// before any byte is written, and the saved file keeps the original's empty ACL (hardening K2).
+	@Test func theStagedFileClearsItsOwnACL() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let original = try write(Self.data("old\n"), to: "doc.txt", in: directory)
+		var given = false
+		var entries: [Int] = []
+		try DocumentIO.writeAtomically(Self.data("new\n"), to: original) { step in
+			let staged = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+				.filter { $0.hasPrefix(".tessera-") }
+				.map { directory.appendingPathComponent($0).appendingPathComponent("doc") }
+			switch step {
+			case .stagedFileCreated:
+				for file in staged {
+					try TestSupport.addACL("everyone allow read", to: file)
+					given = try TestSupport.aclEntryCount(atPath: file.path) == 1
+				}
+			case .staged:
+				entries += try staged.map { try TestSupport.aclEntryCount(atPath: $0.path) }
+			default:
+				break
+			}
+		}
+
+		#expect(given)
+		#expect(entries == [0])
+		#expect(try Data(contentsOf: original) == Self.data("new\n"))
+		#expect(try TestSupport.aclEntryCount(atPath: original.path) == 0)
+	}
+
 	/// `mkdirat` fails on a name already taken: a staging directory is never reused.
 	@Test func theStagingDirectoryRefusesAnExistingName() throws {
 		let directory = try makeTemporaryDirectory()

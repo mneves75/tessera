@@ -179,6 +179,9 @@ public enum DocumentIO {
 		case volume
 		/// The staging directory was created by name and is about to be opened.
 		case stagingCreated
+		/// The staged file was created and is about to lose any ACL it was given; only a hook can give it
+		/// one here, because the staging directory's own ACL was cleared first.
+		case stagedFileCreated
 		/// The bytes are durable in the staging directory, before the original's metadata is copied.
 		case staged
 		/// Immediately before the original's group is given to the staged file; a `POSIXError` a hook
@@ -478,6 +481,7 @@ public enum DocumentIO {
 			in: stage, mode: original >= 0 || previous != nil ? 0o600 : 0o666, path: path)
 		removable = staged.identity
 		defer { close(staged.descriptor) }
+		try step?(.stagedFileCreated)
 		try clearInheritedACL(of: staged.descriptor, path: path)
 		// The original's ACL goes on before any byte (hardening K10, N4): on a volume that ignores
 		// ownership it is all that keeps another user out of the staged file. The write goes through

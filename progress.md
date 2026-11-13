@@ -72,9 +72,9 @@ Released as `v0.2.2` (`80e2e04`) on `main`, 2026-11-13 (`v0.2.1` = `7c066a7`, `v
   disk-image test would resolve them
 - [x] Coverage: the non-ENOENT refusal in `FileBinding.destination` now has its own test
       (`aDestinationThatCannotBeCheckedIsRefusedNotTakenAsAbsent`; fails with the refusal removed)
-- [ ] Coverage: the staged file's own ACL clear is still covered only by the staging folder's
-      clear; isolating it needs a new `DocumentIO.Step` between the two, a save-writer change that
-      needs its own gate
+- [x] Coverage: the staged file's own ACL clear has its own test (`theStagedFileClearsItsOwnACL`,
+      through the new test hook `DocumentIO.Step.stagedFileCreated`; fails with the clear removed).
+      Not in 0.2.2: the next release's gate covers it
 - [ ] Before any distribution or a public repository: resolve or renew the waivers
       (Developer ID signing and notarization need the owner's credentials)
 
