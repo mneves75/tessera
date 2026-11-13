@@ -72,6 +72,8 @@ Released as `v0.2.2` (`80e2e04`) on `main`, 2026-11-13 (`v0.2.1` = `7c066a7`, `v
 - N4, N4-K, N4-S (ownership-ignoring volumes) and F6 on network volumes stay needs-validation:
   the owner accepted them as recorded limits on 2026-11-12 (VIEW-EXT-1 "Limits"); a two-user
   disk-image test would resolve them
+  (re-confirmed 2026-11-13: kept as accepted limits, no second macOS user or network share; the
+  test needs a change outside the repository)
 - [x] Coverage: the non-ENOENT refusal in `FileBinding.destination` now has its own test
       (`aDestinationThatCannotBeCheckedIsRefusedNotTakenAsAbsent`; fails with the refusal removed)
 - [x] Coverage: the staged file's own ACL clear has its own test (`theStagedFileClearsItsOwnACL`,
