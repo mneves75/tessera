@@ -49,6 +49,8 @@ Released as `v0.2.2` (`80e2e04`) on `main`, 2026-11-13 (`v0.2.1` = `7c066a7`, `v
       0.2.1, SEC-16 re-signed; F6 disproved on local volumes, F7 disproved
 - [x] `main` and tag `v0.2.1` at `7c066a7`; installed build 99 (built from the gated tree)
 
+- [x] A10 resolved (2026-11-13): in 0.2.1 the tab closed on any non-Yes ending, and New during the
+      question hosted its busy alert on the question's own sheet; 0.2.2 removes both routes (record)
 - [x] A10 investigation: round 6's closure not reproduced (12 tries of mine by AXPress and real
       keys, after round 6's own 5), but a
       deterministic prompt-gate defect found: a question hosted on an error alert was destroyed
