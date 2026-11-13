@@ -33,7 +33,9 @@ Users should keep FileVault on.
 
 The owner judges that file permissions plus FileVault are enough for a text editor that stores
 the user's own documents where the user puts them. Application-level encryption is out of scope
-for 0.2.0 and 0.2.1.
+for 0.2.0, 0.2.1 and 0.2.2.
 
 Signed off by the owner (mneves75) on 2026-11-11, in the session that prepared 0.2.0.
 Re-signed by the owner for 0.2.1 on 2026-11-12, accepting the text as edited that day.
+Re-signed by the owner for 0.2.2 on 2026-11-13, accepting the text as it stands at tag `v0.2.2`
+(sha256 `45e5e8a15bbdb90b39f7d850f7b99fa7afadc33e9958782e887e285f365c40c4` of the file at that tag).

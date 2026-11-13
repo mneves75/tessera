@@ -1,6 +1,6 @@
-# Progress — Tessera 0.2.2 (candidate)
+# Progress — Tessera 0.2.2
 
-Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
+Released as `v0.2.2` (`80e2e04`) on `main`, 2026-11-13 (`v0.2.1` = `7c066a7`, `v0.2.0` = `cdcedfb`). Check results: `tests.json`, written by `./init.sh`. Evidence per commit:
 `docs/verification/2026-11-11-ui-m4a-fixes.md`. Security gate records:
 `.scratch/security-gate/` (git-ignored, release evidence).
 
@@ -58,8 +58,12 @@ Released as `v0.2.1` (`7c066a7`) on `main`, 2026-11-12 (`v0.2.0` = `cdcedfb`). C
       appears, so the AppKit-queue approach would have wedged ⌘O and Save As; prompts now wait for a
       free workspace window (`221acda`, `ce66c34`); re-review PASS; live ⌘O-behind-alert check passed
       on build 105
-- [ ] 0.2.2: verification round 8 (K10 against the corrected ticket plus the new rules), security
-      gate, owner renewal of the waivers and SEC-16 for 0.2.2, tag, install
+- [x] Verification round 8b (Codex): 12 PASS; round 8d (Codex, live): the other 11 PASS, K10
+      against the corrected ticket included (round 8c discarded: not run on a different model)
+- [x] Security gate on `80e2e04`: WAIVED (Codex acceptance); waivers renewed for 0.2.2, SEC-16
+      re-signed on its exact text
+- [x] `main` and tag `v0.2.2` at `80e2e04`; installed build 106 (built from the tag)
+- [x] MAC-CHROME-1 contrast check for inactive tab titles added to `SnapshotTests` (after the tag)
 
 ## Next
 
