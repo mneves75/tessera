@@ -1250,4 +1250,36 @@ struct SaveBindingTests {
 		#expect(try Self.read(document) == "opened\n")
 		#expect(try Self.read(aside.appendingPathComponent("doc.txt")) == "opened\n")
 		#expect(buffer.isDirty)
+	}
+
+	/// K7.1 F2: cleanup removes `doc` only when it is the save's own. Here the swap fails after
+	/// another program put its own `doc` in the staging directory (possible where the volume ignores
+	/// ownership); that file is still there afterwards.
+	@Test func aFailedSaveLeavesAStagedEntryThatIsNotItsOwn() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		var planted: URL?
+		workspace.store.ioStep = { step in
+			guard step == .swap else { return }
+			let stage = directory.appendingPathComponent(try #require(try Self.savesOwnEntries(in: directory).first))
+			let theirs = try TestSupport.write("theirs\n", to: "theirs.new", in: stage)
+			let doc = stage.appendingPathComponent("doc")
+			try #require(rename(theirs.path, doc.path) == 0)
+			planted = doc
+			throw POSIXError(.EIO)
+		}
+
+		#expect(
+			throws: DocumentIOError.writeFailed(path: document.path, reason: String(cString: strerror(EIO)))
+		) {
+			try buffer.save()
+		}
+		#expect(try Self.read(try #require(planted)) == "theirs\n")
+		#expect(try Self.read(document) == "opened\n")
+		#expect(buffer.isDirty)
 	}}
