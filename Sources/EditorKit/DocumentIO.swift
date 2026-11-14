@@ -361,12 +361,12 @@ public enum DocumentIO {
 	///    directory, and the error names it.
 	///
 	/// Free space, read-only and directory refusals come before anything is created. `freeSpace`
-	/// lets a test supply the volume's answer, and `stagingOwner` the owner the staging directory
-	/// must have (nil: this user).
+	/// lets a test supply the volume's answer, `volumeFlags` its `statfs` flags (nil: `fstatfs` on
+	/// the folder), and `stagingOwner` the owner the staging directory must have (nil: this user).
 	@discardableResult
 	static func writeAtomically(
 		_ bytes: Data, to url: URL, binding: FileBinding = .unknown, freeSpace: FreeSpace? = nil,
-		stagingOwner: uid_t? = nil, step: StepHook? = nil
+		volumeFlags: UInt32? = nil, stagingOwner: uid_t? = nil, step: StepHook? = nil
 	) throws -> FileBinding {
 		let path = url.path
 		let changed = DocumentIOError.fileChangedOnDisk(path: path)
@@ -447,9 +447,15 @@ public enum DocumentIO {
 		let ignoresOwnership: Bool
 		do {
 			try step?(.volume)
-			var volume = statfs()
-			guard fstatfs(folder.descriptor, &volume) == 0 else { throw failure(errno) }
-			ignoresOwnership = volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0
+			let flags: UInt32
+			if let volumeFlags {
+				flags = volumeFlags
+			} else {
+				var volume = statfs()
+				guard fstatfs(folder.descriptor, &volume) == 0 else { throw failure(errno) }
+				flags = volume.f_flags
+			}
+			ignoresOwnership = flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0
 		} catch let error as POSIXError where error.code == .ENOTSUP {
 			ignoresOwnership = true
 		}

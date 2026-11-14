@@ -1430,4 +1430,37 @@ struct SaveBindingTests {
 		}
 		#expect(reason == "the staging directory was replaced")
 	}
+
+	/// K7.2, N4, read from the volume's flags: a volume whose `statfs` flags carry
+	/// `MNT_IGNORE_OWNERSHIP` saves through the checked rename, so a file swapped in before it is
+	/// refused by the check and never swapped out and back. Without the flag the same race takes the
+	/// swap and its undo. The flags are supplied, as `freeSpace` supplies the capacity, because no
+	/// test can mount such a volume.
+	@Test(arguments: [true, false])
+	func theVolumeFlagsDecideWhetherTheSaveSwaps(ignoresOwnership: Bool) throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let loaded = try DocumentIO.load(url: document)
+		let flags = ignoresOwnership ? UInt32(MNT_IGNORE_OWNERSHIP) : 0
+
+		var undone = false
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try DocumentIO.writeAtomically(
+				Data("mine\n".utf8), to: document, binding: loaded.binding, volumeFlags: flags
+			) { step in
+				switch step {
+				case .swap:
+					let racer = try TestSupport.write("theirs\n", to: "racer.new", in: directory)
+					try #require(rename(racer.path, document.path) == 0)
+				case .undoing:
+					undone = true
+				default:
+					break
+				}
+			}
+		}
+		#expect(undone == !ignoresOwnership)
+		#expect(try Self.read(document) == "theirs\n")
+	}
 }
