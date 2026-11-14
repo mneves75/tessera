@@ -1282,4 +1282,46 @@ struct SaveBindingTests {
 		#expect(try Self.read(try #require(planted)) == "theirs\n")
 		#expect(try Self.read(document) == "opened\n")
 		#expect(buffer.isDirty)
-	}}
+	}
+
+	/// K7.1 F4: a snapshot restored where the path cannot be looked up (its folder is gone) binds "no
+	/// file, folder unknown", so a folder and file found there later are a change, not a place to
+	/// write.
+	@Test func aSnapshotRestoredWhereThePathCannotBeLookedUpTakesALaterFileAsAChange() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let folder = directory.appendingPathComponent("gone", isDirectory: true)
+		let document = folder.appendingPathComponent("doc.txt")
+
+		let loaded = try DocumentIO.load(data: Data("payload\n".utf8), url: document)
+		#expect(loaded.binding == .absent(folder: nil, previous: nil))
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+		try TestSupport.write("theirs\n", to: "doc.txt", in: folder)
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try DocumentIO.writeAtomically(Data("payload\n".utf8), to: document, binding: loaded.binding)
+		}
+		#expect(try Self.read(document) == "theirs\n")
+	}
+
+	/// K7.1 F4: a destination whose folder cannot be opened (searching it is refused) is refused when
+	/// the panel returns, never taken as "no file, folder unknown".
+	@Test func aDestinationWhoseFolderCannotBeOpenedIsRefused() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		let locked = directory.appendingPathComponent("locked", isDirectory: true)
+		try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+		defer {
+			chmod(locked.path, 0o755)
+			try? FileManager.default.removeItem(at: directory)
+		}
+		try #require(chmod(locked.path, 0) == 0)
+		let destination = locked.appendingPathComponent("new.txt")
+
+		#expect(
+			throws: DocumentIOError.writeFailed(
+				path: destination.path, reason: String(cString: strerror(EACCES)))
+		) {
+			try FileBinding.destination(destination)
+		}
+	}
+}
