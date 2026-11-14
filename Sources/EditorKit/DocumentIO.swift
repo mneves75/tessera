@@ -185,6 +185,9 @@ public enum DocumentIO {
 		/// The staged file was created and is about to lose any ACL it was given; only a hook can give it
 		/// one here, because the staging directory's own ACL was cleared first.
 		case stagedFileCreated
+		/// The bytes are written to the staged file, which is about to be fsynced; a `POSIXError` a hook
+		/// throws stands in for `fsync`'s errno.
+		case syncing
 		/// The bytes are durable in the staging directory, before the original's metadata is copied.
 		case staged
 		/// Immediately before the original's group is given to the staged file; a `POSIXError` a hook
@@ -508,8 +511,18 @@ public enum DocumentIO {
 			}
 		}
 		try writeAll(bytes, toDescriptor: staged.descriptor, path: path)
+		/// `fsync`'s result, or the hook's stand-in errno.
+		func sync() throws -> Int32 {
+			do {
+				try step?(.syncing)
+			} catch let error as POSIXError {
+				errno = error.code.rawValue
+				return -1
+			}
+			return fsync(staged.descriptor)
+		}
 		var writtenInfo = stat()
-		guard fsync(staged.descriptor) == 0, fstat(staged.descriptor, &writtenInfo) == 0 else {
+		guard try sync() == 0, fstat(staged.descriptor, &writtenInfo) == 0 else {
 			throw failure(errno)
 		}
 		// A volume that numbers files by their first cluster (FAT) gives the file its identity only

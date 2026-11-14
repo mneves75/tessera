@@ -1463,4 +1463,25 @@ struct SaveBindingTests {
 		#expect(undone == !ignoresOwnership)
 		#expect(try Self.read(document) == "theirs\n")
 	}
+
+	// MARK: - Hardening K7, item 3: the staged bytes are fsynced
+
+	/// K7-3g: the staged file is fsynced before it is published. A test cannot see durability, but it
+	/// can see that the sync is made and its failure counted: an `fsync` that fails (a `POSIXError` at
+	/// `.syncing` stands in for its errno) refuses the save, leaves the original as it was and removes
+	/// the staging directory. Without the sync the save would report success.
+	@Test func aSyncThatFailsRefusesTheSaveAndKeepsTheOriginal() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("old\n", to: "doc.txt", in: directory)
+
+		#expect(throws: DocumentIOError.writeFailed(path: document.path, reason: String(cString: strerror(EIO)))) {
+			try DocumentIO.save(
+				documentBytes: Data("new\n".utf8), uniMode: .utf8NoBOM, codePage: -1, to: document,
+				step: { if $0 == .syncing { throw POSIXError(.EIO) } })
+		}
+		#expect(try Self.read(document) == "old\n")
+		let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+		#expect(entries == ["doc.txt"])
+	}
 }
