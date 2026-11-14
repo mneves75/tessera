@@ -361,11 +361,12 @@ public enum DocumentIO {
 	///    directory, and the error names it.
 	///
 	/// Free space, read-only and directory refusals come before anything is created. `freeSpace`
-	/// lets a test supply the volume's answer.
+	/// lets a test supply the volume's answer, and `stagingOwner` the owner the staging directory
+	/// must have (nil: this user).
 	@discardableResult
 	static func writeAtomically(
 		_ bytes: Data, to url: URL, binding: FileBinding = .unknown, freeSpace: FreeSpace? = nil,
-		step: StepHook? = nil
+		stagingOwner: uid_t? = nil, step: StepHook? = nil
 	) throws -> FileBinding {
 		let path = url.path
 		let changed = DocumentIOError.fileChangedOnDisk(path: path)
@@ -456,7 +457,7 @@ public enum DocumentIO {
 		let stageName = ".tessera-\(UUID().uuidString)"
 		let stage = try makeStagingDirectory(
 			in: folder.descriptor, named: stageName, folderPath: url.deletingLastPathComponent().path,
-			step: step)
+			owner: stagingOwner, step: step)
 		/// The entry cleanup may remove from the staging directory: the one the save expects there.
 		var removable: NodeIdentity?
 		/// An entry that is not the save's own is in the staging directory: both stay.
@@ -687,9 +688,11 @@ public enum DocumentIO {
 	/// clean up; K7.1, F2), and loses any ACL it inherited before anything is created inside it.
 	/// From then on nobody else can look a name up in it, so nobody can open, read or replace the
 	/// staged file by name, and a descriptor opened on the directory before the clear cannot look one
-	/// up either (hardening K7, findings 2 and 3).
+	/// up either (hardening K7, findings 2 and 3). `owner` is the owner it must have; nil, this user
+	/// (a test, which cannot give a directory away, names another one).
 	static func makeStagingDirectory(
-		in folder: Int32, named name: String, folderPath: String, step: StepHook? = nil
+		in folder: Int32, named name: String, folderPath: String, owner: uid_t? = nil,
+		step: StepHook? = nil
 	) throws -> Int32 {
 		let path = (folderPath as NSString).appendingPathComponent(name)
 		guard mkdirat(folder, name, 0o700) == 0 else {
@@ -702,7 +705,7 @@ public enum DocumentIO {
 		let stage = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
 		var info = stat()
 		guard stage >= 0, fstat(stage, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-			info.st_uid == geteuid(), isEmptyDirectory(stage)
+			info.st_uid == owner ?? geteuid(), isEmptyDirectory(stage)
 		else {
 			if stage >= 0 { close(stage) }
 			throw DocumentIOError.writeFailed(path: path, reason: "the staging directory was replaced")

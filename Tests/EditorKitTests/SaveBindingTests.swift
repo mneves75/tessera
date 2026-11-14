@@ -1405,4 +1405,29 @@ struct SaveBindingTests {
 		let moved = atAncestor ? aside.appendingPathComponent("D/doc.txt") : aside.appendingPathComponent("doc.txt")
 		#expect(try Self.read(moved) == "opened\n")
 	}
+
+	/// K7 step 3: the opened staging directory must be this user's. A test runs as one user and
+	/// cannot give a directory away (chown is EPERM), so the owner the check expects is injected
+	/// instead: the real `fstat` owner then differs from it, as it would for a directory another
+	/// user put at the staging name. The save refuses before anything is staged.
+	@Test func aStagingDirectoryOwnedBySomeoneElseIsRefused() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let someoneElse: uid_t = geteuid() == 0 ? 1 : 0
+
+		var thrown: (any Error)?
+		do {
+			try DocumentIO.writeAtomically(
+				Data("mine\n".utf8), to: document, binding: .unknown, stagingOwner: someoneElse)
+		} catch {
+			thrown = error
+		}
+		#expect(try Self.read(document) == "opened\n")
+		guard case let .writeFailed(_, reason) = thrown as? DocumentIOError else {
+			Issue.record("expected writeFailed, got \(String(describing: thrown))")
+			return
+		}
+		#expect(reason == "the staging directory was replaced")
+	}
 }
