@@ -1116,4 +1116,51 @@ struct SaveBindingTests {
 			try FileBinding.destination(destination)
 		}
 	}
-}
+
+	// MARK: - Hardening K7: protections pinned one at a time
+	//
+	// Each of these protections was removed alone at `v0.2.2` and no test failed
+	// (docs/specs/hardening/spec.md, K7, K7.1).
+
+	/// K7 step 3: the staging directory is opened without following. A link put at its name right
+	/// after `mkdirat`, to an empty folder of this user's, is refused, and nothing happens in that
+	/// folder: its mode is not narrowed and nothing is staged there.
+	@Test func aLinkSwappedInAtTheStagingNameIsNotFollowed() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let elsewhere = directory.appendingPathComponent("elsewhere", isDirectory: true)
+		try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+		try #require(chmod(elsewhere.path, 0o755) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		var planted = false
+		workspace.store.ioStep = { step in
+			guard step == .stagingCreated, !planted else { return }
+			planted = true
+			let entry = directory.appendingPathComponent(try #require(try Self.savesOwnEntries(in: directory).first))
+			try #require(rename(entry.path, entry.path + ".moved") == 0)
+			try FileManager.default.createSymbolicLink(at: entry, withDestinationURL: elsewhere)
+		}
+
+		var thrown: (any Error)?
+		do {
+			try buffer.save()
+		} catch {
+			thrown = error
+		}
+		#expect(planted)
+		guard case let .writeFailed(_, reason) = thrown as? DocumentIOError else {
+			Issue.record("expected writeFailed, got \(String(describing: thrown))")
+			return
+		}
+		#expect(reason == "the staging directory was replaced")
+		var info = stat()
+		try #require(stat(elsewhere.path, &info) == 0)
+		#expect(info.st_mode & 0o7777 == 0o755)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+		#expect(try Self.read(document) == "opened\n")
+		#expect(buffer.isDirty)
+	}}
