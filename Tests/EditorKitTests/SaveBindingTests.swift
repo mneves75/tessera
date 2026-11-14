@@ -1116,4 +1116,255 @@ struct SaveBindingTests {
 			try FileBinding.destination(destination)
 		}
 	}
+
+	// MARK: - Hardening K7: protections pinned one at a time
+	//
+	// Each of these protections was removed alone at `v0.2.2` and no test failed
+	// (docs/specs/hardening/spec.md, K7, K7.1).
+
+	/// K7 step 3: the staging directory is opened without following. A link put at its name right
+	/// after `mkdirat`, to an empty folder of this user's, is refused, and nothing happens in that
+	/// folder: its mode is not narrowed and nothing is staged there.
+	@Test func aLinkSwappedInAtTheStagingNameIsNotFollowed() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let elsewhere = directory.appendingPathComponent("elsewhere", isDirectory: true)
+		try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+		try #require(chmod(elsewhere.path, 0o755) == 0)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		var planted = false
+		workspace.store.ioStep = { step in
+			guard step == .stagingCreated, !planted else { return }
+			planted = true
+			let entry = directory.appendingPathComponent(try #require(try Self.savesOwnEntries(in: directory).first))
+			try #require(rename(entry.path, entry.path + ".moved") == 0)
+			try FileManager.default.createSymbolicLink(at: entry, withDestinationURL: elsewhere)
+		}
+
+		var thrown: (any Error)?
+		do {
+			try buffer.save()
+		} catch {
+			thrown = error
+		}
+		#expect(planted)
+		guard case let .writeFailed(_, reason) = thrown as? DocumentIOError else {
+			Issue.record("expected writeFailed, got \(String(describing: thrown))")
+			return
+		}
+		#expect(reason == "the staging directory was replaced")
+		var info = stat()
+		try #require(stat(elsewhere.path, &info) == 0)
+		#expect(info.st_mode & 0o7777 == 0o755)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+		#expect(try Self.read(document) == "opened\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// K7 step 4: the entry at the name must be the bound file before anything is staged. A file
+	/// renamed over the path is a change, reported as one even when that file is read-only: the
+	/// user is asked about the change (VIEW-EXT-1), not told the file is read-only. Without this
+	/// check the swap's own verification still refuses a writable replacement.
+	@Test func aReadOnlyFileRenamedOverThePathIsAChangeNotAReadOnlyFile() async throws {
+		// Root passes permission checks whatever the mode bits say, and this fixture needs them to bind.
+		try #require(geteuid() != 0, "the fixture needs a 0444 replacement to refuse this user's write; under root the removal would pass")
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		let fresh = try TestSupport.write("theirs\n", to: "doc.txt.new", in: directory)
+		try #require(chmod(fresh.path, 0o444) == 0)
+		try #require(rename(fresh.path, document.path) == 0)
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// K7 step 4: the entry at the name is opened without following. A link put there after the
+	/// save resolved the path, leading to the bound file itself (moved away, now read-only), is a
+	/// change: it is not followed to the file it leads to and reported as that file's state.
+	/// Without this flag the swap's own verification still refuses a link to a writable file.
+	@Test func aLinkPutAtTheNameAfterResolutionIsAChangeNotTheFileItLeadsTo() async throws {
+		// Root passes permission checks whatever the mode bits say, and this fixture needs them to bind.
+		try #require(geteuid() != 0, "the fixture needs a 0444 target to refuse this user's write; under root the removal would pass")
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let elsewhere = directory.appendingPathComponent("elsewhere", isDirectory: true)
+		try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+		let moved = elsewhere.appendingPathComponent("doc.txt")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			guard step == .resolved else { return }
+			try #require(rename(document.path, moved.path) == 0)
+			try #require(chmod(moved.path, 0o444) == 0)
+			try FileManager.default.createSymbolicLink(at: document, withDestinationURL: moved)
+		}
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: document.path) == moved.path)
+		#expect(try Self.read(moved) == "opened\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// K7.1 F1, at load: the folder is swapped, right after the bytes were read, for another one
+	/// holding a hard link to the file. The binding keeps the folder the file was read from, so Save
+	/// does not write into the other one.
+	@Test func theFolderInTheBindingIsTheOneTheFileWasReadFrom() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let folder = directory.appendingPathComponent("D", isDirectory: true)
+		let other = directory.appendingPathComponent("E", isDirectory: true)
+		let aside = directory.appendingPathComponent("D.aside", isDirectory: true)
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: folder)
+		try #require(link(document.path, other.appendingPathComponent("doc.txt").path) == 0)
+
+		let workspace = try TestSupport.workspace()
+		var swapped = false
+		workspace.store.ioStep = { step in
+			guard step == .read, !swapped else { return }
+			swapped = true
+			try #require(rename(folder.path, aside.path) == 0)
+			try #require(rename(other.path, folder.path) == 0)
+		}
+		let buffer = try #require(await workspace.open(url: document))
+		#expect(swapped)
+		try Self.edit(buffer, to: "mine\n")
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "opened\n")
+		#expect(try Self.read(aside.appendingPathComponent("doc.txt")) == "opened\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// K7.1 F2: cleanup removes `doc` only when it is the save's own. Here the swap fails after
+	/// another program put its own `doc` in the staging directory (possible where the volume ignores
+	/// ownership); that file is still there afterwards.
+	@Test func aFailedSaveLeavesAStagedEntryThatIsNotItsOwn() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		var planted: URL?
+		workspace.store.ioStep = { step in
+			guard step == .swap else { return }
+			let stage = directory.appendingPathComponent(try #require(try Self.savesOwnEntries(in: directory).first))
+			let theirs = try TestSupport.write("theirs\n", to: "theirs.new", in: stage)
+			let doc = stage.appendingPathComponent("doc")
+			try #require(rename(theirs.path, doc.path) == 0)
+			planted = doc
+			throw POSIXError(.EIO)
+		}
+
+		#expect(
+			throws: DocumentIOError.writeFailed(path: document.path, reason: String(cString: strerror(EIO)))
+		) {
+			try buffer.save()
+		}
+		#expect(try Self.read(try #require(planted)) == "theirs\n")
+		#expect(try Self.read(document) == "opened\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// K7.1 F4: a snapshot restored where the path cannot be looked up (its folder is gone) binds "no
+	/// file, folder unknown", so a folder and file found there later are a change, not a place to
+	/// write.
+	@Test func aSnapshotRestoredWhereThePathCannotBeLookedUpTakesALaterFileAsAChange() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let folder = directory.appendingPathComponent("gone", isDirectory: true)
+		let document = folder.appendingPathComponent("doc.txt")
+
+		let loaded = try DocumentIO.load(data: Data("payload\n".utf8), url: document)
+		#expect(loaded.binding == .absent(folder: nil, previous: nil))
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+		try TestSupport.write("theirs\n", to: "doc.txt", in: folder)
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try DocumentIO.writeAtomically(Data("payload\n".utf8), to: document, binding: loaded.binding)
+		}
+		#expect(try Self.read(document) == "theirs\n")
+	}
+
+	/// K7.1 F4: a destination whose folder cannot be opened (the name above it is a regular file) is
+	/// refused when the panel returns, never taken as "no file, folder unknown".
+	@Test func aDestinationWhoseFolderCannotBeOpenedIsRefused() throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let notAFolder = try TestSupport.write("a file\n", to: "file.txt", in: directory)
+		let destination = notAFolder.appendingPathComponent("new.txt")
+
+		#expect(
+			throws: DocumentIOError.writeFailed(
+				path: destination.path, reason: String(cString: strerror(ENOTDIR)))
+		) {
+			try FileBinding.destination(destination)
+		}
+	}
+
+	/// K7.1 F3: the swap takes out another file, and before it is undone that file is moved away and
+	/// the save's own file is put into the staging directory, so the path names nothing and the undo
+	/// fails. The staged file is kept, and the path the error names holds the saved bytes
+	/// (docs/spec/03-editing.md, VIEW-EXT-1's limits).
+	@Test func anUndoThatFindsNothingAtThePathKeepsTheSavedBytesWhereTheErrorSays() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let racerAside = directory.appendingPathComponent("racer.aside")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			switch step {
+			case .swap:
+				let racer = try TestSupport.write("theirs\n", to: "racer.new", in: directory)
+				try #require(rename(racer.path, document.path) == 0)
+			case .undoing:
+				let stage = directory.appendingPathComponent(try #require(try Self.savesOwnEntries(in: directory).first))
+				let doc = stage.appendingPathComponent("doc")
+				try #require(rename(doc.path, racerAside.path) == 0)
+				try #require(rename(document.path, doc.path) == 0)
+			default:
+				break
+			}
+		}
+
+		var thrown: (any Error)?
+		do {
+			try buffer.save()
+		} catch {
+			thrown = error
+		}
+		guard case let .fileChangedOnDiskKeptAside(path, keptAt) = thrown as? DocumentIOError else {
+			Issue.record("expected fileChangedOnDiskKeptAside, got \(String(describing: thrown))")
+			return
+		}
+		#expect(path == document.path)
+		#expect(try Self.read(URL(fileURLWithPath: keptAt)) == "mine\n")
+		#expect(try Self.read(racerAside) == "theirs\n")
+		#expect(buffer.isDirty)
+	}
 }
