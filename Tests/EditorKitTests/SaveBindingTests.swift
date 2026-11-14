@@ -1216,4 +1216,38 @@ struct SaveBindingTests {
 		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: document.path) == moved.path)
 		#expect(try Self.read(moved) == "opened\n")
 		#expect(buffer.isDirty)
+	}
+
+	/// K7.1 F1, at load: the folder is swapped, right after the bytes were read, for another one
+	/// holding a hard link to the file. The binding keeps the folder the file was read from, so Save
+	/// does not write into the other one.
+	@Test func theFolderInTheBindingIsTheOneTheFileWasReadFrom() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let folder = directory.appendingPathComponent("D", isDirectory: true)
+		let other = directory.appendingPathComponent("E", isDirectory: true)
+		let aside = directory.appendingPathComponent("D.aside", isDirectory: true)
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: folder)
+		try #require(link(document.path, other.appendingPathComponent("doc.txt").path) == 0)
+
+		let workspace = try TestSupport.workspace()
+		var swapped = false
+		workspace.store.ioStep = { step in
+			guard step == .read, !swapped else { return }
+			swapped = true
+			try #require(rename(folder.path, aside.path) == 0)
+			try #require(rename(other.path, folder.path) == 0)
+		}
+		let buffer = try #require(await workspace.open(url: document))
+		#expect(swapped)
+		try Self.edit(buffer, to: "mine\n")
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "opened\n")
+		#expect(try Self.read(aside.appendingPathComponent("doc.txt")) == "opened\n")
+		#expect(buffer.isDirty)
 	}}
