@@ -1163,4 +1163,57 @@ struct SaveBindingTests {
 		#expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
 		#expect(try Self.read(document) == "opened\n")
 		#expect(buffer.isDirty)
+	}
+
+	/// K7 step 4: the entry at the name must be the bound file before anything is staged. A file
+	/// renamed over the path is a change, reported as one even when that file is read-only: the
+	/// user is asked about the change (VIEW-EXT-1), not told the file is read-only. Without this
+	/// check the swap's own verification still refuses a writable replacement.
+	@Test func aReadOnlyFileRenamedOverThePathIsAChangeNotAReadOnlyFile() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		let fresh = try TestSupport.write("theirs\n", to: "doc.txt.new", in: directory)
+		try #require(chmod(fresh.path, 0o444) == 0)
+		try #require(rename(fresh.path, document.path) == 0)
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try Self.read(document) == "theirs\n")
+		#expect(buffer.isDirty)
+	}
+
+	/// K7 step 4: the entry at the name is opened without following. A link put there after the
+	/// save resolved the path, leading to the bound file itself (moved away, now read-only), is a
+	/// change: it is not followed to the file it leads to and reported as that file's state.
+	/// Without this flag the swap's own verification still refuses a link to a writable file.
+	@Test func aLinkPutAtTheNameAfterResolutionIsAChangeNotTheFileItLeadsTo() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let elsewhere = directory.appendingPathComponent("elsewhere", isDirectory: true)
+		try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: false)
+		let moved = elsewhere.appendingPathComponent("doc.txt")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			guard step == .resolved else { return }
+			try #require(rename(document.path, moved.path) == 0)
+			try #require(chmod(moved.path, 0o444) == 0)
+			try FileManager.default.createSymbolicLink(at: document, withDestinationURL: moved)
+		}
+
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try buffer.save()
+		}
+		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: document.path) == moved.path)
+		#expect(try Self.read(moved) == "opened\n")
+		#expect(buffer.isDirty)
 	}}
