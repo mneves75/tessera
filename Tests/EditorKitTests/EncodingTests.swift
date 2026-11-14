@@ -834,6 +834,8 @@ struct EncodingTests {
 	/// A file whose permissions refuse this user's write is not saved over, though the folder would
 	/// let the swap replace it (hardening K7, step 9): nothing is staged and the bytes stay.
 	@Test func savingOverAReadOnlyFileIsRefused() throws {
+		// Root passes permission checks whatever the mode bits say, and this fixture needs them to bind.
+		try #require(geteuid() != 0, "the fixture needs a 0444 file to refuse this user's write; root would write it")
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let url = try write(Self.data("locked\n"), to: "readonly.txt", in: directory)

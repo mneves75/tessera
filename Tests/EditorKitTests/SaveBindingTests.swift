@@ -1170,6 +1170,8 @@ struct SaveBindingTests {
 	/// user is asked about the change (VIEW-EXT-1), not told the file is read-only. Without this
 	/// check the swap's own verification still refuses a writable replacement.
 	@Test func aReadOnlyFileRenamedOverThePathIsAChangeNotAReadOnlyFile() async throws {
+		// Root passes permission checks whatever the mode bits say, and this fixture needs them to bind.
+		try #require(geteuid() != 0, "the fixture needs a 0444 replacement to refuse this user's write; under root the removal would pass")
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
@@ -1193,6 +1195,8 @@ struct SaveBindingTests {
 	/// change: it is not followed to the file it leads to and reported as that file's state.
 	/// Without this flag the swap's own verification still refuses a link to a writable file.
 	@Test func aLinkPutAtTheNameAfterResolutionIsAChangeNotTheFileItLeadsTo() async throws {
+		// Root passes permission checks whatever the mode bits say, and this fixture needs them to bind.
+		try #require(geteuid() != 0, "the fixture needs a 0444 target to refuse this user's write; under root the removal would pass")
 		let directory = try TestSupport.temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
 		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
@@ -1304,24 +1308,20 @@ struct SaveBindingTests {
 		#expect(try Self.read(document) == "theirs\n")
 	}
 
-	/// K7.1 F4: a destination whose folder cannot be opened (searching it is refused) is refused when
-	/// the panel returns, never taken as "no file, folder unknown".
+	/// K7.1 F4: a destination whose folder cannot be opened (the name above it is a regular file) is
+	/// refused when the panel returns, never taken as "no file, folder unknown".
 	@Test func aDestinationWhoseFolderCannotBeOpenedIsRefused() throws {
 		let directory = try TestSupport.temporaryDirectory()
-		let locked = directory.appendingPathComponent("locked", isDirectory: true)
-		try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
-		defer {
-			chmod(locked.path, 0o755)
-			try? FileManager.default.removeItem(at: directory)
-		}
-		try #require(chmod(locked.path, 0) == 0)
-		let destination = locked.appendingPathComponent("new.txt")
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let notAFolder = try TestSupport.write("a file\n", to: "file.txt", in: directory)
+		let destination = notAFolder.appendingPathComponent("new.txt")
 
 		#expect(
 			throws: DocumentIOError.writeFailed(
-				path: destination.path, reason: String(cString: strerror(EACCES)))
+				path: destination.path, reason: String(cString: strerror(ENOTDIR)))
 		) {
 			try FileBinding.destination(destination)
 		}
 	}
+
 }
