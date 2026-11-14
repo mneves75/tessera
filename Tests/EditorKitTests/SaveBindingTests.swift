@@ -1367,4 +1367,42 @@ struct SaveBindingTests {
 		#expect(try Self.read(racerAside) == "theirs\n")
 		#expect(buffer.isDirty)
 	}
+
+	// MARK: - Seams for protections a save alone cannot reach
+
+	/// K7 step 2: the folder is opened with `O_NOFOLLOW_ANY` after the path was resolved, so a link
+	/// put at the folder, or at any folder above it, between resolution and the open fails the open
+	/// instead of being followed into another folder. Only an `.unknown` binding shows this alone: a
+	/// bound save is also refused by the folder's identity (K7.1, F1).
+	@Test(arguments: [false, true])
+	func aLinkPutInTheResolvedPathBeforeTheFolderIsOpenedIsNotFollowed(atAncestor: Bool) throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let above = directory.appendingPathComponent("A", isDirectory: true)
+		let folder = above.appendingPathComponent("D", isDirectory: true)
+		let victimAbove = directory.appendingPathComponent("V", isDirectory: true)
+		let victimFolder = victimAbove.appendingPathComponent("D", isDirectory: true)
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		try FileManager.default.createDirectory(at: victimFolder, withIntermediateDirectories: true)
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: folder)
+		let victim = try TestSupport.write("victim\n", to: "doc.txt", in: victimFolder)
+		let (swapped, target) = atAncestor ? (above, victimAbove) : (folder, victimFolder)
+		let aside = swapped.deletingLastPathComponent()
+			.appendingPathComponent(swapped.lastPathComponent + ".aside", isDirectory: true)
+
+		var linked = false
+		#expect(throws: DocumentIOError.fileChangedOnDisk(path: document.path)) {
+			try DocumentIO.writeAtomically(Data("mine\n".utf8), to: document, binding: .unknown) { step in
+				guard step == .folderResolved, !linked else { return }
+				linked = true
+				try #require(rename(swapped.path, aside.path) == 0)
+				try FileManager.default.createSymbolicLink(at: swapped, withDestinationURL: target)
+			}
+		}
+		#expect(linked)
+		#expect(try Self.read(victim) == "victim\n")
+		#expect(try Self.savesOwnEntries(in: victimFolder).isEmpty)
+		let moved = atAncestor ? aside.appendingPathComponent("D/doc.txt") : aside.appendingPathComponent("doc.txt")
+		#expect(try Self.read(moved) == "opened\n")
+	}
 }

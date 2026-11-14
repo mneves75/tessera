@@ -172,6 +172,9 @@ public enum DocumentIO {
 		case read
 		/// A save is about to resolve the path.
 		case resolving
+		/// The path is resolved to a real folder and a final name, and the folder is about to be opened
+		/// without following any link; a `POSIXError` a hook throws stands in for the open's errno.
+		case folderResolved
 		/// The path is resolved and its folder opened; nothing has been compared yet.
 		case resolved
 		/// The folder's volume is asked whether it enforces ownership; a `POSIXError(.ENOTSUP)` a hook
@@ -374,9 +377,9 @@ public enum DocumentIO {
 		let folder: OpenedFolder
 		do throws(POSIXError) {
 			if case .absent = binding {
-				folder = try openFolder(of: url, following: false)
+				folder = try openFolder(of: url, following: false, step: step)
 			} else {
-				folder = try openFolder(of: url, following: true)
+				folder = try openFolder(of: url, following: true, step: step)
 			}
 		} catch {
 			// ELOOP: a link appeared in the resolved path after resolution.
@@ -617,7 +620,9 @@ public enum DocumentIO {
 	/// fails the open (ELOOP) instead of being followed. `following` is false for a kept deletion and
 	/// a Save As onto nothing: the name is then taken as written, so an entry planted there is a
 	/// change, never a link to follow. A name that resolves to nothing is taken as written too.
-	nonisolated static func openFolder(of url: URL, following: Bool) throws(POSIXError) -> OpenedFolder {
+	nonisolated static func openFolder(
+		of url: URL, following: Bool, step: StepHook? = nil
+	) throws(POSIXError) -> OpenedFolder {
 		func posix(_ code: Int32) -> POSIXError {
 			POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
 		}
@@ -634,6 +639,13 @@ public enum DocumentIO {
 		} else {
 			guard let folder = real(url.deletingLastPathComponent().path) else { throw posix(errno) }
 			(folderPath, name) = (folder, url.lastPathComponent)
+		}
+		if let step {
+			do {
+				try step(.folderResolved)
+			} catch {
+				throw error as? POSIXError ?? posix(EIO)
+			}
 		}
 		let descriptor = open(folderPath, O_SEARCH | O_NOFOLLOW_ANY | O_CLOEXEC)
 		guard descriptor >= 0 else { throw posix(errno) }
