@@ -1324,4 +1324,47 @@ struct SaveBindingTests {
 		}
 	}
 
+	/// K7.1 F3: the swap takes out another file, and before it is undone that file is moved away and
+	/// the save's own file is put into the staging directory, so the path names nothing and the undo
+	/// fails. The staged file is kept, and the path the error names holds the saved bytes
+	/// (docs/spec/03-editing.md, VIEW-EXT-1's limits).
+	@Test func anUndoThatFindsNothingAtThePathKeepsTheSavedBytesWhereTheErrorSays() async throws {
+		let directory = try TestSupport.temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let document = try TestSupport.write("opened\n", to: "doc.txt", in: directory)
+		let racerAside = directory.appendingPathComponent("racer.aside")
+
+		let workspace = try TestSupport.workspace()
+		let buffer = try #require(await workspace.open(url: document))
+		try Self.edit(buffer, to: "mine\n")
+		workspace.store.ioStep = { step in
+			switch step {
+			case .swap:
+				let racer = try TestSupport.write("theirs\n", to: "racer.new", in: directory)
+				try #require(rename(racer.path, document.path) == 0)
+			case .undoing:
+				let stage = directory.appendingPathComponent(try #require(try Self.savesOwnEntries(in: directory).first))
+				let doc = stage.appendingPathComponent("doc")
+				try #require(rename(doc.path, racerAside.path) == 0)
+				try #require(rename(document.path, doc.path) == 0)
+			default:
+				break
+			}
+		}
+
+		var thrown: (any Error)?
+		do {
+			try buffer.save()
+		} catch {
+			thrown = error
+		}
+		guard case let .fileChangedOnDiskKeptAside(path, keptAt) = thrown as? DocumentIOError else {
+			Issue.record("expected fileChangedOnDiskKeptAside, got \(String(describing: thrown))")
+			return
+		}
+		#expect(path == document.path)
+		#expect(try Self.read(URL(fileURLWithPath: keptAt)) == "mine\n")
+		#expect(try Self.read(racerAside) == "theirs\n")
+		#expect(buffer.isDirty)
+	}
 }
