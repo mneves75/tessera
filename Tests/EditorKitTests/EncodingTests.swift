@@ -813,6 +813,39 @@ struct EncodingTests {
 		#expect(try Data(contentsOf: url) == Self.data("saved\n"))
 	}
 
+	/// The original's hidden and no-dump flags stay on the saved file, as `replaceItemAt` kept them
+	/// (hardening K7, step 4).
+	@Test func atomicSaveKeepsTheHiddenAndNoDumpFlags() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("old\n"), to: "notes.txt", in: directory)
+		let flags = UInt32(UF_HIDDEN) | UInt32(UF_NODUMP)
+		try #require(chflags(url.path, flags) == 0)
+
+		try DocumentIO.save(
+			documentBytes: Self.data("new\n"), uniMode: .utf8NoBOM, codePage: -1, to: url)
+
+		var info = stat()
+		try #require(stat(url.path, &info) == 0)
+		#expect(info.st_flags & flags == flags)
+		#expect(try Data(contentsOf: url) == Self.data("new\n"))
+	}
+
+	/// A file whose permissions refuse this user's write is not saved over, though the folder would
+	/// let the swap replace it (hardening K7, step 9): nothing is staged and the bytes stay.
+	@Test func savingOverAReadOnlyFileIsRefused() throws {
+		let directory = try makeTemporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let url = try write(Self.data("locked\n"), to: "readonly.txt", in: directory)
+		try #require(chmod(url.path, 0o444) == 0)
+
+		#expect(throws: DocumentIOError.notWritable(path: url.path)) {
+			try DocumentIO.writeAtomically(Self.data("new\n"), to: url)
+		}
+		#expect(try Data(contentsOf: url) == Self.data("locked\n"))
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["readonly.txt"])
+	}
+
 	@Test func saveRefusesWhenTheVolumeHasNoRoom() throws {
 		let directory = try makeTemporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: directory) }
