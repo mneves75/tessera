@@ -1,0 +1,384 @@
+//! `pi_rpc::Client` against `/bin/sh` stand-ins for pi: no network, no real pi.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use pi_rpc::{Client, Config, Error, Event, TESSERA_FLAGS};
+use serde_json::Value;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Rig {
+    dir: tempfile::TempDir,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig {
+            dir: tempfile::tempdir().expect("temp dir"),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Writes an executable stand-in; `$OUT` in the body is a file in the temp dir.
+    fn script(&self, body: &str) -> PathBuf {
+        let path = self.path("pi");
+        let out = self.path("out");
+        let text = format!("#!/bin/sh\nOUT='{}'\n{body}\n", out.display());
+        fs::write(&path, text).expect("write stand-in");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stand-in");
+        path
+    }
+
+    fn spawn(&self, program: PathBuf, extra_args: Vec<String>) -> (Client, Receiver<Event>) {
+        let (tx, rx) = channel();
+        let config = Config {
+            program,
+            cwd: self.dir.path().to_path_buf(),
+            env: Vec::new(),
+            extra_args,
+        };
+        let client = Client::spawn(config, move |event| {
+            let _ = tx.send(event);
+        })
+        .expect("spawn stand-in");
+        (client, rx)
+    }
+
+    fn out_lines(&self) -> Vec<String> {
+        fs::read_to_string(self.path("out"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Collects events until `stop` matches one (included) or the wait runs out.
+fn collect_until(rx: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let deadline = Instant::now() + WAIT;
+    let mut events = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(event) => {
+                let done = stop(&event);
+                events.push(event);
+                if done {
+                    return events;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    panic!("stop event never came; got {events:?}");
+}
+
+fn is_exited(event: &Event) -> bool {
+    matches!(event, Event::Exited(_))
+}
+
+fn marker(event: &Event) -> bool {
+    *event == Event::Status("marker".into())
+}
+
+const MARKER: &str = r#"printf '%s\n' '{"type":"extension_ui_request","id":"m","method":"notify","message":"marker"}'"#;
+
+#[test]
+fn flags_then_extra_args_reach_the_child() {
+    let rig = Rig::new();
+    let program = rig.script(r#"printf '%s\n' "$@" > "$OUT""#);
+    let (client, rx) = rig.spawn(program, vec!["--provider".into(), "x y".into()]);
+    collect_until(&rx, is_exited);
+    let mut expected: Vec<String> = TESSERA_FLAGS.iter().map(|s| (*s).to_owned()).collect();
+    expected.extend(["--provider".to_owned(), "x y".to_owned()]);
+    assert_eq!(rig.out_lines(), expected);
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+#[test]
+fn prompt_streams_deltas_then_agent_end_and_settled() {
+    let rig = Rig::new();
+    let program = rig.script(
+        r#"read -r line; printf '%s\n' "$line" > "$OUT"
+printf '%s\n' '{"id":"tessera-1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Hel"}}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":1,"delta":"hmm"}}'
+printf '%s\r\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"lo"}}'
+printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+cat > /dev/null"#,
+    );
+    let (client, rx) = rig.spawn(program, Vec::new());
+    client.prompt("Say \"hi\"\nplease").expect("prompt");
+    let events = collect_until(&rx, |e| *e == Event::Settled);
+    assert_eq!(
+        events,
+        vec![
+            Event::TextDelta("Hel".into()),
+            Event::TextDelta("lo".into()),
+            Event::AgentEnd,
+            Event::Settled,
+        ]
+    );
+    let sent: Value = serde_json::from_str(&rig.out_lines()[0]).expect("prompt record is JSON");
+    assert_eq!(sent["type"], "prompt");
+    assert_eq!(sent["message"], "Say \"hi\"\nplease");
+    assert!(sent["id"].is_string(), "prompt carries an id: {sent}");
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+#[test]
+fn unicode_line_separators_inside_a_string_do_not_split_the_record() {
+    let rig = Rig::new();
+    // Raw U+2028 (e2 80 a8) and U+2029 (e2 80 a9) bytes inside the JSON string.
+    let program = rig.script(
+        r#"printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"a\342\200\250b\342\200\251c"}}\n'"#,
+    );
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, is_exited);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0], Event::TextDelta("a\u{2028}b\u{2029}c".into()));
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+#[test]
+fn each_dialog_request_gets_exactly_one_cancellation() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"exec 3<&0; cat <&3 > "$OUT" &
+printf '%s\n' '{{"type":"extension_ui_request","id":"d1","method":"select","title":"t","options":["a","b"]}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"d2","method":"confirm","title":"t","message":"m"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"d3","method":"input","title":"t"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"d4","method":"editor","title":"t","prefill":"x"}}'
+{MARKER}
+wait"#
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    collect_until(&rx, marker);
+    client.shutdown(WAIT).expect("shutdown");
+    let responses: Vec<Value> = rig
+        .out_lines()
+        .iter()
+        .map(|l| serde_json::from_str(l).expect("response is JSON"))
+        .collect();
+    let expected: Vec<Value> = ["d1", "d2", "d3", "d4"]
+        .iter()
+        .map(|id| serde_json::json!({"type":"extension_ui_response","id":id,"cancelled":true}))
+        .collect();
+    assert_eq!(responses, expected);
+}
+
+#[test]
+fn fire_and_forget_requests_get_no_response() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"exec 3<&0; cat <&3 > "$OUT" &
+printf '%s\n' '{{"type":"extension_ui_request","id":"f1","method":"notify","message":"hello","notifyType":"info"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"f2","method":"setStatus","statusKey":"k","statusText":"busy"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"f3","method":"setWidget","widgetKey":"k","widgetLines":["x"]}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"f4","method":"setTitle","title":"t"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"f5","method":"set_editor_text","text":"t"}}'
+{MARKER}
+wait"#
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, marker);
+    client.shutdown(WAIT).expect("shutdown");
+    assert_eq!(
+        events,
+        vec![
+            Event::Status("hello".into()),
+            Event::Status("busy".into()),
+            Event::Status("marker".into()),
+        ]
+    );
+    assert_eq!(rig.out_lines(), Vec::<String>::new());
+}
+
+#[test]
+fn malformed_lines_are_reported_and_reading_continues() {
+    let rig = Rig::new();
+    let program = rig.script(
+        r#"printf '%s\n' 'not json' '[1,2]' '"str"' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ok"}}'"#,
+    );
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, is_exited);
+    assert_eq!(
+        &events[..4],
+        &[
+            Event::Malformed("not json".into()),
+            Event::Malformed("[1,2]".into()),
+            Event::Malformed("\"str\"".into()),
+            Event::TextDelta("ok".into()),
+        ]
+    );
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+#[test]
+fn child_exiting_early_yields_exited_with_its_code() {
+    let rig = Rig::new();
+    let program = rig.script("exit 3");
+    let (client, rx) = rig.spawn(program, Vec::new());
+    assert_eq!(collect_until(&rx, is_exited), vec![Event::Exited(Some(3))]);
+    assert!(matches!(client.prompt("late"), Err(Error::Closed)));
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+#[test]
+fn failed_responses_tool_starts_handled_prompts_and_provider_errors_are_surfaced() {
+    let rig = Rig::new();
+    let program = rig.script(
+        r#"printf '%s\n' '{"type":"response","command":"parse","success":false,"error":"Failed to parse command"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{}}'
+printf '%s\n' '{"id":"tessera-1","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401"}}'"#,
+    );
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, is_exited);
+    assert_eq!(
+        &events[..4],
+        &[
+            Event::CommandFailed {
+                command: "parse".into(),
+                error: "Failed to parse command".into()
+            },
+            Event::ToolStarted {
+                name: "bash".into()
+            },
+            Event::PromptHandled,
+            Event::AssistantError("401".into()),
+        ]
+    );
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+#[test]
+fn abort_writes_the_abort_command() {
+    let rig = Rig::new();
+    let program = rig.script(r#"cat > "$OUT""#);
+    let (client, _rx) = rig.spawn(program, Vec::new());
+    client.abort().expect("abort");
+    client.shutdown(WAIT).expect("shutdown");
+    let lines = rig.out_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let sent: Value = serde_json::from_str(&lines[0]).expect("abort record is JSON");
+    assert_eq!(sent, serde_json::json!({"type": "abort"}));
+}
+
+#[test]
+fn shutdown_terminates_a_child_that_ignores_stdin_eof() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"trap 'echo term > "$OUT"; exit 0' TERM
+{MARKER}
+while :; do sleep 0.05; done"#
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    collect_until(&rx, marker);
+    let grace = Duration::from_millis(300);
+    let started = Instant::now();
+    client.shutdown(grace).expect("shutdown");
+    let took = started.elapsed();
+    assert!(took >= grace, "waited the grace before SIGTERM: {took:?}");
+    assert!(took < grace * 3 + Duration::from_secs(1), "took {took:?}");
+    assert_eq!(rig.out_lines(), vec!["term".to_owned()], "SIGTERM path ran");
+    assert!(collect_until(&rx, is_exited).contains(&Event::Exited(Some(0))));
+}
+
+#[test]
+fn shutdown_kills_a_child_that_ignores_sigterm() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"trap '' TERM
+{MARKER}
+while :; do sleep 0.05; done"#
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    collect_until(&rx, marker);
+    let grace = Duration::from_millis(200);
+    let started = Instant::now();
+    client.shutdown(grace).expect("shutdown");
+    let took = started.elapsed();
+    assert!(took >= grace * 2, "both graces ran: {took:?}");
+    assert!(took < grace * 4 + Duration::from_secs(1), "took {took:?}");
+    // SIGKILL leaves no exit code.
+    assert!(collect_until(&rx, is_exited).contains(&Event::Exited(None)));
+}
+
+#[test]
+fn drop_without_shutdown_stops_the_child() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(r#"{MARKER}; cat > /dev/null; echo eof > "$OUT""#));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    collect_until(&rx, marker);
+    drop(client);
+    assert_eq!(rig.out_lines(), vec!["eof".to_owned()]);
+    assert!(collect_until(&rx, is_exited).contains(&Event::Exited(Some(0))));
+}
+
+#[test]
+fn missing_program_is_not_found() {
+    let rig = Rig::new();
+    let program = rig.path("no-such-pi");
+    let config = Config {
+        program: program.clone(),
+        cwd: rig.dir.path().to_path_buf(),
+        env: Vec::new(),
+        extra_args: Vec::new(),
+    };
+    match Client::spawn(config, |_| {}) {
+        Err(Error::NotFound { program: p }) => assert_eq!(p, program),
+        Err(e) => panic!("expected NotFound, got {e:?}"),
+        Ok(_) => panic!("expected NotFound, got a client"),
+    }
+}
+
+/// The real pi, with the user's default provider. Run with `--ignored`.
+#[test]
+#[ignore = "needs a configured pi on PATH and a network; cold start ~30 s"]
+fn live_pi_answers_without_tools() {
+    let (tx, rx) = channel();
+    let config = Config {
+        program: PathBuf::from("pi"),
+        cwd: std::env::temp_dir(),
+        env: Vec::new(),
+        extra_args: Vec::new(),
+    };
+    let client = Client::spawn(config, move |e| {
+        let _ = tx.send(e);
+    })
+    .expect("spawn pi");
+    client.prompt("Reply with exactly: ok").expect("prompt");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut text = String::new();
+    let mut tools = 0;
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .expect("pi settled within 180 s");
+        match rx.recv_timeout(left).expect("pi settled within 180 s") {
+            Event::TextDelta(d) => text.push_str(&d),
+            Event::ToolStarted { .. } => tools += 1,
+            Event::Settled => break,
+            Event::Exited(code) => panic!("pi exited: {code:?}; text so far {text:?}"),
+            other => eprintln!("{other:?}"),
+        }
+    }
+    client.shutdown(Duration::from_secs(5)).expect("shutdown");
+    assert!(text.to_lowercase().contains("ok"), "answer: {text:?}");
+    assert_eq!(tools, 0);
+}
+
+#[test]
+fn client_is_send_and_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<Client>();
+}
