@@ -34,6 +34,10 @@ still builds and tests.
 - Quit and window close ask about every unsaved document.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
   git and edit predictions are off.
+- Zed's state stays in Tessera's folder, its logs included: an installed Zed's settings, keymap,
+  database and `~/Library/Logs/Zed` are never read or written. The logs need Tessera's one patch to
+  Zed, a vendored `paths` crate listed in the
+  [portability ledger](docs/spec/portability-ledger.csv).
 
 ### Not yet (owned by later milestones)
 

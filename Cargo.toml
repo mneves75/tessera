@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# Vendored Zed crates build as Zed wrote them, outside our lints.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.3.0"
@@ -113,6 +115,10 @@ tree-sitter = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 serde_json = { opt-level = 3 }
+
+# Zed crates Tessera patches, each with a row in docs/spec/portability-ledger.csv.
+[patch."https://github.com/zed-industries/zed"]
+paths = { path = "vendor/zed/paths" }
 
 [profile.release]
 debug = "limited"

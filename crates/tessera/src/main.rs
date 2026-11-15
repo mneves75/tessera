@@ -299,4 +299,19 @@ mod tests {
             Some(EncodingDisplayOptions::Enabled)
         );
     }
+
+    /// Zed's telemetry log is created at every launch, telemetry on or off; it must land in
+    /// Tessera's folder, not truncate Zed's own `~/Library/Logs/Zed/telemetry.log`
+    /// (vendor/zed/paths, docs/spec/portability-ledger.csv).
+    #[test]
+    fn zed_logs_stay_in_tesseras_data_folder() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        paths::set_custom_data_dir(&folder.path().to_string_lossy());
+        let log = client::telemetry::Telemetry::log_file_path();
+        assert!(
+            log.starts_with(paths::data_dir()),
+            "{log:?} is outside {:?}",
+            paths::data_dir()
+        );
+    }
 }
