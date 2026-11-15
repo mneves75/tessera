@@ -1,7 +1,7 @@
 # UI chrome redesign
 
 Status: approved by the owner on 2026-11-10; in progress. Normative rules that outlive this work
-are copied into [12-macos-integration.md](../../spec/12-macos-integration.md) as `MAC-CHROME-*`
+are copied into [12-macos-integration.md](../../../../../docs/spec/12-macos-integration.md) as `MAC-CHROME-*`
 when each slice lands.
 
 ## Problem
@@ -185,7 +185,7 @@ and off; a test that choosing an EOL item converts the active buffer.
 ## Slice 2d — Editor surround
 
 Runs after Phase 3 (M4a). The theme files then own every colour around the text — selection,
-current line, caret, fold margin, line-number margin ([stylers.md](../../spec/02-formats/stylers.md),
+current line, caret, fold margin, line-number margin ([stylers.md](../../../../../docs/spec/02-formats/stylers.md),
 "Global styles") — so this slice sets no colour. It covers the two things the theme does not.
 
 Files: `Sources/Tessera/EditorPaneView.swift`, `Sources/EditorKit/Editor.swift`, the compat

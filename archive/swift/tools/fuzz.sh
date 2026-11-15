@@ -149,7 +149,8 @@ seeds="$out/seeds"
 rm -rf "$seeds"
 mkdir -p "$seeds"
 cp -c "$core"/upstream/models/*.xml "$core/upstream/Notepad_plus.rc" "$seeds/"
-examples="$root/.scratch/upstream/npp/lexilla/test/examples"
+# The upstream reference clone stays at the repository root, two levels above archive/swift.
+examples="$root/../../.scratch/upstream/npp/lexilla/test/examples"
 if [[ -d "$examples" ]]; then
 	cp -cR "$examples" "$seeds/lexilla-examples"
 fi

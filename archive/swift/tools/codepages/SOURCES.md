@@ -2,7 +2,7 @@
 
 Pinned inputs of `tools/gen-codepages.swift`, downloaded 2026-11-09. Data only; never edit.
 The generator checks every hash below. Status per code page is in
-[05-encodings.md](../../docs/spec/05-encodings.md) ENC-CP-1.
+[05-encodings.md](../../../../docs/spec/05-encodings.md) ENC-CP-1.
 
 Terms: the unicode.org mapping files are distributed under the Unicode terms of use
 (https://www.unicode.org/copyright.html); the Microsoft files carry no notice of their own.
