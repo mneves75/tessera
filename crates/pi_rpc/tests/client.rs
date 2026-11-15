@@ -316,7 +316,9 @@ while :; do sleep 0.05; done"#
 #[test]
 fn drop_without_shutdown_stops_the_child() {
     let rig = Rig::new();
-    let program = rig.script(&format!(r#"{MARKER}; cat > /dev/null; echo eof > "$OUT""#));
+    let program = rig.script(&format!(
+        r#"{MARKER}; while read -r l; do :; done; echo eof > "$OUT""#
+    ));
     let (client, rx) = rig.spawn(program, Vec::new());
     collect_until(&rx, marker);
     drop(client);
@@ -338,6 +340,23 @@ fn missing_program_is_not_found() {
         Err(Error::NotFound { program: p }) => assert_eq!(p, program),
         Err(e) => panic!("expected NotFound, got {e:?}"),
         Ok(_) => panic!("expected NotFound, got a client"),
+    }
+}
+
+#[test]
+fn missing_working_folder_is_a_spawn_error_not_not_found() {
+    let rig = Rig::new();
+    let program = rig.script("exit 0");
+    let config = Config {
+        program,
+        cwd: rig.path("no-such-folder"),
+        env: Vec::new(),
+        extra_args: Vec::new(),
+    };
+    match Client::spawn(config, |_| {}) {
+        Err(Error::Spawn(_)) => {}
+        Err(e) => panic!("expected Spawn, got {e:?}"),
+        Ok(_) => panic!("expected Spawn, got a client"),
     }
 }
 
@@ -369,6 +388,9 @@ fn live_pi_answers_without_tools() {
             Event::ToolStarted { .. } => tools += 1,
             Event::Settled => break,
             Event::Exited(code) => panic!("pi exited: {code:?}; text so far {text:?}"),
+            e @ (Event::CommandFailed { .. } | Event::AssistantError(_) | Event::PromptHandled) => {
+                panic!("no answer: {e:?}")
+            }
             other => eprintln!("{other:?}"),
         }
     }

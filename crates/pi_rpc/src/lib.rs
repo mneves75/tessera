@@ -128,7 +128,8 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => Error::NotFound {
+            // spawn also says NotFound for a missing working folder; that is not "pi not found".
+            io::ErrorKind::NotFound if config.cwd.is_dir() => Error::NotFound {
                 program: config.program.clone(),
             },
             _ => Error::Spawn(e),
