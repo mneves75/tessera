@@ -87,6 +87,10 @@ if (( install )); then
 	previous="$HOME/Applications/.Tessera.app.previous"
 	if [[ ! -e "$installed" && -e "$previous" ]]; then
 		mv "$previous" "$installed"
+	elif [[ -e "$previous" ]]; then
+		# A leftover from an interrupted install: the installed app is newer, and `mv` into an
+		# existing folder would nest the bundle inside it and break the rollback below.
+		rm -rf -- "$previous"
 	fi
 	incoming="$HOME/Applications/.Tessera.app.incoming.$$"
 	mkdir -p "$HOME/Applications"

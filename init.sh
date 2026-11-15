@@ -89,6 +89,7 @@ check test           "${cargo[@]}" test --workspace
 check release-build  "${cargo[@]}" build --release -p tessera
 check menu-table     menu_table
 check sign-args      ./build.sh --print-sign-args
+check scripts        python3 -I tests/scripts_test.py
 check diff-check     git diff --check
 if (( with_app )); then
 	check app        ./build.sh
@@ -107,5 +108,5 @@ fi
 	print -l -- "    ${(j:,\n    :)results}"
 	print "  ]"
 	print "}"
-} > "$json"
+} > "$json" || { print -u2 "init.sh: cannot write $json"; exit 1 }
 exit $failed
