@@ -1,1 +1,391 @@
 //! pi over its RPC mode (ADR 0012).
+//!
+//! One `pi --mode rpc` child, JSONL on stdin and stdout (pi `docs/rpc.md`). Records are split on LF
+//! only: U+2028 and U+2029 are valid inside JSON strings and are not record boundaries. Events are
+//! delivered to a callback on a reader thread, so the crate needs no async runtime.
+
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle, ThreadId};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// Flags every Tessera child gets, before `Config::extra_args` (ADR 0012).
+pub const TESSERA_FLAGS: &[&str] = &[
+    "--mode",
+    "rpc",
+    "--no-tools",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-context-files",
+    "--no-approve",
+    "--no-session",
+];
+
+/// Grace used by `Drop` when `shutdown` was not called.
+const DROP_GRACE: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(10);
+/// How long the reader waits for an exit status after stdout closes.
+const EXIT_STATUS_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// `pi`, or a path to it; a bare name is looked up on `PATH`.
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    /// Added to the inherited environment (pi needs `HOME` and `PATH`).
+    pub env: Vec<(OsString, OsString)>,
+    pub extra_args: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    TextDelta(String),
+    /// Must not happen with `TESSERA_FLAGS`; surfaced so the app can flag it.
+    ToolStarted {
+        name: String,
+    },
+    /// The prompt was consumed by an extension command or input handler: no run, no `Settled`.
+    PromptHandled,
+    /// An assistant message ended with `stopReason: "error"` (provider failure after acceptance).
+    AssistantError(String),
+    AgentEnd,
+    Settled,
+    /// `notify` message or `setStatus` text (empty when a status is cleared).
+    Status(String),
+    CommandFailed {
+        command: String,
+        error: String,
+    },
+    /// A line that is not a JSON object; the client keeps reading.
+    Malformed(String),
+    /// Child stdout closed; the exit code when the child ended normally within a short wait.
+    Exited(Option<i32>),
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    #[error("{} not found", program.display())]
+    NotFound { program: PathBuf },
+    #[error("could not start pi: {0}")]
+    Spawn(#[source] io::Error),
+    #[error("pi I/O: {0}")]
+    Io(#[from] io::Error),
+    #[error("pi's stdin is closed")]
+    Closed,
+}
+
+type SharedStdin = Arc<Mutex<Option<ChildStdin>>>;
+
+pub struct Client {
+    stdin: SharedStdin,
+    child: Arc<Mutex<Child>>,
+    reader: Option<JoinHandle<()>>,
+    stderr: Option<JoinHandle<()>>,
+    reader_id: ThreadId,
+    next_id: AtomicU64,
+    stopped: bool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes one record plus LF in a single `write_all`. A broken pipe means the child is gone.
+fn write_record(stdin: &SharedStdin, record: &Value) -> Result<(), Error> {
+    let mut line = serde_json::to_vec(record).map_err(io::Error::other)?;
+    line.push(b'\n');
+    let mut guard = lock(stdin);
+    let pipe = guard.as_mut().ok_or(Error::Closed)?;
+    let result = pipe.write_all(&line).and_then(|()| pipe.flush());
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(Error::Closed),
+        Err(e) => Err(Error::Io(e)),
+    }
+}
+
+impl Client {
+    /// Spawns `program` with `TESSERA_FLAGS` + `extra_args`; `on_event` is called from a reader
+    /// thread.
+    pub fn spawn(
+        config: Config,
+        on_event: impl FnMut(Event) + Send + 'static,
+    ) -> Result<Client, Error> {
+        let mut command = Command::new(&config.program);
+        command
+            .args(TESSERA_FLAGS)
+            .args(&config.extra_args)
+            .current_dir(&config.cwd)
+            .envs(config.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => Error::NotFound {
+                program: config.program.clone(),
+            },
+            _ => Error::Spawn(e),
+        })?;
+        let missing = || Error::Spawn(io::Error::other("child pipe missing"));
+        let stdin = child.stdin.take().ok_or_else(missing)?;
+        let stdout = child.stdout.take().ok_or_else(missing)?;
+        let stderr = child.stderr.take().ok_or_else(missing)?;
+
+        let stdin: SharedStdin = Arc::new(Mutex::new(Some(stdin)));
+        let child = Arc::new(Mutex::new(child));
+
+        let stderr = thread::Builder::new()
+            .name("pi-rpc-stderr".into())
+            .spawn(move || drain_stderr(stderr))
+            .map_err(Error::Spawn)?;
+        let reader = {
+            let stdin = Arc::clone(&stdin);
+            let child = Arc::clone(&child);
+            thread::Builder::new()
+                .name("pi-rpc-reader".into())
+                .spawn(move || read_stdout(stdout, &stdin, &child, on_event))
+                .map_err(Error::Spawn)?
+        };
+        Ok(Client {
+            stdin,
+            child,
+            reader_id: reader.thread().id(),
+            reader: Some(reader),
+            stderr: Some(stderr),
+            next_id: AtomicU64::new(1),
+            stopped: false,
+        })
+    }
+
+    pub fn prompt(&self, message: &str) -> Result<(), Error> {
+        let id = format!("tessera-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        write_record(
+            &self.stdin,
+            &json!({"id": id, "type": "prompt", "message": message}),
+        )
+    }
+
+    pub fn abort(&self) -> Result<(), Error> {
+        write_record(&self.stdin, &json!({"type": "abort"}))
+    }
+
+    /// Close stdin, wait up to `grace`, then SIGTERM, then wait again (then SIGKILL as last
+    /// resort). The `Exited` event can still arrive after this returns if a grandchild holds the
+    /// child's stdout open.
+    pub fn shutdown(mut self, grace: Duration) -> Result<(), Error> {
+        self.stop(grace)
+    }
+
+    fn stop(&mut self, grace: Duration) -> Result<(), Error> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        drop(lock(&self.stdin).take());
+
+        if !self.wait_exit(grace)? {
+            {
+                // Signal under the lock, right after `try_wait` saw it running: a reaped pid
+                // could be reused.
+                let mut child = lock(&self.child);
+                if child.try_wait()?.is_none() {
+                    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+                    // SAFETY: kill(2) takes plain integers; the pid is our unreaped child.
+                    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+                        log::debug!("pi_rpc: SIGTERM failed: {}", io::Error::last_os_error());
+                    }
+                }
+            }
+            if !self.wait_exit(grace)? {
+                let mut child = lock(&self.child);
+                if child.try_wait()?.is_none() {
+                    log::debug!("pi_rpc: child ignored SIGTERM; killing");
+                    child.kill()?;
+                    child.wait()?;
+                }
+            }
+        }
+
+        // Join helper threads only when they are done and we are not one of them: a grandchild
+        // can keep the pipes open after the child died.
+        if thread::current().id() == self.reader_id {
+            return Ok(());
+        }
+        let deadline = Instant::now() + grace;
+        for slot in [&mut self.reader, &mut self.stderr] {
+            if let Some(handle) = slot.take() {
+                while !handle.is_finished() && Instant::now() < deadline {
+                    thread::sleep(POLL);
+                }
+                if handle.is_finished() && handle.join().is_err() {
+                    log::debug!("pi_rpc: helper thread panicked");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Polls for exit up to `limit`, never holding the lock across a sleep.
+    fn wait_exit(&self, limit: Duration) -> Result<bool, Error> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if lock(&self.child).try_wait()?.is_some() {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Err(e) = self.stop(DROP_GRACE) {
+            log::debug!("pi_rpc: shutdown on drop failed: {e}");
+        }
+    }
+}
+
+fn drain_stderr(stderr: impl Read) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => log::debug!("pi stderr: {}", String::from_utf8_lossy(&line).trim_end()),
+        }
+    }
+}
+
+fn read_stdout(
+    stdout: impl Read,
+    stdin: &SharedStdin,
+    child: &Mutex<Child>,
+    mut on_event: impl FnMut(Event),
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                log::debug!("pi_rpc: stdout read failed: {e}");
+                break;
+            }
+        }
+        let record = line.strip_suffix(b"\n").unwrap_or(&line);
+        let record = record.strip_suffix(b"\r").unwrap_or(record);
+        if record.is_empty() {
+            continue;
+        }
+        for event in handle_record(record, stdin) {
+            on_event(event);
+        }
+    }
+
+    let deadline = Instant::now() + EXIT_STATUS_WAIT;
+    let code = loop {
+        match lock(child).try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if Instant::now() < deadline => {}
+            Ok(None) | Err(_) => break None,
+        }
+        thread::sleep(POLL);
+    };
+    on_event(Event::Exited(code));
+}
+
+fn str_field(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Turns one record into events; answers dialog requests with a cancellation.
+fn handle_record(record: &[u8], stdin: &SharedStdin) -> Vec<Event> {
+    let value = match serde_json::from_slice::<Value>(record) {
+        Ok(value) if value.is_object() => value,
+        _ => {
+            return vec![Event::Malformed(
+                String::from_utf8_lossy(record).into_owned(),
+            )];
+        }
+    };
+    match value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "message_update" => {
+            let update = &value["assistantMessageEvent"];
+            if update["type"] == "text_delta" {
+                return vec![Event::TextDelta(str_field(update, "delta"))];
+            }
+        }
+        "message_end" => {
+            let message = &value["message"];
+            if message["role"] == "assistant" && message["stopReason"] == "error" {
+                return vec![Event::AssistantError(str_field(message, "errorMessage"))];
+            }
+        }
+        "tool_execution_start" => {
+            return vec![Event::ToolStarted {
+                name: str_field(&value, "toolName"),
+            }];
+        }
+        "agent_end" => return vec![Event::AgentEnd],
+        "agent_settled" => return vec![Event::Settled],
+        "response" => {
+            let command = str_field(&value, "command");
+            if value["success"] != true {
+                return vec![Event::CommandFailed {
+                    command,
+                    error: str_field(&value, "error"),
+                }];
+            }
+            if command == "prompt" && value["data"]["disposition"] == "handled" {
+                return vec![Event::PromptHandled];
+            }
+        }
+        "extension_ui_request" => return handle_ui_request(&value, stdin),
+        _ => {}
+    }
+    Vec::new()
+}
+
+fn handle_ui_request(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
+    match request
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        // Dialogs block pi until answered (pi `docs/rpc-extension-ui.md`).
+        "select" | "confirm" | "input" | "editor" => {
+            let id = request.get("id").cloned().unwrap_or(Value::Null);
+            let response = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
+            if let Err(e) = write_record(stdin, &response) {
+                log::debug!("pi_rpc: could not cancel dialog: {e}");
+            }
+            Vec::new()
+        }
+        "notify" => vec![Event::Status(str_field(request, "message"))],
+        "setStatus" => vec![Event::Status(str_field(request, "statusText"))],
+        // setWidget, setTitle, set_editor_text and anything newer: no response.
+        _ => Vec::new(),
+    }
+}

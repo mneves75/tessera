@@ -6967,6 +6967,7 @@ dependencies = [
 name = "pi_rpc"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "log",
  "serde",
  "serde_json",
