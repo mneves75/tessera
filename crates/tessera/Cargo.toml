@@ -11,6 +11,12 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-tar.workspace = true
+async-trait.workspace = true
+encoding_rs.workspace = true
+futures.workspace = true
+smol.workspace = true
+urlencoding.workspace = true
 env_logger.workspace = true
 log.workspace = true
 npp_core.workspace = true
@@ -26,6 +32,7 @@ db.workspace = true
 editor.workspace = true
 encoding_selector.workspace = true
 fs.workspace = true
+git.workspace = true
 go_to_line.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
