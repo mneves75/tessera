@@ -404,3 +404,36 @@ fn client_is_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<Client>();
 }
+
+/// R6: sending a whole document must return control so the UI can process Stop,
+/// even while pi is starting and has not begun reading stdin.
+#[test]
+fn a_whole_document_prompt_returns_before_pi_reads_stdin() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"{MARKER}
+while [ ! -e "$OUT" ]; do sleep 0.01; done
+cat > /dev/null"#
+    ));
+    let (client, events) = rig.spawn(program, Vec::new());
+    collect_until(&events, marker);
+    let client = std::sync::Arc::new(client);
+    let sender = client.clone();
+    let (done_tx, done_rx) = channel();
+    let worker = std::thread::spawn(move || {
+        let result = sender.prompt(&"x".repeat(4 * 1024 * 1024));
+        done_tx.send(result).expect("report prompt result");
+    });
+    let responsive = done_rx.recv_timeout(Duration::from_millis(500));
+    // Unblock and reap the stand-in before asserting, including on the defect path.
+    fs::write(rig.path("out"), b"read now").expect("release child");
+    worker.join().expect("sender stopped");
+    let client = std::sync::Arc::try_unwrap(client)
+        .ok()
+        .expect("sole client");
+    client.shutdown(Duration::from_secs(1)).expect("shutdown");
+    assert!(
+        matches!(responsive, Ok(Ok(()))),
+        "prompt blocked its caller while pi was not reading; the UI cannot process Stop: {responsive:?}"
+    );
+}

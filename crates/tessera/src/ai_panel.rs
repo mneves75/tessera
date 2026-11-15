@@ -25,8 +25,6 @@ use workspace::{
 
 use crate::menus::ToggleAiPanel;
 
-pub fn init(_cx: &mut App) {}
-
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let weak = cx.entity().downgrade();
     let panel = cx.new(|cx| AiPanel::new(weak, window, cx));
@@ -74,7 +72,7 @@ impl AiPanel {
                     if let Err(error) = client.abort() {
                         log::debug!("pi abort at quit: {error}");
                     }
-                    if let Err(error) = client.shutdown(Duration::from_millis(500)) {
+                    if let Err(error) = client.shutdown(Duration::from_millis(150)) {
                         log::debug!("pi shutdown at quit: {error}");
                     }
                 }

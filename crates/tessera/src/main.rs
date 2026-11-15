@@ -146,7 +146,16 @@ fn main() -> anyhow::Result<()> {
         language_selector::init(cx);
         encoding_selector::init(cx);
         line_ending_selector::init(cx);
-        ai_panel::init(cx);
+
+        // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
+        // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
+        // for this; Tessera does not link it.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         // Closing a window asks about its unsaved documents (Zed does this in its `zed` crate).
         cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
@@ -285,7 +294,34 @@ mod tests {
 
     use super::TESSERA_SETTINGS;
 
-    /// Parsed by Zed's own settings type, so a misspelled key fails here instead of being ignored.
+    /// Every key Tessera sets survives a round trip through Zed's own settings type. Serde ignores
+    /// a key it does not know, so a misspelled one would otherwise vanish without an error.
+    #[test]
+    fn every_tessera_setting_is_a_key_zed_reads() {
+        fn missing(
+            set: &serde_json::Value,
+            read: &serde_json::Value,
+            at: &str,
+            out: &mut Vec<String>,
+        ) {
+            let Some(set) = set.as_object() else { return };
+            for (key, value) in set {
+                let path = format!("{at}/{key}");
+                match read.get(key) {
+                    None | Some(serde_json::Value::Null) => out.push(path),
+                    Some(read) => missing(value, read, &path, out),
+                }
+            }
+        }
+        let set: serde_json::Value = serde_json::from_str(TESSERA_SETTINGS).expect("valid JSON");
+        let content: SettingsContent =
+            serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
+        let read = serde_json::to_value(&content).expect("serializable");
+        let mut out = Vec::new();
+        missing(&set, &read, "", &mut out);
+        assert!(out.is_empty(), "keys Zed does not read: {out:?}");
+    }
+
     #[test]
     fn tessera_settings_keep_the_quit_prompt_and_show_eol_and_encoding() {
         let content: SettingsContent =

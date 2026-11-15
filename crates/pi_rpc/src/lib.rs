@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -81,12 +82,16 @@ pub enum Error {
     Closed,
 }
 
-type SharedStdin = Arc<Mutex<Option<ChildStdin>>>;
+/// The way to pi's stdin: records queue here and the writer thread writes them in order, so a
+/// caller never blocks on a pipe pi is not reading yet (a whole document can exceed its buffer).
+/// `None` once stdin is closed.
+type SharedStdin = Arc<Mutex<Option<Sender<Vec<u8>>>>>;
 
 pub struct Client {
     stdin: SharedStdin,
     child: Arc<Mutex<Child>>,
     reader: Option<JoinHandle<()>>,
+    writer: Option<JoinHandle<()>>,
     stderr: Option<JoinHandle<()>>,
     reader_id: ThreadId,
     next_id: AtomicU64,
@@ -97,17 +102,26 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Writes one record plus LF in a single `write_all`. A broken pipe means the child is gone.
+/// Queues one record plus LF for the writer thread. `Closed` once stdin is closed or the writer
+/// has stopped because the child is gone.
 fn write_record(stdin: &SharedStdin, record: &Value) -> Result<(), Error> {
     let mut line = serde_json::to_vec(record).map_err(io::Error::other)?;
     line.push(b'\n');
-    let mut guard = lock(stdin);
-    let pipe = guard.as_mut().ok_or(Error::Closed)?;
-    let result = pipe.write_all(&line).and_then(|()| pipe.flush());
-    match result {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(Error::Closed),
-        Err(e) => Err(Error::Io(e)),
+    let guard = lock(stdin);
+    let queue = guard.as_ref().ok_or(Error::Closed)?;
+    queue.send(line).map_err(|_| Error::Closed)
+}
+
+/// Writes queued records in order, one `write_all` each; stdin closes when the queue does. A
+/// write error means the child is gone: the rest of the queue is dropped.
+fn write_stdin(mut pipe: ChildStdin, queue: mpsc::Receiver<Vec<u8>>) {
+    for line in queue {
+        if let Err(e) = pipe.write_all(&line).and_then(|()| pipe.flush()) {
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                log::debug!("pi_rpc: writing to pi: {e}");
+            }
+            return;
+        }
     }
 }
 
@@ -139,7 +153,12 @@ impl Client {
         let stdout = child.stdout.take().ok_or_else(missing)?;
         let stderr = child.stderr.take().ok_or_else(missing)?;
 
-        let stdin: SharedStdin = Arc::new(Mutex::new(Some(stdin)));
+        let (queue, queued) = mpsc::channel();
+        let writer = thread::Builder::new()
+            .name("pi-rpc-writer".into())
+            .spawn(move || write_stdin(stdin, queued))
+            .map_err(Error::Spawn)?;
+        let stdin: SharedStdin = Arc::new(Mutex::new(Some(queue)));
         let child = Arc::new(Mutex::new(child));
 
         let stderr = thread::Builder::new()
@@ -159,6 +178,7 @@ impl Client {
             child,
             reader_id: reader.thread().id(),
             reader: Some(reader),
+            writer: Some(writer),
             stderr: Some(stderr),
             next_id: AtomicU64::new(1),
             stopped: false,
@@ -220,7 +240,7 @@ impl Client {
             return Ok(());
         }
         let deadline = Instant::now() + grace;
-        for slot in [&mut self.reader, &mut self.stderr] {
+        for slot in [&mut self.reader, &mut self.writer, &mut self.stderr] {
             if let Some(handle) = slot.take() {
                 while !handle.is_finished() && Instant::now() < deadline {
                     thread::sleep(POLL);
@@ -306,6 +326,9 @@ fn read_stdout(
         }
         thread::sleep(POLL);
     };
+    // pi's stdout is closed: nothing sent from now on can be answered, so later records are
+    // refused (`Closed`) instead of queued, and the writer thread ends.
+    drop(lock(stdin).take());
     on_event(Event::Exited(code));
 }
 
