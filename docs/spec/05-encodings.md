@@ -242,7 +242,7 @@ Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` read
 
 ## Implementation
 
-NppCore vendors `Utf8_16.cpp/.h`, `uchardet/`, `EncodingMapper.cpp/.h`, `Utf8.h` and
+The Swift build's NppCore (archived) vendors `Utf8_16.cpp/.h`, `uchardet/`, `EncodingMapper.cpp/.h`, `Utf8.h` and
 `NppConstants.h` unchanged, with compat shims for `Parameters.h`, `FileInterface.h`, `Common.h`
 (`WcharMbcsConvertor`, ENC-CP-1) and `IsTextUnicode`. Each is a row in
-[portability-ledger.csv](portability-ledger.csv).
+[its portability ledger](../../archive/swift/docs/portability-ledger.csv).

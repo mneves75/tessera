@@ -1,0 +1,3 @@
+upstream_path,tessera_path,class,reason,milestone
+PowerEditor/src/Notepad_plus.rc,crates/npp_core/src/menu_table.rs,generated,"IDR_M30_MENU labels, order and nesting (tools/gen_menu.py)",M0
+PowerEditor/src/menuCmdID.h,crates/npp_core/src/menu_table.rs,generated,IDM_* names and values (tools/gen_menu.py),M0

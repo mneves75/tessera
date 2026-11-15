@@ -120,7 +120,7 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   point is 1/72 inch at 96 pixels per inch, a macOS point is one pixel at 1x. The model's 10 pt is
   13 pt in Tessera.
 - STYLE-TAB-1. The active tab's fill in the tab bar is the *Default Style* background of the
-  current appearance, so the tab joins the editor (`docs/specs/ui-chrome/spec.md`, slice 2a).
+  current appearance, so the tab joins the editor (`archive/swift/docs/specs/ui-chrome/spec.md`, slice 2a).
 
 ## Edge cases
 

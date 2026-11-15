@@ -72,7 +72,7 @@ The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed 
 | 14-conformance.md · 16-upstream-tracking.md | proof and maintenance |
 | [15-roadmap.md](15-roadmap.md) | milestones and exit criteria |
 | [windows-mapping.md](windows-mapping.md) | every Windows-only surface and its macOS decision |
-| [portability-ledger.csv](portability-ledger.csv) | every upstream file Tessera compiles or ports |
+| [portability-ledger.csv](portability-ledger.csv) | every upstream file Tessera compiles, ports, generates from or patches (Zed included); the Swift build's is in `archive/swift/docs/` |
 
 Each chapter is written at the start of the milestone that implements it, before its code.
 Behavior entries use one template: requirement id, normative description, upstream source

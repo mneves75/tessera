@@ -18,7 +18,7 @@ M3 ships in three rounds, each usable end to end:
 ## Architecture (ADR 0008)
 
 The search functions themselves are an extract of `FindReplaceDlg.cpp` in
-`Sources/NppCore/search/`, driving the editor view through an Objective-C messaging protocol
+`archive/swift/Sources/NppCore/search/`, driving the editor view through an Objective-C messaging protocol
 ([ADR 0008](../adr/0008-search-extract.md)). Swift owns the dialog and the steps of each command
 handler that this chapter lists. The extract owns everything from `processFindNext`,
 `processReplace`, `processAll` and `processRange` downward. A rule cited to a line inside those

@@ -97,7 +97,7 @@ The menu text comes from `Notepad_plus.rc` through `NppParameters::langTypeToCom
 (`Parameters.cpp:8548-8805`). A stored text is read back by finding the menu item with exactly that
 text (`getLangFromMenuName`) and mapping its command to a language (`menuID2LangType`,
 `Notepad_plus.cpp:4153-4357`), as the main view's restore does (`NppIO.cpp:2573-2590`). Tessera
-extracts all three (M4a T3, `Sources/NppCore/editview/LanguageMenu.cpp`); the English menu texts
+extracts all three (M4a T3, `archive/swift/Sources/NppCore/editview/LanguageMenu.cpp`); the English menu texts
 are generated from the vendored `Notepad_plus.rc` by `tools/gen-language-menu.swift`. Until M7
 reads Notepad++'s translations, the menu is always the English one.
 
