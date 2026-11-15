@@ -62,7 +62,8 @@ an instruction, sends it with the selection (or the whole document when nothing 
 file name and its language to pi over RPC (ADR 0012), streams the answer, and offers *Replace
 Selection* (one undoable edit) and *Copy*. *Stop* aborts. Before the first request of a session
 the panel states that the text goes to pi's configured provider. If `pi` is not installed, the
-panel says so and nothing else happens.
+panel says so and nothing else happens. pi runs with the login shell's `PATH` (read on the first
+request, 10 s at most; ADR 0012), so a pi on nvm's Node starts from Finder too.
 
 **R7 — No unrequested network.** With documents open and no AI request, the process opens no
 socket (lsof sampling, as in ADR 0011's evidence). Telemetry, language servers, Prettier, git

@@ -58,7 +58,10 @@ Window (Zed MultiWorkspace)
   swap, metadata copied, the original untouched on failure, and the save bound to the file that was
   read (hardening K1). Zed's in-place writes are never used for a document.
 - External change: Zed's worktree watches open files, reloads a clean buffer and marks a dirty one
-  as conflicted; Notepad++'s rules (VIEW-EXT-1) are M2's.
+  as conflicted; Notepad++'s rules (VIEW-EXT-1) are M2's. A reload binds the buffer to the file it
+  read again (Zed reloads through `Fs::load_bytes`, which goes through `safe_save::read_bound`).
+  A conflicted buffer's *Overwrite* is refused by K1, since the file on disk is not the one that was
+  read; the edits stay in the buffer for *Save As* or *Discard Edits*.
 - Quit and window close ask about each unsaved document (Zed's `prepare_windows_to_quit`);
   Notepad++'s snapshot recovery (VIEW-SNAP-1) is M2's.
 - Disk full, permission denied, file deleted while open: explicit errors, buffer kept.

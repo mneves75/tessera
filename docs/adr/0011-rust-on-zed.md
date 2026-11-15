@@ -52,7 +52,7 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
 | Memory, two small files open | 180 MB RSS after 50 s |
 | Sockets open during the first 40 s (lsof every second, `.rs` and `.json` open) | none |
 | Network attempts seen in the log | telemetry (refused by `BlockedHttpClient`), Prettier install through Node (no Node), JSON and Rust language servers (no download directory) |
-| Local side effects seen | login-shell environment capture (`zsh -l` re-running the binary with `--printenv`), `git` on the enclosing repository |
+| Local side effects seen | login-shell environment capture (`zsh -l` re-running the binary with `--printenv`), `git` on the enclosing repository; Tessera later added one of its own, the same capture on the first AI request ([ADR 0012](0012-pi-over-rpc.md)) |
 | Window | tabs, line numbers, folding, split, status bar: Zed's workspace rendered by our binary |
 | Upgrade probe: the same spike against `v1.29.1-pre` (next week's release) | compiled unchanged in 2 min 33 s; the target directory grew to 13 GB holding both tags |
 

@@ -1,0 +1,468 @@
+//! The menu bar: Notepad++'s main menu (generated from `Notepad_plus.rc`, see `npp_core::menu`)
+//! under the macOS application menu. A command Tessera does not perform yet stays visible and
+//! disabled (docs/specs/rust-zed/spec.md, R5).
+
+use editor::{Editor, actions as editor_actions};
+use gpui::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, TaskExt as _, Window, actions};
+use language::LineEnding;
+use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
+use workspace::{
+    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAll, SaveAs,
+    SplitDirection, Workspace, pane::CloseActiveItem,
+};
+
+actions!(
+    tessera,
+    [
+        /// Shows the version and licence.
+        About,
+        /// Hides Tessera.
+        Hide,
+        /// Hides every other application.
+        HideOthers,
+        /// Shows every application.
+        ShowAll,
+        /// Quits Tessera, asking about unsaved documents first.
+        Quit,
+        /// Opens or focuses the AI panel.
+        ToggleAiPanel,
+    ]
+);
+
+/// A Notepad++ command that Tessera performs itself (no Zed action matches it).
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = tessera, no_json, no_register)]
+pub struct NppCommand {
+    pub id: CommandId,
+}
+
+/// A Notepad++ command Tessera does not perform yet. Nothing handles it, and that is what shows its
+/// item disabled: GPUI's `validateMenuItem:` enables an item while its action type has a handler,
+/// whatever the item's `disabled` flag says.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = tessera, no_json, no_register)]
+pub struct NppMissing {
+    pub id: CommandId,
+}
+
+/// Labels that name the running application; the product name never contains "Notepad++".
+fn label(entry_label: &'static str) -> &'static str {
+    match entry_label {
+        "About Notepad++" => "About Tessera",
+        "Update Notepad++" => "Update Tessera",
+        "Read-Only in Notepad++" => "Read-Only in Tessera",
+        other => other,
+    }
+}
+
+/// The Zed action that performs a Notepad++ command as Notepad++ does, when there is one.
+fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
+    let plain = |action: Box<dyn Action>| Some((action, None));
+    match name {
+        "IDM_FILE_NEW" => plain(Box::new(NewFile)),
+        "IDM_FILE_SAVE" => plain(Box::new(Save { save_intent: None })),
+        "IDM_FILE_SAVEAS" => plain(Box::new(SaveAs)),
+        "IDM_FILE_SAVEALL" => plain(Box::new(SaveAll { save_intent: None })),
+        "IDM_FILE_CLOSE" => plain(Box::new(CloseActiveItem {
+            save_intent: None,
+            close_pinned: false,
+        })),
+        "IDM_FILE_CLOSEALL" => plain(Box::new(CloseAllItemsAndPanes { save_intent: None })),
+        "IDM_FILE_EXIT" => plain(Box::new(Quit)),
+        "IDM_EDIT_UNDO" => Some((Box::new(editor_actions::Undo), Some(OsAction::Undo))),
+        "IDM_EDIT_REDO" => Some((Box::new(editor_actions::Redo), Some(OsAction::Redo))),
+        "IDM_EDIT_CUT" => Some((Box::new(editor_actions::Cut), Some(OsAction::Cut))),
+        "IDM_EDIT_COPY" => Some((Box::new(editor_actions::Copy), Some(OsAction::Copy))),
+        "IDM_EDIT_PASTE" => Some((Box::new(editor_actions::Paste), Some(OsAction::Paste))),
+        "IDM_EDIT_DELETE" => plain(Box::new(editor_actions::Delete)),
+        "IDM_EDIT_SELECTALL" => Some((
+            Box::new(editor_actions::SelectAll),
+            Some(OsAction::SelectAll),
+        )),
+        "IDM_SEARCH_FIND" => plain(Box::new(zed_actions::buffer_search::Deploy::find())),
+        "IDM_SEARCH_REPLACE" => plain(Box::new(zed_actions::buffer_search::Deploy::replace())),
+        "IDM_SEARCH_FINDNEXT" => plain(Box::new(search::SelectNextMatch)),
+        "IDM_SEARCH_FINDPREV" => plain(Box::new(search::SelectPreviousMatch)),
+        "IDM_SEARCH_GOTOLINE" => plain(Box::new(editor_actions::ToggleGoToLine)),
+        "IDM_VIEW_WRAP" => plain(Box::new(editor_actions::ToggleSoftWrap)),
+        "IDM_VIEW_ZOOMIN" => plain(Box::new(zed_actions::IncreaseBufferFontSize {
+            persist: false,
+        })),
+        "IDM_VIEW_ZOOMOUT" => plain(Box::new(zed_actions::DecreaseBufferFontSize {
+            persist: false,
+        })),
+        "IDM_VIEW_ZOOMRESTORE" => plain(Box::new(zed_actions::ResetBufferFontSize {
+            persist: false,
+        })),
+        "IDM_VIEW_GOTO_ANOTHER_VIEW" => plain(Box::new(workspace::MoveItemToPaneInDirection {
+            direction: SplitDirection::Right,
+            focus: true,
+            clone: false,
+        })),
+        "IDM_VIEW_CLONE_TO_ANOTHER_VIEW" => plain(Box::new(workspace::MoveItemToPaneInDirection {
+            direction: SplitDirection::Right,
+            focus: true,
+            clone: true,
+        })),
+        "IDM_ABOUT" => plain(Box::new(About)),
+        _ => None,
+    }
+}
+
+/// Notepad++ languages that one of Zed's built-in grammars covers, by Zed's language name.
+fn zed_language(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "IDM_LANG_TEXT" => "Plain Text",
+        "IDM_LANG_BASH" => "Shell Script",
+        "IDM_LANG_C" => "C",
+        "IDM_LANG_CPP" => "C++",
+        "IDM_LANG_CSS" => "CSS",
+        "IDM_LANG_DIFF" => "Diff",
+        "IDM_LANG_GOLANG" => "Go",
+        "IDM_LANG_JS" => "JavaScript",
+        "IDM_LANG_JSON" => "JSON",
+        "IDM_LANG_PYTHON" => "Python",
+        "IDM_LANG_RUST" => "Rust",
+        "IDM_LANG_TYPESCRIPT" => "TypeScript",
+        "IDM_LANG_YAML" => "YAML",
+        _ => return None,
+    })
+}
+
+/// The line ending or encoding a Notepad++ conversion command sets.
+enum Conversion {
+    LineEnding(LineEnding),
+    Encoding {
+        encoding: &'static encoding_rs::Encoding,
+        bom: bool,
+    },
+}
+
+fn conversion(name: &str) -> Option<Conversion> {
+    let encoding = |encoding, bom| Some(Conversion::Encoding { encoding, bom });
+    match name {
+        "IDM_FORMAT_TODOS" => Some(Conversion::LineEnding(LineEnding::Windows)),
+        "IDM_FORMAT_TOUNIX" => Some(Conversion::LineEnding(LineEnding::Unix)),
+        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(encoding_rs::UTF_8, false),
+        "IDM_FORMAT_CONV2_UTF_8" => encoding(encoding_rs::UTF_8, true),
+        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(encoding_rs::UTF_16BE, true),
+        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(encoding_rs::UTF_16LE, true),
+        _ => None,
+    }
+}
+
+/// What a Notepad++ command does in Tessera today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// A Zed action performs it.
+    Zed,
+    /// Tessera's own handler performs it.
+    Tessera,
+    /// Shown disabled.
+    Missing,
+}
+
+pub fn coverage(id: CommandId) -> Coverage {
+    if zed_action(id.name).is_some() {
+        Coverage::Zed
+    } else if tessera_handles(id) {
+        Coverage::Tessera
+    } else {
+        Coverage::Missing
+    }
+}
+
+fn tessera_handles(id: CommandId) -> bool {
+    id.name == "IDM_FILE_OPEN" || zed_language(id.name).is_some() || conversion(id.name).is_some()
+}
+
+fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Separator => MenuItem::separator(),
+            MenuEntry::Popup(name, items) => {
+                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items)))
+            }
+            MenuEntry::Item(name, id) => match zed_action(id.name) {
+                Some((action, os_action)) => item(label(name), action, os_action),
+                // The same test the coverage table counts with, so the two cannot disagree.
+                None if coverage(*id) == Coverage::Missing => {
+                    item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
+                }
+                None => item(label(name), Box::new(NppCommand { id: *id }), None),
+            },
+        })
+        .collect()
+}
+
+fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>) -> MenuItem {
+    MenuItem::Action {
+        name: name.into(),
+        action,
+        os_action,
+        checked: false,
+        disabled: false,
+    }
+}
+
+pub fn app_menus() -> Vec<Menu> {
+    let mut menus = vec![Menu::new("Tessera").items([
+        item("About Tessera", Box::new(About), None),
+        MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        item("Hide Tessera", Box::new(Hide), None),
+        item("Hide Others", Box::new(HideOthers), None),
+        item("Show All", Box::new(ShowAll), None),
+        MenuItem::separator(),
+        item("Quit Tessera", Box::new(Quit), None),
+    ])];
+    for entry in MAIN_MENU {
+        if let MenuEntry::Popup(name, items) = entry {
+            let mut items = menu_items(items);
+            if *name == "Plugins" {
+                items.push(MenuItem::separator());
+                items.push(MenuItem::submenu(Menu::new("AI").items([item(
+                    "Ask pi…",
+                    Box::new(ToggleAiPanel),
+                    None,
+                )])));
+            }
+            menus.push(Menu::new(label(name)).items(items));
+        }
+    }
+    menus
+}
+
+/// Tessera's handlers for the Notepad++ commands no Zed action performs.
+pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(|workspace, action: &NppCommand, window, cx| {
+        run(workspace, action.id, window, cx);
+    });
+    workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
+        theme_settings::increase_buffer_font_size(cx);
+    });
+    workspace.register_action(|_, _: &zed_actions::DecreaseBufferFontSize, _, cx| {
+        theme_settings::decrease_buffer_font_size(cx);
+    });
+    workspace.register_action(|_, _: &zed_actions::ResetBufferFontSize, _, cx| {
+        theme_settings::reset_buffer_font_size(cx);
+    });
+}
+
+fn run(
+    workspace: &mut Workspace,
+    id: CommandId,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    if id.name == "IDM_FILE_OPEN" {
+        open_files(workspace, window, cx);
+        return;
+    }
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    if let Some(name) = zed_language(id.name) {
+        let languages = workspace.app_state().languages.clone();
+        let project = workspace.project().clone();
+        let lookup = languages.language_for_name(name);
+        cx.spawn(async move |_, cx| {
+            let language = lookup.await?;
+            project.update(cx, |project, cx| {
+                project.set_language_for_buffer(&buffer, language, cx)
+            });
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        return;
+    }
+    let Some(conversion) = conversion(id.name) else {
+        return;
+    };
+    // As Zed's own line-ending selector does: set it, then save. Notepad++ makes the change an
+    // unsaved edit instead; that difference is M1's (docs/spec/15-roadmap.md).
+    buffer.update(cx, |buffer, cx| match conversion {
+        Conversion::LineEnding(line_ending) => buffer.set_line_ending(line_ending, cx),
+        Conversion::Encoding { encoding, bom } => {
+            buffer.set_encoding(encoding);
+            buffer.set_has_bom(bom);
+        }
+    });
+    if buffer.read(cx).file().is_some() {
+        workspace
+            .project()
+            .update(cx, |project, cx| project.save_buffer(buffer, cx))
+            .detach_and_log_err(cx);
+    }
+}
+
+/// File > Open: the chosen files open as tabs in this window, as in Notepad++.
+fn open_files(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+    let paths = workspace.prompt_for_open_path(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        },
+        project::DirectoryLister::Local(
+            workspace.project().clone(),
+            workspace.app_state().fs.clone(),
+        ),
+        window,
+        cx,
+    );
+    cx.spawn_in(window, async move |workspace, cx| {
+        let Some(paths) = paths.await.ok().flatten() else {
+            return anyhow::Ok(());
+        };
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_paths(
+                    paths,
+                    OpenOptions {
+                        visible: Some(OpenVisible::None),
+                        ..Default::default()
+                    },
+                    None,
+                    window,
+                    cx,
+                )
+            })?
+            .await;
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+pub fn quit(_: &Quit, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let windows: Vec<_> = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
+                .collect()
+        });
+        if workspace::prepare_windows_to_quit(&windows, cx).await {
+            cx.update(|cx| cx.quit());
+        }
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
+    /// missing, and `NppCommand` exactly for Tessera's own.
+    #[test]
+    fn missing_commands_carry_an_action_nothing_handles() {
+        fn walk(items: &[MenuItem], names: &mut Vec<&'static str>) {
+            for item in items {
+                match item {
+                    MenuItem::Action { action, .. } => names.push(action.name()),
+                    MenuItem::Submenu(menu) => walk(&menu.items, names),
+                    _ => {}
+                }
+            }
+        }
+        let mut names = Vec::new();
+        for menu in app_menus() {
+            walk(&menu.items, &mut names);
+        }
+        let count = |kind| {
+            npp_core::menu::commands()
+                .iter()
+                .filter(|(_, _, id)| coverage(*id) == kind)
+                .count()
+        };
+        let named = |name| names.iter().filter(|n| **n == name).count();
+        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing));
+        assert_eq!(named("tessera::NppCommand"), count(Coverage::Tessera));
+    }
+
+    #[test]
+    fn every_menu_command_has_a_coverage() {
+        let commands = npp_core::menu::commands();
+        assert_eq!(commands.len(), 480);
+        let wired = commands
+            .iter()
+            .filter(|(_, _, id)| coverage(*id) != Coverage::Missing)
+            .count();
+        // The M0 set (spec R5): file, edit, search, view, conversions, languages, about.
+        assert!(wired >= 40, "only {wired} commands wired");
+    }
+
+    /// docs/spec/command-coverage.md is this table; `TESSERA_UPDATE_COVERAGE=1` rewrites it.
+    #[test]
+    fn coverage_doc_is_current() {
+        let commands = npp_core::menu::commands();
+        let count = |kind| {
+            commands
+                .iter()
+                .filter(|(_, _, id)| coverage(*id) == kind)
+                .count()
+        };
+        let (zed, tessera) = (count(Coverage::Zed), count(Coverage::Tessera));
+        let mut doc = format!(
+            "# Command coverage\n\n\
+             Generated by `cargo test -p tessera coverage_doc_is_current` (`TESSERA_UPDATE_COVERAGE=1` \
+             rewrites it) from Notepad++ v8.9.9's main menu (`npp_core::menu`) and Tessera's command \
+             map (`crates/tessera/src/menus.rs`). Do not edit.\n\n\
+             Performed: {} of {} commands ({zed} by a Zed action, {tessera} by Tessera). The others \
+             are shown disabled.\n\n\
+             | Menu | Command | Id | Value | Status |\n|---|---|---|---|---|\n",
+            zed + tessera,
+            commands.len(),
+        );
+        for (path, name, id) in &commands {
+            let status = match coverage(*id) {
+                Coverage::Zed => "Zed",
+                Coverage::Tessera => "Tessera",
+                Coverage::Missing => "missing",
+            };
+            let menu = path
+                .iter()
+                .map(|segment| label(segment))
+                .collect::<Vec<_>>();
+            doc.push_str(&format!(
+                "| {} | {} | `{}` | {} | {status} |\n",
+                menu.join(" › ").replace('|', "\\|"),
+                label(name).replace('|', "\\|"),
+                id.name,
+                id.value,
+            ));
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/spec/command-coverage.md"
+        );
+        if std::env::var_os("TESSERA_UPDATE_COVERAGE").is_some() {
+            std::fs::write(path, &doc).expect("write the coverage table");
+        }
+        let current = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            current == doc,
+            "docs/spec/command-coverage.md is stale; run TESSERA_UPDATE_COVERAGE=1 cargo test -p tessera coverage_doc_is_current"
+        );
+    }
+
+    #[test]
+    fn labels_never_name_the_app_notepad_plus_plus() {
+        assert_eq!(label("About Notepad++"), "About Tessera");
+        assert_eq!(label("Read-Only in Notepad++"), "Read-Only in Tessera");
+    }
+
+    #[test]
+    fn mac_cr_conversion_stays_missing_until_m1() {
+        // Zed's buffers keep only LF and CRLF (ADR 0011, E2).
+        assert!(conversion("IDM_FORMAT_TOMAC").is_none());
+    }
+}

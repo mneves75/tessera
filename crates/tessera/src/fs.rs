@@ -1,0 +1,413 @@
+//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1).
+//!
+//! Zed's `RealFs::save` and `RealFs::write` truncate the file and write in place. Every other call
+//! goes to `RealFs` unchanged; those two go to `safe_save`, bound to the file the buffer read.
+
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::Result;
+use async_tar::Archive;
+use fs::{
+    CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
+    RealFs, RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
+};
+use futures::{AsyncRead, Stream};
+use git::repository::GitRepository;
+use rope::Rope;
+use safe_save::{FileBinding, SaveError};
+use text::LineEnding;
+
+/// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
+/// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
+#[derive(Default)]
+pub(crate) struct Bindings(Mutex<HashMap<PathBuf, FileBinding>>);
+
+impl Bindings {
+    /// Reads `path` and binds it to the very file read. A path Tessera cannot bind (missing, a
+    /// folder, unreadable) gets the `io::Error` a plain read gives, whose kind Zed's callers check.
+    fn read(&self, path: &Path) -> Result<Vec<u8>> {
+        match safe_save::read_bound(path) {
+            Ok((bytes, binding)) => {
+                self.lock().insert(path.to_path_buf(), binding);
+                Ok(bytes)
+            }
+            Err(refused) => match std::fs::metadata(path) {
+                Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
+                Ok(_) => Err(anyhow::Error::new(refused)),
+            },
+        }
+    }
+
+    /// Writes `bytes` to `path` through the bound writer and binds the file written.
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+        let binding = self.binding_for(path)?;
+        let written = safe_save::write_atomically(path, bytes, &binding)?;
+        self.lock().insert(path.to_path_buf(), written);
+        Ok(())
+    }
+
+    fn binding_for(&self, path: &Path) -> Result<FileBinding, SaveError> {
+        let known = self.lock().get(path).cloned();
+        let Some(known) = known else {
+            // A path Tessera never read (Save As, a new file): bound to what is there now.
+            return FileBinding::destination(path);
+        };
+        // Zed keeps a file deleted while open in its tab. Saving it recreates it owner-only, as
+        // Notepad++ does once "Keep this file in editor?" is answered Yes (VIEW-EXT-1, K9). A file
+        // put in its place is still a change, which the writer refuses.
+        match (&known, FileBinding::destination(path)) {
+            (
+                FileBinding::File { folder, .. },
+                Ok(FileBinding::Absent {
+                    folder: Some(now), ..
+                }),
+            ) if *folder == now => Ok(known.after_deletion()),
+            _ => Ok(known),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileBinding>> {
+        // The map is only inserted into and read; a panic elsewhere leaves it whole.
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+pub struct TesseraFs {
+    inner: Arc<RealFs>,
+    bindings: Arc<Bindings>,
+}
+
+impl TesseraFs {
+    pub fn new(inner: Arc<RealFs>) -> Self {
+        Self {
+            inner,
+            bindings: Arc::default(),
+        }
+    }
+
+    /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
+    /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
+    async fn read_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        let bindings = self.bindings.clone();
+        let target = path.to_path_buf();
+        smol::unblock(move || bindings.read(&target)).await
+    }
+
+    /// The single door every document save goes through.
+    async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
+        let bindings = self.bindings.clone();
+        let target = path.to_path_buf();
+        smol::unblock(move || bindings.write(&target, &bytes))
+            .await
+            .map_err(for_prompt)
+    }
+}
+
+/// Zed shows a failed save as "Failed to save" over the error's text plus a period, so the writer's
+/// message, which names the path, goes alone and without its own final period.
+fn for_prompt(error: SaveError) -> anyhow::Error {
+    anyhow::anyhow!("{}", error.to_string().trim_end_matches('.'))
+}
+
+#[async_trait::async_trait]
+impl Fs for TesseraFs {
+    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+        let mut bytes = Vec::new();
+        for chunk in text::chunks_with_line_ending(text, line_ending) {
+            bytes.extend_from_slice(chunk.as_bytes());
+        }
+        self.save_bytes(path, bytes).await
+    }
+
+    async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
+        self.save_bytes(path, content.to_vec()).await
+    }
+
+    async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
+        Ok(Box::new(Cursor::new(self.read_bytes(path).await?)))
+    }
+
+    async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        self.read_bytes(path).await
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<()> {
+        self.inner.create_dir(path).await
+    }
+    async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
+        self.inner.create_symlink(path, target).await
+    }
+    async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
+        self.inner.create_file(path, options).await
+    }
+    async fn create_file_with(
+        &self,
+        path: &Path,
+        content: Pin<&mut (dyn AsyncRead + Send)>,
+    ) -> Result<()> {
+        self.inner.create_file_with(path, content).await
+    }
+    async fn extract_tar_file(
+        &self,
+        path: &Path,
+        content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
+    ) -> Result<()> {
+        self.inner.extract_tar_file(path, content).await
+    }
+    async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
+        self.inner.copy_file(source, target, options).await
+    }
+    async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
+        self.inner.rename(source, target, options).await
+    }
+    async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        self.inner.remove_dir(path, options).await
+    }
+    async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
+        self.inner.trash(path, options).await
+    }
+    async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        self.inner.remove_file(path, options).await
+    }
+    async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
+        self.inner.open_handle(path).await
+    }
+    async fn load(&self, path: &Path) -> Result<String> {
+        self.inner.load(path).await
+    }
+    async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
+        self.inner.atomic_write(path, text).await
+    }
+    async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.canonicalize(path).await
+    }
+    async fn is_file(&self, path: &Path) -> bool {
+        self.inner.is_file(path).await
+    }
+    async fn is_dir(&self, path: &Path) -> bool {
+        self.inner.is_dir(path).await
+    }
+    async fn metadata(&self, path: &Path) -> Result<Option<Metadata>> {
+        self.inner.metadata(path).await
+    }
+    async fn read_link(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.read_link(path).await
+    }
+    async fn read_dir(
+        &self,
+        path: &Path,
+    ) -> Result<Pin<Box<dyn Send + Stream<Item = Result<PathBuf>>>>> {
+        self.inner.read_dir(path).await
+    }
+    fn start_native_watcher(&self) -> Result<()> {
+        self.inner.start_native_watcher()
+    }
+    fn record_watcher_diagnostics(&self) -> Option<fs::fs_watcher::WatchRecording> {
+        self.inner.record_watcher_diagnostics()
+    }
+    fn path_exists(&self, path: &Path) -> bool {
+        self.inner.path_exists(path)
+    }
+    fn is_path_case_sensitive(&self, path: &Path) -> bool {
+        self.inner.is_path_case_sensitive(path)
+    }
+    fn requires_poll_watcher(&self, path: &Path) -> bool {
+        self.inner.requires_poll_watcher(path)
+    }
+    async fn watch(
+        &self,
+        path: &Path,
+        latency: Duration,
+    ) -> (
+        Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>,
+        Arc<dyn Watcher>,
+    ) {
+        self.inner.watch(path, latency).await
+    }
+    fn open_repo(
+        &self,
+        abs_dot_git: &Path,
+        system_git_binary_path: Option<&Path>,
+    ) -> Result<Arc<dyn GitRepository>> {
+        self.inner.open_repo(abs_dot_git, system_git_binary_path)
+    }
+    async fn git_init(
+        &self,
+        abs_work_directory: &Path,
+        fallback_branch_name: String,
+    ) -> Result<()> {
+        self.inner
+            .git_init(abs_work_directory, fallback_branch_name)
+            .await
+    }
+    async fn git_clone(&self, abs_work_directory: &Path, repo_url: &str) -> Result<()> {
+        self.inner.git_clone(abs_work_directory, repo_url).await
+    }
+    async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
+        self.inner.git_config(abs_work_directory, args).await
+    }
+    fn is_fake(&self) -> bool {
+        self.inner.is_fake()
+    }
+    async fn is_case_sensitive(&self) -> bool {
+        self.inner.is_case_sensitive().await
+    }
+    fn subscribe_to_jobs(&self) -> JobEventReceiver {
+        self.inner.subscribe_to_jobs()
+    }
+    fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
+        self.inner.original_path_for_trash_id(trash_id)
+    }
+    async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
+        self.inner.restore(trash_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().expect("temporary folder")
+    }
+
+    fn on_disk(path: &Path) -> Vec<u8> {
+        std::fs::read(path).expect("read back")
+    }
+
+    /// Another program's atomic save: a new file renamed over the path.
+    fn replace(path: &Path, bytes: &[u8]) {
+        let incoming = path.with_extension("incoming");
+        std::fs::write(&incoming, bytes).expect("write the replacement");
+        std::fs::rename(&incoming, path).expect("rename it over the path");
+    }
+
+    #[test]
+    fn a_save_writes_the_file_it_read() {
+        let dir = folder();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"old").expect("seed");
+        let bindings = Bindings::default();
+        assert_eq!(bindings.read(&path).expect("read"), b"old");
+        bindings.write(&path, b"new").expect("save");
+        assert_eq!(on_disk(&path), b"new");
+    }
+
+    /// K1, and Zed's reload: a file replaced on disk is not written over, until Zed reads the new
+    /// file into the buffer (`load_bytes`); the buffer then holds that file's text and saves to it.
+    #[test]
+    fn a_file_replaced_on_disk_saves_only_after_it_is_read_again() {
+        let dir = folder();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"old").expect("seed");
+        let bindings = Bindings::default();
+        bindings.read(&path).expect("read");
+        replace(&path, b"theirs");
+        assert!(matches!(
+            bindings.write(&path, b"mine"),
+            Err(SaveError::FileChangedOnDisk { .. })
+        ));
+        assert_eq!(on_disk(&path), b"theirs");
+        assert_eq!(bindings.read(&path).expect("reload"), b"theirs");
+        bindings
+            .write(&path, b"mine")
+            .expect("save after the reload");
+        assert_eq!(on_disk(&path), b"mine");
+    }
+
+    /// VIEW-EXT-1 with K9: Zed keeps a deleted file in its tab, and saving it recreates it with
+    /// the owner's bits of its last mode.
+    #[test]
+    fn a_file_deleted_while_open_comes_back_owner_only() {
+        let dir = folder();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"old").expect("seed");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let bindings = Bindings::default();
+        bindings.read(&path).expect("read");
+        std::fs::remove_file(&path).expect("delete");
+        bindings.write(&path, b"kept").expect("save recreates");
+        assert_eq!(on_disk(&path), b"kept");
+        let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_file_put_in_place_of_a_deleted_one_is_not_written() {
+        let dir = folder();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"old").expect("seed");
+        let bindings = Bindings::default();
+        bindings.read(&path).expect("read");
+        std::fs::remove_file(&path).expect("delete");
+        std::fs::write(&path, b"newcomer").expect("someone else creates the name");
+        assert!(matches!(
+            bindings.write(&path, b"mine"),
+            Err(SaveError::FileChangedOnDisk { .. })
+        ));
+        assert_eq!(on_disk(&path), b"newcomer");
+    }
+
+    /// Save As and new files: a path Tessera never read is bound to what is there at the save.
+    #[test]
+    fn a_path_never_read_is_bound_to_what_is_there() {
+        let dir = folder();
+        let fresh = dir.path().join("new.txt");
+        let existing = dir.path().join("existing.txt");
+        std::fs::write(&existing, b"theirs").expect("seed");
+        let bindings = Bindings::default();
+        bindings.write(&fresh, b"one").expect("save a new file");
+        bindings
+            .write(&existing, b"two")
+            .expect("save over a confirmed destination");
+        assert_eq!(on_disk(&fresh), b"one");
+        assert_eq!(on_disk(&existing), b"two");
+    }
+
+    /// Zed tells a missing file by its `io::Error` kind (opening a path that does not exist yet).
+    #[test]
+    fn a_missing_file_reads_as_not_found() {
+        let dir = folder();
+        let error = Bindings::default()
+            .read(&dir.path().join("missing.txt"))
+            .expect_err("nothing to read");
+        let io = error
+            .downcast_ref::<std::io::Error>()
+            .expect("an io::Error");
+        assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// Zed's prompt reads "Failed to save" and then this text and a period.
+    #[test]
+    fn a_refused_save_names_the_path_once_and_ends_without_a_period() {
+        let path = PathBuf::from("/tmp/a.txt");
+        let text = for_prompt(SaveError::FileChangedOnDisk { path: path.clone() }).to_string();
+        assert_eq!(text.matches("/tmp/a.txt").count(), 1, "{text}");
+        assert!(!text.ends_with('.'), "{text}");
+        assert!(text.ends_with("It was not saved"), "{text}");
+    }
+
+    /// A path that exists but cannot be bound is refused, never read unbound.
+    #[test]
+    fn a_folder_is_refused_not_read_unbound() {
+        let dir = folder();
+        let error = Bindings::default()
+            .read(dir.path())
+            .expect_err("not a file");
+        assert!(matches!(
+            error.downcast_ref::<SaveError>(),
+            Some(SaveError::NotReadable { .. })
+        ));
+    }
+}

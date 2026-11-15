@@ -10,6 +10,16 @@ Tessera talks to pi (pi.dev, `@earendil-works/pi-coding-agent`, 1.5.2 at this da
 `docs/rpc.md` specifies. One child serves the whole app. It starts on the first AI request, not at
 launch, and stops when the app quits (stdin closed, then SIGTERM after a grace period).
 
+pi is a Node program (`#!/usr/bin/env node`), and an app opened from Finder has launchd's bare
+`PATH`, without the folders version managers (nvm, mise, asdf) put `node` in. So the first request
+reads the login shell's `PATH` the way Zed does at its own start (the user's shell run with `-l -i`,
+re-running the binary with `--printenv`, `util::shell_env::capture`), but only for pi's child:
+Tessera's own environment stays as launched. pi gets that `PATH`, then the process's, then the
+usual install folders (`~/.bun/bin`, `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`). The shell gets 10 s; past that, pi starts without it and
+the shell is left to finish on its own. Stop during that wait ends the request before pi starts.
+Started from a terminal, the process `PATH` already is the shell's and no shell runs.
+
 The child always gets these flags:
 
 | Flag | Why |
