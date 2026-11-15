@@ -22,7 +22,8 @@ The Swift build (0.2.x, Scintilla and Notepad++'s own engine) is archived in
 - Decisions: [docs/adr/](docs/adr/), the stack in [ADR 0011](docs/adr/0011-rust-on-zed.md)
 - Build: `./build.sh --open` (rustup with Rust 1.98.1, macOS 12+); every check: `./init.sh`
 - AI: install pi (`bun add -g @earendil-works/pi-coding-agent` or npm) and set up a provider in
-  pi; Tessera starts it on the first request with its tools off ([ADR 0012](docs/adr/0012-pi-over-rpc.md))
+  pi; Tessera starts it on the first request with its tools off ([ADR 0012](docs/adr/0012-pi-over-rpc.md)).
+  `TESSERA_PI=<path>` picks a pi other than the one on your login shell's `PATH`
 
 Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; the 119 Zed crates Tessera
 links are GPL-3.0-or-later or Apache-2.0 (two declare it only by a `LICENSE-GPL` file). pi is © Earendil Works and runs as a separate program.

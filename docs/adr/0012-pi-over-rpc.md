@@ -7,8 +7,10 @@ within the app").
 
 Tessera talks to pi (pi.dev, `@earendil-works/pi-coding-agent`, 1.5.2 at this date) by starting
 `pi --mode rpc` as a child process and exchanging JSONL records on its stdin and stdout, as pi's
-`docs/rpc.md` specifies. One child serves the whole app. It starts on the first AI request, not at
-launch, and stops when the app quits (stdin closed, then SIGTERM after a grace period).
+`docs/rpc.md` specifies. Each window's AI panel has one child. It starts on the first AI request, not at
+launch, and stops when the app quits (stdin closed, then SIGTERM after 150 ms, inside the 200 ms GPUI
+gives quit handlers). Records go to pi's stdin through a writer thread, so sending a whole
+document never blocks the window while pi is not reading yet.
 
 pi is a Node program (`#!/usr/bin/env node`), and an app opened from Finder has launchd's bare
 `PATH`, without the folders version managers (nvm, mise, asdf) put `node` in. So the first request

@@ -33,7 +33,9 @@ still builds and tests.
   staging folder and an atomic swap, never a write in place, bound to the file that was opened.
 - Quit and window close ask about every unsaved document.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
-  git and edit predictions are off.
+  Zed's git integration and edit predictions are off. Zed still reads an enclosing git
+  repository locally ([ADR 0011](docs/adr/0011-rust-on-zed.md)).
+- Closing the last window quits, as Notepad++ does.
 - Zed's state stays in Tessera's folder, its logs included: an installed Zed's settings, keymap,
   database and `~/Library/Logs/Zed` are never read or written. The logs need Tessera's one patch to
   Zed, a vendored `paths` crate listed in the
@@ -48,6 +50,10 @@ still builds and tests.
   "changed on disk" prompt: the save is refused because the file is no longer the one that was
   opened, and the edits stay in the buffer for *Save As* or *Discard Edits*. Notepad++'s
   external-change prompts are M2's.
+- *Save As* over an existing file is bound when Zed writes it, not when the save panel approved
+  it: a file put in its place in between is overwritten. Closing that needs a Zed patch (M2).
+- *Move to Other View* and *Clone to Other View* use Zed's panes: they always go right, and
+  moving a pane's only tab does nothing. Notepad++'s main and sub view are M2's.
 - Zed's macOS key bindings, not Notepad++'s (M5). Sessions, search syntax, styles, macros,
   plugins and preferences follow the roadmap.
 

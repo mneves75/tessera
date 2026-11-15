@@ -39,7 +39,8 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   Notepad++ is reused only where an ADR decides it (search: ADR 0013).
 - **Patching Zed.** Only through a vendored copy of the one crate under `vendor/zed/<crate>` and
   `[patch."https://github.com/zed-industries/zed"]`, with a row in
-  `docs/spec/portability-ledger.csv` first. None exists at M0.
+  `docs/spec/portability-ledger.csv` first. M0 has one: `paths`, so Zed's logs follow Tessera's
+  data folder.
 
 ## Evidence (spike `.scratch/spike-e1`, 2026-11-15, this Mac: M-series, macOS 27.3, Xcode 27.2)
 
