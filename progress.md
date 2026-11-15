@@ -1,7 +1,7 @@
 # Progress — Tessera on Rust and Zed
 
 Branch `feat/rust-zed`. Spec: [docs/specs/rust-zed/spec.md](docs/specs/rust-zed/spec.md);
-tickets: [docs/specs/rust-zed/tickets.md](docs/specs/rust-zed/tickets.md).
+tickets: [docs/specs/rust-zed/issues/](docs/specs/rust-zed/issues/).
 The Swift build's own progress log is `archive/swift/progress.md`.
 
 ## What this run ships
@@ -26,8 +26,8 @@ verification passes, and AGENTS.md keeps its rule for runs that do not say other
 | 3 | ADRs 0011–0013, superseded marks on 0001–0005, 0007–0009 | each ADR states decision, evidence, rejected options | done |
 | 4 | T1 workspace and pins | `cargo metadata` resolves; pure crates test alone | done |
 | 5 | T2 `safe_save` (worker) | its tests and clippy green; reviewed by the main session | |
-| 6 | T3 `pi_rpc` (worker) | its tests and clippy green; reviewed by the main session | |
-| 7 | T4 menu table generator | `--check` 0 clean, 1 after a hand edit | |
+| 6 | T3 `pi_rpc` (worker) | its tests and clippy green; reviewed by the main session | done (84e6468, 097b00c) |
+| 7 | T4 menu table generator | `--check` 0 clean, 1 after a hand edit | done (28b4811; re-checked 0 and 1) |
 | 8 | T5 app crate | `cargo test -p tessera`; live acceptance in the spec | |
 | 9 | T6 `init.sh`, `build.sh`, docs | `./init.sh` green | |
 | 10 | Review: reviewer agent, cross-model review, mneves-verify | no open finding above low | |

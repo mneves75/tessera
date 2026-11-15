@@ -4,19 +4,20 @@
 
 A native macOS editor that a Notepad++ user can switch to without relearning: the same files
 (settings, themes, UDLs, shortcuts, macros, sessions) and the same results when editing, searching
-and converting encodings. Built for macOS 26+ with Swift 6, SwiftUI + AppKit and Liquid Glass.
+and converting encodings. Built in Rust on Zed's editor and workspace crates (ADR 0011), with AI
+calls through pi (ADR 0012).
 
 ## Baseline (pinned)
 
 | Component | Version | Source |
 |---|---|---|
 | Notepad++ | v8.9.9, commit `41cd10385b579e1bfbf0c0e8d8036ccdd3110ca7` (2026-11-06) | github.com/notepad-plus-plus/notepad-plus-plus |
-| Scintilla | 5.6.9 (Notepad++'s copy) | `scintilla/` in that tag |
-| Lexilla | 5.5.5 (Notepad++'s copy, adds `LexUser`, `LexSearchResult`, `LexErrorList`, `LexEscSeq`) | `lexilla/` in that tag |
-| Boost.Regex | 1.92.0, header-only (`BOOST_REGEX_STANDALONE`) | `boostregex/` in that tag |
+| Zed | v1.28.1, commit `e8bc16a` | github.com/zed-industries/zed (crates as git dependencies, `Cargo.lock`) |
+| Rust | 1.98.1 (Zed's pin) | `rust-toolchain.toml` |
+| pi | 1.5.2 or later, the user's install | pi.dev (`@earendil-works/pi-coding-agent`) |
 
-Hashes of every vendored file: [`upstream.lock`](../../upstream.lock). Upgrades follow
-[16-upstream-tracking.md](16-upstream-tracking.md).
+The Swift build vendored Notepad++'s Scintilla, Lexilla and Boost.Regex, hashed in
+`archive/swift/upstream.lock`. Upgrades follow [16-upstream-tracking.md](16-upstream-tracking.md).
 
 ## In scope
 

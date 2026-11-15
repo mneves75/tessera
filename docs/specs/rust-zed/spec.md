@@ -28,8 +28,8 @@ end to end on the new stack; every later milestone adds to a working app.
 ## Requirements
 
 **R1 — Launch and open.** `Tessera [file…]` and Finder "Open With" open each file in a tab of one
-window; with no argument the window shows one empty "new 1" document (Notepad++'s
-`IDM_FILE_NEW` naming). Zed's state lives only under
+window; with no argument the window shows one empty untitled document. Zed names it "untitled";
+Notepad++'s "new 1" naming (`IDM_FILE_NEW`) is M1's. Zed's state lives only under
 `~/Library/Application Support/Tessera/zed/`; the user's own `~/.config/zed` and
 `~/Library/Application Support/Zed` are never read or written.
 
@@ -50,8 +50,12 @@ text.
 Notepad++'s labels (ampersands removed) and its order, under the standard macOS application menu
 (MAC-CHROME rules in `12-macos-integration.md`). M0 wires: New, Open, Save, Save As, Save All,
 Close, Close All, Exit; Undo, Redo, Cut, Copy, Paste, Delete, Select All; Find, Replace, Go To;
-Word Wrap; Zoom In, Zoom Out, Restore Default Zoom; Split (Move to Other View); the EOL Conversion
-and Encoding commands that Zed's selectors cover; About. Shortcuts follow `windows-mapping.md`.
+Word Wrap; Zoom In, Zoom Out, Restore Default Zoom; Move to Other View and Clone to Other View;
+the EOL Conversion and Encoding commands that Zed's buffer setters cover (not Macintosh CR, an M1
+gap); the Language commands for languages Zed has a grammar for; About. A conversion sets the
+value and saves the file, as Zed's own selector does; Notepad++ marks the document dirty instead
+(an M1 deviation). M0 keeps Zed's macOS key bindings (Replace is ⌥⌘F); Notepad++'s shortcuts
+through `windows-mapping.md` are M5's.
 
 **R6 — Ask pi.** *Plugins > AI > Ask pi…* (Tessera's own item) opens the AI panel. The panel takes
 an instruction, sends it with the selection (or the whole document when nothing is selected), the
