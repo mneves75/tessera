@@ -1,1 +1,927 @@
-//! The save writer of ENC-SAVE-1 (docs/spec/05-encodings.md).
+//! The save writer of ENC-SAVE-1 (docs/spec/05-encodings.md) and VIEW-EXT-1's safety addition
+//! (docs/spec/03-editing.md), ported from the archived Swift `DocumentIO` (hardening K1, K2, K7,
+//! K7.1, K7.2, K8, K9 and K10 in archive/swift/docs/specs/hardening/spec.md).
+//!
+//! Notepad++ truncates the target and writes in place. Tessera never does: the bytes are staged in
+//! a private directory beside the file and swapped in, and every save is bound to the file that was
+//! opened (or last written), so a path that names another file by now is refused, not written.
+//!
+//! The writer receives the final bytes; encoding conversion happens before it.
+
+mod sys;
+#[cfg(test)]
+mod tests;
+
+use std::ffi::{CStr, CString, OsString, c_int};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use libc::{gid_t, mode_t, uid_t};
+
+use sys::{Fd, check, errno, strerror};
+
+/// A file or folder as the file system names it: device and inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeIdentity {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl NodeIdentity {
+    fn of(info: &libc::stat) -> NodeIdentity {
+        // `dev_t` is a signed 32-bit number on macOS; its bits are the identity.
+        NodeIdentity {
+            dev: u64::from(info.st_dev as u32),
+            ino: info.st_ino,
+        }
+    }
+}
+
+/// A file's permission bits, owner and group, taken from the same `fstat` as its identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePermissions {
+    /// The `0o777` bits.
+    pub mode: mode_t,
+    pub uid: uid_t,
+    pub gid: gid_t,
+}
+
+impl FilePermissions {
+    fn of(info: &libc::stat) -> FilePermissions {
+        FilePermissions {
+            mode: info.st_mode & 0o777,
+            uid: info.st_uid,
+            gid: info.st_gid,
+        }
+    }
+}
+
+/// The file a save is bound to (VIEW-EXT-1's safety addition; hardening K7, K7.1, K7.2, K8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileBinding {
+    /// No file was read and no path was named (tests). The writer then takes whatever it finds.
+    Unknown,
+    /// No file at the name. `folder` is `None` when the folder could not be looked up either: any
+    /// folder found later is then a change. `previous` holds the permissions of the file that was
+    /// found deleted, whose owner's bits a save recreates it with (K9); `None` for a genuinely new
+    /// file, which gets `0666 & !umask`.
+    Absent {
+        folder: Option<NodeIdentity>,
+        previous: Option<FilePermissions>,
+    },
+    /// `name` is the final name resolution gave (a link at the path followed), as the file system's
+    /// bytes: another name in the same folder, a hard link to the same file included, is not this
+    /// binding (K7.2, N1), and neither is a canonically equivalent spelling (K8, N5).
+    File {
+        folder: NodeIdentity,
+        file: NodeIdentity,
+        name: OsString,
+        permissions: FilePermissions,
+    },
+}
+
+impl FileBinding {
+    fn folder(&self) -> Option<NodeIdentity> {
+        match self {
+            FileBinding::Unknown => None,
+            FileBinding::Absent { folder, .. } => *folder,
+            FileBinding::File { folder, .. } => Some(*folder),
+        }
+    }
+
+    /// The destination a Save As panel approved, taken the moment the panel returns: the file the
+    /// path names (a link there is followed, as Save follows one, ENC-SAVE-1) in its real folder, or
+    /// no file in that folder. Only "no such file" at the final name reads as absent; any other
+    /// failure refuses the destination rather than leaving it unchecked (hardening K7.1, F4).
+    pub fn destination(path: &Path) -> Result<FileBinding, SaveError> {
+        let refused = |code| write_failed(path, code);
+        let folder = open_folder(path, true, &mut Seams::default()).map_err(refused)?;
+        let name = sys::c_bytes(folder.name.as_bytes()).map_err(refused)?;
+        match sys::lstat_at(folder.fd.raw(), &name) {
+            Err(libc::ENOENT) => Ok(FileBinding::Absent {
+                folder: Some(folder.identity),
+                previous: None,
+            }),
+            Err(code) => Err(refused(code)),
+            // Resolution follows a link that leads somewhere; one still here leads nowhere.
+            Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => Err(refused(libc::ELOOP)),
+            Ok(info) => Ok(FileBinding::File {
+                folder: folder.identity,
+                file: NodeIdentity::of(&info),
+                name: folder.name,
+                permissions: FilePermissions::of(&info),
+            }),
+        }
+    }
+
+    /// What the binding becomes once its file is found deleted: no file, in the same folder, to be
+    /// recreated owner-only from the permissions the file last had (K9).
+    pub fn after_deletion(&self) -> FileBinding {
+        match self {
+            FileBinding::Unknown => FileBinding::Absent {
+                folder: None,
+                previous: None,
+            },
+            FileBinding::Absent { .. } => self.clone(),
+            FileBinding::File {
+                folder,
+                permissions,
+                ..
+            } => FileBinding::Absent {
+                folder: Some(*folder),
+                previous: Some(permissions.clone()),
+            },
+        }
+    }
+}
+
+/// File-level failures. Every one of them leaves the original file untouched.
+#[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    #[error("“{}” could not be read: {reason}", path.display())]
+    NotReadable { path: PathBuf, reason: String },
+    /// The file exists and its permissions refuse a write.
+    #[error("“{}” cannot be saved: the file is read-only.", path.display())]
+    NotWritable { path: PathBuf },
+    /// The volume's free space is below the bytes to write (ENC-SAVE-1).
+    #[error("“{}” cannot be saved: {needed} bytes are needed and {available} are free.", path.display())]
+    NotEnoughRoom {
+        path: PathBuf,
+        needed: u64,
+        available: u64,
+    },
+    /// The staging directory could not be created beside the target; the app offers Save As.
+    #[error("“{}” cannot be saved: the folder does not allow a temporary file.", path.display())]
+    DirectoryNotWritable { path: PathBuf },
+    #[error("“{}” could not be written: {reason}", path.display())]
+    WriteFailed { path: PathBuf, reason: String },
+    /// The path no longer names the file the save is bound to, or names one where none was bound
+    /// (VIEW-EXT-1's safety addition, hardening K7): nothing was written.
+    #[error("“{}” was replaced on disk after it was opened. It was not saved.", path.display())]
+    FileChangedOnDisk { path: PathBuf },
+    /// The path changed twice during the save, and undoing the swap took out a file that is not the
+    /// save's own. Nothing was written to the path; that file is kept at `kept_at`, inside the
+    /// staging directory, for the user to recover (hardening K7.1).
+    #[error(
+        "“{}” was replaced on disk twice while it was being saved. It was not saved, and the file found at its place is kept at “{}”.",
+        path.display(),
+        kept_at.display()
+    )]
+    FileChangedOnDiskKeptAside { path: PathBuf, kept_at: PathBuf },
+}
+
+fn write_failed(path: &Path, code: c_int) -> SaveError {
+    SaveError::WriteFailed {
+        path: path.to_path_buf(),
+        reason: strerror(code),
+    }
+}
+
+fn write_failed_because(path: &Path, reason: &str) -> SaveError {
+    SaveError::WriteFailed {
+        path: path.to_path_buf(),
+        reason: reason.to_owned(),
+    }
+}
+
+// MARK: - The test seam
+
+/// The points of a load or a save where a test plays another program (hardening K7). An errno a
+/// hook returns stands in, at the steps that say so, for that step's system call failing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// A load read the bytes and took their binding.
+    Read,
+    /// A save is about to resolve the path.
+    Resolving,
+    /// The path is resolved and its folder is about to be opened without following any link; an
+    /// errno stands in for the open's.
+    FolderResolved,
+    /// The path is resolved and its folder opened; nothing has been compared yet.
+    Resolved,
+    /// The volume is asked whether it enforces ownership; ENOTSUP stands in for a volume that
+    /// ignores it (`MNT_IGNORE_OWNERSHIP`).
+    Volume,
+    /// The staging directory was created by name and is about to be opened.
+    StagingCreated,
+    /// The staged file was created and is about to lose any ACL it was given.
+    StagedFileCreated,
+    /// The bytes are written and about to be fsynced; an errno stands in for `fsync`'s.
+    Syncing,
+    /// The bytes are durable in the staging directory, before the original's metadata is copied.
+    Staged,
+    /// Immediately before the original's group is given to the staged file; an errno stands in for
+    /// `fchown`'s.
+    Group,
+    /// Immediately before the swap, or the exclusive rename of a new file; an errno stands in for
+    /// the rename's, and the rename is then not made.
+    Swap,
+    /// The swap took out another file and is about to be undone.
+    Undoing,
+    /// The file is in place; the staging directory is removed right after.
+    Written,
+}
+
+/// What a test may supply in place of the system: a hook at each step, the volume's free space,
+/// its `statfs` flags, and the owner the staging directory must have (a test cannot give a
+/// directory away). `Default` is the real system.
+#[derive(Default)]
+pub(crate) struct Seams<'a> {
+    pub(crate) step: Option<&'a mut dyn FnMut(Step) -> Result<(), c_int>>,
+    pub(crate) free_space: Option<FreeSpace>,
+    pub(crate) volume_flags: Option<u32>,
+    pub(crate) staging_owner: Option<uid_t>,
+}
+
+impl Seams<'_> {
+    fn at(&mut self, step: Step) -> Result<(), c_int> {
+        match self.step.as_mut() {
+            Some(hook) => hook(step),
+            None => Ok(()),
+        }
+    }
+}
+
+// MARK: - Free space
+
+/// What the volume says about free space. `Unknown` means it did not answer, and then there is no
+/// check: `Buffer.cpp:1546-1557` only refuses when the query itself succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreeSpace {
+    Reported(u64),
+    Unknown,
+}
+
+/// The volume's free space from the two values macOS reports.
+///
+/// `volumeAvailableCapacityForImportantUsage` is 0, not absent, on volumes that do not report it
+/// (NFS and autofs mounts), so a 0 there means "no answer" and `volumeAvailableCapacity` decides;
+/// when neither value exists there is no check, as when `getDiskFreeSpaceWithTimeout` fails in
+/// Notepad++ (`Buffer.cpp:1540-1560`).
+pub(crate) fn free_space(important_usage: Option<i64>, plain: Option<i64>) -> FreeSpace {
+    if let Some(important) = important_usage
+        && important > 0
+    {
+        return FreeSpace::Reported(important.unsigned_abs());
+    }
+    match plain {
+        Some(plain) => FreeSpace::Reported(u64::try_from(plain).unwrap_or(0)),
+        None => FreeSpace::Unknown,
+    }
+}
+
+fn volume_free_space(directory: &Path) -> FreeSpace {
+    let (important, plain) = sys::volume_capacity(directory);
+    free_space(important, plain)
+}
+
+// MARK: - Load
+
+/// Reads a file and returns its bytes with the binding of the very file read (same descriptor), so
+/// a later save can tell whether the path still names that file (K1; K7 finding 4; K7.1 F1).
+pub fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    read_bound_with(path, &mut Seams::default())
+}
+
+pub(crate) fn read_bound_with(
+    path: &Path,
+    seams: &mut Seams<'_>,
+) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    let failure = |code| SaveError::NotReadable {
+        path: path.to_path_buf(),
+        reason: strerror(code),
+    };
+    let folder = open_folder(path, true, &mut Seams::default()).map_err(failure)?;
+    let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
+    // O_NONBLOCK: a FIFO at the path must not hang the caller; it is refused below.
+    let file = Fd::open_at(
+        folder.fd.raw(),
+        &name,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(failure)?;
+    let info = sys::fstat(file.raw()).map_err(failure)?;
+    if info.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(SaveError::NotReadable {
+            path: path.to_path_buf(),
+            reason: "it is not a regular file".to_owned(),
+        });
+    }
+    // O_NONBLOCK also applies to every later read; a regular file reads blocking, so a file the
+    // system has to bring back first (an evicted iCloud file) is read whole.
+    // SAFETY: `fcntl` with F_GETFL/F_SETFL on an open descriptor takes and returns plain ints.
+    let flags = unsafe { libc::fcntl(file.raw(), libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags < 0
+        || unsafe { libc::fcntl(file.raw(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } != 0
+    {
+        return Err(failure(errno()));
+    }
+
+    let mut bytes = Vec::with_capacity(usize::try_from(info.st_size).unwrap_or(0));
+    let mut chunk = vec![0u8; 1 << 20];
+    loop {
+        // SAFETY: `chunk` is writable for its whole length, which is what `read` is told.
+        let count = unsafe { libc::read(file.raw(), chunk.as_mut_ptr().cast(), chunk.len()) };
+        if count < 0 {
+            let code = errno();
+            if code == libc::EINTR {
+                continue;
+            }
+            return Err(failure(code));
+        }
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count.unsigned_abs()]);
+    }
+    seams.at(Step::Read).map_err(failure)?;
+    Ok((
+        bytes,
+        FileBinding::File {
+            folder: folder.identity,
+            file: NodeIdentity::of(&info),
+            name: folder.name,
+            permissions: FilePermissions::of(&info),
+        },
+    ))
+}
+
+// MARK: - Save
+
+/// ENC-SAVE-1 steps 1–6. Returns the binding of the file now on disk.
+///
+/// 1. The path is resolved once, to a real folder and a final name (a link at the name is
+///    followed; for a kept deletion the name is taken as written). The folder is opened with
+///    `O_NOFOLLOW_ANY` and must be the bound folder, and the name the bound name; everything after
+///    goes through its descriptor.
+/// 2. The entry at the name is opened without following and must be the bound file (`Unknown`:
+///    whatever is there, checked again at the swap); a mismatch is `FileChangedOnDisk`. Read-only
+///    and free-space refusals come next, before anything is created.
+/// 3. The bytes go into `doc` inside a private staging directory (0700, this user's, empty when
+///    opened, ACL cleared before anything is created in it), with the original's ACL set before
+///    any byte (K10), and are fsynced; then the file gets the original's group, mode, extended
+///    attributes, flags and creation date.
+/// 4. `renameatx_np(RENAME_SWAP)` swaps it in; the entry swapped out must be the bound file, or the
+///    swap is undone and nothing the racer put there is lost. A new file goes in with
+///    `RENAME_EXCL`. A volume without either (ENOTSUP), or one that ignores ownership, gets one
+///    more check, then `renameat`.
+/// 5. Cleanup removes `doc` only when it is the entry the save expects there. Anything else stays,
+///    with the staging directory, and the error names it.
+pub fn write_atomically(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+) -> Result<FileBinding, SaveError> {
+    write_atomically_with(path, bytes, binding, &mut Seams::default())
+}
+
+pub(crate) fn write_atomically_with(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+    seams: &mut Seams<'_>,
+) -> Result<FileBinding, SaveError> {
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
+
+    seams.at(Step::Resolving).map_err(failure)?;
+    let following = !matches!(binding, FileBinding::Absent { .. });
+    // ELOOP: a link appeared in the resolved path after resolution.
+    let folder = open_folder(path, following, seams).map_err(|code| {
+        if code == libc::ELOOP {
+            changed()
+        } else {
+            failure(code)
+        }
+    })?;
+    seams.at(Step::Resolved).map_err(failure)?;
+    // The folder before anything else: a hard link to the bound file in another folder has the
+    // file's identity, but not the folder's (K7.1, F1).
+    if *binding != FileBinding::Unknown && binding.folder() != Some(folder.identity) {
+        return Err(changed());
+    }
+    // Then the name, byte for byte (K7.2 N1; K8 N5).
+    if let FileBinding::File { name, .. } = binding
+        && *name != folder.name
+    {
+        return Err(changed());
+    }
+    let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
+
+    // The entry at the name, never followed: a link here is not the one resolution followed.
+    let original = match Fd::open_at(
+        folder.fd.raw(),
+        &name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        0,
+    ) {
+        Ok(descriptor) => {
+            let info = sys::fstat(descriptor.raw()).map_err(failure)?;
+            Some((descriptor, info))
+        }
+        Err(libc::ENOENT) => None,
+        // ELOOP: a link that resolution did not follow (dangling, or planted after it).
+        Err(libc::ELOOP) => return Err(changed()),
+        Err(code) => return Err(failure(code)),
+    };
+
+    // The file the swap must take out; `None` when no file may be at the name.
+    let expected = match (binding, &original) {
+        (FileBinding::Absent { .. } | FileBinding::Unknown, None) => None,
+        (FileBinding::Unknown, Some((_, info))) => Some(NodeIdentity::of(info)),
+        (FileBinding::File { file, .. }, Some((_, info))) if *file == NodeIdentity::of(info) => {
+            Some(*file)
+        }
+        _ => return Err(changed()),
+    };
+
+    if let Some((_, info)) = &original {
+        // A directory would be swapped for the file and lost; nothing else is a document either.
+        // SAFETY: `name` is NUL-terminated; `faccessat` only reads it.
+        let writable =
+            unsafe { libc::faccessat(folder.fd.raw(), name.as_ptr(), libc::W_OK, 0) } == 0;
+        if info.st_mode & libc::S_IFMT != libc::S_IFREG || !writable {
+            return Err(SaveError::NotWritable {
+                path: path.to_path_buf(),
+            });
+        }
+    }
+    let needed = bytes.len() as u64;
+    if let FreeSpace::Reported(available) = seams
+        .free_space
+        .unwrap_or_else(|| volume_free_space(&folder.path))
+        && available < needed
+    {
+        return Err(SaveError::NotEnoughRoom {
+            path: path.to_path_buf(),
+            needed,
+            available,
+        });
+    }
+
+    // A volume that ignores ownership treats every user as the owner of every file, so the staging
+    // directory isolates nothing: such a volume saves as one without the swap (K7.2, N4).
+    let ignores_ownership = match seams.at(Step::Volume) {
+        Err(libc::ENOTSUP) => true,
+        Err(code) => return Err(failure(code)),
+        Ok(()) => {
+            let flags = match seams.volume_flags {
+                Some(flags) => flags,
+                None => sys::fstatfs(folder.fd.raw()).map_err(failure)?.f_flags,
+            };
+            flags & libc::MNT_IGNORE_OWNERSHIP as u32 != 0
+        }
+    };
+
+    let stage_name = format!(".tessera-{}", sys::random_uuid());
+    let given_folder = path.parent().unwrap_or(Path::new(""));
+    let mut stage = make_staging_directory(&folder.fd, &stage_name, given_folder, seams)?;
+
+    // A kept deletion comes back owner-only: the owner's bits of the mode its file last had, the
+    // folder's group, no ACL (hardening K9, G1, G2).
+    let previous = match binding {
+        FileBinding::Absent { previous, .. } => previous.as_ref(),
+        _ => None,
+    };
+    // A genuinely new file is created 0666 so the umask applies as a plain create would; the
+    // staging directory, not the mode, keeps it private until it is in place. Any other gets its
+    // bits by `fchmod` below, which the umask does not narrow.
+    let mode = if original.is_some() || previous.is_some() {
+        0o600
+    } else {
+        0o666
+    };
+    let (staged, staged_identity) = create_staged_file(&stage.fd, mode, path)?;
+    stage.removable = Some(staged_identity);
+    seams.at(Step::StagedFileCreated).map_err(failure)?;
+    clear_inherited_acl(staged.raw(), path, &sys::set_acl_fd)?;
+    // The original's ACL goes on before any byte (hardening K10, N4): on a volume that ignores
+    // ownership it is all that keeps another user out of the staged file.
+    if let Some((original, _)) = &original {
+        sys::copy_acl(original.raw(), staged.raw()).map_err(failure)?;
+    }
+    write_all(staged.raw(), bytes, path)?;
+    match seams.at(Step::Syncing) {
+        Err(code) => return Err(failure(code)),
+        // SAFETY: `fsync` on an open descriptor.
+        Ok(()) => check(unsafe { libc::fsync(staged.raw()) }).map_err(failure)?,
+    }
+    // A volume that numbers files by their first cluster (FAT) gives the file its identity only
+    // once it holds bytes, and another one once it is renamed: it is read again here and after
+    // publication.
+    let written = NodeIdentity::of(&sys::fstat(staged.raw()).map_err(failure)?);
+    stage.removable = Some(written);
+    seams.at(Step::Staged).map_err(failure)?;
+    if let Some((original, info)) = &original {
+        copy_metadata(original.raw(), info, staged.raw(), path, seams)?;
+    } else if let Some(previous) = previous {
+        // SAFETY: `fchmod` on an open descriptor.
+        check(unsafe { libc::fchmod(staged.raw(), previous.mode & 0o700) }).map_err(failure)?;
+    }
+
+    let doc = c"doc";
+    let stage_fd = stage.fd.raw();
+    // The swap step's errno: the hook's stand-in when it returns one, the system call's otherwise;
+    // ENOTSUP, without the call, on a volume that ignores ownership.
+    let rename = |flags: libc::c_uint, seams: &mut Seams<'_>| -> c_int {
+        if let Err(code) = seams.at(Step::Swap) {
+            return code;
+        }
+        if ignores_ownership {
+            return libc::ENOTSUP;
+        }
+        sys::renameatx(stage_fd, doc, folder.fd.raw(), &name, flags)
+    };
+    // A volume without the swap: the name is checked once more through the folder's descriptor,
+    // then renamed over. The window between the two calls is the one VIEW-EXT-1's limits name.
+    let checked_rename = || -> Result<(), SaveError> {
+        let unchanged = match (sys::lstat_at(folder.fd.raw(), &name), expected) {
+            (Ok(info), Some(expected)) => NodeIdentity::of(&info) == expected,
+            (Err(libc::ENOENT), None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            return Err(changed());
+        }
+        // SAFETY: both names are NUL-terminated.
+        check(unsafe { libc::renameat(stage_fd, doc.as_ptr(), folder.fd.raw(), name.as_ptr()) })
+            .map_err(failure)
+    };
+
+    if let Some(expected) = expected {
+        match rename(libc::RENAME_SWAP, seams) {
+            0 => {
+                if identity_at(stage_fd, doc) != Some(expected) {
+                    // Not the bound file: put it back. The undo exchanges whatever is at the name by
+                    // then, so only the save's own file coming back proves it worked (K7.1, F3).
+                    seams.at(Step::Undoing).map_err(failure)?;
+                    let undone =
+                        sys::renameatx(stage_fd, doc, folder.fd.raw(), &name, libc::RENAME_SWAP)
+                            == 0;
+                    if undone && identity_at(stage_fd, doc) == Some(written) {
+                        return Err(changed());
+                    }
+                    stage.keep = true;
+                    return Err(SaveError::FileChangedOnDiskKeptAside {
+                        path: path.to_path_buf(),
+                        kept_at: folder.path.join(&stage_name).join("doc"),
+                    });
+                }
+                stage.removable = Some(expected);
+            }
+            libc::ENOTSUP => checked_rename()?,
+            code => return Err(failure(code)),
+        }
+    } else {
+        match rename(libc::RENAME_EXCL, seams) {
+            0 => {}
+            libc::EEXIST => return Err(changed()),
+            libc::ENOTSUP => checked_rename()?,
+            code => return Err(failure(code)),
+        }
+    }
+    let published = sys::fstat(staged.raw()).map_err(failure)?;
+    seams.at(Step::Written).map_err(failure)?;
+    Ok(FileBinding::File {
+        folder: folder.identity,
+        file: NodeIdentity::of(&published),
+        name: folder.name,
+        permissions: FilePermissions::of(&published),
+    })
+}
+
+/// A folder resolved once and opened: its descriptor (search only, so a folder that can be searched
+/// but not listed still works), its identity and real path, and the final name in it.
+struct OpenedFolder {
+    fd: Fd,
+    identity: NodeIdentity,
+    path: PathBuf,
+    name: OsString,
+}
+
+/// Resolves `path` once to a real folder and a final name, and opens the folder with
+/// `O_NOFOLLOW_ANY`: the resolved path holds no link, so a link put anywhere in it afterwards fails
+/// the open (ELOOP) instead of being followed. `following` is false for a kept deletion: the name
+/// is then taken as written, so an entry planted there is a change, never a link to follow. A name
+/// that resolves to nothing is taken as written too.
+fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<OpenedFolder, c_int> {
+    let resolved = if following { real(path).ok() } else { None };
+    let (folder_path, name) = match resolved {
+        Some(target) => {
+            let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+                return Err(libc::EINVAL);
+            };
+            (folder.to_path_buf(), name.to_os_string())
+        }
+        None => {
+            let Some(name) = path.file_name() else {
+                return Err(libc::EINVAL);
+            };
+            let parent = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            (real(parent)?, name.to_os_string())
+        }
+    };
+    seams.at(Step::FolderResolved)?;
+    let fd = Fd::open(
+        &sys::c_path(&folder_path)?,
+        libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+    )?;
+    let identity = NodeIdentity::of(&sys::fstat(fd.raw())?);
+    Ok(OpenedFolder {
+        fd,
+        identity,
+        path: folder_path,
+        name,
+    })
+}
+
+/// `realpath(3)`, with its errno.
+fn real(path: &Path) -> Result<PathBuf, c_int> {
+    let path = sys::c_path(path)?;
+    // SAFETY: `path` is NUL-terminated; a NULL buffer asks `realpath` to allocate the result.
+    let resolved = unsafe { libc::realpath(path.as_ptr(), std::ptr::null_mut()) };
+    if resolved.is_null() {
+        return Err(errno());
+    }
+    // SAFETY: `realpath` returned a NUL-terminated string it allocated.
+    let bytes = unsafe { CStr::from_ptr(resolved) }.to_bytes().to_vec();
+    // SAFETY: the string was allocated by `realpath` with `malloc` and is freed once.
+    unsafe { libc::free(resolved.cast()) };
+    Ok(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// The identity of the entry `name` in `directory`, never followed; `None` when it cannot be read.
+fn identity_at(directory: c_int, name: &CStr) -> Option<NodeIdentity> {
+    sys::lstat_at(directory, name)
+        .ok()
+        .map(|info| NodeIdentity::of(&info))
+}
+
+// MARK: - The staging directory
+
+/// The save's private directory. Dropped, it removes the entry cleanup may remove (the one the save
+/// expects in it) and then itself, by name, only while the name is still this directory; unless
+/// `keep` is set, because it holds a file that is not the save's own.
+struct Stage<'f> {
+    fd: Fd,
+    folder: &'f Fd,
+    name: CString,
+    removable: Option<NodeIdentity>,
+    keep: bool,
+}
+
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        if let Some(removable) = self.removable
+            && identity_at(self.fd.raw(), c"doc") == Some(removable)
+        {
+            // SAFETY: the name is NUL-terminated.
+            unsafe { libc::unlinkat(self.fd.raw(), c"doc".as_ptr(), 0) };
+        }
+        remove_staging_directory(&self.fd, self.folder, &self.name);
+    }
+}
+
+/// Removes the staging directory by name only while the name is still this directory. A racer's
+/// entry at that name is left alone.
+fn remove_staging_directory(stage: &Fd, folder: &Fd, name: &CStr) {
+    let own = sys::fstat(stage.raw())
+        .ok()
+        .map(|info| NodeIdentity::of(&info));
+    if own.is_some() && identity_at(folder.raw(), name) == own {
+        // SAFETY: the name is NUL-terminated.
+        unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), libc::AT_REMOVEDIR) };
+    }
+}
+
+/// Creates the save's private directory in `folder`.
+///
+/// `mkdirat` never follows and fails on any existing entry, a planted link included. The directory
+/// is opened `O_NOFOLLOW`, must be a directory this user owns and must be empty (not another
+/// directory swapped in between the two calls, whose contents the save would otherwise clean up;
+/// K7.1, F2), and loses any ACL it inherited before anything is created inside it (K2). From then
+/// on nobody else can look a name up in it (hardening K7, findings 2 and 3).
+fn make_staging_directory<'f>(
+    folder: &'f Fd,
+    name: &str,
+    given_folder: &Path,
+    seams: &mut Seams<'_>,
+) -> Result<Stage<'f>, SaveError> {
+    let path = given_folder.join(name);
+    let c_name = sys::c_bytes(name.as_bytes()).map_err(|code| write_failed(&path, code))?;
+    // SAFETY: the name is NUL-terminated.
+    if let Err(code) = check(unsafe { libc::mkdirat(folder.raw(), c_name.as_ptr(), 0o700) }) {
+        if code == libc::EEXIST {
+            return Err(write_failed_because(&path, "the name is already taken"));
+        }
+        return Err(SaveError::DirectoryNotWritable {
+            path: given_folder.to_path_buf(),
+        });
+    }
+    seams
+        .at(Step::StagingCreated)
+        .map_err(|code| write_failed(&path, code))?;
+    let replaced = || write_failed_because(&path, "the staging directory was replaced");
+    let fd = Fd::open_at(
+        folder.raw(),
+        &c_name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|_| replaced())?;
+    let info = sys::fstat(fd.raw()).map_err(|_| replaced())?;
+    // SAFETY: `geteuid` has no preconditions.
+    let owner = seams
+        .staging_owner
+        .unwrap_or_else(|| unsafe { libc::geteuid() });
+    if info.st_mode & libc::S_IFMT != libc::S_IFDIR
+        || info.st_uid != owner
+        || !sys::is_empty_directory(fd.raw())
+    {
+        return Err(replaced());
+    }
+    let stage = Stage {
+        fd,
+        folder,
+        name: c_name,
+        removable: None,
+        keep: false,
+    };
+    clear_inherited_acl(stage.fd.raw(), &path, &sys::set_acl_fd)?;
+    // `mkdirat` masks the mode with the umask; the directory must be exactly 0700.
+    // SAFETY: `fchmod` on an open descriptor.
+    check(unsafe { libc::fchmod(stage.fd.raw(), 0o700) })
+        .map_err(|code| write_failed(&path, code))?;
+    Ok(stage)
+}
+
+/// Creates `doc` in the staging directory with `O_CREAT | O_EXCL | O_NOFOLLOW` and returns its
+/// descriptor and identity, taken before anything else can happen to it: from then on cleanup knows
+/// which entry is the save's own.
+fn create_staged_file(
+    stage: &Fd,
+    mode: mode_t,
+    path: &Path,
+) -> Result<(Fd, NodeIdentity), SaveError> {
+    let failure = |code| write_failed(path, code);
+    let staged = Fd::open_at(
+        stage.raw(),
+        c"doc",
+        libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_WRONLY | libc::O_CLOEXEC,
+        mode,
+    )
+    .map_err(failure)?;
+    match sys::fstat(staged.raw()) {
+        Ok(info) => Ok((staged, NodeIdentity::of(&info))),
+        Err(code) => {
+            drop(staged);
+            // SAFETY: the name is NUL-terminated.
+            unsafe { libc::unlinkat(stage.raw(), c"doc".as_ptr(), 0) };
+            Err(failure(code))
+        }
+    }
+}
+
+/// A directory's inheritable ACL entries are copied onto every new item, and they grant access
+/// beside the mode: an empty ACL removes them (hardening K2). A volume without ACLs (FAT, ExFAT)
+/// answers ENOTSUP: nothing was inherited, so the save goes on. `set_acl` (0 or an errno) lets a
+/// test reach the refusals a local volume never gives.
+fn clear_inherited_acl(
+    descriptor: c_int,
+    path: &Path,
+    set_acl: &dyn Fn(c_int, sys::Acl) -> c_int,
+) -> Result<(), SaveError> {
+    // SAFETY: `acl_init` allocates an empty ACL or returns NULL.
+    let empty = unsafe { sys::acl_init(0) };
+    if empty.is_null() {
+        return Err(write_failed(path, errno()));
+    }
+    let code = set_acl(descriptor, empty);
+    // SAFETY: `empty` was allocated by `acl_init` and is freed once.
+    unsafe { sys::acl_free(empty) };
+    if code == 0 || code == libc::ENOTSUP {
+        Ok(())
+    } else {
+        Err(write_failed(path, code))
+    }
+}
+
+/// Writes every byte to `descriptor`, retrying interrupted writes. A zero result is a failure.
+fn write_all(descriptor: c_int, bytes: &[u8], path: &Path) -> Result<(), SaveError> {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let rest = &bytes[offset..];
+        // SAFETY: `rest` is readable for its whole length, which is what `write` is told.
+        let written = unsafe { libc::write(descriptor, rest.as_ptr().cast(), rest.len()) };
+        if written < 0 {
+            let code = errno();
+            if code == libc::EINTR {
+                continue;
+            }
+            return Err(write_failed(path, code));
+        }
+        if written == 0 {
+            return Err(write_failed_because(path, "the write returned 0"));
+        }
+        offset += written.unsigned_abs();
+    }
+    Ok(())
+}
+
+/// The original's extended attributes (`fcopyfile`), group, permission bits, hidden and no-dump
+/// flags, and creation date, onto the staged file. Not `COPYFILE_STAT`, which would also give the
+/// new file the original's modification time. A volume without extended attributes answers
+/// ENOTSUP and has nothing to keep; the creation date is kept where the volume takes it.
+fn copy_metadata(
+    original: c_int,
+    info: &libc::stat,
+    staged: c_int,
+    path: &Path,
+    seams: &mut Seams<'_>,
+) -> Result<(), SaveError> {
+    let failure = |code| write_failed(path, code);
+    // SAFETY: both descriptors are open; a NULL state is allowed.
+    let copied =
+        unsafe { libc::fcopyfile(original, staged, std::ptr::null_mut(), libc::COPYFILE_XATTR) };
+    if copied != 0 {
+        let code = errno();
+        if code != libc::ENOTSUP {
+            return Err(failure(code));
+        }
+    }
+    keep_permissions(&FilePermissions::of(info), staged, path, seams)?;
+    let flags = info.st_flags & (libc::UF_NODUMP | libc::UF_HIDDEN);
+    if flags != 0 {
+        // SAFETY: `fchflags` on an open descriptor.
+        check(unsafe { libc::fchflags(staged, flags) }).map_err(failure)?;
+    }
+    let mut list = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_CRTIME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut created = libc::timespec {
+        tv_sec: info.st_birthtime,
+        tv_nsec: info.st_birthtime_nsec,
+    };
+    // SAFETY: `list` asks for exactly one attribute, the creation time, and `created` is the
+    // `timespec` buffer of that size. The result is ignored on purpose: a volume that does not take
+    // a creation date has nothing to keep.
+    unsafe {
+        libc::fsetattrlist(
+            staged,
+            (&raw mut list).cast(),
+            (&raw mut created).cast(),
+            std::mem::size_of::<libc::timespec>(),
+            0,
+        )
+    };
+    Ok(())
+}
+
+/// The group and permission bits of the file the save replaces onto the staged file, by `fchmod`
+/// so the umask does not narrow them.
+///
+/// The group is kept where the user belongs to it. Where it cannot be (EPERM: the user is not in
+/// it; ENOTSUP: the volume has no owners) the staged file keeps the folder's group, which must not
+/// gain the original group's access (K7.1, F5); nor may the original group's members read it
+/// through "other": only the owner's bits stay (K7.2, N2).
+fn keep_permissions(
+    permissions: &FilePermissions,
+    staged: c_int,
+    path: &Path,
+    seams: &mut Seams<'_>,
+) -> Result<(), SaveError> {
+    let failure = |code| write_failed(path, code);
+    let staged_info = sys::fstat(staged).map_err(failure)?;
+    let mut mode = permissions.mode;
+    if staged_info.st_gid != permissions.gid {
+        let result = match seams.at(Step::Group) {
+            Err(code) => Err(code),
+            // SAFETY: `fchown` on an open descriptor; `uid_t::MAX` (-1) leaves the owner alone.
+            Ok(()) => check(unsafe { libc::fchown(staged, uid_t::MAX, permissions.gid) }),
+        };
+        if let Err(code) = result {
+            if code != libc::EPERM && code != libc::ENOTSUP {
+                return Err(failure(code));
+            }
+            mode &= 0o700;
+        }
+    }
+    // SAFETY: `fchmod` on an open descriptor.
+    check(unsafe { libc::fchmod(staged, mode) }).map_err(failure)
+}
