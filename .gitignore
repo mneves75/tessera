@@ -8,3 +8,5 @@ __pycache__/
 
 # Rust build output when CARGO_TARGET_DIR is not set (init.sh sets it outside the repository)
 /target/
+# Claude Code worktrees for delegated tasks
+/.claude/worktrees/

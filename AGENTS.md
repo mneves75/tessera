@@ -53,9 +53,10 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
   `prepare_windows_to_quit` and `close_window`, and Tessera's settings keep
   `session.restore_unsaved_buffers` off because Tessera does not restore Zed sessions. A change to
   that path needs a failing test first.
-- **Local only.** Nothing reaches the network or starts a helper program unless the user asks
-  (`TESSERA_SETTINGS` in `crates/tessera/src/main.rs`); pi starts on the first AI request, with
-  tools off (ADR 0012).
+- **Local only.** Nothing reaches the network unless the user asks (`TESSERA_SETTINGS` in
+  `crates/tessera/src/main.rs`). The local side effects Zed keeps (a login-shell environment
+  capture, `git` on an enclosing repository) are listed in ADR 0011; a new one goes there too. pi
+  starts on the first AI request, with the login shell's `PATH` and tools off (ADR 0012).
 - Every behavior cites its Notepad++ source (`path:line` at tag `v8.9.9`) in the spec chapter that
   owns it, and ships with a test that fails without it.
 - Read before editing: [docs/spec/00-overview.md](docs/spec/00-overview.md),

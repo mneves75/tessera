@@ -1,0 +1,109 @@
+#!/bin/zsh
+# Builds Tessera.app under the build root, and optionally installs it.
+#
+#   ./build.sh            release build; the bundle is $root/app/Tessera.app
+#   ./build.sh --debug    debug build
+#   ./build.sh --install  also replace ~/Applications/Tessera.app with the new bundle
+#   ./build.sh --open     also launch the bundle (the installed one with --install)
+#   ./build.sh --print-sign-args
+#                         print the codesign arguments for this environment and build nothing
+#
+# TESSERA_SIGN_IDENTITY names a signing identity; with it the bundle gets the hardened runtime and a
+# secure timestamp (ADR 0010). Without it the signature is ad hoc.
+# TESSERA_BUILD_ROOT names the build root; it defaults to ~/Library/Developer/Tessera.
+set -euo pipefail
+
+if [[ -z "${HOME:-}" || ! -d "$HOME" ]]; then
+	print -u2 "build.sh: HOME is unset, empty or not a directory; refusing to build"
+	exit 1
+fi
+
+profile="release"
+install=0
+open_after=0
+print_sign_args=0
+for argument in "$@"; do
+	case "$argument" in
+		--debug) profile="debug" ;;
+		--install) install=1 ;;
+		--open) open_after=1 ;;
+		--print-sign-args) print_sign_args=1 ;;
+		*)
+			print -u2 "usage: $0 [--debug] [--install] [--open] [--print-sign-args]"
+			exit 2
+			;;
+	esac
+done
+
+# The one place the signing arguments are decided: the real signing and the dry run both use it.
+if [[ -n "${TESSERA_SIGN_IDENTITY:-}" ]]; then
+	sign_args=(--force --sign "$TESSERA_SIGN_IDENTITY" --options runtime --timestamp)
+else
+	sign_args=(--force --sign -)
+fi
+if (( print_sign_args )); then
+	print -rl -- "${sign_args[@]}"
+	exit 0
+fi
+
+repo="${0:A:h}"
+root="${TESSERA_BUILD_ROOT:-$HOME/Library/Developer/Tessera}"
+export CARGO_TARGET_DIR="$root/cargo-target"
+toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
+cd "$repo"
+
+if [[ "$profile" == "release" ]]; then
+	rustup run "$toolchain" cargo build --release -p tessera
+else
+	rustup run "$toolchain" cargo build -p tessera
+fi
+binary="$CARGO_TARGET_DIR/$profile/tessera"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+build_number="$(git rev-list --count HEAD 2>/dev/null || print 1)"
+
+# Assemble and sign beside the destination; move into place only when every step succeeded.
+built="$root/app/Tessera.app"
+staging="$root/app/.Tessera.app.building.$$"
+cleanup() { rm -rf -- "$staging"; }
+trap cleanup EXIT INT TERM
+mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
+cp "$binary" "$staging/Contents/MacOS/Tessera"
+sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
+	Info.plist.in > "$staging/Contents/Info.plist"
+printf 'APPL????' > "$staging/Contents/PkgInfo"
+# Resource forks and Finder info break codesign.
+xattr -cr "$staging"
+codesign "${sign_args[@]}" "$staging"
+codesign --verify --strict "$staging"
+rm -rf -- "$built"
+mv "$staging" "$built"
+print "built $built"
+app="$built"
+
+if (( install )); then
+	# A failed step never deletes or damages the installed app: the old bundle stays aside until the
+	# new one is in place, and comes back if the move fails.
+	installed="$HOME/Applications/Tessera.app"
+	previous="$HOME/Applications/.Tessera.app.previous"
+	if [[ ! -e "$installed" && -e "$previous" ]]; then
+		mv "$previous" "$installed"
+	fi
+	incoming="$HOME/Applications/.Tessera.app.incoming.$$"
+	mkdir -p "$HOME/Applications"
+	ditto "$built" "$incoming"
+	if [[ -e "$installed" ]]; then
+		mv "$installed" "$previous"
+	fi
+	if ! mv "$incoming" "$installed"; then
+		[[ -e "$previous" ]] && mv "$previous" "$installed"
+		print -u2 "build.sh: cannot move the new bundle into place"
+		exit 1
+	fi
+	rm -rf -- "$previous"
+	print "installed $installed"
+	app="$installed"
+fi
+
+if (( open_after )); then
+	open "$app"
+fi

@@ -2,26 +2,27 @@
 
 A native macOS text editor compatible with Notepad++ v8.9.9 (working name; GPL-3).
 
-Tessera runs Notepad++'s own editing engine — Scintilla 5.6.9 with its Cocoa layer, Lexilla 5.5.5
-with the Notepad++ UDL lexer, and Notepad++'s Boost.Regex search — inside a Swift 6 / SwiftUI app
-for macOS 26 and later. It aims to read and write Notepad++'s settings, themes, user-defined
+Since 0.3.0 Tessera is a Rust app built on [Zed](https://github.com/zed-industries/zed)'s editor and
+workspace crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and AI requests through
+[pi](https://pi.dev). It aims to read and write Notepad++'s settings, themes, user-defined
 languages, shortcuts and sessions, and to behave the same way when you edit, search and convert
 encodings.
 
-Status: version 0.2.2 released 2026-11-13 (tag `v0.2.2`): unsaved-work prompt fixes on top of 0.2.1 (save-security fixes). Tabs and two views (M2a) and syntax colours for every built-in Notepad++
-language (M4a) are in the app. Session recovery (M2b) is in the tree but not connected to the app
-or accepted yet; search (M3) is next. See the [changelog](CHANGELOG.md), the
-[roadmap](docs/spec/15-roadmap.md) and the
-[current verification](docs/verification/2026-11-11-ui-m4a-fixes.md).
+Status: 0.3.0 is the walking skeleton (M0): open, edit and save through an atomic writer that
+never writes in place, Notepad++'s full menu bar (commands not yet performed are shown disabled;
+[command-coverage.md](docs/spec/command-coverage.md) counts them), line ending and encoding in the
+status bar, and *Plugins > AI > Ask pi…*. Nothing reaches the network unless you ask pi. Encodings
+and line endings at Notepad++ parity are next (M1). See the [changelog](CHANGELOG.md) and the
+[roadmap](docs/spec/15-roadmap.md).
 
-- Spec: [docs/spec/](docs/spec/) — start at [00-overview.md](docs/spec/00-overview.md)
-- Decisions: [docs/adr/](docs/adr/)
-- Build: `./build.sh --open` (Swift 6.2+, macOS 26+); `tools/check-launch-window.sh` checks the
-  installed app
+The Swift build (0.2.x, Scintilla and Notepad++'s own engine) is archived in
+[archive/swift/](archive/swift/) and still builds there.
 
-Prior art: [Nextpad++](https://github.com/nextpad-plus-plus/nextpad-plus-plus-macos), an Objective-C++
-port. Tessera differs in tracking Notepad++'s own code for exact v8.9.9 behavior; see
-[ADR 0005](docs/adr/0005-starting-codebase.md).
+- Spec: [docs/spec/](docs/spec/), starting at [00-overview.md](docs/spec/00-overview.md)
+- Decisions: [docs/adr/](docs/adr/), the stack in [ADR 0011](docs/adr/0011-rust-on-zed.md)
+- Build: `./build.sh --open` (rustup with Rust 1.98.1, macOS 12+); every check: `./init.sh`
+- AI: install pi (`bun add -g @earendil-works/pi-coding-agent` or npm) and set up a provider in
+  pi; Tessera starts it on the first request with its tools off ([ADR 0012](docs/adr/0012-pi-over-rpc.md))
 
-Notepad++ is © Don Ho and contributors, GPL-3. Scintilla and Lexilla are © Neil Hodgson (HPND
-licence). Boost is under the Boost Software License. Their licence files ship in `Sources/NppEngine/`.
+Notepad++ is © Don Ho and contributors, GPL-3. Zed is © Zed Industries; the 119 Zed crates Tessera
+links are GPL-3.0-or-later or Apache-2.0 (two declare it only by a `LICENSE-GPL` file). pi is © Earendil Works and runs as a separate program.

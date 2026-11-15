@@ -1,0 +1,111 @@
+#!/bin/zsh
+# Runs the repository's checks and records each result in a JSON file.
+#
+#   ./init.sh               format, lints, tests, release build, menu table, sign args, diff check
+#   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
+#   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
+#   ./init.sh --json PATH   writes the results to PATH instead of the default
+#   ./init.sh --print-plan  prints the commands it would run and runs nothing
+#
+# TESSERA_BUILD_ROOT names the folder for build products and temporary files; it defaults to
+# ~/Library/Developer/Tessera. When it is set, the results default to $TESSERA_BUILD_ROOT/tests.json.
+# Cargo runs through rustup with the pinned toolchain (rust-toolchain.toml); Homebrew's cargo ignores
+# the pin.
+#
+# Exit status: 0 when every check passed, 1 otherwise, 2 for a usage error.
+set -u
+
+repo="${0:A:h}"
+usage="usage: $0 [--app] [--archive] [--json path] [--print-plan]"
+with_app=0
+with_archive=0
+json=""
+print_plan=0
+while (( $# )); do
+	case "$1" in
+		--app) with_app=1 ;;
+		--archive) with_archive=1 ;;
+		# Made absolute before the script moves into the repository.
+		--json) json="${${2:?$usage}:a}"; shift ;;
+		--print-plan) print_plan=1 ;;
+		*) print -u2 "$usage"; exit 2 ;;
+	esac
+	shift
+done
+
+if [[ -n "${TESSERA_BUILD_ROOT:-}" ]]; then
+	root="${TESSERA_BUILD_ROOT:a}"
+	json="${json:-$root/tests.json}"
+else
+	root="$HOME/Library/Developer/Tessera"
+	json="${json:-$repo/tests.json}"
+fi
+export CARGO_TARGET_DIR="$root/cargo-target"
+toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
+cargo=(rustup run "$toolchain" cargo)
+cd "$repo" || exit 1
+
+results=()
+failed=0
+# check <name> <command…>: runs the command, prints its last line, records pass or fail. Under
+# --print-plan it prints the command instead, so the plan is the run's own list.
+check() {
+	local name="$1"; shift
+	if (( print_plan )); then
+		printf '%-16s %s\n' "$name" "${*}"
+		return
+	fi
+	local log; log="$(mktemp "$root/init-log.XXXXXX")"
+	local started=$SECONDS
+	if "$@" >"$log" 2>&1; then outcome=pass; else outcome=fail; failed=1; fi
+	local last; last="$(grep -v '^[[:space:]]*$' "$log" | tail -1 | tr -d '"\\' | cut -c1-200)"
+	printf '%-16s %s  %s\n' "$name" "$outcome" "$last"
+	results+=("{\"name\":\"$name\",\"status\":\"$outcome\",\"seconds\":$(( SECONDS - started )),\"last\":\"$last\"}")
+	rm -f "$log"
+}
+
+# The menu table is generated from Notepad++'s own resource file, read from the reference clone.
+menu_table() {
+	local npp="$repo/.scratch/upstream/npp"
+	if [[ "$(git -C "$npp" describe --tags 2>/dev/null)" != "v8.9.9" ]]; then
+		print "needs the Notepad++ reference clone at v8.9.9 in .scratch/upstream/npp"
+		return 1
+	fi
+	python3 -I tools/gen_menu.py --check && print "menu table matches Notepad_plus.rc v8.9.9"
+}
+
+if (( print_plan )); then
+	print "results $json"
+	print "env CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
+else
+	mkdir -p "$root" || exit 1
+	commit="$(git rev-parse HEAD)"
+	dirty="$( [[ -n "$(git status --porcelain --untracked-files=no)" ]] && print true || print false )"
+fi
+
+check fmt            "${cargo[@]}" fmt --all --check
+check clippy         "${cargo[@]}" clippy --workspace --all-targets -- -D warnings
+check test           "${cargo[@]}" test --workspace
+check release-build  "${cargo[@]}" build --release -p tessera
+check menu-table     menu_table
+check sign-args      ./build.sh --print-sign-args
+check diff-check     git diff --check
+if (( with_app )); then
+	check app        ./build.sh
+fi
+if (( with_archive )); then
+	check archive    archive/swift/init.sh --json "$root/archive-tests.json"
+fi
+
+(( print_plan )) && exit 0
+{
+	print "{"
+	print "  \"commit\": \"$commit\","
+	print "  \"dirtyTree\": $dirty,"
+	print "  \"ranAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
+	print "  \"checks\": ["
+	print -l -- "    ${(j:,\n    :)results}"
+	print "  ]"
+	print "}"
+} > "$json"
+exit $failed

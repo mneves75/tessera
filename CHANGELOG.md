@@ -4,6 +4,49 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.3.0 — 2026-11-15
+
+Tessera is now a Rust app on Zed's editor and workspace crates (v1.28.1), with AI requests through
+pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md),
+[ADR 0013](docs/adr/0013-search-engine.md)). This is milestone M0 of the re-based
+[roadmap](docs/spec/15-roadmap.md). The Swift build (0.2.x) moved to `archive/swift/`, where it
+still builds and tests.
+
+### Added
+
+- Zed's editor: tabs, split panes, multi-cursor editing, undo, find and replace in the document,
+  go to line, syntax colours for Zed's built-in languages.
+- Notepad++'s full main menu, generated from `Notepad_plus.rc` (13 menus, 480 commands). The
+  commands Tessera performs are enabled; the rest are shown disabled and counted in
+  [command-coverage.md](docs/spec/command-coverage.md).
+- *Plugins > AI > Ask pi…*: an instruction plus the selection (or the whole document) goes to pi,
+  the answer streams in, and *Replace Selection* applies it as one undoable edit. pi runs with its
+  tools, MCP, skills, prompt templates and context files off (its extensions stay loaded, since a
+  model provider can come from one), and starts only on the first request. pi runs with your login
+  shell's `PATH`, so a pi and Node installed through nvm, mise or asdf are found when Tessera is
+  opened from Finder.
+- Line ending, encoding, language and cursor position in the status bar.
+
+### Changed
+
+- Saving goes through the `safe_save` crate, the Rust port of 0.2.x's save writer: a private
+  staging folder and an atomic swap, never a write in place, bound to the file that was opened.
+- Quit and window close ask about every unsaved document.
+- Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
+  git and edit predictions are off.
+
+### Not yet (owned by later milestones)
+
+- CR-only and mixed line endings, NUL-bearing text and Notepad++'s code pages (M1). An EOL or
+  encoding conversion saves the file at once, as Zed's selector does; Notepad++ marks it unsaved.
+- Untitled documents are named "untitled", not "new 1" (M1).
+- A file replaced on disk while it has unsaved edits cannot be overwritten from Zed's
+  "changed on disk" prompt: the save is refused because the file is no longer the one that was
+  opened, and the edits stay in the buffer for *Save As* or *Discard Edits*. Notepad++'s
+  external-change prompts are M2's.
+- Zed's macOS key bindings, not Notepad++'s (M5). Sessions, search syntax, styles, macros,
+  plugins and preferences follow the roadmap.
+
 ## 0.2.2 — 2026-11-13
 
 ### Fixed
@@ -28,12 +71,12 @@ These rules are in VIEW-EXT-1 ([docs/spec/03-editing.md](docs/spec/03-editing.md
   owner-only: the owner's bits of its last mode, the folder's group, no ACL. Before, it came back
   with the mode and group remembered from loading, which lost an ACL entry denying another user
   (G1) and undid a `chmod` narrowing made after loading (G2). Both were Medium findings of the 0.2.0
-  security gate. Hardening K9: [ticket](docs/specs/hardening/k9-recreate-owner-only.md).
+  security gate. Hardening K9: [ticket](archive/swift/docs/specs/hardening/k9-recreate-owner-only.md).
 - A save puts the replaced file's ACL on the new bytes before writing them, not after. On a volume
   set to ignore ownership, macOS still enforces ACLs; before, a user denied by the file's ACL could
   read the bytes while they were staged. This narrows N4; on such volumes the ACL may still not be
   a reliable control (see VIEW-EXT-1 "Limits"). Hardening K10:
-  [ticket](docs/specs/hardening/k10-acl-before-bytes.md).
+  [ticket](archive/swift/docs/specs/hardening/k10-acl-before-bytes.md).
 
 ## 0.2.0 — 2026-11-12
 
@@ -42,7 +85,7 @@ see the verification record.
 
 Window chrome redesign, colours for every language Notepad++ knows (M4a), and the fixes of the
 2026-11-10 audit. Verification record:
-[docs/verification/2026-11-11-ui-m4a-fixes.md](docs/verification/2026-11-11-ui-m4a-fixes.md).
+[docs/verification/2026-11-11-ui-m4a-fixes.md](archive/swift/docs/verification/2026-11-11-ui-m4a-fixes.md).
 
 ### Added
 
