@@ -256,6 +256,37 @@ fn k1_a_symlink_planted_after_a_kept_deletion_is_not_written_through() {
     assert_eq!(read(&unrelated), "private\n");
 }
 
+/// VIEW-EXT-1 ("where a deletion was recorded, the name is not followed"): a link to a sibling is
+/// planted before resolution and the sibling removed after it. Followed, the name would be the
+/// sibling's, free by then, and the save would create the file there; taken as written, the link is
+/// the change and the sibling's name stays free.
+#[test]
+fn k1_a_kept_deletion_does_not_follow_a_link_planted_at_its_name() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.txt", "opened\n");
+    let sibling = write(directory.path(), "sibling.txt", "sibling\n");
+    let binding = load(&document);
+    fs::remove_file(&document).expect("rm");
+
+    let result = save_hooked(
+        &document,
+        "mine\n",
+        &binding.after_deletion(),
+        &mut |step| {
+            match step {
+                Step::Resolving => symlink(&sibling, &document).expect("ln -s"),
+                Step::Resolved => fs::remove_file(&sibling).expect("rm"),
+                _ => {}
+            }
+            Ok(())
+        },
+    );
+
+    assert_eq!(result, Err(changed(&document)));
+    assert!(!sibling.exists());
+    assert_eq!(entries(directory.path()), ["doc.txt"]);
+}
+
 /// K1 / VIEW-EXT-1: after a kept deletion, a *dangling* link is the change; its target is never
 /// created.
 #[test]
@@ -2023,6 +2054,12 @@ fn enc_save_1_2_a_save_on_a_volume_that_reports_no_capacity_still_writes() {
 fn enc_save_1_2_the_volume_reports_its_free_space() {
     let directory = temp();
     let folder = real_path(directory.path());
+    let (important, plain) = sys::volume_capacity(&folder);
+    assert!(
+        important.is_some_and(|value| value > 0),
+        "important usage: {important:?}"
+    );
+    assert!(plain.is_some_and(|value| value > 0), "plain: {plain:?}");
     match volume_free_space(&folder) {
         FreeSpace::Reported(available) => assert!(available > 0),
         FreeSpace::Unknown => panic!("a local volume reports its capacity"),
