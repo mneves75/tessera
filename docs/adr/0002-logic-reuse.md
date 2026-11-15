@@ -2,6 +2,8 @@
 
 Status: accepted, 2026-11-09. Path: new app (see ADR 0005).
 
+**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build is in `archive/swift/`). The behavior requirements it served stay in `docs/spec/`.
+
 ## Decision
 
 Behavior-critical Notepad++ logic is kept as C++ and extracted from its Win32/UI classes into

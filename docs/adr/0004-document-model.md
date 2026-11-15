@@ -2,6 +2,8 @@
 
 Status: accepted, 2026-11-09.
 
+**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build is in `archive/swift/`). The behavior requirements it served stay in `docs/spec/`.
+
 ## Decision
 
 A main-actor `BufferStore` owns every Scintilla document and its reference count. A window has two

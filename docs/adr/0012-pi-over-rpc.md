@@ -1,0 +1,66 @@
+# ADR 0012 — AI calls go to pi over its RPC mode, with tools off
+
+Status: accepted, 2026-11-15 (owner's goal: "integrated with https://pi.dev/ to allow AI calls
+within the app").
+
+## Decision
+
+Tessera talks to pi (pi.dev, `@earendil-works/pi-coding-agent`, 1.5.2 at this date) by starting
+`pi --mode rpc` as a child process and exchanging JSONL records on its stdin and stdout, as pi's
+`docs/rpc.md` specifies. One child serves the whole app. It starts on the first AI request, not at
+launch, and stops when the app quits (stdin closed, then SIGTERM after a grace period).
+
+The child always gets these flags:
+
+| Flag | Why |
+|---|---|
+| `--no-tools` | no built-in or extension tool can read, write or run anything |
+| `--no-mcp` | no MCP server connects and no MCP tool exists (`--no-tools` does not cover MCP) |
+| `--no-skills`, `--no-prompt-templates` | nothing from the user's pi setup expands into the prompt |
+| `--no-context-files` | no `AGENTS.md`/`CLAUDE.md` from the working folder enters the prompt |
+| `--no-approve` | project-local `.pi/` resources are ignored |
+| `--no-session` | pi stores nothing on disk for these calls |
+
+Extensions stay loaded, so providers that come from extensions (this profile: `pi-claude-auth`)
+remain usable. The provider and model are pi's own defaults (`defaultProvider`/`defaultModel` in
+`~/.pi/agent/settings.json`) unless the user picks one; Tessera never stores credentials.
+
+A request is sent only on an explicit user action. Its text is the user's instruction plus the
+context the user chose (the selection, or the document when nothing is selected), with the file
+name and language. Answers stream into the AI panel; applying one to the document is a separate,
+undoable action.
+
+Dialog requests from extensions (`extension_ui_request` with `select`, `confirm`, `input`,
+`editor`) are answered with a cancellation; fire-and-forget requests (`notify`, `setStatus`, …)
+are shown in the panel's status line or ignored.
+
+## Evidence (2026-11-15, this Mac)
+
+- Known positive: `pi -p --no-session --no-context-files --thinking off "Reply with exactly the
+  word: ok"` answered `ok` in 34 s (cold start with extensions; the reason the child is long-lived).
+- Negative control over RPC, same prompt asking the model to run `echo TESSERA_PROBE_42` with its
+  bash tool: default flags → 1 `tool_execution_start`, answer `TESSERA_PROBE_42`; the flags above →
+  0 tool events, answer `NO_TOOLS`. Both runs emitted `extension_ui_request` records.
+
+## Why
+
+- pi's RPC mode is its documented, language-independent integration; the SDK is TypeScript
+  in-process and would put a JavaScript runtime inside the app.
+- pi's own security notes (`docs/security.md`) say tools run with the user's permissions and that
+  file content can steer the model. An editor opens untrusted files by design, so tools stay off:
+  OWASP's LLM Top 10 calls the two risks prompt injection (LLM01) and excessive agency (LLM06).
+- `--no-session` keeps document text out of pi's session files; the provider still receives what
+  the user sends, which the panel states before the first request.
+
+## Rejected
+
+- **Zed's agent panel with ACP and the community `pi-acp` adapter (0.0.34).** It reuses Zed's chat
+  UI, but pulls in Zed's whole agent stack (cloud language models, account UI) and adds a
+  third-party adapter between Tessera and pi. Kept as an option for an opt-in "agent mode".
+- **Calling model providers directly from Rust.** It would duplicate pi's provider, auth and model
+  catalog work and ignore the user's pi setup, which is what "integrated with pi" asks for.
+
+## Not decided here
+
+An opt-in agent mode with tools scoped to the document's folder; a model picker; inline
+transformation commands. Each comes with its own spec and a negative control like the one above.

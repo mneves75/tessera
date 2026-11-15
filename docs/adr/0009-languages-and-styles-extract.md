@@ -3,6 +3,8 @@
 Status: accepted, 2026-11-10, under ADR 0002. Milestone M4a (the read half of M4, pulled ahead of
 M3a by the owner on 2026-11-10).
 
+**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build is in `archive/swift/`). The behavior requirements it served stay in `docs/spec/`.
+
 ## Context
 
 Tessera colours only C-family files, from a hardcoded twelve-colour palette

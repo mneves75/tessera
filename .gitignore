@@ -5,3 +5,6 @@
 # Python bytecode: tools/codepages/sources must hold sources only, never compiled caches.
 __pycache__/
 .dashboard/
+
+# Rust build output when CARGO_TARGET_DIR is not set (init.sh sets it outside the repository)
+/target/

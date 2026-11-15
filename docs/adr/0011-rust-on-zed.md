@@ -1,0 +1,83 @@
+# ADR 0011 — Tessera is a Rust app built on Zed's editor and workspace crates
+
+Status: accepted, 2026-11-15 (owner's goal: "recreate the notepad++ app in rust, with all
+notepad++ features but using zed as editor"). Supersedes ADR 0001 (Scintilla engine), 0002
+(C++ reuse behind a façade), 0003 (SwiftPM), 0004 (Scintilla buffer store), 0005 (Swift codebase)
+and the extraction mechanisms of 0007, 0008 and 0009. ADR 0006 (UTF-8 system code page) and
+ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `archive/swift/`.
+
+## Decision
+
+- **Language and build.** One Cargo workspace at the repository root, edition 2024, toolchain
+  pinned to Zed's own (`rust-toolchain.toml`: 1.98.1 at Zed v1.28.1). Cargo runs through rustup
+  (`rustup run 1.98.1 cargo …` or the rustup proxy); Homebrew's `cargo` ignores the pin.
+- **Zed as a pinned library.** Zed's crates are git dependencies at one tag (`v1.28.1`, commit
+  `e8bc16a`), locked by `Cargo.lock`. The workspace copies what a git dependency does not inherit:
+  Zed's `[patch.crates-io]` entries that are in our graph, its `rustflags`
+  (`-C symbol-mangling-version=v0 --cfg tokio_unstable`) and its dev profile. `util` is built with
+  `debug-embed`, because Zed's debug builds otherwise read assets from the nearest `.git` at run
+  time. Upgrades are deliberate tag bumps.
+- **Our own `main`, Zed's workspace.** Tessera does not link the `zed` crate. It initializes the
+  subset of Zed it uses (settings, themes, languages with `load-grammars`, project, workspace,
+  editor, search and the selectors), the way Zed's own `component_preview` example builds a
+  workspace outside `zed`. Panes, tabs, splits, the status bar and the editor are Zed's; the menu
+  bar, the Notepad++ commands, status bar items, panels and the AI panel are Tessera's.
+- **Local only by default.** The app's HTTP client is `BlockedHttpClient`. Tessera's default
+  settings turn off telemetry, language servers, formatters (Prettier), git integration and edit
+  predictions; the binary answers Zed's `--printenv` re-invocation as Zed's does. AI goes to pi in a
+  child process, only on request (ADR 0012).
+- **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
+  (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
+  `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before
+  anything reads a Zed path, so the user's own Zed setup is never read or written.
+- **Tessera owns the save path.** Zed's `RealFs::save` and `RealFs::write` truncate the target and
+  write in place. Tessera gives Zed an `Fs` that delegates to `RealFs` except for those two writes,
+  which go to Tessera's writer implementing ENC-SAVE-1 and ENC-EX-3 (atomic, bound to the file
+  that was read; the archived build's hardening K1–K10).
+- **Notepad++ behavior lives in pure crates.** Formats, text operations and search semantics are
+  Rust crates with no Zed dependency, each behavior citing its Notepad++ source as before. C++ from
+  Notepad++ is reused only where an ADR decides it (search: ADR 0013).
+- **Patching Zed.** Only through a vendored copy of the one crate under `vendor/zed/<crate>` and
+  `[patch."https://github.com/zed-industries/zed"]`, with a row in
+  `docs/spec/portability-ledger.csv` first. None exists at M0.
+
+## Evidence (spike `.scratch/spike-e1`, 2026-11-15, this Mac: M-series, macOS 27.3, Xcode 27.2)
+
+| Measure | Result |
+|---|---|
+| First build of a binary using `workspace`, `editor`, `project`, `search`, selectors (debug) | compiled unchanged on the first try; 7 min 11 s cold |
+| Incremental build after editing our crate | 13–16 s; ~2 min when a Zed crate's features change |
+| Target directory | 7.0 GB after the first build |
+| Debug binary | 530 MB (debug info) |
+| Memory, two small files open | 180 MB RSS after 50 s |
+| Sockets open during the first 40 s (lsof every second, `.rs` and `.json` open) | none |
+| Network attempts seen in the log | telemetry (refused by `BlockedHttpClient`), Prettier install through Node (no Node), JSON and Rust language servers (no download directory) |
+| Local side effects seen | login-shell environment capture (`zsh -l` re-running the binary with `--printenv`), `git` on the enclosing repository |
+| Window | tabs, line numbers, folding, split, status bar: Zed's workspace rendered by our binary |
+| Upgrade probe: the same spike against `v1.29.1-pre` (next week's release) | compiled unchanged in 2 min 33 s; the target directory grew to 13 GB holding both tags |
+
+E2, unedited files loaded with `worktree::decode_file_text_to_rope` and saved as
+`LocalWorktree::write_file` does: LF, CRLF, no final newline, empty, cp1252, Shift_JIS, UTF-8 and
+UTF-16 BOMs, BOM-less UTF-16LE and invalid UTF-8 come back byte for byte. Rewritten: mixed line
+endings (all become the first one), CR-only files (CR becomes LF) and a lone CR after LF. `a\0b\n`
+is detected as UTF-16LE, so it displays wrong even though its bytes survive.
+
+## Rejected
+
+- **Fork Zed (our crates inside Zed's repository).** Full control, but more than a million lines
+  in our tree and a weekly upstream merge. The spike showed the workspace runs from outside the
+  `zed` crate, so a fork buys nothing yet.
+- **GPUI alone with our own editor (or a GPUI component library's editor).** Not "Zed as editor":
+  it rewrites what Zed's `editor` already does (multi-cursor, undo, rendering, folding).
+- **Keep Scintilla behind a Rust shell.** Contradicts the goal.
+
+## Consequences
+
+- Compatibility gaps found so far, each owned by a milestone: line endings (M1: CR files and mixed
+  endings), NUL-bearing text detected as UTF-16 (M1), Notepad++'s 46 code pages against
+  `encoding_rs`'s WHATWG set (M1), syntax colors for Notepad++'s ~90 lexers and UDL against Zed's
+  ~10 built-in tree-sitter grammars (M4), Boost search syntax (M3, ADR 0013).
+- Zed's workspace persists its own state (open tabs, window bounds) in its database under
+  `Tessera/zed/`; Notepad++'s `session.xml` remains Tessera's job (M2).
+- A clean debug build costs about 7 minutes and 7 GB: build roots stay under
+  `~/Library/Developer/Tessera/`, and `cargo clean` runs after each release.

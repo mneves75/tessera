@@ -5,6 +5,8 @@ Status: accepted, 2026-11-09, under ADR 0002. Amended in part, 2026-11-10: the c
 [ADR 0009](0009-languages-and-styles-extract.md) creates it first and both extracts add their
 members to it.
 
+**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build is in `archive/swift/`). The behavior requirements it served stay in `docs/spec/`.
+
 ## Context
 
 The search behavior Tessera must match is not in Boost.Regex alone. It sits in

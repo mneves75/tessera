@@ -2,6 +2,8 @@
 
 Status: accepted, 2026-11-09.
 
+**Superseded by [ADR 0011](0011-rust-on-zed.md), 2026-11-15** (Tessera moved to Rust on Zed; the Swift build is in `archive/swift/`). The behavior requirements it served stay in `docs/spec/`.
+
 ## Decision
 
 One `Package.swift` builds everything: `NppEngine` (C++/Objective-C++ target with explicit
