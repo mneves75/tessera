@@ -1,1 +1,5 @@
 //! Notepad++ v8.9.9 behavior with no UI and no Zed dependency.
+
+pub mod menu;
+#[rustfmt::skip]
+mod menu_table;
