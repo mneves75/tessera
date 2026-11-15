@@ -287,8 +287,14 @@ while :; do sleep 0.05; done"#
     let started = Instant::now();
     client.shutdown(grace).expect("shutdown");
     let took = started.elapsed();
-    assert!(took >= grace, "waited the grace before SIGTERM: {took:?}");
-    assert!(took < grace * 3 + Duration::from_secs(1), "took {took:?}");
+    assert!(
+        took >= grace / 3,
+        "waited a third of the grace before SIGTERM: {took:?}"
+    );
+    assert!(
+        took <= grace + Duration::from_millis(50),
+        "past the grace: {took:?}"
+    );
     assert_eq!(rig.out_lines(), vec!["term".to_owned()], "SIGTERM path ran");
     assert!(collect_until(&rx, is_exited).contains(&Event::Exited(Some(0))));
 }
@@ -303,12 +309,19 @@ while :; do sleep 0.05; done"#
     ));
     let (client, rx) = rig.spawn(program, Vec::new());
     collect_until(&rx, marker);
-    let grace = Duration::from_millis(200);
+    // The app's quit grace: GPUI gives quit handlers 200 ms in all, so SIGKILL must come within it.
+    let grace = Duration::from_millis(150);
     let started = Instant::now();
     client.shutdown(grace).expect("shutdown");
     let took = started.elapsed();
-    assert!(took >= grace * 2, "both graces ran: {took:?}");
-    assert!(took < grace * 4 + Duration::from_secs(1), "took {took:?}");
+    assert!(
+        took >= grace / 2,
+        "the stdin and SIGTERM waits ran: {took:?}"
+    );
+    assert!(
+        took <= Duration::from_millis(200),
+        "past GPUI's quit budget: {took:?}"
+    );
     // SIGKILL leaves no exit code.
     assert!(collect_until(&rx, is_exited).contains(&Event::Exited(None)));
 }

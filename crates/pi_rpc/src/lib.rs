@@ -197,9 +197,10 @@ impl Client {
         write_record(&self.stdin, &json!({"type": "abort"}))
     }
 
-    /// Close stdin, wait up to `grace`, then SIGTERM, then wait again (then SIGKILL as last
-    /// resort). The `Exited` event can still arrive after this returns if a grandchild holds the
-    /// child's stdout open.
+    /// Stops pi within `grace` in all: close stdin and wait a third of it, then SIGTERM and wait
+    /// another third, then SIGKILL; the helper threads get what is left. The app's quit handler
+    /// has a fixed budget, so no step may add its own. The `Exited` event can still arrive after
+    /// this returns if a grandchild holds the child's stdout open.
     pub fn shutdown(mut self, grace: Duration) -> Result<(), Error> {
         self.stop(grace)
     }
@@ -209,9 +210,11 @@ impl Client {
             return Ok(());
         }
         self.stopped = true;
+        let deadline = Instant::now() + grace;
+        let step = grace / 3;
         drop(lock(&self.stdin).take());
 
-        if !self.wait_exit(grace)? {
+        if !self.wait_exit(step)? {
             {
                 // Signal under the lock, right after `try_wait` saw it running: a reaped pid
                 // could be reused.
@@ -224,7 +227,7 @@ impl Client {
                     }
                 }
             }
-            if !self.wait_exit(grace)? {
+            if !self.wait_exit(step)? {
                 let mut child = lock(&self.child);
                 if child.try_wait()?.is_none() {
                     log::debug!("pi_rpc: child ignored SIGTERM; killing");
@@ -239,7 +242,6 @@ impl Client {
         if thread::current().id() == self.reader_id {
             return Ok(());
         }
-        let deadline = Instant::now() + grace;
         for slot in [&mut self.reader, &mut self.writer, &mut self.stderr] {
             if let Some(handle) = slot.take() {
                 while !handle.is_finished() && Instant::now() < deadline {
