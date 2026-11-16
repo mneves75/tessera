@@ -1,4 +1,4 @@
-# ADR 0017 — Vendored `project`: every save carries its buffer
+# ADR 0018 — Vendored `project`: every save carries its buffer
 
 Status: accepted, 2026-11-16 (owner decision; ticket
 [save identity](../specs/m1-encodings/ticket-save-identity.md)).

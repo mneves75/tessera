@@ -5,7 +5,7 @@
 //! `TesseraFs` calls the read doors below. A read decodes with `npp_core::doc::load` and hands Zed
 //! the text behind a UTF-8 BOM, which skips Zed's own detection. The buffer adopts the decoded
 //! format when Zed adds or reloads it with exactly the decoded text. A save is the buffer's own:
-//! Zed hands it to Tessera's writer with the buffer (ADR 0017), and [`Documents::begin_save`]
+//! Zed hands it to Tessera's writer with the buffer (ADR 0018), and [`Documents::begin_save`]
 //! encodes the buffer's text in its document's format in the turn the save starts.
 
 use std::{
@@ -76,7 +76,7 @@ struct Wrote {
     snapshot: BufferSnapshot,
 }
 
-/// One save of one buffer, taken in the turn Zed starts it (`buffer_store.rs:402-406`, ADR 0017):
+/// One save of one buffer, taken in the turn Zed starts it (`buffer_store.rs:402-406`, ADR 0018):
 /// the bytes are that buffer's text in that buffer's format, whatever happens before they land.
 pub struct Ticket {
     buffer: EntityId,
@@ -99,11 +99,6 @@ impl Ticket {
     #[cfg(test)]
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
-    }
-
-    #[cfg(test)]
-    pub(crate) fn text(&self) -> String {
-        self.snapshot.text()
     }
 }
 
@@ -131,7 +126,8 @@ impl Journal {
 }
 
 /// One write that landed: the sequence number its save started at, the buffer it was for (None
-/// for a write through `Fs`), the path and the bytes, and the text the save captured.
+/// for a write through `Fs`), the path and the bytes. What the save captured is not kept: the
+/// tests' oracle works out what the bytes should be from what it sampled itself.
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct Landed {
@@ -139,7 +135,6 @@ pub(crate) struct Landed {
     pub(crate) writer: Option<EntityId>,
     pub(crate) path: PathBuf,
     pub(crate) bytes: Vec<u8>,
-    pub(crate) text: Option<String>,
 }
 
 /// A text's length and hash: adoption compares the buffer with what the door decoded without
@@ -1955,7 +1950,7 @@ mod tests {
     }
 
     /// A save writes the text and format it took when it started (`buffer_store.rs:402-406`,
-    /// ADR 0017), however far the buffer moves on before the bytes land.
+    /// ADR 0018), however far the buffer moves on before the bytes land.
     #[gpui::test]
     async fn save_racing_an_edit_writes_the_text_it_took(cx: &mut TestAppContext) {
         let (app_state, _window, project) = window(cx).await;
@@ -2042,7 +2037,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"\r\nab\nc\r\n");
     }
 
-    /// A write through `Fs` is no document's save (ADR 0017): at a path no document has open it is
+    /// A write through `Fs` is no document's save (ADR 0018): at a path no document has open it is
     /// written as it is, through the bound writer; at an open document's path it is refused and
     /// the file kept, never written raw over the document's format.
     #[gpui::test]
@@ -3004,7 +2999,7 @@ mod tests {
 
     /// Zed takes the text and version it saves when Save starts (`buffer_store.rs:402-406`) and
     /// marks that version saved after the write (`453`); Tessera takes the format in that same
-    /// turn (ADR 0017). A conversion between the two is not on disk, so the buffer stays unsaved
+    /// turn (ADR 0018). A conversion between the two is not on disk, so the buffer stays unsaved
     /// until an Undo takes the conversion back, even when it replaced every character the file
     /// was read with.
     #[gpui::test]

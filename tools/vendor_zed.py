@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild vendor/zed/<crate> for each crate in CRATES from cargo's checkout of the pinned Zed
-revision (ADR 0016, ADR 0017).
+revision (ADR 0016, ADR 0018).
 
 Each tree is upstream's crates/<crate> byte for byte and mode for mode, without the symlinks named
 in OMITTED_SYMLINKS, with vendor/zed/<crate>.patch applied when that file exists; --check also

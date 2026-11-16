@@ -386,7 +386,7 @@ impl RemoteBufferStore {
     }
 }
 
-/// Tessera (ADR 0017): when set, writes every local save in place of `Worktree::write_file`. It is
+/// Tessera (ADR 0018): when set, writes every local save in place of `Worktree::write_file`. It is
 /// called in the turn the save starts, with the buffer, its worktree, the path and whether the
 /// save is a Save As, and resolves to the saved file as `write_file` does.
 #[allow(clippy::type_complexity)]
@@ -429,7 +429,7 @@ impl LocalBufferStore {
                 .as_ref()
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
-        // Tessera (ADR 0017): the installed writer takes the buffer itself, in this same turn.
+        // Tessera (ADR 0018): the installed writer takes the buffer itself, in this same turn.
         let save = match cx.try_global::<BufferWriter>().map(|writer| writer.0.clone()) {
             Some(writer) => writer(&buffer_handle, &worktree, path, old_file.is_some(), cx),
             None => worktree.update(cx, |worktree, cx| {

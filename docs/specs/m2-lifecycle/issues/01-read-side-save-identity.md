@@ -4,7 +4,7 @@ Status: open
 Type: defect
 Owner: unassigned
 
-ADR 0017 gave each save its buffer: the writer encodes the buffer's own text and format, so a
+ADR 0018 gave each save its buffer: the writer encodes the buffer's own text and format, so a
 write never takes another document's format. The read side still goes by path. Two documents can
 hold the same file (two windows, or a Save As onto a file another window opens later), and then:
 
@@ -23,4 +23,4 @@ before coding; the ledger row for `buffer_store.rs` changes with it.
 Done when a test with two documents of one file, in different formats, reloads each in its own
 format and saves each against its own read, and fails without the change.
 
-Found while writing ADR 0017 (docs/specs/m1-encodings/ticket-save-identity.md, "Decisions").
+Found while writing ADR 0018 (docs/specs/m1-encodings/ticket-save-identity.md, "Decisions").

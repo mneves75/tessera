@@ -35,7 +35,7 @@ Vendor only `project` (vendor/zed/project, patched via vendor/zed/project.patch,
 ## Tickets, in order; commit each
 P = `KACHE_DISABLED=1 CARGO_TARGET_DIR=$HOME/Library/Developer/Tessera/cargo-target rustup run 1.98.1 cargo test --offline -p tessera`
 1. Vendor `project`, unpatched.
-   - The ledger row in docs/spec/portability-ledger.csv comes first, then ADR 0017.
+   - The ledger row in docs/spec/portability-ledger.csv comes first, then ADR 0018.
    - Generalize tools/vendor_zed.py and its test from `CRATE = "language"` to a list. Red first: a vendor_zed_test.py case for `project`.
    - Add the Cargo.toml patch line.
    - Proof: `python3 -I tools/vendor_zed.py --check`; `cargo tree -i project` shows exactly one `project`; `P --no-run`.

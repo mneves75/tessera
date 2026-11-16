@@ -28,7 +28,7 @@ use super::{
     Documents, abs_path, encoding_name, eol_name,
     tests::{encoding_label, eol_label, menu, open, registry, run_until, window},
 };
-use crate::{fs::gate, seams::Recorder};
+use crate::fs::gate;
 
 const DEFAULT_SEEDS: u64 = 40;
 
@@ -65,41 +65,62 @@ impl Rng {
     }
 }
 
-/// What the registry has shown, at every check and buffer event: each document's formats, and
+/// One look at a document: when (on the clock saves start on, `Journal::next`), its text and the
+/// format the registry showed for it.
+#[derive(Clone, Debug)]
+struct Sample {
+    seq: usize,
+    text: String,
+    format: Option<Format>,
+}
+
+/// What the registry has shown, at every check and buffer event: each document's samples, and
 /// which documents had each path.
 #[derive(Default)]
 struct Observed {
-    formats: HashMap<EntityId, Vec<Format>>,
+    samples: HashMap<EntityId, Vec<Sample>>,
     owners: HashMap<PathBuf, HashSet<EntityId>>,
 }
 
 impl Observed {
+    /// Saves start on the main thread under the registry's lock, so a sample taken under it is
+    /// wholly before or after each save's start.
     fn sample(&mut self, documents: &Documents) {
         let state = documents.lock();
+        let seq = documents.1.next();
         for (&id, document) in &state.documents {
             if let Some(path) = &document.path {
                 self.owners.entry(path.clone()).or_default().insert(id);
             }
-            if let Some(format) = document
-                .snapshots
-                .back()
-                .and_then(|snapshot| document.format_at(snapshot))
+            let Some(snapshot) = document.snapshots.back() else {
+                continue;
+            };
+            let text = snapshot.text();
+            let format = document.format_at(snapshot);
+            let samples = self.samples.entry(id).or_default();
+            if samples
+                .last()
+                .is_none_or(|last| last.text != text || last.format != format)
             {
-                let formats = self.formats.entry(id).or_default();
-                if !formats.contains(&format) {
-                    formats.push(format);
-                }
+                samples.push(Sample { seq, text, format });
             }
         }
     }
 
-    /// Whether `disk` is `text` in a format document `id` showed.
-    fn fits(&self, id: EntityId, text: &str, disk: &[u8]) -> bool {
-        self.formats.get(&id).is_some_and(|formats| {
-            formats
-                .iter()
-                .any(|format| doc::encode(text, format).is_ok_and(|encoded| encoded == disk))
-        })
+    /// The bytes a save by `id` that started at `seq` must write: its text in its format, as last
+    /// sampled before that.
+    fn expected(&self, id: EntityId, seq: usize) -> Result<Vec<u8>, String> {
+        let sample = self
+            .samples
+            .get(&id)
+            .and_then(|samples| samples.iter().rev().find(|sample| sample.seq < seq))
+            .ok_or_else(|| format!("no sample of {id:?} before seq {seq}"))?;
+        let format = sample
+            .format
+            .as_ref()
+            .ok_or_else(|| format!("{id:?} showed no format at seq {}", sample.seq))?;
+        doc::encode(&sample.text, format)
+            .map_err(|error| format!("{:?} in {format:?}: {error}", sample.text))
     }
 }
 
@@ -177,9 +198,8 @@ fn first_button(message: &str) -> &'static str {
     }
 }
 
-struct Run<'a> {
+struct Run {
     documents: Arc<Documents>,
-    recorder: &'a Recorder,
     observed: Arc<Mutex<Observed>>,
     windows: Vec<Win>,
     docs: HashMap<EntityId, Doc>,
@@ -189,8 +209,6 @@ struct Run<'a> {
     paths: Vec<PathBuf>,
     tasks: Vec<Done>,
     held: Vec<(PathBuf, gate::Held, usize)>,
-    /// Which document's step made each recorded write, where only one could have.
-    attributed: HashMap<usize, EntityId>,
     landed_checked: usize,
     /// The paths each document's Save As panel chose, written or not: the races the steps seek.
     chosen: HashMap<EntityId, HashSet<PathBuf>>,
@@ -200,7 +218,7 @@ struct Run<'a> {
     tokens: usize,
 }
 
-impl Run<'_> {
+impl Run {
     fn note(&mut self, line: String) {
         self.log.lines.push(line);
     }
@@ -321,53 +339,50 @@ impl Run<'_> {
             (journal.clone(), disks)
         };
         for (path, disk) in &disks {
-            let (path, disk) = (path, disk.clone());
-            if self.initial.get(path) == Some(&disk) {
-                continue;
-            }
-            let observed = self.observed.lock().expect("observed");
-            let explained = journal
-                .iter()
-                .filter(|landed| landed.path == *path && landed.bytes == disk)
-                .any(|landed| match (landed.writer, &landed.text) {
-                    (Some(writer), Some(text)) => observed.fits(writer, text, &disk),
-                    _ => observed.owners.get(path).is_none_or(HashSet::is_empty),
-                });
-            if !explained {
-                let writes: Vec<String> = journal
-                    .iter()
-                    .filter(|landed| landed.path == *path)
-                    .map(|landed| format!("{:?} {:02X?}", landed.writer, landed.bytes))
-                    .collect();
-                let owners = observed.owners.get(path).cloned().unwrap_or_default();
-                let formats: Vec<String> = owners
-                    .iter()
-                    .map(|id| format!("{id:?}: {:?}", observed.formats.get(id)))
-                    .collect();
-                drop(observed);
+            // What landed last at the path is on disk: the door journals under its write lock.
+            let last = journal.iter().rev().find(|landed| landed.path == *path);
+            let expected =
+                last.map_or_else(|| self.initial.get(path), |landed| Some(&landed.bytes));
+            if expected != Some(disk) {
                 self.fail(format!(
-                    "step {step}: {} holds {disk:02X?}, which no write's eligible document \
-                     wrote.\n  writes: {writes:#?}\n  owners {owners:?}\n  \
-                     formats: {formats:#?}",
-                    path.display()
+                    "step {step}: {} holds {disk:02X?}, not the last write that landed there \
+                     ({:02X?})",
+                    path.display(),
+                    expected
                 ));
             }
         }
-        // 2, per write: a document's write lands in a format that document showed, never as its
-        // text in another document's format.
+        // 2, per write: a document's write is its own text in its own format, as the test sampled
+        // them before the save started; a write through `Fs` reaches no document's file.
         for landed in journal.iter().skip(self.landed_checked) {
-            let (Some(id), Some(text)) = (landed.writer, &landed.text) else {
+            let observed = self.observed.lock().expect("observed");
+            let verdict = match landed.writer {
+                Some(id) => observed.expected(id, landed.seq).and_then(|expected| {
+                    match expected == landed.bytes {
+                        true => Ok(()),
+                        false => Err(format!("expected {expected:02X?}")),
+                    }
+                }),
+                None => match observed.owners.get(&landed.path) {
+                    Some(owners) if !owners.is_empty() => {
+                        Err(format!("a raw write over {owners:?}'s file"))
+                    }
+                    _ => Ok(()),
+                },
+            };
+            let Err(why) = verdict else {
                 continue;
             };
-            let observed = self.observed.lock().expect("observed");
-            if observed.fits(id, text, &landed.bytes) {
-                continue;
-            }
-            let formats = format!("{:?}", observed.formats.get(&id));
+            let samples = landed
+                .writer
+                .map(|id| format!("{:#?}", observed.samples.get(&id)))
+                .unwrap_or_default();
             drop(observed);
             self.fail(format!(
-                "step {step}: a write by {id:?} to {} (text {text:?}) landed as {:02X?}, not in \
-                 a format it showed: {formats}",
+                "step {step}: a write by {:?} (seq {}) to {} landed as {:02X?}: {why}\n  \
+                 samples: {samples}",
+                landed.writer,
+                landed.seq,
                 landed.path.display(),
                 landed.bytes
             ));
@@ -453,13 +468,8 @@ impl Run<'_> {
             .read_with(cx, |workspace, _| workspace.project().clone())
     }
 
-    /// One random step; returns the document acting and the paths its writes may go to.
-    fn step(
-        &mut self,
-        step: usize,
-        rng: &mut Rng,
-        cx: &mut TestAppContext,
-    ) -> Option<(EntityId, Vec<PathBuf>)> {
+    /// One random step.
+    fn step(&mut self, step: usize, rng: &mut Rng, cx: &mut TestAppContext) -> Option<()> {
         self.release_due(step);
         let ids: Vec<EntityId> = self.order.clone();
         // Half the time a document in a race: one whose panel chose a path, or one whose file
@@ -488,7 +498,6 @@ impl Run<'_> {
         let own = cx.update(|cx| abs_path(&buffer, cx));
         let label = own.as_deref().map_or_else(|| "untitled".to_string(), name);
         let who = format!("{id:?} ({label}, window {})", self.docs[&id].window);
-        let mut writes: Vec<PathBuf> = own.iter().cloned().collect();
         match rng.below(24) {
             0..=3 => {
                 self.tokens += 1;
@@ -539,7 +548,7 @@ impl Run<'_> {
                 cx.run_until_parked();
                 if !cx.did_prompt_for_new_path() {
                     self.note("    no panel".into());
-                    return Some((id, writes));
+                    return None;
                 }
                 let chosen = target.clone();
                 cx.simulate_new_path_selection(move |_| Some(chosen));
@@ -547,8 +556,7 @@ impl Run<'_> {
                 // A file another tab has open is refused at the panel; otherwise the save runs.
                 let refused = cx.has_pending_prompt();
                 if !refused {
-                    self.chosen.entry(id).or_default().insert(target.clone());
-                    writes.push(target);
+                    self.chosen.entry(id).or_default().insert(target);
                 }
                 self.note(format!("    refused {refused}"));
             }
@@ -712,7 +720,7 @@ impl Run<'_> {
                 }
                 drop(slot.lock().expect("slot").take());
                 door.open();
-                return Some((id, vec![path]));
+                return None;
             }
             _ => {
                 // Doors stack: the newest takes new arrivals, so writes can be let through in
@@ -733,7 +741,7 @@ impl Run<'_> {
                 return None;
             }
         }
-        Some((id, writes))
+        Some(())
     }
 
     fn fresh_path(&mut self) -> PathBuf {
@@ -857,27 +865,6 @@ fn name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-/// Tessera's app state with every door call recorded on the way into `TesseraFs`.
-fn recorded(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
-    let real = crate::tests::real_app_state(cx);
-    let recorder = Arc::new(Recorder {
-        inner: real.fs.clone(),
-        calls: Mutex::default(),
-        landed: Mutex::default(),
-    });
-    let app_state = Arc::new(AppState {
-        fs: recorder.clone(),
-        languages: real.languages.clone(),
-        client: real.client.clone(),
-        user_store: real.user_store.clone(),
-        workspace_store: real.workspace_store.clone(),
-        build_window_options: real.build_window_options,
-        node_runtime: real.node_runtime.clone(),
-        session: real.session.clone(),
-    });
-    (app_state, recorder)
-}
-
 async fn open_window(
     paths: Vec<PathBuf>,
     app_state: &Arc<AppState>,
@@ -913,8 +900,9 @@ async fn open_window(
 /// Invariants (after every step, or once nothing runs):
 /// 1. once quiet, a clean document that alone has its file holds there its text in the format
 ///    its status bar shows;
-/// 2. a file's bytes are some write's text in a format its writer showed, or a raw `Fs` write to
-///    a file no document had open;
+/// 2. a file holds the last write that landed there; a document's write is the text and format
+///    the test last sampled for that document before the save started (never the ticket's), and
+///    a raw `Fs` write reaches no document's file;
 /// 3. typed text stays in the buffer unless undo or File > Reload took it, or a save wrote it;
 /// 4. once quiet, no editor is left read-only and no document is reinterpreting.
 ///
@@ -922,7 +910,7 @@ async fn open_window(
 /// code-page saves beyond answering Notepad++'s prompt.
 #[gpui::test]
 async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
-    let (app_state, recorder) = recorded(cx);
+    let app_state = crate::tests::real_app_state(cx);
     cx.update(crate::add_search_bars);
     let documents = registry(cx);
     let seeds: Vec<u64> = match std::env::var("TESSERA_INTERLEAVE_SEED") {
@@ -959,8 +947,6 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             std::fs::write(dir.join(file), bytes).expect("write");
             initial.insert(dir.join(file), bytes.clone());
         }
-        recorder.calls.lock().expect("calls").clear();
-        recorder.landed.lock().expect("landed").clear();
         documents.1.landed.lock().expect("journal").clear();
         let windows = vec![
             open_window(vec![dir.join("a.txt"), dir.join("b.txt")], &app_state, cx).await,
@@ -968,7 +954,6 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
         ];
         let mut run = Run {
             documents: documents.clone(),
-            recorder: &recorder,
             observed: Arc::default(),
             windows,
             docs: HashMap::new(),
@@ -977,7 +962,6 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             initial,
             tasks: Vec::new(),
             held: Vec::new(),
-            attributed: HashMap::new(),
             landed_checked: 0,
             chosen: HashMap::new(),
             log: Log {
@@ -994,25 +978,8 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
         let mut rng = Rng(seed);
         let steps = 15 + rng.below(16);
         for step in 1..=steps {
-            let before = recorder.calls.lock().expect("calls").len();
-            let actor = run.step(step, &mut rng, cx);
+            run.step(step, &mut rng, cx);
             run.settle(3, cx);
-            // A write the step started is credited to its document: at its own path, before or
-            // after the step, or at the path its Save As claimed. Zed's save after a Save As
-            // can start in a later step, so no other path is credited.
-            if let Some((id, mut paths)) = actor {
-                if let Some(doc) = run.docs.get(&id)
-                    && let Some(own) = cx.update(|cx| abs_path(&doc.buffer, cx))
-                {
-                    paths.push(own);
-                }
-                let calls = recorder.calls();
-                for (index, call) in calls.iter().enumerate().skip(before) {
-                    if (call.door == "save" || call.door == "write") && paths.contains(&call.path) {
-                        run.attributed.insert(index, id);
-                    }
-                }
-            }
             run.check(step, cx);
         }
         run.quiesce(cx);

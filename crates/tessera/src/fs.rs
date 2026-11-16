@@ -1,4 +1,4 @@
-//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1, ADR 0017).
+//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1, ADR 0018).
 //!
 //! Zed's `RealFs::save` and `RealFs::write` truncate the file and write in place. Every other call
 //! goes to `RealFs` unchanged; those two go to `safe_save`, bound to the file the buffer read.
@@ -127,7 +127,6 @@ impl Door {
             writer: ticket.map(Ticket::buffer),
             path: path.to_path_buf(),
             bytes: bytes.to_vec(),
-            text: ticket.map(Ticket::text),
         });
         Ok(())
     }
@@ -171,7 +170,7 @@ impl TesseraFs {
         self.door.documents.clone()
     }
 
-    /// Makes this file system's door the writer of every document save Zed starts (ADR 0017).
+    /// Makes this file system's door the writer of every document save Zed starts (ADR 0018).
     pub fn install(&self, cx: &mut App) {
         let door = self.door.clone();
         cx.set_global(BufferWriter(Arc::new(
@@ -207,7 +206,7 @@ impl TesseraFs {
         .await
     }
 
-    /// A write through `Fs` is no document's save (ADR 0017): Zed's own files (a `.gitignore`
+    /// A write through `Fs` is no document's save (ADR 0018): Zed's own files (a `.gitignore`
     /// line, a new file's default content) are written as they are, through the same door, and a
     /// write to an open document's file is refused so its format is never lost.
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
@@ -224,7 +223,7 @@ impl TesseraFs {
     }
 }
 
-/// Zed's save of one document, in place of `Worktree::write_file` (ADR 0017): the buffer's bytes
+/// Zed's save of one document, in place of `Worktree::write_file` (ADR 0018): the buffer's bytes
 /// are taken now, in the turn Zed takes the version it marks saved (`buffer_store.rs:402-406`),
 /// written through the door, and the file is made as `write_file` makes it.
 fn write_buffer(

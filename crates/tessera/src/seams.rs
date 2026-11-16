@@ -235,7 +235,7 @@ impl Fs for Recorder {
 ///
 /// The recorder wraps a plain `RealFs`, not `TesseraFs`, and Tessera's document writer is unset:
 /// these probes watch Zed's own seams, and `TesseraFs` decodes at `open_sync` and writes documents
-/// itself (ADR 0017), which would hide what Zed does with raw bytes.
+/// itself (ADR 0018), which would hide what Zed does with raw bytes.
 fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
     let real = crate::tests::real_app_state(cx);
     cx.update(|cx| cx.remove_global::<project::buffer_store::BufferWriter>());
@@ -337,7 +337,7 @@ fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) 
 
 /// Plan, "Detection bypass, NUL, binary": bytes that start with a UTF-8 BOM skip Zed's binary and
 /// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`).
-/// Saves no longer pass `Fs` (ADR 0017), so the BOM matters only on the way in.
+/// Saves no longer pass `Fs` (ADR 0018), so the BOM matters only on the way in.
 #[gpui::test]
 async fn bom_prefixed_text_bypasses_detection(cx: &mut TestAppContext) {
     let (app_state, recorder) = recorded_app_state(cx);
@@ -606,7 +606,7 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
             .abs_path(cx)
     });
     // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both with the path
-    // the callback returned. Saves no longer pass `Fs` (ADR 0017); this raw app state has no
+    // the callback returned. Saves no longer pass `Fs` (ADR 0018); this raw app state has no
     // Tessera writer, so upstream's `write_file` writes them.
     assert_eq!(
         file_path, chosen,
@@ -831,7 +831,7 @@ fn after_save(buffer: &Entity<Buffer>, root: &Path, cx: &mut TestAppContext) -> 
     })
 }
 
-/// ADR 0017: Tessera's writer ends a save as `Worktree::write_file` does (`worktree.rs:1885-1917`).
+/// ADR 0018: Tessera's writer ends a save as `Worktree::write_file` does (`worktree.rs:1885-1917`).
 /// The same edits are saved once through the writer on `TesseraFs` and once through upstream on a
 /// plain `RealFs`, in a folder worktree, for a path the worktree excludes (`.DS_Store`, which
 /// `refresh_entry` leaves without an entry), in a single-file worktree, and as a Save As; the file
