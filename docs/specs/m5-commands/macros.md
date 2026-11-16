@@ -82,13 +82,15 @@ row gets a fixture test before it ships.
 | `HOME`, `LINEEND`, `DOCUMENTSTART/END`, their `EXTEND`s | `MoveToBeginningOfLine{stop_at_indent:false}`, `MoveToEndOfLine`, `MoveToBeginning/End`, `Select…` | exact | — |
 | `VCHOME` and its variants | `MoveToBeginningOfLine{stop_at_indent:true}` | approx | Scintilla toggles indent/column 0 by its own rule |
 | `HOMEDISPLAY`, `LINEENDDISPLAY`, `HOMEWRAP`, `LINEENDWRAP`, `VCHOMEDISPLAY`, `VCHOMEWRAP`, `…EXTEND` | `stop_at_soft_wraps` variants | approx | wrap points differ between the two renderers |
-| `WORDLEFT/RIGHT`, `WORDLEFTEND`, `WORDRIGHTEND`, `…EXTEND`, `DELWORDLEFT/RIGHT`, `DELWORDRIGHTEND` | `MoveToPreviousWordStart`, `MoveToNextWordEnd`, `DeleteToPreviousWordStart/NextWordEnd` | approx | word characters: Scintilla's `wordChars` vs Zed's classifier (red-team row 1) |
+| `WORDLEFT/RIGHT`, `WORDLEFTEND`, `WORDRIGHTEND`, `…EXTEND` | `MoveToPreviousWordStart`, `MoveToNextWordEnd` | approx | word characters: Scintilla's `wordChars` vs Zed's classifier (red-team row 1); Scintilla stops at a line end |
 | `WORDPARTLEFT/RIGHT` and `EXTEND` | `MoveToPreviousSubwordStart/NextSubwordEnd` | approx | sub-word rules |
 | `PAGEUP/DOWN`, `STUTTEREDPAGE*`, `PARAUP/DOWN`, their `EXTEND`s | `MovePageUp/Down`, `SelectPageUp/Down`, `MoveToStart/EndOfParagraph` | approx | page height is the view's; stuttered paging has no Zed form, so it plays as a plain page |
 | `…RECTEXTEND` (9), `SETSELECTIONMODE` | Tessera's rectangle (`rectangle_between`, Begin/End Select) | approx | Zed holds a rectangle as several selections; virtual space is absent |
 | `DELETEBACK`, `CLEAR` | `Backspace`, `Delete` | exact | — |
 | `DELETEBACKNOTLINE` | Tessera: `Backspace` unless at column 0 | exact | — |
-| `DELLINELEFT/RIGHT`, `LINEDELETE` | `DeleteToBeginningOfLine`, `DeleteToEndOfLine`, `DeleteLine` | exact | — |
+| `LINEDELETE` | `DeleteLine` | exact | — |
+| `DELLINELEFT/RIGHT` | `DeleteToBeginningOfLine`, `DeleteToEndOfLine`, after collapsing the selection to the caret | approx | Scintilla keeps the anchor |
+| `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` | — | none | Zed's word deletion takes the selection and stops inside a run of spaces: other text goes |
 | `TAB`, `BACKTAB` | `Tab`, `Backtab` | approx | Zed's tab follows its indent settings and selections; Scintilla's `tabIndents` rules are to verify |
 | `LINEDUPLICATE`, `SELECTIONDUPLICATE`, `MOVESELECTEDLINESUP/DOWN`, `LINETRANSPOSE` | `DuplicateLineDown`, `DuplicateSelection`, `MoveLineUp/Down`, Tessera swap of two lines | exact | — |
 | `UPPERCASE`, `LOWERCASE` | `ConvertToUpperCase/LowerCase` | approx | Unicode case rules differ from Scintilla's per-encoding mapping |

@@ -29,6 +29,9 @@ use workspace::{SaveIntent, Workspace, pane::CloseActiveItem};
 pub(crate) enum Step {
     /// An editor action, run on the active pane editor.
     Editor(Box<dyn Action>),
+    /// An editor action run after each selection collapses to its caret, for Scintilla messages
+    /// that act from the caret whatever the selection.
+    FromCaret(Box<dyn Action>),
     /// A pane or workspace action that takes effect at once, such as Next Tab.
     Workspace(Box<dyn Action>),
     /// File › Save of the active document, awaited.
@@ -76,11 +79,15 @@ async fn run(
         // The steps up to the next file command run back to back in one update, as Notepad++'s
         // loop does: no frame is drawn between them unless playback draws one.
         cx.update(|window, cx| -> Result<()> {
-            while let Some(step) =
-                steps.next_if(|step| matches!(step, Step::Editor(_) | Step::Workspace(_)))
-            {
+            while let Some(step) = steps.next_if(|step| {
+                matches!(
+                    step,
+                    Step::Editor(_) | Step::FromCaret(_) | Step::Workspace(_)
+                )
+            }) {
+                let from_caret = matches!(step, Step::FromCaret(_));
                 match step {
-                    Step::Editor(action) => {
+                    Step::Editor(action) | Step::FromCaret(action) => {
                         let editor = workspace
                             .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))?
                             .context("no active editor")?;
@@ -110,6 +117,15 @@ async fn run(
                                     .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
                             });
                         }
+                        if from_caret {
+                            editor.update(cx, |editor, cx| {
+                                editor.change_selections(Default::default(), window, cx, |s| {
+                                    s.move_with(&mut |_, selection| {
+                                        selection.collapse_to(selection.head(), selection.goal)
+                                    })
+                                })
+                            });
+                        }
                         editor
                             .focus_handle(cx)
                             .dispatch_action(action.as_ref(), window, cx);
@@ -129,7 +145,7 @@ async fn run(
                             .dispatch_action(action.as_ref(), window, cx);
                         drawn_for = None;
                     }
-                    // `next_if` let only the two kinds above through.
+                    // `next_if` let only the kinds above through.
                     Step::Save | Step::Close | Step::New => {}
                 }
             }
@@ -167,7 +183,7 @@ async fn run(
                 continue;
             }
             // The loop above ran every editor and workspace step.
-            Some(Step::Editor(_) | Step::Workspace(_)) => continue,
+            Some(Step::Editor(_) | Step::FromCaret(_) | Step::Workspace(_)) => continue,
         };
         task.await?;
         drawn_for = None;

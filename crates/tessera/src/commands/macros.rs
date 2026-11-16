@@ -197,6 +197,12 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                 let name = message_name(*message);
                 match name {
                     "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => continue,
+                    // Scintilla deletes from the caret whatever the selection
+                    // (`S/Editor.cxx:3897-3906`); Zed's deletes take the selection.
+                    "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => match editor_action(name) {
+                        Some(action) => Play::FromCaret(action),
+                        None => return Err(format!("{name}: not mapped yet")),
+                    },
                     _ => match editor_action(name) {
                         Some(action) => Play::Editor(action),
                         None => return Err(format!("{name}: not mapped yet")),
@@ -1445,6 +1451,51 @@ mod tests {
                     difference: LINE_END,
                 },
                 row(&["SCI_WORDRIGHTENDEXTEND"], WORDS, (4, 4), (4, 7)),
+            ],
+            cx,
+        )
+        .await;
+    }
+
+    const FROM_CARET: &str =
+        "with a selection Scintilla keeps its anchor, Zed collapses it to the caret first";
+
+    /// DELLINELEFT and DELLINERIGHT delete from the caret to the line's start or end, whatever the
+    /// selection (`S/Editor.cxx:3897-3906`); the anchor stays, moved to the deletion's start when
+    /// inside it (`DeleteChars`). Zed's deletes take the selection instead, so playback collapses
+    /// it to the caret first: the same text goes, and only the selection left differs.
+    #[gpui::test]
+    async fn line_deletes_match_scintilla(cx: &mut TestAppContext) {
+        let row = |steps, before, after, result, tessera, difference| Fixture {
+            steps,
+            text: WORDS,
+            before,
+            notepad: (after, result),
+            tessera: (tessera, result),
+            difference,
+        };
+        check(
+            &[
+                row(&["SCI_DELLINELEFT"], (6, 6), (0, 0), "r.baz  q", (0, 0), ""),
+                row(&["SCI_DELLINELEFT"], (1, 6), (0, 0), "r.baz  q", (0, 0), ""),
+                row(
+                    &["SCI_DELLINELEFT"],
+                    (6, 1),
+                    (5, 0),
+                    "oo bar.baz  q",
+                    (0, 0),
+                    FROM_CARET,
+                ),
+                row(&["SCI_DELLINERIGHT"], (6, 6), (6, 6), "foo ba", (6, 6), ""),
+                row(
+                    &["SCI_DELLINERIGHT"],
+                    (1, 6),
+                    (1, 6),
+                    "foo ba",
+                    (6, 6),
+                    FROM_CARET,
+                ),
+                row(&["SCI_DELLINERIGHT"], (6, 1), (1, 1), "f", (1, 1), ""),
             ],
             cx,
         )

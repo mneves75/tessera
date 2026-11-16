@@ -32,13 +32,21 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   none (`npp_core::macros::fidelity`; the table in `docs/specs/m5-commands/macros.md`). An approx
   message plays only once a fixture test pins Tessera's result beside Notepad++'s expected one,
   derived from the cited Scintilla lines, and names the difference.
-- **Deviation: refusal.** A macro holding a step that Tessera cannot play (a `none` message,
-  `SCI_EDITTOGGLEOVERTYPE`; a message not yet mapped; or a type-3 step) is refused whole, by
-  name, before any step runs, where Notepad++ skips only an unmacroable step. The reason: a
-  partial replay can edit the wrong text, and a refusal leaves the document as it was. Tessera's
-  own recordings never hold a `none` step, because Zed has no overtype to toggle, so the refusal
-  matters only for macros read from files. Unmacroable steps are still skipped, as Notepad++
-  does (`npp_core::macros::verdict`).
+- **Deviation: refusal.** A macro holding a step that Tessera cannot play is refused whole, by
+  name, before any step runs, where Notepad++ skips only an unmacroable step. Such a step is a
+  `none` message, a message not yet mapped, or a type-3 step. The reason: a partial replay can
+  edit the wrong text, and a refusal leaves the document as it was. Unmacroable steps are still
+  skipped, as Notepad++ does (`npp_core::macros::verdict`). The `none` messages, each because
+  Zed's result would change other text than Notepad++'s:
+  - `EDITTOGGLEOVERTYPE`: Zed has no overtype mode, so the typing after it would insert where
+    Notepad++ overwrites. Tessera never records it.
+  - `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND`: Scintilla deletes from the caret to
+    `NextWordStart` or `NextWordEnd`, whatever the selection (`scintilla/src/Editor.cxx:3879-3896`,
+    `Document.cxx:2150-2231`). Zed's word deletion takes the selection, and stops inside a run of
+    spaces. Measured on "foo bar.baz  q": from 13, Notepad++ leaves "foo bar.q", Tessera
+    "foo bar.bazq"; with anchor 1 and caret 6, Notepad++ leaves "foo r.baz  q", Tessera
+    "fr.baz  q". Tessera records them from Option+Backspace and Option+Delete, so such a
+    recording is refused.
 - Type-3 steps are kept and written back; until the Find dialog's saved commands exist (M3), a
   macro with one is refused by name.
 
@@ -110,7 +118,7 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
 - Tessera maps the rows below (`commands/macros.rs`, `editor_action`) and refuses any other by
   name (test `unmapped_step_refuses_macro`):
   - exact, each checked against Scintilla (`exact_rows_match_scintilla`): `NEWLINE`, `DELETEBACK`,
-    `CLEAR`, `CUT`, `COPY`, `COPYALLOWLINE`, `PASTE`, `LINEDELETE`, `DELLINELEFT`, `DELLINERIGHT`,
+    `CLEAR`, `CUT`, `COPY`, `COPYALLOWLINE`, `PASTE`, `LINEDELETE`,
     `MOVESELECTEDLINESUP/DOWN`, `HOME`, `LINEEND`, `DOCUMENTSTART`, `DOCUMENTEND`;
   - type-2 commands. A Zed-performed one runs its action at once, before the next step, as
     Notepad++'s `SendMessage` does (`shortcut.cpp:1062-1065`; test
@@ -153,12 +161,15 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
       match Zed's word moves over words, punctuation and runs of spaces. The difference moves
       the caret only: Scintilla's line end is a class of its own, so a move stops just past it,
       where Zed goes on over the next word (test `word_moves_match_scintilla`).
+    - `DELLINELEFT` and `DELLINERIGHT` delete from the caret to the line's start or end, whatever
+      the selection (`scintilla/src/Editor.cxx:3897-3906`). Zed's deletes take the selection, so
+      playback collapses it to the caret first and the same text goes. The difference: Scintilla
+      keeps the anchor, Tessera leaves an empty selection (test `line_deletes_match_scintilla`).
 - **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
   these have no mapping yet, because each is approx and waits for its fixture:
-  - word deletions;
   - Tab, Backtab and Cancel.
 
-  A recording holding one is refused whole. The list is pinned by
+  A recording holding one, or a word deletion (above), is refused whole. The list is pinned by
   `unplayable_recorded_messages_are_listed`. A recorded Close All, Close All But Current and the
   other `IDM_FILE_CLOSEALL*` commands are refused too: they close documents in a detached task
   playback cannot await, so the steps after them could edit a document that is closing

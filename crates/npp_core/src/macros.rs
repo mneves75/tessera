@@ -185,12 +185,7 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_DOCUMENTSTARTEXTEND"
         | "SCI_DOCUMENTEND"
         | "SCI_DOCUMENTENDEXTEND" => Exact,
-        "SCI_DELETEBACK"
-        | "SCI_CLEAR"
-        | "SCI_DELETEBACKNOTLINE"
-        | "SCI_DELLINELEFT"
-        | "SCI_DELLINERIGHT"
-        | "SCI_LINEDELETE" => Exact,
+        "SCI_DELETEBACK" | "SCI_CLEAR" | "SCI_DELETEBACKNOTLINE" | "SCI_LINEDELETE" => Exact,
         "SCI_LINEDUPLICATE"
         | "SCI_SELECTIONDUPLICATE"
         | "SCI_MOVESELECTEDLINESUP"
@@ -235,10 +230,7 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_WORDLEFTEND"
         | "SCI_WORDLEFTENDEXTEND"
         | "SCI_WORDRIGHTEND"
-        | "SCI_WORDRIGHTENDEXTEND"
-        | "SCI_DELWORDLEFT"
-        | "SCI_DELWORDRIGHT"
-        | "SCI_DELWORDRIGHTEND" => Approx(WORD),
+        | "SCI_WORDRIGHTENDEXTEND" => Approx(WORD),
         "SCI_WORDPARTLEFT"
         | "SCI_WORDPARTLEFTEXTEND"
         | "SCI_WORDPARTRIGHT"
@@ -270,6 +262,13 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         "SCI_SEARCHANCHOR" | "SCI_SEARCHNEXT" | "SCI_SEARCHPREV" => Approx(SEARCH),
         "SCI_CANCEL" => Approx("Zed's Cancel also closes popups"),
         "SCI_EDITTOGGLEOVERTYPE" => None("Zed has no overtype mode"),
+        "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => {
+            Approx("with a selection Scintilla keeps its anchor; Zed collapses it to the caret")
+        }
+        "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => None(
+            "Zed's word deletion stops inside a run of spaces and takes the selection, \
+             so it would delete other text than Notepad++",
+        ),
         _ => return Option::None,
     })
 }
