@@ -31,7 +31,7 @@ milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) an
   and keep the main one.
 - A window always holds a document, as in Notepad++ (VIEW-CLOSE-1): closing its last document
   opens a new untitled one, and its only tab, when clean and untitled, does not close. Zed's
-  welcome page no longer appears, not even for a moment at launch.
+  welcome page no longer appears, not even for a moment at launch or in a new window.
 
 ### Not yet
 

@@ -288,7 +288,10 @@ fn add_search_bars(cx: &mut gpui::App) {
 /// added back, whichever path closed it. Closing the window removes no item, so it opens nothing.
 fn never_empty(cx: &mut gpui::App) {
     fn watch(pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-        pane.update(cx, |pane, _| pane.set_should_display_welcome_page(false));
+        pane.update(cx, |pane, cx| {
+            pane.set_should_display_welcome_page(false);
+            cx.notify();
+        });
         cx.subscribe_in(pane, window, |workspace, pane, event, window, cx| {
             let workspace::pane::Event::RemovedItem { item } = event else {
                 return;
@@ -311,6 +314,18 @@ fn never_empty(cx: &mut gpui::App) {
         })
         .detach();
     }
+    // `observe_new` sees a workspace only after its window's first draw (gpui app.rs:1625), so
+    // Tessera's own windows turn the welcome page off earlier (`open_in_new_window`), and Zed's
+    // New Window (editor.rs:408) opens one of them; registered later, it runs first.
+    cx.on_action(|_: &workspace::NewWindow, cx| {
+        let opening = open_in_new_window(Vec::new(), AppState::global(cx), cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = opening.await {
+                log::error!("new window: {error:#}");
+            }
+        })
+        .detach();
+    });
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
         watch(&workspace.active_pane().clone(), window, cx);
@@ -829,6 +844,38 @@ mod tests {
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
     }
 
+    /// A window from Zed's New Window (cmd-shift-n in Zed's keymap) has one untitled tab and never
+    /// draws the welcome page, not even on its first frame.
+    #[gpui::test]
+    async fn new_window_shows_one_untitled_tab(cx: &mut gpui::TestAppContext) {
+        let (first, welcome_pages) = launch(Vec::new(), cx).await;
+        cx.update(|cx| cx.dispatch_action(&workspace::NewWindow));
+        let mut windows = Vec::new();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            windows = cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<workspace::MultiWorkspace>())
+                    .collect::<Vec<_>>()
+            });
+            if windows.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(windows.len(), 2, "a second window");
+        let window = windows
+            .into_iter()
+            .find(|window| window.window_id() != first.window_id())
+            .expect("the new window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let tabs = tabs(window, cx);
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].1, "untitled");
+        assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
     /// Tessera's app state on its own file system, `TesseraFs` over `RealFs`, with the
     /// workspace, its menus and the trust store set up as `main` does.
     pub(crate) fn real_app_state(
@@ -860,6 +907,7 @@ mod tests {
             });
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
+            AppState::set_global(app_state.clone(), cx);
             super::trust_no_folder(cx);
             super::never_empty(cx);
             cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
