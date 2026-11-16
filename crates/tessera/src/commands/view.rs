@@ -11,12 +11,13 @@ use gpui::{App, BorrowAppContext as _, Context, Global, Window, WindowId};
 use language::Point;
 use language::language_settings::AllLanguageSettings;
 use settings::{Settings as _, SettingsStore, ShowWhitespaceSetting};
-use workspace::{Pane, StatusBarSettings, TabBarSettings, Workspace};
+use workspace::{Pane, StatusBarSettings, TabBarSettings, ToggleZoom, Workspace};
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_VIEW_ALWAYSONTOP",
     "IDM_VIEW_POSTIT",
+    "IDM_VIEW_DISTRACTIONFREE",
     "IDM_VIEW_IN_FIREFOX",
     "IDM_VIEW_IN_CHROME",
     "IDM_VIEW_IN_EDGE",
@@ -42,13 +43,23 @@ pub(crate) fn run(
 ) {
     match name {
         "IDM_VIEW_ALWAYSONTOP" => toggle_always_on_top(window, cx),
-        "IDM_VIEW_POSTIT" => toggle_post_it(workspace, window, cx),
+        // NppCommands.cpp:2484-2489: not while Distraction Free is on.
+        "IDM_VIEW_POSTIT" => {
+            if !distraction_free(window, cx) {
+                toggle_post_it(workspace, window, cx)
+            }
+        }
+        "IDM_VIEW_DISTRACTIONFREE" => toggle_distraction_free(workspace, window, cx),
         "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
             super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
         }
-        // NppCommands.cpp:2477: Notepad++'s borderless maximised window; on macOS the window's
-        // own full screen space.
-        "IDM_VIEW_FULLSCREENTOGGLE" => window.toggle_fullscreen(),
+        // NppCommands.cpp:2477-2482: Notepad++'s borderless maximised window; on macOS the
+        // window's own full screen space. Not while Distraction Free is on.
+        "IDM_VIEW_FULLSCREENTOGGLE" => {
+            if !distraction_free(window, cx) {
+                window.toggle_fullscreen()
+            }
+        }
         "IDM_VIEW_TAB_SPACE" => toggle_space_and_tab(cx),
         "IDM_VIEW_GOTO_START" => move_active_tab(false, workspace, window, cx),
         "IDM_VIEW_GOTO_END" => move_active_tab(true, workspace, window, cx),
@@ -178,6 +189,70 @@ struct Special {
     post_it: bool,
     /// Always on Top was on when Post-It began (Notepad_plus.cpp:6308).
     was_on_top: bool,
+    distraction_free: Option<BeforeDistractionFree>,
+}
+
+/// What Distraction Free changes besides full screen and Post-It (Notepad_plus.cpp:6447-6478).
+#[derive(Clone, Copy)]
+struct BeforeDistractionFree {
+    zoomed: bool,
+    centered: bool,
+}
+
+fn distraction_free(window: &Window, cx: &App) -> bool {
+    special(window.window_handle().window_id(), cx)
+        .distraction_free
+        .is_some()
+}
+
+/// NppCommands.cpp:2491-2496 and `distractionFreeToggle` (Notepad_plus.cpp:6412-6484): full
+/// screen, Post-It, the active view alone (Notepad++ hides the other view and the docked panels;
+/// Zed's zoom of the active pane does both) and padding on both sides (Zed's centered layout).
+/// It starts only when neither full screen nor Post-It is on. Notepad++ leaves only when all
+/// three are still on; a macOS window can leave full screen by its own button, so Tessera leaves
+/// Distraction Free whenever it is on, and leaves full screen only if the window is still in it.
+fn toggle_distraction_free(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let id = window.window_handle().window_id();
+    let state = special(id, cx);
+    let pane = workspace.active_pane().clone();
+    match state.distraction_free {
+        Some(before) => {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            set_distraction_free(id, None, cx);
+            toggle_post_it(workspace, window, cx);
+            if !before.zoomed && pane.read(cx).is_zoomed() {
+                pane.update(cx, |pane, cx| pane.toggle_zoom(&ToggleZoom, window, cx));
+            }
+            workspace.centered_layout = before.centered;
+        }
+        None if !state.post_it && !window.is_fullscreen() => {
+            let before = BeforeDistractionFree {
+                zoomed: pane.read(cx).is_zoomed(),
+                centered: workspace.centered_layout,
+            };
+            window.toggle_fullscreen();
+            toggle_post_it(workspace, window, cx);
+            set_distraction_free(id, Some(before), cx);
+            if !before.zoomed {
+                pane.update(cx, |pane, cx| pane.toggle_zoom(&ToggleZoom, window, cx));
+            }
+            workspace.centered_layout = true;
+        }
+        None => return,
+    }
+    cx.notify();
+}
+
+fn set_distraction_free(window: WindowId, before: Option<BeforeDistractionFree>, cx: &mut App) {
+    cx.update_default_global(|views: &mut SpecialViews, _| {
+        views.0.entry(window).or_default().distraction_free = before;
+    });
 }
 
 #[derive(Default)]
@@ -367,6 +442,70 @@ mod tests {
         run(cx, window, &workspace, "IDM_VIEW_POSTIT");
         run(cx, window, &workspace, "IDM_VIEW_POSTIT");
         assert_eq!(chrome(cx, window, &workspace), (false, true, true, true));
+    }
+
+    /// Distraction Free's view of a window: (full screen, Post-It, active pane zoomed, centered).
+    fn distraction(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+    ) -> (bool, bool, bool, bool) {
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let workspace = workspace.read(cx);
+                (
+                    window.is_fullscreen(),
+                    super::post_it(window.window_handle().window_id(), cx),
+                    workspace.active_pane().read(cx).is_zoomed(),
+                    workspace.centered_layout,
+                )
+            })
+            .expect("window")
+    }
+
+    /// Distraction Free (`distractionFreeToggle`, Notepad_plus.cpp:6412-6484) is full screen plus
+    /// Post-It plus the active view alone with padding; while it is on, Full Screen and Post-It do
+    /// nothing (NppCommands.cpp:2477-2489), and it starts only from neither (2491-2496).
+    #[gpui::test]
+    async fn distraction_free_combines_full_screen_and_post_it(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (true, true, true, true)
+        );
+        run(cx, window, &workspace, "IDM_VIEW_FULLSCREENTOGGLE");
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (true, true, true, true)
+        );
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (false, false, false, false)
+        );
+
+        // Not from Post-It alone.
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (false, true, false, false)
+        );
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+
+        // Left full screen by the window's green button: the command still leaves the rest.
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .expect("window");
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (false, false, false, false)
+        );
     }
 
     #[gpui::test]

@@ -229,6 +229,16 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   status bar is one setting for the app, so it stays hidden while any window is in Post-It. Test
   `post_it_hides_the_chrome_and_gives_it_back` (the tab bar through the rule every pane gets,
   `commands::view::shows_tab_bar`).
+- View › Distraction Free (`NppCommands.cpp:2491-2496`, `distractionFreeToggle`,
+  `Notepad_plus.cpp:6412-6484`) is full screen, Post-It, the active view alone and padding on both
+  sides: Tessera zooms the active pane, which hides the other panes and the docks as Notepad++
+  hides its other view and docked panels, and turns on Zed's centered layout for the padding
+  (its width is Zed's, not `getDistractionFreePadding`). macOS full screen hides the menu bar. It
+  starts only when neither full screen nor Post-It is on, and while it is on Full Screen and
+  Post-It do nothing (2477-2489). Departure: Notepad++ leaves only while all three are still on;
+  a macOS window can leave full screen by its own button, so the command always leaves
+  Distraction Free and leaves full screen only if still in it. Test
+  `distraction_free_combines_full_screen_and_post_it`.
 - View › Hide Lines (`NppCommands.cpp:2758-2762`, `ScintillaEditView.cpp:4126-4148`) is not
   performed. Notepad++ hides lines with markers of its own: Delete or Backspace beside them
   removes one character (`Editor.cxx:2418`), Unfold All hides them again after expanding

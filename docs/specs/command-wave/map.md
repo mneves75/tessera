@@ -399,7 +399,7 @@ Counts: ZED 51, SMALL 94, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | MILESTONE M5 | path completion provider (custom completion source) | NppCommands.cpp:3882 | — |
 | Edit | Column Editor... | `IDM_EDIT_COLUMNMODE` | MILESTONE M5 | Column Editor dialog (insert text / number sequence) | NppCommands.cpp:1934 | — |
 | View | Post-It | `IDM_VIEW_POSTIT` | MILESTONE M5 | hide menu-less chrome: tab bar, status bar, title; always on top | NppCommands.cpp:2484 | — Done in M5 with the menu bar and title bar kept (12-macos-integration.md) |
-| View | Distraction Free Mode | `IDM_VIEW_DISTRACTIONFREE` | MILESTONE M5 | full screen + post-it chrome + centred text column (`workspace::ToggleCenteredLayout` covers only the last part) | NppCommands.cpp:2491 | — |
+| View | Distraction Free Mode | `IDM_VIEW_DISTRACTIONFREE` | MILESTONE M5 | full screen + post-it chrome + centred text column (`workspace::ToggleCenteredLayout` covers only the last part) | NppCommands.cpp:2491 | — Done in M5: full screen, Post-It, pane zoom and centered layout (12-macos-integration.md) |
 | View › Show Symbol | Show End of Line | `IDM_VIEW_EOL` | MILESTONE M5 | EOL glyphs need an editor element patch (vendored copy + portability-ledger row) | NppCommands.cpp:2587 | — |
 | View › Show Symbol | Show Non-Printing Characters | `IDM_VIEW_NPC` | MILESTONE M5 | non-printing character glyphs; same element patch | NppCommands.cpp:2606 | — |
 | View › Show Symbol | Show Control Characters & Unicode EOL | `IDM_VIEW_NPC_CCUNIEOL` | MILESTONE M5 | control chars and Unicode EOL glyphs; same element patch | NppCommands.cpp:2628 | — |

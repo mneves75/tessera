@@ -760,10 +760,6 @@ mod tests {
             ("IDM_EDIT_SORTLINES_", "M5 ticket 12 (sorts)"),
             ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
             (
-                "IDM_VIEW_DISTRACTIONFREE",
-                "M5 ticket 13: full screen with Post-It, which it waits on (Notepad_plus.cpp:6412)",
-            ),
-            (
                 "IDM_VIEW_HIDELINES",
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
             ),
