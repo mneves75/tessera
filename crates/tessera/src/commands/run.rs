@@ -35,6 +35,24 @@ pub(crate) trait Host {
     /// Opens a URL or a path, never runs it.
     fn open(&self, target: &str, cx: &App);
     fn spawn(&self, child: Child, cx: &App);
+    /// Opens Terminal at `dir`.
+    fn terminal(&self, dir: &Path, cx: &App);
+}
+
+/// File › Open Containing Folder › cmd and PowerShell (`NppCommands.cpp:241-272`): Notepad++
+/// runs `%COMSPEC%` or PowerShell with `$(CURRENT_DIRECTORY)` as the working folder; Tessera
+/// opens Terminal there, or in the home folder for an untitled tab (windows-mapping.md).
+pub(crate) fn open_terminal(workspace: &Workspace, cx: &mut Context<Workspace>, host: &dyn Host) {
+    let values = super::edit::run_values(workspace, cx);
+    let dir = npp_core::run::Values {
+        path: values.path,
+        ..Default::default()
+    }
+    .get(npp_core::run::Var::CurrentDirectory);
+    let dir = Some(PathBuf::from(dir))
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| host.home());
+    host.terminal(&dir, cx);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +224,20 @@ impl Host for System {
             })
             .detach();
     }
+
+    fn terminal(&self, dir: &Path, _: &App) {
+        let opened = Command::new("/usr/bin/open")
+            .args(["-a", "Terminal"])
+            .arg(dir)
+            .stdin(Stdio::null())
+            .spawn();
+        match opened {
+            Ok(mut process) => {
+                std::thread::spawn(move || process.wait());
+            }
+            Err(error) => log::error!("opening Terminal at {}: {error}", dir.display()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,6 +255,7 @@ mod tests {
     struct Recorder {
         opened: RefCell<Vec<String>>,
         spawned: RefCell<Vec<Child>>,
+        terminals: RefCell<Vec<PathBuf>>,
     }
 
     impl Host for Recorder {
@@ -243,6 +276,9 @@ mod tests {
         }
         fn spawn(&self, child: Child, _: &App) {
             self.spawned.borrow_mut().push(child);
+        }
+        fn terminal(&self, dir: &Path, _: &App) {
+            self.terminals.borrow_mut().push(dir.into());
         }
     }
 
@@ -335,6 +371,21 @@ mod tests {
             *host.opened.borrow(),
             ["https://www.php.net/word", "/Applications/Tessera.app"]
         );
+        assert!(host.spawned.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    async fn terminal_opens_at_the_document_folder(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        let host = Recorder::default();
+        workspace.update(&mut cx, |workspace, cx| open_terminal(workspace, cx, &host));
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.close_all_items_and_panes(&Default::default(), window, cx)
+        });
+        cx.run_until_parked();
+        workspace.update(&mut cx, |workspace, cx| open_terminal(workspace, cx, &host));
+        let home = PathBuf::from("/Users/me");
+        assert_eq!(*host.terminals.borrow(), [PathBuf::from("/root"), home]);
         assert!(host.spawned.borrow().is_empty());
     }
 

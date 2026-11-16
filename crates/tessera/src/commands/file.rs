@@ -15,6 +15,8 @@ type Context<'a> = gpui::Context<'a, Workspace>;
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_FILE_OPEN_CMD",
+    "IDM_FILE_OPEN_POWERSHELL",
     "IDM_FILE_OPEN_DEFAULT_VIEWER",
     "IDM_FILE_RELOAD",
     "IDM_FILE_SAVECOPYAS",
@@ -27,6 +29,9 @@ pub(crate) fn run(name: &str, workspace: &mut Workspace, window: &mut Window, cx
             if let Some(path) = default_viewer_target(workspace, cx) {
                 cx.open_with_system(&path);
             }
+        }
+        "IDM_FILE_OPEN_CMD" | "IDM_FILE_OPEN_POWERSHELL" => {
+            super::run::open_terminal(workspace, cx, &super::run::System)
         }
         "IDM_FILE_RELOAD" => reload(workspace, window, cx),
         "IDM_FILE_SAVECOPYAS" => save_a_copy_as(workspace, window, cx),
