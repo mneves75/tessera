@@ -565,7 +565,7 @@ fn garbage_and_huge_sessions_do_not_panic() {
         let _ = load(Some(&full[..end]), Some(&full[..end / 2]));
     }
 
-    // 20,000 tabs (29 attributes each) parse and write back; 40,000 exceed the attribute bound.
+    // 20,000 tabs (28 attributes each) parse and write back; 40,000 exceed the attribute bound.
     let many = |count: usize| {
         let mut session = Session::default();
         session.main_view.files = (0..count)
