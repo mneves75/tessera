@@ -2381,7 +2381,7 @@ mod tests {
     }
 
     /// A window with `path` open in its one editor, and that editor's buffer.
-    async fn window_with(
+    pub(super) async fn window_with(
         path: PathBuf,
         cx: &mut TestAppContext,
     ) -> (

@@ -13,7 +13,7 @@
 //! seed narrows a failure down but does not always replay it exactly.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -225,7 +225,9 @@ struct Run<'a> {
     recorder: &'a Recorder,
     observed: Arc<Mutex<Observed>>,
     windows: Vec<Win>,
-    docs: BTreeMap<EntityId, Doc>,
+    docs: HashMap<EntityId, Doc>,
+    /// The documents in the order they were found, so a seed replays the same choices.
+    order: Vec<EntityId>,
     initial: HashMap<PathBuf, Vec<u8>>,
     paths: Vec<PathBuf>,
     tasks: Vec<Done>,
@@ -298,6 +300,7 @@ impl Run<'_> {
                     })
                     .detach()
                 });
+                self.order.push(buffer.entity_id());
                 self.docs.insert(
                     buffer.entity_id(),
                     Doc {
@@ -422,7 +425,7 @@ impl Run<'_> {
         }
         self.landed_checked = landed.len();
         // 3: no typed token is gone unless an undo or File > Reload took it.
-        let ids: Vec<EntityId> = self.docs.keys().copied().collect();
+        let ids: Vec<EntityId> = self.order.clone();
         for id in ids {
             let (text, dirty) = self.docs[&id]
                 .buffer
@@ -509,8 +512,34 @@ impl Run<'_> {
         cx: &mut TestAppContext,
     ) -> Option<(EntityId, Vec<PathBuf>)> {
         self.release_due(step);
-        let ids: Vec<EntityId> = self.docs.keys().copied().collect();
-        let id = ids[rng.below(ids.len())];
+        let ids: Vec<EntityId> = self.order.clone();
+        // Half the time a document in a race: one carrying the Save As tag, or one whose file
+        // another document claims.
+        let contending: Vec<EntityId> = {
+            let state = self.documents.lock();
+            let claimed: HashSet<PathBuf> = state
+                .documents
+                .values()
+                .filter_map(|document| document.save_as.clone())
+                .collect();
+            ids.iter()
+                .copied()
+                .filter(|id| {
+                    state.documents.get(id).is_some_and(|document| {
+                        document.tagged
+                            || document.save_as.is_some()
+                            || document
+                                .path
+                                .as_ref()
+                                .is_some_and(|path| claimed.contains(path))
+                    })
+                })
+                .collect()
+        };
+        let id = match rng.chance(50) && !contending.is_empty() {
+            true => contending[rng.below(contending.len())],
+            false => ids[rng.below(ids.len())],
+        };
         let buffer = self.docs[&id].buffer.clone();
         let own = cx.update(|cx| abs_path(&buffer, cx));
         let label = own.as_deref().map_or_else(|| "untitled".to_string(), name);
@@ -665,7 +694,25 @@ impl Run<'_> {
                 if candidates.is_empty() {
                     return None;
                 }
-                let (path, index) = candidates[rng.below(candidates.len())].clone();
+                // Most often a file a pending Save As claims.
+                let claimed: Vec<(PathBuf, usize)> = {
+                    let state = self.documents.lock();
+                    candidates
+                        .iter()
+                        .filter(|(path, _)| {
+                            state
+                                .documents
+                                .values()
+                                .any(|document| document.save_as.as_ref() == Some(path))
+                        })
+                        .cloned()
+                        .collect()
+                };
+                let pool = match rng.chance(60) && !claimed.is_empty() {
+                    true => &claimed,
+                    false => &candidates,
+                };
+                let (path, index) = pool[rng.below(pool.len())].clone();
                 self.note(format!("{step}: open {} in window {index}", name(&path)));
                 let window = &self.windows[index];
                 let workspace = window.workspace.clone();
@@ -790,7 +837,7 @@ impl Run<'_> {
         if reinterpreting > 0 {
             self.fail(format!("{reinterpreting} documents still reinterpreting"));
         }
-        let ids: Vec<EntityId> = self.docs.keys().copied().collect();
+        let ids: Vec<EntityId> = self.order.clone();
         for id in ids {
             let buffer = self.docs[&id].buffer.clone();
             let (path, read_only, claim, sharing) = {
@@ -834,7 +881,16 @@ impl Run<'_> {
             };
             let (dirty, text) =
                 buffer.read_with(cx, |buffer, _| (buffer.is_dirty(), buffer.text()));
-            if read_only.is_some() || dirty || sharing > 0 {
+            // A file another document had open may have been written by it, and Zed's real
+            // watcher need not tell this one within the test.
+            let shared_once = self
+                .observed
+                .lock()
+                .expect("observed")
+                .owners
+                .get(&path)
+                .is_some_and(|owners| owners.iter().any(|other| *other != id));
+            if read_only.is_some() || dirty || sharing > 0 || shared_once {
                 continue;
             }
             let Some((Some(format), _)) = cx.update(|cx| self.documents.current(&buffer, cx))
@@ -976,7 +1032,8 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             recorder: &recorder,
             observed: Arc::default(),
             windows,
-            docs: BTreeMap::new(),
+            docs: HashMap::new(),
+            order: Vec::new(),
             paths: initial.keys().cloned().collect(),
             initial,
             tasks: Vec::new(),
@@ -1020,7 +1077,10 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             run.check(step, cx);
         }
         run.quiesce(cx);
-        run.check_quiet(cx);
+        // Hunting for per-step failures past a known end-of-run one.
+        if std::env::var_os("TESSERA_INTERLEAVE_SKIP_QUIET").is_none() {
+            run.check_quiet(cx);
+        }
         for window in &run.windows {
             window
                 .handle
@@ -1125,5 +1185,37 @@ async fn contested_save_as_hands_a_held_write_to_the_next_claim(cx: &mut TestApp
     assert!(
         disk.is_none() || disk == Some(tagged_twin()),
         "A's write is never D's UTF-8 with BOM: {disk:02X?} ({landed:?})"
+    );
+}
+
+/// Found by `random_interleavings_keep_formats_and_text` (seeds 0xa7d25b0d78859259 and
+/// 0x81d9b1be0faee098 in 300-seed runs): text typed and then discarded by File > Reload, then
+/// Convert to UTF-8, leaves the buffer clean though its format is no longer the file's.
+#[gpui::test]
+#[ignore = "defect at 005675d: Convert to after a discarding File > Reload stays clean"]
+async fn convert_after_discarding_reload_is_unsaved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let path = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("a.txt");
+    std::fs::write(&path, tagged_twin()).expect("write");
+    let (window, workspace, buffer) = super::tests::window_with(path.clone(), cx).await;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "t1x")], None, cx));
+    project
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+        })
+        .await
+        .expect("reloaded");
+    cx.run_until_parked();
+    assert_eq!(buffer.read_with(cx, |b, _| b.text()), "twin\n");
+    menu("IDM_FORMAT_CONV2_AS_UTF_8", window, &workspace, cx);
+    assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
+    assert!(
+        buffer.read_with(cx, |b, _| b.is_dirty()),
+        "the file is still UTF-16 LE BOM, so the conversion is unsaved"
     );
 }
