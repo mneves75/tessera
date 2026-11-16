@@ -2267,6 +2267,8 @@ async fn m1i_a_write_remembers_the_file_it_wrote(cx: &mut TestAppContext) {
         (&a_path, dir.join("saved.txt"), false),
         (&q_path, dir.join("saved-as.txt"), true),
     ] {
+        // An earlier round lets A reload the replacement at its old name, rightly.
+        let text = a.read_with(cx, |a, _| a.text());
         let landing = gate::hold_landings(target);
         let save = if save_as {
             save_as_path(&project, &a, target, cx).await
@@ -2280,7 +2282,7 @@ async fn m1i_a_write_remembers_the_file_it_wrote(cx: &mut TestAppContext) {
         let _no_reload = gate::hold(target);
         landing.open();
         save.await.expect("A's save");
-        assert_eq!(std::fs::read(&survivor).expect("read"), b"a\n");
+        assert_eq!(std::fs::read(&survivor).expect("read"), text.as_bytes());
         assert_claimed(
             &documents,
             &survivor,
@@ -2292,7 +2294,7 @@ async fn m1i_a_write_remembers_the_file_it_wrote(cx: &mut TestAppContext) {
             .await
             .await
             .expect_err("Save As onto the file A wrote is refused");
-        assert_eq!(std::fs::read(&survivor).expect("read"), b"a\n");
+        assert_eq!(std::fs::read(&survivor).expect("read"), text.as_bytes());
     }
 }
 
