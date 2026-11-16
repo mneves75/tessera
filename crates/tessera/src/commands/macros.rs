@@ -3,7 +3,10 @@
 //! commands from the funnel (`menus.rs`), base-layer editor keys from the keystroke observer, and
 //! typed text from the pane editors' `InputHandled`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
 
 use editor::{Editor, EditorEvent, MultiBufferOffset};
 use gpui::{
@@ -12,6 +15,7 @@ use gpui::{
 };
 use npp_core::macros::{SCI_REPLACESEL, Step, record_command, record_message};
 use npp_core::menu::CommandId;
+use unicode_segmentation::UnicodeSegmentation as _;
 use workspace::{MultiWorkspace, Workspace};
 
 pub(crate) const COMMANDS: &[&str] = &[
@@ -426,18 +430,65 @@ fn record_keystroke(action: &dyn Action, window: &Window, cx: &mut App) {
     });
 }
 
+/// What the recorder keeps for one pane editor: its text before the edit an input makes (each
+/// `BufferEdited` follows the `InputHandled` that caused it), and whether a composition is open.
+struct Watch {
+    before: text::BufferSnapshot,
+    composing: bool,
+}
+
+fn buffer_text(editor: &Editor, cx: &App) -> Option<text::BufferSnapshot> {
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    Some(buffer.read(cx).text_snapshot())
+}
+
 /// Text a pane editor took, once its update is over: text still marked is being composed and is
-/// not recorded; the committed text is (`S/Editor.cxx:2179-2182`).
-fn record_input(editor: Entity<Editor>, text: String, window: &mut Window, cx: &mut App) {
+/// not recorded; the committed text is (`S/Editor.cxx:2179-2182`). An input that replaces a range
+/// (relative to the caret, in UTF-16) records the moves that select that range first, counted in
+/// Zed's steps. A commit's range is the composition, which was never recorded, so it records
+/// the text alone.
+fn record_input(
+    editor: Entity<Editor>,
+    text: String,
+    range: Option<Range<isize>>,
+    watch: Rc<RefCell<Watch>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let before = watch.borrow().before.clone();
     window.defer(cx, move |window, cx| {
         let composing = editor.update(cx, |editor, cx| {
             editor.marked_text_range(window, cx).is_some()
         });
         if composing {
+            watch.borrow_mut().composing = true;
             return;
+        }
+        let commit = std::mem::take(&mut watch.borrow_mut().composing);
+        let mut steps = Vec::new();
+        if let Some(range) = range.filter(|range| !commit && !range.is_empty()) {
+            let head = editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let head = editor
+                    .selections
+                    .newest::<MultiBufferOffset>(&snapshot)
+                    .head()
+                    .0;
+                buffer_text(editor, cx)
+                    .map(|now| now.as_rope().offset_to_offset_utf16(head).0 as isize)
+            });
+            if let Some(head) = head {
+                // The replaced text started where the new text starts.
+                let start = head - text.encode_utf16().count() as isize;
+                let caret = start - range.start;
+                steps = selecting_moves(before.as_rope(), caret, range);
+            }
         }
         let windows = windows_eol(&editor, cx);
         record(cx, |recorded| {
+            for step in steps {
+                record_message(recorded, step, windows);
+            }
             let step = Step::Text {
                 message: SCI_REPLACESEL,
                 wparam: 0,
@@ -446,6 +497,36 @@ fn record_input(editor: Entity<Editor>, text: String, window: &mut Window, cx: &
             record_message(recorded, step, windows);
         });
     });
+}
+
+/// The steps that take an empty selection at UTF-16 offset `caret` of `text` to one over
+/// `caret + range`, with the caret at its start, as Scintilla's CHARLEFT, CHARRIGHT and
+/// CHARLEFTEXTEND do; each counts grapheme clusters, Zed's step for those messages.
+fn selecting_moves(text: &rope::Rope, caret: isize, range: Range<isize>) -> Vec<Step> {
+    let byte = |utf16: isize| text.offset_utf16_to_offset(rope::OffsetUtf16(utf16.max(0) as usize));
+    let steps = |from: isize, to: isize| {
+        let (from, to) = (byte(from.min(to)), byte(from.max(to)));
+        text.chunks_in_range(from..to)
+            .collect::<String>()
+            .graphemes(true)
+            .count()
+    };
+    let message = |name| Step::Message {
+        message: npp_core::macros::value(name).expect("a Scintilla message"),
+        wparam: 0,
+        lparam: 0,
+    };
+    let end = caret + range.end;
+    let mut moves = Vec::new();
+    let to_end = if range.end < 0 {
+        "SCI_CHARLEFT"
+    } else {
+        "SCI_CHARRIGHT"
+    };
+    moves.extend(std::iter::repeat_n(message(to_end), steps(caret, end)));
+    let extend = message("SCI_CHARLEFTEXTEND");
+    moves.extend(std::iter::repeat_n(extend, steps(caret + range.start, end)));
+    moves
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -470,16 +551,35 @@ pub(crate) fn init(cx: &mut App) {
                     let Some(editor) = item.act_as::<Editor>(cx) else {
                         return;
                     };
+                    let Some(before) = buffer_text(editor.read(cx), cx) else {
+                        return;
+                    };
                     editors.entry(item.item_id()).or_insert_with(|| {
+                        let watch = Rc::new(RefCell::new(Watch {
+                            before,
+                            composing: false,
+                        }));
                         cx.subscribe_in(
                             &editor,
                             window,
-                            |_, editor, event: &EditorEvent, window, cx| {
-                                if let EditorEvent::InputHandled { text, .. } = event
-                                    && recording(cx)
-                                {
-                                    record_input(editor.clone(), text.to_string(), window, cx);
+                            move |_, editor, event: &EditorEvent, window, cx| match event {
+                                EditorEvent::InputHandled {
+                                    text,
+                                    utf16_range_to_replace,
+                                } if recording(cx) => record_input(
+                                    editor.clone(),
+                                    text.to_string(),
+                                    utf16_range_to_replace.clone(),
+                                    watch.clone(),
+                                    window,
+                                    cx,
+                                ),
+                                EditorEvent::BufferEdited => {
+                                    if let Some(now) = buffer_text(editor.read(cx), cx) {
+                                        watch.borrow_mut().before = now;
+                                    }
                                 }
+                                _ => {}
                             },
                         )
                     });
@@ -1213,5 +1313,58 @@ mod tests {
         perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
         assert_eq!(second.read_with(cx, |e, cx| e.text(cx)), "a");
         assert_eq!(cx.update(|_, cx| recorded(cx)), [typed("a")]);
+    }
+
+    /// An input that replaces text near the caret (press and hold, an accessibility completion)
+    /// carries its range relative to the caret (`editor/src/input.rs:2885-2920`). It is recorded
+    /// with macroable steps: CHARLEFT or CHARRIGHT to the range's end, CHARLEFTEXTEND over it,
+    /// then REPLACESEL. The counts are Zed's steps (grapheme clusters), so Tessera replays its
+    /// own recording onto the same text.
+    #[gpui::test]
+    async fn replacement_input_replays_the_same_text(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let left = || sci("SCI_CHARLEFT");
+        let extend = || sci("SCI_CHARLEFTEXTEND");
+        // (text before, input, its range, text after, recorded steps)
+        type Row = (
+            &'static str,
+            &'static str,
+            std::ops::Range<isize>,
+            &'static str,
+            Vec<Step>,
+        );
+        let rows: Vec<Row> = vec![
+            ("abe", "é", -1..0, "abé", vec![extend(), typed("é")]),
+            ("abe\u{301}", "é", -2..0, "abé", vec![extend(), typed("é")]),
+            ("ab", "x", -2..-1, "xb", vec![left(), extend(), typed("x")]),
+            ("ab", "x", 0..0, "abx", vec![typed("x")]),
+        ];
+        let mut wrong = Vec::new();
+        for (before, input, range, after, steps) in rows {
+            let reset = |cx: &mut VisualTestContext| {
+                editor.update_in(cx, |editor, window, cx| editor.set_text(before, window, cx));
+                select(&editor, before.len(), before.len(), cx);
+            };
+            reset(cx);
+            perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.replay_insert_event(input, Some(range.clone()), window, cx)
+            });
+            cx.run_until_parked();
+            perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+            let recorded = cx.update(|_, cx| recorded(cx));
+            let typed_text = editor.read_with(cx, |e, cx| e.text(cx));
+            reset(cx);
+            play(recorded.clone(), cx);
+            let played = editor.read_with(cx, |e, cx| e.text(cx));
+            if typed_text != after || played != after || recorded != steps {
+                wrong.push(format!(
+                    "{before:?} {range:?}: typed {typed_text:?}, played {played:?}, \
+                     recorded {recorded:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

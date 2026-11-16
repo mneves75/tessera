@@ -65,7 +65,14 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     one character at a time, so the EOL rule makes it one `SCI_NEWLINE`;
   - the pane editors' `InputHandled`, for typed text. Text still being composed is not recorded,
     only the committed text, as Scintilla drops tentative input (`S/Editor.cxx:2179-2182`; test
-    `marked_text_is_not_recorded`).
+    `marked_text_is_not_recorded`). An input that replaces text near the caret (press and hold,
+    an accessibility completion) carries a range relative to the caret
+    (`editor/src/input.rs:2885-2920`). It records the macroable steps that select that range,
+    `CHARLEFT` or `CHARRIGHT` to its end and `CHARLEFTEXTEND` over it, before its
+    `REPLACESEL`. The counts are in Zed's steps (grapheme clusters), so Tessera replays its own
+    recording onto the same text. Notepad++ would count characters there, the `CHARLEFT`
+    difference below. A commit's range is the composition, which was never recorded, so a commit
+    records its text alone (test `replacement_input_replays_the_same_text`).
 - Cut, Copy, Paste and Move Line Up/Down record the Scintilla messages Notepad++ sends for them,
   with the editor focused (`npp_core::macros::command_messages`; `NppCommands.cpp:495-660,
   2149-2155`). Test `recording_matches_fixture`.
