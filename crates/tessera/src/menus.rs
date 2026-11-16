@@ -134,10 +134,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
         "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
         "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
-        "IDM_EDIT_MULTISELECTALL" => plain(Box::new(editor_actions::SelectAllMatches)),
-        "IDM_EDIT_MULTISELECTNEXT" => plain(Box::new(editor_actions::SelectNext {
-            replace_newest: false,
-        })),
         "IDM_EDIT_MULTISELECTUNDO" => plain(Box::new(editor_actions::UndoSelection)),
         "IDM_EDIT_MULTISELECTSSKIP" => plain(Box::new(editor_actions::SelectNext {
             replace_newest: true,
@@ -187,6 +183,19 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
 #[cfg(test)]
 pub(crate) fn zed_performs(name: &str) -> bool {
     zed_action(name).is_some()
+}
+
+/// The action the menu item of `name` carries, as `menu_items` builds it.
+#[cfg(test)]
+pub(crate) fn menu_action(name: &str) -> Box<dyn Action> {
+    let (_, _, id) = npp_core::menu::commands()
+        .into_iter()
+        .find(|(_, _, id)| id.name == name)
+        .expect("a menu command");
+    match zed_action(name) {
+        Some((action, _)) => action,
+        None => Box::new(NppCommand { id }),
+    }
 }
 
 /// Notepad++ languages that one of Zed's built-in grammars covers, by Zed's language name.

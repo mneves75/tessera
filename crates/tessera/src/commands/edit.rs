@@ -60,9 +60,11 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_SENTENCECASE_BLEND",
     "IDM_EDIT_RANDOMCASE",
     "IDM_EDIT_REDACT_SELECTION",
+    "IDM_EDIT_MULTISELECTALL",
     "IDM_EDIT_MULTISELECTALLMATCHCASE",
     "IDM_EDIT_MULTISELECTALLWHOLEWORD",
     "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTNEXT",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
     "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
@@ -635,9 +637,11 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_SENTENCECASE_FORCE" => convert_case(doc, Case::SentenceForce),
         "IDM_EDIT_SENTENCECASE_BLEND" => convert_case(doc, Case::SentenceBlend),
         "IDM_EDIT_RANDOMCASE" => convert_case(doc, Case::Random),
+        "IDM_EDIT_MULTISELECTALL" => multi_select(doc, false, false, true),
         "IDM_EDIT_MULTISELECTALLMATCHCASE" => multi_select(doc, true, false, true),
         "IDM_EDIT_MULTISELECTALLWHOLEWORD" => multi_select(doc, false, true, true),
         "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD" => multi_select(doc, true, true, true),
+        "IDM_EDIT_MULTISELECTNEXT" => multi_select(doc, false, false, false),
         "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => multi_select(doc, true, false, false),
         "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
         "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
@@ -714,7 +718,7 @@ fn find_text(
     })
 }
 
-/// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2329, 2353):
+/// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2328, 2352):
 /// `SCI_MULTIPLESELECTADDEACH` / `ADDNEXT` (`Editor::MultipleSelectAdd`,
 /// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags. A caret
 /// selects its word first; Add Each then goes on, Add Next stops there.
@@ -2510,6 +2514,51 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         check(MULTI_SELECT_CASES, cx).await;
+    }
+
+    /// Clicks the menu item of `idm`: dispatches the action `menus.rs` gives it.
+    fn click(idm: &str, cx: &mut VisualTestContext) {
+        let action = crate::menus::menu_action(idm);
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        cx.run_until_parked();
+    }
+
+    /// The "Ignore Case & Whole Word" items search with flags 0 (NppCommands.cpp:2333, 2357),
+    /// despite their label: `FindText` matches substrings (Editor.cxx:740-792) and folds with
+    /// Scintilla's Unicode folder (CaseFolder.cxx:54, CaseConvert.cxx). All selects the word at a
+    /// caret first (expandWordSelection, NppCommands.cpp:2341); Next from a caret only selects
+    /// its word (Editor.cxx:741-745). Each case: command, presses, before, text after typing Q.
+    #[gpui::test]
+    async fn multi_select_ignore_case_matches_folded_substrings(cx: &mut gpui::TestAppContext) {
+        const CASES: &[(&str, usize, &str, &str)] = &[
+            ("IDM_EDIT_MULTISELECTALL", 1, "«éˇ» É é", "Q Q Q"),
+            ("IDM_EDIT_MULTISELECTALL", 1, "«ÄBˇ» äb äbc", "Q Q Qc"),
+            ("IDM_EDIT_MULTISELECTNEXT", 1, "«ÄBˇ» äb äbc", "Q Q äbc"),
+            (
+                "IDM_EDIT_MULTISELECTALL",
+                1,
+                "aˇb AB abc xab\né É é\nab\n",
+                "Q Q Qc xQ\né É é\nQ\n",
+            ),
+            (
+                "IDM_EDIT_MULTISELECTNEXT",
+                3,
+                "caˇt Cat catalog concat",
+                "Q Q Qalog concat",
+            ),
+        ];
+        let (window, _, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (idm, presses, before, after) in CASES {
+            set_marked(&editor, before, cx);
+            for _ in 0..*presses {
+                click(idm, cx);
+            }
+            editor.update_in(cx, |editor, window, cx| editor.insert("Q", window, cx));
+            cx.run_until_parked();
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, *after, "{idm} ×{presses} on {before:?}");
+        }
     }
 
     /// A temporary folder holding a.txt and b.txt, both opened after the untitled editor;

@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 51, SMALL 94, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 49, SMALL 96, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
 
 ## ZED
 
@@ -27,8 +27,6 @@ Counts: ZED 51, SMALL 94, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Copy to Clipboard | Copy Current Filename | `IDM_EDIT_FILENAMETOCLIP` | ZED | `editor::CopyFileName` | NppCommands.cpp:1512 | untitled tab: Zed copies nothing, Notepad++ copies the tab name |
 | Edit › Auto-Completion | Word Completion | `IDM_EDIT_AUTOCOMPLETE_CURRENTFILE` | ZED | `editor::ShowWordCompletions` | NppCommands.cpp:3878 | Zed's word list and fuzzy ranking differ from Notepad++'s prefix list |
 | Edit › On Selection | Open File | `IDM_EDIT_OPENSELECTEDFILETOEDIT` | ZED | `editor::OpenSelectedFilename` | NppCommands.cpp:762 | Zed resolves the path under the caret against the project; Notepad++ needs one selection and resolves against the file's folder, warning when missing |
-| Edit › Multi-select All | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTALL` | ZED | `editor::SelectAllMatches` | NppCommands.cpp:2328 | case folding is ASCII only; from a caret Zed matches whole words, Notepad++ substrings |
-| Edit › Multi-select Next | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTNEXT` | ZED | `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2352 | same flag differences as Multi-select All |
 | Edit | Undo the Latest Added Multi-Select | `IDM_EDIT_MULTISELECTUNDO` | ZED | `editor::UndoSelection` | NppCommands.cpp:2367 | Zed restores the previous selection set, whatever changed it; Notepad++ drops the newest selection |
 | Edit | Skip Current & Go to Next Multi-select | `IDM_EDIT_MULTISELECTSSKIP` | ZED | `editor::SelectNext { replace_newest: true }` | NppCommands.cpp:2375 | — |
 | Edit › Read-Only in Tessera | Read-Only on Current Document | `IDM_EDIT_TOGGLEREADONLY` | ZED | `workspace::ToggleReadOnlyFile` (handled by Editor::toggle_read_only) | NppCommands.cpp:2282 | a file the OS marks read-only stays read-only (`Capability::ReadOnly`) |
@@ -123,9 +121,11 @@ Counts: ZED 51, SMALL 94, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › On Selection | Open Containing Folder in Explorer | `IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER` | SMALL | resolve the selected path like Notepad++, then `cx.reveal_path` | NppCommands.cpp:761 | — |
 | Edit › On Selection | Redact Selection █ (Shift: ●) | `IDM_EDIT_REDACT_SELECTION` | SMALL | replace every char of each selection with █ (● with Shift), one transaction | NppCommands.cpp:711 | — |
 | Edit › On Selection | Search on Internet | `IDM_EDIT_SEARCHONINTERNET` | SMALL | `cx.open_url` with the engine URL and the URL-encoded selection (user-requested network) | NppCommands.cpp:845 | — |
+| Edit › Multi-select All | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTALL` | SMALL | Tessera's `multi_select` with search flags 0 (commands/edit.rs): substrings, folded as Scintilla folds (Editor.cxx:740, CaseConvert.cxx) | NppCommands.cpp:2328 | — |
 | Edit › Multi-select All | Match Case Only | `IDM_EDIT_MULTISELECTALLMATCHCASE` | SMALL | `SearchableItem::set_select_search_options(case_sensitive)` then `editor::SelectAllMatches` | NppCommands.cpp:2329 | — |
 | Edit › Multi-select All | Match Whole Word Only | `IDM_EDIT_MULTISELECTALLWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2330 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select All | Match Case & Whole Word | `IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2331 | — |
+| Edit › Multi-select Next | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTNEXT` | SMALL | same as Multi-select All, adding one match | NppCommands.cpp:2352 | — |
 | Edit › Multi-select Next | Match Case Only | `IDM_EDIT_MULTISELECTNEXTMATCHCASE` | SMALL | set options, then `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2353 | — |
 | Edit › Multi-select Next | Match Whole Word Only | `IDM_EDIT_MULTISELECTNEXTWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2354 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select Next | Match Case & Whole Word | `IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2355 | — |

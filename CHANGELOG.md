@@ -7,7 +7,7 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 ## 0.4.0 — unreleased
 
 The first command wave (C1 of the full-coverage plan): 191 of Notepad++'s 480 menu commands are
-performed, up from 46; 77 run a Zed action whose behavior matches and 114 are Tessera code that
+performed, up from 46; 75 run a Zed action whose behavior matches and 116 are Tessera code that
 follows Notepad++'s source line by line. The rest stay visible and disabled, each assigned to its
 milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) and counted in
 [docs/spec/command-coverage.md](docs/spec/command-coverage.md).
