@@ -581,6 +581,99 @@ mod tests {
     }
 
     /// docs/spec/command-coverage.md is this table; `TESSERA_UPDATE_COVERAGE=1` rewrites it.
+    /// Why a command is still missing: its class in the command-wave map, the M5 ticket that
+    /// takes it, or the reason the M5 plan records for leaving it (plan, Findings 1).
+    fn missing_reason(name: &str) -> Option<String> {
+        // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
+        const M5: &[(&str, &str)] = &[
+            ("IDM_EDIT_BEGINENDSELECT", "M5 ticket 6"),
+            ("IDM_EDIT_COLUMNMODETIP", "M5 ticket 6"),
+            ("IDM_WINDOW_MRU_FIRST", "M5 ticket 6"),
+            ("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", "M5 ticket 7 (trust)"),
+            ("IDM_MACRO_", "M5 ticket 8 (macros)"),
+            ("IDM_EXECUTE", "M5 ticket 9 (Run dialog)"),
+            ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
+            ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
+            ("IDM_VIEW_IN_EDGE", "M5 ticket 9 (Run)"),
+            (
+                "IDM_SETTING_SHORTCUT_MAPPER",
+                "M5 ticket 10 (Shortcut Mapper)",
+            ),
+            ("IDM_TOOL_", "M5 ticket 11 (hashing)"),
+            ("IDM_EDIT_SORTLINES_", "M5 ticket 12 (sorts)"),
+            ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
+            ("IDM_VIEW_ALWAYSONTOP", "M5 ticket 13"),
+            ("IDM_VIEW_POSTIT", "M5 ticket 13"),
+            ("IDM_VIEW_DISTRACTIONFREE", "M5 ticket 13"),
+            ("IDM_VIEW_HIDELINES", "M5 ticket 13"),
+            ("IDM_VIEW_SUMMARY", "M5 ticket 13"),
+            ("IDM_DEBUGINFO", "M5 ticket 13"),
+            ("IDM_CMDLINEARGUMENTS", "M5 ticket 13"),
+            ("IDM_EDIT_AUTOCOMPLETE_PATH", "M5 ticket 13"),
+            ("IDM_FILE_PRINT", "M5 ticket 13"),
+            ("IDM_VIEW_EOL", "M5 ticket 14"),
+            ("IDM_VIEW_ALL_CHARACTERS", "M5 ticket 14"),
+            // Plan, Findings 1: the 13 rows left without vendoring a Zed crate.
+            (
+                "IDM_VIEW_TAB_COLOUR_",
+                "Tab colours need a tint hook in Zed's tab bar (vendoring `workspace`)",
+            ),
+            (
+                "IDM_VIEW_NPC",
+                "Zed always draws invisibles its own way (vendoring `editor`)",
+            ),
+            (
+                "IDM_VIEW_WRAP_SYMBOL",
+                "Zed draws no wrap symbol (vendoring `editor`)",
+            ),
+            ("IDM_EDIT_RTL", "Right-to-left needs GPUI text layout"),
+            ("IDM_EDIT_LTR", "Right-to-left needs GPUI text layout"),
+            (
+                "IDM_VIEW_GOTO_NEW_INSTANCE",
+                "New Instance follows M2's multi-instance rules",
+            ),
+            (
+                "IDM_VIEW_LOAD_IN_NEW_INSTANCE",
+                "New Instance follows M2's multi-instance rules",
+            ),
+        ];
+        // The longest prefix wins, so IDM_EXECUTE_VALIDATE_… is not IDM_EXECUTE's.
+        if let Some((_, reason)) = M5
+            .iter()
+            .filter(|(prefix, _)| name.starts_with(prefix))
+            .max_by_key(|(prefix, _)| prefix.len())
+        {
+            return Some((*reason).to_string());
+        }
+        let map = include_str!("../../../docs/specs/command-wave/map.md");
+        let row = map
+            .lines()
+            .find(|line| line.contains(&format!("| `{name}` |")))?;
+        let cells: Vec<&str> = row.split(" | ").collect();
+        match cells.get(3)?.trim() {
+            "WINDOWS" => {
+                let how = cells.get(4)?.trim();
+                Some(format!(
+                    "Windows: {}",
+                    how.strip_prefix("disable with reason: ").unwrap_or(how)
+                ))
+            }
+            class => Some(class.strip_prefix("MILESTONE ")?.to_string()),
+        }
+    }
+
+    /// Every command shown disabled says why (plan, Objective: no "missing" row without a reason).
+    #[test]
+    fn every_missing_row_has_a_reason() {
+        let unexplained: Vec<_> = npp_core::menu::commands()
+            .into_iter()
+            .filter(|(_, _, id)| coverage(*id) == Coverage::Missing)
+            .map(|(_, _, id)| id.name)
+            .filter(|name| missing_reason(name).is_none())
+            .collect();
+        assert!(unexplained.is_empty(), "no reason for {unexplained:?}");
+    }
+
     #[test]
     fn coverage_doc_is_current() {
         let commands = npp_core::menu::commands();
@@ -597,7 +690,8 @@ mod tests {
              rewrites it) from Notepad++ v8.9.9's main menu (`npp_core::menu`) and Tessera's command \
              map (`crates/tessera/src/menus.rs`). Do not edit.\n\n\
              Performed: {} of {} commands ({zed} by a Zed action, {tessera} by Tessera). The others \
-             are shown disabled.\n\n\
+             are shown disabled, each with the milestone or ticket that takes it, or why it is \
+             left.\n\n\
              | Menu | Command | Id | Value | Status |\n|---|---|---|---|---|\n",
             zed + tessera,
             commands.len(),
@@ -606,7 +700,9 @@ mod tests {
             let status = match coverage(*id) {
                 Coverage::Zed => "Zed",
                 Coverage::Tessera => "Tessera",
-                Coverage::Missing => "missing",
+                Coverage::Missing => {
+                    &format!("missing: {}", missing_reason(id.name).unwrap_or_default())
+                }
             };
             let menu = path
                 .iter()
