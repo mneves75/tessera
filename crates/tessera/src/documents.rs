@@ -1303,28 +1303,13 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// The file a claimed path names. A dangling link names the file its chain points to: a write
-/// that creates that file would make the claimed name show bytes its document never wrote.
-/// `None` (a link loop, a folder without permission) leaves only the claim's own spelling.
-fn claim_id(claim: &Path) -> Option<FileId> {
-    let mut place = claim.to_path_buf();
-    for _ in 0..32 {
-        if let Some(id) = FileId::of(&place) {
-            return Some(id);
-        }
-        let link = std::fs::read_link(&place).ok()?;
-        place = place.parent()?.join(link);
-    }
-    None
-}
-
 /// Whether a write of `target` (spelled `path`) touches a claim on `claim`: the target is, or is a
 /// folder holding, the file the claim's name resolves to now or the one it `remembered`, or it is
 /// the claim's name as written.
 fn touches(target: &FileId, path: &Path, claim: &Path, remembered: Option<&FileId>) -> bool {
     let covers = |file: &FileId| target.is(file) || target.holds(file);
     claim == path
-        || claim_id(claim).is_some_and(|now| covers(&now))
+        || FileId::of(claim).is_some_and(|now| covers(&now))
         || remembered.is_some_and(covers)
 }
 

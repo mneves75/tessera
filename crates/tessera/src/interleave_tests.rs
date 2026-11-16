@@ -2006,10 +2006,10 @@ async fn m1i_deleted_unicode_and_parent_aliases_stay_claimed(cx: &mut TestAppCon
     }
 }
 
-/// Review of 076f689, P2, and of b39216d, P1 and P2: an open file that no longer resolves (here
-/// a dangling link) is one claim, not a lock on every other file. Its own name and the file its
-/// link points to stay claimed, in the claim table and in `open_elsewhere` alike; an unresolvable
-/// target is refused to everyone, its owner included.
+/// Review of 076f689, P2, and of b39216d, P2: an open file that no longer resolves (here a
+/// dangling link) is one claim, not a lock on every other file. Its own name stays claimed, in the
+/// claim table and in `open_elsewhere` alike, and an unresolvable target is refused to everyone,
+/// its owner included. The link's destination is not claimed (ADR 0018, limit 1).
 #[gpui::test]
 async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContext) {
     let (_app_state, _window, project) = window(cx).await;
@@ -2024,7 +2024,6 @@ async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContex
     let documents = registry(cx);
     let (a_id, b_id) = (a.entity_id(), b.entity_id());
     std::fs::remove_file(&a_path).expect("delete");
-    let destination = dir.join("destination.txt");
     std::os::unix::fs::symlink("destination.txt", &a_path).expect("dangling link");
 
     let c_path = dir.join("c.txt");
@@ -2039,12 +2038,6 @@ async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContex
         "nothing else has it open"
     );
     assert_eq!(
-        documents.claimant(&destination, Some(b_id)).as_deref(),
-        Some(a_path.as_path()),
-        "the link's destination is A's"
-    );
-    assert_eq!(documents.open_elsewhere(b_id, &destination), Some(a_id));
-    assert_eq!(
         documents.claimant(&a_path, Some(a_id)).as_deref(),
         Some(a_path.as_path()),
         "an unresolvable target is refused even to its owner"
@@ -2056,11 +2049,6 @@ async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContex
         .await
         .expect("an unrelated Save As is not blocked by A's dangling name");
     assert_eq!(std::fs::read(&c_path).expect("read"), b"b\n");
-    save_as_path(&project, &b, &destination, cx)
-        .await
-        .await
-        .expect_err("creating A's link destination is refused");
-    assert!(!destination.exists(), "no byte reached A's destination");
 }
 
 /// Remembered place (b): a claim keeps the file its name stood for at Tessera's last read or

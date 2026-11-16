@@ -93,9 +93,49 @@ command is not an implementation of those features.
 BufferWriter returns `(File, opaque guard)`; Zed holds the guard through
 `file_updated` and `did_save`. Dropping it at any point releases only its save id,
 including after a successful writer tail. A load likewise has a unique id and
-blocks every writer until it registers or ends. File identity uses the nearest
-resolvable ancestor when a parent was deleted, NFC normalization, and the volume's
-case-sensitivity probe. Literal path equality is never a fallback.
+blocks every writer until it registers or ends. File identity (`safe_save::FileId`)
+uses the nearest resolvable ancestor when a parent was deleted, NFC normalization,
+and the volume's case-sensitivity probe.
+
+### Claims: what a write is refused on (owner decision, 2026-11-16)
+
+Every claim (an open or loading document's name, a Save As not adopted yet) also
+remembers the file its name stood for when Tessera last read or wrote it: a
+`FileId` taken at the bound read, after each write through the door, and at
+adoption. It is refreshed when a reload or adoption re-reads or rewrites the file,
+and is `None` if the name did not resolve then. Under the door lock, a write is
+refused if its target is any of these:
+
+- (a) the file an open or loading document's name resolves to now;
+- (b) the file that name resolved to when Tessera last read or wrote it (the
+  remembered place);
+- (c) a folder that holds (a) or (b);
+- (d) the literal name itself.
+
+A target that cannot be resolved is refused to everyone, its owner included. A
+remembered id matches by place, or by inode while that inode still exists
+(`FileId::is`). A save swaps a new inode in, so (b) follows Tessera's own last
+write, not the file first opened. Folder containment (c) is checked along the
+remembered location, so a remembered file another program moved into a different
+folder is matched as that file, not by the folder now holding it.
+
+Tessera does not follow dangling links to guess where a name would lead. Doing so
+gave a partial link-chaser with known holes (a dangling parent folder, a 32-link
+chain).
+
+Limits:
+
+1. Another program can still redirect a document's name, after Tessera's read, to a
+   file Tessera then writes for another document (for example a dangling link to a
+   file a Save As creates). The document's view never changes, and its next save
+   refuses because its binding no longer matches.
+2. Another program can retarget a link between the claim check and the write. The
+   door lock serializes only Tessera's own operations.
+
+Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
+and `open_elsewhere` (Save As's "The file is already opened.") apply the same
+rule. A new operation that changes a user file takes a claim the same way: a
+remembered `FileId` taken under the door lock when it reads or writes.
 
 Archive extraction remains refused even inside the allowed roots: a streaming unpack
 can encounter a document opened after the initial check, and individual entries do

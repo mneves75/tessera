@@ -293,12 +293,14 @@ and the unlock enumerates the editors again however the command ends, so a split
   is free for another Save As; no permanent reservation remains.
 - Loads also carry unique ids; releasing one removes only that id. A load that fails or builds
   no buffer leaves no claim. A project search reads files and claims nothing.
-- Files compare by identity, taken when compared, since every save swaps in a new inode:
-  device/inode while present (including hard links), otherwise the resolved place, normalized
-  to Unicode NFC and case-folded where the volume ignores case (`_PC_CASE_SENSITIVE`). If the
-  parent was deleted, the nearest existing ancestor is resolved and probed, and the missing
-  suffix is normalized by the same rule. An unresolvable identity refuses conservatively;
-  there is no literal-path fallback.
+- Files compare by identity: device/inode while present (including hard links), otherwise the
+  resolved place, normalized to Unicode NFC and case-folded where the volume ignores case
+  (`_PC_CASE_SENSITIVE`). If the parent was deleted, the nearest existing ancestor is resolved
+  and probed, and the missing suffix is normalized by the same rule. A write is refused on the
+  file a claim's name resolves to now, on the file it resolved to at Tessera's last read or
+  write (the remembered place), on a folder holding either, and on the literal name. A target
+  that cannot be resolved is refused to everyone. The rule and its limits are in ADR 0018,
+  "Claims".
 - The document takes the path when Zed gives its buffer the file (`FileHandleChanged`,
   `buffer_store.rs:443`), never from a write. Only the matching save guard releases its claim.
 - Encoding commands run one at a time per document, as Notepad++'s do on its UI thread: a second
