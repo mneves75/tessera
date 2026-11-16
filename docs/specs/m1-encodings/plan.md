@@ -109,3 +109,21 @@ and run beside ticket 1; tickets 5–9 wait for it.
 - No Windows oracle: M1 exits with those ENC-CP-1 rows reported unverified.
 - ENC-EX-6 accepted and documented in chapter 05.
 - Save memory at 200 MB: measured in ticket 10; the `file_content` fallback only on evidence.
+
+## Ticket 1 results (seam probes, df10a81)
+
+- `bom_tagged_text_bypasses_detection`: confirmed. A BOM-led read opens NUL, ESC and a PNG-like
+  prefix as UTF-8 text with `has_bom`; reload through `load_bytes` matches; the save reaches
+  `Fs::write` with the BOM. Without the BOM the same bytes are refused as binary.
+- `noop_replace_dirties_undo_cleans`: confirmed, with a limit. `forget_transaction` removes the
+  marker from undo but does not empty undo; a marker that overlaps an earlier edit leaves that
+  edit's undo a no-op. Ticket 8 must find (and probe first) a way to empty undo, and the marker
+  must never overlap an earlier transaction's range.
+- `path_prompts_reach_tessera`: confirmed, with limits. The callback runs inside Zed's pane
+  update, so it must defer reading the active item to the next turn. Save As writes through
+  `Fs::save` without the BOM tag, so "a tagged write without a claim is refused" does not cover
+  it: Save As is identified by the path claimed in the callback, and an unclaimed untagged
+  `Fs::save` of a document is refused. Symlinked paths reach `Fs::save` unresolved.
+- `set_title_names_the_tab`: refuted in part. The tab shows the file name after Save As without a
+  re-set; `title()` and the suggested file name keep "new 1", so the re-set on
+  `FileHandleChanged` stays, for `title()` readers.
