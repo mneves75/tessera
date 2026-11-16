@@ -322,6 +322,50 @@ pub fn shell_script(line: &str, env: impl Fn(&str) -> Option<String>, values: &V
     Script { text, env }
 }
 
+/// How Tessera carries out a Run command where Notepad++ calls `ShellExecute(…, "open", …)`
+/// (`RunDlg.cpp:238`; ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// A URL or an existing path, opened and never executed; the arguments are not passed.
+    Open(String),
+    /// A program only Windows has: reported, not run.
+    WindowsOnly(String),
+    /// Anything else: the whole line runs as a [`shell_script`].
+    Shell,
+}
+
+/// Classifies the expanded program ([`expand_command`]); `exists` tells whether a path exists.
+pub fn launch(program: &str, exists: impl Fn(&str) -> bool) -> Launch {
+    let target: String = program.chars().filter(|&c| c != '"').collect();
+    // A scheme of two or more characters, so a drive letter (`C:\x.exe`) is not a URL.
+    let url = target.split_once(':').is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        scheme.len() >= 2
+            && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if url {
+        return Launch::Open(target);
+    }
+    let name = target
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "cmd" | "cmd.exe" | "powershell" | "powershell.exe"
+    ) || name.ends_with(".exe")
+        || name.ends_with(".bat")
+    {
+        return Launch::WindowsOnly(target);
+    }
+    if exists(&target) {
+        return Launch::Open(target);
+    }
+    Launch::Shell
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +613,38 @@ mod tests {
                 ("NPP_CURRENT_WORD".to_string(), "$(FILE_NAME)".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn launch_opens_urls_and_paths_and_refuses_windows_programs() {
+        let exists = |path: &str| path == "/Applications/Tessera.app" || path == "/tmp/a b.txt";
+        let open = |t: &str| Launch::Open(t.to_string());
+        let windows = |t: &str| Launch::WindowsOnly(t.to_string());
+        // The shipped commands (NppConstants.h:447-449).
+        assert_eq!(
+            launch("https://www.php.net/hello", exists),
+            open("https://www.php.net/hello")
+        );
+        assert_eq!(
+            launch("/Applications/Tessera.app", exists),
+            open("/Applications/Tessera.app")
+        );
+        assert_eq!(launch("mailto:a@b.c", exists), open("mailto:a@b.c"));
+        assert_eq!(launch("\"/tmp/a b.txt\"", exists), open("/tmp/a b.txt"));
+        // A URL is opened even when it names an .exe.
+        assert_eq!(
+            launch("https://x.org/setup.exe", exists),
+            open("https://x.org/setup.exe")
+        );
+        assert_eq!(launch("cmd", exists), windows("cmd"));
+        assert_eq!(launch("PowerShell.EXE", exists), windows("PowerShell.EXE"));
+        assert_eq!(
+            launch("\"C:\\Tools\\x.exe\"", exists),
+            windows("C:\\Tools\\x.exe")
+        );
+        assert_eq!(launch("C:\\run.bat", exists), windows("C:\\run.bat"));
+        assert_eq!(launch("wc", exists), Launch::Shell);
+        assert_eq!(launch("/tmp/missing.txt", exists), Launch::Shell);
+        assert_eq!(launch("1a:b", exists), Launch::Shell);
     }
 }

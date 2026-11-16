@@ -131,9 +131,12 @@ Tessera (ADR 0018):
 
 - Steps 1 and 3 as above. Step 2 expands `%NAME%` from Tessera's environment, so a Windows command
   that uses `%USERPROFILE%` fails visibly rather than silently.
-- A program that is a URL (`scheme:` with a scheme of letters, digits, `+`, `-`, `.`) or an
-  existing document path is opened with `NSWorkspace` (`open`), never run. Test
-  `url_opens_not_executes`.
+- The expanded program, with its double quotes removed, is classified in this order
+  (`npp_core::run::launch`, test `launch_opens_urls_and_paths_and_refuses_windows_programs`): a
+  URL (`scheme:` with a scheme of two or more letters, digits, `+`, `-`, `.`, starting with a
+  letter, so `C:\x.exe` is not one) is opened; a Windows-only program (below) is refused; an
+  existing path is opened; anything else runs. Opening uses `NSWorkspace` (`open`), never runs,
+  and passes no arguments. Test `url_opens_not_executes`.
 - Anything else runs as `/bin/zsh -f -c <script>`, where the script is the command line with each
   variable replaced by `"${NPP_<NAME>}"` and the value passed in the child's environment, so a file
   name or `CURRENT_WORD` holding `;`, `$( )` or quotes is data, never shell text. A defined
@@ -144,9 +147,10 @@ Tessera (ADR 0018):
   values, each of which keeps its own cut. Tests `shell_script_passes_values_as_environment`
   (`npp_core::run`), `hostile_file_name_runs_nothing_extra`; `variables_expand_as_rundlg` checks
   the values.
-- `NPP_DIRECTORY` and `NPP_FULL_FILE_PATH` are the app bundle's folder and `Tessera.app`, so the
-  shipped "Open selected file path in new instance" command (`NppConstants.h:447-449`) opens the
-  file in Tessera.
+- `NPP_DIRECTORY` and `NPP_FULL_FILE_PATH` are the app bundle's folder and `Tessera.app`. Open
+  question (ticket 9): the shipped "Open selected file path in new instance" command
+  (`NppConstants.h:447-449`) is an existing path with arguments, so by the order above it opens
+  Tessera without the file. Passing the arguments needs New Instance's rules, which are M2's.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
   Terminal at the folder instead.
