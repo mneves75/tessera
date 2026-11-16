@@ -162,7 +162,9 @@ Tessera (ADR 0018):
   of `shortcuts.xml` (ticket 4) are its callers.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
-  Terminal at the folder instead.
+  Terminal at the folder instead (`NppCommands.cpp:241-272` run `%COMSPEC%` or PowerShell with
+  `$(CURRENT_DIRECTORY)` as the working folder), or the home folder for an untitled tab. Test
+  `terminal_opens_at_the_document_folder`.
 - Trust is checked first for saved commands (SHORT-TRUST-1). A command typed in the Run dialog is
   not checked: OK reads the box into a `MAX_PATH` buffer, so at most 259 units, and runs it
   (`RunDlg.cpp:394-411`).
