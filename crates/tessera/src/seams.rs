@@ -751,3 +751,38 @@ async fn reload_in_flight_replaces_typed_edit(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// Ticket 8: ENC-MENU-1's "empty undo" (`SCI_EMPTYUNDOBUFFER`) without a Zed patch. Forgetting
+/// every transaction on the undo and redo stacks empties both and leaves the text and the dirty
+/// state as they are; the probe in `noop_replace_dirties_undo_cleans` showed that forgetting only
+/// the marker is not enough.
+#[gpui::test]
+fn forgetting_every_transaction_empties_undo(cx: &mut TestAppContext) {
+    crate::tests::real_app_state(cx);
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        for (at, text) in [(0, "x"), (2, "y"), (5, "z")] {
+            buffer.edit([(at..at, text)], None, cx);
+            buffer.finalize_last_transaction();
+        }
+        buffer.undo(cx);
+        assert!(buffer.peek_redo_stack().is_some());
+        let marker = mark(buffer, cx).expect("marker");
+        assert!(
+            buffer
+                .peek_undo_stack()
+                .is_some_and(|entry| entry.transaction_id() == marker)
+        );
+        while let Some(id) = buffer
+            .peek_undo_stack()
+            .or_else(|| buffer.peek_redo_stack())
+            .map(|entry| entry.transaction_id())
+        {
+            buffer.forget_transaction(id);
+        }
+        assert_eq!(buffer.undo(cx), None, "undo is empty");
+        assert_eq!(buffer.redo(cx), None, "redo is empty");
+        assert_eq!(buffer.text(), "xaybc\n");
+        assert!(buffer.is_dirty(), "the forgotten marker stays applied");
+    });
+}
