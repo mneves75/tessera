@@ -121,7 +121,8 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   only a different existing value; `fontSize` is written unless −1 (0 as `""`); `fontStyle`
   unless −1; the keywords replace the last child's value or become a text child.
 - STYLE-WRITE-2. pugixml's layout (`pugixml.cpp:4018–4451`, `:7906–7932`): the existing
-  declaration with no space before `?>`, one space between attributes, ` />` for an empty
+  declaration with no space before `?>`, or `<?xml version="1.0"?>` when the file has none,
+  names and `xmlns` declarations as written, one space between attributes, ` />` for an empty
   element, `&`, `<` and `"` escaped in attributes (`>` and `'` not), `&`, `<`, `>` in text, a
   control character as two decimal digits (`&#09;`, Notepad++'s change to pugixml), `--` in a
   comment written `- -`. `format_save_file_text` on Windows makes every line end CR LF; Tessera

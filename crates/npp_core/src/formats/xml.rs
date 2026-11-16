@@ -247,7 +247,7 @@ impl Tree {
 
     /// The file `xml_document::save_file(path, "    ", format_indent | format_save_file_text)`
     /// writes on Windows: `node_output` (`pugixml.cpp:4360-4451`), no byte order mark, the
-    /// existing declaration only (`:7921`), and every `\n` written as CR LF by the C runtime's
+    /// existing declaration or `<?xml version="1.0"?>` when there is none (`:7921-7926`), and every `\n` written as CR LF by the C runtime's
     /// text mode (`:7953`, mode `"w"`). Tessera writes the Windows bytes so that Notepad++ and
     /// Tessera produce the same file.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
@@ -255,6 +255,17 @@ impl Tree {
         const INDENTED: u8 = 2;
 
         let mut out = String::new();
+        // `has_declaration` looks before the first element (`pugixml.cpp:4453-4463`); without
+        // one, `save` writes a declaration and a newline first (`:7921-7926`).
+        let declared = self
+            .top
+            .iter()
+            .map(|&i| &self.nodes[i].kind)
+            .take_while(|kind| !matches!(kind, Kind::Element { .. }))
+            .any(|kind| matches!(kind, Kind::Declaration(_)));
+        if !declared {
+            out.push_str("<?xml version=\"1.0\"?>\n");
+        }
         let mut flags = INDENTED;
         let mut depth = 0usize;
         // Each level: the children being written, the next one, and the element that owns them.
@@ -740,7 +751,7 @@ mod tests {
             written(
                 "<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\" xmlns=\"urn:d\"><x:E x:a=\"1\"/></NotepadPlus>"
             ),
-            "<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\" xmlns=\"urn:d\">\r\n    <x:E x:a=\"1\" />\r\n</NotepadPlus>\r\n"
+            "<?xml version=\"1.0\"?>\r\n<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\" xmlns=\"urn:d\">\r\n    <x:E x:a=\"1\" />\r\n</NotepadPlus>\r\n"
         );
         let tree = Tree::parse(b"<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\"/>")
             .expect("parses");
@@ -761,7 +772,7 @@ mod tests {
         // After a text node pugixml writes neither a newline nor an indent (indent_flags = 0).
         assert_eq!(
             written("<R><A>t<B/>u</A></R>"),
-            "<R>\r\n    <A>t<B />u</A>\r\n</R>\r\n"
+            "<?xml version=\"1.0\"?>\r\n<R>\r\n    <A>t<B />u</A>\r\n</R>\r\n"
         );
     }
 

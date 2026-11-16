@@ -829,7 +829,8 @@ fn langs_writer_writes_tab_changes() {
     assert_eq!(
         written,
         concat!(
-            "<NotepadPlus>\r\n    <Languages>\r\n",
+            // `xml_document::save` adds a declaration when there is none (`pugixml.cpp:7921-7926`).
+            "<?xml version=\"1.0\"?>\r\n<NotepadPlus>\r\n    <Languages>\r\n",
             "        <Language name=\"c\" ext=\"c\" tabSettings=\"130\" backspaceUnindent=\"no\" />\r\n",
             "        <Language name=\"python\" tabSettings=\"-1\" backspaceUnindent=\"yes\" />\r\n",
             "    </Languages>\r\n</NotepadPlus>\r\n",
