@@ -54,7 +54,8 @@ pub(crate) fn run(
 
 /// NppCommands.cpp:2568: shows spaces and tabs in every view, or stops showing them. Zed's
 /// `show_whitespaces` is set in the user layer, which Tessera does not read from a file, so the
-/// choice lasts the session (M7 persists it in `config.xml`). Off is Zed's default, `selection`.
+/// choice lasts the session (M7 persists it in `config.xml`). Off hides whitespace entirely, as
+/// `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
 fn toggle_space_and_tab(cx: &mut gpui::App) {
     let shown = AllLanguageSettings::get_global(cx)
         .defaults
@@ -63,7 +64,7 @@ fn toggle_space_and_tab(cx: &mut gpui::App) {
     cx.update_global::<SettingsStore, _>(|store, cx| {
         let mut user = store.raw_user_settings().cloned().unwrap_or_default();
         user.content.project.all_languages.defaults.show_whitespaces = Some(if shown {
-            ShowWhitespaceSetting::Selection
+            ShowWhitespaceSetting::None
         } else {
             ShowWhitespaceSetting::All
         });
@@ -196,8 +197,11 @@ mod tests {
         assert_eq!(shown(cx), ShowWhitespaceSetting::Selection);
         run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
         assert_eq!(shown(cx), ShowWhitespaceSetting::All);
+        // Off is SCWS_INVISIBLE (ScintillaEditView.h:420): no whitespace shown, even selected.
         run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
-        assert_eq!(shown(cx), ShowWhitespaceSetting::Selection);
+        assert_eq!(shown(cx), ShowWhitespaceSetting::None);
+        run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
+        assert_eq!(shown(cx), ShowWhitespaceSetting::All);
     }
 
     /// TabBar.cpp:486: the active tab moves to its group's edge and stays active; a pinned tab
