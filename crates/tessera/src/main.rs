@@ -31,7 +31,8 @@ use workspace::{
 /// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
 /// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
 /// because Tessera does not restore Zed's sessions. The status bar's line ending and encoding are
-/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors.
+/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. The path panels are Tessera's
+/// (`documents::register`), so Save As can claim its path for the document it saves.
 const TESSERA_SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
   "auto_update": false,
@@ -47,6 +48,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "ensure_final_newline_on_save": false,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
+  "use_system_path_prompts": false,
   "on_last_window_closed": "quit_app",
   "auto_install_extensions": {}
 }"#;

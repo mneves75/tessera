@@ -340,8 +340,7 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
-    // Ahead of Zed's own Save, which it lets run when there is nothing to ask (MAC-SAVE-1).
-    workspace.register_action(crate::documents::ask_before_lossy_save);
+    crate::documents::register(workspace);
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
         theme_settings::increase_buffer_font_size(cx);
     });
@@ -405,7 +404,7 @@ pub(crate) fn run(
         return;
     }
     if id.name == "IDM_FILE_OPEN" {
-        open_files(workspace, window, cx);
+        open_files(window, cx);
         return;
     }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
@@ -441,23 +440,16 @@ pub(crate) fn run(
 }
 
 /// File > Open: the chosen files open as tabs in this window, as in Notepad++.
-fn open_files(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-    let paths = workspace.prompt_for_open_path(
-        gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        },
-        project::DirectoryLister::Local(
-            workspace.project().clone(),
-            workspace.app_state().fs.clone(),
-        ),
-        window,
-        cx,
-    );
+fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+    // The native panel, files only (Zed's open prompt, with system prompts off, also offers folders).
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
     cx.spawn_in(window, async move |workspace, cx| {
-        let Some(paths) = paths.await.ok().flatten() else {
+        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());
         };
         workspace

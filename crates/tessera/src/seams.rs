@@ -596,7 +596,9 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
         asked.pane_read_panicked,
         "the pane is leased during the call"
     );
-    assert_eq!(asked.suggested_name.as_deref(), Some("saved text"));
+    // Tessera names the untitled tab "new 1" (`documents::init`), which Zed suggests first, as
+    // Notepad++'s Save As does with its tab name.
+    assert_eq!(asked.suggested_name.as_deref(), Some("new 1"));
     assert_eq!(asked.deferred_active_item, Some(first.item_id()));
 
     let buffer = singleton(&first_editor, cx);
@@ -607,17 +609,19 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
             .expect("a local file")
             .abs_path(cx)
     });
-    // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both through
-    // `Fs::save` with the path the callback returned.
+    // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both with the path
+    // the callback returned. Tessera tags an untitled buffer (`has_bom`, `documents.rs`), so both
+    // reach `Fs::write` BOM-tagged, as an opened document's saves do; this plain `RealFs` writes the
+    // tag as it is.
     let written: Vec<_> = recorder
         .calls()
         .into_iter()
         .filter(|call| matches!(call.door, "save" | "write"))
         .collect();
     let once = Call {
-        door: "save",
+        door: "write",
         path: chosen.clone(),
-        bytes: b"saved text".to_vec(),
+        bytes: b"\xEF\xBB\xBFsaved text".to_vec(),
     };
     assert_eq!(written, [once.clone(), once]);
     assert_eq!(
@@ -626,7 +630,7 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
     );
     assert_eq!(
         std::fs::read(dir.join("real").join("saved.txt")).expect("on disk"),
-        b"saved text"
+        b"\xEF\xBB\xBFsaved text"
     );
 }
 
@@ -690,10 +694,11 @@ async fn set_title_names_the_tab(cx: &mut TestAppContext) {
         .expect("window");
     run_until(cx, |_| chosen.exists());
     save.await.expect("Save As");
+    // Tessera's re-set on `FileHandleChanged` (`documents::init`) names the title too.
     assert_eq!(
         names(cx),
-        ("named.txt".into(), "new 1".into(), "new 1".into()),
-        "after Save As the tab shows the file name; the title stays"
+        ("named.txt".into(), "named.txt".into(), "named.txt".into()),
+        "after Save As the tab, the title and the suggested name are the file's"
     );
 }
 

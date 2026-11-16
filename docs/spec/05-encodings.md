@@ -228,6 +228,18 @@ undo never reaches it; *Encode in* and *Character sets* forget all undo after th
 `convert_dirties_and_empties_undo`, `encode_in_keeps_undo_of_earlier_edits`,
 `character_set_reloads_with_code_page`, `lossy_save_warns` (MAC-SAVE-1).
 
+## Save As and new documents (ENC-SAVEAS-1)
+
+- A new document is `new N`, N the lowest number no untitled tab uses
+  (`FileManager::nextUntitledNewNumber`, `Buffer.cpp:1747-1790`), in the New Document format:
+  UTF-8 without BOM and this system's EOL (`Parameters.h:496-503`). The status bar shows it.
+- Save As writes the document in its own format and keeps it: Tessera's path panel claims the
+  chosen path for the document being saved (`use_system_path_prompts` off; plan, "Save
+  identity"), so two open documents with the same text are never confused. After Save As the tab
+  and the title name the file, and the number is free again.
+- Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
+  `tab_shows_file_name_after_save_as`.
+
 ## Documented exceptions (M1)
 
 - ENC-EX-1 — end of file inside a multibyte character (code-page files): upstream copies the carry

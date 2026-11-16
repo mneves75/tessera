@@ -96,7 +96,13 @@ impl TextId {
 
 /// One adopted document.
 struct Document {
-    path: PathBuf,
+    /// None while the document is untitled.
+    path: Option<PathBuf>,
+    /// "new N" while untitled, once an editor shows it (`Buffer.cpp:1747`).
+    untitled: Option<usize>,
+    /// The path Save As chose for this document, until the save writes it (plan, "Save
+    /// identity"): two documents with the same text are told apart by this claim.
+    save_as: Option<PathBuf>,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
     format: Option<Format>,
     /// The breaks that differ from the EOL mode, each anchored to its `\n`, so edits elsewhere move
@@ -301,7 +307,7 @@ impl Documents {
             .lock()
             .documents
             .values_mut()
-            .find(|document| document.path == path)
+            .find(|document| document.path.as_deref() == Some(path))
             .map(|document| {
                 if let Some(forced) = document.forced.take() {
                     return (forced, None);
@@ -364,13 +370,25 @@ impl Documents {
 
     /// The bytes a save writes to `path`. A BOM-tagged save is a document's: its text is matched
     /// to a snapshot and written in that document's format. An untagged one is written as it is,
-    /// unless a document claims the path.
+    /// unless a document claims the path. Save As claims its path for one document, which takes
+    /// the path once written.
     pub fn outgoing(&self, path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, Refusal> {
         let mut state = self.lock();
+        let saving_as = state
+            .documents
+            .values()
+            .any(|document| document.save_as.as_deref() == Some(path));
         let mut claims = state
             .documents
             .values_mut()
-            .filter(|document| document.path == path)
+            .filter(|document| {
+                let claimed = if saving_as {
+                    &document.save_as
+                } else {
+                    &document.path
+                };
+                claimed.as_deref() == Some(path)
+            })
             .peekable();
         let Some(tagged) = bytes.strip_prefix(BOM) else {
             return match claims.peek() {
@@ -411,6 +429,10 @@ impl Documents {
                 ));
             }
             document.written = Some((TextId::of_bytes(&encoded), format));
+            if document.save_as.take().is_some() {
+                document.path = Some(path.to_path_buf());
+                document.untitled = None;
+            }
             return Ok(encoded);
         }
         Err(Refusal::Unmatched(path.to_path_buf()))
@@ -462,7 +484,9 @@ impl Documents {
         state.documents.insert(
             buffer.entity_id(),
             Document {
-                path,
+                path: Some(path),
+                untitled: None,
+                save_as: None,
                 format,
                 exceptions,
                 read_only,
@@ -501,6 +525,70 @@ impl Documents {
 
     fn released(&self, buffer: EntityId) {
         self.lock().documents.remove(&buffer);
+    }
+
+    /// A buffer with no file is a new document in the New Document format: UTF-8 without BOM
+    /// and this system's EOL (`Parameters.h:496-503`, ENC-EOL-1). Its saves are BOM-tagged, as an
+    /// opened document's are, so each one is matched and written in its format.
+    fn register_untitled(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        if buffer.read(cx).file().is_some() {
+            return;
+        }
+        let snapshot = buffer.read(cx).text_snapshot();
+        let mut state = self.lock();
+        if state.documents.contains_key(&buffer.entity_id()) {
+            return;
+        }
+        state.documents.insert(
+            buffer.entity_id(),
+            Document {
+                path: None,
+                untitled: None,
+                save_as: None,
+                format: Some(Format {
+                    mode: UniMode::Utf8NoBom,
+                    code_page: None,
+                    eol: None,
+                    exceptions: Vec::new(),
+                }),
+                exceptions: Vec::new(),
+                read_only: None,
+                base: (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
+                snapshots: VecDeque::from([snapshot]),
+                written: None,
+                conversions: Vec::new(),
+                forced: None,
+                lossy_confirmed: None,
+            },
+        );
+        drop(state);
+        buffer.update(cx, |buffer, _| buffer.set_has_bom(true));
+    }
+
+    /// "new N" for an untitled document an editor shows; the number is taken on first call.
+    fn untitled_title(&self, buffer: &Entity<Buffer>, cx: &mut App) -> Option<String> {
+        self.register_untitled(buffer, cx);
+        let mut state = self.lock();
+        let used: Vec<usize> = state
+            .documents
+            .values()
+            .filter_map(|document| document.untitled)
+            .collect();
+        let document = state.documents.get_mut(&buffer.entity_id())?;
+        if document.path.is_some() {
+            return None;
+        }
+        let number = *document
+            .untitled
+            .get_or_insert_with(|| doc::next_untitled_number(&used));
+        Some(format!("new {number}"))
+    }
+
+    /// Save As chose `path` for `buffer`'s document.
+    fn claim_save_as(&self, buffer: EntityId, path: PathBuf) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer) {
+            document.save_as = Some(path);
+        }
     }
 
     /// The status bar's view of a buffer: the read-only reason, the encoding name and the EOL.
@@ -830,6 +918,37 @@ impl Global for GlobalDocuments {}
 /// Every buffer a project adds adopts its read, and keeps its snapshots while it lives.
 pub fn init(documents: Arc<Documents>, cx: &mut App) {
     cx.set_global(GlobalDocuments(documents.clone()));
+    let titles = documents.clone();
+    cx.observe_new(move |editor: &mut Editor, _, cx: &mut Context<Editor>| {
+        let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+            return;
+        };
+        let Some(title) = titles.untitled_title(&buffer, cx) else {
+            return;
+        };
+        editor
+            .buffer()
+            .update(cx, |multi_buffer, cx| multi_buffer.set_title(title, cx));
+        // A set title outranks the file name and cannot be cleared (`multi_buffer.rs:2199`,
+        // `2257`), so Save As sets the file name in its place.
+        cx.subscribe(&buffer, |editor, buffer, event: &BufferEvent, cx| {
+            let BufferEvent::FileHandleChanged = event else {
+                return;
+            };
+            let Some(name) = buffer
+                .read(cx)
+                .file()
+                .map(|file| file.file_name(cx).to_string())
+            else {
+                return;
+            };
+            editor
+                .buffer()
+                .update(cx, |multi_buffer, cx| multi_buffer.set_title(name, cx));
+        })
+        .detach();
+    })
+    .detach();
     cx.observe_new(
         move |_: &mut BufferStore, _, cx: &mut Context<BufferStore>| {
             let documents = documents.clone();
@@ -838,6 +957,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                     return;
                 };
                 documents.adopt(buffer, cx);
+                documents.register_untitled(buffer, cx);
                 let on_event = documents.clone();
                 cx.subscribe(
                     buffer,
@@ -986,9 +1106,70 @@ pub fn run_encoding(
         .detach_and_prompt_err("Failed to change the encoding", window, cx, |_, _, _| None);
 }
 
+/// The document side of a workspace: Save's MAC-SAVE-1 question, and the native path panels
+/// with `use_system_path_prompts` off, so Save As can claim the path it chose for its document
+/// (plan, "Save identity").
+pub fn register(workspace: &mut Workspace) {
+    // Ahead of Zed's own Save, which it lets run when there is nothing to ask.
+    workspace.register_action(ask_before_lossy_save);
+    workspace.set_prompt_for_new_path(Box::new(|_, _, suggested_name, window, cx| {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        cx.spawn_in(window, async move |workspace, cx| {
+            // This runs inside the pane's update that activated the item it saves, so the pane
+            // and the item are read once that update has returned (plan, ticket 1 results).
+            let Ok((buffer, chosen)) = workspace.read_with(cx, |workspace, cx| {
+                let buffer = workspace
+                    .active_item_as::<Editor>(cx)
+                    .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+                let directory = workspace
+                    .most_recent_active_path(cx)
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                    .or_else(std::env::home_dir)
+                    .unwrap_or_default();
+                (
+                    buffer,
+                    cx.prompt_for_new_path(&directory, suggested_name.as_deref()),
+                )
+            }) else {
+                return;
+            };
+            let path = chosen.await.ok().and_then(Result::ok).flatten();
+            if let (Some(buffer), Some(path)) = (&buffer, &path)
+                && let Some(documents) = cx.update(|_, cx| global(cx)).ok().flatten()
+            {
+                documents.claim_save_as(buffer.entity_id(), path.clone());
+            }
+            answer.send(path.map(|path| vec![path])).ok();
+        })
+        .detach();
+        answered
+    }));
+    workspace.set_prompt_for_open_path(Box::new(|_, _, _, cx| {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: None,
+        });
+        let (answer, answered) = futures::channel::oneshot::channel();
+        cx.background_spawn(async move {
+            answer
+                .send(chosen.await.ok().and_then(Result::ok).flatten())
+                .ok();
+        })
+        .detach();
+        answered
+    }));
+}
+
+fn global(cx: &App) -> Option<Arc<Documents>> {
+    cx.try_global::<GlobalDocuments>()
+        .map(|global| global.0.clone())
+}
+
 /// MAC-SAVE-1: before Save writes text its code page cannot hold, ask. Registered ahead of Zed's
 /// own Save, which runs when there is nothing to ask.
-pub fn ask_before_lossy_save(
+fn ask_before_lossy_save(
     workspace: &mut Workspace,
     save: &workspace::Save,
     window: &mut Window,
@@ -1871,6 +2052,184 @@ mod tests {
             .await;
         assert!(refused.is_err(), "an unconfirmed lossy save is refused");
         assert_eq!(std::fs::read(&path).expect("read"), expected);
+    }
+
+    /// A window opened on `paths` (none: one untitled document), its workspace once every path
+    /// shows as an item.
+    async fn window_on(
+        paths: Vec<PathBuf>,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
+        let items = paths.len().max(1);
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        run_until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == items)
+        });
+        (window, workspace)
+    }
+
+    /// The editor of the active pane's item `index`.
+    fn editor_at(
+        index: usize,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> Entity<Editor> {
+        workspace
+            .read_with(cx, |workspace, cx| {
+                workspace
+                    .active_pane()
+                    .read(cx)
+                    .items()
+                    .nth(index)?
+                    .act_as::<Editor>(cx)
+            })
+            .expect("an editor")
+    }
+
+    /// The index in the active pane of the tab showing `name`.
+    fn tab_named(name: &str, workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> usize {
+        let tabs = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_pane().read(cx).items_len()
+        });
+        (0..tabs)
+            .find(|&index| {
+                let buffer = buffer_of(&editor_at(index, workspace, cx), cx);
+                buffer.read_with(cx, |buffer, cx| {
+                    buffer.file().is_some_and(|file| file.file_name(cx) == name)
+                })
+            })
+            .expect("a tab with that name")
+    }
+
+    fn active_editor(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Entity<Editor> {
+        workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor")
+    }
+
+    fn buffer_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<Buffer> {
+        editor
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("one buffer")
+    }
+
+    fn tab_text(editor: &Entity<Editor>, cx: &mut TestAppContext) -> String {
+        use workspace::item::Item as _;
+        editor.read_with(cx, |editor, cx| editor.tab_content_text(0, cx).to_string())
+    }
+
+    fn new_file(
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &workspace::NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// Activates item `index` and answers Save As's panel with `path`.
+    fn save_as(
+        index: usize,
+        path: &Path,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(index, true, true, window, cx)
+                });
+            })
+            .expect("window");
+        cx.dispatch_action(window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "Save As shows the panel");
+        let chosen = path.to_path_buf();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        run_until(cx, |_| path.exists());
+        // Zed saves once more after Save As (`pane.rs:2516-2527`); a save begun before that one
+        // ends is refused as racing it (K1).
+        for _ in 0..3 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Save As writes each document in its own format, even two with the same text: the path is
+    /// claimed for the document whose Save As chose it, which keeps it afterwards.
+    #[gpui::test]
+    async fn save_as_keeps_format_between_identical_twins(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("a.txt"), &utf16).expect("write");
+        std::fs::write(dir.join("b.txt"), "twin\n").expect("write");
+        let (window, workspace) = window_on(vec![dir.join("a.txt"), dir.join("b.txt")], cx).await;
+        let a = tab_named("a.txt", &workspace, cx);
+        let b = tab_named("b.txt", &workspace, cx);
+        save_as(b, &dir.join("b2.txt"), window, &workspace, cx);
+        save_as(a, &dir.join("a2.txt"), window, &workspace, cx);
+        assert_eq!(std::fs::read(dir.join("a2.txt")).expect("read"), utf16);
+        assert_eq!(std::fs::read(dir.join("b2.txt")).expect("read"), b"twin\n");
+
+        let twin = buffer_of(&editor_at(a, &workspace, cx), cx);
+        edit(&twin, 0, "a ", cx);
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        save(&project, &twin, cx).await;
+        let mut expected = vec![0xFF, 0xFE];
+        expected.extend("a twin\n".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(std::fs::read(dir.join("a2.txt")).expect("read"), expected);
+        assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
+    }
+
+    /// An untitled document is "new N", the lowest free number (`Buffer.cpp:1747`), in the New
+    /// Document format; after Save As its tab shows the file name and its number is free again.
+    #[gpui::test]
+    async fn tab_shows_file_name_after_save_as(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let saved = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("saved.txt");
+        let (window, workspace) = window_on(Vec::new(), cx).await;
+        let first = editor_at(0, &workspace, cx);
+        assert_eq!(tab_text(&first, cx), "new 1");
+        let buffer = buffer_of(&first, cx);
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        new_file(window, &workspace, cx);
+        assert_eq!(tab_text(&active_editor(&workspace, cx), cx), "new 2");
+
+        edit(&buffer, 0, "text\n", cx);
+        save_as(0, &saved, window, &workspace, cx);
+        assert_eq!(std::fs::read(&saved).expect("read"), b"text\n");
+        assert_eq!(tab_text(&first, cx), "saved.txt");
+        let title = first.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).title(cx).to_string()
+        });
+        assert_eq!(title, "saved.txt");
+
+        new_file(window, &workspace, cx);
+        assert_eq!(tab_text(&active_editor(&workspace, cx), cx), "new 1");
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.
