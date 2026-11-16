@@ -283,6 +283,10 @@ fn play_model(
         }
         // Cut checks read-only before it copies (`S/Editor.cxx:2338-2344`); Copy never edits.
         if (!change.edits.is_empty() || name == "SCI_CUT") && editor.read_only(cx) {
+            // The message still calls SetLastXChosen when it is one that does (:6316-6318).
+            if column.is_none() {
+                forget_last_x(cx);
+            }
             return Ok(());
         }
         if let Some(copied) = copied {
@@ -2153,6 +2157,18 @@ mod tests {
         );
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "hello\nab\nhello");
         assert_eq!(selection(&editor, cx), (11, 11), "PASTE");
+        // Cut in a read-only document cuts nothing but still resets (:2338-2344, 6316-6318).
+        editor.update_in(cx, |e, window, cx| {
+            e.set_text("hello\nab\nhello", window, cx);
+            e.set_read_only(true);
+        });
+        select(&editor, 4, 4, cx);
+        play(
+            vec![sci("SCI_LINEDOWN"), sci("SCI_CUT"), sci("SCI_LINEDOWN")],
+            cx,
+        );
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "hello\nab\nhello");
+        assert_eq!(selection(&editor, cx), (11, 11), "read-only CUT");
     }
 
     /// Every caret moves; a rectangle drops to its main row and moves as a stream
