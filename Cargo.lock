@@ -5896,6 +5896,9 @@ dependencies = [
 [[package]]
 name = "npp_core"
 version = "0.3.0"
+dependencies = [
+ "uchardet",
+]
 
 [[package]]
 name = "ntapi"

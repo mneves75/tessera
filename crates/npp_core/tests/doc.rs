@@ -4,7 +4,8 @@
 
 use npp_core::codepage::CodePage;
 use npp_core::doc::{
-    DecodeError, EncodeError, Eol, Format, UniMode, bom_mode, decode, determine_encoding, encode,
+    DecodeError, EncodeError, Encoding, Eol, Format, UniMode, bom_mode, decode, determine_encoding,
+    encode,
 };
 
 fn page(number: u32) -> CodePage {
@@ -26,7 +27,8 @@ fn utf8_format(eol: Option<Eol>, exceptions: Vec<(usize, Eol)>) -> Format {
 }
 
 fn decoded(bytes: &[u8], code_page: Option<CodePage>) -> (String, Format) {
-    decode(bytes, code_page).unwrap_or_else(|error| panic!("{bytes:x?}: {error}"))
+    let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
+    decode(bytes, encoding).unwrap_or_else(|error| panic!("{bytes:x?}: {error}"))
 }
 
 #[test]
@@ -143,7 +145,7 @@ fn e2_unicode_fixtures_round_trip() {
     // Fixture 09 (`61 00 62 0A`): bytes only (plan, decisions taken). Whatever the ported
     // statistics test answers, the mode it leads to writes the same bytes back.
     let bytes = fixture("09-embedded-nul.txt");
-    let (text, format) = match decode(&bytes, None) {
+    let (text, format) = match decode(&bytes, Encoding::Undecided) {
         Err(DecodeError::NeedsCodePage) => decoded(&bytes, Some(page(1252))),
         other => other.expect("09 decodes"),
     };
@@ -160,7 +162,7 @@ fn code_page_fixtures_need_a_code_page() {
         "14-one-latin1-byte.txt",
     ] {
         assert_eq!(
-            decode(&fixture(name), None),
+            decode(&fixture(name), Encoding::Undecided),
             Err(DecodeError::NeedsCodePage),
             "{name}"
         );
@@ -327,7 +329,7 @@ fn unicode_modes_round_trip() {
 
     // UTF-16 BE without BOM is never detected (Utf8_16.cpp:255-261), and a pair survives.
     assert_eq!(
-        decode(&[0x00, 0x68, 0x00, 0x65], None),
+        decode(&[0x00, 0x68, 0x00, 0x65], Encoding::Undecided),
         Err(DecodeError::NeedsCodePage)
     );
     let emoji = [0xFF, 0xFE, 0x3D, 0xD8, 0x00, 0xDE, 0x0A, 0x00];
@@ -365,22 +367,25 @@ fn detection_follows_utf8_16() {
 
 #[test]
 fn unrepresentable_input_is_an_error_not_a_guess() {
-    assert_eq!(decode(&[0x61, 0xFF], None), Err(DecodeError::NeedsCodePage));
     assert_eq!(
-        decode(&[0xEF, 0xBB, 0xBF, 0x61, 0xFF], None),
+        decode(&[0x61, 0xFF], Encoding::Undecided),
+        Err(DecodeError::NeedsCodePage)
+    );
+    assert_eq!(
+        decode(&[0xEF, 0xBB, 0xBF, 0x61, 0xFF], Encoding::Undecided),
         Err(DecodeError::InvalidUtf8 { offset: 4 })
     );
     // Odd length, lone high surrogate, lone low surrogate.
     assert_eq!(
-        decode(&[0xFF, 0xFE, 0x61, 0x00, 0x62], None),
+        decode(&[0xFF, 0xFE, 0x61, 0x00, 0x62], Encoding::Undecided),
         Err(DecodeError::MalformedUtf16 { offset: 4 })
     );
     assert_eq!(
-        decode(&[0xFF, 0xFE, 0x00, 0xD8, 0x61, 0x00], None),
+        decode(&[0xFF, 0xFE, 0x00, 0xD8, 0x61, 0x00], Encoding::Undecided),
         Err(DecodeError::MalformedUtf16 { offset: 2 })
     );
     assert_eq!(
-        decode(&[0xFF, 0xFE, 0x61, 0x00, 0x00, 0xDC], None),
+        decode(&[0xFF, 0xFE, 0x61, 0x00, 0x00, 0xDC], Encoding::Undecided),
         Err(DecodeError::MalformedUtf16 { offset: 4 })
     );
 }
@@ -432,12 +437,15 @@ fn the_first_block_decides_the_mode() {
     let mut ascii_then_latin1 = vec![b'a'; block];
     ascii_then_latin1.push(0xE9);
     assert_eq!(
-        decode(&ascii_then_latin1, None),
+        decode(&ascii_then_latin1, Encoding::Undecided),
         Err(DecodeError::InvalidUtf8 { offset: block })
     );
 
     // Block one ends inside the character, which Utf8_16 judges invalid (ENC-EX-5 is ticket 4's).
     let mut cut = vec![b'a'; block - 1];
     cut.extend_from_slice("😀\n".as_bytes());
-    assert_eq!(decode(&cut, None), Err(DecodeError::NeedsCodePage));
+    assert_eq!(
+        decode(&cut, Encoding::Undecided),
+        Err(DecodeError::NeedsCodePage)
+    );
 }
