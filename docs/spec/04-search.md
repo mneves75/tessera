@@ -318,6 +318,37 @@ before the new attributes are read.
 `replaceStopsWithoutFindingNext` and `confirmReplaceInAllOpenDocs` also have checkboxes on the
 Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the setting directly.
 
+## SRCH-FIF-1 — Find in Files filters and folder walk
+
+`npp_core::search::filters` is the pure half; Tessera's walker supplies the listing.
+
+- Field: the Filters text, at most 511 UTF-16 units (`GetDlgItemText` into 512, `:2389-2395`),
+  cut at white space by `cutString` (`Parameters.cpp:806-829`, classic-locale `isspace`: space,
+  tab, LF, VT, FF, CR). `;` does not split it. No pattern gives `*.*`, which also replaces the
+  field's text; if every pattern starts with `!` (a lone `!` included), `*.*` goes first
+  (`getAndValidatePatterns`, `:4368-4380`, `allPatternsAreExclusion`,
+  `MISC/Common/Common.cpp:1123-1135`).
+- Files (`matchInList`, `Common.cpp:1083-1100`) match on their **name**: a pattern of `!` plus at
+  least one unit excludes, and wins wherever it stands; a lone `!` is an inclusion of the name
+  "!". Folder rules `!\x` and `!+\x` are also tried as file exclusions and match no name.
+- Folders (`matchInExcludeDirList`, `Common.cpp:1102-1121`) are only ever excluded: `!+\spec`
+  (more than 3 units) at every level, `!\spec` (more than 2) only at level 1, the searched
+  folder's own children (`getMatchedFileNames` starts at level 0 and adds 1 on entry,
+  `Notepad_plus.cpp:1944-1946`).
+- Walk (`getMatchedFileNames`, `Notepad_plus.cpp:1944-1995`): entries in listing order, each
+  sub-folder walked where it is reached. A folder is skipped if hidden and "In hidden folders" is
+  off, if "In all sub-folders" is off, if it is `.` or `..`, or if a folder rule excludes it.
+  Hidden **files** are searched. Notepad++ lists with `FindFirstFile`, so its order is the file
+  system's (NTFS sorts names case-insensitively); Tessera's walker decides the macOS order and
+  the macOS meaning of hidden (open points for ticket 9).
+- `PathMatchSpec` is Windows', not Notepad++'s. Tessera models it on Wine's `PathMatchSpecW`:
+  `*.*` matches every name; otherwise a `;`-separated list of masks, leading spaces dropped,
+  `*` any run, `?` one character, other characters compared after simple upper-casing. Its
+  case folding, `*.*` and `;` handling, and which non-ASCII white space `isspace` splits on are
+  unverified until a Windows oracle runs.
+- Fixture: `filters_exclude` and its neighbours in `crates/npp_core/tests/filters.rs`
+  (source-derived except the `PathMatchSpec` cases).
+
 ## SRCH-CHAR-1 — Find Characters in Range
 
 Search > Find Characters in Range… (`IDM_SEARCH_FINDCHARINRANGE`, `NppCommands.cpp:1908`) opens
