@@ -42,8 +42,10 @@ pub(crate) fn run(
 
 /// Each selection's bytes as Scintilla holds them, which `SCI_GETSELTEXT` returns: UTF-8 for a
 /// Unicode document (Notepad++ edits UTF-16 files as UTF-8) and for a document in a named code
-/// page, which Notepad++ converts to UTF-8 on load (`Buffer.cpp:2284-2295`). Zed always names a
-/// code page (its detector guesses one), so every buffer here is one of those. Notepad++'s
+/// page, which Notepad++ converts to UTF-8 on load (`Buffer.cpp:2284-2295`). Notepad++ names one
+/// when the user chooses it or when uchardet detects it, which it does by default
+/// (`Buffer.cpp:2262-2266`, `Parameters.h:763`); Zed's detector always names one, so every buffer
+/// here is one of those. Notepad++'s
 /// default ANSI mode, which holds the file's own bytes (`Buffer.cpp:2306-2312`), waits on M1's
 /// registry (`format.code_page == None` on `feat/m1-encodings`).
 fn selection_bytes(

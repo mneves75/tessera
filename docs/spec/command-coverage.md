@@ -30,8 +30,8 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | File | Move to Recycle Bin | `IDM_FILE_DELETE` | 41016 | Tessera |
 | File | Load Session... | `IDM_FILE_LOADSESSION` | 41012 | missing: M2 |
 | File | Save Session... | `IDM_FILE_SAVESESSION` | 41013 | missing: M2 |
-| File | Print... | `IDM_FILE_PRINT` | 41010 | missing: M5 ticket 13: printing styled text through NSPrintOperation is a ticket of its own |
-| File | Print Now | `IDM_FILE_PRINTNOW` | 1001 | missing: M5 ticket 13: printing styled text through NSPrintOperation is a ticket of its own |
+| File | Print... | `IDM_FILE_PRINT` | 41010 | missing: M5 ticket 13: not attempted: printing styled text through NSPrintOperation |
+| File | Print Now | `IDM_FILE_PRINTNOW` | 1001 | missing: M5 ticket 13: not attempted: printing styled text through NSPrintOperation |
 | File | Exit | `IDM_FILE_EXIT` | 41011 | Zed |
 | Edit | Undo | `IDM_EDIT_UNDO` | 42003 | Zed |
 | Edit | Redo | `IDM_EDIT_REDO` | 42004 | Zed |
@@ -97,7 +97,7 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | Edit › Auto-Completion | Function Parameters Hint | `IDM_EDIT_FUNCCALLTIP` | 50002 | missing: M4 |
 | Edit › Auto-Completion | Function Parameters Previous Hint | `IDM_EDIT_FUNCCALLTIP_PREVIOUS` | 50010 | missing: M4 |
 | Edit › Auto-Completion | Function Parameters Next Hint | `IDM_EDIT_FUNCCALLTIP_NEXT` | 50011 | missing: M4 |
-| Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | 50006 | missing: M5 ticket 13: needs a path completion provider |
+| Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | 50006 | missing: M5 ticket 13: not attempted: needs a path completion provider |
 | Edit › EOL Conversion | Windows (CR LF) | `IDM_FORMAT_TODOS` | 45001 | Tessera |
 | Edit › EOL Conversion | Unix (LF) | `IDM_FORMAT_TOUNIX` | 45002 | Tessera |
 | Edit › EOL Conversion | Macintosh (CR) | `IDM_FORMAT_TOMAC` | 45003 | missing: M1 |
@@ -205,7 +205,7 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | Search | Find characters in range... | `IDM_SEARCH_FINDCHARINRANGE` | 43052 | missing: M3 |
 | View | Always on Top | `IDM_VIEW_ALWAYSONTOP` | 44034 | Tessera |
 | View | Toggle Full Screen Mode | `IDM_VIEW_FULLSCREENTOGGLE` | 44032 | Tessera |
-| View | Post-It | `IDM_VIEW_POSTIT` | 44009 | missing: M5 ticket 13: needs a borderless window and Notepad++'s floating restore button (Notepad_plus.cpp:6298) |
+| View | Post-It | `IDM_VIEW_POSTIT` | 44009 | missing: M5 ticket 13: not attempted: a window style change, saving and restoring the chrome (Notepad_plus.cpp:6298) |
 | View | Distraction Free Mode | `IDM_VIEW_DISTRACTIONFREE` | 44011 | missing: M5 ticket 13: full screen with Post-It, which it waits on (Notepad_plus.cpp:6412) |
 | View › View Current File in | Firefox | `IDM_VIEW_IN_FIREFOX` | 44100 | Tessera |
 | View › View Current File in | Chrome | `IDM_VIEW_IN_CHROME` | 44101 | Tessera |

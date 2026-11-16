@@ -761,7 +761,7 @@ mod tests {
             ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
             (
                 "IDM_VIEW_POSTIT",
-                "M5 ticket 13: needs a borderless window and Notepad++'s floating restore button (Notepad_plus.cpp:6298)",
+                "M5 ticket 13: not attempted: a window style change, saving and restoring the chrome (Notepad_plus.cpp:6298)",
             ),
             (
                 "IDM_VIEW_DISTRACTIONFREE",
@@ -773,11 +773,11 @@ mod tests {
             ),
             (
                 "IDM_EDIT_AUTOCOMPLETE_PATH",
-                "M5 ticket 13: needs a path completion provider",
+                "M5 ticket 13: not attempted: needs a path completion provider",
             ),
             (
                 "IDM_FILE_PRINT",
-                "M5 ticket 13: printing styled text through NSPrintOperation is a ticket of its own",
+                "M5 ticket 13: not attempted: printing styled text through NSPrintOperation",
             ),
             (
                 "IDM_VIEW_EOL",

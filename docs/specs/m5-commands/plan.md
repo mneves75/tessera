@@ -103,9 +103,9 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
 13. **Window and view** (10 rows: Always on Top, Post-It, Distraction Free, Hide Lines, Summary, Debug Info,
     arguments, Path Completion, Print ×2). One state test each.
     Results (2026-11-16): Always on Top, Hide Lines (a fold; Unfold All shows it), Debug Info and
-    Command Line Arguments done. Left: Post-It (borderless window and the restore button,
-    `N/Notepad_plus.cpp:6298`), Distraction Free (waits on Post-It), Summary (M1's registry), Path
-    Completion (a completion provider), Print ×2 (a ticket of its own).
+    Command Line Arguments done. Waits on M1's registry: Summary. Not attempted: Post-It (window style
+    change, saving and restoring the chrome, `N/Notepad_plus.cpp:6298`), Distraction Free (on
+    Post-It), Path Completion (a completion provider), Print ×2 (NSPrintOperation).
 14. **Show End of Line and All Characters** by inlays (`Z/editor/src/inlays.rs:153`), 2 rows. Test:
     `mixed_endings_show_their_own_mark`.
     Waits (2026-11-16): each break's own ending lives in M1's registry (`documents.rs` on
