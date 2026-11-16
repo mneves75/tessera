@@ -529,13 +529,17 @@ impl Documents {
         }
     }
 
-    /// Whether an open document has `path` as its file, under any spelling.
+    /// Whether an open document has `path` as its file, under any spelling, or a read of it is
+    /// waiting for its buffer: the open door reads and records under the write lock, so a raw
+    /// write checked under that lock lands before the read or not at all.
     pub fn owns(&self, path: &Path) -> bool {
         let same = same_file(path);
-        self.lock()
+        let state = self.lock();
+        state
             .documents
             .values()
             .any(|document| document.path.as_deref().is_some_and(&same))
+            || state.reads.iter().any(|read| same(&read.path))
     }
 
     /// Another document that has `path` open, compared as files, not spellings.
@@ -2065,6 +2069,27 @@ mod tests {
             "{refused:#}"
         );
         assert_eq!(std::fs::read(&path).expect("read"), raw);
+    }
+
+    /// Codex m1g P1: a raw `Fs` write that passed while no document had the file, then waited,
+    /// is refused once a document opens it: ownership is checked again under the door's lock.
+    #[gpui::test]
+    async fn held_raw_write_is_refused_once_the_file_opens(cx: &mut TestAppContext) {
+        let (app_state, _window, project) = window(cx).await;
+        let (_folder, path) = copy("p.txt", b"theirs\r\n");
+        let door = crate::fs::gate::hold_writes(&path);
+        let fs = app_state.fs.clone();
+        let target = path.clone();
+        let raw = cx.background_spawn(async move { fs.write(&target, b"plain").await });
+        run_until(cx, |_| door.reached() >= 1);
+        let _document = open(&project, &path, cx).await;
+        door.open();
+        let refused = raw.await.expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("without its encoding"),
+            "{refused:#}"
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
     }
 
     /// A raw `Fs` write is refused on an open document's file under any spelling, compared as

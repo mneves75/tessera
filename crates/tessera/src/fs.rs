@@ -110,14 +110,21 @@ struct Door {
 impl Door {
     /// Writes `bytes` to `path` through the bound writer, then records them for the ticket's
     /// document. Synchronous: callers run it on a blocking thread.
-    fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), SaveError> {
+    ///
+    /// Ownership is checked here, under the lock that also covers a document's open read, so no
+    /// write decided on before a document took the path lands after (Codex m1g): a write that is
+    /// no document's save (`Fs::save`, `Fs::write`) is refused on an open document's file.
+    fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
-        let _one_at_a_time = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one_at_a_time = self.lock();
+        if ticket.is_none() && self.documents.owns(path) {
+            return Err(Refused::Document(Refusal::Raw(path.to_path_buf())));
+        }
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        self.bindings.write(path, bytes)?;
+        self.bindings.write(path, bytes).map_err(Refused::Writer)?;
         if let Some(ticket) = ticket {
             self.documents.wrote(ticket);
         }
@@ -129,6 +136,11 @@ impl Door {
             bytes: bytes.to_vec(),
         });
         Ok(())
+    }
+
+    /// The one-at-a-time lock between the disk and the registry.
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -183,12 +195,16 @@ impl TesseraFs {
     /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
     async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
+        let door_lock = self.door.clone();
         let bindings = self.door.bindings.clone();
         let documents = self.door.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
             #[cfg(test)]
             gate::pass(&target, gate::Call::Read);
+            // An open's read is recorded as the path's pending owner before any later write is
+            // decided (`Door::write`); a reload's path is already owned.
+            let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
             let bytes = match bindings.read(&target) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -210,14 +226,9 @@ impl TesseraFs {
     /// line, a new file's default content) are written as they are, through the same door, and a
     /// write to an open document's file is refused so its format is never lost.
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
-        if self.door.documents.owns(path) {
-            return Err(refused_save(Refused::Document(Refusal::Raw(
-                path.to_path_buf(),
-            ))));
-        }
         let door = self.door.clone();
         let target = path.to_path_buf();
-        smol::unblock(move || door.write(&target, &bytes, None).map_err(Refused::Writer))
+        smol::unblock(move || door.write(&target, &bytes, None))
             .await
             .map_err(refused_save)
     }
@@ -247,10 +258,7 @@ fn write_buffer(
         Err(refusal) => return Task::ready(Err(refused_save(Refused::Document(refusal)))),
     };
     let door = door.clone();
-    let write = smol::unblock(move || {
-        door.write(ticket.path(), &ticket.bytes, Some(&ticket))
-            .map_err(Refused::Writer)
-    });
+    let write = smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket)));
     let worktree = worktree.downgrade();
     cx.spawn(async move |cx| {
         write.await.map_err(refused_save)?;
