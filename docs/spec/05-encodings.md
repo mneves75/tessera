@@ -300,9 +300,12 @@ every editor of the document read-only from the command until its reload ends. T
   clean exactly when it is structurally what is on disk, whatever characters a conversion
   replaced. Tests: `save_racing_a_conversion_keeps_clean_true`,
   `queued_saves_around_a_conversion_end_true`, `own_reload_after_undo_keeps_unsaved`.
-  Zed may reload Tessera's own save (a late watcher event, `project.rs:4130-4133`); Notepad++
-  never does, so bytes exactly as Tessera last wrote them leave the document as it was: its
-  conversions, exception anchors and undo stay. Test: `reloading_own_save_keeps_the_document`.
+  Zed may reload Tessera's own save (a late watcher event: `ReloadNeeded`, `buffer.rs:1809`,
+  `project.rs:4130-4133`); Notepad++ never does, so after that event bytes exactly as Tessera
+  last wrote them leave the document as it was: its conversions, exception anchors and undo stay.
+  Every other reload (File > Reload, a close's Discard, `pane.rs:2433-2447`) takes the format from
+  disk, as Notepad++ does (`Buffer.cpp:1094-1137`). Tests: `reloading_own_save_keeps_the_document`,
+  `explicit_reload_takes_the_format_from_disk`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces

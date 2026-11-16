@@ -134,6 +134,10 @@ struct Document {
     forced: Option<LoadOptions>,
     /// The text the user chose to save although its code page cannot hold it (MAC-SAVE-1).
     lossy_confirmed: Option<TextId>,
+    /// The next reload is the one Zed starts when the file changed under a clean buffer
+    /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
+    /// Tessera's own write. Only that reload may keep the format Tessera wrote.
+    watched: bool,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -324,9 +328,12 @@ impl Documents {
                 if let Some(forced) = document.forced.take() {
                     return (forced, None);
                 }
+                // File > Reload and a close's Discard read the format from disk (`Buffer.cpp:1094-1137`).
+                let watched = std::mem::take(&mut document.watched);
                 let kept = document
                     .written
                     .as_ref()
+                    .filter(|_| watched)
                     .filter(|(written, _, _)| *written == TextId::of_bytes(&bytes))
                     .map(|(_, format, _)| format.clone());
                 let code_page = document.format.as_ref().and_then(|format| format.code_page);
@@ -570,6 +577,7 @@ impl Documents {
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,
+                watched: false,
             },
         );
         drop(state);
@@ -630,6 +638,7 @@ impl Documents {
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,
+                watched: false,
             },
         );
         drop(state);
@@ -861,6 +870,12 @@ impl Documents {
                 let mtime = buffer.saved_mtime();
                 buffer.did_save(on_disk, mtime, cx);
             });
+        }
+    }
+
+    fn watched(&self, buffer: &Entity<Buffer>) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
+            document.watched = true;
         }
     }
 
@@ -1132,6 +1147,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                         BufferEvent::Edited { .. } => on_event.edited(&buffer, cx),
                         BufferEvent::Reloaded => on_event.adopt(&buffer, cx),
                         BufferEvent::Saved => on_event.saved(&buffer, cx),
+                        BufferEvent::ReloadNeeded => on_event.watched(&buffer),
                         _ => {}
                     },
                 )
@@ -1657,6 +1673,23 @@ mod tests {
         buffer.update(cx, |buffer, cx| buffer.edit([(at..at + len, "")], None, cx));
     }
 
+    /// The reload Zed starts when the file changed under a clean buffer (`buffer.rs:1809`,
+    /// `project.rs:4130-4133`), and a count of the reloads that end.
+    fn watcher_reload(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Arc<Mutex<usize>> {
+        let reloads = Arc::new(Mutex::new(0));
+        let counted = reloads.clone();
+        cx.update(|cx| {
+            cx.subscribe(buffer, move |_, event: &BufferEvent, _| {
+                if matches!(event, BufferEvent::Reloaded) {
+                    *counted.lock().expect("count") += 1;
+                }
+            })
+            .detach()
+        });
+        buffer.update(cx, |_, cx| cx.emit(BufferEvent::ReloadNeeded));
+        reloads
+    }
+
     fn registry(cx: &mut TestAppContext) -> Arc<Documents> {
         cx.update(|cx| cx.global::<GlobalDocuments>().0.clone())
     }
@@ -1826,19 +1859,8 @@ mod tests {
         remove(&buffer, 1, 1, cx);
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"ab\nc\r\n");
-        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
-        let reloads = Arc::new(Mutex::new(0));
-        let counted = reloads.clone();
-        cx.update(|cx| {
-            cx.subscribe(&buffer, move |_, event: &BufferEvent, _| {
-                if matches!(event, BufferEvent::Reloaded) {
-                    *counted.lock().expect("count") += 1;
-                }
-            })
-            .detach()
-        });
+        let reloads = watcher_reload(&buffer, cx);
         run_until(cx, |_| *reloads.lock().expect("count") > 0);
-        drop(reload);
         edit(&buffer, 0, "\n", cx);
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"\r\nab\nc\r\n");
@@ -2145,11 +2167,8 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
         save(&project, &buffer, cx).await;
-        // As a watcher event reloads (`project.rs:4130-4133`): with history.
-        let reload = project.update(cx, |project, cx| {
-            project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
-        });
-        reload.await.expect("reloaded");
+        let reloads = watcher_reload(&buffer, cx);
+        run_until(cx, |_| *reloads.lock().expect("count") > 0);
         cx.run_until_parked();
         assert_eq!(eol_label(&buffer, cx), Some("Macintosh (CR)"));
         buffer.update(cx, |buffer, cx| buffer.undo(cx));
@@ -2755,20 +2774,41 @@ mod tests {
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"a\r");
         let door = crate::fs::gate::hold(&path);
-        // As a watcher event reloads (`project.rs:4130-4133`).
-        let reload = project.update(cx, |project, cx| {
-            project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
-        });
+        let reloads = watcher_reload(&buffer, cx);
         run_until(cx, |_| door.reached() >= 1);
         buffer.update(cx, |buffer, cx| buffer.undo(cx));
         door.open();
-        reload.await.expect("reloaded");
+        run_until(cx, |_| *reloads.lock().expect("count") > 0);
         cx.run_until_parked();
         assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
         assert!(
             buffer.read_with(cx, |b, _| b.is_dirty()),
             "LF is not on disk"
         );
+    }
+
+    /// File > Reload, or a close's Discard (`pane.rs:2433-2447`), reads encoding and EOL from disk
+    /// (`Buffer.cpp:1094-1137`): an unsaved conversion is dropped even when the bytes are the ones
+    /// Tessera last wrote.
+    #[gpui::test]
+    async fn explicit_reload_takes_the_format_from_disk(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("lf.txt", b"a\nb\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        save(&project, &buffer, cx).await;
+        menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
+        assert!(buffer.read_with(cx, |b, _| b.is_dirty()));
+        project
+            .update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+            })
+            .await
+            .expect("reloaded");
+        cx.run_until_parked();
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\n");
     }
 
     /// Two saves queued around a conversion: each completion is judged against the bytes that
