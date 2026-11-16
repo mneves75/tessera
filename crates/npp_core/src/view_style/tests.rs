@@ -48,15 +48,17 @@ fn fixture(name: &str) -> Stylers {
 }
 
 // STYLE-VIEW-1: with no styles, Scintilla's own default (Style.h:48-49) everywhere but the two
-// styles ClearStyles sets (ViewStyle.cxx:474-478, PlatCocoa.mm:2288-2290).
+// styles ClearStyles sets: 33, the line number (ViewStyle.cxx:474, PlatCocoa.mm:2288-2290), and
+// 38, the call tip (Scintilla.h:222, ViewStyle.cxx:477-478). IDs are literals, not the module's
+// constants, so a wrong constant fails here.
 #[test]
 fn blank_file_leaves_scintilla_defaults() {
     let view = define(&Stylers::default(), &[LangType::Cpp]);
     for id in 0..=255u8 {
         let style = view.style(id);
         let (fg, bg) = match id {
-            STYLE_LINE_NUMBER => (BLACK, [0xE0, 0xE0, 0xE0]),
-            STYLE_CALL_TIP => ([0x80, 0x80, 0x80], WHITE),
+            33 => (BLACK, [0xE0, 0xE0, 0xE0]),
+            38 => ([0x80, 0x80, 0x80], WHITE),
             _ => (BLACK, WHITE),
         };
         assert_eq!((style.fg, style.bg), (fg, bg), "style {id}");
@@ -86,10 +88,10 @@ fn default_style_is_copied_to_every_style() {
     for id in [0u8, 5, 31, 32, 34, 39, 40, 200, 255] {
         assert_eq!(view.style(id), &expected, "style {id}");
     }
-    assert_eq!(view.style(STYLE_LINE_NUMBER).bg, [0xE0, 0xE0, 0xE0]);
-    assert_eq!(view.style(STYLE_LINE_NUMBER).fg, [0x11, 0x22, 0x33]);
+    assert_eq!(view.style(33).bg, [0xE0, 0xE0, 0xE0]);
+    assert_eq!(view.style(33).fg, [0x11, 0x22, 0x33]);
     assert_eq!(
-        (view.style(STYLE_CALL_TIP).fg, view.style(STYLE_CALL_TIP).bg),
+        (view.style(38).fg, view.style(38).bg),
         ([0x80, 0x80, 0x80], WHITE)
     );
 }
@@ -333,10 +335,7 @@ fn shipped_cpp_light_and_dark() {
     assert_eq!(light.style(4).fg, [0xFF, 0x80, 0]);
     assert_eq!(light.style(9).fg, [0x80, 0x40, 0]);
     assert_eq!(
-        (
-            light.style(STYLE_DEFAULT).font.as_deref(),
-            light.style(STYLE_DEFAULT).size
-        ),
+        (light.style(32).font.as_deref(), light.style(32).size),
         (Some("Courier New"), Some(10))
     );
     assert_eq!(light.style(34).fg, [0xFF, 0, 0]);
@@ -350,7 +349,7 @@ fn shipped_cpp_light_and_dark() {
         ([0xDF, 0xC4, 0x7D], [0x3F, 0x3F, 0x3F], true)
     );
     assert!(dark.style(16).bold);
-    assert_eq!(dark.style(STYLE_DEFAULT).font.as_deref(), Some("Consolas"));
+    assert_eq!(dark.style(32).font.as_deref(), Some("Consolas"));
     assert_eq!(dark.style(34).fg, [0xF0, 0xF9, 0xF9]);
     assert_eq!(dark.style(33).bg, [0x0C, 0x0C, 0x0C]);
     assert_eq!(dark.highlight(5).bg, None);
