@@ -3,7 +3,7 @@
   "rule": "SRCH-EXT-NUL",
   "provenance": "source-derived",
   "citation": "PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2901-2909; PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:277-286; scintilla/src/Document.cxx:833-863",
-  "why": "é\\0 is sent as é alone (n=2, s=2). \\0é is sent as NUL + the first byte of é (n=2, s=0, Tessera's whole conversion): the match ends inside é and the selection end moves past it",
+  "why": "é\\0 is sent as é alone (n=2, s=2). \\0é is sent as NUL + the first byte of é (n=2, s=0; check 1 is an exception, Tessera's whole conversion): the match ends inside é and the selection end moves past it",
   "checks": [
     {
       "kind": "find_next",
@@ -32,6 +32,8 @@
     },
     {
       "kind": "find_next",
+      "provenance": "exception",
+      "exception": "Tessera sends the whole conversion, NUL then C3 (the first byte of é); Notepad++'s wchar2char clears only byte 0 of a reused buffer (PowerEditor/src/MISC/Common/Common.cpp:528-531) and searchInTarget sends max(n, s) bytes of it (ScintillaEditView.cpp:2907-2910), so the byte after the NUL is whatever the buffer held",
       "text": "\u0000é",
       "query": "\\0é",
       "options": {

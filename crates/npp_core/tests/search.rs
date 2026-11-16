@@ -51,6 +51,10 @@ const EXPECTED_IDS: &[&str] = &[
     "SRCH-WORD-02",
 ];
 
+/// Checks whose expected values are a Tessera exception rather than Notepad++'s (each marked
+/// `"provenance": "exception"` with the upstream behavior it departs from in `"exception"`).
+const EXCEPTION_CHECKS: &[(&str, usize)] = &[("SRCH-NUL-03", 1)];
+
 #[test]
 fn srch_fixtures_replay() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search");
@@ -67,6 +71,7 @@ fn srch_fixtures_replay() {
     ids.sort();
     assert_eq!(ids, EXPECTED_IDS, "the fixture set");
     let mut failures = Vec::new();
+    let mut exceptions = Vec::new();
     for id in &ids {
         let path = root.join(id).join("expected.json");
         let text = std::fs::read_to_string(&path).expect("expected.json");
@@ -84,12 +89,28 @@ fn srch_fixtures_replay() {
         let checks = fixture["checks"].as_array().expect("checks");
         assert!(!checks.is_empty(), "{id}: no checks");
         for (index, check) in checks.iter().enumerate() {
+            match check.get("provenance").and_then(Value::as_str) {
+                None => {}
+                Some("exception") => {
+                    assert!(
+                        !check["exception"].as_str().unwrap_or_default().is_empty(),
+                        "{id} check {index}: an exception names the upstream behavior"
+                    );
+                    exceptions.push((id.clone(), index));
+                }
+                Some(other) => panic!("{id} check {index}: provenance {other:?}"),
+            }
             if let Err(message) = run_check(check) {
                 failures.push(format!("{id} check {index}: {message}"));
             }
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    let expected: Vec<(String, usize)> = EXCEPTION_CHECKS
+        .iter()
+        .map(|&(id, index)| (id.to_owned(), index))
+        .collect();
+    assert_eq!(exceptions, expected, "the exception checks");
 }
 
 fn run_check(check: &Value) -> Result<(), String> {
