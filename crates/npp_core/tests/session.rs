@@ -450,6 +450,55 @@ fn carried_xml_keeps_its_namespaces() {
     }
 }
 
+/// A declaration the writer adds for moved content goes to the nearest element it emits that
+/// all of that content shares, so 1,024 tabs moved out of the view that declared their prefix
+/// need one declaration, not 1,024 (the reader takes at most 1,024, STYLE-READ-4). It does not
+/// move where it would rebind something that relies on another binding of the prefix.
+#[test]
+fn moved_content_shares_one_declaration() {
+    let input = |files: &str, sub: &str| {
+        format!(
+            r#"<NotepadPlus xmlns:p="urn:w"><Session activeView="0"><mainView activeIndex="0" xmlns:p="urn:a">{files}</mainView><subView activeIndex="0">{sub}</subView></Session></NotepadPlus>"#
+        )
+    };
+    let tab = |i: usize| {
+        format!(r#"<File filename="f{i}" p:mark="{i}"><Mark line="1"><p:Meta /></Mark></File>"#)
+    };
+    let all: String = (0..1_024).map(tab).collect();
+    let mut file = parse(&input(&all, ""));
+    let moved = std::mem::take(&mut file.session.main_view.files);
+    file.session.sub_view.files = moved;
+    let text = written(&file);
+    assert_eq!(
+        text.matches("xmlns:p=").count(),
+        3,
+        "NotepadPlus, mainView, subView"
+    );
+    assert!(text.contains(r#"<subView activeIndex="0" xmlns:p="urn:a">"#));
+    let a = Some("urn:a".to_owned());
+    assert_eq!(namespaces(&text, "mark"), vec![a.clone(); 1_024]);
+    assert_eq!(namespaces(&text, "Meta"), vec![a.clone(); 1_024]);
+    let again = SessionFile::parse(text.as_bytes()).expect("reads back");
+    assert_eq!(again.session, file.session);
+    assert_eq!(written(&again), text, "a fixed point");
+
+    // Two tabs moved next to one that relies on the root's binding: each keeps its own.
+    let kept = r#"<File filename="k" p:mark="w" />"#;
+    let mut file = parse(&input(&(0..2).map(tab).collect::<String>(), kept));
+    let moved = std::mem::take(&mut file.session.main_view.files);
+    file.session.sub_view.files.extend(moved);
+    let text = written(&file);
+    assert!(text.contains(r#"<subView activeIndex="0">"#), "{text}");
+    assert_eq!(text.matches("xmlns:p=\"urn:a\"").count(), 3, "{text}");
+    let w = Some("urn:w".to_owned());
+    assert_eq!(
+        namespaces(&text, "mark"),
+        [w, a.clone(), a.clone()],
+        "{text}"
+    );
+    assert_eq!(namespaces(&text, "Meta"), [a.clone(), a], "{text}");
+}
+
 /// SES-04 and SES-READ-1: a `session.xml` that does not parse is answered from its corruption
 /// backup (`Parameters.cpp:1836-1883`).
 #[test]

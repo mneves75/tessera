@@ -10,6 +10,7 @@
 //! The file procedures (backup, check, quarantine) stay with the caller; [`load`] and
 //! [`before_write`] decide them from the bytes on disk (SES-READ-1, SES-EX-2).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -609,6 +610,10 @@ const EXPANDED_ATTRIBUTES: &[&str] = &["path"];
 struct Carrier<'a> {
     old: &'a Tree,
     parents: Vec<Option<usize>>,
+    /// The declarations [`Carrier::declare`] added: the element and the attribute.
+    added: RefCell<Vec<(usize, String)>>,
+    /// The first node of each subtree [`Carrier::children`] copied.
+    copies: RefCell<Vec<usize>>,
 }
 
 /// The prefix of a qualified name, if any; `xmlns` and `xml` are not namespace prefixes to bind.
@@ -628,6 +633,8 @@ impl<'a> Carrier<'a> {
         Self {
             old,
             parents: old.parents(),
+            added: RefCell::new(Vec::new()),
+            copies: RefCell::new(Vec::new()),
         }
     }
 
@@ -670,6 +677,7 @@ impl<'a> Carrier<'a> {
         };
         if here.as_deref().unwrap_or("") != wanted {
             out.set_attribute(target, &declaration, wanted);
+            self.added.borrow_mut().push((target, declaration));
         }
     }
 
@@ -712,6 +720,7 @@ impl<'a> Carrier<'a> {
                 continue;
             }
             let copy = out.append_copy(new, self.old, child);
+            self.copies.borrow_mut().push(copy);
             let mut inner = scope.to_vec();
             inner.push(copy);
             for prefix in self.prefixes_used(child) {
@@ -845,7 +854,160 @@ fn write(session: &Session, previous: Option<&Tree>, id: u64) -> Tree {
         &["mainView", "subView", "FileBrowser"],
     );
     carrier.children(&mut out, &[root], old_root, &["Session"]);
+    hoist(&mut out, &carrier.added.take(), &carrier.copies.take());
     out
+}
+
+/// A declaration the writer added that may still move up: its attribute, its URI, and the
+/// elements that hold it.
+struct Pending {
+    declaration: String,
+    uri: String,
+    holders: Vec<usize>,
+}
+
+/// The prefix an attribute declares: `Some(None)` for `xmlns`, `Some(Some(p))` for `xmlns:p`.
+fn declared_prefix(attribute: &str) -> Option<Option<&str>> {
+    if attribute == "xmlns" {
+        Some(None)
+    } else {
+        attribute.strip_prefix("xmlns:").map(Some)
+    }
+}
+
+/// SES-WRITE-2: moves each declaration in `added` to the nearest element the writer emitted that
+/// all its holders with the same binding share, so moved content needs one declaration where it
+/// would otherwise need one per tab. Bottom-up over the emitted elements: when two or more
+/// children offer the same binding it moves onto the element, and a single offer passes up
+/// unchanged. Nothing moves onto an element that declares or uses the prefix itself, or past a
+/// child that relies on the binding in force above it. An unprefixed name uses the default
+/// namespace, so a default declaration never moves onto an emitted element. Copied subtrees are
+/// left as copied.
+fn hoist(out: &mut Tree, added: &[(usize, String)], copies: &[usize]) {
+    let parents = out.parents();
+    let count = out.len();
+    let mut copied = vec![false; count];
+    for &copy in copies {
+        copied[copy] = true;
+    }
+    // A parent's index is always below its children's.
+    for node in 0..count {
+        if let Some(parent) = parents[node]
+            && copied[parent]
+        {
+            copied[node] = true;
+        }
+    }
+    let mut added_on: HashMap<usize, Vec<&str>> = HashMap::new();
+    for (element, declaration) in added {
+        added_on.entry(*element).or_default().push(declaration);
+    }
+    // Per element: the prefixes its subtree uses under no declaration of its own, and the
+    // declarations it offers its parent.
+    let mut free: Vec<Vec<Option<String>>> = vec![Vec::new(); count];
+    let mut pending: Vec<Vec<Pending>> = (0..count).map(|_| Vec::new()).collect();
+    for element in (0..count).rev() {
+        let Some(name) = out.element_name(element) else {
+            continue;
+        };
+        let mut uses: Vec<Option<String>> = vec![prefix_of(name).map(str::to_owned)];
+        for (attribute, _) in out.attributes(element) {
+            let prefix = prefix_of(attribute).map(str::to_owned);
+            if prefix.is_some() && !uses.contains(&prefix) {
+                uses.push(prefix);
+            }
+        }
+        let children: Vec<usize> = out
+            .children(element)
+            .iter()
+            .copied()
+            .filter(|&c| out.element_name(c).is_some())
+            .collect();
+        let mut offers: Vec<(usize, Pending)> = Vec::new();
+        for &child in &children {
+            offers.extend(
+                std::mem::take(&mut pending[child])
+                    .into_iter()
+                    .map(|p| (child, p)),
+            );
+        }
+        let mut mine: Vec<Pending> = Vec::new();
+        if !copied[element] {
+            offers.sort_by(|a, b| a.1.declaration.cmp(&b.1.declaration));
+            for group in offers.chunk_by(|a, b| a.1.declaration == b.1.declaration) {
+                let declaration = group[0].1.declaration.clone();
+                let prefix = declared_prefix(&declaration).map(|p| p.map(str::to_owned));
+                let Some(prefix) = prefix else { continue };
+                if out.attribute(element, &declaration).is_some() || uses.contains(&prefix) {
+                    continue;
+                }
+                // The binding most children offer; the others keep their own.
+                let mut uris: Vec<&str> = group.iter().map(|(_, p)| p.uri.as_str()).collect();
+                uris.sort_unstable();
+                let uri = uris
+                    .chunk_by(|a, b| a == b)
+                    .max_by_key(|run| run.len())
+                    .map(|run| run[0].to_owned())
+                    .unwrap_or_default();
+                let takers: Vec<usize> = group
+                    .iter()
+                    .filter(|(_, p)| p.uri == uri)
+                    .map(|&(child, _)| child)
+                    .collect();
+                if children
+                    .iter()
+                    .any(|c| !takers.contains(c) && free[*c].contains(&prefix))
+                {
+                    continue;
+                }
+                let holders: Vec<usize> = group
+                    .iter()
+                    .filter(|(_, p)| p.uri == uri)
+                    .flat_map(|(_, p)| p.holders.iter().copied())
+                    .collect();
+                if takers.len() >= 2 {
+                    out.set_attribute(element, &declaration, &uri);
+                    for &holder in &holders {
+                        out.remove_attribute(holder, &declaration);
+                    }
+                    mine.push(Pending {
+                        declaration,
+                        uri,
+                        holders: vec![element],
+                    });
+                } else {
+                    mine.push(Pending {
+                        declaration,
+                        uri,
+                        holders,
+                    });
+                }
+            }
+        }
+        for &declaration in added_on.get(&element).into_iter().flatten() {
+            if let Some(uri) = out.attribute(element, declaration) {
+                mine.push(Pending {
+                    declaration: declaration.to_owned(),
+                    uri: uri.to_owned(),
+                    holders: vec![element],
+                });
+            }
+        }
+        let mut here = uses;
+        for &child in &children {
+            for prefix in std::mem::take(&mut free[child]) {
+                if !here.contains(&prefix) {
+                    here.push(prefix);
+                }
+            }
+        }
+        here.retain(|prefix| {
+            out.attribute(element, &declaration(prefix.as_deref()))
+                .is_none()
+        });
+        free[element] = here;
+        pending[element] = mine;
+    }
 }
 
 /// One `<File>` (`Parameters.cpp:4891-4938`), then what its old entry held that this build does

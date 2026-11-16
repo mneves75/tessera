@@ -239,6 +239,11 @@ impl Tree {
         parents
     }
 
+    /// The number of nodes, of every kind; each node's index is below it.
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// The child nodes of `element`, of every kind, in order.
     pub(crate) fn children(&self, element: usize) -> &[usize] {
         &self.nodes[element].children

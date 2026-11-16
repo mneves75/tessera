@@ -167,8 +167,13 @@ next rewrite's unknown XML.
   an `<expanded>` that of its path. Carried content keeps its namespaces: an attribute or subtree that uses a
   prefix (or an unprefixed element name, the default namespace) gets the declaration that bound
   it where it was read, unless that binding is already in force at its new place; the
-  declaration on the carried element overrides a different binding of an ancestor. Each old
-  element is used once, and
+  declaration on the carried element overrides a different binding of an ancestor. A
+  declaration the writer adds that two or more children of an element it emits share moves to
+  that element, the nearest one all of them share, so 1,024 tabs moved out of the view that
+  declared their prefix need one declaration and stay under the reader's 1,024 (STYLE-READ-4).
+  It does not move onto an element that declares or uses the prefix, past a sibling that relies
+  on the binding above, or into a copied subtree; a default declaration never moves, since the
+  writer's own element names are unprefixed. Each old element is used once, and
   nothing is matched by position. Comments and text directly inside known elements are not
   kept, as upstream's new document keeps none. The File Browser is written when the model has
   one (`_includeFileBrowser` is the caller's, `NppIO.cpp:2937`); its expanded paths keep file
