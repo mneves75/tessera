@@ -5,8 +5,13 @@
 //! a line is a run between `\n`s), computes Notepad++'s result as a [`Change`], and applies it in
 //! one transaction, so one Undo reverts it as Notepad++'s `SCI_BEGINUNDOACTION` group does.
 
+use std::ffi::{CStr, CString, c_char};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
 
 use editor::{Editor, MultiBufferOffset};
 use gpui::{ClipboardItem, Context, Entity, PromptLevel, Window};
@@ -59,6 +64,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_CLEARREADONLYFORALLDOCS",
     "IDM_EDIT_SEARCHONINTERNET",
     "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER",
+    "IDM_EDIT_INSERT_DATETIME_SHORT",
+    "IDM_EDIT_INSERT_DATETIME_LONG",
+    "IDM_EDIT_PASTE_AS_HTML",
+    "IDM_EDIT_PASTE_AS_RTF",
 ];
 
 pub(crate) fn run(
@@ -100,6 +109,14 @@ pub(crate) fn run(
     };
     let change = match name {
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
+        "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
+        "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
+        "IDM_EDIT_PASTE_AS_HTML" => {
+            pasteboard_text("public.html").and_then(|text| replace_selection(&doc, text))
+        }
+        "IDM_EDIT_PASTE_AS_RTF" => {
+            pasteboard_text("public.rtf").and_then(|text| replace_selection(&doc, text))
+        }
         "IDM_EDIT_SEARCHONINTERNET" => return search_on_internet(&doc, cx),
         "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER" => {
             return reveal_selected_path(&doc, path.as_deref(), window, cx);
@@ -109,6 +126,111 @@ pub(crate) fn run(
     if let Some(change) = change {
         apply(&editor, change, window, cx);
     }
+}
+
+/// `SCI_REPLACESEL`: `text` over the main selection, the caret after it.
+fn replace_selection(doc: &Doc, text: String) -> Option<Change> {
+    let (start, end) = doc.main_range();
+    let caret = start + text.len();
+    Some(Change {
+        edits: vec![(start..end, text)],
+        sels: Some(vec![(caret, caret)]),
+    })
+}
+
+fn ns_string(text: &str) -> Option<Retained<AnyObject>> {
+    let text = CString::new(text).ok()?;
+    // SAFETY: a NUL-terminated UTF-8 string, copied by NSString.
+    unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
+}
+
+fn rust_string(text: &AnyObject) -> String {
+    // SAFETY: `text` is an NSString; UTF8String is valid while the autorelease pool lives.
+    unsafe {
+        let utf8: *const c_char = msg_send![text, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(utf8).to_string_lossy().into_owned()
+    }
+}
+
+/// IDM_EDIT_INSERT_DATETIME_SHORT and _LONG (NppCommands.cpp:168): the time without seconds, a
+/// space, then the short or long date, in the user's locale (Notepad++'s default order, time
+/// first). macOS's `NSDateFormatter` styles stand for Windows' `GetTimeFormatEx` /
+/// `GetDateFormatEx`. `fixed` (seconds since 1970 in UTC, a locale) is for tests.
+fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
+    const SHORT: usize = 1;
+    const LONG: usize = 3;
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let date: Retained<AnyObject> = match fixed {
+                Some((seconds, _)) => {
+                    msg_send![class!(NSDate), dateWithTimeIntervalSince1970: seconds]
+                }
+                None => msg_send![class!(NSDate), date],
+            };
+            let format = |date_style: usize, time_style: usize| -> String {
+                let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+                let _: () = msg_send![&*formatter, setDateStyle: date_style];
+                let _: () = msg_send![&*formatter, setTimeStyle: time_style];
+                if let Some((_, locale)) = fixed {
+                    if let Some(id) = ns_string(locale) {
+                        let locale: Retained<AnyObject> =
+                            msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+                        let _: () = msg_send![&*formatter, setLocale: &*locale];
+                    }
+                    let utc: Retained<AnyObject> =
+                        msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
+                    let _: () = msg_send![&*formatter, setTimeZone: &*utc];
+                }
+                let text: Retained<AnyObject> = msg_send![&*formatter, stringFromDate: &*date];
+                rust_string(&text)
+            };
+            let time = format(0, SHORT);
+            let day = format(if long { LONG } else { SHORT }, 0);
+            format!("{time} {day}")
+        }
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A private pasteboard's name the paste tests read instead of the general one.
+    static TEST_PASTEBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// IDM_EDIT_PASTE_AS_HTML and IDM_EDIT_PASTE_AS_RTF (NppCommands.cpp:895): the clipboard's HTML or
+/// RTF content as raw text (Windows' "HTML Format" and "Rich Text Format" are macOS's
+/// `public.html` and `public.rtf`); nothing when the clipboard has none.
+fn pasteboard_text(kind: &str) -> Option<String> {
+    autoreleasepool(|_| {
+        // SAFETY: AppKit pasteboard calls with the argument types their selectors declare; the
+        // data's bytes are copied before the pool drains.
+        unsafe {
+            #[cfg(test)]
+            let name = TEST_PASTEBOARD.with(|name| name.borrow().clone());
+            #[cfg(not(test))]
+            let name: Option<String> = None;
+            let pasteboard: Option<Retained<AnyObject>> = match name {
+                Some(name) => {
+                    msg_send![class!(NSPasteboard), pasteboardWithName: &*ns_string(&name)?]
+                }
+                None => msg_send![class!(NSPasteboard), generalPasteboard],
+            };
+            let data: Option<Retained<AnyObject>> =
+                msg_send![&*pasteboard?, dataForType: &*ns_string(kind)?];
+            let data = data?;
+            let length: usize = msg_send![&*data, length];
+            let bytes: *const std::ffi::c_void = msg_send![&*data, bytes];
+            if bytes.is_null() {
+                return None;
+            }
+            let bytes = std::slice::from_raw_parts(bytes.cast::<u8>(), length);
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        }
+    })
 }
 
 /// IDM_EDIT_COPY_ALL_NAMES and IDM_EDIT_COPY_ALL_PATHS (NppCommands.cpp:1532, `buf2Clipboard` in
@@ -1789,6 +1911,81 @@ mod tests {
         send("IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER", &workspace, cx);
         assert!(cx.has_pending_prompt(), "a missing path is said so");
         cx.simulate_prompt_answer("OK");
+    }
+
+    /// The long date names the month and the full year; the time has hours and minutes
+    /// (GetDateFormatEx DATE_LONGDATE, GetTimeFormatEx TIME_NOSECONDS); time comes first.
+    #[test]
+    fn date_time_is_time_then_date_in_the_locale() {
+        let long = super::date_time(true, Some((0.0, "en_US_POSIX")));
+        assert!(long.starts_with("12:00"), "{long}");
+        assert!(long.contains("January") && long.ends_with("1970"), "{long}");
+        let short = super::date_time(false, Some((0.0, "en_US_POSIX")));
+        assert!(
+            short.starts_with("12:00") && short.contains("1/1/"),
+            "{short}"
+        );
+        assert!(!short.contains("January"), "{short}");
+    }
+
+    /// Date Time (short/long) replaces the selection, the caret after it, one Undo.
+    #[gpui::test]
+    async fn insert_date_time_replaces_the_selection(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for idm in [
+            "IDM_EDIT_INSERT_DATETIME_SHORT",
+            "IDM_EDIT_INSERT_DATETIME_LONG",
+        ] {
+            set_marked(&editor, "a«xˇ»b", cx);
+            send(idm, &workspace, cx);
+            let after = marked(&editor, cx);
+            assert!(after.starts_with('a') && after.ends_with("ˇb"), "{after}");
+            assert!(after.contains(':') && !after.contains('x'), "{after}");
+            assert_eq!(undo(&editor, cx), "axb");
+        }
+    }
+
+    /// Paste HTML/RTF Content inserts the clipboard's raw markup (NppCommands.cpp:895), read
+    /// here from a private pasteboard so the user's clipboard is never touched.
+    #[gpui::test]
+    async fn paste_html_and_rtf_insert_the_markup(cx: &mut gpui::TestAppContext) {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let html = "<b>bold</b>";
+        let rtf = "{\\rtf1 hi}";
+        // SAFETY: AppKit pasteboard calls with the types their selectors declare.
+        let pasteboard: Retained<AnyObject> = unsafe {
+            let pasteboard: Retained<AnyObject> =
+                msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            let name: Retained<AnyObject> = msg_send![&*pasteboard, name];
+            super::TEST_PASTEBOARD
+                .with(|slot| *slot.borrow_mut() = Some(super::rust_string(&name)));
+            let _: isize = msg_send![&*pasteboard, clearContents];
+            for (text, kind) in [(html, "public.html"), (rtf, "public.rtf")] {
+                let text = super::ns_string(text).expect("string");
+                let kind = super::ns_string(kind).expect("string");
+                let _: bool = msg_send![&*pasteboard, setString: &*text, forType: &*kind];
+            }
+            pasteboard
+        };
+        for (idm, expected) in [
+            ("IDM_EDIT_PASTE_AS_HTML", format!("a{html}ˇb")),
+            ("IDM_EDIT_PASTE_AS_RTF", format!("a{rtf}ˇb")),
+        ] {
+            set_marked(&editor, "a«xˇ»b", cx);
+            send(idm, &workspace, cx);
+            assert_eq!(marked(&editor, cx), expected);
+            assert_eq!(undo(&editor, cx), "axb");
+        }
+        // SAFETY: as above.
+        unsafe {
+            let _: () = msg_send![&*pasteboard, releaseGlobally];
+        }
+        super::TEST_PASTEBOARD.with(|slot| *slot.borrow_mut() = None);
     }
 
     #[gpui::test]
