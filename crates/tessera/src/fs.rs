@@ -152,10 +152,14 @@ impl TesseraFs {
         let documents = self.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
-            let bytes = documents
+            let (bytes, written) = documents
                 .outgoing(&target, bytes)
                 .map_err(Refused::Document)?;
-            bindings.write(&target, &bytes).map_err(Refused::Writer)
+            bindings.write(&target, &bytes).map_err(Refused::Writer)?;
+            if let Some(written) = written {
+                documents.wrote(written);
+            }
+            Ok::<(), Refused>(())
         })
         .await
         .map_err(|refused| {

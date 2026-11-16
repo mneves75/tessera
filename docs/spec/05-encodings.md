@@ -246,8 +246,11 @@ every editor of the document read-only from the command until its reload ends. T
 - Save As onto a file another tab has open is refused: an error, that tab shown, nothing saved
   (`NppIO.cpp:2048-2088`). Zed would close the other tab unasked in the same pane, and leave both
   claiming the path across panes (`pane.rs:2507-2510`).
+- A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
+  there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
+  only after safe_save has written it.
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
-  `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`.
+  `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`.
 
 ## Documented exceptions (M1)
 

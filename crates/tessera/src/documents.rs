@@ -67,6 +67,15 @@ struct Read {
     own: bool,
 }
 
+/// A save's record, kept until the writer has written its bytes.
+pub struct Written {
+    buffer: EntityId,
+    path: PathBuf,
+    bytes: TextId,
+    format: Format,
+    snapshot: BufferSnapshot,
+}
+
 /// A text's length and hash: adoption compares the buffer with what the door decoded without
 /// keeping every searched file's text.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -381,7 +390,13 @@ impl Documents {
     /// to a snapshot and written in that document's format. An untagged one is written as it is,
     /// unless a document claims the path. Save As claims its path for one document, which takes
     /// the path once written.
-    pub fn outgoing(&self, path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+    /// Nothing is recorded until the writer has written them: pass the returned [`Written`] to
+    /// [`Documents::wrote`] then.
+    pub fn outgoing(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+    ) -> Result<(Vec<u8>, Option<Written>), Refusal> {
         let mut state = self.lock();
         let saving_as = state
             .documents
@@ -389,8 +404,8 @@ impl Documents {
             .any(|document| document.save_as.as_deref() == Some(path));
         let mut claims = state
             .documents
-            .values_mut()
-            .filter(|document| {
+            .iter_mut()
+            .filter(|(_, document)| {
                 let claimed = if saving_as {
                     &document.save_as
                 } else {
@@ -402,7 +417,7 @@ impl Documents {
         let Some(tagged) = bytes.strip_prefix(BOM) else {
             return match claims.peek() {
                 Some(_) => Err(Refusal::Untagged(path.to_path_buf())),
-                None => Ok(bytes),
+                None => Ok((bytes, None)),
             };
         };
         if claims.peek().is_none() {
@@ -411,7 +426,7 @@ impl Documents {
         // Zed expands each LF to CR LF when its line ending is Windows (`.editorconfig`,
         // `worktree.rs:1878`); the rope itself never holds a CR.
         let text = String::from_utf8_lossy(tagged).replace("\r\n", "\n");
-        for document in claims {
+        for (&buffer, document) in claims {
             let Some(snapshot) = document
                 .snapshots
                 .iter()
@@ -437,14 +452,31 @@ impl Documents {
                     lost.describe(&encoding_name(&format)),
                 ));
             }
-            document.written = Some((TextId::of_bytes(&encoded), format, snapshot.clone()));
-            if document.save_as.take().is_some() {
-                document.path = Some(path.to_path_buf());
-                document.untitled = None;
-            }
-            return Ok(encoded);
+            let written = Written {
+                buffer,
+                path: path.to_path_buf(),
+                bytes: TextId::of_bytes(&encoded),
+                format,
+                snapshot: snapshot.clone(),
+            };
+            return Ok((encoded, Some(written)));
         }
         Err(Refusal::Unmatched(path.to_path_buf()))
+    }
+
+    /// The writer wrote what [`Documents::outgoing`] returned: the document records the bytes
+    /// and, for its Save As, takes the path.
+    pub fn wrote(&self, written: Written) {
+        let mut state = self.lock();
+        let Some(document) = state.documents.get_mut(&written.buffer) else {
+            return;
+        };
+        if document.save_as.as_deref() == Some(written.path.as_path()) {
+            document.save_as = None;
+            document.path = Some(written.path);
+            document.untitled = None;
+        }
+        document.written = Some((written.bytes, written.format, written.snapshot));
     }
 
     /// The buffer takes the format its path's last read decoded, if its text is that read's text
@@ -2414,6 +2446,38 @@ mod tests {
         expected.extend("a twin\n".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(std::fs::read(dir.join("a2.txt")).expect("read"), expected);
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
+    }
+
+    /// A Save As the writer refuses changes nothing: Zed keeps the old file (`buffer_store.rs:419`,
+    /// `442-453`), so the document keeps its path and Save still writes there.
+    #[gpui::test]
+    async fn failed_save_as_keeps_the_old_path(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).expect("folder");
+        std::fs::write(dir.join("a.txt"), "a\n").expect("write");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        let (window, workspace) = window_on(vec![dir.join("a.txt")], cx).await;
+        let buffer = buffer_of(&active_editor(&workspace, cx), cx);
+        edit(&buffer, 0, "x", cx);
+        cx.dispatch_action(window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        let chosen = locked.join("a.txt");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        for _ in 0..5 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                cx.simulate_prompt_answer("OK");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert!(!locked.join("a.txt").exists());
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), b"xa\n");
     }
 
     /// Save As onto a file another tab has open is refused and shows that tab
