@@ -36,7 +36,8 @@ still builds and tests.
 - A folder's own `.zed/settings.json` is held back (Zed's worktree trust, nothing trusted), so
   it cannot turn language servers or whitespace rewriting back on.
 - Quit and window close ask about every unsaved document, including Quit from the Dock and
-  AppleScript `quit`. Save All, and Save in the quit question, name a file they could not save.
+  AppleScript `quit`. Save All saves every document it can and names each one it could not;
+  Save in the quit question names a file it could not save.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
   Zed's git integration and edit predictions are off. Zed still reads an enclosing git
   repository locally ([ADR 0011](docs/adr/0011-rust-on-zed.md)).
@@ -59,6 +60,8 @@ still builds and tests.
   it: a file put in its place in between is overwritten. Closing that needs a Zed patch (M2).
 - *Move to Other View* and *Clone to Other View* use Zed's panes: they always go right, and
   moving a pane's only tab does nothing. Notepad++'s main and sub view are M2's.
+- The question at quit lists a file opened on its own as "untitled" (Zed names a document by
+  its path inside a folder). Tessera's own quit question, with Notepad++'s wording, is M2's.
 - Zed's macOS key bindings, not Notepad++'s (M5). Sessions, search syntax, styles, macros,
   plugins and preferences follow the roadmap.
 
