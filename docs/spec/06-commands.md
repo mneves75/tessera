@@ -62,7 +62,10 @@ show the resulting keys.
 
 The default layer is `npp_core::keys::default_bindings`: `winKeyDefs` in accelerator order through
 CMD-MAC-1 with the ⌥ rule of `OptionLayout::TypesCharacters`, the class every Apple Latin layout
-falls in (no layout detection); a chord two rows reach goes to the first. Each chord is written as
+falls in (no layout detection), followed by every key of a `scintKeyDefs` row linked to a menu
+command (its last column, `Parameters.cpp:535-646`), bound to that menu command: Undo, Redo and
+Select All have their keys only there, and the accelerator table sees a key before Scintilla
+does, so the menu's rows come first. A chord two rows reach goes to the first. Each chord is written as
 GPUI keystroke text (`Chord::keystroke`). GPUI reports a keypad key as its character
 (`gpui_macos/src/events.rs:360-420`), so a keypad chord (Ctrl+Numpad+, zoom) binds the main key that
 types the same character. Tests `default_bindings_give_a_chord_to_its_first_row`,

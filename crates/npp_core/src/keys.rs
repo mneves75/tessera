@@ -683,13 +683,26 @@ impl Chord {
 }
 
 /// Notepad++'s menu defaults (`DEFAULT_SHORTCUTS`) as macOS chords, in accelerator order
-/// (`Accelerator::updateShortcuts`, `shortcut.cpp:709-784`). A chord two rows reach goes to the
-/// first one (CMD-MAC-1, step 5); a row with no chord is left out, as `map` reports it.
+/// (`Accelerator::updateShortcuts`, `shortcut.cpp:709-784`), then every key of a Scintilla
+/// command linked to a menu command (`scintKeyDefs`' last column, `Parameters.cpp:535-646`), as
+/// that menu command: Undo, Redo and Select All have their keys only there. The accelerator table
+/// sees a key before the editor does, so the menu's rows come first. A chord two rows reach goes
+/// to the first one (CMD-MAC-1, step 5); a row with no chord is left out, as `map` reports it.
 pub fn default_bindings(layout: OptionLayout) -> Vec<(crate::menu::CommandId, Chord)> {
+    let menu: std::collections::HashMap<u32, crate::menu::CommandId> = crate::menu::commands()
+        .into_iter()
+        .map(|(_, _, id)| (id.value, id))
+        .collect();
+    let scintilla = crate::shortcuts::SCINTILLA_COMMANDS
+        .iter()
+        .filter_map(|command| Some((*menu.get(&command.menu_command)?, command.keys)))
+        .flat_map(|(id, keys)| keys.iter().map(move |key| (id, *key)));
     let mut seen = std::collections::HashSet::new();
     crate::shortcuts::DEFAULT_SHORTCUTS
         .iter()
-        .filter_map(|row| Some((row.command, map(row.key, layout).bound()?)))
+        .map(|row| (row.command, row.key))
+        .chain(scintilla)
+        .filter_map(|(id, key)| Some((id, map(key, layout).bound()?)))
         .filter(|(_, chord)| seen.insert(*chord))
         .collect()
 }
@@ -1214,6 +1227,10 @@ mod binding_tests {
         assert_eq!(find("IDM_SEARCH_FINDNEXT"), ["f3"]);
         // ⌘Q is reserved, so Ctrl+Q (comment toggle) moves to ⌃Q.
         assert_eq!(find("IDM_EDIT_BLOCK_COMMENT"), ["ctrl-q"]);
+        // Scintilla keys linked to a menu command (scintKeyDefs' last column) follow the menu's.
+        assert_eq!(find("IDM_EDIT_UNDO")[0], "cmd-z");
+        assert_eq!(find("IDM_EDIT_REDO"), ["cmd-y", "shift-cmd-z"]);
+        assert_eq!(find("IDM_EDIT_SELECTALL"), ["cmd-a"]);
         let mut chords: Vec<_> = bindings.iter().map(|(_, chord)| *chord).collect();
         let count = chords.len();
         chords.sort_by_key(|chord| chord.keystroke());
@@ -1222,11 +1239,14 @@ mod binding_tests {
         // Every bound row of the table, minus those a reserved or shared chord left out.
         let bound = crate::shortcuts::DEFAULT_SHORTCUTS
             .iter()
-            .filter(|row| {
-                map(row.key, OptionLayout::TypesCharacters)
-                    .bound()
-                    .is_some()
-            })
+            .map(|row| row.key)
+            .chain(
+                crate::shortcuts::SCINTILLA_COMMANDS
+                    .iter()
+                    .filter(|command| command.menu_command != 0)
+                    .flat_map(|command| command.keys.iter().copied()),
+            )
+            .filter(|key| map(*key, OptionLayout::TypesCharacters).bound().is_some())
             .count();
         assert!(count > 100 && count <= bound, "{count} of {bound}");
     }
