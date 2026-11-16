@@ -386,7 +386,7 @@ mod tests {
 
     /// A read-only document keeps its text: Scintilla refuses the edits (Document.cxx:1485), but
     /// `deleteMarkedline` removes the bookmark first (Notepad_plus.cpp:3144) and Cut still fills
-    /// the clipboard (Notepad_plus.cpp:3076).
+    /// the clipboard (Notepad_plus.cpp:3077).
     #[gpui::test]
     async fn bookmark_line_commands_leave_a_read_only_document_unedited(cx: &mut TestAppContext) {
         let cases: &[(&str, &[u32])] = &[

@@ -124,10 +124,10 @@ Counts: ZED 51, SMALL 94, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › On Selection | Redact Selection █ (Shift: ●) | `IDM_EDIT_REDACT_SELECTION` | SMALL | replace every char of each selection with █ (● with Shift), one transaction | NppCommands.cpp:711 | — |
 | Edit › On Selection | Search on Internet | `IDM_EDIT_SEARCHONINTERNET` | SMALL | `cx.open_url` with the engine URL and the URL-encoded selection (user-requested network) | NppCommands.cpp:845 | — |
 | Edit › Multi-select All | Match Case Only | `IDM_EDIT_MULTISELECTALLMATCHCASE` | SMALL | `SearchableItem::set_select_search_options(case_sensitive)` then `editor::SelectAllMatches` | NppCommands.cpp:2329 | — |
-| Edit › Multi-select All | Match Whole Word Only | `IDM_EDIT_MULTISELECTALLWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2330 | — |
+| Edit › Multi-select All | Match Whole Word Only | `IDM_EDIT_MULTISELECTALLWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2330 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select All | Match Case & Whole Word | `IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2331 | — |
 | Edit › Multi-select Next | Match Case Only | `IDM_EDIT_MULTISELECTNEXTMATCHCASE` | SMALL | set options, then `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2353 | — |
-| Edit › Multi-select Next | Match Whole Word Only | `IDM_EDIT_MULTISELECTNEXTWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2354 | — |
+| Edit › Multi-select Next | Match Whole Word Only | `IDM_EDIT_MULTISELECTNEXTWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2354 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select Next | Match Case & Whole Word | `IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2355 | — |
 | Edit › Read-Only in Tessera | Read-Only for All Documents | `IDM_EDIT_SETREADONLYFORALLDOCS` | SMALL | set every open buffer's capability to `Read` | NppCommands.cpp:2289 | — |
 | Edit › Read-Only in Tessera | Clear Read-Only for All Documents | `IDM_EDIT_CLEARREADONLYFORALLDOCS` | SMALL | set every `Read` buffer back to `ReadWrite` | NppCommands.cpp:2295 | — |
