@@ -128,3 +128,16 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
 6. A restored document M1 opens read-only (ENC-EX-7): its payload opens as an untitled dirty copy.
 7. Tab close button: it stays, reworded; hidden only if the probe fails and the vendored `workspace` is
    refused.
+
+## Review of ticket 1 (Codex, 2026-11-16): carried into later tickets
+
+- **Ticket 6, required test `dont_save_then_typing_during_its_reload_keeps_the_tab`.** After "Don't Save", text
+  typed while that close's reload awaits I/O is lost: the cancelled reload is logged and swallowed
+  (`project/src/buffer_store.rs:821`, `editor/src/items.rs:1070`), so `pane.rs:2442` approves the close and
+  `pane.rs:2077` removes the item. Tessera's close sequence must not reload (plan: No through
+  `Pane::remove_item`), or must recheck edits before removal.
+- **After M1 merges, required test `abandoned_reload_keeps_the_old_binding`.** `fs.rs` installs the external
+  file's binding while reading, before the buffer adopts it; a reload the patch rejects never rolls it back, so
+  K1 no longer refuses overwriting that external version on its own.
+- A rejected reload still fires `Reloaded` and resolves `reload()` as `Canceled` (logged at
+  `project.rs:4130`, no dialog, no new reload): Tessera must tell notification from adoption.
