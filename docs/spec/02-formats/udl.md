@@ -185,7 +185,11 @@ LexUser) is a later part of ticket 8.
   empty root (`:4625–4630`).
 - UDL-WRITE-5. Round trip means model equality: the shipped files read, write and read back to an
   equal model, and a second write is byte-identical to the first (`shipped_udls_round_trip`).
-  Byte equality with Notepad++'s own output needs a Windows oracle.
+  Byte equality with Notepad++'s own output needs a Windows oracle. Because both models come
+  from the same reader, the light file is also checked against an expected model that
+  `tools/gen_udl_expected.py` derives with Python's ElementTree and upstream's name tables:
+  all 28 lists and 24 styles (`shipped_light_udl_matches_independent_model`; `--check` runs in
+  `init.sh`).
 
 ## Which language a file gets
 

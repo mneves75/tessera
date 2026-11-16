@@ -795,3 +795,31 @@ fn top_level_siblings_are_kept_in_place() {
     let file = read(b"x<NotepadPlus/>y", 0).expect("top-level text is ignored");
     assert_eq!(file.kept, Vec::new());
 }
+
+#[test]
+fn shipped_light_udl_matches_independent_model() {
+    // tools/gen_udl_expected.py derives this from the fixture with another XML parser and
+    // upstream's name tables, not from this module.
+    use super::expected_markdown::{EXT, LISTS, NAME, STYLES};
+    let lang = &read(LIGHT, 0).expect("light").langs[0];
+    assert_eq!((lang.name.as_str(), lang.ext.as_str()), (NAME, EXT));
+    let lists: Vec<&str> = lang.lists.iter().map(String::as_str).collect();
+    assert_eq!(lists, LISTS);
+    let styles: Vec<_> = lang
+        .styles
+        .iter()
+        .map(|s| {
+            (
+                s.id,
+                s.fg,
+                s.bg,
+                s.color_style,
+                s.font_name.as_str(),
+                s.font_style,
+                s.font_size,
+                s.nesting,
+            )
+        })
+        .collect();
+    assert_eq!(styles, STYLES);
+}

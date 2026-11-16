@@ -922,4 +922,7 @@ pub fn sub_group(s: &[u8], group: bool, entries: &mut Vec<Vec<String>>) {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
+mod expected_markdown;
+#[cfg(test)]
 mod tests;
