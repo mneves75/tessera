@@ -695,9 +695,10 @@ mod tests {
         assert_eq!(kinds, [(true, false)], "one error tab, no editor");
     }
 
-    /// A launch with no file in a new window, as `main` does, with Zed's welcome pages counted
-    /// as they are made. Returns the window, its context and the count.
-    async fn launch_without_files(
+    /// A launch of `paths` in a new window, as `main` does, with Zed's welcome pages counted as
+    /// they are made. Returns once the window holds a tab.
+    async fn launch(
+        paths: Vec<PathBuf>,
         cx: &mut gpui::TestAppContext,
     ) -> (
         gpui::WindowHandle<workspace::MultiWorkspace>,
@@ -712,62 +713,96 @@ mod tests {
             })
             .detach()
         });
-        cx.update(|cx| super::open_in_new_window(Vec::new(), app_state, cx))
+        cx.update(|cx| super::open_in_new_window(paths, app_state, cx))
             .await
             .expect("window");
         let window = cx
             .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
             .expect("a workspace window");
-        cx.run_until_parked();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            let tabs = window
+                .read_with(cx, |multi, cx| multi.workspace().read(cx).items(cx).count())
+                .expect("window");
+            if tabs > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         (window, welcome_pages)
     }
 
-    /// The untitled editors of the window's panes, after drawing the window.
-    fn untitled_tabs(
+    /// Every tab of the window, after drawing it: each one's editor and whether it is untitled.
+    fn tabs(
         window: gpui::WindowHandle<workspace::MultiWorkspace>,
         cx: &mut gpui::VisualTestContext,
-    ) -> Vec<gpui::Entity<editor::Editor>> {
+    ) -> Vec<(gpui::Entity<editor::Editor>, bool)> {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         window
             .read_with(cx, |multi, cx| {
-                let workspace = multi.workspace().read(cx);
-                workspace
-                    .panes()
-                    .iter()
-                    .flat_map(|pane| pane.read(cx).items().cloned().collect::<Vec<_>>())
-                    .filter(|item| item.project_path(cx).is_none())
-                    .map(|item| item.act_as::<editor::Editor>(cx).expect("an editor"))
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items(cx)
+                    .map(|item| {
+                        let editor = item.act_as::<editor::Editor>(cx).expect("an editor");
+                        (editor, item.project_path(cx).is_none())
+                    })
                     .collect()
             })
             .expect("window")
     }
 
-    /// A launch with no file shows one untitled document (R1), never Zed's welcome page.
-    #[gpui::test]
-    async fn launch_without_files_shows_one_untitled_tab(cx: &mut gpui::TestAppContext) {
-        let (window, welcome_pages) = launch_without_files(cx).await;
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        assert_eq!(untitled_tabs(window, cx).len(), 1);
-        assert_eq!(welcome_pages.get(), 0, "no welcome page");
-    }
-
-    /// Notepad++ never leaves a view empty: closing its last document puts a new empty one in
-    /// its place (`Notepad_plus::removeBufferFromView`, Notepad_plus.cpp:4984-4992). Zed would
-    /// show its welcome page in the empty pane (pane.rs:4668).
-    #[gpui::test]
-    async fn closing_the_only_tab_leaves_a_new_untitled_tab(cx: &mut gpui::TestAppContext) {
-        let (window, welcome_pages) = launch_without_files(cx).await;
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let first = untitled_tabs(window, cx);
-        assert_eq!(first.len(), 1);
+    fn close_active_tab(cx: &mut gpui::VisualTestContext) {
         cx.dispatch_action(workspace::pane::CloseActiveItem {
             save_intent: None,
             close_pinned: false,
         });
-        let after = untitled_tabs(window, cx);
-        assert_eq!(after.len(), 1, "one untitled tab");
-        assert_ne!(after[0], first[0], "a new document");
+    }
+
+    /// A launch with no file shows one untitled document (R1), never Zed's welcome page.
+    #[gpui::test]
+    async fn launch_without_files_shows_one_untitled_tab(cx: &mut gpui::TestAppContext) {
+        let (window, welcome_pages) = launch(Vec::new(), cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let tabs = tabs(window, cx);
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].1, "untitled");
+        assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
+    /// Notepad++ never leaves a view empty: closing its only document puts a new empty one in
+    /// its place (`Notepad_plus::removeBufferFromView`, Notepad_plus.cpp:4984-4992). Zed would
+    /// show its welcome page in the empty pane (pane.rs:4668).
+    #[gpui::test]
+    async fn closing_the_only_file_leaves_a_new_untitled_tab(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let file = folder.path().join("a.txt");
+        std::fs::write(&file, "text\n").expect("write");
+        let (window, welcome_pages) = launch(vec![file], cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let before = tabs(window, cx);
+        assert_eq!(before.len(), 1);
+        assert!(!before[0].1, "the file's tab");
+        close_active_tab(cx);
+        let after = tabs(window, cx);
+        assert_eq!(after.len(), 1, "one tab");
+        assert!(after[0].1, "untitled");
+        assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
+    /// Closing the only, clean untitled tab still leaves one untitled tab and no welcome page.
+    /// Notepad++ refuses that close outright (Notepad_plus.cpp:4972-4980, VIEW-CLOSE-1 rule 4);
+    /// Tessera replaces the document with a new empty one.
+    #[gpui::test]
+    async fn closing_the_only_untitled_tab_leaves_an_untitled_tab(cx: &mut gpui::TestAppContext) {
+        let (window, welcome_pages) = launch(Vec::new(), cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        close_active_tab(cx);
+        let after = tabs(window, cx);
+        assert_eq!(after.len(), 1, "one tab");
+        assert!(after[0].1, "untitled");
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
     }
 
