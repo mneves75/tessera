@@ -2238,6 +2238,27 @@ mod tests {
         assert_eq!(std::fs::read(&new).expect("read"), b"");
     }
 
+    /// Codex m1h P1: an archive unpacks while its reader waits on input, so no check made before
+    /// it holds for its entries. Only Zed's extension and dev-container downloads unpack archives
+    /// (`since_v0_1_0.rs:574`, `since_v0_8_0.rs:1134`, `oci.rs:138`), and Tessera stays off the
+    /// network, so every unpack is refused, even into an empty folder.
+    #[gpui::test]
+    async fn archives_are_never_unpacked(cx: &mut TestAppContext) {
+        let (app_state, _window, _project) = window(cx).await;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let content: &[u8] = &[0; 1024];
+        let refused = app_state
+            .fs
+            .extract_tar_file(
+                folder.path(),
+                async_tar::Archive::new(std::pin::pin!(content)),
+            )
+            .await
+            .expect_err("refused");
+        assert!(format!("{refused:#}").contains("archives"), "{refused:#}");
+        assert_eq!(std::fs::read_dir(folder.path()).expect("list").count(), 0);
+    }
+
     /// Codex m1h P1: a hard link is the open file under another name. A copy onto it would
     /// truncate the open document's inode, so it is refused; files compare by inode, not path.
     #[gpui::test]

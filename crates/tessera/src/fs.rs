@@ -448,17 +448,16 @@ impl Fs for TesseraFs {
         content.read_to_end(&mut bytes).await?;
         self.save_bytes(path, bytes).await
     }
+    /// Refused. An archive unpacks while its reader waits on input, so no check made first holds
+    /// for its entries. Only Zed's extension and dev-container downloads call this
+    /// (`extension_host/src/wasm_host/wit/since_v0_1_0.rs:574`, `since_v0_8_0.rs:1134`,
+    /// `dev_container/src/oci.rs:138`), and Tessera stays off the network.
     async fn extract_tar_file(
         &self,
         path: &Path,
-        content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
+        _content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
     ) -> Result<()> {
-        // The archive borrows its reader, so it unpacks here, after a folder holding an open
-        // document is refused.
-        if let Some(open) = self.door.documents.claimant(path, None) {
-            return Err(for_prompt(Refusal::InUse(open)));
-        }
-        self.inner.extract_tar_file(path, content).await
+        anyhow::bail!("Tessera does not unpack archives into {path:?}")
     }
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
