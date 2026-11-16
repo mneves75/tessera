@@ -81,6 +81,13 @@ impl TextId {
     fn of(text: &str) -> Self {
         Self::of_chunks(std::iter::once(text))
     }
+
+    fn of_bytes(bytes: &[u8]) -> Self {
+        let mut hasher = std::hash::DefaultHasher::new();
+        hasher.write(bytes);
+        bytes.len().hash(&mut hasher);
+        TextId(bytes.len(), hasher.finish())
+    }
 }
 
 /// One adopted document.
@@ -94,6 +101,8 @@ struct Document {
     read_only: Option<String>,
     /// The buffer's latest texts, newest last.
     snapshots: VecDeque<BufferSnapshot>,
+    /// The bytes Tessera last wrote for it and the format, exceptions placed, that wrote them.
+    written: Option<(TextId, Format)>,
 }
 
 impl Document {
@@ -182,30 +191,58 @@ impl Documents {
 
     /// `open_sync`: every text read decodes (plan, "Read doors").
     pub fn open(&self, path: &Path, bytes: &[u8]) -> Vec<u8> {
-        self.decode(path, bytes, Encoding::Undecided)
+        self.decode(path, bytes, Encoding::Undecided, None)
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
     /// (ENC-RELOAD-1); any other path (an image) gets its bytes as they are.
+    ///
+    /// Zed reloads a file after some of Tessera's own saves (a watcher event that arrives after a
+    /// later save). Notepad++ never reloads its own save, so bytes that are exactly what Tessera
+    /// last wrote keep the format that wrote them instead of being detected again (an EOL mode
+    /// re-read from a file whose first break is an exception would change).
     pub fn reload(&self, path: &Path, bytes: Vec<u8>) -> Vec<u8> {
         let claimed = self
             .lock()
             .documents
             .values()
             .find(|document| document.path == path)
-            .map(|document| document.format.as_ref().and_then(|format| format.code_page));
+            .map(|document| {
+                let kept = document
+                    .written
+                    .as_ref()
+                    .filter(|(written, _)| *written == TextId::of_bytes(&bytes))
+                    .map(|(_, format)| format.clone());
+                let code_page = document.format.as_ref().and_then(|format| format.code_page);
+                (code_page, kept)
+            });
         match claimed {
             None => bytes,
-            Some(code_page) => self.decode(
+            Some((code_page, kept)) => self.decode(
                 path,
                 &bytes,
                 code_page.map_or(Encoding::Undecided, Encoding::CodePage),
+                kept,
             ),
         }
     }
 
-    fn decode(&self, path: &Path, bytes: &[u8], encoding: Encoding) -> Vec<u8> {
-        let (text, format, read_only) = match doc::load(bytes, &load_options(encoding)) {
+    fn decode(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        encoding: Encoding,
+        kept: Option<Format>,
+    ) -> Vec<u8> {
+        let loaded = doc::load(bytes, &load_options(encoding));
+        let (text, format, read_only) = match loaded {
+            Ok(loaded)
+                if kept.as_ref().is_some_and(|kept| {
+                    doc::encode(&loaded.text, kept).is_ok_and(|written| written == bytes)
+                }) =>
+            {
+                (loaded.text, kept, None)
+            }
             Ok(loaded) if loaded.lossless => (loaded.text, Some(loaded.format), None),
             Ok(loaded) => {
                 let reason = format!(
@@ -235,10 +272,10 @@ impl Documents {
     /// to a snapshot and written in that document's format. An untagged one is written as it is,
     /// unless a document claims the path.
     pub fn outgoing(&self, path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, Refusal> {
-        let state = self.lock();
+        let mut state = self.lock();
         let mut claims = state
             .documents
-            .values()
+            .values_mut()
             .filter(|document| document.path == path)
             .peekable();
         let Some(tagged) = bytes.strip_prefix(BOM) else {
@@ -268,8 +305,10 @@ impl Documents {
             let format = document
                 .format_at(snapshot)
                 .ok_or_else(|| Refusal::Unmatched(path.to_path_buf()))?;
-            return doc::encode(&text, &format)
-                .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()));
+            let encoded = doc::encode(&text, &format)
+                .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()))?;
+            document.written = Some((TextId::of_bytes(&encoded), format));
+            return Ok(encoded);
         }
         Err(Refusal::Unmatched(path.to_path_buf()))
     }
@@ -304,10 +343,9 @@ impl Documents {
             exceptions: Vec::new(),
             ..format
         });
-        let was_read_only = state
-            .documents
-            .get(&buffer.entity_id())
-            .is_some_and(|document| document.read_only.is_some());
+        let previous = state.documents.get(&buffer.entity_id());
+        let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
+        let written = previous.and_then(|document| document.written.clone());
         let read_only = read.read_only;
         let capability = match (&read_only, was_read_only) {
             (Some(_), _) => Some(Capability::Read),
@@ -322,6 +360,7 @@ impl Documents {
                 exceptions,
                 read_only,
                 snapshots: VecDeque::from([snapshot]),
+                written,
             },
         );
         drop(state);
@@ -333,12 +372,19 @@ impl Documents {
     fn edited(&self, buffer: &Entity<Buffer>, cx: &App) {
         let mut state = self.lock();
         if let Some(document) = state.documents.get_mut(&buffer.entity_id()) {
+            // The edits of one update arrive together, each seeing the same final text: keep one.
+            let snapshot = buffer.read(cx).text_snapshot();
+            if document
+                .snapshots
+                .back()
+                .is_some_and(|newest| newest.version() == snapshot.version())
+            {
+                return;
+            }
             if document.snapshots.len() == SNAPSHOTS {
                 document.snapshots.pop_front();
             }
-            document
-                .snapshots
-                .push_back(buffer.read(cx).text_snapshot());
+            document.snapshots.push_back(snapshot);
         }
     }
 
@@ -852,19 +898,146 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"\xC3\xA9\n");
     }
 
-    #[test]
-    fn unclaimed_tagged_write_is_refused() {
-        let documents = Documents::default();
-        let path = Path::new("/nowhere/a.txt");
-        assert_eq!(
-            documents.outgoing(path, [BOM, b"text"].concat()),
-            Err(Refusal::Unclaimed(path.to_path_buf()))
+    /// Notepad++ never reloads its own save. When Zed does, the bytes Tessera wrote keep the format
+    /// that wrote them: a file whose first break is now an exception keeps its EOL mode.
+    #[gpui::test]
+    async fn reload_of_its_own_save_keeps_the_format(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let (_folder, path) = copy("mixed.txt", &fixture("03-mixed-crlf-first.txt"));
+        let buffer = open(&project, &path, cx).await;
+        remove(&buffer, 1, 1, cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"ab\nc\r\n");
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        let reloads = Arc::new(Mutex::new(0));
+        let counted = reloads.clone();
+        cx.update(|cx| {
+            cx.subscribe(&buffer, move |_, event: &BufferEvent, _| {
+                if matches!(event, BufferEvent::Reloaded) {
+                    *counted.lock().expect("count") += 1;
+                }
+            })
+            .detach()
+        });
+        run_until(cx, |_| *reloads.lock().expect("count") > 0);
+        drop(reload);
+        edit(&buffer, 0, "\n", cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"\r\nab\nc\r\n");
+    }
+
+    /// A BOM-tagged write is a document's save; at a path no document claims (Save As of an opened
+    /// file, until ticket 6) its format is unknown, so it is refused and the file kept.
+    #[gpui::test]
+    async fn unclaimed_tagged_write_is_refused(cx: &mut TestAppContext) {
+        let (app_state, _window, _project) = window(cx).await;
+        let (_folder, path) = copy("a.txt", b"theirs\r\n");
+        let refused = app_state
+            .fs
+            .write(&path, &[BOM, b"mine\n"].concat())
+            .await
+            .expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("is not a document Tessera opened"),
+            "{refused:#}"
         );
-        // Untagged bytes for a path no document claims are written as they are.
-        assert_eq!(
-            documents.outgoing(path, b"plain".to_vec()),
-            Ok(b"plain".to_vec())
-        );
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
+        // Untagged bytes at a path no document claims are written as they are.
+        app_state.fs.write(&path, b"plain").await.expect("written");
+        assert_eq!(std::fs::read(&path).expect("read"), b"plain");
+    }
+
+    /// A path through a symlinked folder (as Finder can hand one) opens, edits and saves in its
+    /// format: the read door and the buffer's file name the same path.
+    #[gpui::test]
+    async fn symlinked_path_saves_in_its_format(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let (folder, real) = copy("crlf.txt", &fixture("02-crlf.txt"));
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink(real.parent().expect("folder"), &link).expect("symlink");
+        let buffer = open(&project, &link.join("crlf.txt"), cx).await;
+        edit(&buffer, 0, "X", cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&real).expect("read"), b"Xa\r\nb\r\n");
+    }
+
+    /// Plan, red-team 2: seeded random inserts, deletes and saves on a mixed file match a pure
+    /// model of Notepad++'s per-line endings.
+    #[gpui::test]
+    async fn random_edits_and_saves_match_a_model(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Unit {
+            Char(u8),
+            Break(&'static [u8]),
+        }
+        let (_, _window, project) = window(cx).await;
+        for seed in 1..=2u64 {
+            let bytes = fixture("03-mixed-crlf-first.txt");
+            let (_folder, path) = copy("mixed.txt", &bytes);
+            let buffer = open(&project, &path, cx).await;
+            // a CR LF b LF c CR LF; the EOL mode is Windows.
+            let mut model = vec![
+                Unit::Char(b'a'),
+                Unit::Break(b"\r\n"),
+                Unit::Char(b'b'),
+                Unit::Break(b"\n"),
+                Unit::Char(b'c'),
+                Unit::Break(b"\r\n"),
+            ];
+            let mut state = seed;
+            let mut next = move |bound: usize| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                usize::try_from(state >> 33).expect("fits") % bound.max(1)
+            };
+            for step in 0..80 {
+                let text = buffer.read_with(cx, |buffer, _| buffer.text());
+                assert_eq!(text.len(), model.len(), "seed {seed} step {step}: {text:?}");
+                match next(4) {
+                    0 | 1 => {
+                        let at = next(model.len() + 1);
+                        let (unit, text) = if next(3) == 0 {
+                            (Unit::Break(b"\r\n"), "\n")
+                        } else {
+                            (Unit::Char(b'x'), "x")
+                        };
+                        model.insert(at, unit);
+                        edit(&buffer, at, text, cx);
+                    }
+                    2 if !model.is_empty() => {
+                        let at = next(model.len());
+                        let len = 1 + next(2.min(model.len() - at));
+                        model.drain(at..at + len);
+                        remove(&buffer, at, len, cx);
+                    }
+                    _ => {
+                        save(&project, &buffer, cx).await;
+                        let expected: Vec<u8> = model
+                            .iter()
+                            .flat_map(|unit| match unit {
+                                Unit::Char(byte) => vec![*byte],
+                                Unit::Break(ending) => ending.to_vec(),
+                            })
+                            .collect();
+                        assert_eq!(
+                            std::fs::read(&path).expect("read"),
+                            expected,
+                            "seed {seed} step {step}"
+                        );
+                        // Zed sometimes reloads a file after Tessera's own save, and its reload
+                        // applies the text it read over edits made while the read ran
+                        // (`buffer.rs:1694-1745` compares versions only around the diff): let it
+                        // settle before typing on.
+                        for _ in 0..3 {
+                            cx.run_until_parked();
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        cx.run_until_parked();
+                    }
+                }
+            }
+        }
     }
 
     /// `load_bytes` decodes only a path a live document claims (plan, "Read doors").
