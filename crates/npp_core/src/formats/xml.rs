@@ -1,0 +1,556 @@
+//! The document tree Notepad++ keeps for `langs.xml` and `stylers.xml`, and its writer.
+//!
+//! Notepad++ v8.9.9 never writes these files from its model: it loads them with pugixml 1.16
+//! (`NppXml.h:20`, `:39-41`), patches the loaded tree (`Parameters.cpp:8847-8981`, `:8933-8981`)
+//! and saves the tree (`NppXml.h:47-48`). [`Tree`] is that loaded tree, as pugixml builds it with
+//! `parse_default | parse_comments | parse_declaration`, and [`Tree::to_bytes`] is
+//! `xml_document::save_file` with a four-space indent, `format_indent` and
+//! `format_save_file_text` (`pugixml.cpp:7906-7932`, `:4360-4457`).
+//!
+//! The tree is a flat arena, and building, writing and dropping it never recurse, so nesting depth
+//! is bounded by memory, not by the stack.
+
+use super::FormatError;
+
+/// pugixml's indent string in `NppXml::saveFile` (`NppXml.h:48`).
+const INDENT: &str = "    ";
+
+/// Element nesting roxmltree may parse: its parser recurses once per level
+/// (`tokenizer.rs`, `parse_element` and `parse_content`), so deeper input would overflow the
+/// stack: a debug build uses about 10 KB a level and overflows a 2 MB thread near 200. The shipped
+/// files nest four levels (Tessera deviation: pugixml's parser does not recurse).
+pub(crate) const MAX_DEPTH: usize = 64;
+
+/// Nodes roxmltree may build before giving up. The shipped files have about 4,000; a file with
+/// a million is not one Notepad++ wrote, and refusing it bounds memory (Tessera deviation:
+/// pugixml has no limit).
+const NODES_LIMIT: u32 = 1_000_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `<?xml …?>` with its attributes, kept by `parse_declaration`.
+    Declaration(Vec<(String, String)>),
+    Element {
+        name: String,
+        attributes: Vec<(String, String)>,
+    },
+    /// Character data. Whitespace-only runs are not kept (no `parse_ws_pcdata`).
+    Text(String),
+    Comment(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Node {
+    pub(crate) kind: Kind,
+    pub(crate) children: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Tree {
+    nodes: Vec<Node>,
+    /// The document node's children, in order.
+    top: Vec<usize>,
+}
+
+impl Tree {
+    /// Parses `bytes` the way `NppXml::loadFile` does (`NppXml.h:39-41`): escapes and end-of-line
+    /// normalization on, attribute whitespace to spaces, comments and the declaration kept,
+    /// processing instructions and the document type dropped. A UTF-8 byte order mark is skipped.
+    ///
+    /// Tessera deviations, all of which make a file pugixml would accept an error: the text must be
+    /// UTF-8, a DTD or an undeclared entity is refused, and there must be one root element.
+    /// CDATA sections read as text and are written back escaped.
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        if bytes.len() > super::MAX_FILE_BYTES {
+            return Err(FormatError::TooLarge(bytes.len()));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
+        if nesting_exceeds(text.as_bytes(), MAX_DEPTH) {
+            return Err(FormatError::TooDeep);
+        }
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: NODES_LIMIT,
+            entity_resolver: None,
+        };
+        let document = roxmltree::Document::parse_with_options(text, options)
+            .map_err(|error| FormatError::Xml(error.to_string()))?;
+
+        let mut tree = Tree {
+            nodes: Vec::new(),
+            top: Vec::new(),
+        };
+        if let Some(attributes) = declaration(text)? {
+            let index = tree.push(Kind::Declaration(attributes));
+            tree.top.push(index);
+        }
+
+        // roxmltree's node id to the element it became; text and comments are never parents.
+        let mut elements: Vec<Option<usize>> = vec![None; document.descendants().count()];
+        for node in document.root().descendants() {
+            let kind = match node.node_type() {
+                roxmltree::NodeType::Root | roxmltree::NodeType::PI => continue,
+                roxmltree::NodeType::Element => Kind::Element {
+                    name: node.tag_name().name().to_owned(),
+                    attributes: node
+                        .attributes()
+                        .map(|a| (a.name().to_owned(), a.value().to_owned()))
+                        .collect(),
+                },
+                roxmltree::NodeType::Text => {
+                    let value = node.text().unwrap_or("");
+                    if value
+                        .bytes()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                    {
+                        continue;
+                    }
+                    Kind::Text(value.to_owned())
+                }
+                // roxmltree hands a comment over raw; `parse_eol` turns its CR LF and CR into LF
+                // (`strconv_comment`).
+                roxmltree::NodeType::Comment => Kind::Comment(
+                    node.text()
+                        .unwrap_or("")
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n"),
+                ),
+            };
+            let is_element = matches!(kind, Kind::Element { .. });
+            let index = tree.push(kind);
+            let parent = node
+                .parent()
+                .and_then(|p| elements.get(p.id().get_usize()).copied().flatten());
+            match parent {
+                Some(parent) => tree.nodes[parent].children.push(index),
+                None => tree.top.push(index),
+            }
+            if is_element && let Some(slot) = elements.get_mut(node.id().get_usize()) {
+                *slot = Some(index);
+            }
+        }
+        Ok(tree)
+    }
+
+    fn push(&mut self, kind: Kind) -> usize {
+        self.nodes.push(Node {
+            kind,
+            children: Vec::new(),
+        });
+        self.nodes.len() - 1
+    }
+
+    /// The first top-level element called `name` (`NppXml::firstChildElement(doc, name)`,
+    /// `NppXml.h:126-131`).
+    pub(crate) fn root_element(&self, name: &str) -> Option<usize> {
+        self.top
+            .iter()
+            .copied()
+            .find(|&i| self.element_name(i) == Some(name))
+    }
+
+    pub(crate) fn element_name(&self, index: usize) -> Option<&str> {
+        match &self.nodes[index].kind {
+            Kind::Element { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The child elements of `parent` called `name`, in order (`firstChildElement` then
+    /// `nextSiblingElement`).
+    pub(crate) fn children_named<'a>(
+        &'a self,
+        parent: usize,
+        name: &'a str,
+    ) -> impl Iterator<Item = usize> + 'a {
+        self.nodes[parent]
+            .children
+            .iter()
+            .copied()
+            .filter(move |&i| self.element_name(i) == Some(name))
+    }
+
+    pub(crate) fn first_child_named(&self, parent: usize, name: &str) -> Option<usize> {
+        self.children_named(parent, name).next()
+    }
+
+    /// `xml_attribute::as_string(nullptr)`: the value, or `None` when the attribute is absent.
+    pub(crate) fn attribute(&self, element: usize, name: &str) -> Option<&str> {
+        match &self.nodes[element].kind {
+            Kind::Element { attributes, .. } => attributes
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// `NppXml::intAttribute` (`NppXml.h:185-187`): `default` when absent, otherwise pugixml's
+    /// `get_value_int` (`pugixml.cpp:4624-4709`), so a present empty value is 0.
+    pub(crate) fn int_attribute(&self, element: usize, name: &str, default: i32) -> i32 {
+        self.attribute(element, name).map_or(default, pugi_int)
+    }
+
+    /// `xml_node::first_child().value()` (`NppXml.h:144-162`, `pugixml.cpp:5790-5795`): the
+    /// value of the first child of any type, `""` for an element or no child at all.
+    pub(crate) fn first_child_value(&self, element: usize) -> Option<&str> {
+        let first = *self.nodes[element].children.first()?;
+        Some(match &self.nodes[first].kind {
+            Kind::Text(value) | Kind::Comment(value) => value,
+            _ => "",
+        })
+    }
+
+    /// `xml_node::ensure_attribute(name).set_value(value)` (`NppXml.h:205-215`,
+    /// `pugixml.cpp:6273-6278`): replaced in place, or appended after the last attribute.
+    pub(crate) fn set_attribute(&mut self, element: usize, name: &str, value: &str) {
+        if let Kind::Element { attributes, .. } = &mut self.nodes[element].kind {
+            match attributes.iter_mut().find(|(n, _)| n == name) {
+                Some((_, v)) => value.clone_into(v),
+                None => attributes.push((name.to_owned(), value.to_owned())),
+            }
+        }
+    }
+
+    /// `xml_node::remove_attribute` (`NppXml.h:217-219`).
+    pub(crate) fn remove_attribute(&mut self, element: usize, name: &str) {
+        if let Kind::Element { attributes, .. } = &mut self.nodes[element].kind
+            && let Some(at) = attributes.iter().position(|(n, _)| n == name)
+        {
+            attributes.remove(at);
+        }
+    }
+
+    /// The end of `writeStyle2Element` (`Parameters.cpp:9036-9043`): the last child's value is
+    /// replaced (whatever its type), or a text child is appended when there is none.
+    pub(crate) fn set_last_child_value(&mut self, element: usize, value: &str) {
+        match self.nodes[element].children.last().copied() {
+            Some(last) => match &mut self.nodes[last].kind {
+                Kind::Text(v) | Kind::Comment(v) => value.clone_into(v),
+                // `xml_node::set_value` refuses an element (`pugixml.cpp`, `set_value`).
+                Kind::Element { .. } | Kind::Declaration(_) => {}
+            },
+            None => {
+                let text = self.push(Kind::Text(value.to_owned()));
+                self.nodes[element].children.push(text);
+            }
+        }
+    }
+
+    /// The file `xml_document::save_file(path, "    ", format_indent | format_save_file_text)`
+    /// writes on Windows: `node_output` (`pugixml.cpp:4360-4457`), no byte order mark, the
+    /// existing declaration only (`:7921`), and every `\n` written as CR LF by the C runtime's
+    /// text mode (`:7953`, mode `"w"`). Tessera writes the Windows bytes so that Notepad++ and
+    /// Tessera produce the same file.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        const NEWLINE: u8 = 1;
+        const INDENTED: u8 = 2;
+
+        let mut out = String::new();
+        let mut flags = INDENTED;
+        let mut depth = 0usize;
+        // Each level: the children being written, the next one, and the element that owns them.
+        let mut stack: Vec<(&[usize], usize, Option<usize>)> = vec![(&self.top, 0, None)];
+        while let Some((children, next, owner)) = stack.last_mut() {
+            if *next == children.len() {
+                let owner = *owner;
+                stack.pop();
+                if let Some(element) = owner {
+                    depth -= 1;
+                    if flags & NEWLINE != 0 {
+                        out.push('\n');
+                    }
+                    if flags & INDENTED != 0 {
+                        indent(&mut out, depth);
+                    }
+                    out.push_str("</");
+                    out.push_str(self.element_name(element).unwrap_or(""));
+                    out.push('>');
+                    flags = NEWLINE | INDENTED;
+                }
+                continue;
+            }
+            let index = children[*next];
+            *next += 1;
+            let node = &self.nodes[index];
+            if let Kind::Text(value) = &node.kind {
+                escape(&mut out, value, Context::Pcdata);
+                flags = 0;
+                continue;
+            }
+            if flags & NEWLINE != 0 {
+                out.push('\n');
+            }
+            if flags & INDENTED != 0 {
+                indent(&mut out, depth);
+            }
+            flags = NEWLINE | INDENTED;
+            match &node.kind {
+                Kind::Element { name, attributes } => {
+                    out.push('<');
+                    out.push_str(name);
+                    write_attributes(&mut out, attributes);
+                    if self.output_empty(index) {
+                        out.push_str(" />");
+                    } else {
+                        out.push('>');
+                        depth += 1;
+                        stack.push((&node.children, 0, Some(index)));
+                    }
+                }
+                Kind::Comment(value) => write_comment(&mut out, value),
+                Kind::Declaration(attributes) => {
+                    out.push_str("<?xml");
+                    write_attributes(&mut out, attributes);
+                    out.push_str("?>");
+                }
+                Kind::Text(_) => {}
+            }
+        }
+        if flags & NEWLINE != 0 {
+            out.push('\n');
+        }
+        out.replace('\n', "\r\n").into_bytes()
+    }
+
+    /// `node_output_empty` (`pugixml.cpp:4219-4224`): no child, or one empty text child.
+    fn output_empty(&self, element: usize) -> bool {
+        match self.nodes[element].children.as_slice() {
+            [] => true,
+            [only] => matches!(&self.nodes[*only].kind, Kind::Text(v) if v.is_empty()),
+            _ => false,
+        }
+    }
+}
+
+/// Whether start tags nest deeper than `limit`, counted in one pass with no recursion. It is an
+/// upper bound on roxmltree's recursion: every start tag roxmltree descends into is counted here
+/// (comments, processing instructions, CDATA and declarations are skipped; a `>` inside a quoted
+/// attribute value does not end a tag).
+fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
+    let skip_to = |from: usize, end: &[u8]| {
+        text[from..]
+            .windows(end.len())
+            .position(|w| w == end)
+            .map_or(text.len(), |at| from + at + end.len())
+    };
+    let mut depth = 0usize;
+    let mut i = 0;
+    while let Some(at) = text[i..].iter().position(|&b| b == b'<') {
+        i += at;
+        let rest = &text[i..];
+        if rest.starts_with(b"<!--") {
+            i = skip_to(i + 4, b"-->");
+        } else if rest.starts_with(b"<![CDATA[") {
+            i = skip_to(i + 9, b"]]>");
+        } else if rest.starts_with(b"<?") {
+            i = skip_to(i + 2, b"?>");
+        } else if rest.starts_with(b"</") {
+            depth = depth.saturating_sub(1);
+            i = skip_to(i + 2, b">");
+        } else if rest.starts_with(b"<!") {
+            i = skip_to(i + 2, b">");
+        } else {
+            // A start tag: find its `>` outside quotes.
+            let mut j = i + 1;
+            let mut quote = None;
+            while j < text.len() {
+                match (quote, text[j]) {
+                    (None, b'"' | b'\'') => quote = Some(text[j]),
+                    (Some(q), b) if b == q => quote = None,
+                    (None, b'>') => break,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if j >= text.len() {
+                return false;
+            }
+            if text[j - 1] != b'/' {
+                depth += 1;
+                if depth > limit {
+                    return true;
+                }
+            }
+            i = j + 1;
+        }
+        if i >= text.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// The attributes of `<?xml …?>`, read from the text itself because roxmltree does not keep the
+/// declaration. pugixml recognizes it only at the start of the document, as `<?xml` followed by
+/// a space character (`pugixml.cpp:2016`).
+fn declaration(text: &str) -> Result<Option<Vec<(String, String)>>, FormatError> {
+    let Some(rest) = text.strip_prefix("<?xml") else {
+        return Ok(None);
+    };
+    if !rest.starts_with([' ', '\t', '\r', '\n']) {
+        return Ok(None);
+    }
+    let Some(end) = rest.find("?>") else {
+        return Err(FormatError::Xml("unterminated XML declaration".into()));
+    };
+    let element = format!("<d{}/>", &rest[..end]);
+    let parsed = roxmltree::Document::parse(&element)
+        .map_err(|error| FormatError::Xml(format!("XML declaration: {error}")))?;
+    Ok(Some(
+        parsed
+            .root_element()
+            .attributes()
+            .map(|a| (a.name().to_owned(), a.value().to_owned()))
+            .collect(),
+    ))
+}
+
+fn indent(out: &mut String, depth: usize) {
+    for _ in 0..depth {
+        out.push_str(INDENT);
+    }
+}
+
+/// `node_output_attributes` (`pugixml.cpp:4191-4217`): ` name="value"` for each, in order.
+fn write_attributes(out: &mut String, attributes: &[(String, String)]) {
+    for (name, value) in attributes {
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        escape(out, value, Context::Attribute);
+        out.push('"');
+    }
+}
+
+/// `node_output_comment` (`pugixml.cpp:4145-4168`): a `-` followed by `-` or by the end becomes
+/// `- `, since `--` cannot appear in a comment.
+fn write_comment(out: &mut String, value: &str) {
+    out.push_str("<!--");
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'-' && bytes.get(i + 1).is_none_or(|&n| n == b'-') {
+            out.push_str(&value[start..i]);
+            out.push_str("- ");
+            start = i + 1;
+        }
+    }
+    out.push_str(&value[start..]);
+    out.push_str("-->");
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    Pcdata,
+    Attribute,
+}
+
+/// `text_output_escaped` (`pugixml.cpp:4018-4073`) with the `chartypex_table` classes
+/// (`:1953-1975`). Character data escapes `&`, `<`, `>` and control characters other than tab,
+/// LF and CR; attributes escape `&`, `<`, `"` and every control character (`>` and `'` stay).
+/// A control character is written as two decimal digits, `&#09;` (Notepad++'s change to pugixml,
+/// `:4062-4065`).
+fn escape(out: &mut String, value: &str, context: Context) {
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' if context == Context::Pcdata => out.push_str("&gt;"),
+            '"' if context == Context::Attribute => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' if context == Context::Pcdata => out.push(c),
+            c if (c as u32) < 32 => {
+                let code = c as u32;
+                out.push_str("&#");
+                out.push(char::from(b'0' + (code / 10) as u8));
+                out.push(char::from(b'0' + (code % 10) as u8));
+                out.push(';');
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+/// pugixml's `get_value_int` (`pugixml.cpp:4624-4709`): leading spaces, a sign, decimal or
+/// `0x` hexadecimal digits up to the first other character, saturating at the `int` range; no
+/// digits give 0.
+pub(crate) fn pugi_int(value: &str) -> i32 {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while bytes
+        .get(i)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        i += 1;
+    }
+    let negative = bytes.get(i) == Some(&b'-');
+    if matches!(bytes.get(i), Some(b'-' | b'+')) {
+        i += 1;
+    }
+    let hex = bytes.get(i) == Some(&b'0') && bytes.get(i + 1).is_some_and(|b| b | b' ' == b'x');
+    let (radix, start) = if hex { (16, i + 2) } else { (10, i) };
+    let mut magnitude: u64 = 0;
+    for &b in &bytes[start.min(bytes.len())..] {
+        let Some(digit) = char::from(b).to_digit(radix) else {
+            break;
+        };
+        magnitude = (magnitude * u64::from(radix) + u64::from(digit)).min(1 << 33);
+    }
+    if negative {
+        if magnitude > 1 << 31 {
+            i32::MIN
+        } else {
+            (-(magnitude as i64)) as i32
+        }
+    } else {
+        magnitude.min(i32::MAX as u64) as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(input: &str) -> String {
+        let tree = Tree::parse(input.as_bytes()).expect("parses");
+        String::from_utf8(tree.to_bytes()).expect("UTF-8")
+    }
+
+    /// Expected text derived by hand from `node_output` and `text_output_escaped`.
+    #[test]
+    fn writer_follows_pugixml_layout() {
+        let input = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n\n<R a=\"x&gt;y&apos;z&quot;&amp;&#9;\">\n   <!-- c-d -->\n  <E/>\n  <K n=\"1\"></K>\n  <T>a &lt; b &gt; c\tq&apos;</T>\n  <P><Q/></P>\n</R>\n";
+        let expected = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<R a=\"x>y'z&quot;&amp;&#09;\">\r\n    <!-- c-d -->\r\n    <E />\r\n    <K n=\"1\" />\r\n    <T>a &lt; b &gt; c\tq'</T>\r\n    <P>\r\n        <Q />\r\n    </P>\r\n</R>\r\n";
+        assert_eq!(written(input), expected);
+    }
+
+    /// A comment value set by `writeStyle2Element` may hold `--`, which XML cannot read back.
+    #[test]
+    fn comment_dashes_are_split() {
+        let mut out = String::new();
+        write_comment(&mut out, " c--d-");
+        assert_eq!(out, "<!-- c- -d- -->");
+    }
+
+    #[test]
+    fn mixed_text_and_elements_are_not_reindented() {
+        // After a text node pugixml writes neither a newline nor an indent (indent_flags = 0).
+        assert_eq!(
+            written("<R><A>t<B/>u</A></R>"),
+            "<R>\r\n    <A>t<B />u</A>\r\n</R>\r\n"
+        );
+    }
+
+    #[test]
+    fn pugi_int_matches_get_value_int() {
+        assert_eq!(pugi_int(""), 0);
+        assert_eq!(pugi_int("  12x"), 12);
+        assert_eq!(pugi_int("-7"), -7);
+        assert_eq!(pugi_int("0x1F"), 31);
+        assert_eq!(pugi_int("abc"), 0);
+        assert_eq!(pugi_int("99999999999"), i32::MAX);
+        assert_eq!(pugi_int("-99999999999"), i32::MIN);
+        assert_eq!(pugi_int("-2147483648"), i32::MIN);
+    }
+}
