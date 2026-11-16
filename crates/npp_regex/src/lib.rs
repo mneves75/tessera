@@ -144,7 +144,8 @@ pub enum Error {
     /// The wrapper's −3, or an exception the bridge caught: the search gave up (Boost's
     /// complexity limit among them) with this text.
     Search(String),
-    /// Boost's formatter threw, for example because no search has matched yet.
+    /// Boost's formatter threw (for example because no search has matched yet), or the
+    /// replacement holds a `\x{…}` escape this crate refuses ([`SearchDocument::format_all`]).
     Format(String),
     /// The pattern or replacement holds a NUL byte, which the wrapper's `const char *` cannot
     /// carry.
@@ -174,8 +175,9 @@ pub struct SearchDocument {
 }
 
 // SAFETY: the handle is owned by this value and only reached through it; mutation takes
-// `&mut self`. The one process global the wrapper writes, `g_exceptionMessage`, is guarded by the
-// bridge's lock (bridge/npp_regex.cpp), and Boost guards its own caches.
+// `&mut self`. The process-wide state is reached inside the bridge's lock (bridge/npp_regex.cpp):
+// `g_exceptionMessage`, and the traits Boost builds when a pattern compiles. Formatting runs
+// outside it and reads only this handle's match and regex.
 unsafe impl Send for SearchDocument {}
 
 impl SearchDocument {
@@ -278,10 +280,25 @@ impl SearchDocument {
 
     /// `SCI_REPLACETARGETRE`'s substitution: Boost's `match_results::format` with `format_all`
     /// over the last match (`BoostRegExSearch.cxx:466-478`). The wrapper measures the result with
-    /// `strlen`, so it ends at its first NUL. Scintilla's `UTF8FromUTF16` always writes UTF-8: it
-    /// reads any surrogate unit as the lead of a pair with the unit after it
-    /// (`UniConversion.cxx:117-131`).
+    /// `strlen`, so it ends at its first NUL.
+    ///
+    /// Refused here, never formatted: a `\x{…}` escape whose braces hold anything but hex digits
+    /// worth at most FFFF. Boost puts the value as one `wchar_t` (`regex_format.hpp:536-558`),
+    /// which is 32 bits on macOS, and Scintilla's `UTF8Length` counts 3 bytes for a unit above
+    /// FFFF where `UTF8AppendCharacter` writes 4 (`UniConversion.cxx:66-103`): `wcharToUtf8`'s
+    /// buffer would overflow. On Windows the value is cut to 16 bits instead. Boost reads the
+    /// digits with an `istream` (`cpp_regex_traits.hpp:894-914`, which also takes a sign, blanks
+    /// and `0x`) and casts the result to `int`, so anything that is not plain hex is refused too,
+    /// even after an escaped backslash.
+    ///
+    /// With every unit at most FFFF the result is UTF-8: `UTF8FromUTF16` reads any surrogate as
+    /// the lead of a pair with the unit after it (`UniConversion.cxx:117-131`).
     pub fn format_all(&mut self, format: &str) -> Result<String, Error> {
+        if let Some(escape) = wide_hex_escape(format) {
+            return Err(Error::Format(format!(
+                "{escape} is not a UTF-16 unit (hex digits up to FFFF)"
+            )));
+        }
         let format = CString::new(format).map_err(|_| Error::Nul)?;
         let mut out = std::ptr::null();
         let mut out_length = 0;
@@ -308,6 +325,20 @@ impl SearchDocument {
         };
         String::from_utf8_lossy(bytes).into_owned()
     }
+}
+
+/// The first `\x{…}` escape in `format` that is not 1+ hex digits worth at most FFFF, with
+/// everything up to its closing brace (or the end).
+fn wide_hex_escape(format: &str) -> Option<&str> {
+    format.match_indices("\\x{").find_map(|(start, _)| {
+        let rest = &format[start + 3..];
+        let digits = rest.split('}').next().unwrap_or(rest);
+        let fits = !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && u64::from_str_radix(digits, 16).is_ok_and(|value| value <= 0xFFFF);
+        let end = (start + 3 + digits.len() + 1).min(format.len());
+        (!fits).then(|| &format[start..end])
+    })
 }
 
 impl Drop for SearchDocument {

@@ -320,8 +320,9 @@ ptrdiff_t npp_regex_find(Handle *handle, const char *pattern, ptrdiff_t minPos, 
 // SubstituteByPosition deletes its previous buffer before formatting and assigns the new one
 // after (BoostRegExSearch.cxx:466-471), so an exception after an earlier success leaves a freed
 // pointer that the next call or the destructor frees again. Only an allocation failure can throw
-// then (an unmatched match_results throws only before the first search, when no buffer exists),
-// and that aborts, as a failed Rust allocation does.
+// then (an unmatched match_results throws only before the first search, when no buffer exists,
+// and src/lib.rs refuses the wide \x{...} escapes before they get here), and that aborts, as a
+// failed Rust allocation does.
 bool npp_regex_format(Handle *handle, const char *format, const char **out, size_t *outLength) noexcept {
 	const bool hadBuffer = handle->substituted;
 	try {

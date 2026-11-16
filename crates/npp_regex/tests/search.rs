@@ -244,6 +244,16 @@ fn pathological_pattern_returns() {
     // (match_results.hpp:113-114), which SubstituteByPosition does not catch; the bridge does.
     let mut doc = SearchDocument::new("abc");
     assert!(matches!(doc.format_all("$&"), Err(Error::Format(_))));
+    // The same after a search that failed to compile: now the regex exists and Boost itself
+    // throws through SubstituteByPosition.
+    assert!(matches!(
+        doc.find("(", 0, 3, FIND_NEXT),
+        Err(Error::InvalidRegex(_))
+    ));
+    match doc.format_all("$&") {
+        Err(Error::Format(message)) => assert!(message.contains("match_results"), "{message}"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(doc.find("a\0", 0, 3, FIND_NEXT), Err(Error::Nul));
     assert_eq!(doc.format_all("\0"), Err(Error::Nul));
 }
@@ -270,6 +280,37 @@ fn replacement() {
         // nothing.
         (".", "\u{1F600}", "$&", ""),
     ];
+    // \x{…} puts one wchar_t (regex_format.hpp:536-558). Units up to FFFF pass; a surrogate pair
+    // joins, and a trailing lone lead joins the terminating 0 (UniConversion.cxx:119-126):
+    // U+10000 + (0x03D << 10) = U+1F400. Anything wider would overflow wcharToUtf8's buffer on a
+    // 32-bit wchar_t, so it is refused before Boost runs.
+    let mut doc = SearchDocument::new("a");
+    assert_eq!(doc.find("a", 0, 1, FIND_NEXT), Ok(Some(0..1)));
+    assert_eq!(
+        doc.format_all("\\x{41}\\x{FFFF}").as_deref(),
+        Ok("A\u{FFFF}")
+    );
+    assert_eq!(
+        doc.format_all("\\x{D83D}\\x{DE00}").as_deref(),
+        Ok("\u{1F600}")
+    );
+    assert_eq!(doc.format_all("\\x{D83D}").as_deref(), Ok("\u{1F400}"));
+    for refused in [
+        "\\x{1F600}\\x{1F600}",
+        "\\x{10000}",
+        "\\x{0x41}",
+        "\\x{ 41}",
+        "\\x{-1}",
+        "\\x{}",
+        "\\x{100000000000000000000}",
+        "\\\\x{1F600}",
+    ] {
+        assert!(
+            matches!(doc.format_all(refused), Err(Error::Format(_))),
+            "{refused:?}"
+        );
+    }
+
     for (pattern, text, format, expected) in cases {
         let mut doc = SearchDocument::new(text);
         assert!(
@@ -325,6 +366,11 @@ fn random_patterns_and_inputs_never_panic() {
         "\u{e9}",
         "\u{1F600}",
         "(?1",
+        "\\x{",
+        "1F600}",
+        "41}",
+        "D83D}",
+        "}",
         ":",
         "-",
         "\\Q",

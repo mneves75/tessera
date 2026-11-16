@@ -79,6 +79,14 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   - `SubstituteByPosition` frees its last buffer before formatting (`:467–471`). An exception
     after an earlier success would leave that pointer to be freed again. Only an allocation
     failure can throw then, and the bridge aborts, as a failed Rust allocation does.
+  - `format_all` refuses a `\x{…}` escape unless its braces hold hex digits worth at most FFFF.
+    Boost puts the value as one `wchar_t` (`regex_format.hpp:536–558`), which is 32 bits on
+    macOS. Scintilla's `UTF8Length` counts 3 bytes for a unit above FFFF, but `UTF8AppendCharacter`
+    writes 4 (`UniConversion.cxx:66–103`), so `wcharToUtf8`'s buffer would overflow. Windows cuts
+    the value to 16 bits instead, so this is a recorded divergence. Boost reads the digits with an
+    `istream`, which also accepts a sign, blanks and `0x` (`cpp_regex_traits.hpp:894–914`), and
+    casts the result to `int`. Anything that is not plain hex is therefore refused too, even
+    after an escaped backslash.
   - The text is always valid UTF-8. `new` and `replace` take `&str`, and `replace` refuses
     non-boundary ranges. On invalid bytes, upstream's iterator indexes past `m_firstByteMask` for
     a 0xFE or 0xFF lead (`UTF8DocumentIterator.cxx:130–139`). Stepping back it also skips a stray
@@ -89,8 +97,10 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
 ## Behavior table
 
 The Boost column is the expected value, taken from the cited Boost or Notepad++ source and
-asserted by `adr_0013_table` and its neighbours in `crates/npp_regex/tests/search.rs`. It is not
-taken from running the crate. The fancy-regex column is the 2026-11-15 spike
+asserted by `adr_0013_table` and its neighbours in `crates/npp_regex/tests/search.rs`. Two rows
+were written, failed on the first run, and were then re-derived from the source: `(?<=ab|c)d`
+and `$&` after `.` on U+1F600. The values now in the table are the source's, and a Windows
+capture should confirm both. The fancy-regex column is the 2026-11-15 spike
 (`.scratch/spike-e2`).
 
 | Case | fancy-regex 0.19 | Boost through the wrapper | Source of the Boost value |
@@ -134,6 +144,9 @@ The 2026-11-15 table listed `(?<=ab|c)d` as "same" without checking Boost. Boost
 - Boost selects `cpp_regex_traits` off Windows (`regex_traits.hpp`). Notepad++ on Windows uses
   `w32_regex_traits`. `\w`, `[[:alpha:]]` and case folding on non-ASCII text may differ (the M3
   plan's red-team item 2) until a Windows capture runs.
+- A pattern escape above FFFF, such as `\x{1F600}`, compiles to one 32-bit unit that no
+  document unit can equal. Windows' 16-bit `wchar_t` handles it differently. Unverified until a
+  Windows capture runs.
 - The lock serializes all searches in the process. Find in Files workers search one at a time
   inside the engine.
 - A match that ends between the two units of a supplementary character is empty, as in
