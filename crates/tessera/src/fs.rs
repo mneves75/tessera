@@ -157,6 +157,42 @@ impl Door {
         Ok(())
     }
 
+    /// `create_file` without overwrite: an existing file is kept (`ignore_if_exists`) or is an
+    /// error, as in Zed (`fs/src/fs.rs:771-784`); otherwise an empty file is made exclusively
+    /// (`O_EXCL`), so one made meanwhile is never emptied. A claimed path whose file is gone (an
+    /// open document deleted on disk) is refused.
+    fn create_new(&self, path: &Path, ignore_if_exists: bool) -> Result<()> {
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Write);
+        let _one_at_a_time = self.lock();
+        let exists = || match ignore_if_exists {
+            true => Ok(()),
+            false => Err(anyhow::Error::new(std::io::Error::from(
+                std::io::ErrorKind::AlreadyExists,
+            ))
+            .context(format!("Failed to create file at {path:?}"))),
+        };
+        if std::fs::symlink_metadata(path).is_ok() {
+            return exists();
+        }
+        if let Some(open) = self.documents.claimant(path, None) {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return Err(for_prompt(Refusal::Raw(open)));
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => exists(),
+            Err(error) => {
+                Err(anyhow::Error::new(error).context(format!("Failed to create file at {path:?}")))
+            }
+        }
+    }
+
     /// The one-at-a-time lock between the disk and the registry.
     /// Runs `change`, a move, copy or removal, unless one of `paths` is or holds an open
     /// document's file. The check and the change share the lock a document's open read takes.
@@ -424,20 +460,15 @@ impl Fs for TesseraFs {
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
         self.inner.create_symlink(path, target).await
     }
-    /// Zed's meaning (`fs/src/fs.rs:771-784`): `overwrite` empties the file, otherwise an existing
-    /// file is kept (`ignore_if_exists`) or is an error. The empty file goes through the door, so
-    /// an open document's file is never emptied.
+    /// Zed's meaning (`fs/src/fs.rs:771-784`): `overwrite` empties the file through the door, so
+    /// an open document's file is never emptied; otherwise `Door::create_new`.
     async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
-        if !options.overwrite && std::fs::symlink_metadata(path).is_ok() {
-            return match options.ignore_if_exists {
-                true => Ok(()),
-                false => Err(anyhow::Error::new(std::io::Error::from(
-                    std::io::ErrorKind::AlreadyExists,
-                ))
-                .context(format!("Failed to create file at {path:?}"))),
-            };
+        if options.overwrite {
+            return self.save_bytes(path, Vec::new()).await;
         }
-        self.save_bytes(path, Vec::new()).await
+        let door = self.door.clone();
+        let target = path.to_path_buf();
+        smol::unblock(move || door.create_new(&target, options.ignore_if_exists)).await
     }
     async fn create_file_with(
         &self,

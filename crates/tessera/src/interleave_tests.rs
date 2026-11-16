@@ -1727,3 +1727,38 @@ async fn held_save_onto_a_file_another_document_took_is_refused(cx: &mut TestApp
     assert_eq!(std::fs::read(&p).expect("read"), b"twin\n", "B's file");
     assert!(!b.read_with(cx, |b, _| b.is_dirty()), "B is clean");
 }
+
+/// Codex m1h P2: `create_file` without overwrite found no file, then waited; meanwhile the file
+/// was made with content. The create is exclusive (`O_EXCL`) inside the door, so it reports the
+/// file as existing, as Zed's does (`fs/src/fs.rs:771-784`), and the content stays.
+#[gpui::test]
+async fn create_file_never_empties_a_file_made_meanwhile(cx: &mut TestAppContext) {
+    let (app_state, _window, _project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let made = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("made.txt");
+    let held = gate::hold_writes(&made);
+    let fs = app_state.fs.clone();
+    let target = made.clone();
+    let create = cx.executor().spawn(async move {
+        let options = fs::CreateOptions {
+            overwrite: false,
+            ignore_if_exists: false,
+        };
+        fs.create_file(&target, options).await
+    });
+    run_until(cx, |_| held.reached() >= 1);
+    std::fs::write(&made, b"made meanwhile").expect("write");
+    held.open();
+    let refused = create.await.expect_err("the file exists now");
+    assert!(
+        refused.chain().any(|cause| cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)),
+        "{refused:#}"
+    );
+    assert_eq!(std::fs::read(&made).expect("read"), b"made meanwhile");
+}

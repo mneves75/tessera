@@ -15,7 +15,9 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   ([ADR 0018](docs/adr/0018-vendored-project-save-identity.md)).
 - Zed could overwrite, move, copy over or delete an open document's file outside its save
   (creating a file with content, writing settings, renaming, trashing a folder). Those calls now
-  write through the save door or are refused while the file is open.
+  write through the save door or are refused while the file is open. A file a Save As just
+  wrote, or one being opened, counts as open; files compare by identity, so a hard link or
+  another case of a deleted file's name is the same file. Tessera never unpacks archives.
 
 ### Changed
 
