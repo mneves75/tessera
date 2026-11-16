@@ -148,8 +148,10 @@ enum Query {
 
 impl Query {
     /// The query of `text` in `mode`, or `None` when it is empty (`processFindNext` returns
-    /// false, `processRange` 0).
+    /// false, `processRange` 0). The typed text ends at its first NUL: Notepad++ takes its
+    /// `lstrlen` (`FindReplaceDlg.cpp:2978`, `:3011`, `:3502-3510`).
     fn new(text: &str, mode: Mode) -> Option<Query> {
+        let text = text.split('\0').next().unwrap_or_default();
         if text.is_empty() {
             return None;
         }
@@ -160,8 +162,7 @@ impl Query {
         // WideCharToMultiByte without WC_ERR_INVALID_CHARS writes U+FFFD for a lone surrogate.
         let utf8 = String::from_utf16_lossy(&units);
         if mode == Mode::Regex {
-            let pattern = utf8.split('\0').next().unwrap_or_default();
-            return Some(Query::Regex(pattern.to_owned()));
+            return Some(Query::Regex(utf8));
         }
         let mut bytes = utf8.into_bytes();
         let before_nul = bytes
@@ -349,7 +350,7 @@ impl Searcher {
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(0);
         };
-        match self.process_range(&query, options, range, |_, _| Ok(0)) {
+        match self.process_range(&query, options, range, |_, _| Ok((0, false))) {
             (count, None) => Ok(count),
             (_, Some(error)) => Err(error),
         }
@@ -380,6 +381,9 @@ impl Searcher {
                 stopped: None,
             });
         };
+        // The typed replacement ends at its first NUL (`lstrlen`, `:3526`); Extended's `\0` cuts
+        // it again after conversion (length −1 below).
+        let replacement = replacement.split('\0').next().unwrap_or_default();
         let mut units: Vec<u16> = replacement.encode_utf16().collect();
         if options.mode == Mode::Extended {
             units = convert_extended(&units);
@@ -403,12 +407,13 @@ impl Searcher {
                 if !current.is_char_boundary(found.start) || !current.is_char_boundary(found.end) {
                     return Err(Error::SplitsCharacter(found));
                 }
+                let changed = current[found.clone()] != text;
                 edits.push(found.clone(), &text, current);
                 searcher
                     .doc
                     .replace(found.clone(), &text, EditSource::User)
                     .map_err(Error::from)?;
-                Ok(text.len() as isize - found.len() as isize)
+                Ok((text.len() as isize - found.len() as isize, changed))
             });
         if count == 0
             && let Some(error) = stopped
@@ -445,7 +450,8 @@ impl Searcher {
     }
 
     /// `processRange`'s loop (`:3593-3830`) over `range`: `process` handles each match and
-    /// returns how much it changed the length of the text (the replace delta). An empty range
+    /// returns how much it changed the length of the text (the replace delta) and whether it
+    /// changed the text at all. An empty range
     /// processes nothing; a match ending past the range end is not processed and ends the loop,
     /// and so does a match ending exactly at it. The next search starts at the match end plus
     /// the delta, and the range end moves by the delta.
@@ -454,15 +460,31 @@ impl Searcher {
         query: &Query,
         options: &Options,
         range: Range<usize>,
-        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
+        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<(isize, bool), Error>,
     ) -> (usize, Option<Error>) {
         let flags = flags(options, Operation::All);
         let (mut start, mut end) = (range.start as isize, range.end as isize);
         let mut processed = 0;
+        // The last search and its match, when processing it left the text unchanged: the
+        // same match from the same range again means every later search repeats it too, and
+        // Notepad++ would never leave the loop (a \K lookbehind match ending at the start).
+        let mut repeat: Option<(isize, isize, Range<usize>)> = None;
+        // A format that rewrites such a match each time (a <-> b) never repeats a search
+        // exactly, so one range is searched at most `SAME_RANGE` times in a row.
+        const SAME_RANGE: usize = 8;
+        let (mut last_range, mut runs) = ((start, end), 0);
         if start == end {
             return (0, None);
         }
         loop {
+            if (start, end) == last_range {
+                runs += 1;
+            } else {
+                (last_range, runs) = ((start, end), 1);
+            }
+            if runs > SAME_RANGE {
+                break;
+            }
             let found = match self.search_in_target(query, start, end, options, flags) {
                 Ok(Some(found)) => found,
                 Ok(None) => break,
@@ -472,8 +494,15 @@ impl Searcher {
             if found_end > end {
                 break;
             }
+            let this = (start, end, found.clone());
+            if repeat.as_ref() == Some(&this) {
+                break;
+            }
             let delta = match process(self, found) {
-                Ok(delta) => delta,
+                Ok((delta, changed)) => {
+                    repeat = (!changed).then_some(this);
+                    delta
+                }
                 Err(error) => return (processed, Some(error)),
             };
             processed += 1;

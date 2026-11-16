@@ -322,6 +322,10 @@ fn invalid_regex_is_an_error() {
 
 #[test]
 fn random_searches_never_panic() {
+    ends(random_searches);
+}
+
+fn random_searches() {
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = move || {
         state ^= state << 13;
@@ -363,6 +367,8 @@ fn random_searches_never_panic() {
         "ss",
         "\\",
         "a\\0",
+        "(?<=\\K.)",
+        "(?<=\\Ka)",
     ];
     const WITH: &[&str] = &["", "x", "\\0y", "$&", "\\U$&\\E", "\r\n", "é"];
     for round in 0..4_000 {
@@ -394,7 +400,15 @@ fn random_searches_never_panic() {
         let selection = a.min(b)..a.max(b);
         let context = format!("round {round}: {query:?} on {text:?} {options:?} {selection:?}");
         let mut searcher = Searcher::new(&text);
-        if let Ok(Some(found)) = searcher.find_next(&query, &options, selection.clone()) {
+        // Find Previous with a \K lookbehind never ends in Notepad++: the wrapper's backward
+        // search restarts from the match start, which \K puts before the search start
+        // (BoostRegExSearch.cxx:413-425, vendored). Not exercised here; see the M3 open points.
+        let hangs_upstream = options.mode == Mode::Regex
+            && options.direction == Direction::Up
+            && query.contains("\\K");
+        if !hangs_upstream
+            && let Ok(Some(found)) = searcher.find_next(&query, &options, selection.clone())
+        {
             assert!(found.selection.start <= found.selection.end, "{context}");
             assert!(found.selection.end <= text.len(), "{context}");
             let current = searcher.text();
@@ -519,4 +533,83 @@ fn replace_all_edits_apply_to_the_lf_text() {
         .unwrap_or_else(|error| panic!("{query:?}: {error}"));
         assert_eq!(saved, searcher.text().as_bytes(), "{query:?} -> {with:?}");
     }
+}
+
+/// Runs `f` on its own thread and fails if it has not returned in 20 seconds.
+fn ends<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(f()));
+    receive
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the search loop never ended")
+}
+
+#[test]
+fn queries_end_at_their_first_nul() {
+    // processFindNext and processRange take lstrlen of the typed text and stop on an empty one
+    // (FindReplaceDlg.cpp:2978, :3011, :3502-3510); the replacement too (:3526).
+    for mode in [Mode::Normal, Mode::Extended, Mode::Regex] {
+        let options = Options {
+            mode,
+            wrap: true,
+            ..Options::default()
+        };
+        let (count, found, replaced, cut, cut_with) = ends(move || {
+            let mut searcher = Searcher::new("ab");
+            let count = searcher.count("\0x", &options, 0..0).expect("count");
+            let found = searcher.find_next("\0x", &options, 0..0).expect("find");
+            let replaced = searcher
+                .replace_all("\0x", "y", &options, 0..0)
+                .expect("replace")
+                .count;
+            let cut = searcher.count("a\0b", &options, 0..0).expect("count");
+            searcher
+                .replace_all("a", "x\0y", &options, 0..0)
+                .expect("replace");
+            (count, found, replaced, cut, searcher.text().to_owned())
+        });
+        assert_eq!((count, found, replaced), (0, None, 0), "{mode:?}");
+        assert_eq!((cut, cut_with.as_str()), (1, "xb"), "{mode:?}");
+    }
+}
+
+#[test]
+fn a_search_that_repeats_ends_the_loop() {
+    // A \K lookbehind match ending at the search start is non-empty, so the wrapper accepts it
+    // again from the same start (BoostRegExSearch.cxx:377-396): Notepad++ never leaves
+    // processRange. Tessera stops when a search returns the same match from the same range
+    // over unchanged text.
+    let options = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let (count, replaced, text) = ends(move || {
+        let mut searcher = Searcher::new("ab");
+        let count = searcher.count("(?<=\\K.)", &options, 0..0).expect("count");
+        let done = searcher
+            .replace_all("(?<=\\K.)", "x", &options, 0..0)
+            .expect("replace");
+        (count, done.count, searcher.text().to_owned())
+    });
+    assert_eq!((count, replaced, text.as_str()), (2, 2, "xb"));
+}
+
+#[test]
+fn a_search_range_runs_at_most_eight_times() {
+    // A format that rewrites the match each time (a <-> b) never repeats a search exactly, so
+    // Notepad++ never ends; Tessera searches one range at most eight times in a row.
+    let options = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let (count, text) = ends(move || {
+        let mut searcher = Searcher::new("ab");
+        let done = searcher
+            .replace_all("(?<=\\K(?:(a)|b))", "(?1b:a)", &options, 0..0)
+            .expect("replace");
+        (done.count, searcher.text().to_owned())
+    });
+    assert_eq!((count, text.as_str()), (9, "bb"));
 }
