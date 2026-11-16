@@ -2129,14 +2129,8 @@ fn k1_read_bound_binds_the_file_it_read() {
     assert_eq!(
         binding,
         FileBinding::File {
-            folder: NodeIdentity {
-                dev: folder.dev(),
-                ino: folder.ino()
-            },
-            file: NodeIdentity {
-                dev: info.dev(),
-                ino: info.ino()
-            },
+            folder: NodeIdentity::of_metadata(&folder),
+            file: NodeIdentity::of_metadata(&info),
             name: OsString::from("doc.txt"),
             permissions: FilePermissions {
                 mode: 0o640,
@@ -2333,5 +2327,20 @@ fn bound_id_is_the_file_read() {
     assert!(
         !read.is(&FileId::of(&dir.join("other.txt")).expect("other")),
         "another file is not it"
+    );
+}
+
+/// Codex on d99e3c9, P2: `dev_t` is a signed 32-bit number on macOS. `MetadataExt::dev` widens it
+/// with its sign, `fstat`'s caller without; both must give one identity, or a volume whose device
+/// number has the high bit set never matches its own folders.
+#[test]
+fn a_negative_dev_t_is_one_identity() {
+    let raw: i32 = -2;
+    let sign_extended = i64::from(raw) as u64;
+    let zero_extended = u64::from(raw as u32);
+    assert_ne!(sign_extended, zero_extended);
+    assert_eq!(
+        NodeIdentity::from_raw(sign_extended, 9),
+        NodeIdentity::from_raw(zero_extended, 9)
     );
 }

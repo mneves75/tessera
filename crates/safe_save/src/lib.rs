@@ -29,10 +29,21 @@ pub struct NodeIdentity {
 
 impl NodeIdentity {
     fn of(info: &libc::stat) -> NodeIdentity {
-        // `dev_t` is a signed 32-bit number on macOS; its bits are the identity.
+        NodeIdentity::from_raw(info.st_dev as u64, info.st_ino)
+    }
+
+    /// As `std::fs::Metadata` reports it.
+    pub(crate) fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
+        use std::os::unix::fs::MetadataExt as _;
+        NodeIdentity::from_raw(found.dev(), found.ino())
+    }
+
+    /// Every device number goes through here. `dev_t` is a signed 32-bit number on macOS: its low
+    /// 32 bits are the identity, whether the caller widened it with its sign or without.
+    pub(crate) fn from_raw(dev: u64, ino: u64) -> NodeIdentity {
         NodeIdentity {
-            dev: u64::from(info.st_dev as u32),
-            ino: info.st_ino,
+            dev: u64::from(dev as u32),
+            ino,
         }
     }
 }
@@ -622,7 +633,7 @@ pub fn resolved(path: &Path) -> Option<PathBuf> {
 /// editors, so a kept id is its file by inode only while that inode exists, and by place.
 #[derive(Debug, Clone)]
 pub struct FileId {
-    node: Option<(u64, u64)>,
+    node: Option<NodeIdentity>,
     place: PathBuf,
     location: PathBuf,
     folder: bool,
@@ -631,14 +642,10 @@ pub struct FileId {
 impl FileId {
     /// `None` when even the nearest existing ancestor cannot be resolved.
     pub fn of(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt as _;
         let place = identity_path(path)?;
         let metadata = std::fs::metadata(&place).ok();
         Some(Self {
-            // As `NodeIdentity` reads it: `dev_t` is a signed 32-bit number on macOS.
-            node: metadata
-                .as_ref()
-                .map(|found| (u64::from(found.dev() as u32), found.ino())),
+            node: metadata.as_ref().map(NodeIdentity::of_metadata),
             folder: metadata.is_some_and(|found| found.is_dir()),
             place: folded(place.clone()),
             location: place,
@@ -654,7 +661,7 @@ impl FileId {
         };
         let place = identity_path(path).unwrap_or_else(|| path.to_path_buf());
         Some(Self {
-            node: Some((file.dev, file.ino)),
+            node: Some(*file),
             folder: false,
             place: folded(place.clone()),
             location: place,
@@ -669,12 +676,11 @@ impl FileId {
 
     /// Whether `other` lies inside this folder: one of the folders it is in is this one.
     pub fn holds(&self, other: &Self) -> bool {
-        use std::os::unix::fs::MetadataExt as _;
         let Some(node) = self.node.filter(|_| self.folder) else {
             return false;
         };
         other.location.ancestors().skip(1).any(|folder| {
-            std::fs::metadata(folder).is_ok_and(|found| (found.dev(), found.ino()) == node)
+            std::fs::metadata(folder).is_ok_and(|found| NodeIdentity::of_metadata(&found) == node)
         })
     }
 }
