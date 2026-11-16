@@ -239,28 +239,38 @@ impl SearchDocument {
     /// `from <= to`, backward when `from > to`. The match is a byte range of the document.
     ///
     /// As in `Document::FindText` (`Document.cxx:2354-2355`), an empty pattern matches at `from`
-    /// without running the engine.
+    /// without running the engine (and so finds nothing from a negative `from`).
+    ///
+    /// The positions are signed because Notepad++ sends them so: an upward Find from position 0
+    /// targets −1..0 (`FindReplaceDlg.cpp:3029-3033`). The wrapper moves negative positions to 0
+    /// (`MovePositionOutsideChar`) but reads the raw start for its continuation rule
+    /// (`BoostRegExSearch.cxx:322-325`).
     pub fn find(
         &mut self,
         pattern: &str,
-        from: usize,
-        to: usize,
+        from: isize,
+        to: isize,
         flags: FindFlags,
     ) -> Result<Option<Range<usize>>, Error> {
         let len = self.text().len();
-        if from > len || to > len {
+        if from > len as isize || to > len as isize {
             return Err(Error::OutOfBounds);
         }
         let pattern = CString::new(pattern).map_err(|_| Error::Nul)?;
+        if pattern.as_bytes().is_empty() {
+            // Document.cxx:2354-2355 returns `from` itself, which below 0 reads as "not found".
+            return Ok(usize::try_from(from).ok().map(|at| at..at));
+        }
         let mut length = pattern.as_bytes().len() as isize;
         // SAFETY: `pattern` is NUL-terminated and outlives the call; `length` is a valid out
-        // parameter; both positions are inside the document.
+        // parameter; both positions are at most the document length, and the C++ side moves
+        // negative ones to 0 (MovePositionOutsideChar).
         let position = unsafe {
             npp_regex_find(
                 self.handle,
                 pattern.as_ptr(),
-                from as isize,
-                to as isize,
+                from,
+                to,
                 flags.bits() as c_int,
                 &mut length,
             )

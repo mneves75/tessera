@@ -56,6 +56,8 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
 - **API.** `SearchDocument::new(&str)` makes one document. Keep one per buffer and one per Find in
   Files worker. The API has three calls:
   - `find(pattern, from, to, FindFlags)` is `SCI_SEARCHINTARGET`; `from > to` searches backward.
+    The positions are signed, as Notepad++ sends them: an upward Find from 0 targets −1..0, and
+    the wrapper's continuation rule reads that raw −1.
     `FindFlags` maps to the `SCI_SETSEARCHFLAGS` word: `SCFIND_REGEXP | SCFIND_POSIX`, plus Match
     case, Whole word (passed through, ignored by the wrapper), `DOTMATCHESNL`, the `EMPTYMATCH_*`
     mode, `ALLOWATSTART` and `SKIPCRLFASONE`.

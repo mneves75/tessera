@@ -24,7 +24,7 @@ const REPLACE_ALL: FindFlags = FindFlags {
 
 fn find_forward(text: &str, pattern: &str) -> Option<std::ops::Range<usize>> {
     let mut doc = SearchDocument::new(text);
-    doc.find(pattern, 0, text.len(), FIND_NEXT)
+    doc.find(pattern, 0, text.len() as isize, FIND_NEXT)
         .unwrap_or_else(|error| panic!("{pattern:?}: {error}"))
 }
 
@@ -34,7 +34,7 @@ fn all_starts(text: &str, pattern: &str) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut from = 0;
     while let Some(found) = doc
-        .find(pattern, from, text.len(), REPLACE_ALL)
+        .find(pattern, from as isize, text.len() as isize, REPLACE_ALL)
         .expect("valid pattern")
     {
         starts.push(found.start);
@@ -151,7 +151,7 @@ fn three_find_next_on_caret_advance() {
     let mut starts = Vec::new();
     for _ in 0..3 {
         let found = doc
-            .find("^", caret, text.len(), FIND_NEXT)
+            .find("^", caret as isize, text.len() as isize, FIND_NEXT)
             .expect("valid")
             .expect("a match");
         assert!(found.is_empty());
@@ -166,7 +166,7 @@ fn three_find_next_on_caret_advance() {
     let mut starts = Vec::new();
     for _ in 0..3 {
         let found = doc
-            .find("x*", caret, text.len(), FIND_NEXT)
+            .find("x*", caret as isize, text.len() as isize, FIND_NEXT)
             .expect("valid")
             .expect("a match");
         starts.push(found.start);
@@ -253,7 +253,7 @@ fn pathological_pattern_returns() {
     for (from, to) in [(0, 30), (30, 0)] {
         let mut doc = SearchDocument::new(&text);
         let started = Instant::now();
-        match doc.find("(a+)+b", from, to, FIND_NEXT) {
+        match doc.find("(a+)+b", from as isize, to as isize, FIND_NEXT) {
             Err(Error::InvalidRegex(message)) => {
                 assert!(message.contains("complexity"), "{message}")
             }
@@ -360,7 +360,7 @@ fn replacement() {
     for (pattern, text, format, expected) in cases {
         let mut doc = SearchDocument::new(text);
         assert!(
-            doc.find(pattern, 0, text.len(), FIND_NEXT)
+            doc.find(pattern, 0, text.len() as isize, FIND_NEXT)
                 .expect("valid")
                 .is_some(),
             "{pattern:?} on {text:?}"
@@ -453,7 +453,7 @@ fn random_patterns_and_inputs_never_panic() {
             let len = doc.text().len();
             from = from.min(len);
             to = to.min(len);
-            if let Ok(Some(found)) = doc.find(&pattern, from, to, flags) {
+            if let Ok(Some(found)) = doc.find(&pattern, from as isize, to as isize, flags) {
                 assert!(
                     found.start <= found.end && found.end <= len,
                     "{pattern:?} on {text:?} from {from} to {to} with {flags:?}: {found:?}"
@@ -479,4 +479,20 @@ fn random_patterns_and_inputs_never_panic() {
             let _ = doc.format_all(&format);
         }
     }
+}
+
+#[test]
+fn negative_target_start() {
+    // An upward Find from position 0 targets -1..0 (FindReplaceDlg.cpp:3029-3033). The wrapper
+    // searches forward over 0..0 (BoostRegExSearch.cxx:290-308) but tests continuation with the
+    // raw -1 (:322-325, :104-110), so the empty match at 0 is found again, where a start of 0
+    // right after it is a continuation that EMPTYMATCH_ALL refuses (the last match was empty).
+    let mut doc = SearchDocument::new("ab");
+    assert_eq!(doc.find("^", -1, 0, FIND_NEXT), Ok(Some(0..0)));
+    assert_eq!(doc.find("^", 0, 0, FIND_NEXT), Ok(None));
+    assert_eq!(doc.find("^", -1, 0, FIND_NEXT), Ok(Some(0..0)));
+    // An empty pattern returns the start itself (Document.cxx:2354-2355): -1 is "not found".
+    assert_eq!(doc.find("", -1, 0, FIND_NEXT), Ok(None));
+    assert_eq!(doc.find("", 1, 2, FIND_NEXT), Ok(Some(1..1)));
+    assert_eq!(doc.find("a", 0, 3, FIND_NEXT), Err(Error::OutOfBounds));
 }
