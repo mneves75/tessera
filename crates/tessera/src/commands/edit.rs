@@ -902,7 +902,11 @@ fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
             edits.push((start..end, text));
         }
     }
-    if edits.is_empty() {
+    // One selection: converted and set forwards with SCI_SETSEL (:3880-3886); a caret is left.
+    // Several, carets alone included: sorted and written back below even when nothing converts
+    // (caseConvertRange returns 0 for a caret, :3689-3692).
+    let single = doc.sels.len() == 1;
+    if edits.is_empty() && single {
         return None;
     }
     let sels: Vec<_> = doc
@@ -915,7 +919,7 @@ fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
                 .iter()
                 .find(|(range, _)| range.start == start && anchor != caret)
                 .map_or(0, |(_, text)| text.len());
-            if anchor <= caret {
+            if single || anchor <= caret {
                 (new_start, new_start + len)
             } else {
                 (new_start + len, new_start)
@@ -2871,6 +2875,36 @@ mod tests {
                 "selections made {ranges:?}"
             );
         }
+        // Carets alone convert nothing (caseConvertRange returns 0, :3689-3692) but are sorted
+        // and written back all the same.
+        let result = after_ranges(
+            "IDM_EDIT_UPPERCASE",
+            "a b c",
+            &[0..0, 4..4, 2..2],
+            &workspace,
+            &editor,
+            cx,
+        );
+        assert_eq!(result, ("ˇa ˇb ˇc".to_string(), 4..4));
+    }
+
+    /// One selection made backwards is set forwards over its converted text (`SCI_SETSEL(start,
+    /// end)`, ScintillaEditView.cpp:3880-3886).
+    #[gpui::test]
+    async fn case_conversion_sets_one_selection_forwards(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        #[allow(clippy::reversed_empty_ranges, clippy::single_range_in_vec_init)]
+        let backwards = [1..0];
+        let result = after_ranges(
+            "IDM_EDIT_UPPERCASE",
+            "ab",
+            &backwards,
+            &workspace,
+            &editor,
+            cx,
+        );
+        assert_eq!(result, ("«Aˇ»b".to_string(), 0..1));
     }
 
     /// Two selections that a command makes overlap become one, and when one of them is the main
