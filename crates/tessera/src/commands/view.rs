@@ -16,7 +16,6 @@ use workspace::Workspace;
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_VIEW_ALWAYSONTOP",
-    "IDM_VIEW_HIDELINES",
     "IDM_VIEW_IN_FIREFOX",
     "IDM_VIEW_IN_CHROME",
     "IDM_VIEW_IN_EDGE",
@@ -42,12 +41,6 @@ pub(crate) fn run(
 ) {
     match name {
         "IDM_VIEW_ALWAYSONTOP" => toggle_always_on_top(window, cx),
-        // NppCommands.cpp:2758-2762
-        "IDM_VIEW_HIDELINES" => {
-            if let Some(editor) = workspace.active_item_as::<Editor>(cx) {
-                editor.update(cx, |editor, cx| hide_lines(editor, window, cx));
-            }
-        }
         "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
             super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
         }
@@ -177,31 +170,6 @@ fn unfold_level(level: u32, editor: &mut Editor, window: &mut Window, cx: &mut C
     editor.fold_creases(kept, false, window, cx);
 }
 
-/// `ScintillaEditView::hideLines` (ScintillaEditView.cpp:4126-4148): the main selection's lines,
-/// never the document's first or last, folded from the end of the line above, so that line shows
-/// the fold's placeholder as Notepad++'s margin shows its hidden-lines arrows. Notepad++ hides
-/// with markers of its own, which Unfold All leaves hidden; Zed has only folds, so Unfold All
-/// shows these lines again (map.md, the Hide Lines row).
-fn hide_lines(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let snapshot = editor.display_snapshot(cx);
-    let selection = editor.selections.newest::<Point>(&snapshot);
-    let buffer = snapshot.buffer_snapshot();
-    let line_count = buffer.max_point().row as usize + 1;
-    let Some((first, last)) = npp_core::view::hidden_lines(
-        selection.start.row as usize,
-        selection.end.row as usize,
-        line_count,
-    ) else {
-        return;
-    };
-    let line_end = |row: usize| {
-        let row = row as u32;
-        buffer.clip_point(Point::new(row, u32::MAX), text::Bias::Left)
-    };
-    let range = line_end(first - 1)..line_end(last);
-    editor.fold_ranges(vec![range], true, window, cx);
-}
-
 /// The windows Always on Top is set for.
 #[derive(Default)]
 struct AlwaysOnTop(HashSet<WindowId>);
@@ -259,6 +227,7 @@ mod tests {
     use settings::{Settings as _, ShowWhitespaceSetting};
 
     use super::super::file::tests::{active_editor, run, tabs, window_with_files};
+    use language::Point;
 
     /// Always on Top toggles its check mark and the window's level, per window
     /// (NppCommands.cpp:2412-2418). The test platform has no NSWindow, so the level itself is not
@@ -367,45 +336,52 @@ mod tests {
         assert_eq!(active(cx), "b");
     }
 
-    /// Hide Lines hides the selected lines but never the first or the last
-    /// (ScintillaEditView.cpp:4126-4148).
+    /// Guard for Hide Lines: next to hidden lines, Delete and Backspace remove one character, as
+    /// Scintilla does (Editor.cxx:2418). Zed's folds and replace blocks both delete the hidden
+    /// range as a unit (`Z/editor/src/editor.rs:5325`), which is why Tessera does not perform Hide
+    /// Lines; this fails for an implementation built on them.
     #[gpui::test]
-    async fn hide_lines_hides_the_selected_lines_but_the_edges(cx: &mut TestAppContext) {
-        let (window, workspace) = window_with_files(cx, &[("h.txt", "a\nb\nc\nd\ne")]).await;
-        let editor = active_editor(cx, &workspace);
-        let select = |range: std::ops::Range<usize>, cx: &mut TestAppContext| {
+    async fn an_edit_beside_hidden_lines_removes_one_character(cx: &mut TestAppContext) {
+        for (at, backspace, expected) in [
+            (Point::new(0, 1), false, "asecret\nz"),
+            (Point::new(2, 0), true, "a\nsecretz"),
+        ] {
+            let (window, workspace) = window_with_files(cx, &[("h.txt", "a\nsecret\nz")]).await;
+            let editor = active_editor(cx, &workspace);
+            let select = |range: std::ops::Range<Point>, cx: &mut TestAppContext| {
+                window
+                    .update(cx, |_, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.change_selections(Default::default(), window, cx, |s| {
+                                s.select_ranges([range])
+                            })
+                        })
+                    })
+                    .expect("window");
+            };
+            select(Point::new(1, 0)..Point::new(1, 6), cx);
             window
                 .update(cx, |_, window, cx| {
-                    editor.update(cx, |editor, cx| {
-                        editor.change_selections(Default::default(), window, cx, |s| {
-                            s.select_ranges([editor::MultiBufferOffset(range.start)
-                                ..editor::MultiBufferOffset(range.end)])
-                        })
+                    workspace.update(cx, |workspace, cx| {
+                        crate::commands::run("IDM_VIEW_HIDELINES", workspace, window, cx)
                     })
                 })
                 .expect("window");
-        };
-        let shown = |cx: &mut TestAppContext| {
+            select(at..at, cx);
             window
-                .update(cx, |_, _, cx| {
-                    editor.update(cx, |editor, cx| editor.display_text(cx))
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        if backspace {
+                            editor.backspace(&Default::default(), window, cx);
+                        } else {
+                            editor.delete(&Default::default(), window, cx);
+                        }
+                    })
                 })
-                .expect("window")
-        };
-        // "b" alone goes.
-        select(2..3, cx);
-        run(cx, window, &workspace, "IDM_VIEW_HIDELINES");
-        let text = shown(cx);
-        assert!(!text.contains('b') && text.contains("c\nd\ne"), "{text:?}");
-        // Everything selected: lines 1 to 3 go; "a" and "e" stay.
-        select(0..9, cx);
-        run(cx, window, &workspace, "IDM_VIEW_HIDELINES");
-        let text = shown(cx);
-        assert!(text.starts_with('a') && text.ends_with("\ne"), "{text:?}");
-        assert!(
-            !text.contains('b') && !text.contains('c') && !text.contains('d'),
-            "{text:?}"
-        );
+                .expect("window");
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, expected, "backspace: {backspace}");
+        }
     }
 
     const NESTED: &str = "a\n    b\n        c\n    d\n        e\nf";
