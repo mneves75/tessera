@@ -41,9 +41,48 @@ pub fn commands() -> Vec<(Vec<&'static str>, &'static str, CommandId)> {
     out
 }
 
+/// The Window menu lists at most this many documents: `IDM_WINDOW_MRU_FIRST` (11020) through
+/// `IDM_WINDOW_MRU_LIMIT` (11059), `menuCmdID.h:657-658`.
+pub const WINDOW_MRU_MAX: usize = 40;
+
+/// A document's Window menu label (`WindowsMenu::initPopupMenu`, `WindowsDlg.cpp:1386-1394`):
+/// `BuildMenuFileName(60, pos, name, true)` (`Common.cpp:650-706`), then `*` when it is dirty.
+/// The ordinal is `pos + 1` with its mnemonic `&` left out, since macOS menus have none, so `&`
+/// in a name is not doubled either. A name over 60 characters is cut to 57 and `...`; that
+/// `PathCompactPathExW` cuts a bare file name exactly so was not checked on Windows.
+pub fn window_menu_label(pos: usize, name: &str, dirty: bool) -> String {
+    let mut label = format!("{}: ", pos + 1);
+    if name.chars().count() > 60 {
+        label.extend(name.chars().take(57));
+        label.push_str("...");
+    } else {
+        label.push_str(name);
+    }
+    if dirty {
+        label.push('*');
+    }
+    label
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_labels_follow_build_menu_file_name() {
+        assert_eq!(window_menu_label(0, "new 1", false), "1: new 1");
+        assert_eq!(window_menu_label(9, "a.txt", true), "10: a.txt*");
+        assert_eq!(window_menu_label(39, "R&D.txt", false), "40: R&D.txt");
+        let long = "x".repeat(61);
+        assert_eq!(
+            window_menu_label(0, &long, false),
+            format!("1: {}...", "x".repeat(57))
+        );
+        assert_eq!(
+            window_menu_label(0, &"y".repeat(60), false),
+            format!("1: {}", "y".repeat(60))
+        );
+    }
 
     fn find(name: &str) -> (Vec<&'static str>, &'static str, CommandId) {
         commands()
