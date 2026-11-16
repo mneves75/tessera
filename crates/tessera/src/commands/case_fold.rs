@@ -20,14 +20,13 @@ fn folded(c: char) -> Option<&'static str> {
         };
         // `AddSymmetric(fold, lower, upper)`: the upper form folds to the lower one.
         let symmetric = |lower: u32| char::from_u32(lower).map(String::from).unwrap_or_default();
-        for range in SYMMETRIC_RANGES.chunks_exact(4) {
-            let (lower, upper, length, pitch) = (range[0], range[1], range[2], range[3]);
+        for &[lower, upper, length, pitch] in SYMMETRIC_RANGES.as_chunks::<4>().0 {
             for j in (0..length * pitch).step_by(pitch as usize) {
                 add(upper + j, symmetric(lower + j));
             }
         }
-        for pair in SYMMETRIC.chunks_exact(2) {
-            add(pair[1], symmetric(pair[0]));
+        for &[lower, upper] in SYMMETRIC.as_chunks::<2>().0 {
+            add(upper, symmetric(lower));
         }
         let mut fields = COMPLEX.split('|');
         while let (Some(origin), Some(fold)) = (fields.next(), fields.next()) {
