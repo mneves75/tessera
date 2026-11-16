@@ -219,6 +219,12 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   NSWindow behind GPUI's view. The check follows the active window. Test
   `always_on_top_toggles_its_check_mark` (the check; GPUI's test platform has no NSWindow, so the
   level is not observed by a test).
+- View › Hide Lines (`NppCommands.cpp:2758-2762`, `ScintillaEditView.cpp:4126-4148`) hides the
+  main selection's lines, never the document's first or last (`npp_core::view::hidden_lines`), as
+  a Zed fold from the end of the line above, whose placeholder stands where Notepad++'s margin
+  shows its arrows. Deviation: Notepad++ hides with its own markers, which Unfold All leaves
+  hidden; a fold opens with Unfold All. Tests `hide_lines_keeps_the_first_and_last_line`,
+  `hide_lines_hides_the_selected_lines_but_the_edges`.
 
 ### MAC-CHROME-3 — Status bar (M2a chrome)
 

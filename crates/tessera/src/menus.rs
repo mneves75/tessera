@@ -761,7 +761,6 @@ mod tests {
             ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
             ("IDM_VIEW_POSTIT", "M5 ticket 13"),
             ("IDM_VIEW_DISTRACTIONFREE", "M5 ticket 13"),
-            ("IDM_VIEW_HIDELINES", "M5 ticket 13"),
             ("IDM_VIEW_SUMMARY", "M5 ticket 13"),
             ("IDM_EDIT_AUTOCOMPLETE_PATH", "M5 ticket 13"),
             ("IDM_FILE_PRINT", "M5 ticket 13"),
