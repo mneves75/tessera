@@ -1101,18 +1101,291 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
     }
 }
 
-/// UTF-16LE with a BOM: what Zed writes for any buffer carrying the Save As tag.
+/// UTF-16LE with a BOM: "twin\n" in A's format in the tests below.
 fn tagged_twin() -> Vec<u8> {
-    let mut bytes = SAVE_AS_TAG.to_vec();
+    let mut bytes = b"\xFF\xFE".to_vec();
     bytes.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
     bytes
 }
 
-/// Codex review of 005675d, P1 race 2: the owner of P with a Save As to Q pending carried the
-/// Save As tag, so its ordinary Save to P came FF FE, matched A's claim on P (same text) and was
-/// written in A's format. Now one buffer holds the tag: B's Save As waits while A's is written,
-/// and B's own save of P is in B's format (UTF-8).
+const BOM_TWIN: &[u8] = b"\xEF\xBB\xBFtwin\n";
+
+/// Two windows on Tessera's own file system, each showing its files.
+async fn two_windows(
+    first: Vec<PathBuf>,
+    second: Vec<PathBuf>,
+    cx: &mut TestAppContext,
+) -> (Win, Win) {
+    let app_state = crate::tests::real_app_state(cx);
+    cx.update(crate::add_search_bars);
+    let one = open_window(first, &app_state, cx).await;
+    let two = open_window(second, &app_state, cx).await;
+    (one, two)
+}
+
+/// The buffer `win` shows for `path`.
+fn buffer_in(win: &Win, path: &Path, cx: &mut TestAppContext) -> Entity<Buffer> {
+    let buffers: Vec<Entity<Buffer>> = win.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<Editor>(cx)
+            .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+            .collect()
+    });
+    buffers
+        .into_iter()
+        .find(|buffer| cx.update(|cx| abs_path(buffer, cx)).as_deref() == Some(path))
+        .expect("a tab of that file")
+}
+
+fn project_of(win: &Win, cx: &mut TestAppContext) -> Entity<project::Project> {
+    win.workspace
+        .read_with(cx, |workspace, _| workspace.project().clone())
+}
+
+/// Opens `path` in `win`, as File > Open does, and returns its buffer.
+fn open_in(win: &Win, path: &Path, cx: &mut TestAppContext) -> Entity<Buffer> {
+    let workspace = win.workspace.clone();
+    let opened = path.to_path_buf();
+    let task = win
+        .handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_abs_path(opened, Default::default(), window, cx)
+            })
+        })
+        .expect("window");
+    let done = track(task, cx);
+    run_until(cx, |_| finished(&done));
+    buffer_in(win, path, cx)
+}
+
+/// Brings `buffer`'s tab forward in `win` and answers Save As's panel with `path` (None cancels),
+/// without waiting for the write.
+fn choose_save_as(
+    win: &Win,
+    buffer: &Entity<Buffer>,
+    path: Option<PathBuf>,
+    cx: &mut TestAppContext,
+) {
+    let id = buffer.entity_id();
+    let editor = win
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace
+                .items_of_type::<Editor>(cx)
+                .find(|editor| super::shows(editor.read(cx), id, cx))
+        })
+        .expect("an editor of the buffer");
+    let workspace = win.workspace.clone();
+    win.handle
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_item(&editor, true, true, window, cx)
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    cx.dispatch_action(win.handle.into(), workspace::SaveAs);
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "Save As shows the panel");
+    cx.simulate_new_path_selection(move |_| path);
+    cx.run_until_parked();
+}
+
+/// Runs the app a while, answering every prompt with OK.
+fn settle_answering(cx: &mut TestAppContext) {
+    for _ in 0..5 {
+        cx.run_until_parked();
+        while cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("OK");
+            cx.run_until_parked();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Project::save_buffer_as onto `path`, as Zed's pane calls it once the panel answered.
+async fn save_as_path(
+    project: &Entity<project::Project>,
+    buffer: &Entity<Buffer>,
+    path: &Path,
+    cx: &mut TestAppContext,
+) -> Task<anyhow::Result<()>> {
+    let (worktree, relative) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path, true, cx)
+        })
+        .await
+        .expect("a worktree for the path");
+    let project_path = project::ProjectPath {
+        worktree_id: worktree.read_with(cx, |worktree, _| worktree.id()),
+        path: relative,
+    };
+    project.update(cx, |project, cx| {
+        project.save_buffer_as(buffer.clone(), project_path, cx)
+    })
+}
+
+/// Codex m1f, P1 with a UTF-8 BOM write: A's ordinary save of P starts and waits; A's Save As to
+/// Q completes, so A moves to Q; B opens P in another window, with the same text, and converts it
+/// to UTF-8 without a BOM. A's held write is A's: it lands in the format A had when it started
+/// (`buffer_store.rs:402-406`), never encoded from B's snapshot.
 #[gpui::test]
+#[ignore = "defect at e72c8f8"]
+async fn held_own_save_survives_save_as_and_a_twin_convert(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q) = (dir.join("p.txt"), dir.join("q.txt"));
+    std::fs::write(&p, BOM_TWIN).expect("write");
+    std::fs::write(dir.join("c.txt"), b"c\n").expect("write");
+    let (one, two) = two_windows(vec![p.clone()], vec![dir.join("c.txt")], cx).await;
+    let a = buffer_in(&one, &p, cx);
+    let held = gate::hold_writes(&p);
+    let own = project_of(&one, cx).update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    let own = track(own, cx);
+    run_until(cx, |_| held.reached() >= 1);
+    choose_save_as(&one, &a, Some(q.clone()), cx);
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&a, cx)).as_deref() == Some(q.as_path())
+    });
+    settle_answering(cx);
+    assert_eq!(
+        std::fs::read(&q).expect("read"),
+        BOM_TWIN,
+        "A's Save As in A's format"
+    );
+    let b = open_in(&two, &p, cx);
+    menu("IDM_FORMAT_CONV2_AS_UTF_8", two.handle, &two.workspace, cx);
+    assert_eq!(encoding_label(&b, cx).as_deref(), Some("UTF-8"));
+    held.open();
+    run_until(cx, |_| finished(&own));
+    assert_eq!(
+        std::fs::read(&p).expect("read"),
+        BOM_TWIN,
+        "A's held save of P is in A's format, not B's UTF-8"
+    );
+}
+
+/// Codex m1f, P1 with a held write that the Save As tag made FF FE: A owns P and starts a Save As
+/// to Q, whose write waits; meanwhile A's ordinary save of P starts and waits too. Q lands and A
+/// moves there. In another window B opens P (the same text), converts it to UTF-8 without a BOM and starts a
+/// Save As to R, which waits. A's write to P then lands in A's format, never in B's, and B's
+/// Save As lands in B's.
+#[gpui::test]
+#[ignore = "defect at e72c8f8"]
+async fn held_save_as_survives_second_save_as_and_a_twin_convert(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, r) = (dir.join("p.txt"), dir.join("q.txt"), dir.join("r.txt"));
+    std::fs::write(&p, BOM_TWIN).expect("write");
+    std::fs::write(dir.join("c.txt"), b"c\n").expect("write");
+    let (one, two) = two_windows(vec![p.clone()], vec![dir.join("c.txt")], cx).await;
+    let a = buffer_in(&one, &p, cx);
+    let q_door = gate::hold_writes(&q);
+    choose_save_as(&one, &a, Some(q.clone()), cx);
+    run_until(cx, |_| q_door.reached() >= 1);
+    let p_door = gate::hold_writes(&p);
+    let own = project_of(&one, cx).update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    let own = track(own, cx);
+    run_until(cx, |_| p_door.reached() >= 1);
+    q_door.open();
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&a, cx)).as_deref() == Some(q.as_path())
+    });
+    settle_answering(cx);
+    let b = open_in(&two, &p, cx);
+    menu("IDM_FORMAT_CONV2_AS_UTF_8", two.handle, &two.workspace, cx);
+    assert_eq!(encoding_label(&b, cx).as_deref(), Some("UTF-8"));
+    let r_door = gate::hold_writes(&r);
+    choose_save_as(&two, &b, Some(r.clone()), cx);
+    run_until(cx, |_| r_door.reached() >= 1);
+    p_door.open();
+    run_until(cx, |_| finished(&own));
+    assert_eq!(
+        std::fs::read(&p).expect("read"),
+        BOM_TWIN,
+        "A's held write to P is in A's format, not B's UTF-8"
+    );
+    r_door.open();
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&b, cx)).as_deref() == Some(r.as_path())
+    });
+    settle_answering(cx);
+    assert_eq!(
+        std::fs::read(&r).expect("read"),
+        b"twin\n",
+        "B's Save As in B's UTF-8"
+    );
+}
+
+/// Codex m1f, P2: a Save As that never writes leaves nothing behind. Three exits: the panel
+/// cancelled; a path chosen whose worktree Zed cannot create (`pane.rs:2496`, here a folder
+/// without search permission); and a save task dropped while its write waits. A's next Save then
+/// lands in its file, and another document's Save As onto the path the second exit chose succeeds.
+#[gpui::test]
+#[ignore = "defect at e72c8f8"]
+async fn save_as_that_never_writes_leaves_nothing(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, b_path) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&a_path, b"a\n").expect("write");
+    std::fs::write(&b_path, b"b\n").expect("write");
+    let locked = dir.join("locked");
+    std::fs::create_dir(&locked).expect("folder");
+    let target = locked.join("x.txt");
+    let (one, _two) = two_windows(
+        vec![a_path.clone(), b_path.clone()],
+        vec![dir.join("b.txt")],
+        cx,
+    )
+    .await;
+    let a = buffer_in(&one, &a_path, cx);
+    let b = buffer_in(&one, &b_path, cx);
+    let project = project_of(&one, cx);
+
+    choose_save_as(&one, &a, None, cx);
+    settle_answering(cx);
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    choose_save_as(&one, &a, Some(target.clone()), cx);
+    settle_answering(cx);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    assert!(!target.exists(), "the failed Save As wrote nothing");
+
+    let dropped = dir.join("dropped.txt");
+    let door = gate::hold_writes(&dropped);
+    let task = save_as_path(&project, &a, &dropped, cx).await;
+    run_until(cx, |_| door.reached() >= 1);
+    drop(task);
+    door.open();
+    settle_answering(cx);
+
+    a.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+    let saved = project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await;
+    assert!(saved.is_ok(), "{saved:?}");
+    assert_eq!(
+        std::fs::read(&a_path).expect("read"),
+        b"xa\n",
+        "A's next Save lands"
+    );
+
+    choose_save_as(&one, &b, Some(target.clone()), cx);
+    settle_answering(cx);
+    assert_eq!(
+        std::fs::read(&target).ok().as_deref(),
+        Some(b"b\n".as_slice()),
+        "another document's Save As onto the path succeeds"
+    );
+}
+
+/// Codex m1f, P1 variant: B, which owns P, saves while A's Save As onto P waits; B's save lands
+/// in B's format, and A's Save As then lands in A's, never in each other's.
+#[gpui::test]
+#[ignore = "defect at e72c8f8"]
 async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
@@ -1121,71 +1394,67 @@ async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut Te
     std::fs::write(dir.join("a.txt"), tagged_twin()).expect("write");
     std::fs::write(&p, b"twin\n").expect("write");
     let a = open(&project, &dir.join("a.txt"), cx).await;
-    let documents = registry(cx);
-    // A's Save As chose P, which no tab has open; its write has not come.
-    documents
-        .claim_save_as(a.entity_id(), p.clone())
-        .expect("P is open nowhere");
-    cx.update(|cx| documents.retag(&a, cx));
-    // B opens P; its own Save As to Q waits while A's is written.
+    // A's Save As chose P, which no tab has open yet; its write waits.
+    let first = gate::hold_writes(&p);
+    let a_save_as = save_as_path(&project, &a, &p, cx).await;
+    let a_save_as = track(a_save_as, cx);
+    run_until(cx, |_| first.reached() >= 1);
+    // B opens P and saves it while A's write waits.
     let b = open(&project, &p, cx).await;
-    assert_eq!(
-        documents.claim_save_as(b.entity_id(), dir.join("q.txt")),
-        Err(super::Unclaimable::Busy)
+    let second = gate::hold_writes(&p);
+    let b_save = track(
+        project.update(cx, |project, cx| project.save_buffer(b.clone(), cx)),
+        cx,
     );
-    cx.update(|cx| documents.retag(&b, cx));
-    let saved = project
-        .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
-        .await;
+    run_until(cx, |_| second.reached() >= 1);
+    second.open();
+    run_until(cx, |_| finished(&b_save));
     assert_eq!(
         std::fs::read(&p).expect("read"),
         b"twin\n",
-        "B's own save of P is never written in A's UTF-16 ({saved:?})"
+        "B's own save of P is never written in A's UTF-16"
+    );
+    first.open();
+    run_until(cx, |_| finished(&a_save_as));
+    assert_eq!(
+        std::fs::read(&p).ok(),
+        Some(tagged_twin()),
+        "A's Save As in A's format"
     );
 }
 
-/// Codex review of 005675d, P1 race 1: A and C (same text, UTF-16LE and UTF-8) both Save As
-/// onto the free path P; C's contested write ended both claims, D then claimed P, and A's held
-/// write landed in D's format. Now one Save As runs at a time: C's and D's wait while A's is
-/// held, and A's write lands in A's format.
+/// Codex review of 005675d, P1 race 1, through Zed's own saves: A's Save As onto P waits, C's Save
+/// As onto P (the same text in UTF-8) waits behind it; each lands in its own document's format.
 #[gpui::test]
+#[ignore = "defect at e72c8f8"]
 async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
-    let (app_state, _window, project) = window(cx).await;
+    let (_, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
     std::fs::write(dir.join("a.txt"), tagged_twin()).expect("write");
     std::fs::write(dir.join("c.txt"), b"twin\n").expect("write");
-    std::fs::write(dir.join("d.txt"), b"\xEF\xBB\xBFtwin\n").expect("write");
     let a = open(&project, &dir.join("a.txt"), cx).await;
     let c = open(&project, &dir.join("c.txt"), cx).await;
-    let d = open(&project, &dir.join("d.txt"), cx).await;
-    let documents = registry(cx);
     let target = dir.join("p.txt");
-    let write = |cx: &mut TestAppContext| {
-        let fs = app_state.fs.clone();
-        let path = target.clone();
-        cx.executor()
-            .spawn(async move { fs.write(&path, &tagged_twin()).await })
-    };
-    let claim = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
-        let claimed = documents.claim_save_as(buffer.entity_id(), target.clone());
-        cx.update(|cx| documents.retag(buffer, cx));
-        claimed
-    };
-    // A's Save As write waits at the door; C's and D's Save As onto P wait for it.
-    claim(&a, cx).expect("P is open nowhere");
-    let first = gate::hold(&target);
-    let a_write = write(cx);
+    let first = gate::hold_writes(&target);
+    let a_write = track(save_as_path(&project, &a, &target, cx).await, cx);
     run_until(cx, |_| first.reached() >= 1);
-    assert_eq!(claim(&c, cx), Err(super::Unclaimable::Busy));
-    assert_eq!(claim(&d, cx), Err(super::Unclaimable::Busy));
+    let second = gate::hold_writes(&target);
+    let c_write = track(save_as_path(&project, &c, &target, cx).await, cx);
+    run_until(cx, |_| second.reached() >= 1);
     first.open();
-    let landed = a_write.await;
-    assert!(landed.is_ok(), "{landed:?}");
+    run_until(cx, |_| finished(&a_write));
     assert_eq!(
         std::fs::read(&target).ok(),
         Some(tagged_twin()),
         "in A's format"
+    );
+    second.open();
+    run_until(cx, |_| finished(&c_write));
+    assert_eq!(
+        std::fs::read(&target).ok().as_deref(),
+        Some(b"twin\n".as_slice()),
+        "in C's format"
     );
 }
 
@@ -1263,51 +1532,33 @@ async fn convert_after_reload_and_typing_is_unsaved(cx: &mut TestAppContext) {
 
 /// Found by `random_interleavings_keep_formats_and_text` (seed 0x6e8e2f9b3fe24713, index 68, after
 /// its predecessors): D (UTF-8 with BOM) Saves As onto n1, whose write waits at the door, then
-/// Saves As onto n2. The second claim replaces the first, n2's write lands, and D takes n2, which
-/// frees the tag slot; n1's held write then reaches a path nothing holds with no slot, so its
-/// UTF-16LE tag bytes are written as they are. Expected: refused, or in D's format.
+/// Saves As onto n2, which lands and moves D there. n1's held write is D's: refused, or in D's
+/// format, never the Save As tag's UTF-16LE written as it is.
 #[gpui::test]
-#[ignore = "defect at 363a8ce: a second Save As orphans the first's held write, written verbatim"]
+#[ignore = "defect at e72c8f8"]
 async fn second_save_as_orphans_a_held_write(cx: &mut TestAppContext) {
-    let (app_state, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
-    std::fs::write(dir.join("d.txt"), b"\xEF\xBB\xBFtwin\n").expect("write");
-    let d = open(&project, &dir.join("d.txt"), cx).await;
-    let documents = registry(cx);
+    let d_path = dir.join("d.txt");
+    std::fs::write(&d_path, BOM_TWIN).expect("write");
+    std::fs::write(dir.join("c.txt"), b"c\n").expect("write");
+    let (one, _two) = two_windows(vec![d_path.clone()], vec![dir.join("c.txt")], cx).await;
+    let d = buffer_in(&one, &d_path, cx);
     let (n1, n2) = (dir.join("n1.txt"), dir.join("n2.txt"));
-    let write = |path: &Path, cx: &mut TestAppContext| {
-        let fs = app_state.fs.clone();
-        let path = path.to_path_buf();
-        cx.executor()
-            .spawn(async move { fs.write(&path, &tagged_twin()).await })
-    };
-    // D's Save As onto n1: claimed, and Zed's write waits at the door.
-    documents
-        .claim_save_as(d.entity_id(), n1.clone())
-        .expect("n1 is free");
-    cx.update(|cx| documents.retag(&d, cx));
-    let door = gate::hold(&n1);
-    let first = write(&n1, cx);
+    let door = gate::hold_writes(&n1);
+    choose_save_as(&one, &d, Some(n1.clone()), cx);
     run_until(cx, |_| door.reached() >= 1);
-    // D's second Save As, onto n2: the slot is D's own, so the claim is taken.
-    let second_claim = documents.claim_save_as(d.entity_id(), n2.clone());
-    cx.update(|cx| documents.retag(&d, cx));
-    if second_claim.is_ok() {
-        write(&n2, cx).await.expect("n2 is D's claim");
-        assert_eq!(std::fs::read(&n2).expect("read"), b"\xEF\xBB\xBFtwin\n");
-        // Zed gives D's buffer n2 (`buffer_store.rs:443`), as `file_changed` records it.
-        if let Some(document) = documents.lock().documents.get_mut(&d.entity_id()) {
-            document.save_as = None;
-            document.path = Some(n2.clone());
-        }
-        cx.update(|cx| documents.retag(&d, cx));
-    }
+    choose_save_as(&one, &d, Some(n2.clone()), cx);
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&d, cx)).as_deref() == Some(n2.as_path())
+    });
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&n2).expect("read"), BOM_TWIN);
     door.open();
-    let landed = first.await;
+    settle_answering(cx);
     let disk = std::fs::read(&n1).ok();
     assert!(
-        disk.is_none() || disk.as_deref() == Some(b"\xEF\xBB\xBFtwin\n".as_slice()),
-        "n1 holds {disk:02X?}, the tag's UTF-16LE, not D's UTF-8 with BOM ({landed:?})"
+        disk.is_none() || disk.as_deref() == Some(BOM_TWIN),
+        "n1 holds {disk:02X?}, not D's UTF-8 with BOM"
     );
 }

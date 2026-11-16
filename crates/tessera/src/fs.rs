@@ -142,7 +142,7 @@ impl TesseraFs {
         let target = path.to_path_buf();
         smol::unblock(move || {
             #[cfg(test)]
-            gate::pass(&target);
+            gate::pass(&target, gate::Call::Read);
             let bytes = match bindings.read(&target) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -169,7 +169,7 @@ impl TesseraFs {
         let save_as = bytes.starts_with(crate::documents::SAVE_AS_TAG);
         smol::unblock(move || {
             #[cfg(test)]
-            gate::pass(&target);
+            gate::pass(&target, gate::Call::Write);
             let _one_at_a_time = saving.lock().unwrap_or_else(PoisonError::into_inner);
             let saved = documents
                 .outgoing(&target, bytes)
@@ -395,16 +395,36 @@ pub(crate) mod gate {
 
     type Shared = Arc<(Mutex<Door>, Condvar)>;
 
-    static HELD: Mutex<Vec<(PathBuf, Shared)>> = Mutex::new(Vec::new());
+    /// Which door a call comes through.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Call {
+        Read,
+        Write,
+    }
+
+    /// Each hold's path, whether it lets reads through, and its door.
+    static HELD: Mutex<Vec<(PathBuf, bool, Shared)>> = Mutex::new(Vec::new());
 
     /// The door for one path, shut until [`Held::open`] or drop.
     pub struct Held(Shared);
 
+    /// Holds every read and write of `path`.
     pub fn hold(path: &Path) -> Held {
+        held(path, false)
+    }
+
+    /// Holds only the writes of `path`: another document can still open the file meanwhile.
+    pub fn hold_writes(path: &Path) -> Held {
+        held(path, true)
+    }
+
+    fn held(path: &Path, writes_only: bool) -> Held {
         let shared: Shared = Arc::default();
-        HELD.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((path.to_path_buf(), shared.clone()));
+        HELD.lock().unwrap_or_else(PoisonError::into_inner).push((
+            path.to_path_buf(),
+            writes_only,
+            shared.clone(),
+        ));
         Held(shared)
     }
 
@@ -426,22 +446,22 @@ pub(crate) mod gate {
         fn drop(&mut self) {
             HELD.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .retain(|(_, shared)| !Arc::ptr_eq(shared, &self.0));
+                .retain(|(_, _, shared)| !Arc::ptr_eq(shared, &self.0));
             let (door, signal) = &*self.0;
             door.lock().unwrap_or_else(PoisonError::into_inner).open = true;
             signal.notify_all();
         }
     }
 
-    pub(super) fn pass(path: &Path) {
+    pub(crate) fn pass(path: &Path, call: Call) {
         let shared = HELD
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             // The newest hold on a path takes the calls that arrive from now on; calls already
             // at an older door stay there until it opens.
-            .rfind(|(held, _)| held == path)
-            .map(|(_, shared)| shared.clone());
+            .rfind(|(held, writes_only, _)| held == path && (call == Call::Write || !writes_only))
+            .map(|(_, _, shared)| shared.clone());
         let Some(shared) = shared else {
             return;
         };
