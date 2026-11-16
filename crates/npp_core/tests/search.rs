@@ -681,3 +681,27 @@ fn a_growing_stall_run_ends() {
     assert!(count > 1);
     assert_eq!(text, format!("{}b", "x".repeat(count + 1)));
 }
+
+#[test]
+fn replace_all_of_a_million_adjacent_matches_is_fast() {
+    // a -> b over 1,000,000 a's: a million edits, each next to the last. Scintilla keeps the
+    // text in a gap buffer (scintilla/src/SplitVector.h, CellBuffer), so each costs about the
+    // same; a generous bound, not a tuned one.
+    const N: usize = 1_000_000;
+    let options = Options {
+        wrap: true,
+        ..Options::default()
+    };
+    let (count, took, text) = ends(move || {
+        let mut searcher = Searcher::new(&"a".repeat(N));
+        let begun = std::time::Instant::now();
+        let done = searcher
+            .replace_all("a", "b", &options, 0..0)
+            .expect("replace");
+        let took = begun.elapsed();
+        (done.count, took, searcher.text().to_owned())
+    });
+    assert_eq!(count, N);
+    assert!(text.len() == N && text.bytes().all(|byte| byte == b'b'));
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+}
