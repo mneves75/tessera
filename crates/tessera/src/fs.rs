@@ -2,6 +2,8 @@
 //!
 //! Zed's `RealFs::save` and `RealFs::write` truncate the file and write in place. Every other call
 //! goes to `RealFs` unchanged; those two go to `safe_save`, bound to the file the buffer read.
+//! Document text comes in decoded and goes out encoded by the registry in `documents`
+//! (docs/specs/m1-encodings/plan.md, "Read doors").
 
 use std::{
     collections::HashMap,
@@ -23,6 +25,8 @@ use git::repository::GitRepository;
 use rope::Rope;
 use safe_save::{FileBinding, SaveError};
 use text::LineEnding;
+
+use crate::documents::{Documents, Refusal};
 
 /// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
 /// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
@@ -84,6 +88,32 @@ impl Bindings {
 pub struct TesseraFs {
     inner: Arc<RealFs>,
     bindings: Arc<Bindings>,
+    documents: Arc<Documents>,
+}
+
+/// Why a save did not reach the disk: the registry's refusal or the writer's.
+#[derive(Debug)]
+enum Refused {
+    Document(Refusal),
+    Writer(SaveError),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Document(refusal) => refusal.fmt(f),
+            Refused::Writer(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Which door a read came through.
+#[derive(Clone, Copy)]
+enum ReadDoor {
+    /// `open_sync`: text reads only, always decoded.
+    Open,
+    /// `load_bytes`: reloads and images, decoded only for a path a document claims.
+    Load,
 }
 
 impl TesseraFs {
@@ -91,29 +121,48 @@ impl TesseraFs {
         Self {
             inner,
             bindings: Arc::default(),
+            documents: Arc::default(),
         }
+    }
+
+    /// The registry the doors decode and encode with; the app adopts buffers into it.
+    pub fn documents(&self) -> Arc<Documents> {
+        self.documents.clone()
     }
 
     /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
-    async fn read_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+    async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
         let bindings = self.bindings.clone();
+        let documents = self.documents.clone();
         let target = path.to_path_buf();
-        smol::unblock(move || bindings.read(&target)).await
+        smol::unblock(move || {
+            let bytes = bindings.read(&target)?;
+            Ok(match door {
+                ReadDoor::Open => documents.open(&target, &bytes),
+                ReadDoor::Load => documents.reload(&target, bytes),
+            })
+        })
+        .await
     }
 
     /// The single door every document save goes through.
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
         let bindings = self.bindings.clone();
+        let documents = self.documents.clone();
         let target = path.to_path_buf();
-        smol::unblock(move || bindings.write(&target, &bytes))
-            .await
-            .map_err(|refused| {
-                let error = for_prompt(refused);
-                *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(error.to_string());
-                error
-            })
+        smol::unblock(move || {
+            let bytes = documents
+                .outgoing(&target, bytes)
+                .map_err(Refused::Document)?;
+            bindings.write(&target, &bytes).map_err(Refused::Writer)
+        })
+        .await
+        .map_err(|refused| {
+            let error = for_prompt(refused);
+            *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+            error
+        })
     }
 }
 
@@ -131,7 +180,7 @@ pub fn take_refused_save() -> Option<String> {
 
 /// Zed shows a failed save as "Failed to save" over the error's text plus a period, so the writer's
 /// message, which names the path, goes alone and without its own final period.
-fn for_prompt(error: SaveError) -> anyhow::Error {
+fn for_prompt(error: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{}", error.to_string().trim_end_matches('.'))
 }
 
@@ -150,11 +199,13 @@ impl Fs for TesseraFs {
     }
 
     async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
-        Ok(Box::new(Cursor::new(self.read_bytes(path).await?)))
+        Ok(Box::new(Cursor::new(
+            self.read_bytes(path, ReadDoor::Open).await?,
+        )))
     }
 
     async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
-        self.read_bytes(path).await
+        self.read_bytes(path, ReadDoor::Load).await
     }
 
     async fn create_dir(&self, path: &Path) -> Result<()> {

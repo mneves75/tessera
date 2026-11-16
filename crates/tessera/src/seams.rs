@@ -214,10 +214,15 @@ impl Fs for Recorder {
 
 /// Tessera's app state (isolated Zed folders, Tessera's settings) on a recorded file system,
 /// with Zed's built-in path prompts (`use_system_path_prompts` off), as the plan's Save As needs.
+///
+/// The recorder wraps a plain `RealFs`, not `TesseraFs`: these probes watch Zed's own seams, and
+/// since ticket 5 `TesseraFs` decodes at `open_sync` and refuses unclaimed BOM-tagged writes,
+/// which would hide what Zed does with raw bytes.
 fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
     let real = crate::tests::real_app_state(cx);
+    let raw: Arc<dyn Fs> = cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
     let recorder = Arc::new(Recorder {
-        inner: real.fs.clone(),
+        inner: raw,
         calls: Mutex::default(),
     });
     let app_state = Arc::new(AppState {

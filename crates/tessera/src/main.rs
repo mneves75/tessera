@@ -2,6 +2,7 @@
 
 mod ai_panel;
 mod commands;
+mod documents;
 mod fs;
 mod menus;
 mod quit_event;
@@ -29,8 +30,8 @@ use workspace::{
 /// Tessera's defaults on top of Zed's. Nothing reaches the network unless the user asks (spec R7;
 /// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
 /// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
-/// because Tessera does not restore Zed's sessions. The status bar always shows the line ending and
-/// the encoding, as Notepad++'s does (spec R4).
+/// because Tessera does not restore Zed's sessions. The status bar's line ending and encoding are
+/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors.
 const TESSERA_SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
   "auto_update": false,
@@ -47,8 +48,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
   "on_last_window_closed": "quit_app",
-  "auto_install_extensions": {},
-  "status_bar": { "line_endings_button": true, "active_encoding_button": "enabled" }
+  "auto_install_extensions": {}
 }"#;
 
 fn main() -> anyhow::Result<()> {
@@ -98,10 +98,12 @@ fn main() -> anyhow::Result<()> {
         }
         cx.set_http_client(Arc::new(BlockedHttpClient::new()));
 
-        let fs: Arc<dyn ::fs::Fs> = Arc::new(fs::TesseraFs::new(::fs::RealFs::new(
+        let tessera_fs = fs::TesseraFs::new(::fs::RealFs::new(
             None,
             cx.background_executor().clone(),
-        )));
+        ));
+        documents::init(tessera_fs.documents(), cx);
+        let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
 
         settings::init(cx);
@@ -149,8 +151,6 @@ fn main() -> anyhow::Result<()> {
         add_search_bars(cx);
         go_to_line::init(cx);
         language_selector::init(cx);
-        encoding_selector::init(cx);
-        line_ending_selector::init(cx);
 
         // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
         // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
@@ -189,14 +189,13 @@ fn main() -> anyhow::Result<()> {
                 cx.background_spawn(answer).detach();
             });
             let language = cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
-            let encoding = cx.new(|_| encoding_selector::ActiveBufferEncoding::new(workspace));
-            let line_ending = cx.new(|_| line_ending_selector::LineEndingIndicator::default());
             let cursor_position =
                 cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
             workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(language, window, cx);
-                status_bar.add_right_item(encoding, window, cx);
-                status_bar.add_right_item(line_ending, window, cx);
+            });
+            documents::add_status_item(workspace, window, cx);
+            workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
@@ -386,7 +385,7 @@ fn trust_no_folder(cx: &mut gpui::App) {
 mod tests {
     use std::path::PathBuf;
 
-    use settings::{EncodingDisplayOptions, SettingsContent};
+    use settings::SettingsContent;
 
     use super::TESSERA_SETTINGS;
 
@@ -430,17 +429,11 @@ mod tests {
     }
 
     #[test]
-    fn tessera_settings_keep_the_quit_prompt_and_show_eol_and_encoding() {
+    fn tessera_settings_keep_the_quit_prompt() {
         let content: SettingsContent =
             serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
         let session = content.session.expect("session");
         assert_eq!(session.restore_unsaved_buffers, Some(false));
-        let status_bar = content.status_bar.expect("status_bar");
-        assert_eq!(status_bar.line_endings_button, Some(true));
-        assert_eq!(
-            status_bar.active_encoding_button,
-            Some(EncodingDisplayOptions::Enabled)
-        );
     }
 
     /// Notepad++ saves the bytes it holds: no trailing whitespace is trimmed and no final newline
@@ -664,7 +657,9 @@ mod tests {
                 assert!(result.parse_error().is_none(), "Tessera's settings parse");
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let fs: Arc<dyn ::fs::Fs> = Arc::new(crate::fs::TesseraFs::new(real));
+            let tessera_fs = crate::fs::TesseraFs::new(real);
+            crate::documents::init(tessera_fs.documents(), cx);
+            let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
                 fs,
                 languages: test.languages.clone(),
@@ -678,8 +673,13 @@ mod tests {
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
             super::trust_no_folder(cx);
-            cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
-                .detach();
+            cx.observe_new(|workspace: &mut Workspace, window, cx| {
+                crate::menus::register(workspace);
+                if let Some(window) = window {
+                    crate::documents::add_status_item(workspace, window, cx);
+                }
+            })
+            .detach();
             app_state
         })
     }
