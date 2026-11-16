@@ -5896,6 +5896,11 @@ dependencies = [
 [[package]]
 name = "npp_core"
 version = "0.4.0"
+dependencies = [
+ "md-5",
+ "sha1",
+ "sha2",
+]
 
 [[package]]
 name = "ntapi"
