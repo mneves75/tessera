@@ -22,6 +22,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -256,6 +257,15 @@ struct Handle {
 	bool substituted = false;
 };
 
+// After a formatting exception, a searcher that had returned a buffer holds a dangling pointer
+// to it (BoostRegExSearch.cxx:467-470): it is abandoned, and the call reports the error.
+void abandonIfFreed(Handle *handle, bool hadBuffer) noexcept {
+	if (hadBuffer) {
+		handle->doc.AbandonRegex();
+		handle->substituted = false;
+	}
+}
+
 void keepMessage(Handle *handle, const char *what) noexcept {
 	try {
 		handle->message = what;
@@ -373,13 +383,16 @@ bool npp_regex_format(Handle *handle, const char *format, const char **out, size
 		*out = handle->output.data();
 		*outLength = handle->output.size();
 		return true;
-	} catch (const std::exception &ex) {
+	} catch (const std::bad_alloc &) {
+		// Out of memory with the wrapper's buffer already freed (see AbandonRegex): stop.
 		if (hadBuffer)
 			std::abort();
+		keepMessage(handle, "Out of memory while formatting");
+	} catch (const std::exception &ex) {
+		abandonIfFreed(handle, hadBuffer);
 		keepMessage(handle, ex.what());
 	} catch (...) {
-		if (hadBuffer)
-			std::abort();
+		abandonIfFreed(handle, hadBuffer);
 		keepMessage(handle, "Unexpected exception while formatting");
 	}
 	return false;

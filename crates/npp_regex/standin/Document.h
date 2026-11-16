@@ -110,6 +110,15 @@ public:
 	// return (Document.cxx:2355) never does.
 	bool RegexMatchIsCurrent() const noexcept { return hasRegexMatch && regexMatchGeneration == editGeneration; }
 
+	// Leaks the regex searcher and forgets its match; the next FindText makes a fresh one. For a
+	// searcher whose SubstituteByPosition threw after `delete[] _substituted`
+	// (BoostRegExSearch.cxx:467-470): its pointer dangles, so destroying it or substituting again
+	// would free that buffer twice. Its Match stays a registered watcher, alive, never freed.
+	void AbandonRegex() noexcept {
+		(void)regex.release();
+		hasRegexMatch = false;
+	}
+
 private:
 	bool InGoodUTF8(Sci::Position pos, Sci::Position &start, Sci::Position &end) const noexcept;
 	unsigned char UCharAt(Sci::Position position) const noexcept { return static_cast<unsigned char>(CharAt(position)); }
