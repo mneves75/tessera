@@ -114,6 +114,12 @@ refused if its target is any of these:
 - (d) the literal name itself.
 
 A target that cannot be resolved is refused to everyone, its owner included. A
+document writes its own file even while another document claims it too (one file
+open in two windows), but only through (a) or (d): its name, literally or resolved
+now. A match only through its remembered id never exempts it. The file system reuses
+inodes, so a deleted file's inode can come back as an unrelated file another
+document has open, and that document's claim must still refuse the write
+(handled: `m1i_a_reused_inode_grants_no_ownership`). A
 remembered id matches by place, or by inode while that inode still exists
 (`FileId::is`). A save swaps a new inode in, so (b) follows Tessera's own last
 write, not the file first opened. Folder containment (c) is checked along the

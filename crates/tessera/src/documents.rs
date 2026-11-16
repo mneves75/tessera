@@ -463,10 +463,23 @@ impl State {
         if let Some((_, path, _)) = touched.iter().find(|(holder, _, _)| holder.is_none()) {
             return Some(path.to_path_buf());
         }
-        if asking.is_some() && touched.iter().any(|(holder, _, _)| *holder == asking) {
+        // The asker's own file is the one its name is (literally or resolved now): a match only
+        // through a remembered id never exempts, since the file system reuses inodes.
+        let own =
+            |claim: &Path| claim == path || FileId::of(claim).is_some_and(|now| target.is(&now));
+        if asking.is_some()
+            && touched
+                .iter()
+                .any(|(holder, claim, _)| *holder == asking && own(claim))
+        {
             return None;
         }
-        touched.first().map(|(_, claim, _)| claim.to_path_buf())
+        // Name another holder's claim when there is one: it is the reason for the refusal.
+        touched
+            .iter()
+            .find(|(holder, _, _)| *holder != asking)
+            .or(touched.first())
+            .map(|(_, claim, _)| claim.to_path_buf())
     }
 }
 
@@ -747,6 +760,14 @@ impl Documents {
                 .values()
                 .map(|document| document.saved_as.len())
                 .sum::<usize>()
+    }
+
+    /// Sets the file `buffer`'s document remembers, as an inode reused by the file system would.
+    #[cfg(test)]
+    pub(crate) fn remember(&self, buffer: EntityId, place: Option<FileId>) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer) {
+            document.place = place;
+        }
     }
 
     /// Who else claims `path`'s file, or a file inside the folder `path`: the claim, if anyone

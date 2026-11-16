@@ -2298,6 +2298,38 @@ async fn m1i_a_write_remembers_the_file_it_wrote(cx: &mut TestAppContext) {
     }
 }
 
+/// Codex on d99e3c9, P1: A's file is deleted and the file system reuses its inode for q.txt,
+/// which B has open. A's remembered id now matches q.txt, but a match only through a remembered id
+/// never makes a file A's own: B's claim refuses A's Save As onto q.txt.
+#[gpui::test]
+async fn m1i_a_reused_inode_grants_no_ownership(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, q_path) = (dir.join("a.txt"), dir.join("q.txt"));
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    std::fs::write(&q_path, b"q\n").expect("seed");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &q_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
+    std::fs::remove_file(&a_path).expect("delete A's file");
+    // The collision, built directly: A remembers the inode q.txt now has.
+    documents.remember(a_id, safe_save::FileId::of(&q_path));
+
+    assert_eq!(
+        documents.claimant(&q_path, Some(a_id)).as_deref(),
+        Some(q_path.as_path()),
+        "B's claim refuses A"
+    );
+    assert_eq!(documents.open_elsewhere(a_id, &q_path), Some(b_id));
+    save_as_path(&project, &a, &q_path, cx)
+        .await
+        .await
+        .expect_err("A's Save As onto B's file is refused");
+    assert_eq!(std::fs::read(&q_path).expect("read"), b"q\n");
+}
+
 /// The race behind a flaky `m1i_renamed_file_stays_claimed_by_its_inode`: a reload of A reads its
 /// file, then another program renames that file and puts a new one at A's name before Tessera
 /// decodes. A shows the text it read, so it remembers the file it read, not what the name names
