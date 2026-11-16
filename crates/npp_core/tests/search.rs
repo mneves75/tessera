@@ -678,7 +678,9 @@ fn a_growing_stall_run_ends() {
             .expect("replace");
         (done.count, done.stopped, searcher.text().to_owned())
     });
-    assert!(count > 1);
+    // The first replacement (0..1) is not a stall; each later one grows the text by one byte,
+    // and the run stops at exactly 1,000,000 growing steps (GROWING_STALLS).
+    assert_eq!(count, 1_000_001);
     assert_eq!(
         stopped,
         Some(Error::GrowthLimit(count)),

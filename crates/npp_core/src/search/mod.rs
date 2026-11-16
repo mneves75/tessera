@@ -657,7 +657,7 @@ impl Searcher {
                 run.add(self.doc.parts(), at, next);
                 if delta > 0 {
                     run.growing += 1;
-                    if run.growing > GROWING_STALLS {
+                    if run.growing >= GROWING_STALLS {
                         processed += 1;
                         return (processed, Some(Error::GrowthLimit(processed)));
                     }
