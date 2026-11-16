@@ -75,30 +75,28 @@ row gets a fixture test before it ships.
 
 | Scintilla messages | Zed / Tessera | Class | Difference |
 |---|---|---|---|
-| `SELECTALL` | `SelectAll` | approx | Zed's caret ends at the end, Scintilla's at 0 (`exact_rows_match_scintilla`) |
+| `SELECTALL` | pure `SetSelection(0,Length)` port | exact | anchor at length, caret at 0 (`exact_rows_match_scintilla`) |
 | `REPLACESEL` | `HandleInput` | approx | Zed's bracket rule wraps a selection in the pair (`typed_text_matches_replacesel`) |
 | `ADDTEXT`, `INSERTTEXT`, `APPENDTEXT`, `FORMFEED`, `CLEARALL`, `GOTOLINE`, `GOTOPOS`, `NEWLINE` (with the document's EOL) | buffer edits and `change_selections` in Tessera, `SelectAll`, `Newline` | exact | — |
-| `CHARLEFT/RIGHT`, `LINEUP/DOWN`, `…EXTEND` | `MoveLeft/Right/Up/Down`, `SelectLeft/…` | approx | with a selection, Zed collapses to its edge; Scintilla's rule and the goal column after an Up/Down are to verify |
-| `HOME`, `LINEEND`, `DOCUMENTSTART/END`, their `EXTEND`s | `MoveToBeginningOfLine{stop_at_indent:false}`, `MoveToEndOfLine`, `MoveToBeginning/End`, `Select…` | exact | — |
-| `VCHOME` and its variants | `MoveToBeginningOfLine{stop_at_indent:true}` | approx | Scintilla toggles indent/column 0 by its own rule |
-| `HOMEDISPLAY`, `LINEENDDISPLAY`, `HOMEWRAP`, `LINEENDWRAP`, `VCHOMEDISPLAY`, `VCHOMEWRAP`, `…EXTEND` | `stop_at_soft_wraps` variants | approx | wrap points differ between the two renderers |
-| `WORDLEFT/RIGHT`, `WORDLEFTEND`, `WORDRIGHTEND`, `…EXTEND` | `MoveToPreviousWordStart`, `MoveToNextWordEnd` | approx | word characters: Scintilla's `wordChars` vs Zed's classifier (red-team row 1); Scintilla stops at a line end |
-| `WORDPARTLEFT/RIGHT` and `EXTEND` | `MoveToPreviousSubwordStart/NextSubwordEnd` | approx | sub-word rules |
-| `PAGEUP/DOWN`, `STUTTEREDPAGE*`, `PARAUP/DOWN`, their `EXTEND`s | `MovePageUp/Down`, `SelectPageUp/Down`, `MoveToStart/EndOfParagraph` | approx | page height is the view's; stuttered paging has no Zed form, so it plays as a plain page |
-| `…RECTEXTEND` (9), `SETSELECTIONMODE` | Tessera's rectangle (`rectangle_between`, Begin/End Select) | approx | Zed holds a rectangle as several selections; virtual space is absent |
-| `DELETEBACK`, `CLEAR` | `Backspace`, `Delete` | exact | — |
-| `DELETEBACKNOTLINE` | Tessera: `Backspace` unless at column 0 | exact | — |
-| `LINEDELETE` | `DeleteLine` | exact | — |
-| `DELLINELEFT/RIGHT` | `DeleteToBeginningOfLine`, `DeleteToEndOfLine`, after collapsing the selection to the caret | approx | Scintilla keeps the anchor |
+| `CHARLEFT/RIGHT`, `…EXTEND` | pure `SelectionMove` port | exact | one UTF-8 scalar; nonempty ranges collapse to the corresponding edge |
+| `HOME`, `LINEEND`, their `EXTEND`s; `DOCUMENTSTART/END` | pure horizontal/document move port | exact | main index and direction follow Scintilla |
+| `DOCUMENTSTART/ENDEXTEND` | refused | none | Scintilla can retain overlapping selections and rebuild rectangles; Zed cannot represent that state |
+| `VCHOME`, `VCHOMEEXTEND` | pure `VCHomePosition` port | exact | toggles only at the first nonblank, including all-blank lines |
+| `HOMEDISPLAY`, `LINEENDDISPLAY`, `HOMEWRAP`, `LINEENDWRAP`, `VCHOMEDISPLAY`, `VCHOMEWRAP`, `…EXTEND` | refused | none | needs Scintilla display-line geometry; a later delete can act on different text |
+| `WORDLEFT/RIGHT`, `WORDLEFTEND`, `WORDRIGHTEND`, `…EXTEND` | pure `NextWordStart/End` port | exact with default UTF-8 classes | same defaults as word deletes; stops at line ends; M1/M4 encoding/custom-word overrides remain outstanding |
+| `WORDPARTLEFT/RIGHT` and `EXTEND` | pure `WordPartLeft/Right` port | exact with default word characters | ASCII case/digit/punctuation runs, consecutive non-ASCII scalars |
+| `LINEUP/DOWN`, `PAGEUP/DOWN`, `STUTTEREDPAGE*`, `PARAUP/DOWN`, their `EXTEND`s | refused | none | pixel goal x and same-line loop, view height, visible/folded lines; pure text/selection inputs cannot reproduce them |
+| `…RECTEXTEND` (9), `SETSELECTIONMODE` | refused | none | Scintilla rectangle geometry/virtual space is absent |
+| `DELLINELEFT/RIGHT`, `LINEDELETE`, `DELETEBACK`, `DELETEBACKNOTLINE`, `CLEAR` | `npp_core::macros::model::apply`, applied as `Step::Model` | exact for LF, no virtual space | `DelWordOrLine`, `LineDelete`, `ClearSelection`, `DelCharBack`; selection direction, creation order and main index preserved |
 | `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` | Tessera: `DelWordOrLine` on Scintilla's word classes (`npp_core::char_class`) | approx | UTF-8 classes in every document; Notepad++'s custom word characters not read yet |
-| `TAB`, `BACKTAB` | — | none | on one line Zed changes other text than Scintilla's `Indent` (inside leading blanks, over a selection, past the indentation) |
+| `TAB`, `BACKTAB` | pure `Editor::Indent` port, `Step::Model` | exact for current settings | document tab width/use-tabs; Scintilla default tabIndents=true, Notepad++ default backspaceUnindents=false until M4 reads overrides; both flags tested |
 | `LINEDUPLICATE`, `SELECTIONDUPLICATE`, `MOVESELECTEDLINESUP/DOWN`, `LINETRANSPOSE` | `DuplicateLineDown`, `DuplicateSelection`, `MoveLineUp/Down`, Tessera swap of two lines | exact | — |
 | `UPPERCASE`, `LOWERCASE` | `ConvertToUpperCase/LowerCase` | approx | Unicode case rules differ from Scintilla's per-encoding mapping |
 | `CUT`, `COPY`, `PASTE`, `COPYALLOWLINE` | `Cut`, `Copy`, `Paste` (Zed copies the line on an empty selection) | exact | — |
 | `LINECUT`, `LINECOPY` | Tessera: the caret's line, EOL included, to the clipboard | exact | — |
 | `SCROLLTOSTART/END`, `LINESCROLLUP/DOWN`, `VERTICALCENTRECARET` | Tessera scroll, `ScrollCursorCenter` | exact | they move the view, not the text |
 | `SEARCHANCHOR`, `SEARCHNEXT`, `SEARCHPREV` | Tessera: a search from the anchor with Scintilla's flags | approx | regex flavor (Boost vs Zed's) |
-| `CANCEL` | `Cancel` | approx | Zed also collapses the main selection to its caret |
+| `CANCEL` | pure Cancel port (`Editor.cxx:4061-4069`), `Step::Model` | exact | keeps main anchor/caret; drops additional stream ranges; preserves rectangle rows |
 | `EDITTOGGLEOVERTYPE` | — | none | Zed has no overtype |
 | `SETCARETLINEBACKALPHA`, `SETVIRTUALSPACEOPTIONS` | ignored | exact | cosmetic, and from files only |
 

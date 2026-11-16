@@ -40,24 +40,67 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   Zed's result would change other text than Notepad++'s:
   - `EDITTOGGLEOVERTYPE`: Zed has no overtype mode, so the typing after it would insert where
     Notepad++ overwrites. Tessera never records it.
-  - `TAB` and `BACKTAB`: Scintilla's `Editor::Indent` (`scintilla/src/Editor.cxx:4197-4272`)
-    and Zed's Tab and Backtab agree over several lines, but on one line they change other text.
-    Measured with Zed's `hard_tabs` off and a tab size of 4, standing for `useTabs` off and
-    `tabInChars` 4:
-    - Tab at column 1 of "  ab": Notepad++ indents to "    ab"; Zed moves the caret and leaves
-      "  ab".
-    - Tab over "bc" in "abcd": Notepad++ replaces it, giving "a   d"; Zed indents the line,
-      giving "    abcd".
-    - Backtab at the end of "    ab": Notepad++ moves the caret back to column 4; Zed removes the
-      indentation, giving "ab".
-
-    Tessera records them from Tab and Shift+Tab, so such a recording is refused. Notepad++'s
-    multi-line branch is already modelled for Edit > Indent (`commands::edit::indent_each`). A
-    model of the one-line branch would make both exact.
+  - `LINEUP/DOWN`, page/stuttered-page, display-line/wrapped, paragraph and rectangle-extension
+    moves, with their `EXTEND`s: Scintilla needs pixel goal x, visible/display lines, folds,
+    or rectangle virtual space. The pure text model cannot read that geometry. In particular,
+    `PositionUpOrDown` uses a same-line pixel loop (Editor.cxx:3372-3417, especially :3398),
+    not a logical row/column clamp; paging uses the view height (:3142-3182), and paragraphs
+    skip folded lines (:3468-3482). A different caret can make a following delete remove
+    different text. These messages are refused before any step, even on an unwrapped fixture.
+  - `DOCUMENTSTARTEXTEND`/`DOCUMENTENDEXTEND`: `MovePositionTo`/`SetSelection(caret)`
+    (Editor.cxx:882-907,684-699) can retain overlapping stream selections, and rebuild a
+    rectangle. Zed merges overlaps and lacks Scintilla's rectangle geometry.
 - **Modelled messages.** Where Zed's nearest action would change other text than Scintilla,
   Tessera performs the message itself with a port of Scintilla's rules. It edits the buffer and
   sets the selections directly (`commands::edit::MODELLED`, `playback::Step::Model`), inside the
   macro's one undo step:
+  - Horizontal scalar, word and subword moves, `HOME`, `LINEEND`, `VCHOME`, and their
+    ordinary `EXTEND`s use `HorizontalMove`/`SelectionMove` (Editor.cxx:3708-3855).
+    `CHARLEFT/RIGHT` collapse a nonempty selection to its edge; an empty caret moves one
+    UTF-8 scalar. Word boundaries use Document.cxx:2150-2233; subwords use ASCII case/digit/
+    punctuation runs and consecutive non-ASCII scalars (:2924-3022). `VCHOME` toggles only
+    when the caret equals the first nonblank (:581-591), including an all-blank line.
+    A normal horizontal move on a rectangle collapses to its low/high limit (:3814-3833).
+    `SELECTALL` sets `(anchor,caret)=(length,0)` (:2449-2451); non-extended document
+    moves drop additional ranges (:708-716,4007-4022). No following delete uses Zed's
+    different grapheme, whitespace or selection-edge rules. Word classes remain the default
+    UTF-8 classes until M1/M4 supply encoding/custom word characters, as for word deletes.
+    Replacement-input recording counts scalars too, so selecting e + U+0301 records two
+    `CHARLEFTEXTEND`s (`replacement_input_replays_the_same_text`).
+    Before applying a model step, the adapter rejects a result that Zed would merge
+    (overlaps or an empty caret touching another range, Z/selections_collection.rs:1398),
+    preserving this step's input. Rectangle thinning that would need re-projecting the
+    first row's caret x onto another row also fails before applying this step
+    (S/Editor.cxx:608-617,581-605). These state-dependent errors abort the remaining
+    playback and close its undo step; earlier completed steps remain undoable together.
+    They are runtime errors, distinct from the whole-macro preflight refusals above.
+  - `CANCEL` keeps the main anchor/caret and drops additional stream ranges, preserving
+    every rectangle row (Editor.cxx:4061-4069). Native Zed rectangles carry
+    `SelectionGoal::HorizontalRange` (Z/editor/src/selections_collection.rs:419-457);
+    Tessera's Begin/End Column Select sets the same marker. The adapter preserves it
+    after model edits, without treating aligned ordinary carets as a rectangle.
+    `model_cancel_then_clear_preserves_rectangle` pins "ab\ncd" with b/d selected:
+    `CANCEL; CLEAR` leaves "a\nc" for a rectangle and "ab\nc" for stream ranges.
+  - `TAB` and `BACKTAB` run `Editor::Indent` (Editor.cxx:4197-4278) in the pure
+    model, with each document's `tab_size`/`hard_tabs` as `tabInChars`/`useTabs`.
+    `tabIndents` is Scintilla's default true; `backspaceUnindents` is Notepad++'s
+    default false (Parameters.h:740). Per-language/user overrides await config.xml (M4).
+    Both flags are inputs to the pure model and tested in both states. Tab deletes a
+    one-line selection before inserting to the next tab stop, or changing leading
+    indentation. Backtab outside leading blanks moves only the caret. Multi-line
+    ranges indent bottom-up and exclude an unselected final line (Document.cxx:1908-1920).
+    Rectangles use each row as a stream range and retain the rectangle flag.
+  - `DELLINELEFT`, `DELLINERIGHT`, `LINEDELETE`, `CLEAR`, `DELETEBACK`,
+    `DELETEBACKNOTLINE` run on `npp_core::macros::model` (UTF-8 byte offsets, LF,
+    no virtual space). `DelWordOrLine` keeps the leftward anchor (:3871) and collapses
+    rightward (:3874); `LineDelete` deletes only the main caret's line (:3226-3232).
+    `Clear` and `DelCharBack` delete all active selections when any is nonempty
+    (:2418-2453, 2497-2527; `ClearSelection`, :2268-2284). Sequential edits move every
+    anchor/caret as `SelectionPosition::MoveForInsertDelete` does (Selection.cxx:37-73).
+    The adapter applies each edit inside playback's existing batch/undo step; no Zed
+    delete action or pre-deletion collapse runs. Tests include reverse selections,
+    multi-carets, rectangles, and `DELLINELEFT; CLEAR` on `(3,1)` in "abcd" → "d",
+    reverted by one Undo (`model_line_delete_then_clear_is_one_undo`).
   - `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` are `Editor::DelWordOrLine`
     (`scintilla/src/Editor.cxx:3858-3925`). Each selection in turn deletes from its caret to
     `NextWordStart` back, `NextWordStart` forward, or `NextWordEnd` forward
@@ -126,9 +169,8 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     an accessibility completion) carries a range relative to the caret
     (`editor/src/input.rs:2885-2920`). It records the macroable steps that select that range,
     `CHARLEFT` or `CHARRIGHT` to its end and `CHARLEFTEXTEND` over it, before its
-    `REPLACESEL`. The counts are in Zed's steps (grapheme clusters), so Tessera replays its own
-    recording onto the same text. Notepad++ would count characters there, the `CHARLEFT`
-    difference below. A commit's range is the composition, which was never recorded, so a commit
+    `REPLACESEL`. The counts are Scintilla's scalar steps, so Tessera replays its own
+    recording onto the same text. A commit's range is the composition, which was never recorded, so a commit
     records its text alone (test `replacement_input_replays_the_same_text`). With several
     carets Zed replaces the same relative range at each (`editor/src/input.rs:43-66`), taken
     from the carets before the edit, which the recorder keeps from `SelectionsChanged`. The
@@ -183,48 +225,12 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
     `next_tab_then_text_goes_to_the_next_document`). The
     Close All family closes in a detached task playback cannot await, so a macro holding one is
     refused (`open_and_close_all_refuse_the_macro`).
-  - approx, each with a fixture beside Notepad++'s expected result:
-    - `CHARLEFT`, `CHARRIGHT` and their `EXTEND`s follow `Editor::SelectionMove`
-      (`scintilla/src/Editor.cxx:3708-3751`). The difference: Zed steps over a grapheme cluster
-      where Scintilla steps over one character, so "e" + U+0301 is one step in Tessera and two in
-      Notepad++ (`char_moves_match_scintilla`).
+  - approx, with a fixture beside Notepad++'s expected result:
     - `SCI_REPLACESEL` plays as typed input, as Notepad++ follows a text step with `SCN_CHARADDED`
       (`shortcut.cpp:1092-1106`). The difference: Zed's bracket rule wraps a selection in the pair,
       so "(" over "x" gives "(x)" where Scintilla gives "(" (`typed_text_matches_replacesel`).
-    - `SCI_SELECTALL` selects everything. The difference: Zed leaves the caret at the end, where
-      Scintilla leaves it at 0 (`scintilla/src/Editor.cxx:2449-2451`, 679), so a following move
-      or extend starts from the other end (`exact_rows_match_scintilla`).
-    - `LINEUP`, `LINEDOWN`, `PAGEUP`, `PAGEDOWN` and their `EXTEND`s move from the caret, keep
-      the goal x, and clamp below the last line to the document's end
-      (`scintilla/src/Editor.cxx:3420-3466`, 3372-3417, 3142-3182; `EditView.cxx:729-737`). Above
-      the first line the clamped position stays on that line, so `PositionUpOrDown` seeks back to
-      0 (3398-3405), as Zed does. The differences move the caret only:
-      - with a selection, Zed moves up from its start, where Scintilla moves from the caret;
-      - past the last line, a page keeps the column in Zed and reaches the document's end in
-        Scintilla.
-
-      Test: `motion_matches_scintilla`.
-    - Home and End as Zed binds them, `VCHOMEWRAP` and `LINEENDWRAP`, with their `EXTEND`s, are
-      `VCHOME` and `LINEEND` when the line does not wrap (`scintilla/src/Editor.cxx:3616-3632`),
-      and match Scintilla there. Where a soft wrap applies, the two renderers wrap at other
-      points, which is not measured. `VCHOME` itself is exact: both toggle between the first
-      non-blank and the line start (`Document.cxx:581-591`), from the caret (test
-      `line_edges_match_scintilla`).
-    - `WORDLEFT` and `WORDRIGHTEND`, with their `EXTEND`s, are `NextWordStart(caret, -1)` and
-      `NextWordEnd(caret, 1)` (`scintilla/src/Document.cxx:2150-2231`), from the caret. They
-      match Zed's word moves over words, punctuation and runs of spaces. The difference moves
-      the caret only: Scintilla's line end is a class of its own, so a move stops just past it,
-      where Zed goes on over the next word (test `word_moves_match_scintilla`).
-    - `DELLINELEFT` and `DELLINERIGHT` delete from the caret to the line's start or end, whatever
-      the selection (`scintilla/src/Editor.cxx:3897-3906`). Zed's deletes take the selection, so
-      playback collapses it to the caret first and the same text goes. The difference: Scintilla
-      keeps the anchor, Tessera leaves an empty selection (test `line_deletes_match_scintilla`).
-    - `CANCEL` drops additional selections (`scintilla/src/Editor.cxx:4061-4069`). The
-      difference: Zed also collapses the main selection to its caret (test
-      `cancel_matches_scintilla`).
-- **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
-  only the `none` messages above stay refused: Tab and Backtab. A recording
-  holding one is refused whole. The list is pinned by
+- **Tessera refuses some of its own recordings.** A recording holding a `none` message
+  is refused whole. Tab and Backtab now play through the pure model. The list is pinned by
   `unplayable_recorded_messages_are_listed`. Recorded commands are refused as MACRO-STEP-1 lists.
 - A refused macro shows a prompt that names the step and the reason; no step runs.
 - **Undo and Redo in a macro.** Notepad++ records them as type-2 steps (`NppCommands.cpp:4432-4433`)

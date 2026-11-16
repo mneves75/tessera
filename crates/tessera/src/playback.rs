@@ -39,9 +39,6 @@ pub(crate) type Command =
 pub(crate) enum Step {
     /// An editor action, run on the active pane editor.
     Editor(Box<dyn Action>),
-    /// An editor action run after each selection collapses to its caret, for Scintilla messages
-    /// that act from the caret whatever the selection.
-    FromCaret(Box<dyn Action>),
     /// An edit Tessera performs itself on the active pane editor, as Notepad++'s model of a
     /// Scintilla message does it.
     Model(Box<ModelEdit>),
@@ -200,14 +197,10 @@ async fn run(
         // loop does: no frame is drawn between them unless playback draws one.
         let yielded = cx.update(|window, cx| -> Result<bool> {
             while let Some(step) = steps.next_if(|step| {
-                matches!(
-                    step,
-                    Step::Editor(_) | Step::FromCaret(_) | Step::Model(_) | Step::Workspace(_)
-                )
+                matches!(step, Step::Editor(_) | Step::Model(_) | Step::Workspace(_))
             }) {
-                let from_caret = matches!(step, Step::FromCaret(_));
                 match step {
-                    step @ (Step::Editor(_) | Step::FromCaret(_) | Step::Model(_)) => {
+                    step @ (Step::Editor(_) | Step::Model(_)) => {
                         let editor = workspace
                             .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))?
                             .context("no active editor")?;
@@ -221,7 +214,7 @@ async fn run(
                                 edit(&editor, window, cx)?;
                                 continue;
                             }
-                            Step::Editor(action) | Step::FromCaret(action) => action,
+                            Step::Editor(action) => action,
                             _ => unreachable!("matched above"),
                         };
                         // Undo and Redo need no open transaction (`text/src/text.rs:399`). Closing
@@ -234,15 +227,6 @@ async fn run(
                         } else {
                             None
                         };
-                        if from_caret {
-                            editor.update(cx, |editor, cx| {
-                                editor.change_selections(Default::default(), window, cx, |s| {
-                                    s.move_with(&mut |_, selection| {
-                                        selection.collapse_to(selection.head(), selection.goal)
-                                    })
-                                })
-                            });
-                        }
                         editor
                             .focus_handle(cx)
                             .dispatch_action(action.as_ref(), window, cx);

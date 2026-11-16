@@ -188,6 +188,20 @@ fn perform(
     };
     if let Some(change) = change {
         apply(&editor, change, window, cx);
+        if name == "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" {
+            // Match Zed's native column-selection marker so macro Cancel preserves these
+            // ranges too (selections_collection.rs:453). Ordinary aligned carets have no marker.
+            editor.update(cx, |editor, cx| {
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.move_with(&mut |_, selection| {
+                        selection.goal = language::SelectionGoal::HorizontalRange {
+                            start: 0.0,
+                            end: 0.0,
+                        };
+                    });
+                });
+            });
+        }
     }
 }
 
@@ -2238,13 +2252,8 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
 /// The Scintilla messages macro playback performs with Notepad++'s model of them rather than a Zed
 /// action, because Zed's action would change other text (docs/spec/09-macros-run-tools.md,
 /// MACRO-PLAY-1).
-pub(super) const MODELLED: &[&str] = &[
-    "SCI_TAB",
-    "SCI_BACKTAB",
-    "SCI_DELWORDLEFT",
-    "SCI_DELWORDRIGHT",
-    "SCI_DELWORDRIGHTEND",
-];
+pub(super) const MODELLED: &[&str] =
+    &["SCI_DELWORDLEFT", "SCI_DELWORDRIGHT", "SCI_DELWORDRIGHTEND"];
 
 /// Performs the [`MODELLED`] message `name` on `editor`'s document.
 pub(super) fn play_message(name: &str, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
@@ -2252,8 +2261,6 @@ pub(super) fn play_message(name: &str, editor: &Entity<Editor>, window: &mut Win
         return;
     };
     let change = match name {
-        "SCI_TAB" => indent_each(&doc, true),
-        "SCI_BACKTAB" => indent_each(&doc, false),
         "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => del_word(&doc, name),
         _ => return,
     };

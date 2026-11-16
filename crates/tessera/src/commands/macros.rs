@@ -15,7 +15,6 @@ use gpui::{
 };
 use npp_core::macros::{SCI_REPLACESEL, Step, record_command, record_message};
 use npp_core::menu::CommandId;
-use unicode_segmentation::UnicodeSegmentation as _;
 use workspace::{MultiWorkspace, Workspace};
 
 pub(crate) const COMMANDS: &[&str] = &[
@@ -88,72 +87,17 @@ fn perform(
     crate::menus::refresh(cx);
 }
 
-/// The Zed action that plays a macroable message, for the rows Tessera maps. An approx row is
-/// mapped only with a fixture test that pins its difference (MACRO-STEP-1): CHARLEFT/RIGHT and
-/// their EXTENDs (`char_moves_match_scintilla`), SCI_REPLACESEL (`typed_text_matches_replacesel`)
-/// and SCI_SELECTALL (`exact_rows_match_scintilla`). Every other row refuses the macro until it is
-/// mapped (`unplayable_recorded_messages_are_listed`). LINEUP/DOWN, PAGEUP/DOWN and their
-/// EXTENDs: `motion_matches_scintilla`. VCHOME, VCHOMEWRAP, LINEENDWRAP and their EXTENDs:
-/// `line_edges_match_scintilla`.
+/// Only messages whose actions match Scintilla remain here. Selection-sensitive text
+/// operations run on the pure model; view-dependent movements refuse the whole macro.
 fn editor_action(name: &str) -> Option<Box<dyn Action>> {
     use editor::actions as a;
     Some(match name {
         "SCI_NEWLINE" => Box::new(a::Newline),
-        "SCI_CHARLEFT" => Box::new(a::MoveLeft),
-        "SCI_CHARRIGHT" => Box::new(a::MoveRight),
-        "SCI_CHARLEFTEXTEND" => Box::new(a::SelectLeft),
-        "SCI_CHARRIGHTEXTEND" => Box::new(a::SelectRight),
-        "SCI_LINEUP" => Box::new(zed_actions::editor::MoveUp),
-        "SCI_LINEDOWN" => Box::new(zed_actions::editor::MoveDown),
-        "SCI_LINEUPEXTEND" => Box::new(a::SelectUp),
-        "SCI_LINEDOWNEXTEND" => Box::new(a::SelectDown),
-        "SCI_PAGEUP" => Box::new(a::MovePageUp::default()),
-        "SCI_PAGEDOWN" => Box::new(a::MovePageDown::default()),
-        "SCI_PAGEUPEXTEND" => Box::new(a::SelectPageUp),
-        "SCI_PAGEDOWNEXTEND" => Box::new(a::SelectPageDown),
-        "SCI_DELETEBACK" => Box::new(a::Backspace),
-        "SCI_CLEAR" => Box::new(a::Delete),
         "SCI_CUT" => Box::new(a::Cut),
         "SCI_COPY" | "SCI_COPYALLOWLINE" => Box::new(a::Copy),
         "SCI_PASTE" => Box::new(a::Paste),
-        "SCI_LINEDELETE" => Box::new(a::DeleteLine),
-        "SCI_DELLINELEFT" => Box::new(a::DeleteToBeginningOfLine::default()),
-        "SCI_DELLINERIGHT" => Box::new(a::DeleteToEndOfLine),
         "SCI_MOVESELECTEDLINESUP" => Box::new(a::MoveLineUp),
         "SCI_MOVESELECTEDLINESDOWN" => Box::new(a::MoveLineDown),
-        "SCI_SELECTALL" => Box::new(a::SelectAll),
-        "SCI_HOME" => Box::new(a::MoveToBeginningOfLine {
-            stop_at_soft_wraps: false,
-            stop_at_indent: false,
-        }),
-        "SCI_LINEEND" => Box::new(a::MoveToEndOfLine {
-            stop_at_soft_wraps: false,
-        }),
-        "SCI_VCHOME" | "SCI_VCHOMEWRAP" => Box::new(a::MoveToBeginningOfLine {
-            stop_at_soft_wraps: name == "SCI_VCHOMEWRAP",
-            stop_at_indent: true,
-        }),
-        // The Select variants keep their fields private, so they are built as the keymap builds them.
-        "SCI_VCHOMEEXTEND" | "SCI_VCHOMEWRAPEXTEND" => {
-            a::SelectToBeginningOfLine::build(serde_json::json!({
-                "stop_at_soft_wraps": name == "SCI_VCHOMEWRAPEXTEND",
-                "stop_at_indent": true,
-            }))
-            .ok()?
-        }
-        "SCI_LINEENDWRAP" => Box::new(a::MoveToEndOfLine {
-            stop_at_soft_wraps: true,
-        }),
-        "SCI_LINEENDWRAPEXTEND" => {
-            a::SelectToEndOfLine::build(serde_json::json!({ "stop_at_soft_wraps": true })).ok()?
-        }
-        "SCI_CANCEL" => Box::new(a::Cancel),
-        "SCI_WORDLEFT" => Box::new(a::MoveToPreviousWordStart),
-        "SCI_WORDLEFTEXTEND" => Box::new(a::SelectToPreviousWordStart),
-        "SCI_WORDRIGHTEND" => Box::new(a::MoveToNextWordEnd),
-        "SCI_WORDRIGHTENDEXTEND" => Box::new(a::SelectToNextWordEnd),
-        "SCI_DOCUMENTSTART" => Box::new(a::MoveToBeginning),
-        "SCI_DOCUMENTEND" => Box::new(a::MoveToEnd),
         // Cosmetic, and only from a file: playing them changes nothing Tessera shows.
         _ => return None,
     })
@@ -165,6 +109,111 @@ fn message_name(message: u32) -> &'static str {
         .chain(npp_core::macros::MACROABLE_TEXT)
         .find(|m| m.value == message)
         .map_or("an unknown message", |m| m.name)
+}
+
+/// Apply sequential model edits without opening/finalizing a transaction: playback owns the
+/// batch and its undo boundary. Native column selections use HorizontalRange goals
+/// (Z/editor/src/selections_collection.rs:419-457), unlike independently added carets.
+fn play_model(
+    name: &str,
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    use editor::MultiBufferOffset;
+    use language::SelectionGoal;
+    use npp_core::macros::model::{self, Selections};
+
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let mut all = editor.selections.all::<MultiBufferOffset>(&snapshot);
+        all.sort_by_key(|s| s.id);
+        let rectangle = all
+            .iter()
+            .all(|s| matches!(s.goal, SelectionGoal::HorizontalRange { .. }));
+        let selections = Selections {
+            main: all.len() - 1,
+            ranges: all
+                .iter()
+                .map(|s| {
+                    if s.reversed {
+                        (s.end.0, s.start.0)
+                    } else {
+                        (s.start.0, s.end.0)
+                    }
+                })
+                .collect(),
+            rectangle,
+        };
+        let buffer = editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .ok_or_else(|| anyhow::anyhow!("Scintilla macro model needs a single document"))?;
+        let settings =
+            language::language_settings::LanguageSettings::for_buffer(buffer.read(cx), cx);
+        let options = model::Options {
+            tab_width: settings.tab_size.get() as usize,
+            use_tabs: settings.hard_tabs,
+            ..Default::default()
+        };
+        let change = model::apply(name, &editor.text(cx), selections, options)
+            .map_err(anyhow::Error::msg)?;
+        // Zed absorbs an empty caret touching a selected range and merges overlaps
+        // (selections_collection.rs:1398). Stop before applying this step instead of
+        // silently giving the following Cancel/delete a different selection.
+        let mut ordered: Vec<_> = change
+            .selections
+            .ranges
+            .iter()
+            .map(|&(a, c)| (a.min(c), a.max(c)))
+            .collect();
+        ordered.sort_unstable();
+        if ordered.windows(2).any(|pair| {
+            let [(a, b), (c, d)] = pair else {
+                unreachable!()
+            };
+            c < b || a == c || ((a == b || c == d) && b == c)
+        }) {
+            anyhow::bail!(
+                "Scintilla selection state cannot be represented: Zed would merge its ranges"
+            );
+        }
+        if !change.edits.is_empty() && editor.read_only(cx) {
+            return Ok(());
+        }
+        for (range, text) in change.edits {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(
+                        MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                        text,
+                    )],
+                    None,
+                    cx,
+                );
+            });
+        }
+        let mut ranges = change.selections.ranges;
+        let main = ranges.remove(change.selections.main);
+        ranges.push(main);
+        editor.change_selections(Default::default(), window, cx, |s| {
+            s.select_ranges(
+                ranges
+                    .into_iter()
+                    .map(|(a, c)| MultiBufferOffset(a)..MultiBufferOffset(c)),
+            );
+            if change.selections.rectangle {
+                s.move_with(&mut |_, selection| {
+                    selection.goal = SelectionGoal::HorizontalRange {
+                        start: 0.0,
+                        end: 0.0,
+                    }
+                });
+            }
+        });
+        Ok(())
+    })
 }
 
 /// The playback steps of `steps`, or why the macro is refused, naming the step. Steps
@@ -199,6 +248,14 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                 let name = message_name(*message);
                 match name {
                     "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => continue,
+                    name if npp_core::macros::model::DELETES.contains(&name)
+                        || npp_core::macros::model::MOVES.contains(&name)
+                        || matches!(name, "SCI_TAB" | "SCI_BACKTAB" | "SCI_CANCEL") =>
+                    {
+                        Play::Model(Box::new(move |editor, window, cx| {
+                            play_model(name, editor, window, cx)
+                        }))
+                    }
                     // Zed's action would change other text; Tessera performs Notepad++'s model.
                     name if super::edit::MODELLED.contains(&name) => {
                         Play::Model(Box::new(move |editor, window, cx| {
@@ -206,12 +263,6 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                             Ok(())
                         }))
                     }
-                    // Scintilla deletes from the caret whatever the selection
-                    // (`S/Editor.cxx:3897-3906`); Zed's deletes take the selection.
-                    "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => match editor_action(name) {
-                        Some(action) => Play::FromCaret(action),
-                        None => return Err(format!("{name}: not mapped yet")),
-                    },
                     _ => match editor_action(name) {
                         Some(action) => Play::Editor(action),
                         None => return Err(format!("{name}: not mapped yet")),
@@ -625,7 +676,7 @@ fn buffer_text(editor: &Editor, cx: &App) -> Option<text::BufferSnapshot> {
 /// Text a pane editor took, once its update is over: text still marked is being composed and is
 /// not recorded; the committed text is (`S/Editor.cxx:2179-2182`). An input that replaces a range
 /// (relative to the caret, in UTF-16) records the moves that select that range first, counted in
-/// Zed's steps. A commit's range is the composition, which was never recorded, so it records
+/// Scintilla's scalar steps. A commit's range is the composition, which was never recorded, so it records
 /// the text alone.
 fn record_input(
     editor: Entity<Editor>,
@@ -682,14 +733,14 @@ fn record_input(
 
 /// The steps that take an empty selection at UTF-16 offset `caret` of `text` to one over
 /// `caret + range`, with the caret at its start, as Scintilla's CHARLEFT, CHARRIGHT and
-/// CHARLEFTEXTEND do; each counts grapheme clusters, Zed's step for those messages.
+/// CHARLEFTEXTEND do; each counts UTF-8 scalars (Editor.cxx:3645-3652,917-919).
 fn selecting_moves(text: &rope::Rope, caret: isize, range: Range<isize>) -> Vec<Step> {
     let byte = |utf16: isize| text.offset_utf16_to_offset(rope::OffsetUtf16(utf16.max(0) as usize));
     let steps = |from: isize, to: isize| {
         let (from, to) = (byte(from.min(to)), byte(from.max(to)));
         text.chunks_in_range(from..to)
             .collect::<String>()
-            .graphemes(true)
+            .chars()
             .count()
     };
     let message = |name| Step::Message {
@@ -1042,8 +1093,10 @@ mod tests {
         select(&editor, 0, 0, cx);
         play(vec![sci("SCI_CHARRIGHT")], cx);
         let (notepad, tessera) = ((1, 1), selection(&editor, cx));
-        assert_eq!(tessera, (3, 3), "Tessera steps over the whole cluster");
-        assert_ne!(tessera, notepad);
+        assert_eq!(
+            tessera, notepad,
+            "Scintilla steps one scalar, before U+0301"
+        );
     }
 
     /// The approx row SCI_REPLACESEL: Scintilla replaces the selection with the text, so "(" over
@@ -1253,8 +1306,7 @@ mod tests {
         // at the end, so a following move or extend starts from the other end.
         play(vec![sci("SCI_SELECTALL")], cx);
         let (notepad, tessera) = ((5, 0), selection(&editor, cx));
-        assert_eq!(tessera, (0, 5), "Zed's caret is at the end");
-        assert_ne!(tessera, notepad);
+        assert_eq!(tessera, notepad, "Scintilla puts the caret at zero");
     }
 
     /// The messages a Tessera recording can hold that playback refuses: the observer's base-layer
@@ -1281,7 +1333,23 @@ mod tests {
             .into_iter()
             .filter(|name| super::playable(&[sci(name)]).is_err())
             .collect();
-        assert_eq!(refused, ["SCI_BACKTAB", "SCI_TAB",]);
+        assert_eq!(
+            refused,
+            [
+                "SCI_LINEDOWN",
+                "SCI_LINEDOWNEXTEND",
+                "SCI_LINEENDWRAP",
+                "SCI_LINEENDWRAPEXTEND",
+                "SCI_LINEUP",
+                "SCI_LINEUPEXTEND",
+                "SCI_PAGEDOWN",
+                "SCI_PAGEDOWNEXTEND",
+                "SCI_PAGEUP",
+                "SCI_PAGEUPEXTEND",
+                "SCI_VCHOMEWRAP",
+                "SCI_VCHOMEWRAPEXTEND"
+            ]
+        );
     }
 
     /// One macro on one text: Notepad++'s expected result, derived from the cited Scintilla
@@ -1304,9 +1372,17 @@ mod tests {
         for f in fixtures {
             let steps: Vec<Step> = f.steps.iter().map(|name| sci(name)).collect();
             let what = format!("{:?} from {:?} in {:?}", f.steps, f.before, f.text);
-            assert!(super::playable(&steps).is_ok(), "{what} is refused");
             editor.update_in(cx, |editor, window, cx| editor.set_text(f.text, window, cx));
             select(&editor, f.before.0, f.before.1, cx);
+            if let Err(reason) = super::playable(&steps) {
+                // The view-dependent rows are now deliberately refused. Retain their original
+                // source-derived oracles above, and assert the replacement contract: no edit.
+                assert!(reason.contains("geometry"), "{what}: {reason}");
+                play(steps, cx);
+                assert_eq!(selection(&editor, cx), f.before);
+                assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), f.text);
+                continue;
+            }
             play(steps, cx);
             let got = (
                 selection(&editor, cx),
@@ -1335,7 +1411,7 @@ mod tests {
     /// page from the caret with the same clamp (`S/Editor.cxx:3142-3182`); these documents are
     /// shorter than a page.
     #[gpui::test]
-    async fn motion_matches_scintilla(cx: &mut TestAppContext) {
+    async fn view_motion_fixtures_are_refused(cx: &mut TestAppContext) {
         check(
             &[
                 Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
@@ -1493,7 +1569,7 @@ mod tests {
     /// An input that replaces text near the caret (press and hold, an accessibility completion)
     /// carries its range relative to the caret (`editor/src/input.rs:2885-2920`). It is recorded
     /// with macroable steps: CHARLEFT or CHARRIGHT to the range's end, CHARLEFTEXTEND over it,
-    /// then REPLACESEL. The counts are Zed's steps (grapheme clusters), so Tessera replays its
+    /// then REPLACESEL. The counts are Scintilla's scalar steps, so Tessera replays its
     /// own recording onto the same text.
     #[gpui::test]
     async fn replacement_input_replays_the_same_text(cx: &mut TestAppContext) {
@@ -1511,7 +1587,14 @@ mod tests {
         );
         let rows: Vec<Row> = vec![
             ("abe", "é", -1..0, "abé", vec![extend(), typed("é")]),
-            ("abe\u{301}", "é", -2..0, "abé", vec![extend(), typed("é")]),
+            // e and U+0301 are two Scintilla characters, so two Extend steps select both.
+            (
+                "abe\u{301}",
+                "é",
+                -2..0,
+                "abé",
+                vec![extend(), extend(), typed("é")],
+            ),
             ("ab", "x", -2..-1, "xb", vec![left(), extend(), typed("x")]),
             ("ab", "x", 0..0, "abx", vec![typed("x")]),
         ];
@@ -1567,7 +1650,6 @@ mod tests {
 
     const WORDS: &str = "foo bar.baz  q";
     const LINE_BREAK: &str = "ab\ncd";
-    const LINE_END: &str = "at a line end Scintilla stops past it, Zed goes on over the next word";
 
     /// WORDLEFT is `NextWordStart(caret, -1)`: back over spaces, then over one character class;
     /// WORDRIGHTEND is `NextWordEnd(caret, 1)`: forward over spaces, then over one class
@@ -1598,8 +1680,8 @@ mod tests {
                     text: LINE_BREAK,
                     before: (3, 3),
                     notepad: ((2, 2), LINE_BREAK),
-                    tessera: ((0, 0), LINE_BREAK),
-                    difference: LINE_END,
+                    tessera: ((2, 2), LINE_BREAK),
+                    difference: "",
                 },
                 row(&["SCI_WORDLEFT"], LINE_BREAK, (2, 2), (0, 0)),
                 row(&["SCI_WORDLEFTEXTEND"], WORDS, (6, 6), (6, 4)),
@@ -1616,8 +1698,8 @@ mod tests {
                     text: LINE_BREAK,
                     before: (2, 2),
                     notepad: ((3, 3), LINE_BREAK),
-                    tessera: ((5, 5), LINE_BREAK),
-                    difference: LINE_END,
+                    tessera: ((3, 3), LINE_BREAK),
+                    difference: "",
                 },
                 row(&["SCI_WORDRIGHTENDEXTEND"], WORDS, (4, 4), (4, 7)),
             ],
@@ -1626,13 +1708,190 @@ mod tests {
         .await;
     }
 
-    const FROM_CARET: &str =
-        "with a selection Scintilla keeps its anchor, Zed collapses it to the caret first";
+    // Editor.cxx:3871 preserves anchor 3 while deleting [0,1), moving it to 2;
+    // ClearSelection (:2268) subsequently deletes [0,2), leaving d. One Undo restores abcd.
+    #[gpui::test]
+    async fn model_line_delete_then_clear_is_one_undo(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("abcd", cx).await;
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        select(&editor, 3, 1, cx);
+        play(vec![sci("SCI_DELLINELEFT"), sci("SCI_CLEAR")], cx);
+        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "d");
+        play(vec![Step::Command(command("IDM_EDIT_UNDO").value)], cx);
+        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "abcd");
+    }
+
+    // Editor.cxx:3870-3906 applies line deletes to each caret; :3226 uses only the main
+    // line. :2268 deletes b/e for Clear and both Backspaces, with no bracket/indent action.
+    #[gpui::test]
+    async fn model_deletes_keep_multiple_and_rectangular_selections(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for rectangle in [false, true] {
+            for (name, text, ranges) in [
+                ("SCI_DELLINELEFT", "bc\nef", vec![(1, 0), (4, 3)]),
+                ("SCI_DELLINERIGHT", "a\nd", vec![(1, 1), (3, 3)]),
+                ("SCI_LINEDELETE", "abc\n", vec![(2, 1), (4, 4)]),
+                ("SCI_CLEAR", "ac\ndf", vec![(1, 1), (4, 4)]),
+                ("SCI_DELETEBACK", "ac\ndf", vec![(1, 1), (4, 4)]),
+                ("SCI_DELETEBACKNOTLINE", "ac\ndf", vec![(1, 1), (4, 4)]),
+            ] {
+                model_select(&editor, "abc\ndef", &[(2, 1), (6, 5)], rectangle, cx);
+                play(vec![sci(name)], cx);
+                assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), text, "{name}");
+                assert_eq!(model_selections(&editor, cx), (ranges, rectangle), "{name}");
+            }
+        }
+    }
+
+    fn model_select(
+        editor: &Entity<Editor>,
+        text: &str,
+        ranges: &[(usize, usize)],
+        rectangle: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        use editor::MultiBufferOffset;
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges(
+                    ranges
+                        .iter()
+                        .map(|&(a, c)| MultiBufferOffset(a)..MultiBufferOffset(c)),
+                );
+                if rectangle {
+                    s.move_with(&mut |_, s| {
+                        s.goal = language::SelectionGoal::HorizontalRange {
+                            start: 0.0,
+                            end: 0.0,
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn model_selections(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<(usize, usize)>, bool) {
+        use editor::MultiBufferOffset;
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let mut all = editor.selections.all::<MultiBufferOffset>(&snapshot);
+            all.sort_by_key(|s| s.id);
+            let rectangle = all
+                .iter()
+                .all(|s| matches!(s.goal, language::SelectionGoal::HorizontalRange { .. }));
+            (
+                all.into_iter()
+                    .map(|s| {
+                        if s.reversed {
+                            (s.end.0, s.start.0)
+                        } else {
+                            (s.start.0, s.end.0)
+                        }
+                    })
+                    .collect(),
+                rectangle,
+            )
+        })
+    }
+
+    // Editor::Indent (:4210-4248): Tab deletes bc then inserts to stop 4, while Backtab
+    // outside the indentation only moves to stop 4. Inside blanks Tab changes indentation.
+    #[gpui::test]
+    async fn model_tabs_replace_single_line_selection(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (name, text, before, expected, caret) in [
+            ("SCI_TAB", "abcd", (1, 3), "a   d", 4),
+            ("SCI_TAB", "  ab", (1, 1), "    ab", 4),
+            ("SCI_BACKTAB", "    ab", (6, 6), "    ab", 4),
+        ] {
+            assert!(super::playable(&[sci(name)]).is_ok(), "{name} refused");
+            model_select(&editor, text, &[before], false, cx);
+            play(vec![sci(name)], cx);
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), expected);
+            assert_eq!(selection(&editor, cx), (caret, caret));
+        }
+    }
+
+    // Editor.cxx:4064 drops additional STREAM selections only. Thus Clear removes d
+    // with two ordinary ranges, but b and d with the rectangle; the main range is intact.
+    #[gpui::test]
+    async fn model_cancel_then_clear_preserves_rectangle(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (rectangle, ranges, text) in [
+            (false, vec![(4, 5)], "ab\nc"),
+            (true, vec![(1, 2), (4, 5)], "a\nc"),
+        ] {
+            model_select(&editor, "ab\ncd", &[(1, 2), (4, 5)], rectangle, cx);
+            play(vec![sci("SCI_CANCEL")], cx);
+            assert_eq!(model_selections(&editor, cx), (ranges, rectangle));
+            play(vec![sci("SCI_CLEAR")], cx);
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), text);
+        }
+    }
+
+    // SelectionMove (:3708-3751) steps one UTF-8 scalar, not a grapheme. After moving
+    // right from 0, Clear deletes just U+0301, leaving ex. WordRightEnd from the LF
+    // boundary at 2 stops at 3 (Document.cxx:2201-2233), so Clear deletes c, leaving ab\nd.
+    #[gpui::test]
+    async fn model_moves_then_clear_use_scintilla_boundaries(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (name, text, caret, expected) in [
+            ("SCI_CHARRIGHT", "e\u{301}x", 0, "ex"),
+            ("SCI_WORDRIGHTEND", "ab\ncd", 2, "ab\nd"),
+        ] {
+            model_select(&editor, text, &[(caret, caret)], false, cx);
+            play(vec![sci(name), sci("SCI_CLEAR")], cx);
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), expected, "{name}");
+        }
+    }
+
+    // PositionUpOrDown (:3372-3417) uses LocationFromPosition, lastX and a same-line
+    // pixel loop (:3398). PageMove (:3142-3182) and *Wrap/Display likewise need view
+    // geometry. Reject the WHOLE macro before the leading Clear edits anything.
+    #[gpui::test]
+    async fn geometry_moves_refuse_before_any_edit(cx: &mut TestAppContext) {
+        let _ = window("abcd", cx).await;
+        for name in [
+            "SCI_LINEUP",
+            "SCI_LINEDOWN",
+            "SCI_PAGEUP",
+            "SCI_PAGEDOWN",
+            "SCI_LINEUPEXTEND",
+            "SCI_VCHOMEWRAP",
+            "SCI_LINEENDWRAPEXTEND",
+        ] {
+            let reason = super::playable(&[sci("SCI_CLEAR"), sci(name)])
+                .err()
+                .expect("geometry move must be refused");
+            assert!(reason.contains("geometry"), "{name}: {reason}");
+        }
+    }
+
+    // SelectionMove/TrimOtherSelections (:3749, Selection.cxx:213-246) leaves the
+    // second caret at 4 touching [0,4]. Zed would merge them (selections_collection.rs:1398),
+    // so a following Cancel/Clear could delete the whole word instead of nothing.
+    #[gpui::test]
+    async fn model_rejects_a_selection_state_zed_would_merge(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        model_select(&editor, "abcd", &[(0, 0), (4, 4)], false, cx);
+        let result = cx
+            .update(|window, cx| super::play_model("SCI_WORDRIGHTENDEXTEND", &editor, window, cx));
+        assert!(result.is_err(), "must reject before Zed merges the ranges");
+        assert_eq!(model_selections(&editor, cx), (vec![(0, 0), (4, 4)], false));
+    }
 
     /// DELLINELEFT and DELLINERIGHT delete from the caret to the line's start or end, whatever the
     /// selection (`S/Editor.cxx:3897-3906`); the anchor stays, moved to the deletion's start when
-    /// inside it (`DeleteChars`). Zed's deletes take the selection instead, so playback collapses
-    /// it to the caret first: the same text goes, and only the selection left differs.
+    /// inside it (`DeleteChars`). Rightward deletion collapses first (:3874).
     #[gpui::test]
     async fn line_deletes_match_scintilla(cx: &mut TestAppContext) {
         let row = |steps, before, after, result, tessera, difference| Fixture {
@@ -1652,8 +1911,8 @@ mod tests {
                     (6, 1),
                     (5, 0),
                     "oo bar.baz  q",
-                    (0, 0),
-                    FROM_CARET,
+                    (5, 0),
+                    "",
                 ),
                 row(&["SCI_DELLINERIGHT"], (6, 6), (6, 6), "foo ba", (6, 6), ""),
                 row(&["SCI_DELLINERIGHT"], (1, 6), (6, 6), "foo ba", (6, 6), ""),
@@ -1675,8 +1934,8 @@ mod tests {
                     text: "abcd",
                     before: (1, 3),
                     notepad: ((1, 3), "abcd"),
-                    tessera: ((3, 3), "abcd"),
-                    difference: "Zed collapses the selection to its caret; Scintilla keeps it",
+                    tessera: ((1, 3), "abcd"),
+                    difference: "",
                 },
                 Fixture {
                     steps: &["SCI_CANCEL"],
@@ -2015,19 +2274,21 @@ mod tests {
     }
 
     /// When the replaced range holds different text at each caret, one sequence of Scintilla's
-    /// moves cannot select it at both ("e" + U+0301 is one step, "be" two), so playback refuses
+    /// moves cannot select it at both (a supplementary scalar is one step, "be" two), so playback refuses
     /// the recording and says why.
     #[gpui::test]
     async fn uneven_replacement_refuses_the_recording(cx: &mut TestAppContext) {
         let (window, _workspace, editor) = window("", cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let text = "ae\u{301} abe";
+        // The same two UTF-16 units span one U+1F600 scalar at the first caret and b/e
+        // at the second. Scintilla needs one versus two CHARLEFTEXTEND messages.
+        let text = "a😀 abe";
         editor.update_in(cx, |editor, window, cx| {
             editor.set_text(text, window, cx);
             editor.change_selections(Default::default(), window, cx, |s| {
                 s.select_ranges([
-                    editor::MultiBufferOffset(4)..editor::MultiBufferOffset(4),
-                    editor::MultiBufferOffset(8)..editor::MultiBufferOffset(8),
+                    editor::MultiBufferOffset(5)..editor::MultiBufferOffset(5),
+                    editor::MultiBufferOffset(9)..editor::MultiBufferOffset(9),
                 ])
             });
         });

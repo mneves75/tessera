@@ -5,6 +5,8 @@
 pub use crate::shortcut_table::{MACRO_RECORDED, MACROABLE_NUMERIC, MACROABLE_TEXT};
 use crate::shortcuts::RECORDABLE_COMMANDS;
 
+pub mod model;
+
 /// A Scintilla message by its `Scintilla.h` name and value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SciMessage {
@@ -154,16 +156,7 @@ pub enum Fidelity {
     None(&'static str),
 }
 
-const CHARACTER: &str = "Zed steps over a grapheme cluster, Scintilla over one character";
-const VERTICAL: &str = "with a selection Zed moves from its edge, Scintilla from the caret";
-const PARAGRAPH: &str = "paragraph ends: Scintilla's blank-line rule against Zed's";
-const WORD: &str = "Scintilla's wordChars against Zed's classifier; Scintilla stops at a line end, \
-                    Zed goes on over the next word";
-const SUBWORD: &str = "sub-word boundaries";
-const WRAP: &str = "the same without soft wrap; with it, the two renderers wrap at other points";
-const PAGE: &str = "past the last line Zed keeps the column, Scintilla goes to the end; \
-                    stuttered paging plays as a plain page";
-const RECTANGLE: &str = "Zed holds a rectangle as several selections, without virtual space";
+const GEOMETRY: &str = "Scintilla's view geometry (pixel goal x, display lines, folds or rectangle virtual space) is unavailable to the text model; a following delete could change different text";
 const SEARCH: &str = "regular expressions: Boost's flavor against Zed's";
 
 /// The fidelity of a message `isMacroable` accepts, or `None` for any other message.
@@ -175,15 +168,12 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         }
         "SCI_ADDTEXT" | "SCI_INSERTTEXT" | "SCI_APPENDTEXT" | "SCI_FORMFEED" | "SCI_CLEARALL"
         | "SCI_GOTOLINE" | "SCI_GOTOPOS" | "SCI_NEWLINE" => Exact,
-        "SCI_SELECTALL" => Approx("Zed leaves the caret at the end; Scintilla at the start"),
-        "SCI_HOME"
-        | "SCI_HOMEEXTEND"
-        | "SCI_LINEEND"
-        | "SCI_LINEENDEXTEND"
-        | "SCI_DOCUMENTSTART"
-        | "SCI_DOCUMENTSTARTEXTEND"
-        | "SCI_DOCUMENTEND"
-        | "SCI_DOCUMENTENDEXTEND" => Exact,
+        "SCI_SELECTALL" => Exact,
+        "SCI_HOME" | "SCI_HOMEEXTEND" | "SCI_LINEEND" | "SCI_LINEENDEXTEND"
+        | "SCI_DOCUMENTSTART" | "SCI_DOCUMENTEND" => Exact,
+        "SCI_DOCUMENTSTARTEXTEND" | "SCI_DOCUMENTENDEXTEND" => None(
+            "Scintilla document extension can keep overlapping selections and rebuild rectangles; Zed cannot represent that selection state",
+        ),
         "SCI_DELETEBACK" | "SCI_CLEAR" | "SCI_DELETEBACKNOTLINE" | "SCI_LINEDELETE" => Exact,
         "SCI_LINEDUPLICATE"
         | "SCI_SELECTIONDUPLICATE"
@@ -199,15 +189,9 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_VERTICALCENTRECARET" => Exact,
         // Cosmetic, and only from a macro file: Scintilla never records them.
         "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => Exact,
-        "SCI_CHARLEFT" | "SCI_CHARLEFTEXTEND" | "SCI_CHARRIGHT" | "SCI_CHARRIGHTEXTEND" => {
-            Approx(CHARACTER)
-        }
-        "SCI_LINEUP" | "SCI_LINEUPEXTEND" | "SCI_LINEDOWN" | "SCI_LINEDOWNEXTEND" => {
-            Approx(VERTICAL)
-        }
-        "SCI_PARAUP" | "SCI_PARAUPEXTEND" | "SCI_PARADOWN" | "SCI_PARADOWNEXTEND" => {
-            Approx(PARAGRAPH)
-        }
+        "SCI_CHARLEFT" | "SCI_CHARLEFTEXTEND" | "SCI_CHARRIGHT" | "SCI_CHARRIGHTEXTEND" => Exact,
+        "SCI_LINEUP" | "SCI_LINEUPEXTEND" | "SCI_LINEDOWN" | "SCI_LINEDOWNEXTEND" => None(GEOMETRY),
+        "SCI_PARAUP" | "SCI_PARAUPEXTEND" | "SCI_PARADOWN" | "SCI_PARADOWNEXTEND" => None(GEOMETRY),
         // The same toggle between the first non-blank and the line start in both.
         "SCI_VCHOME" | "SCI_VCHOMEEXTEND" => Exact,
         "SCI_HOMEDISPLAY"
@@ -221,7 +205,7 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_VCHOMEDISPLAY"
         | "SCI_VCHOMEDISPLAYEXTEND"
         | "SCI_VCHOMEWRAP"
-        | "SCI_VCHOMEWRAPEXTEND" => Approx(WRAP),
+        | "SCI_VCHOMEWRAPEXTEND" => None(GEOMETRY),
         "SCI_WORDLEFT"
         | "SCI_WORDLEFTEXTEND"
         | "SCI_WORDRIGHT"
@@ -229,11 +213,11 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_WORDLEFTEND"
         | "SCI_WORDLEFTENDEXTEND"
         | "SCI_WORDRIGHTEND"
-        | "SCI_WORDRIGHTENDEXTEND" => Approx(WORD),
+        | "SCI_WORDRIGHTENDEXTEND" => Exact,
         "SCI_WORDPARTLEFT"
         | "SCI_WORDPARTLEFTEXTEND"
         | "SCI_WORDPARTRIGHT"
-        | "SCI_WORDPARTRIGHTEXTEND" => Approx(SUBWORD),
+        | "SCI_WORDPARTRIGHTEXTEND" => Exact,
         "SCI_PAGEUP"
         | "SCI_PAGEUPEXTEND"
         | "SCI_PAGEDOWN"
@@ -241,7 +225,7 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_STUTTEREDPAGEUP"
         | "SCI_STUTTEREDPAGEUPEXTEND"
         | "SCI_STUTTEREDPAGEDOWN"
-        | "SCI_STUTTEREDPAGEDOWNEXTEND" => Approx(PAGE),
+        | "SCI_STUTTEREDPAGEDOWNEXTEND" => None(GEOMETRY),
         "SCI_SETSELECTIONMODE"
         | "SCI_LINEUPRECTEXTEND"
         | "SCI_LINEDOWNRECTEXTEND"
@@ -251,20 +235,15 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_VCHOMERECTEXTEND"
         | "SCI_LINEENDRECTEXTEND"
         | "SCI_PAGEUPRECTEXTEND"
-        | "SCI_PAGEDOWNRECTEXTEND" => Approx(RECTANGLE),
-        "SCI_TAB" | "SCI_BACKTAB" => None(
-            "Zed's Tab and Backtab change other text than Scintilla's Indent: inside leading \
-             blanks, over a one-line selection, and past the indentation",
-        ),
+        | "SCI_PAGEDOWNRECTEXTEND" => None(GEOMETRY),
+        "SCI_TAB" | "SCI_BACKTAB" => Exact,
         "SCI_UPPERCASE" | "SCI_LOWERCASE" => {
             Approx("Unicode case rules against Scintilla's per-encoding mapping")
         }
         "SCI_SEARCHANCHOR" | "SCI_SEARCHNEXT" | "SCI_SEARCHPREV" => Approx(SEARCH),
-        "SCI_CANCEL" => Approx("Zed collapses the selection to its caret; Scintilla keeps it"),
+        "SCI_CANCEL" => Exact,
         "SCI_EDITTOGGLEOVERTYPE" => None("Zed has no overtype mode"),
-        "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => {
-            Approx("with a selection Scintilla keeps its anchor; Zed collapses it to the caret")
-        }
+        "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => Exact,
         // Performed with Scintilla's own rules (`char_class::next_word_*`); the classes are the
         // UTF-8 ones, and Notepad++'s custom word characters (config.xml) are not read yet.
         "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => Approx(
