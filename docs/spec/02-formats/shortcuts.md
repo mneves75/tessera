@@ -105,8 +105,13 @@ not 0 (4731-4732). Tessera keeps unknown ids it read and writes them back after 
 
 ## UserDefinedCommands (SHORT-RUN-1)
 
-`feedUserCmds` (4175-4201): a `Command` without `Key`, or without a first child text node, is
-skipped. The text is the command line (09-macros-run-tools.md, RUN-EXEC-1). Ids are
+`feedUserCmds` (4175-4201): a `Command` without `Key`, or with no child at all, is skipped.
+Otherwise the value of its first child node, whatever its kind, is the command line
+(09-macros-run-tools.md, RUN-EXEC-1): `NppXml::firstChild` and `getValue` (`NppXml.h:144-161`)
+do not ask for text. The file loads with `parse_cdata | parse_escapes | parse_comments |
+parse_declaration` (`NppXml.h:63-64`), so a leading comment's text becomes the command, a CDATA
+section's text does, and a leading child element gives an empty command; whitespace-only text is
+dropped (no `parse_ws_pcdata`) and line endings are kept (no `parse_eol`). Ids are
 `ID_USER_CMD + n` (21000 + position; `resource.h:445`).
 
 ## PluginCommands (SHORT-PLUGIN-1)
