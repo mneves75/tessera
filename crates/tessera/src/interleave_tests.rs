@@ -1423,15 +1423,16 @@ async fn convert_after_reload_and_typing_is_unsaved(cx: &mut TestAppContext) {
 }
 
 /// Found by `random_interleavings_keep_formats_and_text` (seed 0x6e8e2f9b3fe24713, index 68, after
-/// its predecessors): D (UTF-8 with BOM) Saves As onto n1, whose write waits at the door, then
-/// Saves As onto n2, which lands and moves D there. n1's held write is D's: refused, or in D's
-/// format, never the Save As tag's UTF-16LE written as it is.
+/// its predecessors): D (UTF-16LE with BOM) Saves As onto n1, whose write waits at the door,
+/// then Saves As onto n2, which lands and moves D there. n1's held write is D's: refused, or in
+/// D's format. UTF-16LE is a format Zed's own `write_file` never produces from Tessera's buffer
+/// (UTF-8 behind the read door's BOM), so the test fails if the writer is not installed.
 #[gpui::test]
 async fn second_save_as_orphans_a_held_write(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
     let d_path = dir.join("d.txt");
-    std::fs::write(&d_path, BOM_TWIN).expect("write");
+    std::fs::write(&d_path, utf16_twin()).expect("write");
     std::fs::write(dir.join("c.txt"), b"c\n").expect("write");
     let (one, _two) = two_windows(vec![d_path.clone()], vec![dir.join("c.txt")], cx).await;
     let d = buffer_in(&one, &d_path, cx);
@@ -1444,12 +1445,12 @@ async fn second_save_as_orphans_a_held_write(cx: &mut TestAppContext) {
         cx.update(|cx| abs_path(&d, cx)).as_deref() == Some(n2.as_path())
     });
     settle_answering(cx);
-    assert_eq!(std::fs::read(&n2).expect("read"), BOM_TWIN);
+    assert_eq!(std::fs::read(&n2).expect("read"), utf16_twin());
     door.open();
     settle_answering(cx);
     let disk = std::fs::read(&n1).ok();
     assert!(
-        disk.is_none() || disk.as_deref() == Some(BOM_TWIN),
-        "n1 holds {disk:02X?}, not D's UTF-8 with BOM"
+        disk.is_none() || disk == Some(utf16_twin()),
+        "n1 holds {disk:02X?}, not D's UTF-16LE with BOM"
     );
 }
