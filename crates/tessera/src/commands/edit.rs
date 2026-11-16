@@ -768,27 +768,76 @@ fn skip(doc: &Doc, flags: MultiSelectFlags) -> Option<Change> {
     Some(change)
 }
 
+/// `SelectionRange::Trim` (scintilla/src/Selection.cxx:213): `sel` loses its part inside
+/// `range`, whose edges count; true when that leaves it empty, as it does a caret touching
+/// `range`.
+fn trim_range(sel: &mut (usize, usize), (start_range, end_range): (usize, usize)) -> bool {
+    let (anchor, caret) = *sel;
+    let (mut start, mut end) = (anchor.min(caret), anchor.max(caret));
+    if start_range > end || end_range < start {
+        return false;
+    }
+    if (start > start_range && end < end_range) || (start < start_range && end > end_range) {
+        end = start;
+    } else if start <= start_range {
+        end = start_range;
+    } else {
+        start = end_range;
+    }
+    *sel = if anchor > caret {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    start == end
+}
+
+/// `Selection::TrimSelection` (Selection.cxx:458): every selection but the main one (the last)
+/// is trimmed by `range`, and one trimmed to empty goes.
+fn trim_others(sels: &mut Vec<(usize, usize)>, range: (usize, usize)) {
+    let main = sels.len() - 1;
+    let mut i = 0;
+    sels.retain_mut(|sel| {
+        let keep = i == main || !trim_range(sel, range);
+        i += 1;
+        keep
+    });
+}
+
 /// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2328, 2352):
 /// `SCI_MULTIPLESELECTADDEACH` / `ADDNEXT` (`Editor::MultipleSelectAdd`,
-/// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags. A caret
-/// selects its word first; Add Each then goes on, Add Next stops there.
+/// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags, on the
+/// selections in creation order, the main one last. All first sets an empty main selection to
+/// its word (`expandWordSelection`, NppCommands.cpp:2341, ScintillaEditView.cpp:3899, which
+/// moves the main selection only). When every selection is empty, the main one becomes its word
+/// (`TrimAndSetSelection`, Editor.cxx:4731) and nothing is searched.
 fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change> {
     let MultiSelectFlags {
         match_case,
         whole_word,
     } = flags;
-    let (mut start, mut end) = doc.main_range();
+    let done = |sels| {
+        Some(Change {
+            edits: Vec::new(),
+            sels: Some(sels),
+        })
+    };
     let mut sels = in_creation_order(&doc.sels, doc);
-    if start == end {
-        (start, end) = word_at(&doc.text, doc.main().1);
-        if !each || start == end {
-            return Some(Change {
-                edits: Vec::new(),
-                sels: Some(vec![(start, end)]),
-            });
+    let main = sels.len() - 1;
+    if each && sels[main].0 == sels[main].1 {
+        let word = word_at(&doc.text, sels[main].1);
+        if word.0 != word.1 {
+            sels[main] = word;
         }
-        sels = vec![(start, end)];
     }
+    if sels.iter().all(|(anchor, caret)| anchor == caret) {
+        let word = word_at(&doc.text, sels[main].1);
+        trim_others(&mut sels, word);
+        *sels.last_mut()? = word;
+        return done(sels);
+    }
+    let (anchor, caret) = *sels.last()?;
+    let (start, end) = (anchor.min(caret), anchor.max(caret));
     let needle = &doc.text[start..end];
     for (from, to) in [(end, doc.text.len()), (0, start)] {
         let mut from = from;
@@ -796,18 +845,12 @@ fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change
         {
             sels.push((at, found));
             if !each {
-                return Some(Change {
-                    edits: Vec::new(),
-                    sels: Some(sels),
-                });
+                return done(sels);
             }
             from = found;
         }
     }
-    Some(Change {
-        edits: Vec::new(),
-        sels: Some(sels),
-    })
+    done(sels)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2561,6 +2604,9 @@ mod tests {
             "«Straßeˇ» STRASSE",
             "«Straßeˇ» STRASSE",
         ),
+        // With only carets, Next sets the main one to its word and keeps the others
+        // (Selection::Empty, Selection.cxx:422; TrimAndSetSelection, Editor.cxx:4731).
+        ("IDM_EDIT_MULTISELECTNEXT", "cˇat caˇt", "cˇat «catˇ»"),
         // Ignore Case (flags 0): substrings, folded; Next from a caret only takes its word.
         (
             "IDM_EDIT_MULTISELECTALL",
