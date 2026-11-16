@@ -243,8 +243,11 @@ every editor of the document read-only from the command until its reload ends. T
   chosen path for the document being saved (`use_system_path_prompts` off; plan, "Save
   identity"), so two open documents with the same text are never confused. After Save As the tab
   and the title name the file, and the number is free again.
+- Save As onto a file another tab has open is refused: an error, that tab shown, nothing saved
+  (`NppIO.cpp:2048-2088`). Zed would close the other tab unasked in the same pane, and leave both
+  claiming the path across panes (`pane.rs:2507-2510`).
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
-  `tab_shows_file_name_after_save_as`.
+  `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`.
 
 ## Documented exceptions (M1)
 

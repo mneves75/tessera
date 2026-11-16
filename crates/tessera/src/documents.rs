@@ -583,10 +583,25 @@ impl Documents {
     }
 
     /// Save As chose `path` for `buffer`'s document.
-    fn claim_save_as(&self, buffer: EntityId, path: PathBuf) {
-        if let Some(document) = self.lock().documents.get_mut(&buffer) {
+    /// Claims `path` for the Save As of `buffer`, unless another document has that file open
+    /// (`NppIO.cpp:2048-2053`): that document is returned instead.
+    fn claim_save_as(&self, buffer: EntityId, path: PathBuf) -> Result<(), EntityId> {
+        let mut state = self.lock();
+        let canonical = std::fs::canonicalize(&path).ok();
+        let same = |other: &Path| {
+            other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
+        };
+        if let Some((&other, _)) = state.documents.iter().find(|&(&id, document)| {
+            id != buffer
+                && (document.path.as_deref().is_some_and(same)
+                    || document.save_as.as_deref().is_some_and(same))
+        }) {
+            return Err(other);
+        }
+        if let Some(document) = state.documents.get_mut(&buffer) {
             document.save_as = Some(path);
         }
+        Ok(())
     }
 
     /// The status bar's view of a buffer: the read-only reason, the encoding name and the EOL.
@@ -1252,10 +1267,41 @@ pub fn register(workspace: &mut Workspace) {
                 return;
             };
             let path = chosen.await.ok().and_then(Result::ok).flatten();
-            if let (Some(buffer), Some(path)) = (&buffer, &path)
+            if let (Some(buffer), Some(chosen)) = (&buffer, &path)
                 && let Some(documents) = cx.update(|_, cx| global(cx)).ok().flatten()
+                && let Err(other) = documents.claim_save_as(buffer.entity_id(), chosen.clone())
             {
-                documents.claim_save_as(buffer.entity_id(), path.clone());
+                // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
+                let shown = cx.update(|window, cx| {
+                    let shown = window.prompt(
+                        PromptLevel::Critical,
+                        "The file is already opened.",
+                        None,
+                        &["OK"],
+                        cx,
+                    );
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            let item = workspace.items_of_type::<Editor>(cx).find(|editor| {
+                                editor
+                                    .read(cx)
+                                    .buffer()
+                                    .read(cx)
+                                    .as_singleton()
+                                    .is_some_and(|buffer| buffer.entity_id() == other)
+                            });
+                            if let Some(item) = item {
+                                workspace.activate_item(&item, true, true, window, cx);
+                            }
+                        })
+                        .ok();
+                    shown
+                });
+                answer.send(None).ok();
+                if let Ok(shown) = shown {
+                    shown.await.ok();
+                }
+                return;
             }
             answer.send(path.map(|path| vec![path])).ok();
         })
@@ -2318,6 +2364,50 @@ mod tests {
         expected.extend("a twin\n".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(std::fs::read(dir.join("a2.txt")).expect("read"), expected);
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
+    }
+
+    /// Save As onto a file another tab has open is refused and shows that tab
+    /// (`NppIO.cpp:2048-2088`): one path, one document. Zed would close the other tab unasked,
+    /// dirty or not, in the same pane, and leave both claiming the path across panes
+    /// (`pane.rs:2507-2510`).
+    #[gpui::test]
+    async fn save_as_onto_an_open_file_is_refused(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("a\n".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("a.txt"), &utf16).expect("write");
+        std::fs::write(dir.join("b.txt"), "b\n").expect("write");
+        let (window, workspace) = window_on(vec![dir.join("a.txt"), dir.join("b.txt")], cx).await;
+        let a = tab_named("a.txt", &workspace, cx);
+        let b = tab_named("b.txt", &workspace, cx);
+        let dirty = buffer_of(&editor_at(a, &workspace, cx), cx);
+        edit(&dirty, 0, "x", cx);
+        window
+            .update(cx, |_, window, cx| {
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| pane.activate_item(b, true, true, window, cx));
+            })
+            .expect("window");
+        cx.dispatch_action(window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        let chosen = dir.join("a.txt");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "Save As says the file is open");
+        cx.simulate_prompt_answer("OK");
+        for _ in 0..3 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
+        assert_eq!(std::fs::read(dir.join("b.txt")).expect("read"), b"b\n");
+        let active = buffer_of(&active_editor(&workspace, cx), cx);
+        assert_eq!(active, dirty, "the open tab is shown");
+        assert!(
+            dirty.read_with(cx, |buffer, _| buffer.is_dirty()),
+            "its edit is kept"
+        );
     }
 
     /// An untitled document is "new N", the lowest free number (`Buffer.cpp:1747`), in the New
