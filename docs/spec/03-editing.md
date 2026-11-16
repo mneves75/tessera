@@ -329,3 +329,26 @@ folder; `VIEW-07` external modify / delete / restore under each Auto-detection v
 dirty; `VIEW-08` quit with dirty buffers with snapshot mode on and off and a deleted payload;
 `VIEW-09` crash after edits in two tabs (only the active one was snapshotted since the last switch);
 plus the session fixtures `SES-01…06`.
+
+## Comments (EDIT-CMT-1, M4)
+
+`npp_core::comment` ports the five Edit > Comment/Uncomment commands (`NppCommands.cpp:2201-2219`)
+over the text and the main selection. It returns the edits in Scintilla's order and the selection
+Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
+
+- **Line comment** (`doBlockComment`, `Notepad_plus.cpp:5529-5834`): toggle, comment and uncomment
+  work line by line from the indent. Empty and blank lines are skipped, and a selection ending at
+  column 0 leaves that line out. The space after the symbol is hard coded (`:5622-5627`) and there
+  is no setting for it. Uncomment matches the symbol without regard to case, and removes the space
+  if there is one. BaanC gets no space, comments at line start and comments empty lines; Fortran 77
+  comments at line start (`:5655-5658`).
+- **No line symbol:** toggle and comment wrap each line in the stream symbols. Uncomment goes to
+  the stream uncomment (`:5578-5604`). So does an uncomment that finds no line comment
+  (`:5827-5831`).
+- **Stream comment** (`doStreamComment`, `:5836-5928`): wraps the selection, or the line from its
+  indent when nothing is selected. With no stream symbols it makes a line comment.
+- **Stream uncomment** (`undoStreamComment`, `:9008-9217`): removes the stream comment around the
+  selection start, else the one around its end, else the first one inside the selection. A space
+  on the inner side of each symbol goes too. It repeats until none is left, so nested comments
+  unwrap. Symbols are matched without regard to case, and only at a word start
+  (`SCFIND_WORDSTART`), so a `*/` right after `)` is not found.
