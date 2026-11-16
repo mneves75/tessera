@@ -1564,7 +1564,36 @@ fn map_pos(edits: &[(Range<usize>, String)], pos: usize) -> usize {
     (pos as isize + delta) as usize
 }
 
-/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062): one caret or a one-line selection takes one tab width
+/// `ScintillaEditView::setLineIndent` (ScintillaEditView.cpp:3482) with one selection: the line
+/// gets `columns` of indentation (`SetLineIndentation`, nothing when it has them already), and the
+/// selection, set forward, moves on when the indentation grew in bytes (:3493) or back when it
+/// shrank (:3505), a position inside the old indentation going to the new one's end. Columns and
+/// bytes can move opposite ways (two tabs become four spaces).
+fn set_line_indent(doc: &Doc, line: usize, columns: usize) -> Change {
+    let (old, bytes) = indentation(doc.line(line), doc.tab);
+    let start = doc.start(line);
+    let before = start + bytes;
+    let edit = (old != columns).then(|| (start..before, create_indentation(columns, doc)));
+    let after = edit
+        .as_ref()
+        .map_or(before, |(range, text)| range.start + text.len());
+    let moved = |pos: usize| {
+        if pos < before.min(after) || (after > before && pos < before) {
+            pos
+        } else if pos >= before {
+            pos + after - before
+        } else {
+            after
+        }
+    };
+    let (low, high) = doc.main_range();
+    Change {
+        edits: edit.into_iter().collect(),
+        sels: Some(vec![(moved(low), moved(high))]),
+    }
+}
+
+/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062)/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062): one caret or a one-line selection takes one tab width
 /// more indentation (`setLineIndent`, ScintillaEditView.cpp:3482, the selection moving with the
 /// text); otherwise `SCI_TAB` (`Editor::Indent`, scintilla/src/Editor.cxx:4197) indents each
 /// selection's non-empty lines, and a one-line selection among several is replaced by a tab stop.
@@ -1580,20 +1609,7 @@ fn increase_indent(doc: &Doc) -> Option<Change> {
     if doc.sels.len() == 1 && one_line {
         let line = doc.line_of(caret);
         let (columns, _) = indentation(doc.line(line), tab);
-        let edit = set_indent(line, columns + tab);
-        let before = edit.0.end;
-        let grow = edit.1.len() as isize - edit.0.len() as isize;
-        let shift = |pos: usize| {
-            if pos >= before {
-                (pos as isize + grow) as usize
-            } else {
-                pos
-            }
-        };
-        return Some(Change {
-            sels: Some(vec![(shift(anchor), shift(caret))]),
-            edits: vec![edit],
-        });
+        return Some(set_line_indent(doc, line, columns + tab));
     }
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let mut lines_done = std::collections::HashSet::new();
@@ -1708,26 +1724,8 @@ fn decrease_indent(doc: &Doc) -> Option<Change> {
     let (anchor, caret) = doc.main();
     if doc.sels.len() == 1 && doc.line_of(anchor) == doc.line_of(caret) {
         let line = doc.line_of(caret);
-        let (columns, bytes) = indentation(doc.line(line), tab);
-        let edit = set_indent(line, columns.saturating_sub(tab));
-        let before = doc.start(line) + bytes;
-        let after = edit
-            .as_ref()
-            .map_or(before, |(range, text)| range.start + text.len());
-        let back = |pos: usize| {
-            if pos >= before {
-                pos - (before - after)
-            } else if pos >= after {
-                after
-            } else {
-                pos
-            }
-        };
-        let (start, end) = doc.main_range();
-        return Some(Change {
-            sels: Some(vec![(back(start), back(end))]),
-            edits: edit.into_iter().collect(),
-        });
+        let (columns, _) = indentation(doc.line(line), tab);
+        return Some(set_line_indent(doc, line, columns.saturating_sub(tab)));
     }
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let mut lines_done = std::collections::HashSet::new();
@@ -2073,6 +2071,10 @@ mod tests {
         ("IDM_EDIT_RMV_TAB", "  ˇ    abc", "  ˇabc"),
         ("IDM_EDIT_RMV_TAB", "  aˇ", "aˇ"),
         ("IDM_EDIT_RMV_TAB", "  «abˇ»", "«abˇ»"),
+        // Two tabs (8 columns) become four spaces: fewer columns, more bytes, and the selection
+        // moves on (setLineIndent, ScintillaEditView.cpp:3493).
+        ("IDM_EDIT_RMV_TAB", "\t\tabˇc", "    abˇc"),
+        ("IDM_EDIT_RMV_TAB", "\tˇ\tabc", " ˇ   abc"),
         // A multi-line selection takes SCI_BACKTAB (Editor::Indent, Document::Indent): every
         // line loses a tab width, an empty one has none to lose, a tab is a tab width.
         ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "«abc\ndefˇ»"),
