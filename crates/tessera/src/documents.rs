@@ -26,6 +26,7 @@ use npp_core::{
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
+use safe_save::FileId;
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -99,10 +100,6 @@ impl Ticket {
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
     }
-
-    pub(crate) fn save_as(&self) -> bool {
-        self.save_as
-    }
 }
 
 /// Every write that reached the disk, in order, for the tests' oracle.
@@ -111,6 +108,7 @@ impl Ticket {
 pub(crate) struct Journal {
     next: std::sync::atomic::AtomicUsize,
     pub(crate) landed: Mutex<Vec<Landed>>,
+    refused: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -123,6 +121,18 @@ impl Journal {
     /// The number `next` gives next, without taking it.
     pub(crate) fn peek(&self) -> usize {
         self.next.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The door refused a write.
+    pub(crate) fn refused(&self) {
+        self.refused
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many writes the door has finished with, landed or refused: a test waits on this off
+    /// the executor, so no Zed task runs between two writes.
+    pub(crate) fn handled(&self) -> usize {
+        self.lock().len() + self.refused.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The landed writes; the door holds this while it writes, so what the disk holds is here.
@@ -190,6 +200,10 @@ struct Document {
     snapshots: VecDeque<BufferSnapshot>,
     /// What Tessera last wrote for it.
     written: Option<Wrote>,
+    /// Files its Save As writes landed on that Zed has not given it yet, one entry per write: each
+    /// is the document's from the moment its bytes land (`Documents::landed`) until Zed gives the
+    /// buffer the file (`buffer_store.rs:465`, [`Documents::file_changed`]) or the save fails.
+    saved_as: Vec<PathBuf>,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -369,6 +383,49 @@ struct State {
     reinterpreting: HashSet<EntityId>,
 }
 
+impl State {
+    /// The reservation table (Codex m1h): every claim on a file, with the document holding it.
+    /// A document claims its path and each Save As write of it that landed and is not adopted
+    /// yet; a read waiting for its buffer is claimed by nobody yet.
+    ///
+    /// Claims are added only under the door's lock (the open door's read, a landing write) and
+    /// dropped under this registry's lock alone (adoption, release, a failed save), so a check
+    /// made under the door's lock never misses a claim that a change it allows could break. The
+    /// main thread never takes the door's lock.
+    fn claims(&self) -> impl Iterator<Item = (Option<EntityId>, &Path)> {
+        let documents = self.documents.iter().flat_map(|(&id, document)| {
+            document
+                .path
+                .iter()
+                .chain(&document.saved_as)
+                .map(move |path| (Some(id), path.as_path()))
+        });
+        let reads = self.reads.iter().map(|read| (None, read.path.as_path()));
+        documents.chain(reads)
+    }
+
+    /// A claimed file that `path` is, or that lies inside the folder `path`, held by anyone but
+    /// `asking`. Files compare as `safe_save::FileId`s taken now, since every save swaps a new
+    /// inode in. A pending read of a file `asking` holds is `asking`'s own: its reload, or a
+    /// search that read it.
+    fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
+        let target = FileId::of(path);
+        let touches = |claim: &Path| match (&target, FileId::of(claim)) {
+            (Some(target), Some(claim)) => target.is(&claim) || target.holds(&claim),
+            _ => claim == path,
+        };
+        let touched: Vec<_> = self.claims().filter(|(_, claim)| touches(claim)).collect();
+        let own = asking.is_some() && touched.iter().any(|(holder, _)| *holder == asking);
+        touched
+            .into_iter()
+            .find(|(holder, _)| match holder {
+                Some(_) => *holder != asking,
+                None => !own,
+            })
+            .map(|(_, claim)| claim.to_path_buf())
+    }
+}
+
 /// The registry, shared by `TesseraFs` (its doors run on background threads) and the app.
 #[derive(Default)]
 pub struct Documents(Mutex<State>, #[cfg(test)] pub(crate) Journal);
@@ -491,7 +548,7 @@ impl Documents {
         if let Some(reason) = &document.read_only {
             return Err(Refusal::ReadOnly(path.to_path_buf(), reason.clone()));
         }
-        if save_as && open_elsewhere(&state, id, path).is_some() {
+        if state.claimant(path, Some(id)).is_some() {
             return Err(refused(Refusal::Open));
         }
         // Only an undecodable document has no format, and it is read-only.
@@ -523,27 +580,18 @@ impl Documents {
         })
     }
 
-    /// Bytes landed at `path`, the ticket's or (None) a raw write's. A record vouches only for the
-    /// bytes its own document's write produced, so every other document's record of that file
-    /// goes. The ticket's document records them only while they are its file's: a save that lands
-    /// after its buffer moved to another path vouches for nothing. A Save As's document takes the
-    /// path when Zed gives its buffer the file ([`Documents::file_changed`]); until then its record
-    /// holds the file for it ([`Documents::held_by_another`]).
-    pub fn landed(&self, path: &Path, ticket: Option<&Ticket>) {
-        let same = same_file(path);
-        let writer = ticket.map(|ticket| ticket.buffer);
+    /// The ticket's bytes landed at its path, under the door's lock. The document records them
+    /// only while they are its file's: a save that lands after its buffer moved to another path
+    /// vouches for nothing. A Save As's file is the document's from now on, though Zed gives the
+    /// buffer the file only later ([`Documents::file_changed`]).
+    pub fn landed(&self, ticket: &Ticket) {
         let mut state = self.lock();
-        for (id, document) in &mut state.documents {
-            if Some(*id) != writer && document.written.as_ref().is_some_and(|w| same(&w.path)) {
-                document.written = None;
-            }
-        }
-        let Some(ticket) = ticket else {
-            return;
-        };
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
+        if ticket.save_as && document.path.as_deref() != Some(ticket.path.as_path()) {
+            document.saved_as.push(ticket.path.clone());
+        }
         let current = document.path.as_deref() == Some(ticket.path.as_path())
             || ticket.save_as && document.path == ticket.from;
         if current {
@@ -556,40 +604,21 @@ impl Documents {
         }
     }
 
-    /// Whether a document other than `buffer` holds `path`'s file: it is that document's file, or
-    /// that document's Save As landed there and waits for Zed to give it the file.
-    pub fn held_by_another(&self, buffer: EntityId, path: &Path) -> bool {
-        let same = same_file(path);
-        self.lock().documents.iter().any(|(id, document)| {
-            *id != buffer
-                && (document.path.as_deref().is_some_and(&same)
-                    || document.written.as_ref().is_some_and(|w| same(&w.path)))
-        })
+    /// A Save As that landed at `path` failed afterwards: Zed never gives the buffer the file, so
+    /// that write's claim goes.
+    pub fn save_failed(&self, buffer: EntityId, path: &Path) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer)
+            && let Some(at) = document.saved_as.iter().position(|claim| claim == path)
+        {
+            document.saved_as.remove(at);
+        }
     }
 
-    /// The open document's file that `path` is, under any spelling, or that lies inside the
-    /// folder `path`; a file whose read is waiting for its buffer counts as open. The open door
-    /// reads and records under the write lock, so a change checked under that lock lands before
-    /// the read or not at all.
-    pub fn owns(&self, path: &Path) -> Option<PathBuf> {
-        let same = same_file(path);
-        let folder = safe_save::resolved(path).filter(|folder| folder.is_dir());
-        let held = |file: &Path| {
-            same(file)
-                || folder.as_deref().is_some_and(|folder| {
-                    safe_save::resolved(file).is_some_and(|file| file.starts_with(folder))
-                })
-        };
-        let state = self.lock();
-        let documents = state
-            .documents
-            .values()
-            .filter_map(|document| document.path.as_deref());
-        let reads = state.reads.iter().map(|read| read.path.as_path());
-        documents
-            .chain(reads)
-            .find(|file| held(file))
-            .map(Path::to_path_buf)
+    /// Who else claims `path`'s file, or a file inside the folder `path`: the claim, if anyone
+    /// but `asking` holds one ([`State::claimant`]). `None` asks for a write that is no
+    /// document's save.
+    pub fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
+        self.lock().claimant(path, asking)
     }
 
     /// Another document that has `path` open, compared as files, not spellings.
@@ -664,6 +693,7 @@ impl Documents {
         let previous = state.documents.get(&buffer.entity_id());
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
+        let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -684,6 +714,7 @@ impl Documents {
                 read_only,
                 snapshots: VecDeque::from([snapshot]),
                 written,
+                saved_as,
                 base,
                 conversions: Vec::new(),
                 forced: None,
@@ -760,6 +791,7 @@ impl Documents {
                 base: (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
                 snapshots: VecDeque::from([snapshot]),
                 written: None,
+                saved_as: Vec::new(),
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,
@@ -792,6 +824,7 @@ impl Documents {
         if let Some(path) = abs_path(buffer, cx)
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
+            document.saved_as.retain(|claim| *claim != path);
             document.path = Some(path);
             document.untitled = None;
         }
@@ -1123,22 +1156,22 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Whether another path names `path`'s file, resolved as the writer resolves a save
-/// (`safe_save::resolved`): a link to it, or its real folder plus its name when it is gone.
-fn same_file(path: &Path) -> impl Fn(&Path) -> bool + '_ {
-    let resolved = safe_save::resolved(path);
-    move |other: &Path| {
-        other == path || resolved.is_some() && safe_save::resolved(other) == resolved
-    }
-}
-
 /// A document other than `buffer` whose file is `path`, compared as files, not spellings.
 fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<EntityId> {
-    let same = same_file(path);
+    let target = FileId::of(path);
     state
         .documents
         .iter()
-        .find(|&(&id, document)| id != buffer && document.path.as_deref().is_some_and(&same))
+        .find(|&(&id, document)| {
+            id != buffer
+                && document.path.as_deref().is_some_and(|open| {
+                    open == path
+                        || target
+                            .as_ref()
+                            .zip(FileId::of(open))
+                            .is_some_and(|(target, open)| target.is(&open))
+                })
+        })
         .map(|(&id, _)| id)
 }
 
@@ -2203,6 +2236,61 @@ mod tests {
             .await
             .expect("created");
         assert_eq!(std::fs::read(&new).expect("read"), b"");
+    }
+
+    /// Codex m1h P1: a hard link is the open file under another name. A copy onto it would
+    /// truncate the open document's inode, so it is refused; files compare by inode, not path.
+    #[gpui::test]
+    async fn copy_onto_a_hard_link_of_an_open_file_is_refused(cx: &mut TestAppContext) {
+        let (app_state, _window, project) = window(cx).await;
+        let (folder, path) = copy("p.txt", b"theirs\r\n");
+        let _document = open(&project, &path, cx).await;
+        let dir = folder.path().canonicalize().expect("canonical");
+        let link = dir.join("h.txt");
+        std::fs::hard_link(&path, &link).expect("hard link");
+        let other = dir.join("other.txt");
+        std::fs::write(&other, b"o").expect("write");
+        let refused = app_state
+            .fs
+            .copy_file(
+                &other,
+                &link,
+                fs::CopyOptions {
+                    overwrite: true,
+                    ignore_if_exists: false,
+                },
+            )
+            .await
+            .expect_err("refused");
+        assert!(format!("{refused:#}").contains("p.txt"), "{refused:#}");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
+    }
+
+    /// Codex m1h P2: `Foo.txt` is open and deleted on disk. On a volume that ignores case,
+    /// `foo.txt` is its name too, so a raw write there is refused.
+    #[gpui::test]
+    async fn raw_write_to_another_case_of_a_deleted_open_file_is_refused(cx: &mut TestAppContext) {
+        let (app_state, _window, project) = window(cx).await;
+        let (folder, path) = copy("Foo.txt", b"foo\n");
+        let dir = folder.path().canonicalize().expect("canonical");
+        if std::fs::metadata(dir.join("FOO.TXT")).is_err() {
+            eprintln!("this volume tells case apart: nothing to alias");
+            return;
+        }
+        let _document = open(&project, &path, cx).await;
+        std::fs::remove_file(&path).expect("deleted on disk");
+        let alias = dir.join("foo.txt");
+        let refused = app_state
+            .fs
+            .atomic_write(alias.clone(), "raw".into())
+            .await
+            .expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("without its encoding"),
+            "{refused:#}"
+        );
+        assert!(std::fs::metadata(&alias).is_err(), "nothing was written");
     }
 
     /// Every other `Fs` call that writes, moves or removes files leaves an open document's file

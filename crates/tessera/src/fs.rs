@@ -111,24 +111,25 @@ impl Door {
     /// Writes `bytes` to `path` through the bound writer, then records them for the ticket's
     /// document. Synchronous: callers run it on a blocking thread.
     ///
-    /// Ownership is checked here, under the lock that also covers a document's open read, so no
-    /// write decided on before a document took the path lands after (Codex m1g): a write that is
-    /// no document's save (`Fs::save`, `Fs::write`) is refused on an open document's file.
+    /// Claims are checked here, under the lock every claim is added under (`State::claims`), so
+    /// no write decided on before someone claimed the file lands after (Codex m1g, m1h): a write
+    /// that is no document's save (`Fs::save`, `Fs::write`) is refused on any claimed file, and a
+    /// document's save on a file someone else claims.
     fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
         let _one_at_a_time = self.lock();
-        match ticket {
-            None if self.documents.owns(path).is_some() => {
-                return Err(Refused::Document(Refusal::Raw(path.to_path_buf())));
-            }
-            // A Save As decided while the file was free, after another document took it.
-            Some(ticket)
-                if ticket.save_as() && self.documents.held_by_another(ticket.buffer(), path) =>
-            {
-                return Err(Refused::Document(Refusal::Open(path.to_path_buf())));
-            }
-            _ => {}
+        // Checked against every claim (`State::claims`): a save, decided while the file was its
+        // own or free, lands only while no one else claims the file.
+        let claimed = self.documents.claimant(path, ticket.map(Ticket::buffer));
+        let refusal = claimed.map(|_| match ticket {
+            None => Refusal::Raw(path.to_path_buf()),
+            Some(_) => Refusal::Open(path.to_path_buf()),
+        });
+        if let Some(refusal) = refusal {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return Err(Refused::Document(refusal));
         }
         // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
         // safe_save then writes the file itself in the folder as it finds it.
@@ -144,7 +145,9 @@ impl Door {
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
         self.bindings.write(path, bytes).map_err(Refused::Writer)?;
-        self.documents.landed(path, ticket);
+        if let Some(ticket) = ticket {
+            self.documents.landed(ticket);
+        }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
             seq: ticket.map(|ticket| ticket.seq),
@@ -159,7 +162,12 @@ impl Door {
     /// document's file. The check and the change share the lock a document's open read takes.
     fn unless_open<T>(&self, paths: &[PathBuf], change: impl FnOnce() -> Result<T>) -> Result<T> {
         let _one_at_a_time = self.lock();
-        if let Some(open) = paths.iter().find_map(|path| self.documents.owns(path)) {
+        if let Some(open) = paths
+            .iter()
+            .find_map(|path| self.documents.claimant(path, None))
+        {
+            #[cfg(test)]
+            self.documents.1.refused();
             return Err(for_prompt(Refusal::InUse(open)));
         }
         change()
@@ -298,43 +306,63 @@ fn write_buffer(
         Ok(ticket) => ticket,
         Err(refusal) => return Task::ready(Err(refused_save(Refused::Document(refusal)))),
     };
+    let (documents, buffer, target) = (
+        door.documents.clone(),
+        ticket.buffer(),
+        ticket.path().to_path_buf(),
+    );
     let door = door.clone();
     let write = smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket)));
     let worktree = worktree.downgrade();
     cx.spawn(async move |cx| {
         write.await.map_err(refused_save)?;
-        // `Worktree::write_file`'s tail (`worktree.rs:1885-1917`).
-        let refresh = worktree
-            .update(cx, |worktree, cx| {
-                worktree
-                    .as_local_mut()
-                    .map(|local| local.refresh_entry(path.clone(), None, cx))
-            })?
-            .context("not a local worktree")?;
-        let entry = refresh.await?;
-        let worktree = worktree.upgrade().context("worktree dropped")?;
-        if let Some(entry) = entry {
-            return Ok(File::for_entry(entry, worktree));
+        let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await;
+        if file.is_err() {
+            documents.save_failed(buffer, &target);
         }
-        let metadata = fs
-            .metadata(&abs_path)
-            .await
-            .with_context(|| {
-                format!("Fetching metadata after saving the excluded buffer {abs_path:?}")
-            })?
-            .with_context(|| format!("Excluded buffer {path:?} got removed during saving"))?;
-        Ok(Arc::new(File {
-            worktree,
-            path,
-            disk_state: DiskState::Present {
-                mtime: metadata.mtime,
-                size: metadata.len,
-            },
-            entry_id: None,
-            is_local: true,
-            is_private,
-        }))
+        file
     })
+}
+
+/// `Worktree::write_file`'s tail (`worktree.rs:1885-1917`), once the bytes landed.
+async fn finish_write(
+    worktree: gpui::WeakEntity<Worktree>,
+    path: Arc<RelPath>,
+    abs_path: PathBuf,
+    is_private: bool,
+    fs: Arc<dyn Fs>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Arc<File>> {
+    let refresh = worktree
+        .update(cx, |worktree, cx| {
+            worktree
+                .as_local_mut()
+                .map(|local| local.refresh_entry(path.clone(), None, cx))
+        })?
+        .context("not a local worktree")?;
+    let entry = refresh.await?;
+    let worktree = worktree.upgrade().context("worktree dropped")?;
+    if let Some(entry) = entry {
+        return Ok(File::for_entry(entry, worktree));
+    }
+    let metadata = fs
+        .metadata(&abs_path)
+        .await
+        .with_context(|| {
+            format!("Fetching metadata after saving the excluded buffer {abs_path:?}")
+        })?
+        .with_context(|| format!("Excluded buffer {path:?} got removed during saving"))?;
+    Ok(Arc::new(File {
+        worktree,
+        path,
+        disk_state: DiskState::Present {
+            mtime: metadata.mtime,
+            size: metadata.len,
+        },
+        entry_id: None,
+        is_local: true,
+        is_private,
+    }))
 }
 
 /// Records a refused save for the quit (`take_refused_save`) and words it for Zed's prompt.
@@ -427,7 +455,7 @@ impl Fs for TesseraFs {
     ) -> Result<()> {
         // The archive borrows its reader, so it unpacks here, after a folder holding an open
         // document is refused.
-        if let Some(open) = self.door.documents.owns(path) {
+        if let Some(open) = self.door.documents.claimant(path, None) {
             return Err(for_prompt(Refusal::InUse(open)));
         }
         self.inner.extract_tar_file(path, content).await

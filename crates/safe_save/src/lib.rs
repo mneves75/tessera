@@ -616,6 +616,62 @@ pub fn resolved(path: &Path) -> Option<PathBuf> {
     Some(folder.join(name))
 }
 
+/// Which file a path names, for telling whether two paths are one file: the file's device and
+/// inode while it exists, and the place a save to it writes ([`resolved`]), case-folded on a
+/// volume that ignores case. Take it when comparing, never keep it: every save swaps a new inode
+/// in (`write_atomically`), and so do other editors.
+#[derive(Debug, Clone)]
+pub struct FileId {
+    node: Option<(u64, u64)>,
+    place: PathBuf,
+    folder: bool,
+}
+
+impl FileId {
+    /// `None` when the path's folder cannot be resolved.
+    pub fn of(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+        let place = resolved(path)?;
+        let metadata = std::fs::metadata(&place).ok();
+        Some(Self {
+            node: metadata.as_ref().map(|found| (found.dev(), found.ino())),
+            folder: metadata.is_some_and(|found| found.is_dir()),
+            place: folded(place),
+        })
+    }
+
+    /// One file: the same inode (a hard link, another spelling), or the same place (a name
+    /// whose file is gone, spelled in another case where the volume ignores case).
+    pub fn is(&self, other: &Self) -> bool {
+        self.node.is_some() && self.node == other.node || self.place == other.place
+    }
+
+    /// Whether `other` lies inside this folder: one of the folders it is in is this one.
+    pub fn holds(&self, other: &Self) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let Some(node) = self.node.filter(|_| self.folder) else {
+            return false;
+        };
+        other.place.ancestors().skip(1).any(|folder| {
+            std::fs::metadata(folder).is_ok_and(|found| (found.dev(), found.ino()) == node)
+        })
+    }
+}
+
+/// `place` lowercased when its folder's volume ignores case (`_PC_CASE_SENSITIVE` is 0). Names
+/// that differ only in Unicode normalization are not folded together.
+fn folded(place: PathBuf) -> PathBuf {
+    let folder = place.parent().unwrap_or(&place);
+    let ignores_case = sys::c_path(folder).is_ok_and(|folder| {
+        // SAFETY: `folder` is NUL-terminated.
+        unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) == 0 }
+    });
+    match (ignores_case, place.to_str()) {
+        (true, Some(text)) => PathBuf::from(text.to_lowercase()),
+        _ => place,
+    }
+}
+
 /// The real folder and final name a save to `path` goes to; links are followed only when asked.
 fn resolve(path: &Path, following: bool) -> Result<(PathBuf, OsString), c_int> {
     let target = if following { real(path).ok() } else { None };

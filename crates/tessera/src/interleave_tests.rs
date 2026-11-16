@@ -1565,3 +1565,165 @@ async fn second_save_as_onto_a_file_just_saved_as_is_refused(cx: &mut TestAppCon
     );
     assert_eq!(cx.update(|cx| abs_path(&a, cx)), Some(q));
 }
+
+/// Waits off the executor, so no Zed task runs meanwhile, until the door has finished with
+/// `count` writes more than `since` (landed or refused).
+fn door_handled(documents: &Documents, since: usize, count: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while documents.1.handled() < since + count {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the door finished no write"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Codex m1h P1: A's Save As write lands on Q; before Zed gives A the file
+/// (`buffer_store.rs:465`), a raw write queued for Q runs. Q is A's from the moment its bytes
+/// land, so the raw write is refused and A is clean over its own bytes.
+#[gpui::test]
+async fn raw_write_between_a_save_as_landing_and_its_adoption_is_refused(cx: &mut TestAppContext) {
+    let (app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, q) = (dir.join("a.txt"), dir.join("q.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    let a = open(&project, &a_path, cx).await;
+    let saving = gate::hold_writes(&q);
+    let a_save = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| saving.reached() >= 1);
+    let raw_gate = gate::hold_writes(&q);
+    let fs = app_state.fs.clone();
+    let target = q.clone();
+    let raw = cx
+        .executor()
+        .spawn(async move { fs.atomic_write(target, "raw\n".into()).await });
+    run_until(cx, |_| raw_gate.reached() >= 1);
+    let before = documents.1.handled();
+    saving.open();
+    door_handled(&documents, before, 1);
+    assert_eq!(std::fs::read(&q).expect("read"), utf16_twin(), "A landed");
+    raw_gate.open();
+    door_handled(&documents, before, 2);
+    raw.await.expect_err("the raw write is refused");
+    a_save.await.expect("A's Save As");
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&q).expect("read"), utf16_twin(), "A's bytes");
+    assert!(
+        !a.read_with(cx, |a, _| a.is_dirty()),
+        "A is clean over them"
+    );
+    assert_eq!(cx.update(|cx| abs_path(&a, cx)), Some(q));
+}
+
+/// Codex m1h P1: B's open of P has read the file and waits for its buffer when A's Save As onto
+/// P, decided while no tab had P, comes to write. The pending open claims P, so A is refused and
+/// B adopts the text it read, which is still what P holds.
+#[gpui::test]
+async fn save_as_onto_a_file_being_opened_is_refused(cx: &mut TestAppContext) {
+    let (app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, p) = (dir.join("a.txt"), dir.join("p.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    std::fs::write(&p, b"twin\n").expect("write");
+    let a = open(&project, &a_path, cx).await;
+    let saving = gate::hold_writes(&p);
+    let a_save = save_as_path(&project, &a, &p, cx).await;
+    run_until(cx, |_| saving.reached() >= 1);
+    // B's open, through the open door, before Zed builds B's buffer.
+    app_state.fs.open_sync(&p).await.expect("B reads P");
+    let before = documents.1.handled();
+    saving.open();
+    door_handled(&documents, before, 1);
+    let refused = a_save.await.expect_err("A's Save As is refused");
+    assert!(
+        format!("{refused:#}").contains("already open in another tab"),
+        "{refused:#}"
+    );
+    settle_answering(cx);
+    assert_eq!(
+        std::fs::read(&p).expect("read"),
+        b"twin\n",
+        "P is as B read it"
+    );
+}
+
+/// Codex m1h P1: A's two Save As writes land on Q and then on R before Zed gives A either file.
+/// Both stay A's until then, so B's Save As onto Q, decided while Q was free, is refused.
+#[gpui::test]
+async fn every_unadopted_save_as_keeps_its_file(cx: &mut TestAppContext) {
+    let (_, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, b_path) = (dir.join("a.txt"), dir.join("b.txt"));
+    let (q, r) = (dir.join("q.txt"), dir.join("r.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    std::fs::write(&b_path, b"b\n").expect("write");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let to_q = gate::hold_writes(&q);
+    let a_to_q = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| to_q.reached() >= 1);
+    let to_r = gate::hold_writes(&r);
+    let a_to_r = save_as_path(&project, &a, &r, cx).await;
+    run_until(cx, |_| to_r.reached() >= 1);
+    let b_to_q_gate = gate::hold_writes(&q);
+    let b_to_q = save_as_path(&project, &b, &q, cx).await;
+    run_until(cx, |_| b_to_q_gate.reached() >= 1);
+    let before = documents.1.handled();
+    to_q.open();
+    door_handled(&documents, before, 1);
+    to_r.open();
+    door_handled(&documents, before, 2);
+    b_to_q_gate.open();
+    door_handled(&documents, before, 3);
+    let refused = b_to_q.await.expect_err("B's Save As is refused");
+    assert!(
+        format!("{refused:#}").contains("already open in another tab"),
+        "{refused:#}"
+    );
+    a_to_q.await.expect("A's Save As to Q");
+    a_to_r.await.expect("A's Save As to R");
+    settle_answering(cx);
+    assert_eq!(
+        std::fs::read(&q).expect("read"),
+        utf16_twin(),
+        "Q has A's bytes"
+    );
+}
+
+/// A's save of P waits; A's Save As moves A to Q and B opens P. P is B's now, so A's held save,
+/// started while P was A's, is refused instead of landing on B's file.
+#[gpui::test]
+async fn held_save_onto_a_file_another_document_took_is_refused(cx: &mut TestAppContext) {
+    let (_, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q) = (dir.join("p.txt"), dir.join("q.txt"));
+    std::fs::write(&p, utf16_twin()).expect("write");
+    let a = open(&project, &p, cx).await;
+    a.update(cx, |buffer, cx| buffer.edit([(0..0, "A ")], None, cx));
+    let saving = gate::hold_writes(&p);
+    let a_save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    run_until(cx, |_| saving.reached() >= 1);
+    save_as_path(&project, &a, &q, cx)
+        .await
+        .await
+        .expect("A's Save As");
+    cx.run_until_parked();
+    std::fs::write(&p, b"twin\n").expect("P changes on disk");
+    let b = open(&project, &p, cx).await;
+    let before = documents.1.handled();
+    saving.open();
+    door_handled(&documents, before, 1);
+    a_save.await.expect_err("A's held save is refused");
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&p).expect("read"), b"twin\n", "B's file");
+    assert!(!b.read_with(cx, |b, _| b.is_dirty()), "B is clean");
+}

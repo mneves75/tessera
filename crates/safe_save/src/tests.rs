@@ -2187,3 +2187,47 @@ fn after_deletion_keeps_the_folder_and_the_last_permissions() {
         }
     );
 }
+
+/// `FileId` (Codex m1h): a hard link and another spelling are one file, a gone file's name in
+/// another case is the same place where the volume ignores case, and a folder holds what is in
+/// it under any spelling.
+#[test]
+fn file_ids_compare_files_not_spellings() {
+    use crate::FileId;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path();
+    let file = dir.join("P.txt");
+    std::fs::write(&file, b"p").expect("write");
+    let other = dir.join("other.txt");
+    std::fs::write(&other, b"o").expect("write");
+    let link = dir.join("H.txt");
+    std::fs::hard_link(&file, &link).expect("hard link");
+    let id = |path: &std::path::Path| FileId::of(path).expect("an id");
+    assert!(id(&file).is(&id(&link)), "a hard link is the same file");
+    assert!(!id(&file).is(&id(&other)), "two files are two");
+    let sub = dir.join("Sub");
+    std::fs::create_dir(&sub).expect("folder");
+    let inside = sub.join("inside.txt");
+    std::fs::write(&inside, b"i").expect("write");
+    assert!(id(dir).holds(&id(&inside)));
+    assert!(!id(&sub).holds(&id(&file)));
+    std::fs::remove_file(&inside).expect("remove");
+    assert!(
+        id(&sub).holds(&id(&inside)),
+        "a gone file is still in its folder"
+    );
+    let ignores_case = std::fs::metadata(dir.join("p.TXT")).is_ok();
+    if ignores_case {
+        assert!(
+            id(&dir.join("sub")).holds(&id(&inside)),
+            "another case of the folder"
+        );
+        let gone = sub.join("Gone.txt");
+        assert!(
+            id(&gone).is(&id(&sub.join("gone.txt"))),
+            "a gone name in another case"
+        );
+    } else {
+        assert!(!id(&sub.join("Gone.txt")).is(&id(&sub.join("gone.txt"))));
+    }
+}
