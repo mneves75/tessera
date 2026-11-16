@@ -49,10 +49,13 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
   with a row in `docs/spec/portability-ledger.csv` first.
 - **Every document byte goes to disk through `safe_save`** (ENC-SAVE-1, hardening K1–K10):
   `crates/tessera/src/fs.rs` routes Zed's `save` and `write` there and binds each read.
-- **Unsaved work is asked about.** Quit and window close go through Zed's
-  `prepare_windows_to_quit` and `close_window`, and Tessera's settings keep
-  `session.restore_unsaved_buffers` off because Tessera does not restore Zed sessions. A change to
-  that path needs a failing test first.
+- **Unsaved work is asked about** (ADR 0015). The File menu's closes, Quit and window close run
+  Tessera's close sequence with Notepad++'s questions (Yes through `Pane::save_item`, No through
+  `Pane::remove_item`, never a reload); quit snapshots, writes the session, and only then calls
+  Zed's `prepare_windows_to_quit` on a clean workspace. Closes Zed owns (tab button, middle click,
+  tab menu) are reworded through `set_prompt_builder`. Dirty means `has_unsaved_edits()`. Tessera's
+  settings keep `session.restore_unsaved_buffers` off because Tessera does not restore Zed
+  sessions. A change to that path needs a failing test first.
 - **Local only.** Nothing reaches the network unless the user asks (`TESSERA_SETTINGS` in
   `crates/tessera/src/main.rs`). The local side effects Zed keeps (a login-shell environment
   capture, `git` on an enclosing repository) are listed in ADR 0011; a new one goes there too. pi

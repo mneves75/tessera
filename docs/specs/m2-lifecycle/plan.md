@@ -68,10 +68,12 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
 1. **Vendored `language`.** `vendor/zed/language*`, `tools/vendor_zed.py`, `Cargo.toml`, `init.sh`,
    `fs.rs`. Tests: `typing_during_reload_survives_and_stays_dirty` (flips M1's
    `reload_in_flight_replaces_typed_edit`), `reload_of_dirty_buffer_still_discards` (control),
-   `dirty_then_typed_during_reload_stays_dirty`, `abandoned_reload_keeps_the_old_binding`. Proof:
+   `dirty_then_typed_during_reload_stays_dirty`; `abandoned_reload_keeps_the_old_binding` runs after
+   M1 merges (see the review below). Proof:
    `T -p tessera reload`; `python3 -I tools/vendor_zed.py --check`; `git diff Cargo.lock` changes only
    `language`'s source.
-2. **Seam probes** (`seams.rs`; a failing probe selects its fallback):
+2. **Seam probes**, after M1 merges, together with ticket 1's `abandoned_reload_keeps_the_old_binding`
+   (review of ticket 1) (`seams.rs`; a failing probe selects its fallback):
    `unarmed_load_leaves_buffer_untouched`, `zed_reload_cannot_consume_an_arm`,
    `acknowledged_time_silences_zeds_conflict`, `zed_close_question_shows_notepad_wording`,
    `remove_item_discards_without_reload`, `clone_shares_text_and_undo`, `emptied_pane_is_removed`,
@@ -90,7 +92,7 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
    `tessera_settings_keep_the_quit_prompt`): `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
    `quit_with_missing_payload_asks`, `quit_question_names_new_1`, `cancel_closes_nothing`,
    `no_zed_prompt_on_save_save_all_close_or_quit`, `save_as_from_inactive_view_is_claimed`,
-   `view_02_close_order`.
+   `view_02_close_order`, `dont_save_then_typing_during_its_reload_keeps_the_tab` (review of ticket 1).
 7. **Save As bound at approval**, beside 4–6 (`fs.rs`, `documents.rs`):
    `file_swapped_after_approval_is_refused`, `file_deleted_after_approval_is_refused`,
    `approval_replaces_a_stale_binding`.
