@@ -201,6 +201,8 @@ pub struct BrowserRoot {
     /// In file order. Upstream keeps an `unordered_set`, so its write order is unspecified;
     /// Tessera keeps the order read.
     pub expanded: Vec<String>,
+    /// The `<root>` this root was read from, as [`FileEntry::origin`].
+    pub origin: Origin,
 }
 
 /// A Windows `FILETIME`: 100 ns intervals since 1601-01-01 UTC, as its two stored halves.
@@ -504,6 +506,7 @@ fn read(tree: &Tree, id: u64) -> Result<Session, FormatError> {
             browser.roots.push(BrowserRoot {
                 folder: folder.to_owned(),
                 expanded,
+                origin: Origin(Some((id, root))),
             });
         }
         session.file_browser = Some(browser);
@@ -637,14 +640,10 @@ fn write(session: &Session, previous: Option<&Tree>, id: u64) -> Tree {
     if let Some(browser) = &session.file_browser {
         let element = out.append_element(Some(node), "FileBrowser");
         out.set_attribute(element, "latestSelectedItem", &browser.selected_item);
-        let mut roots = Pool::new(old_browser.into_iter().flat_map(|b| {
-            old.children_named(b, "root")
-                .filter_map(|r| old.attribute(r, "foldername").map(|name| (name, r)))
-        }));
         for root in &browser.roots {
             let child = out.append_element(Some(element), "root");
             out.set_attribute(child, "foldername", &root.folder);
-            let old_root = roots.take(&root.folder.as_str());
+            let old_root = origin(root.origin, "root");
             let mut paths = Pool::new(old_root.into_iter().flat_map(|r| {
                 old.children_named(r, "expanded")
                     .filter_map(|e| old.attribute(e, "path").map(|path| (path, e)))

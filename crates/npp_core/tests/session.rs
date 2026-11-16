@@ -151,6 +151,7 @@ fn ses_01_round_trips_in_writer_order() {
             roots: vec![BrowserRoot {
                 folder: r"C:\src".into(),
                 expanded: vec![r"C:\src\lib".into()],
+                ..BrowserRoot::default()
             }],
         })
     );
@@ -342,6 +343,61 @@ fn unknown_xml_follows_its_entry_not_its_name() {
     file.session.main_view.files = vec![FileEntry::new("a")];
     let text = written(&file);
     assert!(!text.contains("meta=") && !text.contains("<Of"), "{text}");
+}
+
+/// A File Browser root keeps the content of the element it was read from, and an expanded path
+/// the content of its path: reordering, or closing one of two roots of one folder, moves nothing.
+#[test]
+fn unknown_xml_follows_its_root_and_path() {
+    let browser = |roots: &str| {
+        format!(
+            "<NotepadPlus><Session activeView=\"0\"><mainView activeIndex=\"0\" /><subView activeIndex=\"0\" /><FileBrowser latestSelectedItem=\"\">{roots}</FileBrowser></Session></NotepadPlus>"
+        )
+    };
+    // Two roots and two paths change places.
+    let mut file = parse(&browser(
+        r#"<root foldername="/r1" r="1"><expanded path="/r1/a" e="a" /><expanded path="/r1/b" e="b" /><M1 /></root><root foldername="/r2" r="2"><M2 /></root>"#,
+    ));
+    let roots = &mut file.session.file_browser.as_mut().expect("browser").roots;
+    roots.swap(0, 1);
+    roots[1].expanded.swap(0, 1);
+    let text = written(&file);
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle} in\n{text}"))
+    };
+    assert!(at(r#"<root foldername="/r2" r="2">"#) < at("<M2 />"));
+    assert!(at("<M2 />") < at(r#"<root foldername="/r1" r="1">"#));
+    assert!(at(r#"<expanded path="/r1/b" e="b" />"#) < at(r#"<expanded path="/r1/a" e="a" />"#));
+    assert!(at(r#"<expanded path="/r1/a" e="a" />"#) < at("<M1 />"));
+
+    // Two roots of one folder: closing the first keeps the second's content.
+    let mut file = parse(&browser(
+        r#"<root foldername="/r" r="A"><MA /></root><root foldername="/r" r="B"><MB /></root>"#,
+    ));
+    file.session
+        .file_browser
+        .as_mut()
+        .expect("browser")
+        .roots
+        .remove(0);
+    let text = written(&file);
+    assert!(
+        text.contains(r#"<root foldername="/r" r="B">"#) && text.contains("<MB />"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(r#"r="A""#) && !text.contains("<MA />"),
+        "{text}"
+    );
+
+    // A new root of an old folder name carries nothing.
+    let mut file = parse(&browser(r#"<root foldername="/r" r="A" />"#));
+    file.session.file_browser.as_mut().expect("browser").roots = vec![BrowserRoot {
+        folder: "/r".into(),
+        ..BrowserRoot::default()
+    }];
+    assert!(!written(&file).contains(r#"r="A""#));
 }
 
 /// SES-04 and SES-READ-1: a `session.xml` that does not parse is answered from its corruption

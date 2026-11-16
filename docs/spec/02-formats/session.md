@@ -163,7 +163,8 @@ next rewrite's unknown XML.
   Callers that rebuild the session from the workspace pass each entry's origin through, and copy
   `lang`, `marks`, `folds`, `tab_colour` and `map` from the entry it came from until Tessera
   restores them (plan open question 5); `<Mark>` and `<Fold>` take the content of the old one with the same
-  line; `<root>` and `<expanded>` match by folder and path. Each old element is used once, and
+  line; a `<root>` takes the content of the element it was read from (`BrowserRoot::origin`) and
+  an `<expanded>` that of its path. Each old element is used once, and
   nothing is matched by position. Comments and text directly inside known elements are not
   kept, as upstream's new document keeps none. The File Browser is written when the model has
   one (`_includeFileBrowser` is the caller's, `NppIO.cpp:2937`); its expanded paths keep file
