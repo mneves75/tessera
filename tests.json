@@ -1,17 +1,17 @@
 {
-  "commit": "580d39234dd0f04a85a32140db0ee4b6190c2d97",
+  "commit": "1f6a6ca954e006b3fad0f9d00befaf7d931a1f93",
   "dirtyTree": false,
-  "ranAt": "2026-11-16T01:38:23Z",
+  "ranAt": "2026-11-16T03:16:17Z",
   "checks": [
     {"name":"fmt","status":"pass","seconds":0,"last":""},
-    {"name":"clippy","status":"pass","seconds":1,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.93s"},
-    {"name":"test","status":"pass","seconds":3,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
-    {"name":"release-build","status":"pass","seconds":640,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 10m 39s"},
+    {"name":"clippy","status":"pass","seconds":198,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 17s"},
+    {"name":"test","status":"pass","seconds":259,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
+    {"name":"release-build","status":"pass","seconds":878,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 14m 36s"},
     {"name":"menu-table","status":"pass","seconds":0,"last":"menu table matches Notepad_plus.rc v8.9.9"},
     {"name":"sign-args","status":"pass","seconds":0,"last":"-"},
     {"name":"scripts","status":"pass","seconds":1,"last":"OK"},
     {"name":"diff-check","status":"pass","seconds":0,"last":""},
-    {"name":"app","status":"pass","seconds":5,"last":"built /Users/mneves/Library/Developer/Tessera/app/Tessera.app"},
-    {"name":"archive","status":"pass","seconds":184,"last":"diff-check             pass  "}
+    {"name":"app","status":"pass","seconds":4,"last":"built /Users/mneves/Library/Developer/Tessera-gate/app/Tessera.app"},
+    {"name":"archive","status":"pass","seconds":206,"last":"diff-check             pass  "}
   ]
 }
