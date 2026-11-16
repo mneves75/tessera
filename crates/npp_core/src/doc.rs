@@ -1,8 +1,22 @@
 //! A document's bytes on disk and its text in the editor (docs/spec/05-encodings.md).
 //!
+//! The UTF-8 and UTF-16 detection and conversion below are derived from Notepad++'s
+//! `PowerEditor/src/Utf8_16.cpp`, which carries this notice:
+//!
+//! > Copyright (C) 2002 Scott Kirkwood
+//! >
+//! > Permission to use, copy, modify, distribute and sell this code
+//! > and its documentation for any purpose is hereby granted without fee,
+//! > provided that the above copyright notice appear in all copies or
+//! > any derived copies.  Scott Kirkwood makes no representations
+//! > about the suitability of this software for any purpose.
+//! > It is provided "as is" without express or implied warranty.
+//!
+//! (Modified 2006 by Jens Lorenz, and since by the Notepad++ authors.)
+//!
 //! The editor holds UTF-8 text with LF breaks only. Notepad++'s identity of the document lives in
 //! [`Format`]: its `UniMode`, its code page when it is not Unicode, its EOL mode (ENC-EOL-1) and
-//! the breaks whose bytes differ from the majority ending, so unedited text saves byte-exact.
+//! the breaks whose bytes differ from the EOL mode, so unedited text saves byte-exact.
 //!
 //! Load follows `FileManager::copyFileContentToScintilla` (`Buffer.cpp:2225-2360`) in the UTF-8
 //! system code page mode (ENC-SYS-1); save follows `FileManager::saveBuffer`
@@ -52,13 +66,13 @@ pub struct Format {
     pub mode: UniMode,
     /// The code page the bytes are in; only with `UniMode::Utf8NoBom` (`resolveLoadedEncoding`).
     pub code_page: Option<CodePage>,
-    /// ENC-EOL-1: the first break's ending, or None when the document has no break.
+    /// ENC-EOL-1: the first break's ending, or None when the document has no break. It is the
+    /// buffer's EOL mode (`Buffer.cpp:2213`, `1154-1156`; `SCI_SETEOLMODE`,
+    /// `ScintillaEditView.cpp:2473`), so every `\n` without an exception, an inserted one too, is
+    /// written as it; with no break, as `Eol::Unix`, the macOS New Document default.
     pub eol: Option<Eol>,
-    /// What a `\n` without an exception is written as: the most frequent ending, ties going to the
-    /// one that occurs first; `Eol::Unix` (the macOS New Document default) with no break.
-    pub majority: Eol,
-    /// `(offset of a '\n' in the text, its ending)` for every break that differs from `majority`,
-    /// ascending by offset.
+    /// `(offset of a '\n' in the text, its ending)` for every break that differs from the EOL
+    /// mode, ascending by offset.
     pub exceptions: Vec<(usize, Eol)>,
 }
 
@@ -150,6 +164,10 @@ pub fn determine_encoding(block: &[u8]) -> UniMode {
 /// `IsTextUnicode(..., IS_TEXT_UNICODE_STATISTICS)` as Wine 10.0's `RtlIsTextUnicode` computes
 /// it (ENC-LOAD-2, archived `compat/IsTextUnicode.cpp`): with only the statistics test asked for,
 /// the answer is whether more than half of the first 256 units are at most 0xFF.
+///
+/// Derived from Wine 10.0 `dlls/ntdll/rtlstr.c`, Copyright the Wine project authors, licensed
+/// under the GNU Lesser General Public License 2.1 or later, which this GPL-3.0-or-later project
+/// may incorporate.
 fn is_text_unicode_statistics(bytes: &[u8]) -> bool {
     if bytes.len() < 2 {
         return false;
@@ -231,6 +249,62 @@ fn utf16(bytes: &[u8], base: usize, big_endian: bool) -> Result<String, DecodeEr
     Ok(text)
 }
 
+/// `getEOLFormatForm` (`Buffer.cpp:69-93`) over one block: the first CR or LF decides, and a CR
+/// that ends the block is Mac.
+fn eol_form(mut units: impl Iterator<Item = u16>) -> Option<Eol> {
+    while let Some(unit) = units.next() {
+        match unit {
+            0x0D => {
+                return Some(if units.next() == Some(0x0A) {
+                    Eol::Windows
+                } else {
+                    Eol::Mac
+                });
+            }
+            0x0A => return Some(Eol::Unix),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The EOL mode as load finds it: `getEOLFormatForm` on each block in turn until one has a break
+/// (`Buffer.cpp:2300-2301`, `2312`, `2327`, `2339`), on the raw bytes of a code page file (the
+/// carry included) and on the converted text of a Unicode one. A CR LF split by a block boundary
+/// is therefore Mac.
+fn eol_mode(bytes: &[u8], mode: UniMode, code_page: Option<CodePage>) -> Option<Eol> {
+    let skip = match mode {
+        UniMode::Utf8 => 3,
+        UniMode::Utf16Be | UniMode::Utf16Le => 2,
+        _ => 0,
+    };
+    let big_endian = matches!(mode, UniMode::Utf16Be | UniMode::Utf16BeNoBom);
+    let wide = big_endian || matches!(mode, UniMode::Utf16Le | UniMode::Utf16LeNoBom);
+    let (mut offset, mut carry) = (0, 0);
+    while offset < bytes.len() {
+        let start = offset - carry;
+        offset = (start + BLOCK_SIZE).min(bytes.len());
+        let block = &bytes[start..offset];
+        let scanned = if start == 0 { &block[skip..] } else { block };
+        let found = if wide {
+            eol_form(scanned.as_chunks::<2>().0.iter().map(|&pair| {
+                if big_endian {
+                    u16::from_be_bytes(pair)
+                } else {
+                    u16::from_le_bytes(pair)
+                }
+            }))
+        } else {
+            eol_form(scanned.iter().map(|&byte| u16::from(byte)))
+        };
+        if found.is_some() {
+            return found;
+        }
+        carry = code_page.map_or(0, |page| page.decode_chunk(block).1);
+    }
+    None
+}
+
 /// The file's bytes as LF-only text and the format that writes them back.
 ///
 /// `code_page` is the one uchardet found or the user chose (`fileFormat._encoding`); a BOM
@@ -272,28 +346,14 @@ pub fn decode(bytes: &[u8], code_page: Option<CodePage>) -> Result<(String, Form
         text.push('\n');
     }
 
-    let eol = breaks.first().map(|&(_, ending)| ending);
-    let count = |ending| breaks.iter().filter(|&&(_, e)| e == ending).count();
-    // Candidates in order of first occurrence, so `max_by_key`'s last-wins tie goes to the earliest.
-    let mut order: Vec<Eol> = Vec::new();
-    for &(_, ending) in &breaks {
-        if !order.contains(&ending) {
-            order.push(ending);
-        }
-    }
-    let majority = order
-        .iter()
-        .rev()
-        .copied()
-        .max_by_key(|&ending| count(ending))
-        .unwrap_or(Eol::Unix);
-    let exceptions = breaks.into_iter().filter(|&(_, e)| e != majority).collect();
+    let eol = eol_mode(bytes, mode, code_page);
+    let base = eol.unwrap_or(Eol::Unix);
+    let exceptions = breaks.into_iter().filter(|&(_, e)| e != base).collect();
 
     let format = Format {
         mode,
         code_page,
         eol,
-        majority,
         exceptions,
     };
     Ok((text, format))
@@ -304,6 +364,7 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
     if let Some(offset) = text.find('\r') {
         return Err(EncodeError::CarriageReturn { offset });
     }
+    let base = format.eol.unwrap_or(Eol::Unix);
     let mut expanded = String::with_capacity(text.len() + text.len() / 8);
     let mut exceptions = format.exceptions.iter().peekable();
     let mut start = 0;
@@ -311,7 +372,7 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, EncodeError> {
         expanded.push_str(&text[start..offset]);
         let ending = match exceptions.next_if(|&&(at, _)| at == offset) {
             Some(&(_, ending)) => ending,
-            None => format.majority,
+            None => base,
         };
         if let Some(&&(at, _)) = exceptions.peek()
             && at <= offset

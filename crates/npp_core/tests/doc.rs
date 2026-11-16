@@ -16,12 +16,11 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
-fn utf8_format(eol: Option<Eol>, majority: Eol, exceptions: Vec<(usize, Eol)>) -> Format {
+fn utf8_format(eol: Option<Eol>, exceptions: Vec<(usize, Eol)>) -> Format {
     Format {
         mode: UniMode::Utf8NoBom,
         code_page: None,
         eol,
-        majority,
         exceptions,
     }
 }
@@ -33,58 +32,53 @@ fn decoded(bytes: &[u8], code_page: Option<CodePage>) -> (String, Format) {
 #[test]
 fn e2_unicode_fixtures_round_trip() {
     use Eol::{Mac, Unix, Windows};
-    let with_code_page = |cp: u32, eol: Option<Eol>, majority: Eol| Format {
+    let with_code_page = |cp: u32, eol: Option<Eol>| Format {
         code_page: Some(page(cp)),
-        ..utf8_format(eol, majority, vec![])
+        ..utf8_format(eol, vec![])
     };
     let cases: Vec<(&str, Option<u32>, &str, Format)> = vec![
-        (
-            "01-lf.txt",
-            None,
-            "a\nb\n",
-            utf8_format(Some(Unix), Unix, vec![]),
-        ),
+        ("01-lf.txt", None, "a\nb\n", utf8_format(Some(Unix), vec![])),
         (
             "02-crlf.txt",
             None,
             "a\nb\n",
-            utf8_format(Some(Windows), Windows, vec![]),
+            utf8_format(Some(Windows), vec![]),
         ),
         (
             "03-mixed-crlf-first.txt",
             None,
             "a\nb\nc\n",
-            utf8_format(Some(Windows), Windows, vec![(3, Unix)]),
+            utf8_format(Some(Windows), vec![(3, Unix)]),
         ),
         (
             "04-mixed-lf-first.txt",
             None,
             "a\nb\nc\n",
-            utf8_format(Some(Unix), Unix, vec![(3, Windows)]),
+            utf8_format(Some(Unix), vec![(3, Windows)]),
         ),
         (
             "05-cr-only.txt",
             None,
             "a\nb\nc\n",
-            utf8_format(Some(Mac), Mac, vec![]),
+            utf8_format(Some(Mac), vec![]),
         ),
         (
             "06-no-final-newline.txt",
             None,
             "last line",
-            utf8_format(None, Unix, vec![]),
+            utf8_format(None, vec![]),
         ),
         (
             "07-cp1252.txt",
             Some(1252),
             "café naïve résumé\n",
-            with_code_page(1252, Some(Windows), Windows),
+            with_code_page(1252, Some(Windows)),
         ),
         (
             "08-invalid-utf8.txt",
             Some(1252),
             "ok Ã( end ÿ\n",
-            with_code_page(1252, Some(Unix), Unix),
+            with_code_page(1252, Some(Unix)),
         ),
         (
             "10-utf16le-bom.txt",
@@ -92,7 +86,7 @@ fn e2_unicode_fixtures_round_trip() {
             "a\n",
             Format {
                 mode: UniMode::Utf16Le,
-                ..utf8_format(Some(Unix), Unix, vec![])
+                ..utf8_format(Some(Unix), vec![])
             },
         ),
         (
@@ -101,14 +95,14 @@ fn e2_unicode_fixtures_round_trip() {
             "a\n",
             Format {
                 mode: UniMode::Utf8,
-                ..utf8_format(Some(Unix), Unix, vec![])
+                ..utf8_format(Some(Unix), vec![])
             },
         ),
         (
             "12-shift-jis.txt",
             Some(932),
             "あいうえお\n",
-            with_code_page(932, Some(Unix), Unix),
+            with_code_page(932, Some(Unix)),
         ),
         (
             "13-utf16le-nobom.txt",
@@ -116,21 +110,21 @@ fn e2_unicode_fixtures_round_trip() {
             "ab\n",
             Format {
                 mode: UniMode::Utf16LeNoBom,
-                ..utf8_format(Some(Unix), Unix, vec![])
+                ..utf8_format(Some(Unix), vec![])
             },
         ),
         (
             "14-one-latin1-byte.txt",
             Some(1252),
             "é\n",
-            with_code_page(1252, Some(Unix), Unix),
+            with_code_page(1252, Some(Unix)),
         ),
-        ("15-empty.txt", None, "", utf8_format(None, Unix, vec![])),
+        ("15-empty.txt", None, "", utf8_format(None, vec![])),
         (
             "16-lf-then-lone-cr.txt",
             None,
             "x\n\n",
-            utf8_format(Some(Unix), Unix, vec![(2, Mac)]),
+            utf8_format(Some(Unix), vec![(2, Mac)]),
         ),
     ];
     for (name, code_page, text, format) in &cases {
@@ -174,51 +168,84 @@ fn code_page_fixtures_need_a_code_page() {
 }
 
 #[test]
-fn majority_ending_bounds_exceptions() {
-    // Every mix of three endings over up to six breaks: the majority is a most frequent ending, so
-    // the exceptions are exactly the other breaks (at most two thirds, never more than with any
-    // other base), and the bytes come back.
+fn new_break_takes_the_eol_mode() {
+    // The EOL mode is the first break (Buffer.cpp:2301, 2213, 1154-1156) and Scintilla inserts it
+    // (SCI_SETEOLMODE, ScintillaEditView.cpp:2473): in a file whose first break is CR LF and most
+    // breaks are LF, a typed line break is CR LF, and every original break keeps its bytes.
+    let bytes = b"a\r\nb\nc\nd\n";
+    let (text, format) = decoded(bytes, None);
+    assert_eq!(format.eol, Some(Eol::Windows));
+    assert_eq!(
+        format.exceptions,
+        vec![(3, Eol::Unix), (5, Eol::Unix), (7, Eol::Unix)]
+    );
+    assert_eq!(encode(&text, &format).expect("encodes"), bytes);
+    let typed = text + "e\n";
+    assert_eq!(
+        encode(&typed, &format).expect("encodes"),
+        b"a\r\nb\nc\nd\ne\r\n"
+    );
+
+    // Every mix of three endings over up to six breaks: the exceptions are exactly the breaks
+    // unlike the first, and the bytes come back.
     let endings = [(Eol::Windows, "\r\n"), (Eol::Unix, "\n"), (Eol::Mac, "\r")];
     for breaks in 1..=6u32 {
         for combination in 0..3usize.pow(breaks) {
             let mut bytes = Vec::new();
-            let mut counts = [0usize; 3];
+            let mut kinds = Vec::new();
             let mut code = combination;
             for line in 0..breaks {
                 bytes.push(b'a' + line as u8);
                 bytes.extend_from_slice(endings[code % 3].1.as_bytes());
-                counts[code % 3] += 1;
+                kinds.push(endings[code % 3].0);
                 code /= 3;
             }
             let (text, format) = decoded(&bytes, None);
-            let most = counts.iter().copied().max().unwrap_or(0);
-            let majority = endings
-                .iter()
-                .position(|e| e.0 == format.majority)
-                .expect("an ending");
-            assert_eq!(counts[majority], most, "{bytes:x?}");
-            assert_eq!(
-                format.exceptions.len(),
-                breaks as usize - most,
-                "{bytes:x?}"
-            );
-            assert!(format.exceptions.iter().all(|&(_, e)| e != format.majority));
+            assert_eq!(format.eol, Some(kinds[0]), "{bytes:x?}");
+            let unlike = kinds.iter().filter(|&&kind| kind != kinds[0]).count();
+            assert_eq!(format.exceptions.len(), unlike, "{bytes:x?}");
             assert_eq!(encode(&text, &format).expect("encodes"), bytes);
         }
     }
+}
 
-    // Named: three CR LF and one LF keep one exception, not three.
-    let (_, format) = decoded(b"a\nb\r\nc\r\nd\r\n", None);
-    assert_eq!(format.eol, Some(Eol::Unix));
-    assert_eq!(format.majority, Eol::Windows);
-    assert_eq!(format.exceptions, vec![(1, Eol::Unix)]);
+#[test]
+fn cr_lf_split_by_the_block_boundary_is_mac() {
+    // getEOLFormatForm runs on each 131,076-byte block (Buffer.cpp:56, 2300-2301): a CR that ends
+    // block one is Mac (Buffer.cpp:73-79) though the next block opens with its LF.
+    let block = npp_core::codepage::BLOCK_SIZE;
+    let mut bytes = vec![b'a'; block - 1];
+    bytes.extend_from_slice(b"\r\nb\n");
+    for code_page in [None, Some(page(1252))] {
+        let (text, format) = decoded(&bytes, code_page);
+        assert_eq!(format.eol, Some(Eol::Mac), "{code_page:?}");
+        assert_eq!(
+            format.exceptions,
+            vec![(block - 1, Eol::Windows), (block + 1, Eol::Unix)]
+        );
+        assert_eq!(encode(&text, &format).expect("encodes"), bytes);
+    }
+
+    // UTF-16 LE with BOM: block one is the BOM and 65,537 units, the last of them CR.
+    let mut wide = vec![0xFF, 0xFE];
+    for unit in std::iter::repeat_n(b'a', (block - 2) / 2 - 1).chain(*b"\r\nb\n") {
+        wide.extend_from_slice(&[unit, 0]);
+    }
+    let (text, format) = decoded(&wide, None);
+    assert_eq!(format.eol, Some(Eol::Mac));
+    assert_eq!(encode(&text, &format).expect("encodes"), wide);
+
+    // One byte earlier the pair is inside block one: Windows.
+    let mut whole = vec![b'a'; block - 2];
+    whole.extend_from_slice(b"\r\nb\n");
+    assert_eq!(decoded(&whole, None).1.eol, Some(Eol::Windows));
 }
 
 #[test]
 fn cr_only_file_is_mac() {
     let (text, format) = decoded(b"one\rtwo\r", None);
     assert_eq!(text, "one\ntwo\n");
-    assert_eq!((format.eol, format.majority), (Some(Eol::Mac), Eol::Mac));
+    assert_eq!(format.eol, Some(Eol::Mac));
     assert!(format.exceptions.is_empty());
     assert_eq!(
         encode("one\ntwo\nthree\n", &format).expect("encodes"),
@@ -237,7 +264,6 @@ fn lone_cr_after_lf_is_its_own_break() {
     let (text, format) = decoded(b"a\r\r\nb", None);
     assert_eq!(text, "a\n\nb");
     assert_eq!(format.eol, Some(Eol::Mac));
-    assert_eq!(format.majority, Eol::Mac);
     assert_eq!(format.exceptions, vec![(2, Eol::Windows)]);
     assert_eq!(encode(&text, &format).expect("encodes"), b"a\r\r\nb");
 }
@@ -295,7 +321,7 @@ fn unicode_modes_round_trip() {
         let (text, format) = decoded(&bytes, None);
         assert_eq!(format.mode, mode);
         assert_eq!(text, "héllo\nwörld\n");
-        assert_eq!(format.majority, Eol::Windows);
+        assert_eq!(format.eol, Some(Eol::Windows));
         assert_eq!(encode(&text, &format).expect("encodes"), bytes, "{mode:?}");
     }
 
@@ -361,7 +387,7 @@ fn unrepresentable_input_is_an_error_not_a_guess() {
 
 #[test]
 fn encode_refuses_what_it_cannot_write_faithfully() {
-    let format = utf8_format(Some(Eol::Unix), Eol::Unix, vec![(1, Eol::Mac)]);
+    let format = utf8_format(Some(Eol::Unix), vec![(1, Eol::Mac)]);
     assert_eq!(
         encode("ab\n", &format),
         Err(EncodeError::ExceptionNotABreak { offset: 1 })
@@ -370,23 +396,19 @@ fn encode_refuses_what_it_cannot_write_faithfully() {
         encode("ab", &format),
         Err(EncodeError::ExceptionNotABreak { offset: 1 })
     );
-    let unsorted = utf8_format(
-        Some(Eol::Unix),
-        Eol::Unix,
-        vec![(3, Eol::Mac), (1, Eol::Mac)],
-    );
+    let unsorted = utf8_format(Some(Eol::Unix), vec![(3, Eol::Mac), (1, Eol::Mac)]);
     assert_eq!(
         encode("a\nb\nc", &unsorted),
         Err(EncodeError::ExceptionNotABreak { offset: 1 })
     );
     assert_eq!(
-        encode("a\rb", &utf8_format(None, Eol::Unix, vec![])),
+        encode("a\rb", &utf8_format(None, vec![])),
         Err(EncodeError::CarriageReturn { offset: 1 })
     );
     let mixed = Format {
         mode: UniMode::Utf16Le,
         code_page: Some(page(1252)),
-        ..utf8_format(None, Eol::Unix, vec![])
+        ..utf8_format(None, vec![])
     };
     assert_eq!(
         encode("a", &mixed),
@@ -398,7 +420,7 @@ fn encode_refuses_what_it_cannot_write_faithfully() {
 fn code_page_text_saves_with_best_fit() {
     let format = Format {
         code_page: Some(page(1252)),
-        ..utf8_format(Some(Eol::Windows), Eol::Windows, vec![])
+        ..utf8_format(Some(Eol::Windows), vec![])
     };
     assert_eq!(encode("Ā\n", &format).expect("encodes"), [0x41, 0x0D, 0x0A]);
 }
