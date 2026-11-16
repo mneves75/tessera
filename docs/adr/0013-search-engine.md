@@ -93,12 +93,15 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
     writes 4 (`UniConversion.cxx:66–103`), so `wcharToUtf8`'s buffer would overflow. Windows cuts
     the value to 16 bits instead, so this is a recorded divergence. The check scans the
     replacement as `basic_regex_formatter::format_all` does: an escape consumes the next
-    character, so `\\x{1F600}` is literal text (`:222–224`); `$+{…}` names end at the first `}`
-    (`:344–356`); the digits are read by `trivial_format_traits` (`:69–71`, the default for
+    character, so `\\x{1F600}` is literal text (`:222–224`), and nothing else is skipped: `$`
+    forms and `$+{…}` names are scanned as text, which can only refuse more (a skip would have
+    to model `format_perl` exactly; `$$+{\x{1F600}}` is an escape after a literal `$`). The
+    digits are read by `trivial_format_traits` (`:69–71`, the default for
     `match_results::format`, `:1080`) through `global_toi`, which gives −1 on overflow and is
     cast to `int`. A negative or unclosed value is put as literal `x` (`:540–555`). The check
     cannot sit on the formatted string, because `SubstituteByPosition` formats and converts in
-    one expression of a vendored file (`BoostRegExSearch.cxx:476`).
+    one expression of a vendored file (`BoostRegExSearch.cxx:476`), and `wcharToUtf8` and
+    `UTF8Length` are vendored too (`:492–501`, `UniConversion.cxx:66–103`).
   - The text is always valid UTF-8. `new` and `replace` take `&str`, and `replace` refuses
     non-boundary ranges. On invalid bytes, upstream's iterator indexes past `m_firstByteMask` for
     a 0xFE or 0xFF lead (`UTF8DocumentIterator.cxx:130–139`). Stepping back it also skips a stray

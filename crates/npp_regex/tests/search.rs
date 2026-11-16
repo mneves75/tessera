@@ -323,8 +323,7 @@ fn replacement() {
     assert_eq!(doc.format_all("\\x{D83D}").as_deref(), Ok("\u{1F400}"));
     // What Boost puts literally is not refused: an escaped backslash makes `x{1F600}` plain text
     // (regex_format.hpp:222-224); no digits, or digits not closed by `}`, put `x` and go on
-    // (:540-555). The value is cast to int (:69-71), so 0x100000041 is `A`. A `$+{` name ends at
-    // the first `}` (:344-356), which leaves the second one literal.
+    // (:540-555). The value is cast to int (:69-71), so 0x100000041 is `A`.
     for (format, expected) in [
         ("\\\\x{1F600}", "\\x{1F600}"),
         ("\\x{0x41}", "x{0x41}"),
@@ -332,7 +331,6 @@ fn replacement() {
         ("\\x{-1}", "x{-1}"),
         ("\\x{}", "x{}"),
         ("\\x{100000041}", "A"),
-        ("$+{\\x{1F600}}", "}"),
     ] {
         assert_eq!(
             doc.format_all(format).as_deref(),
@@ -347,6 +345,11 @@ fn replacement() {
         "\\x{10001F600}",
         "(?1\\x{1F600})",
         "\\c\\\\x{1F600}",
+        // `$$` puts `$` (:309-311), so this is an escape after plain `+{`; a group name is
+        // never skipped, so the escape inside one is refused too.
+        "$$+{\\x{1F600}}",
+        "$+{\\x{1F600}}",
+        "${\\x{1F600}}",
     ] {
         assert!(
             matches!(doc.format_all(refused), Err(Error::Format(_))),
@@ -409,6 +412,11 @@ fn random_patterns_and_inputs_never_panic() {
         "\u{e9}",
         "\u{1F600}",
         "(?1",
+        "$$",
+        "$+{",
+        "${",
+        "\\c",
+        "\\x{1F600}",
         "\\x{",
         "1F600}",
         "41}",

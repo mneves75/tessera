@@ -335,19 +335,14 @@ impl SearchDocument {
 /// `\x{` reads hex digits with `trivial_format_traits` (`:69-71`, the default for
 /// `match_results::format`, `:1080`): `global_toi` over `global_value`
 /// (`regex_traits_defaults.hpp:897-935`), -1 on overflow, cast to `int`. A value that is negative
-/// or not closed by `}` is put literally (`:540-555`). `$+{…}` names are skipped (`:344-356`).
-/// Escapes inside other `${…}` forms are scanned too, which can only refuse more, never less.
+/// or not closed by `}` is put literally (`:540-555`). Nothing else is skipped: `$` forms and
+/// `$+{…}` names are scanned like plain text, which can only refuse more, never less (a skip
+/// would have to model `format_perl` exactly, `$$+{\x{1F600}}` being an escape after a `$$`).
 fn wide_hex_escape(format: &str) -> Option<&str> {
     let bytes = format.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'$' if bytes.get(i + 1) == Some(&b'+') && bytes.get(i + 2) == Some(&b'{') => {
-                match bytes[i + 3..].iter().position(|&byte| byte == b'}') {
-                    Some(close) => i += 3 + close + 1,
-                    None => i += 1,
-                }
-            }
             b'\\' => match bytes.get(i + 1) {
                 None => return None,
                 Some(b'x') if bytes.get(i + 2) == Some(&b'{') => {
