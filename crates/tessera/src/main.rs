@@ -4,6 +4,8 @@ mod ai_panel;
 mod commands;
 mod fs;
 mod menus;
+#[allow(dead_code)] // ticket 8 plays recorded macros through it
+mod playback;
 mod quit_event;
 #[cfg(test)]
 mod seams;

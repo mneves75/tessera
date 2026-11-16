@@ -251,6 +251,43 @@ async fn dispatch_reaches_unfocused_editor(cx: &mut TestAppContext) {
     assert_eq!(text(&editor, cx), "abx", "a background tab is not reached");
 }
 
+/// Shows: inside one update, with no frame drawn between, a tab switch and then a dispatch to the
+/// newly active editor's focus handle drop the step. The pane changes its active item at once
+/// (`workspace/src/pane.rs:1495-1516`) but the dispatch walks the frame drawn before the switch,
+/// where the new editor has no node, and skips it without a word (`gpui/src/window.rs:637-644`).
+/// Tests draw after every update, which hid this; a macro's steps run back to back. Playback
+/// therefore draws a frame before an editor step whenever the active editor may have changed
+/// (`playback.rs`, `playback_follows_a_tab_switch`).
+#[gpui::test]
+async fn dispatch_after_a_tab_switch_misses_the_new_editor(cx: &mut TestAppContext) {
+    let (window, workspace, first) = editor_window(cx).await;
+    new_file(&window, &workspace, cx);
+    let second = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a second editor");
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    set_text(&first, "", 0, cx);
+    set_text(&second, "", 0, cx);
+    cx.update(|window, cx| {
+        let pane = workspace.read(cx).active_pane().clone();
+        pane.focus_handle(cx).dispatch_action(
+            &workspace::pane::ActivateNextItem { wrap_around: true },
+            window,
+            cx,
+        );
+        let active = workspace
+            .read(cx)
+            .active_item_as::<Editor>(cx)
+            .expect("an active editor");
+        assert_eq!(active, first, "the pane switched at once");
+        active
+            .focus_handle(cx)
+            .dispatch_action(&HandleInput("x".into()), window, cx);
+    });
+    assert_eq!(text(&first, cx), "", "the insert was dropped");
+    assert_eq!(text(&second, cx), "");
+}
+
 /// Shows: steps dispatched between `Editor::start_transaction_at` and `end_transaction_at` undo
 /// as one step, as Notepad++ wraps a playback in one undo action per document
 /// (`NppCommands.cpp:83-153`); without the wrapper, one Undo reverts only the last step.
