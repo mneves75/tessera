@@ -526,7 +526,10 @@ impl Run<'_> {
                 .copied()
                 .filter(|id| {
                     state.documents.get(id).is_some_and(|document| {
-                        document.tagged
+                        state
+                            .tagged
+                            .as_ref()
+                            .is_some_and(|(holder, _)| holder == id)
                             || document.save_as.is_some()
                             || document
                                 .path
@@ -1099,12 +1102,12 @@ fn tagged_twin() -> Vec<u8> {
     bytes
 }
 
-/// Codex review of 005675d, P1 race 2: the owner of P with a Save As to Q pending carries the
-/// Save As tag, so its ordinary Save to P comes FF FE, matches A's claim on P (same text) and is
-/// written in A's format. Expected: B's own save is written in B's format (UTF-8) or refused.
+/// Codex review of 005675d, P1 race 2: the owner of P with a Save As to Q pending carried the
+/// Save As tag, so its ordinary Save to P came FF FE, matched A's claim on P (same text) and was
+/// written in A's format. Now one buffer holds the tag: B's Save As waits while A's is written,
+/// and B's own save of P is in B's format (UTF-8).
 #[gpui::test]
-#[ignore = "defect at 005675d: a tagged owner's own save takes a claim's format"]
-async fn tagged_owners_own_save_takes_a_claims_format(cx: &mut TestAppContext) {
+async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
@@ -1118,11 +1121,12 @@ async fn tagged_owners_own_save_takes_a_claims_format(cx: &mut TestAppContext) {
         .claim_save_as(a.entity_id(), p.clone())
         .expect("P is open nowhere");
     cx.update(|cx| documents.retag(&a, cx));
-    // B opens P, and its own Save As to Q is pending.
+    // B opens P; its own Save As to Q waits while A's is written.
     let b = open(&project, &p, cx).await;
-    documents
-        .claim_save_as(b.entity_id(), dir.join("q.txt"))
-        .expect("Q is free");
+    assert_eq!(
+        documents.claim_save_as(b.entity_id(), dir.join("q.txt")),
+        Err(super::Unclaimable::Busy)
+    );
     cx.update(|cx| documents.retag(&b, cx));
     let saved = project
         .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
@@ -1135,12 +1139,11 @@ async fn tagged_owners_own_save_takes_a_claims_format(cx: &mut TestAppContext) {
 }
 
 /// Codex review of 005675d, P1 race 1: A and C (same text, UTF-16LE and UTF-8) both Save As
-/// onto the free path P. C's write is refused as contested, which ends both claims; D (same
-/// text, UTF-8 with BOM) then claims P, and A's held write lands in D's format. Expected: A's
-/// write is refused or written in A's format.
+/// onto the free path P; C's contested write ended both claims, D then claimed P, and A's held
+/// write landed in D's format. Now one Save As runs at a time: C's and D's wait while A's is
+/// held, and A's write lands in A's format.
 #[gpui::test]
-#[ignore = "defect at 005675d: a contested Save As hands a held write to the next claim"]
-async fn contested_save_as_hands_a_held_write_to_the_next_claim(cx: &mut TestAppContext) {
+async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
     let (app_state, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
@@ -1159,40 +1162,32 @@ async fn contested_save_as_hands_a_held_write_to_the_next_claim(cx: &mut TestApp
             .spawn(async move { fs.write(&path, &tagged_twin()).await })
     };
     let claim = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
-        documents
-            .claim_save_as(buffer.entity_id(), target.clone())
-            .expect("P is open nowhere");
+        let claimed = documents.claim_save_as(buffer.entity_id(), target.clone());
         cx.update(|cx| documents.retag(buffer, cx));
+        claimed
     };
-    // A's Save As write waits at the door.
-    claim(&a, cx);
+    // A's Save As write waits at the door; C's and D's Save As onto P wait for it.
+    claim(&a, cx).expect("P is open nowhere");
     let first = gate::hold(&target);
     let a_write = write(cx);
     run_until(cx, |_| first.reached() >= 1);
-    // C's Save As onto P is let through first: contested, so refused.
-    claim(&c, cx);
-    let second = gate::hold(&target);
-    let c_write = write(cx);
-    run_until(cx, |_| second.reached() >= 1);
-    second.open();
-    let refused = c_write.await;
-    assert!(refused.is_err(), "C's write is contested: {refused:?}");
-    // D's Save As then claims the free path, and A's write comes.
-    claim(&d, cx);
+    assert_eq!(claim(&c, cx), Err(super::Unclaimable::Busy));
+    assert_eq!(claim(&d, cx), Err(super::Unclaimable::Busy));
     first.open();
     let landed = a_write.await;
-    let disk = std::fs::read(&target).ok();
-    assert!(
-        disk.is_none() || disk == Some(tagged_twin()),
-        "A's write is never D's UTF-8 with BOM: {disk:02X?} ({landed:?})"
+    assert!(landed.is_ok(), "{landed:?}");
+    assert_eq!(
+        std::fs::read(&target).ok(),
+        Some(tagged_twin()),
+        "in A's format"
     );
 }
 
 /// Found by `random_interleavings_keep_formats_and_text` (seeds 0xa7d25b0d78859259 and
 /// 0x81d9b1be0faee098 in 300-seed runs): text typed and then discarded by File > Reload, then
-/// Convert to UTF-8, leaves the buffer clean though its format is no longer the file's.
+/// Convert to UTF-8, left the buffer clean though its format is no longer the file's. The reload
+/// kept undo, so no character was left that undo could not remove to carry the marker.
 #[gpui::test]
-#[ignore = "defect at 005675d: Convert to after a discarding File > Reload stays clean"]
 async fn convert_after_discarding_reload_is_unsaved(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
     let path = folder
@@ -1212,7 +1207,47 @@ async fn convert_after_discarding_reload_is_unsaved(cx: &mut TestAppContext) {
         .expect("reloaded");
     cx.run_until_parked();
     assert_eq!(buffer.read_with(cx, |b, _| b.text()), "twin\n");
+    // Notepad++ empties undo when it loads the file (`Buffer.cpp:2118`, `2217-2219`).
+    assert!(buffer.read_with(cx, |b, _| b.peek_undo_stack().is_none()));
     menu("IDM_FORMAT_CONV2_AS_UTF_8", window, &workspace, cx);
+    cx.run_until_parked();
+    assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
+    assert!(
+        buffer.read_with(cx, |b, _| b.is_dirty()),
+        "the file is still UTF-16 LE BOM, so the conversion is unsaved"
+    );
+}
+
+/// The reloaded text is the new base: typing after a File > Reload, then Convert to UTF-8, still
+/// finds a character to mark the conversion unsaved once the typing is saved.
+#[gpui::test]
+async fn convert_after_reload_and_typing_is_unsaved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let path = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("a.txt");
+    std::fs::write(&path, tagged_twin()).expect("write");
+    let (window, workspace, buffer) = super::tests::window_with(path.clone(), cx).await;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "t1x")], None, cx));
+    project
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+        })
+        .await
+        .expect("reloaded");
+    cx.run_until_parked();
+    buffer.update(cx, |buffer, cx| buffer.edit([(5..5, "z")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("saved");
+    cx.run_until_parked();
+    assert!(buffer.read_with(cx, |b, _| !b.is_dirty() && b.peek_undo_stack().is_some()));
+    menu("IDM_FORMAT_CONV2_AS_UTF_8", window, &workspace, cx);
+    cx.run_until_parked();
     assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
     assert!(
         buffer.read_with(cx, |b, _| b.is_dirty()),
