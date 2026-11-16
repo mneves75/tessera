@@ -71,7 +71,9 @@ menu_table() {
 		print "needs the Notepad++ reference clone at v8.9.9 in .scratch/upstream/npp"
 		return 1
 	fi
-	python3 -I tools/gen_menu.py --check && print "menu table matches Notepad_plus.rc v8.9.9"
+	python3 -I tools/gen_menu.py --check && print "menu table matches Notepad_plus.rc v8.9.9" &&
+		python3 -I tools/gen_char_category.py --check &&
+		print "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9"
 }
 
 if (( print_plan )); then

@@ -134,6 +134,16 @@ fn api_xml_completes_function() {
         [w("fopen", F), w("for", K)]
     );
     assert_eq!(list(Some(&c), "x = FO", Source::ApiBrief), []);
+    // The word stops at punctuation outside ASCII (SCI_WORDSTARTPOSITION), but takes letters.
+    assert_eq!(
+        list(Some(&c), "x。fo", Source::ApiBrief),
+        [w("fopen", F), w("for", K)]
+    );
+    assert_eq!(list(Some(&c), "xéfo", Source::ApiBrief), []);
+    assert_eq!(
+        completions(Some(&c), "fo。x", 2, Source::ApiBrief, WORDS).len(),
+        2
+    );
     // With the document's words: "fo" at the caret needs a byte after it, so it is not one.
     // "for\x1E1001" sorts before "fork" because 0x1E is below 'k'.
     assert_eq!(

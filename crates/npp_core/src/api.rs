@@ -13,6 +13,8 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use crate::charclass::{self, CharClass};
+
 /// `FUNC_IMG_ID` and `BOX_IMG_ID` (`AutoCompletion.cpp:46`, `:163`): the icon after `\x1E`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Image {
@@ -256,12 +258,14 @@ pub fn completions(
 ) -> Vec<Completion> {
     let bytes = text.as_bytes();
     let caret = caret.min(bytes.len());
-    let start = caret
-        - bytes[..caret]
-            .iter()
-            .rev()
-            .take_while(|&&b| is_word(b))
-            .count();
+    // SCI_WORDSTARTPOSITION and SCI_WORDENDPOSITION with only word characters
+    // (Document::ExtendWordSelect, Document.cxx:2115-2142).
+    let mut start = caret;
+    while let Some((c, width)) = charclass::char_before(bytes, start)
+        && charclass::class(c) == CharClass::Word
+    {
+        start -= width;
+    }
     if caret == start {
         return Vec::new();
     }
@@ -273,7 +277,12 @@ pub fn completions(
         };
     }
     const BUF_SIZE: usize = 256;
-    let end = caret + bytes[caret..].iter().take_while(|&&b| is_word(b)).count();
+    let mut end = caret;
+    while let Some((c, width)) = charclass::char_after(bytes, end)
+        && charclass::class(c) == CharClass::Word
+    {
+        end += width;
+    }
     if len >= BUF_SIZE || end - start >= BUF_SIZE {
         return Vec::new();
     }
@@ -328,7 +337,7 @@ pub fn completions(
     list
 }
 
-/// Scintilla's default word characters (`CharClassify.cxx`).
+/// Scintilla's default word bytes (`CharClassify.cxx:22-34`), which RESearch tests byte by byte.
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
 }

@@ -16,6 +16,8 @@
 
 use std::ops::Range;
 
+use crate::charclass::{self, CharClass};
+
 /// The three menu modes of `doBlockComment` (`comment_mode`, `Notepad_plus.h:184`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockMode {
@@ -282,16 +284,13 @@ impl Doc {
 
     /// `Document::IsWordStartAt` (`Document.cxx:2248-2259`).
     fn is_word_start_at(&self, pos: i64) -> bool {
-        if pos >= self.len() {
+        let Some((here, _)) = charclass::char_after(&self.bytes, pos as usize) else {
             return false;
-        }
-        let here = class(self.bytes[pos as usize]);
-        let before = if pos > 0 {
-            class(self.bytes[pos as usize - 1])
-        } else {
-            Class::Space
         };
-        here != before && matches!(here, Class::Word | Class::Punctuation)
+        let here = charclass::class(here);
+        let before = charclass::char_before(&self.bytes, pos as usize)
+            .map_or(CharClass::Space, |(c, _)| charclass::class(c));
+        here != before && matches!(here, CharClass::Word | CharClass::Punctuation)
     }
 
     fn block_comment(&mut self, symbols: Symbols, mode: BlockMode) {
@@ -601,27 +600,6 @@ fn strnicmp(a: &[u8], b: &[u8], n: i64) -> bool {
         }
     }
     true
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
-    Space,
-    NewLine,
-    Word,
-    Punctuation,
-}
-
-/// Scintilla's default character classes (`CharClassify.cxx`). A non-ASCII byte counts as a
-/// word character; Scintilla takes UTF-8 characters' classes from Unicode categories, which
-/// only matters for a delimiter right after a non-ASCII symbol or space.
-fn class(b: u8) -> Class {
-    match b {
-        b'\r' | b'\n' => Class::NewLine,
-        0..=0x1f | b' ' => Class::Space,
-        b'_' | 0x80.. => Class::Word,
-        b if b.is_ascii_alphanumeric() => Class::Word,
-        _ => Class::Punctuation,
-    }
 }
 
 #[cfg(test)]

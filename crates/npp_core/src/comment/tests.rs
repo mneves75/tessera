@@ -266,6 +266,11 @@ fn stream_uncomment_fixtures() {
         (HTML, "x <!-- a»b --> y", "x a»b y"),
         // A letter outside ASCII is a word character, so "*/" right after it starts a word.
         (C, "/* x»é*/", "x»é"),
+        // A combining mark (Mn) is a word character too, and DEL a control, so space.
+        (C, "/* x»e\u{301}*/", "x»e\u{301}"),
+        (C, "/* x»\u{7f}*/", "x»\u{7f}"),
+        // U+3000 is a space (Zs), so "*/" after it starts a word.
+        (C, "/* x»\u{3000}*/", "x»\u{3000}"),
         // No stream symbols: the line uncomment.
         (PYTHON, "# a»b", "a»b"),
     ];
@@ -280,6 +285,10 @@ fn stream_uncomment_fixtures() {
         (C, "/»* x */"),
         // An end with no start.
         (C, "a »b */"),
+        // "。" is punctuation (Po), like "*", so "*/" after it is not at a word start.
+        (C, "/* x»。*/"),
+        // So is "→" (Sm).
+        (C, "/* x»→*/"),
         (NONE, "/* a»b */"),
         // Python falls back to the line uncomment, which only resets the selection.
         (PYTHON, "a»b"),

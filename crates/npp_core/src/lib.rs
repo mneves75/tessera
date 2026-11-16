@@ -4,6 +4,9 @@ pub mod api;
 pub mod menu;
 #[rustfmt::skip]
 mod menu_table;
+#[rustfmt::skip]
+mod char_category_table;
+mod charclass;
 pub mod codepage;
 pub mod comment;
 pub mod doc;
