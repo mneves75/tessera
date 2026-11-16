@@ -861,6 +861,42 @@ fn line_ends_and_bom_round_trip() {
     assert_eq!(text(again.to_bytes()), once, "fixed point");
 }
 
+/// CDATA is a child of its own (`pugixml.cpp:3172-3190`), kept even when blank, and only the
+/// first child supplies keywords (`Parameters.cpp:6018-6027`, styles `:5524-5527`).
+#[test]
+fn cdata_is_its_own_child() {
+    let file = parse_langs(concat!(
+        "<NotepadPlus><Languages><Language name=\"c\">",
+        "<Keywords name=\"instre1\">foo<![CDATA[bar]]></Keywords>",
+        "<Keywords name=\"instre2\"><![CDATA[a<b\r\nc]]>tail</Keywords>",
+        "</Language></Languages></NotepadPlus>",
+    ));
+    let c = &file.langs.languages[0];
+    assert_eq!(c.keywords[0], "foo");
+    assert_eq!(
+        c.keywords[1], "a<b\nc",
+        "CDATA is not unescaped; its CR LF is LF"
+    );
+    let written = text(file.to_bytes());
+    assert!(written.contains("<Keywords name=\"instre1\">foo<![CDATA[bar]]></Keywords>"));
+    assert!(written.contains("<Keywords name=\"instre2\"><![CDATA[a<b\r\nc]]>tail</Keywords>"));
+    assert_eq!(parse_langs(&written).langs, file.langs);
+
+    let styles = parse_stylers(concat!(
+        "<NotepadPlus><LexerStyles><LexerType name=\"c\">",
+        "<WordsStyle name=\"A\" styleID=\"1\"><![CDATA[ ]]></WordsStyle>",
+        "<WordsStyle name=\"B\" styleID=\"2\">x<![CDATA[y]]></WordsStyle>",
+        "</LexerType></LexerStyles></NotepadPlus>",
+    ));
+    let lexer = &styles.stylers.lexers[0];
+    assert_eq!(lexer.styles[0].keywords, " ", "blank CDATA is kept");
+    assert_eq!(lexer.styles[1].keywords, "x");
+    let written = text(styles.to_bytes());
+    // writeStyle2Element sets the last child's value: the CDATA of B takes B's keywords.
+    assert!(written.contains("styleID=\"1\"><![CDATA[ ]]></WordsStyle>"));
+    assert!(written.contains("styleID=\"2\">x<![CDATA[x]]></WordsStyle>"));
+}
+
 // ---- blank, malformed, huge ----
 
 #[test]

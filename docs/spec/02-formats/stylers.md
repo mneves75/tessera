@@ -141,7 +141,7 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   all (roxmltree compares each attribute with the element's earlier ones; the shipped files have
   at most 8 and 13,327), with more than a million nodes, not UTF-8, with a DTD or an
   undeclared entity, or with more than one root element is a typed error where pugixml would
-  read it. CDATA reads as text and is written back escaped. These apply to `langs.xml` too.
+  read it. A CDATA section is a child of its own, as in pugixml, so only text before it supplies keywords. These apply to `langs.xml` too.
 
 ## macOS adaptation
 

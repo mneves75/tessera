@@ -43,6 +43,8 @@ pub(crate) enum Kind {
     },
     /// Character data. Whitespace-only runs are not kept (no `parse_ws_pcdata`).
     Text(String),
+    /// A CDATA section, kept even when blank (`parse_cdata`, `pugixml.cpp:3172-3190`).
+    Cdata(String),
     Comment(String),
 }
 
@@ -66,7 +68,6 @@ impl Tree {
     ///
     /// Tessera deviations, all of which make a file pugixml would accept an error: the text must be
     /// UTF-8, a DTD or an undeclared entity is refused, and there must be one root element.
-    /// CDATA sections read as text and are written back escaped.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         if bytes.len() > super::MAX_FILE_BYTES {
@@ -101,14 +102,18 @@ impl Tree {
                     Kind::Element { name, attributes }
                 }
                 roxmltree::NodeType::Text => {
-                    let value = node.text().unwrap_or("");
-                    if value
-                        .bytes()
-                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                    {
-                        continue;
+                    // roxmltree merges text and CDATA into one node; pugixml keeps each part.
+                    let parent = node
+                        .parent()
+                        .and_then(|p| elements.get(p.id().get_usize()).copied().flatten());
+                    for kind in text_run(text, node.range().start) {
+                        let index = tree.push(kind);
+                        match parent {
+                            Some(parent) => tree.nodes[parent].children.push(index),
+                            None => tree.top.push(index),
+                        }
                     }
-                    Kind::Text(value.to_owned())
+                    continue;
                 }
                 // roxmltree hands a comment over raw; `parse_eol` turns its CR LF and CR into LF
                 // (`strconv_comment`, `pugixml.cpp:2693`).
@@ -199,7 +204,7 @@ impl Tree {
     pub(crate) fn first_child_value(&self, element: usize) -> Option<&str> {
         let first = *self.nodes[element].children.first()?;
         Some(match &self.nodes[first].kind {
-            Kind::Text(value) | Kind::Comment(value) => value,
+            Kind::Text(value) | Kind::Cdata(value) | Kind::Comment(value) => value,
             _ => "",
         })
     }
@@ -229,7 +234,7 @@ impl Tree {
     pub(crate) fn set_last_child_value(&mut self, element: usize, value: &str) {
         match self.nodes[element].children.last().copied() {
             Some(last) => match &mut self.nodes[last].kind {
-                Kind::Text(v) | Kind::Comment(v) => value.clone_into(v),
+                Kind::Text(v) | Kind::Cdata(v) | Kind::Comment(v) => value.clone_into(v),
                 // `xml_node::set_value` refuses an element (`pugixml.cpp:6099-6104`).
                 Kind::Element { .. } | Kind::Declaration(_) => {}
             },
@@ -276,10 +281,18 @@ impl Tree {
             let index = children[*next];
             *next += 1;
             let node = &self.nodes[index];
-            if let Kind::Text(value) = &node.kind {
-                escape(&mut out, value, Context::Pcdata);
-                flags = 0;
-                continue;
+            match &node.kind {
+                Kind::Text(value) => {
+                    escape(&mut out, value, Context::Pcdata);
+                    flags = 0;
+                    continue;
+                }
+                Kind::Cdata(value) => {
+                    write_cdata(&mut out, value);
+                    flags = 0;
+                    continue;
+                }
+                _ => {}
             }
             if flags & NEWLINE != 0 {
                 out.push('\n');
@@ -307,7 +320,7 @@ impl Tree {
                     write_attributes(&mut out, attributes);
                     out.push_str("?>");
                 }
-                Kind::Text(_) => {}
+                Kind::Text(_) | Kind::Cdata(_) => {}
             }
         }
         if flags & NEWLINE != 0 {
@@ -460,6 +473,59 @@ fn attribute_value(raw: &str) -> String {
     out
 }
 
+/// Character data between tags with `parse_escapes | parse_eol` (`strconv_pcdata`): CR LF and
+/// CR become LF, references are decoded.
+fn pcdata_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '\r' => {
+                out.push('\n');
+                rest = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
+            }
+            '&' => rest = reference(rest, &mut out),
+            c => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// The run of character data and CDATA sections starting at `at`, which roxmltree reports as one
+/// merged text node, split as pugixml's parser splits it: a CDATA section is a node of its own
+/// (EOL-normalized, `strconv_cdata`), and character data between sections is a text node unless
+/// its raw text is only spaces, tabs, CR and LF (no `parse_ws_pcdata`).
+fn text_run(text: &str, mut at: usize) -> Vec<Kind> {
+    const OPEN: &str = "<![CDATA[";
+    let mut kinds = Vec::new();
+    while at < text.len() {
+        let rest = &text[at..];
+        if let Some(body) = rest.strip_prefix(OPEN) {
+            let end = body.find("]]>").unwrap_or(body.len());
+            kinds.push(Kind::Cdata(
+                body[..end].replace("\r\n", "\n").replace('\r', "\n"),
+            ));
+            at += OPEN.len() + end + 3;
+        } else if rest.starts_with('<') {
+            break;
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            let raw = &rest[..end];
+            if !raw
+                .bytes()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+            {
+                kinds.push(Kind::Text(pcdata_value(raw)));
+            }
+            at += end;
+        }
+    }
+    kinds
+}
+
 /// Decodes the reference at the start of `rest` into `out` and returns what follows it. Without a
 /// DTD (refused before parsing) roxmltree accepts only the five predefined entities and
 /// character references, so nothing else reaches here.
@@ -522,6 +588,27 @@ fn declaration(text: &str) -> Result<Option<Vec<(String, String)>>, FormatError>
 fn indent(out: &mut String, depth: usize) {
     for _ in 0..depth {
         out.push_str(INDENT);
+    }
+}
+
+/// `text_output_cdata` (`pugixml.cpp:4083-4103`): a `]]>` in the value closes the section after
+/// `]]` and opens another for `>`.
+fn write_cdata(out: &mut String, value: &str) {
+    let mut rest = value;
+    loop {
+        out.push_str("<![CDATA[");
+        match rest.find("]]>") {
+            Some(at) => {
+                out.push_str(&rest[..at + 2]);
+                out.push_str("]]>");
+                rest = &rest[at + 2..];
+            }
+            None => {
+                out.push_str(rest);
+                out.push_str("]]>");
+                return;
+            }
+        }
     }
 }
 
@@ -660,6 +747,13 @@ mod tests {
         let root = tree.root_element("NotepadPlus").expect("root");
         assert_eq!(tree.attribute(root, "keep"), Some("a"));
         assert_eq!(tree.attribute(root, "x:keep"), Some("b"));
+    }
+
+    #[test]
+    fn cdata_end_is_split() {
+        let mut out = String::new();
+        write_cdata(&mut out, "a]]>b");
+        assert_eq!(out, "<![CDATA[a]]]]><![CDATA[>b]]>");
     }
 
     #[test]
