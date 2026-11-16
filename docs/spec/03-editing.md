@@ -302,6 +302,53 @@ Snapshot mode is `isSnapshotMode() = _isSnapshotMode && _rememberLastSession && 
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
 
+## Sort Lines (EDIT-SORT-1, M5)
+
+Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
+`MISC/Common/Sorters.h`, locale order in `MISC/Common/SortLocale.cpp`); pure half in
+`crates/npp_core/src/sort.rs`.
+
+- Keys compare as UTF-16 code units (`std::wstring`). A rectangular or thin selection sorts by the
+  columns it covers: a line shorter than the first column has an empty key, and equal first and
+  last columns take the rest of the line (`getSortKey`, `Sorters.h:36-60`).
+- **Lexicographic** compares code units; **ignoring case** is `_wcsicmp` in the C locale (Notepad++
+  never calls `setlocale`), so only `A-Z` fold, to lowercase, and `_` sorts before letters
+  (`Sorters.h:68-145`).
+- **As integers**: digit runs compare as numbers of any length, a `-` before a digit makes them
+  negative, positive beats negative, digits beat letters, and at equal value more leading zeros
+  sort first (`Sorters.h:147-420`).
+- **As decimals** (comma or dot): the key is cut at the first character outside
+  `" \t\r\n0123456789,-"` (comma, then `,` becomes `.`) or `" \t\r\n0123456789.-"` (dot) and read by
+  `_wcstod_l` in en-US; keys left with only whitespace keep their order and go first ascending,
+  last descending; a key that does not parse, or overflows, stops the sort with "Unable to perform
+  numeric sorting due to line N" and changes nothing (`Sorters.h:426-578`, `Common.cpp:899-932`,
+  `NppCommands.cpp:1044-1055`).
+- **By length**, **reverse** and **randomly**: `Sorters.h:580-701`.
+- **In locale order**: Windows `LCMapStringEx` sort keys with ignore-case and digits-as-numbers on,
+  stable (`SortLocale.cpp:24-37`, 200-211). Tessera uses Unicode collation for the user's locale
+  with the same flags (ignore case: secondary strength; digits as numbers: numeric ordering).
+  Unverified until a Windows fixture exists.
+- Without columns Notepad++'s `std::sort` may reorder equal keys; Tessera always sorts stably,
+  one of the orders `std::sort` may give.
+- Tests: `integer_sort_matches`, `decimal_sorts`, `lexicographic_length_and_reverse`,
+  `locale_sort`.
+
+## Column Editor numbers (EDIT-COLNUM-1, M5)
+
+Edit › Column Editor › Number to Insert (`ScintillaComponent/columnEditor.cpp:269-400`,
+`ScintillaEditView::columnReplace`, `ScintillaEditView.cpp:3985-4075`); pure half in
+`crates/npp_core/src/column_editor.rs`.
+
+- Fields parse as `std::stoi` in the chosen base with the whole field consumed; empty is 0, and a
+  failure (or a typed `-1`, the failure sentinel) flashes the field red (`columnEditor.cpp:750-791`).
+- Each value is written `repeat` times before the increase is added; a repeat of 0 counts as 1
+  (`columnEditor.cpp:295-298`). Values widen to `size_t`, so negative fields wrap.
+- Every number is as wide as the wider of the first and last value (`getNbDigits`,
+  `ScintillaEditView.cpp:331-342`, 4035-4037); leading zeros or spaces pad on the left, and "none"
+  pads with spaces on the right (`variedFormatNumber2String`, `ScintillaEditView.h:92-191`). Hex
+  is lowercase or uppercase; octal and binary have no prefix.
+- Tests: `column_number_sequences`, `column_fields_parse_as_stoi`.
+
 ## Implementation decisions (M2)
 
 - **Two Scintilla views, documents swapped.** Each view is one `ScintillaView`; activating a buffer

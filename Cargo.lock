@@ -5897,6 +5897,8 @@ dependencies = [
 name = "npp_core"
 version = "0.4.0"
 dependencies = [
+ "icu_collator",
+ "icu_locale_core",
  "md-5",
  "sha1",
  "sha2",
