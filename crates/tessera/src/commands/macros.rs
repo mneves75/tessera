@@ -201,7 +201,8 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                     // Zed's action would change other text; Tessera performs Notepad++'s model.
                     name if super::edit::MODELLED.contains(&name) => {
                         Play::Model(Box::new(move |editor, window, cx| {
-                            super::edit::play_message(name, editor, window, cx)
+                            super::edit::play_message(name, editor, window, cx);
+                            Ok(())
                         }))
                     }
                     // Scintilla deletes from the caret whatever the selection

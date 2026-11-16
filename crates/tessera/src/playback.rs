@@ -22,12 +22,12 @@
 use std::time::Instant;
 
 use anyhow::{Context as _, Result};
-use editor::Editor;
+use editor::{Editor, MultiBuffer};
 use gpui::{Action, App, AsyncWindowContext, Entity, EntityId, Focusable as _, WeakEntity, Window};
 use workspace::{SaveIntent, Workspace, pane::CloseActiveItem};
 
 /// An edit Tessera performs on a pane editor with its own model.
-pub(crate) type ModelEdit = dyn Fn(&Entity<Editor>, &mut Window, &mut App);
+pub(crate) type ModelEdit = dyn Fn(&Entity<Editor>, &mut Window, &mut App) -> Result<()>;
 
 pub(crate) enum Step {
     /// An editor action, run on the active pane editor.
@@ -56,25 +56,98 @@ pub(crate) async fn play(
     workspace: WeakEntity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let mut touched: Vec<Entity<Editor>> = Vec::new();
-    let result = run(steps, &workspace, &mut touched, cx).await;
-    cx.update(|_, cx| {
-        for editor in &touched {
-            editor.update(cx, |editor, cx| {
-                editor.end_transaction_at(Instant::now(), cx);
-                editor
-                    .buffer()
-                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
-            });
-        }
-    })?;
+    let mut undo = UndoSteps {
+        open: Vec::new(),
+        cx: cx.clone(),
+    };
+    let result = run(steps, &workspace, &mut undo, cx).await;
+    cx.update(|_, cx| undo.close_all(cx))?;
     result
+}
+
+/// The macro's open undo step in each document, one per buffer: views of one document share
+/// their buffer (`editor/src/editor.rs:1904`), and Zed counts nested transactions per buffer
+/// (`text/src/text.rs:244`). Each is opened and closed through the editor that opened it, which
+/// keeps Zed's selection history for the step. Dropping this closes every step still open, so an
+/// error or an unwind leaves no document inside a transaction.
+struct UndoSteps {
+    /// Each buffer with an open step, and the editor that opened it.
+    open: Vec<(Entity<MultiBuffer>, Entity<Editor>)>,
+    cx: AsyncWindowContext,
+}
+
+impl UndoSteps {
+    fn opener(&self, editor: &Entity<Editor>, cx: &App) -> Option<Entity<Editor>> {
+        let buffer = editor.read(cx).buffer();
+        self.open
+            .iter()
+            .find(|(open, _)| open == buffer)
+            .map(|(_, opener)| opener.clone())
+    }
+
+    /// Opens `editor`'s document's step unless it is open, finalizing the history before it so
+    /// typing before the macro does not join it.
+    fn open(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+        if self.opener(editor, cx).is_some() {
+            return;
+        }
+        begin(editor, window, cx);
+        self.open
+            .push((editor.read(cx).buffer().clone(), editor.clone()));
+    }
+
+    /// Closes `editor`'s document's step for a step that needs none open (Undo, Redo); the
+    /// editor that opened it, to reopen it with [`begin`] afterwards.
+    fn suspend(&self, editor: &Entity<Editor>, cx: &mut App) -> Option<Entity<Editor>> {
+        let opener = self.opener(editor, cx)?;
+        end(&opener, cx);
+        Some(opener)
+    }
+
+    fn close_all(&mut self, cx: &mut App) {
+        for (_, opener) in self.open.drain(..) {
+            end(&opener, cx);
+        }
+    }
+}
+
+impl Drop for UndoSteps {
+    fn drop(&mut self) {
+        if self.open.is_empty() {
+            return;
+        }
+        let open = std::mem::take(&mut self.open);
+        // Fails only when the app is gone, and its documents with it.
+        let _ = self.cx.update(|_, cx| {
+            for (_, opener) in open {
+                end(&opener, cx);
+            }
+        });
+    }
+}
+
+fn begin(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        editor
+            .buffer()
+            .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+        editor.start_transaction_at(Instant::now(), window, cx);
+    });
+}
+
+fn end(editor: &Entity<Editor>, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        editor.end_transaction_at(Instant::now(), cx);
+        editor
+            .buffer()
+            .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+    });
 }
 
 async fn run(
     steps: Vec<Step>,
     workspace: &WeakEntity<Workspace>,
-    touched: &mut Vec<Entity<Editor>>,
+    undo: &mut UndoSteps,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let mut steps = steps.into_iter().peekable();
@@ -84,7 +157,7 @@ async fn run(
     loop {
         // The steps up to the next file command run back to back in one update, as Notepad++'s
         // loop does: no frame is drawn between them unless playback draws one.
-        cx.update(|window, cx| -> Result<()> {
+        let yielded = cx.update(|window, cx| -> Result<bool> {
             while let Some(step) = steps.next_if(|step| {
                 matches!(
                     step,
@@ -101,18 +174,10 @@ async fn run(
                             window.draw(cx).clear(cx);
                             drawn_for = Some(editor.entity_id());
                         }
-                        if !touched.contains(&editor) {
-                            editor.update(cx, |editor, cx| {
-                                editor
-                                    .buffer()
-                                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
-                                editor.start_transaction_at(Instant::now(), window, cx);
-                            });
-                            touched.push(editor.clone());
-                        }
+                        undo.open(&editor, window, cx);
                         let action = match step {
                             Step::Model(edit) => {
-                                edit(&editor, window, cx);
+                                edit(&editor, window, cx)?;
                                 continue;
                             }
                             Step::Editor(action) | Step::FromCaret(action) => action,
@@ -123,14 +188,11 @@ async fn run(
                         // the macro's undo group does (`S/Document.cxx:1605-1616`); the steps
                         // after it open a new one, which the final Undo reverts.
                         let history = matches!(action.name(), "editor::Undo" | "editor::Redo");
-                        if history {
-                            editor.update(cx, |editor, cx| {
-                                editor.end_transaction_at(Instant::now(), cx);
-                                editor
-                                    .buffer()
-                                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
-                            });
-                        }
+                        let suspended = if history {
+                            undo.suspend(&editor, cx)
+                        } else {
+                            None
+                        };
                         if from_caret {
                             editor.update(cx, |editor, cx| {
                                 editor.change_selections(Default::default(), window, cx, |s| {
@@ -143,13 +205,8 @@ async fn run(
                         editor
                             .focus_handle(cx)
                             .dispatch_action(action.as_ref(), window, cx);
-                        if history {
-                            editor.update(cx, |editor, cx| {
-                                editor
-                                    .buffer()
-                                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
-                                editor.start_transaction_at(Instant::now(), window, cx);
-                            });
+                        if let Some(opener) = suspended {
+                            begin(&opener, window, cx);
                         }
                     }
                     Step::Workspace(action) => {
@@ -158,13 +215,19 @@ async fn run(
                         pane.focus_handle(cx)
                             .dispatch_action(action.as_ref(), window, cx);
                         drawn_for = None;
+                        // Focus, and the workspace's active pane with it, moves when this update's
+                        // effects flush, so the next step starts a new update.
+                        return Ok(true);
                     }
                     // `next_if` let only the kinds above through.
                     Step::Save | Step::Close | Step::New => {}
                 }
             }
-            Ok(())
+            Ok(false)
         })??;
+        if yielded {
+            continue;
+        }
         let task = match steps.next() {
             None => return Ok(()),
             Some(Step::Save) => cx.update(|window, cx| {
@@ -393,5 +456,76 @@ mod tests {
         );
         assert_eq!(undo(cx), "a", "the macro is one step");
         assert_eq!(undo(cx), "", "the typing before the macro is its own step");
+    }
+
+    /// Two views of one document share its buffer (`editor/src/editor.rs:1904`): typing in both
+    /// and then Undo opens one transaction for the buffer, so Undo finds none open
+    /// (`text/src/text.rs:399`) and reverts both views' typing, and one Undo after the macro
+    /// reverts what followed.
+    #[gpui::test]
+    async fn clones_share_one_undo_step(cx: &mut TestAppContext) {
+        let (window, workspace, first) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_input("xy");
+        cx.dispatch_action(workspace::pane::SplitRight::default());
+        cx.run_until_parked();
+        let clone = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx).expect("clone"));
+        assert_ne!(clone.entity_id(), first.entity_id());
+        // The first view's caret goes to the start; the clone's stays at the end.
+        first.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([editor::MultiBufferOffset(0)..editor::MultiBufferOffset(0)])
+            })
+        });
+        run(
+            vec![
+                input("a"),
+                Step::Workspace(Box::new(workspace::ActivatePreviousPane)),
+                input("b"),
+            ],
+            &workspace,
+            cx,
+        )
+        .expect("plays");
+        assert_eq!(text(&first, cx), "bxya", "each view took its insert");
+        run(
+            vec![
+                input("c"),
+                Step::Workspace(Box::new(workspace::ActivateNextPane)),
+                input("d"),
+                Step::Editor(Box::new(Undo)),
+                input("e"),
+            ],
+            &workspace,
+            cx,
+        )
+        .expect("plays");
+        assert_eq!(text(&first, cx), "bxyae");
+        cx.update(|window, cx| first.focus_handle(cx).dispatch_action(&Undo, window, cx));
+        cx.run_until_parked();
+        assert_eq!(text(&first, cx), "bxya");
+    }
+
+    /// A step that fails stops the macro, and the transactions it opened are closed: the document
+    /// takes edits again and one Undo reverts the macro's.
+    #[gpui::test]
+    async fn an_error_mid_macro_closes_the_undo_step(cx: &mut TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let failed = run(
+            vec![
+                input("a"),
+                Step::Model(Box::new(|_, _, _| Err(anyhow::anyhow!("forced")))),
+                input("b"),
+            ],
+            &workspace,
+            cx,
+        );
+        assert!(failed.is_err());
+        assert_eq!(text(&editor, cx), "a");
+        // Undo asserts that no transaction is open (`text/src/text.rs:374`).
+        cx.dispatch_action(Undo);
+        cx.run_until_parked();
+        assert_eq!(text(&editor, cx), "");
     }
 }
