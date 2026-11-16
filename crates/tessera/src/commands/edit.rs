@@ -1,11 +1,36 @@
 //! Tessera's handlers for the Edit menu commands no Zed action performs
 //! (docs/specs/command-wave/map.md, SMALL rows). Each cites its `NppCommands.cpp` line at v8.9.9.
+//!
+//! A text command reads the active document into a [`Doc`] (Zed's buffers hold LF line ends, so
+//! a line is a run between `\n`s), computes Notepad++'s result as a [`Change`], and applies it in
+//! one transaction, so one Undo reverts it as Notepad++'s `SCI_BEGINUNDOACTION` group does.
 
-use gpui::{Context, Window};
+use std::ops::Range;
+
+use editor::{Editor, MultiBufferOffset};
+use gpui::{Context, Entity, Window};
+use language::language_settings::LanguageSettings;
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[];
+pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_EDIT_INS_TAB",
+    "IDM_EDIT_JOIN_LINES",
+    "IDM_EDIT_BLANKLINEABOVECURRENT",
+    "IDM_EDIT_BLANKLINEBELOWCURRENT",
+    "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+    "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+    "IDM_EDIT_REMOVEEMPTYLINES",
+    "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
+    "IDM_EDIT_SORTLINES_REVERSE_ORDER",
+    "IDM_EDIT_SORTLINES_RANDOMLY",
+    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING",
+    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
+    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
+    "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
+    "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+];
 
 pub(crate) fn run(
     name: &str,
@@ -13,5 +38,781 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let _ = (name, workspace, window, cx);
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    let Some(doc) = Doc::read(&editor, cx) else {
+        return;
+    };
+    if let Some(change) = text_change(name, &doc) {
+        apply(&editor, change, window, cx);
+    }
+}
+
+/// The active document as a text command sees it.
+struct Doc {
+    text: String,
+    /// Each selection as (anchor, caret) byte offsets, in document order.
+    sels: Vec<(usize, usize)>,
+    /// The main selection (Zed's newest), the one `SCI_GETSELECTIONSTART` reads.
+    main: usize,
+    /// The start offset of each line.
+    starts: Vec<usize>,
+    /// Zed's tab width for the buffer, Notepad++'s `SCI_GETTABWIDTH`.
+    tab: usize,
+    /// Zed's `hard_tabs`, Notepad++'s `SCI_GETUSETABS`.
+    hard_tabs: bool,
+}
+
+/// A command's edits, in the document's offsets, and the selections afterwards, in the new text's
+/// offsets, when Notepad++ sets them.
+#[derive(Default)]
+struct Change {
+    edits: Vec<(Range<usize>, String)>,
+    sels: Option<Vec<(usize, usize)>>,
+}
+
+impl Doc {
+    fn new(text: String, sels: Vec<(usize, usize)>, main: usize, tab: usize) -> Self {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Self {
+            text,
+            sels,
+            main,
+            starts,
+            tab: tab.max(1),
+            hard_tabs: false,
+        }
+    }
+
+    fn read(editor: &Entity<Editor>, cx: &mut Context<Workspace>) -> Option<Self> {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton()?;
+            let settings = LanguageSettings::for_buffer(buffer.read(cx), cx);
+            let text = buffer.read(cx).text();
+            let snapshot = editor.display_snapshot(cx);
+            let newest = editor.selections.newest_anchor().id;
+            let all = editor.selections.all::<MultiBufferOffset>(&snapshot);
+            let main = all.iter().position(|s| s.id == newest).unwrap_or(0);
+            let sels = all
+                .iter()
+                .map(|s| {
+                    let (start, end) = (s.start.0, s.end.0);
+                    if s.reversed {
+                        (end, start)
+                    } else {
+                        (start, end)
+                    }
+                })
+                .collect();
+            let mut doc = Self::new(text, sels, main, settings.tab_size.get() as usize);
+            doc.hard_tabs = settings.hard_tabs;
+            Some(doc)
+        })
+    }
+
+    fn main(&self) -> (usize, usize) {
+        self.sels[self.main]
+    }
+
+    /// `SCI_GETSELECTIONSTART` and `SCI_GETSELECTIONEND`.
+    fn main_range(&self) -> (usize, usize) {
+        let (anchor, caret) = self.main();
+        (anchor.min(caret), anchor.max(caret))
+    }
+
+    fn last_line(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    /// `SCI_LINEFROMPOSITION`.
+    fn line_of(&self, pos: usize) -> usize {
+        self.starts.partition_point(|&start| start <= pos) - 1
+    }
+
+    /// `SCI_POSITIONFROMLINE`.
+    fn start(&self, line: usize) -> usize {
+        self.starts[line]
+    }
+
+    /// `SCI_GETLINEENDPOSITION`: the line's end before its EOL.
+    fn end(&self, line: usize) -> usize {
+        self.starts
+            .get(line + 1)
+            .map_or(self.text.len(), |next| next - 1)
+    }
+
+    fn line(&self, line: usize) -> &str {
+        &self.text[self.start(line)..self.end(line)]
+    }
+
+    /// `ScintillaEditView::getSelectionLinesRange` (ScintillaEditView.cpp:3644) for the main
+    /// selection: a selection ending at a line's start does not take that line.
+    fn selection_lines(&self) -> (usize, usize) {
+        let (start, end) = self.main_range();
+        let (first, mut last) = (self.line_of(start), self.line_of(end));
+        if first != last && self.start(last) == end {
+            last -= 1;
+        }
+        (first, last)
+    }
+}
+
+fn apply(
+    editor: &Entity<Editor>,
+    change: Change,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    editor.update(cx, |editor, cx| {
+        if editor.read_only(cx) {
+            return;
+        }
+        let buffer = editor.buffer().clone();
+        // Notepad++'s undo group is the command alone, never merged with typing around it.
+        buffer.update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+        editor.transact(window, cx, |editor, window, cx| {
+            let edits = change.edits.into_iter().map(|(range, text)| {
+                (
+                    MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                    text,
+                )
+            });
+            editor
+                .buffer()
+                .update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+            if let Some(sels) = change.sels {
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges(
+                        sels.into_iter().map(|(anchor, caret)| {
+                            MultiBufferOffset(anchor)..MultiBufferOffset(caret)
+                        }),
+                    )
+                });
+            }
+        });
+        buffer.update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+    });
+}
+
+fn text_change(name: &str, doc: &Doc) -> Option<Change> {
+    match name {
+        "IDM_EDIT_INS_TAB" => increase_indent(doc),
+        "IDM_EDIT_JOIN_LINES" => join_lines(doc),
+        "IDM_EDIT_BLANKLINEABOVECURRENT" => blank_line(doc, true),
+        "IDM_EDIT_BLANKLINEBELOWCURRENT" => blank_line(doc, false),
+        "IDM_EDIT_REMOVE_ANY_DUP_LINES" => remove_any_duplicates(doc),
+        "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES" => remove_consecutive_duplicates(doc),
+        "IDM_EDIT_REMOVEEMPTYLINES" => remove_empty_lines(doc, false),
+        "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK" => remove_empty_lines(doc, true),
+        _ => sort(name, doc),
+    }
+}
+
+/// The lines Notepad++'s sort and Remove Duplicate Lines act on (NppCommands.cpp:950,
+/// ScintillaEditView.cpp:4823): the main selection's lines, refused for one line; the whole
+/// document with no selection. Also whether there was a selection.
+fn sort_scope(doc: &Doc) -> Option<(usize, usize, bool)> {
+    let (start, end) = doc.main_range();
+    if start == end {
+        return Some((0, doc.last_line(), false));
+    }
+    let (first, last) = doc.selection_lines();
+    (first != last).then_some((first, last, true))
+}
+
+/// `ScintillaEditView::sortLines` (ScintillaEditView.cpp, after `isTextDirectionRTL`): the lines
+/// split at EOLs, `f` applied, joined again. Over the whole document the empty string after a
+/// final EOL is one of the lines, as in Notepad++.
+fn rewrite_lines(
+    doc: &Doc,
+    first: usize,
+    last: usize,
+    f: impl FnOnce(&mut Vec<&str>),
+) -> Option<(Range<usize>, String)> {
+    let entire = last == doc.last_line();
+    let start = doc.start(first);
+    let end = if entire {
+        doc.text.len()
+    } else {
+        doc.start(last + 1)
+    };
+    let text = &doc.text[start..end];
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if !entire {
+        lines.pop();
+    }
+    f(&mut lines);
+    let mut joined = lines.join("\n");
+    if !entire {
+        joined.push('\n');
+    }
+    (joined != text).then_some((start..end, joined))
+}
+
+/// NppCommands.cpp:936–1064: the sorts that need no number parsing or collation.
+fn sort(name: &str, doc: &Doc) -> Option<Change> {
+    let utf16 = |line: &str| line.encode_utf16().collect::<Vec<_>>();
+    // `_wcsicmp` compares lowercased UTF-16 units.
+    let folded = |line: &str| line.to_lowercase().encode_utf16().collect::<Vec<_>>();
+    let length = |line: &str| line.encode_utf16().count();
+    let f: Box<dyn FnOnce(&mut Vec<&str>)> = match name {
+        "IDM_EDIT_SORTLINES_REVERSE_ORDER" => Box::new(|lines| lines.reverse()),
+        "IDM_EDIT_SORTLINES_RANDOMLY" => Box::new(|lines| shuffle(lines)),
+        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING" => {
+            Box::new(move |lines| lines.sort_by_key(|line| utf16(line)))
+        }
+        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING" => {
+            Box::new(move |lines| lines.sort_by_key(|line| std::cmp::Reverse(utf16(line))))
+        }
+        "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING" => {
+            Box::new(move |lines| lines.sort_by_key(|line| folded(line)))
+        }
+        "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING" => {
+            Box::new(move |lines| lines.sort_by_key(|line| std::cmp::Reverse(folded(line))))
+        }
+        "IDM_EDIT_SORTLINES_LENGTH_ASCENDING" => {
+            Box::new(move |lines| lines.sort_by_key(|line| length(line)))
+        }
+        "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => {
+            Box::new(move |lines| lines.sort_by_key(|line| std::cmp::Reverse(length(line))))
+        }
+        _ => return None,
+    };
+    let (first, last, selected) = sort_scope(doc)?;
+    let edit = rewrite_lines(doc, first, last, f)?;
+    // A sort keeps the line count; Notepad++ reselects the sorted lines (NppCommands.cpp:1056).
+    let sels = selected.then(|| (doc.start(first), doc.end(last)));
+    Some(Change {
+        edits: vec![edit],
+        sels: sels.map(|sel| vec![sel]),
+    })
+}
+
+/// `RandomSorter` (Sorters.h:645) with a seed from the standard library's random hasher keys.
+fn shuffle(lines: &mut [&str]) {
+    use std::hash::{BuildHasher, Hasher};
+    let mut state = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+        | 1;
+    for i in (1..lines.len()).rev() {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        lines.swap(i, (state % (i as u64 + 1)) as usize);
+    }
+}
+
+/// `ScintillaEditView::removeAnyDuplicateLines` (ScintillaEditView.cpp:4823): every repeat of an
+/// earlier line goes, the first stays.
+fn remove_any_duplicates(doc: &Doc) -> Option<Change> {
+    let (first, last, _) = sort_scope(doc)?;
+    let edit = rewrite_lines(doc, first, last, |lines| {
+        let mut seen = std::collections::HashSet::new();
+        lines.retain(|line| seen.insert(*line));
+    })?;
+    Some(Change {
+        edits: vec![edit],
+        sels: None,
+    })
+}
+
+/// `Notepad_plus::removeDuplicateLines` (Notepad_plus.cpp:1821): a line equal to the one before
+/// it goes. It compares lines with their EOLs, so an empty last line is never a repeat.
+fn remove_consecutive_duplicates(doc: &Doc) -> Option<Change> {
+    let (anchor, caret) = doc.main();
+    let (first, last) = if anchor == caret {
+        (0, doc.last_line())
+    } else {
+        let (start, end) = doc.main_range();
+        let mut last = doc.line_of(end);
+        if end == doc.start(last) {
+            last = last.saturating_sub(1);
+        }
+        (doc.line_of(start), last)
+    };
+    if first >= last {
+        return None;
+    }
+    let edit = rewrite_lines(doc, first, last, |lines| {
+        let count = lines.len();
+        let mut kept: Vec<&str> = Vec::with_capacity(count);
+        for (i, line) in lines.iter().enumerate() {
+            let empty_last = i + 1 == count && line.is_empty();
+            if kept.last() != Some(line) || empty_last {
+                kept.push(line);
+            }
+        }
+        *lines = kept;
+    })?;
+    Some(Change {
+        edits: vec![edit],
+        sels: None,
+    })
+}
+
+/// `Notepad_plus::removeEmptyLine` (Notepad_plus.cpp:1781): `^[\r\n]+` (or, with blanks,
+/// `^(?>[\t ]*[\r\n]+)+`) replaced by nothing, then an empty last line takes the EOL before it.
+/// The selection's lines, or the whole document with no selection.
+fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
+    let (start, end) = doc.main_range();
+    let (first, last) = if start == end {
+        (0, doc.last_line())
+    } else {
+        doc.selection_lines()
+    };
+    let empty = |line: &str| {
+        if with_blanks {
+            line.chars().all(|c| c == ' ' || c == '\t')
+        } else {
+            line.is_empty()
+        }
+    };
+    let edit = rewrite_lines(doc, first, last, |lines| lines.retain(|line| !empty(line)))?;
+    // `rewrite_lines` adds the range's final EOL back outside the document's last line; a dropped
+    // last line leaves the line before it without one, as Notepad++'s second search does.
+    Some(Change {
+        edits: vec![edit],
+        sels: None,
+    })
+}
+
+/// IDM_EDIT_JOIN_LINES (NppCommands.cpp:2135): `SCI_LINESJOIN` over the selection's lines.
+fn join_lines(doc: &Doc) -> Option<Change> {
+    let (first, last) = doc.selection_lines();
+    if first == last {
+        return None;
+    }
+    let (start, end) = (doc.start(first), doc.end(last));
+    let joined = lines_join(&doc.text[start..end], None);
+    let new_end = start + joined.len();
+    Some(Change {
+        edits: vec![(start..end, joined)],
+        sels: Some(vec![(start, new_end)]),
+    })
+}
+
+/// `Editor::LinesJoin` (scintilla/src/Editor.cxx:1778): each EOL goes, and a space takes its
+/// place unless the character before it is one. `before` is the character ahead of `text`.
+fn lines_join(text: &str, before: Option<char>) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' {
+            if out.chars().next_back().or(before) != Some(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `insertNewLineAboveCurrentLine` and `insertNewLineBelowCurrentLine`
+/// (ScintillaEditView.cpp:4453, 4472): an EOL above or below the caret's line, and a lone caret at
+/// the start of the new line.
+fn blank_line(doc: &Doc, above: bool) -> Option<Change> {
+    let line = doc.line_of(doc.main().1);
+    let (at, caret) = if above {
+        let start = doc.start(line);
+        (start.saturating_sub(1), start)
+    } else if line == doc.last_line() {
+        (doc.text.len(), doc.text.len() + 1)
+    } else {
+        (doc.start(line + 1), doc.start(line + 1))
+    };
+    Some(Change {
+        edits: vec![(at..at, "\n".into())],
+        sels: Some(vec![(caret, caret)]),
+    })
+}
+
+/// The columns a line's leading blanks take (`Document::GetLineIndentation`), and their bytes.
+fn indentation(line: &str, tab: usize) -> (usize, usize) {
+    let mut columns = 0;
+    for (i, c) in line.char_indices() {
+        match c {
+            ' ' => columns += 1,
+            '\t' => columns = (columns / tab + 1) * tab,
+            _ => return (columns, i),
+        }
+    }
+    (columns, line.len())
+}
+
+/// `CreateIndentation` (scintilla/src/Document.cxx): tabs first when the buffer uses them.
+fn create_indentation(columns: usize, doc: &Doc) -> String {
+    if doc.hard_tabs {
+        "\t".repeat(columns / doc.tab) + &" ".repeat(columns % doc.tab)
+    } else {
+        " ".repeat(columns)
+    }
+}
+
+/// Moves `pos` across `edits` (sorted, in the old text's offsets) into the new text's offsets.
+fn map_pos(edits: &[(Range<usize>, String)], pos: usize) -> usize {
+    let mut delta = 0isize;
+    for (range, text) in edits {
+        if range.end <= pos && range.start < pos {
+            delta += text.len() as isize - range.len() as isize;
+        } else if range.start < pos {
+            return (range.start as isize + delta) as usize + (pos - range.start).min(text.len());
+        }
+    }
+    (pos as isize + delta) as usize
+}
+
+/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062): one caret or a one-line selection takes one tab width
+/// more indentation (`setLineIndent`, ScintillaEditView.cpp:3482, the selection moving with the
+/// text); otherwise `SCI_TAB` (`Editor::Indent`, scintilla/src/Editor.cxx:4197) indents each
+/// selection's non-empty lines, and a one-line selection among several is replaced by a tab stop.
+fn increase_indent(doc: &Doc) -> Option<Change> {
+    let tab = doc.tab;
+    let set_indent = |line: usize, columns: usize| {
+        let (_, bytes) = indentation(doc.line(line), tab);
+        let start = doc.start(line);
+        (start..start + bytes, create_indentation(columns, doc))
+    };
+    let (anchor, caret) = doc.main();
+    let one_line = doc.line_of(anchor) == doc.line_of(caret);
+    if doc.sels.len() == 1 && one_line {
+        let line = doc.line_of(caret);
+        let (columns, _) = indentation(doc.line(line), tab);
+        let edit = set_indent(line, columns + tab);
+        let before = edit.0.end;
+        let grow = edit.1.len() as isize - edit.0.len() as isize;
+        let shift = |pos: usize| {
+            if pos >= before {
+                (pos as isize + grow) as usize
+            } else {
+                pos
+            }
+        };
+        return Some(Change {
+            sels: Some(vec![(shift(anchor), shift(caret))]),
+            edits: vec![edit],
+        });
+    }
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut lines_done = std::collections::HashSet::new();
+    // Each selection's result in the old text's offsets: (anchor, caret), or a caret `len` bytes
+    // after an edit's start.
+    enum Result {
+        Range(usize, usize),
+        After(usize, usize),
+    }
+    let mut results = Vec::new();
+    for &(anchor, caret) in &doc.sels {
+        let (anchor_line, caret_line) = (doc.line_of(anchor), doc.line_of(caret));
+        if anchor_line == caret_line {
+            let (start, end) = (anchor.min(caret), anchor.max(caret));
+            let (columns, bytes) = indentation(doc.line(caret_line), tab);
+            let column = doc.text[doc.start(caret_line)..start].chars().count();
+            if column <= columns && end <= doc.start(caret_line) + bytes {
+                let step = columns + tab - columns % tab;
+                let (range, text) = set_indent(caret_line, step);
+                results.push(Result::After(range.start, text.len()));
+                edits.push((range, text));
+            } else {
+                let spaces = if doc.hard_tabs {
+                    "\t".to_string()
+                } else {
+                    " ".repeat(tab - column % tab)
+                };
+                results.push(Result::After(start, spaces.len()));
+                edits.push((start..end, spaces));
+            }
+            continue;
+        }
+        let top = anchor_line.min(caret_line);
+        let mut bottom = anchor_line.max(caret_line);
+        if doc.start(bottom) == anchor || doc.start(bottom) == caret {
+            bottom -= 1;
+        }
+        for line in top..=bottom {
+            if !doc.line(line).is_empty() && lines_done.insert(line) {
+                let (columns, _) = indentation(doc.line(line), tab);
+                edits.push(set_indent(line, columns + tab));
+            }
+        }
+        let start_of = |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
+        let (new_caret, new_anchor) = if anchor_line < caret_line {
+            let caret_on_line = caret - doc.start(caret_line);
+            let caret_to = if caret_on_line == 0 {
+                caret_line
+            } else {
+                caret_line + 1
+            };
+            (start_of(caret_to), start_of(anchor_line))
+        } else {
+            let anchor_on_line = anchor - doc.start(anchor_line);
+            let anchor_to = if anchor_on_line == 0 {
+                anchor_line
+            } else {
+                anchor_line + 1
+            };
+            (start_of(caret_line), start_of(anchor_to))
+        };
+        results.push(Result::Range(new_anchor, new_caret));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    let sels = results
+        .into_iter()
+        .map(|result| match result {
+            Result::Range(anchor, caret) => (map_pos(&edits, anchor), map_pos(&edits, caret)),
+            Result::After(start, len) => {
+                let at = map_pos(&edits, start) + len;
+                (at, at)
+            }
+        })
+        .collect();
+    Some(Change {
+        edits,
+        sels: Some(sels),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::{Editor, MultiBufferOffset};
+    use gpui::{Entity, Focusable as _, VisualTestContext};
+    use workspace::{MultiWorkspace, NewFile, Workspace};
+
+    /// A workspace window set up as `main` sets Tessera up, holding one untitled editor.
+    pub(super) async fn editor_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Editor>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an untitled editor");
+        (window, workspace, editor)
+    }
+
+    /// Sets the editor's text and selections from `marked` (`ˇ` a caret, `«…ˇ»` a selection).
+    pub(super) fn set_marked(editor: &Entity<Editor>, marked: &str, cx: &mut VisualTestContext) {
+        let (text, ranges) = util::test::marked_text_ranges(marked, true);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges(
+                    ranges
+                        .into_iter()
+                        .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end)),
+                )
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The editor's text with its selections marked, as `set_marked` reads them.
+    pub(super) fn marked(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+        editor.update(cx, |editor, cx| {
+            let text = editor.text(cx);
+            let snapshot = editor.display_snapshot(cx);
+            let ranges: Vec<_> = editor
+                .selections
+                .all::<MultiBufferOffset>(&snapshot)
+                .into_iter()
+                .map(|s| {
+                    if s.reversed {
+                        s.end.0..s.start.0
+                    } else {
+                        s.start.0..s.end.0
+                    }
+                })
+                .collect();
+            util::test::generate_marked_text(&text, &ranges, true)
+        })
+    }
+
+    /// Sends `idm` as the menu does: through `commands::run`, which only modules' lists reach.
+    pub(super) fn send(idm: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let performed = workspace.update_in(cx, |workspace, window, cx| {
+            crate::commands::run(idm, workspace, window, cx)
+        });
+        assert!(performed, "{idm} is not performed");
+        cx.run_until_parked();
+    }
+
+    fn undo(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx);
+            editor.text(cx)
+        })
+    }
+
+    /// Runs each (IDM, before, after) case. An `after` with markers is compared with the
+    /// selections too; one without, as text only. One Undo restores the text before.
+    pub(super) async fn check(cases: &[(&str, &str, &str)], cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (idm, before, after) in cases {
+            set_marked(&editor, before, cx);
+            editor.update(cx, |editor, cx| {
+                editor
+                    .buffer()
+                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx))
+            });
+            send(idm, &workspace, cx);
+            let result = marked(&editor, cx);
+            if after.contains(['ˇ', '«', '»']) {
+                assert_eq!(result, *after, "{idm} on {before:?}");
+            } else {
+                let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+                assert_eq!(text, *after, "{idm} on {before:?}");
+            }
+            let (unmarked, _) = util::test::marked_text_ranges(before, true);
+            if unmarked != *after.replace(['ˇ', '«', '»'], "") {
+                assert_eq!(
+                    undo(&editor, cx),
+                    unmarked,
+                    "one Undo reverts {idm} on {before:?}"
+                );
+            }
+        }
+    }
+
+    /// Line operations, each "after" written from the cited Notepad++ code. With no selection the
+    /// whole document is the scope; a one-line selection is refused (NppCommands.cpp:950).
+    const LINE_CASES: &[(&str, &str, &str)] = &[
+        // Sorters.h: LexicographicSorter compares UTF-16 strings, uppercase before lowercase.
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "cˇ\nB\na",
+            "B\na\nc",
+        ),
+        // Over the whole document the empty line after the final EOL is sorted too (sortLines).
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "bˇ\na\n",
+            "\na\nb",
+        ),
+        // A selection sorts its lines and is put back over them (NppCommands.cpp:1056).
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "z\n«c\nbˇ»\na",
+            "z\n«b\ncˇ»\na",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "«bˇ»\na",
+            "«bˇ»\na",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING",
+            "aˇ\nc\nb",
+            "c\nb\na",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
+            "cˇ\nB\na",
+            "a\nB\nc",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
+            "aˇ\nB\nc",
+            "c\nB\na",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
+            "cccˇ\na\nbb",
+            "a\nbb\nccc",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+            "aˇ\nccc\nbb",
+            "ccc\nbb\na",
+        ),
+        ("IDM_EDIT_SORTLINES_REVERSE_ORDER", "aˇ\nb\nc", "c\nb\na"),
+        // removeAnyDuplicateLines: later repeats go; the trailing empty line is a line.
+        ("IDM_EDIT_REMOVE_ANY_DUP_LINES", "aˇ\nb\na\nb\nc", "a\nb\nc"),
+        ("IDM_EDIT_REMOVE_ANY_DUP_LINES", "aˇ\n\na\n", "a\n"),
+        ("IDM_EDIT_REMOVE_ANY_DUP_LINES", "«aˇ»\na", "«aˇ»\na"),
+        // removeDuplicateLines: only a line equal to the one above it goes.
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "aˇ\na\nb\na\na",
+            "a\nb\na",
+        ),
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "aˇ\n\n\nb",
+            "a\n\nb",
+        ),
+        // An empty last line has no EOL, so it never equals the line above.
+        ("IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES", "aˇ\n\n", "a\n\n"),
+        // removeEmptyLine: `^[\r\n]+` goes, then an empty last line takes its EOL.
+        ("IDM_EDIT_REMOVEEMPTYLINES", "aˇ\n\n\nb\n", "a\nb"),
+        ("IDM_EDIT_REMOVEEMPTYLINES", "ˇ\n\na", "a"),
+        ("IDM_EDIT_REMOVEEMPTYLINES", "aˇ\n  \n\nb", "a\n  \nb"),
+        (
+            "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
+            "aˇ\n  \n\t\nb\n \t",
+            "a\nb",
+        ),
+        // SCI_LINESJOIN: an EOL becomes a space unless a space precedes it; indentation stays.
+        ("IDM_EDIT_JOIN_LINES", "«a\nb\ncˇ»", "«a b cˇ»"),
+        ("IDM_EDIT_JOIN_LINES", "«a \n  bˇ»", "«a   bˇ»"),
+        ("IDM_EDIT_JOIN_LINES", "aˇ\nb", "aˇ\nb"),
+        // insertNewLineAboveCurrentLine / BelowCurrentLine: a bare EOL, the caret on it.
+        ("IDM_EDIT_BLANKLINEABOVECURRENT", "a\nbˇc", "a\nˇ\nbc"),
+        ("IDM_EDIT_BLANKLINEABOVECURRENT", "aˇb", "ˇ\nab"),
+        ("IDM_EDIT_BLANKLINEBELOWCURRENT", "aˇb\nc", "ab\nˇ\nc"),
+        ("IDM_EDIT_BLANKLINEBELOWCURRENT", "a\nbˇ", "a\nb\nˇ"),
+        // NppCommands.cpp:2062: a caret's line takes one tab width (4, Tessera's) and the caret
+        // moves with the text; a multi-line selection takes SCI_TAB, which skips empty lines
+        // and a last line selected only at its start (Editor::Indent).
+        ("IDM_EDIT_INS_TAB", "abˇc", "    abˇc"),
+        ("IDM_EDIT_INS_TAB", "  «abˇ»", "      «abˇ»"),
+        ("IDM_EDIT_INS_TAB", "«a\n\nbˇ»", "«    a\n\n    bˇ»"),
+        ("IDM_EDIT_INS_TAB", "«a\nˇ»b", "«    a\nˇ»b"),
+    ];
+
+    #[gpui::test]
+    async fn line_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
+        check(LINE_CASES, cx).await;
+    }
+
+    /// RandomSorter (Sorters.h:645) shuffles: the lines are the same ones, and one Undo
+    /// restores their order.
+    #[gpui::test]
+    async fn randomize_line_order_keeps_the_lines(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let before: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        let before = before.trim_end().to_string();
+        set_marked(&editor, &format!("ˇ{before}"), cx);
+        send("IDM_EDIT_SORTLINES_RANDOMLY", &workspace, cx);
+        let after = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_ne!(after, before, "40 lines kept their order");
+        let mut sorted: Vec<_> = after.split('\n').collect();
+        sorted.sort();
+        let mut expected: Vec<_> = before.split('\n').collect();
+        expected.sort();
+        assert_eq!(sorted, expected);
+        assert_eq!(undo(&editor, cx), before);
+    }
 }
