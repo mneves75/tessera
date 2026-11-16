@@ -1,0 +1,511 @@
+//! Notepad++'s Lexilla 5.5.5 (`upstream/lexilla`, the copy Notepad++ v8.9.9 ships, with its own
+//! `LexUser` and `LexSearchResult`), compiled unchanged, behind a safe API.
+//!
+//! A [`Document`] is one Lexilla lexer bound to one text, held in upstream's test
+//! `IDocument` (`test/TestDocument.cxx`) extended with edits (`src/bridge.cxx`). It keeps a style
+//! byte per text byte, a state and a fold level per line, and Scintilla's end-styled mark, so
+//! restyling after an edit starts where Scintilla's would.
+//!
+//! This crate answers only what Lexilla answers. Which lexer, keywords and properties a Notepad++
+//! language uses, and what a style looks like, belong to `npp_core`.
+
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::fmt;
+use std::ops::Range;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+/// The bridge's `TesseraLexilla`: a lexer and its document, opaque to Rust.
+#[repr(C)]
+struct Handle {
+    _private: [u8; 0],
+}
+
+/// Scintilla's `Sci_Position` (`ptrdiff_t`, Sci_Position.h).
+type SciPosition = isize;
+
+unsafe extern "C" {
+    fn tl_last_error() -> *const c_char;
+    fn tl_lexer_count(count: *mut c_int) -> c_int;
+    fn tl_lexer_name(index: c_int, name: *mut c_char, capacity: c_int) -> c_int;
+    fn tl_new(
+        lexer: *const c_char,
+        text: *const c_char,
+        len: usize,
+        out: *mut *mut Handle,
+    ) -> c_int;
+    fn tl_free(handle: *mut Handle);
+    fn tl_property_set(
+        handle: *mut Handle,
+        key: *const c_char,
+        value: *const c_char,
+        invalid: *mut SciPosition,
+    ) -> c_int;
+    fn tl_word_list_set(
+        handle: *mut Handle,
+        list: c_int,
+        words: *const c_char,
+        invalid: *mut SciPosition,
+    ) -> c_int;
+    fn tl_sub_style_bases(
+        handle: *mut Handle,
+        bases: *mut u8,
+        capacity: usize,
+        count: *mut usize,
+    ) -> c_int;
+    fn tl_allocate_sub_styles(
+        handle: *mut Handle,
+        base: c_int,
+        count: c_int,
+        first: *mut c_int,
+    ) -> c_int;
+    fn tl_set_identifiers(handle: *mut Handle, style: c_int, identifiers: *const c_char) -> c_int;
+    fn tl_free_sub_styles(handle: *mut Handle) -> c_int;
+    fn tl_invalidate(handle: *mut Handle, position: SciPosition);
+    fn tl_colourise(handle: *mut Handle, start: SciPosition, end: SciPosition) -> c_int;
+    fn tl_edit(
+        handle: *mut Handle,
+        position: SciPosition,
+        delete_len: SciPosition,
+        insertion: *const c_char,
+        insertion_len: usize,
+    ) -> c_int;
+    fn tl_end_styled(handle: *const Handle) -> SciPosition;
+    fn tl_length(handle: *const Handle) -> SciPosition;
+    fn tl_text(handle: *mut Handle) -> *const c_char;
+    fn tl_max_line(handle: *const Handle) -> SciPosition;
+    fn tl_styles(
+        handle: *const Handle,
+        start: SciPosition,
+        len: SciPosition,
+        out: *mut u8,
+    ) -> c_int;
+    fn tl_line_start(handle: *const Handle, line: SciPosition, start: *mut SciPosition) -> c_int;
+    fn tl_line_from_position(
+        handle: *const Handle,
+        position: SciPosition,
+        line: *mut SciPosition,
+    ) -> c_int;
+    fn tl_fold_level(handle: *const Handle, line: SciPosition, level: *mut c_int) -> c_int;
+    fn tl_line_state(handle: *const Handle, line: SciPosition, state: *mut c_int) -> c_int;
+}
+
+/// Why a call into Lexilla did not happen or did not finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// Lexilla's catalogue has no lexer of this name (`CreateLexer`, src/Lexilla.cxx:369).
+    UnknownLexer(String),
+    /// A name, key, value or word list holds a NUL byte, which ends a C string early.
+    InteriorNul,
+    /// A property this crate owns: `@MarkingsStruct` carries a raw pointer
+    /// (LexSearchResult.cxx:116-121), and LexUser's `userDefine.udlName` and
+    /// `userDefine.currentBufferID` key process-wide caches (LexUser.cxx:1282-1293).
+    ReservedProperty(String),
+    /// A position or range past the end of the text.
+    OutOfBounds { position: usize, len: usize },
+    /// A line past the last one.
+    NoSuchLine(usize),
+    /// A lex range boundary that is neither a line start nor the end of the text.
+    NotLineBoundary(usize),
+    /// A C++ exception thrown inside Lexilla or the document, with its `what()`.
+    Lexilla(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::UnknownLexer(name) => write!(f, "Lexilla has no lexer named {name:?}"),
+            Error::InteriorNul => f.write_str("text passed to Lexilla holds a NUL byte"),
+            Error::ReservedProperty(key) => write!(f, "property {key:?} is set by this crate"),
+            Error::OutOfBounds { position, len } => {
+                write!(f, "position {position} is past the text's {len} bytes")
+            }
+            Error::NoSuchLine(line) => write!(f, "line {line} is past the last line"),
+            Error::NotLineBoundary(position) => {
+                write!(
+                    f,
+                    "position {position} is not a line start or the end of the text"
+                )
+            }
+            Error::Lexilla(what) => write!(f, "Lexilla threw: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+const RESERVED_PROPERTIES: [&str; 3] = [
+    "@MarkingsStruct",
+    "userDefine.udlName",
+    "userDefine.currentBufferID",
+];
+
+/// LexUser keeps its keyword cache and nesting state in process-wide `std::map`s
+/// (`udlKeywordsMap`, `nestedMap`, `NI`; LexUser.cxx:174-213) with no lock, so its lexing runs
+/// one document at a time.
+static USER_LEXER: Mutex<()> = Mutex::new(());
+
+/// Unique values for LexUser's cache keys, one pair per document. Notepad++ passes pointer values
+/// cut to `int` (ScintillaEditView.cpp:1185-1189); distinct small integers key the same maps.
+static NEXT_USER_ID: AtomicI32 = AtomicI32::new(1);
+
+fn check(status: c_int) -> Result<(), Error> {
+    if status == 0 {
+        return Ok(());
+    }
+    // SAFETY: `tl_last_error` returns this thread's last error string, NUL-terminated and alive
+    // until the next failing bridge call on this thread; it is copied at once.
+    let what = unsafe { CStr::from_ptr(tl_last_error()) }
+        .to_string_lossy()
+        .into_owned();
+    Err(Error::Lexilla(what))
+}
+
+fn c_string(text: &str) -> Result<CString, Error> {
+    CString::new(text).map_err(|_| Error::InteriorNul)
+}
+
+/// `Sci_Position` from a length already bounded by an allocation, which never exceeds `isize`.
+fn sci(position: usize) -> SciPosition {
+    SciPosition::try_from(position).unwrap_or(SciPosition::MAX)
+}
+
+/// A non-negative `Sci_Position` the document returned.
+fn unsci(position: SciPosition) -> usize {
+    usize::try_from(position).unwrap_or(0)
+}
+
+/// Every lexer name in Lexilla's catalogue, in catalogue order (src/Lexilla.cxx:200-340).
+pub fn lexer_names() -> Result<Vec<String>, Error> {
+    let mut count: c_int = 0;
+    // SAFETY: `count` is a valid out-pointer for the call.
+    check(unsafe { tl_lexer_count(&mut count) })?;
+    let mut names = Vec::new();
+    for index in 0..count {
+        let mut buffer = [0 as c_char; 256];
+        // SAFETY: `buffer` holds `buffer.len()` bytes and `GetLexerName` writes at most that many,
+        // NUL included (src/Lexilla.cxx:355-362); `index` is below the catalogue count.
+        check(unsafe { tl_lexer_name(index, buffer.as_mut_ptr(), buffer.len() as c_int) })?;
+        // SAFETY: the buffer was zeroed and `GetLexerName` leaves it NUL-terminated.
+        let name = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+        names.push(name.to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
+/// One Lexilla lexer bound to one text, with a style byte per text byte.
+///
+/// The text is bytes, as in a Scintilla document. The document reports code page 65001, so lexers
+/// read UTF-8; invalid UTF-8 is lexed as upstream's `TestDocument` reads it (byte by byte, with
+/// a lead byte cut off by the end of the text reported as [`Error::Lexilla`]).
+pub struct Document {
+    handle: NonNull<Handle>,
+    /// LexUser shares process-wide state; its lexing takes [`USER_LEXER`].
+    user: bool,
+}
+
+// SAFETY: the handle is owned by this value alone and its C++ objects have no thread affinity.
+// The only state shared between documents is LexUser's, and every LexUser lex runs under
+// `USER_LEXER`. `Document` is not `Sync`: `&self` methods read the document through the bridge.
+unsafe impl Send for Document {}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `tl_new` and is freed exactly once, here.
+        unsafe { tl_free(self.handle.as_ptr()) }
+    }
+}
+
+impl Document {
+    /// A document holding `text`, lexed by Lexilla's lexer `lexer` (a catalogue name such as
+    /// `cpp`, `hypertext` or `user`). Nothing is styled until [`Document::colourise`] or
+    /// [`Document::style_to`]; every style starts at 0.
+    pub fn new(lexer: &str, text: &[u8]) -> Result<Self, Error> {
+        let name = c_string(lexer)?;
+        let mut handle: *mut Handle = std::ptr::null_mut();
+        // SAFETY: `name` is NUL-terminated; `text` is valid for `text.len()` bytes and copied by
+        // `TestDocument::Set` during the call; `handle` is a valid out-pointer.
+        let status =
+            unsafe { tl_new(name.as_ptr(), text.as_ptr().cast(), text.len(), &mut handle) };
+        if status == 2 {
+            return Err(Error::UnknownLexer(lexer.to_owned()));
+        }
+        check(status)?;
+        let handle = NonNull::new(handle).ok_or_else(|| Error::Lexilla("no handle".to_owned()))?;
+        let mut document = Document {
+            handle,
+            user: lexer == "user",
+        };
+        if document.user {
+            for key in ["userDefine.udlName", "userDefine.currentBufferID"] {
+                let id = NEXT_USER_ID.fetch_add(1, Ordering::Relaxed);
+                document.property_set(key, &id.to_string())?;
+            }
+        }
+        Ok(document)
+    }
+
+    fn raw(&self) -> *mut Handle {
+        self.handle.as_ptr()
+    }
+
+    pub fn len(&self) -> usize {
+        // SAFETY: the handle is live for `self`'s lifetime.
+        unsci(unsafe { tl_length(self.raw()) })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn text(&self) -> &[u8] {
+        // SAFETY: `BufferPointer` is the document's `std::string` storage, valid for `len()`
+        // bytes until the text changes, which needs `&mut self`.
+        unsafe { std::slice::from_raw_parts(tl_text(self.raw()).cast::<u8>(), self.len()) }
+    }
+
+    /// Scintilla's end-styled mark: every byte before it holds its current style.
+    pub fn end_styled(&self) -> usize {
+        // SAFETY: the handle is live for `self`'s lifetime.
+        unsci(unsafe { tl_end_styled(self.raw()) })
+    }
+
+    fn invalidate(&mut self, position: SciPosition) {
+        if position >= 0 {
+            // SAFETY: the handle is live; the call only lowers the end-styled mark.
+            unsafe { tl_invalidate(self.raw(), position) }
+        }
+    }
+
+    fn property_set(&mut self, key: &str, value: &str) -> Result<Option<usize>, Error> {
+        let key = c_string(key)?;
+        let value = c_string(value)?;
+        let mut invalid: SciPosition = -1;
+        // SAFETY: both strings are NUL-terminated and outlive the call, which copies them.
+        check(unsafe { tl_property_set(self.raw(), key.as_ptr(), value.as_ptr(), &mut invalid) })?;
+        self.invalidate(invalid);
+        Ok((invalid >= 0).then(|| unsci(invalid)))
+    }
+
+    /// `ILexer5::PropertySet`. Returns where restyling must start, or `None` when the value
+    /// changed nothing; the end-styled mark moves back there either way.
+    pub fn set_property(&mut self, key: &str, value: &str) -> Result<Option<usize>, Error> {
+        if RESERVED_PROPERTIES.contains(&key) {
+            return Err(Error::ReservedProperty(key.to_owned()));
+        }
+        self.property_set(key, value)
+    }
+
+    /// `ILexer5::WordListSet` for word list `list` (0-based; LexUser's lists are
+    /// `SCE_USER_KWLIST_*`, SciLexer.h). Returns where restyling must start, `None` when the list
+    /// was already `words`.
+    pub fn set_keywords(&mut self, list: usize, words: &str) -> Result<Option<usize>, Error> {
+        let words = c_string(words)?;
+        let list = c_int::try_from(list).unwrap_or(c_int::MAX);
+        let mut invalid: SciPosition = -1;
+        // SAFETY: `words` is NUL-terminated and outlives the call; Lexilla ignores a list index
+        // it does not have (WordListSet's `n < ...` checks in each lexer).
+        check(unsafe { tl_word_list_set(self.raw(), list, words.as_ptr(), &mut invalid) })?;
+        self.invalidate(invalid);
+        Ok((invalid >= 0).then(|| unsci(invalid)))
+    }
+
+    /// The styles that can take substyles (`ILexer5::GetSubStyleBases`).
+    pub fn substyle_bases(&self) -> Result<Vec<u8>, Error> {
+        let mut bases = [0u8; 256];
+        let mut count = 0usize;
+        // SAFETY: `bases` holds 256 bytes and the bridge copies at most that many.
+        check(unsafe {
+            tl_sub_style_bases(self.raw(), bases.as_mut_ptr(), bases.len(), &mut count)
+        })?;
+        Ok(bases[..count.min(bases.len())].to_vec())
+    }
+
+    /// `ILexer5::AllocateSubStyles`: the first of `count` new substyles of `base`, or `None` when
+    /// the lexer cannot allocate them.
+    pub fn allocate_substyles(&mut self, base: u8, count: u8) -> Result<Option<u8>, Error> {
+        let mut first: c_int = -1;
+        // SAFETY: `first` is a valid out-pointer; Lexilla checks `base` and `count` itself
+        // (SubStyles.h, `Allocate` returns -1 for a style that is not a base).
+        check(unsafe {
+            tl_allocate_sub_styles(
+                self.raw(),
+                c_int::from(base),
+                c_int::from(count),
+                &mut first,
+            )
+        })?;
+        Ok(u8::try_from(first).ok())
+    }
+
+    /// `ILexer5::SetIdentifiers` for substyle `style`. Everything is restyled from the start.
+    pub fn set_identifiers(&mut self, style: u8, identifiers: &str) -> Result<(), Error> {
+        let identifiers = c_string(identifiers)?;
+        // SAFETY: `identifiers` is NUL-terminated and outlives the call; SubStyles ignores a style
+        // outside its allocations (SubStyles.h, `SetIdentifiers`).
+        check(unsafe { tl_set_identifiers(self.raw(), c_int::from(style), identifiers.as_ptr()) })?;
+        self.invalidate(0);
+        Ok(())
+    }
+
+    /// `ILexer5::FreeSubStyles`. Everything is restyled from the start.
+    pub fn free_substyles(&mut self) -> Result<(), Error> {
+        // SAFETY: the handle is live for `self`'s lifetime.
+        check(unsafe { tl_free_sub_styles(self.raw()) })?;
+        self.invalidate(0);
+        Ok(())
+    }
+
+    fn check_position(&self, position: usize) -> Result<(), Error> {
+        let len = self.len();
+        if position > len {
+            return Err(Error::OutOfBounds { position, len });
+        }
+        Ok(())
+    }
+
+    fn check_range(&self, range: &Range<usize>) -> Result<(), Error> {
+        self.check_position(range.end)?;
+        if range.start > range.end {
+            return Err(Error::OutOfBounds {
+                position: range.start,
+                len: range.end,
+            });
+        }
+        Ok(())
+    }
+
+    fn is_line_boundary(&self, position: usize) -> Result<bool, Error> {
+        Ok(position == self.len() || self.line_start(self.line_of(position)?)? == position)
+    }
+
+    /// Lexes and folds exactly `range`, starting from the style of the byte before it, as
+    /// Scintilla's `LexInterface::Colourise` does (Document.cxx:75-101).
+    ///
+    /// Both ends must be line starts or the end of the text, which is where Scintilla's own
+    /// styling starts and stops (`EnsureStyledTo` from a line start, Document.cxx:2656; the view
+    /// to the start of the line after it, `PositionAfterArea`, Editor.cxx:5364-5373). Lexers are
+    /// not written for other ends: LexTOML loops forever on a range that ends inside a closing
+    /// triple quote (LexTOML.cxx:290, since past its end `StyleContext` keeps `ch == chNext`,
+    /// StyleContext.h:84-89).
+    pub fn colourise(&mut self, range: Range<usize>) -> Result<(), Error> {
+        self.check_range(&range)?;
+        for position in [range.start, range.end] {
+            if !self.is_line_boundary(position)? {
+                return Err(Error::NotLineBoundary(position));
+            }
+        }
+        let _user = self
+            .user
+            .then(|| USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner));
+        // SAFETY: `0 <= start <= end <= len` was checked above, which is the range
+        // `TestDocument` and `ILexer5::Lex` accept.
+        check(unsafe { tl_colourise(self.raw(), sci(range.start), sci(range.end)) })
+    }
+
+    /// Styles at least up to `position` the way Scintilla's `Document::EnsureStyledTo` does
+    /// (Document.cxx:2652-2666): nothing when the end-styled mark is already there, otherwise
+    /// from the start of the mark's line through the line holding `position`, up to the next
+    /// line start or the end of the text, as Scintilla's view asks (Editor.cxx:5364-5373).
+    pub fn style_to(&mut self, position: usize) -> Result<(), Error> {
+        self.check_position(position)?;
+        let end_styled = self.end_styled();
+        if position <= end_styled {
+            return Ok(());
+        }
+        let next_line = self.line_of(position)? + 1;
+        let end = if next_line >= self.line_count() {
+            self.len()
+        } else {
+            self.line_start(next_line)?
+        };
+        let start = self.line_start(self.line_of(end_styled)?)?;
+        self.colourise(start..end)
+    }
+
+    /// Replaces `range` with `insertion`. Styles, line states and fold levels before the edit are
+    /// kept, the ones after it move with the text, and the end-styled mark moves back to
+    /// `range.start` (Scintilla's `Document::ModifiedAt`, Document.cxx:1446-1449), or one
+    /// character before it when the deletion reaches the end of the text (Document.cxx:1501-1504).
+    /// The cost is one copy of the text. Callers editing UTF-8 keep the range on character boundaries.
+    pub fn edit(&mut self, range: Range<usize>, insertion: &[u8]) -> Result<(), Error> {
+        self.check_range(&range)?;
+        // SAFETY: the range is inside the text; `insertion` is valid for its length and copied
+        // during the call.
+        check(unsafe {
+            tl_edit(
+                self.raw(),
+                sci(range.start),
+                sci(range.end - range.start),
+                insertion.as_ptr().cast(),
+                insertion.len(),
+            )
+        })
+    }
+
+    /// The style byte of every text byte in `range`.
+    pub fn styles(&self, range: Range<usize>) -> Result<Vec<u8>, Error> {
+        self.check_range(&range)?;
+        let mut styles = vec![0u8; range.end - range.start];
+        // SAFETY: the range is inside the text and `styles` holds exactly its length.
+        check(unsafe {
+            tl_styles(
+                self.raw(),
+                sci(range.start),
+                sci(styles.len()),
+                styles.as_mut_ptr(),
+            )
+        })?;
+        Ok(styles)
+    }
+
+    /// Lines in the text: one more than its line feeds, unless it ends in one
+    /// (`TestDocument::Set`, `MaxLine`).
+    pub fn line_count(&self) -> usize {
+        // SAFETY: the handle is live for `self`'s lifetime.
+        unsci(unsafe { tl_max_line(self.raw()) }) + 1
+    }
+
+    fn check_line(&self, line: usize) -> Result<(), Error> {
+        if line >= self.line_count() {
+            return Err(Error::NoSuchLine(line));
+        }
+        Ok(())
+    }
+
+    pub fn line_start(&self, line: usize) -> Result<usize, Error> {
+        self.check_line(line)?;
+        let mut start: SciPosition = 0;
+        // SAFETY: `line` is a line of the document; `start` is a valid out-pointer.
+        check(unsafe { tl_line_start(self.raw(), sci(line), &mut start) })?;
+        Ok(unsci(start))
+    }
+
+    /// The line holding byte `position` (the last line for the end of the text).
+    pub fn line_of(&self, position: usize) -> Result<usize, Error> {
+        self.check_position(position)?;
+        let mut line: SciPosition = 0;
+        // SAFETY: `position` is inside the text or at its end; `line` is a valid out-pointer.
+        check(unsafe { tl_line_from_position(self.raw(), sci(position), &mut line) })?;
+        Ok(unsci(line))
+    }
+
+    /// The fold level the lexer's folder gave `line` (`SC_FOLDLEVEL*` bits, Scintilla.h).
+    pub fn fold_level(&self, line: usize) -> Result<i32, Error> {
+        self.check_line(line)?;
+        let mut level: c_int = 0;
+        // SAFETY: `line` is a line of the document; `level` is a valid out-pointer.
+        check(unsafe { tl_fold_level(self.raw(), sci(line), &mut level) })?;
+        Ok(level)
+    }
+
+    /// The state the lexer stored for `line` (`IDocument::SetLineState`).
+    pub fn line_state(&self, line: usize) -> Result<i32, Error> {
+        self.check_line(line)?;
+        let mut state: c_int = 0;
+        // SAFETY: `line` is a line of the document; `state` is a valid out-pointer.
+        check(unsafe { tl_line_state(self.raw(), sci(line), &mut state) })?;
+        Ok(state)
+    }
+}
