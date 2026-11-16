@@ -834,8 +834,9 @@ fn after_save(buffer: &Entity<Buffer>, root: &Path, cx: &mut TestAppContext) -> 
 /// ADR 0018: Tessera's writer ends a save as `Worktree::write_file` does (`worktree.rs:1885-1917`).
 /// The same edits are saved once through the writer on `TesseraFs` and once through upstream on a
 /// plain `RealFs`, in a folder worktree, for a path the worktree excludes (`.DS_Store`, which
-/// `refresh_entry` leaves without an entry), in a single-file worktree, and as a Save As; the file
-/// each gives the buffer, the buffer's state and the bytes match.
+/// `refresh_entry` leaves without an entry), in a single-file worktree, as a Save As, and as a Save
+/// As into folders that do not exist yet; the file each gives the buffer, the buffer's state and
+/// the bytes match.
 #[gpui::test]
 async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
     use project::buffer_store::BufferWriter;
@@ -921,6 +922,8 @@ async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
         ("tree/.DS_Store", None),
         ("single.txt", None),
         ("tree/a.txt", Some("b.txt")),
+        // A Save As into a folder that does not exist yet: upstream creates it (`fs.rs:1027`).
+        ("tree/b.txt", Some("new/deeper/c.txt")),
     ] {
         let ours = save(&hooked, &hooked_root, name, save_as, true, cx).await;
         let upstream = save(&raw_project, &raw_root, name, save_as, false, cx).await;

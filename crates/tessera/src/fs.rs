@@ -130,6 +130,16 @@ impl Door {
             }
             _ => {}
         }
+        // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
+        // safe_save then writes the file itself in the folder as it finds it.
+        if let Some(folder) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(folder)
+        {
+            return Err(Refused::Writer(SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: format!("its folder could not be created: {error}"),
+            }));
+        }
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
