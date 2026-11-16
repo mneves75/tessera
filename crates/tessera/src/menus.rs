@@ -745,6 +745,52 @@ mod tests {
         assert_eq!(selected.start.0..selected.end.0, 0..3);
     }
 
+    /// Notepad++'s editing keys, bound with no context through the funnel, act on the focused
+    /// element: in the search bar's query they edit the query, never the document.
+    #[gpui::test]
+    async fn editing_keys_reach_the_focused_search_field(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            search::init(cx);
+            crate::add_search_bars(cx);
+            crate::keymap::load(cx);
+        });
+        let (window, workspace, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("doc", window, cx);
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(zed_actions::buffer_search::Deploy::find());
+        cx.run_until_parked();
+        let bar = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_pane()
+                .read(cx)
+                .toolbar()
+                .read(cx)
+                .item_of_type::<search::BufferSearchBar>()
+                .expect("a search bar")
+        });
+        assert!(bar.read_with(cx, |bar, _| bar.query_editor_focused()));
+        let query = |cx: &mut gpui::VisualTestContext| bar.read_with(cx, |bar, cx| bar.query(cx));
+        let document = |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("cmd-a cmd-c cmd-x");
+        assert_eq!(query(cx), "");
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("abc")
+        );
+        cx.simulate_keystrokes("cmd-v cmd-v");
+        assert_eq!(query(cx), "abcabc");
+        cx.simulate_keystrokes("cmd-z");
+        assert_ne!(query(cx), "abcabc", "cmd-z undid in the query");
+        assert_eq!(document(cx), "doc");
+    }
+
     #[test]
     fn mac_cr_conversion_stays_missing_until_m1() {
         // Zed's buffers keep only LF and CRLF (ADR 0011, E2).

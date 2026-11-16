@@ -21,7 +21,7 @@ pub fn load(cx: &mut App) {
 }
 
 fn base(cx: &App) -> Vec<KeyBinding> {
-    match KeymapFile::load(BASE, cx) {
+    match load_base(cx) {
         KeymapFileLoadResult::Success { key_bindings } => key_bindings,
         // The asset is Tessera's own; a binding it cannot load is a bug the tests catch.
         KeymapFileLoadResult::SomeFailedToLoad {
@@ -36,6 +36,10 @@ fn base(cx: &App) -> Vec<KeyBinding> {
             Vec::new()
         }
     }
+}
+
+fn load_base(cx: &App) -> KeymapFileLoadResult {
+    KeymapFile::load(BASE, cx)
 }
 
 /// Notepad++'s defaults for the commands Tessera performs; a missing command's key stays free, so
@@ -97,8 +101,22 @@ mod tests {
                         .unparse(gpui::OperatingSystem::Mac)
                 })
                 .collect();
+            assert!(
+                matches!(load_base(cx), KeymapFileLoadResult::Success { .. }),
+                "every base binding loads"
+            );
             for key in [
-                "cmd-c", "cmd-v", "cmd-x", "cmd-z", "cmd-a", "cmd-s", "cmd-f", "cmd-w",
+                "cmd-c",
+                "cmd-v",
+                "cmd-x",
+                "cmd-z",
+                "cmd-a",
+                "cmd-s",
+                "cmd-f",
+                "cmd-w",
+                "cmd-q",
+                "cmd-h",
+                "alt-cmd-h",
             ] {
                 assert!(keys.contains(key), "{key} is unbound");
             }
