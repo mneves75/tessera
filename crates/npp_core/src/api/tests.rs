@@ -128,6 +128,64 @@ fn encodings() {
 }
 
 #[test]
+fn encodings_without_a_bom() {
+    // pugixml guesses from the opening bytes (`pugixml.cpp:2064-2117`).
+    let declared = r#"<?xml version="1.0"?><NotepadPlus><AutoComplete><KeyWord name="ça" /></AutoComplete></NotepadPlus>"#;
+    let bare = r#"<NotepadPlus><AutoComplete><KeyWord name="ça" /></AutoComplete></NotepadPlus>"#;
+    let utf16 = |s: &str, be: bool| -> Vec<u8> {
+        s.encode_utf16()
+            .flat_map(|u| if be { u.to_be_bytes() } else { u.to_le_bytes() })
+            .collect()
+    };
+    let utf32 = |s: &str, bom: bool, be: bool| -> Vec<u8> {
+        let chars = bom.then_some('\u{feff}').into_iter().chain(s.chars());
+        chars
+            .flat_map(|c| {
+                if be {
+                    u32::from(c).to_be_bytes()
+                } else {
+                    u32::from(c).to_le_bytes()
+                }
+            })
+            .collect()
+    };
+    let latin1 = |s: &str| -> Vec<u8> {
+        s.chars()
+            .map(|c| u8::try_from(u32::from(c)).expect("latin1"))
+            .collect()
+    };
+    let files = [
+        utf16(declared, false),
+        utf16(declared, true),
+        utf16(bare, false),
+        utf16(bare, true),
+        utf32(declared, false, false),
+        utf32(declared, false, true),
+        utf32(bare, true, false),
+        utf32(bare, true, true),
+        latin1(&declared.replace("1.0\"", "1.0\" encoding=\"ISO-8859-1\"")),
+        latin1(&declared.replace("1.0\"", "1.0\" encoding='Latin1'")),
+    ];
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(
+            parse(file)
+                .map(|api| api.keywords[0].name.clone())
+                .as_deref(),
+            Some("ça"),
+            "file {i}"
+        );
+    }
+    // Any other declared encoding is read as UTF-8, as pugixml does.
+    let cp1252 = latin1(&declared.replace("1.0\"", "1.0\" encoding=\"windows-1252\""));
+    assert_eq!(
+        parse(&cp1252)
+            .map(|api| api.keywords[0].name.clone())
+            .as_deref(),
+        Some("\u{fffd}a")
+    );
+}
+
+#[test]
 fn unusable_files() {
     // pugixml fails on an empty or malformed file, and setLanguage needs a first KeyWord.
     for file in [

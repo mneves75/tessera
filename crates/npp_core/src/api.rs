@@ -189,11 +189,12 @@ fn child<'a, 'input>(
         .find(|n| n.is_element() && n.has_tag_name(name))
 }
 
-/// pugixml's encoding detection, reduced to what an `autoCompletion` file can carry: a UTF-16
-/// BOM, else UTF-8 with or without a BOM; invalid UTF-8 is replaced, as pugixml passes it on.
+/// pugixml's `guess_buffer_encoding` (`pugixml.cpp:2064-2117`): a UTF-32 or UTF-16 BOM or the
+/// zero bytes around an opening `<`, else a declared ISO-8859-1 or Latin1, else UTF-8. A BOM is
+/// dropped. Invalid sequences become U+FFFD, where pugixml passes the bytes on.
 fn decode(bytes: &[u8]) -> String {
     let utf16 = |be: bool| {
-        let units = bytes[2..].as_chunks::<2>().0.iter().map(|&c| {
+        let units = bytes.as_chunks::<2>().0.iter().map(|&c| {
             if be {
                 u16::from_be_bytes(c)
             } else {
@@ -202,14 +203,72 @@ fn decode(bytes: &[u8]) -> String {
         });
         char::decode_utf16(units)
             .map(|c| c.unwrap_or('\u{fffd}'))
-            .collect()
+            .collect::<String>()
     };
-    match bytes {
-        [0xff, 0xfe, ..] => utf16(false),
-        [0xfe, 0xff, ..] => utf16(true),
-        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+    let utf32 = |be: bool| {
+        let units = bytes.as_chunks::<4>().0.iter().map(|&c| {
+            if be {
+                u32::from_be_bytes(c)
+            } else {
+                u32::from_le_bytes(c)
+            }
+        });
+        units
+            .map(|u| char::from_u32(u).unwrap_or('\u{fffd}'))
+            .collect::<String>()
+    };
+    let text = match *bytes {
+        [_, _, _] | [_, _] | [_] | [] => String::from_utf8_lossy(bytes).into_owned(),
+        [0, 0, 0xfe, 0xff, ..] | [0, 0, 0, 0x3c, ..] => utf32(true),
+        [0xff, 0xfe, 0, 0, ..] | [0x3c, 0, 0, 0, ..] => utf32(false),
+        [0xfe, 0xff, ..] | [0, 0x3c, ..] => utf16(true),
+        [0xff, 0xfe, ..] | [0x3c, 0, ..] => utf16(false),
+        _ if declares_latin1(bytes) => bytes.iter().map(|&b| char::from(b)).collect(),
         _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    text.strip_prefix('\u{feff}')
+        .map(str::to_owned)
+        .unwrap_or(text)
+}
+
+/// `parse_declaration_encoding` (`pugixml.cpp:2010-2062`) naming ISO-8859-1 or Latin1, any case.
+fn declares_latin1(bytes: &[u8]) -> bool {
+    let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    if bytes.len() < 6 || !bytes.starts_with(b"<?xml") || !is_space(bytes[5]) {
+        return false;
     }
+    let Some(at) = (6..bytes.len().saturating_sub(1))
+        .take_while(|&i| bytes[i] != b'?')
+        .find(|&i| bytes[i..].starts_with(b"en"))
+    else {
+        return false;
+    };
+    let rest = &bytes[at..];
+    let Some(rest) = rest.strip_prefix(b"encoding") else {
+        return false;
+    };
+    let rest = rest.trim_ascii_start();
+    let Some(rest) = rest.strip_prefix(b"=") else {
+        return false;
+    };
+    let rest = rest.trim_ascii_start();
+    let delimiter = if rest.first() == Some(&b'"') {
+        b'"'
+    } else {
+        b'\''
+    };
+    let Some(rest) = rest.strip_prefix(&[delimiter]) else {
+        return false;
+    };
+    let len = rest
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(b))
+        .count();
+    if rest.get(len) != Some(&delimiter) {
+        return false;
+    }
+    let name = &rest[..len];
+    name.eq_ignore_ascii_case(b"iso-8859-1") || name.eq_ignore_ascii_case(b"latin1")
 }
 
 /// `sortInsensitive` (`AutoCompletion.cpp:288-305`) compares `toupper` of signed `char`s, so
