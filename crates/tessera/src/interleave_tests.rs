@@ -1762,3 +1762,29 @@ async fn create_file_never_empties_a_file_made_meanwhile(cx: &mut TestAppContext
     );
     assert_eq!(std::fs::read(&made).expect("read"), b"made meanwhile");
 }
+
+/// One file open in two windows is two documents. Each one's own save is its own file's save,
+/// so neither is refused because the other holds the file too.
+#[gpui::test]
+async fn one_file_in_two_windows_saves_from_each(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let p = dir.join("p.txt");
+    std::fs::write(&p, b"twin\n").expect("write");
+    let (one, two) = two_windows(vec![p.clone()], vec![p.clone()], cx).await;
+    let (a, b) = (buffer_in(&one, &p, cx), buffer_in(&two, &p, cx));
+    assert_ne!(a.entity_id(), b.entity_id(), "two documents");
+    a.update(cx, |buffer, cx| buffer.edit([(0..0, "A ")], None, cx));
+    project_of(&one, cx)
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A saves");
+    assert_eq!(std::fs::read(&p).expect("read"), b"A twin\n");
+    settle_answering(cx);
+    b.update(cx, |buffer, cx| buffer.edit([(0..0, "B ")], None, cx));
+    project_of(&two, cx)
+        .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
+        .await
+        .expect("B saves");
+    assert!(std::fs::read(&p).expect("read").starts_with(b"B "));
+}

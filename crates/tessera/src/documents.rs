@@ -404,10 +404,10 @@ impl State {
         documents.chain(reads)
     }
 
-    /// A claimed file that `path` is, or that lies inside the folder `path`, held by anyone but
-    /// `asking`. Files compare as `safe_save::FileId`s taken now, since every save swaps a new
-    /// inode in. A pending read of a file `asking` holds is `asking`'s own: its reload, or a
-    /// search that read it.
+    /// A claimed file that `path` is, or that lies inside the folder `path`, unless `asking`
+    /// holds it too: a document always writes its own file, which one file open in two windows
+    /// (two documents) shares. Files compare as `safe_save::FileId`s taken now, since every save
+    /// swaps a new inode in.
     fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
         let target = FileId::of(path);
         let touches = |claim: &Path| match (&target, FileId::of(claim)) {
@@ -415,14 +415,10 @@ impl State {
             _ => claim == path,
         };
         let touched: Vec<_> = self.claims().filter(|(_, claim)| touches(claim)).collect();
-        let own = asking.is_some() && touched.iter().any(|(holder, _)| *holder == asking);
-        touched
-            .into_iter()
-            .find(|(holder, _)| match holder {
-                Some(_) => *holder != asking,
-                None => !own,
-            })
-            .map(|(_, claim)| claim.to_path_buf())
+        if asking.is_some() && touched.iter().any(|(holder, _)| *holder == asking) {
+            return None;
+        }
+        touched.first().map(|(_, claim)| claim.to_path_buf())
     }
 }
 
