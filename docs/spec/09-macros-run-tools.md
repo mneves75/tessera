@@ -94,6 +94,11 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
    arguments), but the argument copy runs through index 259 (`i <= len2`, 74-79), the line's 260th
    character, into a 260-character buffer (`args[MAX_PATH]`, 212-219). So `x` + space + 259 × `a`
    runs `x` with 258 `a`s. A line of 260 or fewer is not cut.
+   Lengths count UTF-16 units and stop at a NUL (`wcslen`). Only a space splits, not a tab; a
+   leading space gives an empty program; an unbalanced quote takes the rest into the program; a
+   program followed only by spaces gets no arguments (Notepad++ then reads `args[-1]`, 82). A cut
+   through a surrogate pair drops its first half (Tessera; Rust text cannot hold it). Test
+   `extract_args_cut_scans_259_and_copies_260` (`npp_core::run`).
 2. **Environment** (`ExpandEnvironmentStrings`, 220-230): `%NAME%` is replaced by Windows
    environment values.
 3. **Variables** (`expandNppEnvironmentStrs`, 124-200): `$(NAME)` for the eleven names of
