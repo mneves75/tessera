@@ -35,6 +35,7 @@ rustup run 1.98.1 cargo build -p tessera                          # the app: ~7 
 ./build.sh [--debug] [--install] [--open]   # Tessera.app under the build root; --install replaces ~/Applications/Tessera.app
 TESSERA_DATA_DIR=<dir> <target>/debug/tessera <files…>    # run against a throwaway Zed state folder
 python3 -I tools/gen_menu.py [--check]      # regenerates crates/npp_core/src/menu_table.rs
+python3 -I tools/gen_shortcuts.py [--check] # regenerates crates/npp_core/src/shortcut_table.rs
 TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_is_current  # docs/spec/command-coverage.md
 ```
 

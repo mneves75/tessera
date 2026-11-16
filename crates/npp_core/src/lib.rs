@@ -3,3 +3,6 @@
 pub mod menu;
 #[rustfmt::skip]
 mod menu_table;
+#[rustfmt::skip]
+mod shortcut_table;
+pub mod shortcuts;

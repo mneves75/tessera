@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Runs the repository's checks and records each result in a JSON file.
 #
-#   ./init.sh               format, lints, tests, release build, menu table, sign args, diff check
+#   ./init.sh               format, lints, tests, release build, menu and shortcut tables, sign args,
+#                           diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
 #   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
@@ -64,14 +65,15 @@ check() {
 	rm -f "$log"
 }
 
-# The menu table is generated from Notepad++'s own resource file, read from the reference clone.
-menu_table() {
+# The menu and shortcut tables are generated from Notepad++'s sources, read from the reference clone.
+# generated_table <tools script> <message>
+generated_table() {
 	local npp="$repo/.scratch/upstream/npp"
 	if [[ "$(git -C "$npp" describe --tags 2>/dev/null)" != "v8.9.9" ]]; then
 		print "needs the Notepad++ reference clone at v8.9.9 in .scratch/upstream/npp"
 		return 1
 	fi
-	python3 -I tools/gen_menu.py --check && print "menu table matches Notepad_plus.rc v8.9.9"
+	python3 -I "tools/$1" --check --npp "$npp" && print "$2"
 }
 
 if (( print_plan )); then
@@ -87,7 +89,8 @@ check fmt            "${cargo[@]}" fmt --all --check
 check clippy         "${cargo[@]}" clippy --workspace --all-targets -- -D warnings
 check test           "${cargo[@]}" test --workspace
 check release-build  "${cargo[@]}" build --release -p tessera
-check menu-table     menu_table
+check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
+check shortcut-table generated_table gen_shortcuts.py "shortcut table matches Parameters.cpp and NppCommands.cpp v8.9.9"
 check sign-args      ./build.sh --print-sign-args
 check scripts        python3 -I tests/scripts_test.py
 check diff-check     git diff --check
