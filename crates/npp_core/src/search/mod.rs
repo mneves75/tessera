@@ -264,31 +264,36 @@ impl Composed {
 const GROWING_STALLS: usize = 1_000_000;
 
 /// A run of stalls in `process_range`: the states seen, keyed by the search range, the match
-/// and a hash of the text from the run's lowest match start to the search start (its region).
-/// The hash only filters: a match is confirmed on the bytes, rebuilt from the region the run
-/// started with and each step's cut and added text.
+/// and two hashes of the text from the run's lowest match start to the search start (its
+/// region). Two different regions pass for one only if both 61-bit polynomial hashes collide:
+/// for regions of n bytes, about (n / 2^61)^2 per pair of states, so below 2^-80 for any
+/// document that fits in memory. Nothing else is kept, so a run costs O(states) words.
 struct Stall {
     low: usize,
-    /// `Σ text[i]·B^(i − low)` over `low..start`, mod `P`.
-    hash: u64,
-    seen: std::collections::HashMap<(isize, isize, Range<usize>, u64), Vec<usize>>,
-    /// The region when the run started, and each step since: where it cut the region (from
-    /// `low`) and what it added there.
-    origin: String,
-    steps: Vec<(usize, String)>,
+    /// `Σ (text[i] + 1)·B^(i − low)` over `low..start`, mod `P`, for each base in `BASES`.
+    hash: [u64; 2],
+    seen: std::collections::HashSet<(isize, isize, Range<usize>, [u64; 2])>,
     growing: usize,
 }
 
 impl Stall {
     const P: u64 = (1 << 61) - 1;
-    const B: u64 = 1_000_003;
+    const BASES: [u64; 2] = [1_000_003, 0x1F35_A7BD_9C4E_2D61];
 
+    /// `a·b mod P` for `a, b < P`, by the Mersenne-prime fold (`2^61 ≡ 1`).
     fn mul(a: u64, b: u64) -> u64 {
-        ((a as u128 * b as u128) % Self::P as u128) as u64
+        let x = a as u128 * b as u128;
+        Self::fold((x as u64 & Self::P) + (x >> 61) as u64)
     }
 
-    fn power(at: usize) -> u64 {
-        let (mut result, mut base, mut exponent) = (1, Self::B, at);
+    /// `x mod P` for `x <= 2P`.
+    fn fold(x: u64) -> u64 {
+        let x = if x >= Self::P { x - Self::P } else { x };
+        if x >= Self::P { x - Self::P } else { x }
+    }
+
+    fn power(base: u64, at: usize) -> u64 {
+        let (mut result, mut base, mut exponent) = (1, base, at);
         while exponent > 0 {
             if exponent & 1 == 1 {
                 result = Self::mul(result, base);
@@ -299,72 +304,48 @@ impl Stall {
         result
     }
 
-    fn sum(text: Parts<'_>, low: usize, range: Range<usize>) -> u64 {
-        let mut weight = Self::power(range.start - low);
-        let mut sum = 0;
+    fn sum(text: Parts<'_>, low: usize, range: Range<usize>) -> [u64; 2] {
+        let mut weight = Self::BASES.map(|base| Self::power(base, range.start - low));
+        let mut sum = [0; 2];
         let (before, after) = text.slices(range);
         for &byte in before.as_bytes().iter().chain(after.as_bytes()) {
-            sum = (sum + Self::mul(byte as u64 + 1, weight)) % Self::P;
-            weight = Self::mul(weight, Self::B);
+            for k in 0..2 {
+                sum[k] = Self::fold(sum[k] + Self::mul(byte as u64 + 1, weight[k]));
+                weight[k] = Self::mul(weight[k], Self::BASES[k]);
+            }
         }
         sum
     }
 
     fn new(text: Parts<'_>, low: usize, start: usize, growing: usize) -> Self {
-        let mut origin = String::new();
-        text.push_to(low..start, &mut origin);
         Stall {
             low,
             hash: Self::sum(text, low, low..start),
             seen: Default::default(),
-            origin,
-            steps: Vec::new(),
             growing,
         }
     }
 
-    /// Whether the search `range` finding `found`, over the region `text[low..start]`, is a
-    /// state this run was in; records it if not.
-    fn seen_before(
-        &mut self,
-        range: (isize, isize),
-        found: Range<usize>,
-        text: Parts<'_>,
-        start: usize,
-    ) -> bool {
-        let states = self
-            .seen
-            .entry((range.0, range.1, found, self.hash))
-            .or_default();
-        let repeated = !states.is_empty() && {
-            let mut current = String::new();
-            text.push_to(self.low..start, &mut current);
-            states.iter().any(|&step| {
-                // The region at `step`: the run's first region with each step replayed.
-                let mut region = self.origin.clone();
-                for (cut, added) in &self.steps[..step] {
-                    region.truncate(*cut);
-                    region.push_str(added);
-                }
-                region == current
-            })
-        };
-        states.push(self.steps.len());
-        repeated
+    /// Whether the search `range` finding `found` over the current region is a state this run
+    /// was in; records it if not.
+    fn seen_before(&mut self, range: (isize, isize), found: Range<usize>) -> bool {
+        !self.seen.insert((range.0, range.1, found, self.hash))
     }
 
-    /// Takes `text[from..start]` (about to be replaced) out of the hash.
+    /// Takes `text[from..start]` (about to be replaced) out of the hashes.
     fn remove(&mut self, text: Parts<'_>, from: usize, start: usize) {
         let gone = Self::sum(text, self.low, from..start);
-        self.hash = (self.hash + Self::P - gone) % Self::P;
+        for k in 0..2 {
+            self.hash[k] = Self::fold(self.hash[k] + Self::P - gone[k]);
+        }
     }
 
-    /// Puts the replacement `text[from..next]` into the hash and the steps.
+    /// Puts the replacement `text[from..next]` into the hashes.
     fn add(&mut self, text: Parts<'_>, from: usize, next: usize) {
-        self.hash = (self.hash + Self::sum(text, self.low, from..next)) % Self::P;
-        let mut added = String::new();
-        text.push_to(from..next, &mut added);
-        self.steps.push((from - self.low, added));
+        let added = Self::sum(text, self.low, from..next);
+        for k in 0..2 {
+            self.hash[k] = Self::fold(self.hash[k] + added[k]);
+        }
     }
 }
 
@@ -640,7 +621,7 @@ impl Searcher {
                         stall.insert(Stall::new(text, found.start, start as usize, growing))
                     }
                 };
-                if run.seen_before((start, end), found.clone(), text, start as usize) {
+                if run.seen_before((start, end), found.clone()) {
                     break;
                 }
                 run.remove(text, found.start, start as usize);
@@ -785,26 +766,22 @@ mod tests {
     }
 
     #[test]
-    fn a_hash_match_is_confirmed_on_the_bytes() {
-        // Region "a" recorded; then region "b" with the same range, match and (forged) hash:
-        // different text, so not a repeat. The same bytes again are one.
+    fn a_state_needs_both_hashes_to_match() {
+        // Region "a" recorded; then region "b" with the same range and match and a forged first
+        // hash equal to a's: the second hash differs, so not a repeat. The same bytes again
+        // are one.
         let mut run = Stall::new("a".into(), 0, 1, 0);
-        assert!(!run.seen_before((1, 2), 0..1, "a".into(), 1));
+        assert!(!run.seen_before((1, 2), 0..1));
         run.remove("a".into(), 0, 1);
         run.add("b".into(), 0, 1);
         let real = run.hash;
-        run.hash = Stall::sum("a".into(), 0, 0..1);
-        assert!(
-            !run.seen_before((1, 2), 0..1, "b".into(), 1),
-            "a forged hash match"
-        );
+        run.hash[0] = Stall::sum("a".into(), 0, 0..1)[0];
+        assert_ne!(run.hash[1], Stall::sum("a".into(), 0, 0..1)[1]);
+        assert!(!run.seen_before((1, 2), 0..1), "one hash forged to collide");
         run.hash = real;
         run.remove("b".into(), 0, 1);
         run.add("a".into(), 0, 1);
-        assert!(
-            run.seen_before((1, 2), 0..1, "a".into(), 1),
-            "the same bytes"
-        );
+        assert!(run.seen_before((1, 2), 0..1), "the same bytes");
     }
 
     #[test]
