@@ -111,7 +111,7 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
 
 Notepad++ never serializes its model. It loads a styles file with pugixml 1.16
 (`NppXml.h:39–41`: escapes, end-of-line normalization, comments and the declaration kept,
-whitespace-only text dropped), and `writeStyles` (`Parameters.cpp:8847–8931`) patches that tree:
+whitespace-only text dropped), and `writeStyles` (`Parameters.cpp:8847–8941`) patches that tree:
 each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by name goes through
 `writeStyle2Element` (`:8983–9044`), and the tree is saved with a four-space indent,
 `format_indent | format_save_file_text` (`NppXml.h:47–48`). `npp_core::formats` ports both.
@@ -120,7 +120,7 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   upper-case digits; `colorStyle` is removed when 3 and written otherwise; `fontName` replaces
   only a different existing value; `fontSize` is written unless −1 (0 as `""`); `fontStyle`
   unless −1; the keywords replace the last child's value or become a text child.
-- STYLE-WRITE-2. pugixml's layout (`pugixml.cpp:4018–4457`, `:7906–7932`): the existing
+- STYLE-WRITE-2. pugixml's layout (`pugixml.cpp:4018–4451`, `:7906–7932`): the existing
   declaration with no space before `?>`, one space between attributes, ` />` for an empty
   element, `&`, `<` and `"` escaped in attributes (`>` and `'` not), `&`, `<`, `>` in text, a
   control character as two decimal digits (`&#09;`, Notepad++'s change to pugixml), `--` in a

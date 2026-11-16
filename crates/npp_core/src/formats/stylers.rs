@@ -200,7 +200,7 @@ impl LexerStyler {
 /// What Notepad++ holds of a styles file (`feedStylerArray`, `Parameters.cpp:5276-5324`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stylers {
-    /// Sorted by `desc`, *Search result* last (`LexerStylerArray::sort`, `Parameters.h:465-490`).
+    /// Sorted by `desc`, *Search result* last (`LexerStylerArray::sort`, `Parameters.h:487-489`).
     pub lexers: Vec<LexerStyler>,
     /// The `<WidgetStyle>` elements, the first of each name.
     pub widgets: Vec<Style>,
@@ -272,7 +272,7 @@ impl StylersFile {
         Ok(StylersFile { stylers, tree })
     }
 
-    /// The file `NppParameters::writeStyles` saves (`Parameters.cpp:8847-8931`): each
+    /// The file `NppParameters::writeStyles` saves (`Parameters.cpp:8847-8941`): each
     /// `<LexerType>` the model has gets its `ext`, each of its `<WordsStyle>` elements the model
     /// has is rewritten by `writeStyle2Element`, so is each `<WidgetStyle>`, and the rest of the
     /// document is kept as read.
@@ -334,7 +334,7 @@ impl StylersFile {
     }
 }
 
-/// `SortLexersInAlphabeticalOrder` (`Parameters.h:465-474`): `wcscmp` on `desc`, with
+/// `SortLexersInAlphabeticalOrder` (`Parameters.h:453-461`): `wcscmp` on `desc`, with
 /// *Search result* after everything. Upstream's `std::sort` leaves equal descriptions in an
 /// unspecified order; Tessera keeps them in file order.
 fn by_desc(l: &str, r: &str) -> Ordering {

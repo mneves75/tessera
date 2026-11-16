@@ -307,7 +307,7 @@ impl LangsFile {
     }
 
     /// The file Notepad++ saves. Its only `langs.xml` write is `insertTabInfo`
-    /// (`Parameters.cpp:8933-8981`), which sets `tabSettings` and `backspaceUnindent` on a
+    /// (`Parameters.cpp:8943-8981`), which sets `tabSettings` and `backspaceUnindent` on a
     /// language and saves the whole document; it runs here for each language whose tab settings
     /// differ from the file's, so an unchanged model changes no attribute. The n-th language of a
     /// name is matched with the n-th `<Language>` of that name.

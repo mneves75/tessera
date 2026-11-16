@@ -706,7 +706,7 @@ fn stylers_model_round_trips() {
     let input = String::from_utf8(input).expect("UTF-8");
     // the declaration has no space before `?>` (`node_output_simple`, `pugixml.cpp:4330-4334`);
     let mut expected = input.replacen("\"UTF-8\" ?>", "\"UTF-8\"?>", 1);
-    // an empty element ends ` />` (`node_output_start`, `:4247-4252`);
+    // an empty element ends ` />` (`node_output_start`, `:4226-4286`);
     expected = expected.replace("\"/>", "\" />");
     // attributes are separated by one space (`node_output_attributes`, `:4205-4208`);
     expected = single_spaced_attributes(&expected);
@@ -784,7 +784,7 @@ fn langs_model_round_trips() {
     );
 }
 
-/// `insertTabInfo` (`Parameters.cpp:8933-8981`): both attributes, set or appended.
+/// `insertTabInfo` (`Parameters.cpp:8943-8981`): both attributes, set or appended.
 #[test]
 fn langs_writer_writes_tab_changes() {
     let mut file = parse_langs(
@@ -807,6 +807,29 @@ fn langs_writer_writes_tab_changes() {
         )
     );
     assert_eq!(parse_langs(&written).langs, file.langs);
+}
+
+/// `parse_eol` and `parse_wconv_attribute` (`NppXml.h:39-41`): CR LF and CR in text become LF, in
+/// an attribute a space; a UTF-8 byte order mark is skipped and not written back
+/// (`xml_document::save`, `pugixml.cpp:7910`). Saving twice adds nothing.
+#[test]
+fn line_ends_and_bom_round_trip() {
+    let input = concat!(
+        "\u{FEFF}<NotepadPlus><Languages>",
+        "<Language name=\"c\" ext=\"a\r\nb\rc\td\">",
+        "<Keywords name=\"instre1\">x\r\ny\rz</Keywords>",
+        "</Language></Languages></NotepadPlus>",
+    );
+    let file = parse_langs(input);
+    let c = &file.langs.languages[0];
+    assert_eq!(c.keywords[0], "x\ny\nz");
+    assert_eq!(c.ext, "a b c d");
+    let once = text(file.to_bytes());
+    assert!(!once.starts_with('\u{FEFF}'));
+    assert!(once.contains("<Keywords name=\"instre1\">x\r\ny\r\nz</Keywords>"));
+    let again = parse_langs(&once);
+    assert_eq!(again.langs, file.langs);
+    assert_eq!(text(again.to_bytes()), once, "fixed point");
 }
 
 // ---- blank, malformed, huge ----

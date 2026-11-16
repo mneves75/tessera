@@ -1,11 +1,11 @@
 //! The document tree Notepad++ keeps for `langs.xml` and `stylers.xml`, and its writer.
 //!
 //! Notepad++ v8.9.9 never writes these files from its model: it loads them with pugixml 1.16
-//! (`NppXml.h:20`, `:39-41`), patches the loaded tree (`Parameters.cpp:8847-8981`, `:8933-8981`)
+//! (`NppXml.h:20`, `:39-41`), patches the loaded tree (`Parameters.cpp:8847-8941`, `:8943-8981`)
 //! and saves the tree (`NppXml.h:47-48`). [`Tree`] is that loaded tree, as pugixml builds it with
 //! `parse_default | parse_comments | parse_declaration`, and [`Tree::to_bytes`] is
 //! `xml_document::save_file` with a four-space indent, `format_indent` and
-//! `format_save_file_text` (`pugixml.cpp:7906-7932`, `:4360-4457`).
+//! `format_save_file_text` (`pugixml.cpp:7906-7932`, `:4360-4451`).
 //!
 //! The tree is a flat arena, and building, writing and dropping it never recurse, so nesting depth
 //! is bounded by memory, not by the stack.
@@ -109,7 +109,7 @@ impl Tree {
                     Kind::Text(value.to_owned())
                 }
                 // roxmltree hands a comment over raw; `parse_eol` turns its CR LF and CR into LF
-                // (`strconv_comment`).
+                // (`strconv_comment`, `pugixml.cpp:2693`).
                 roxmltree::NodeType::Comment => Kind::Comment(
                     node.text()
                         .unwrap_or("")
@@ -222,13 +222,13 @@ impl Tree {
         }
     }
 
-    /// The end of `writeStyle2Element` (`Parameters.cpp:9036-9043`): the last child's value is
+    /// The end of `writeStyle2Element` (`Parameters.cpp:9035-9043`): the last child's value is
     /// replaced (whatever its type), or a text child is appended when there is none.
     pub(crate) fn set_last_child_value(&mut self, element: usize, value: &str) {
         match self.nodes[element].children.last().copied() {
             Some(last) => match &mut self.nodes[last].kind {
                 Kind::Text(v) | Kind::Comment(v) => value.clone_into(v),
-                // `xml_node::set_value` refuses an element (`pugixml.cpp`, `set_value`).
+                // `xml_node::set_value` refuses an element (`pugixml.cpp:6099-6104`).
                 Kind::Element { .. } | Kind::Declaration(_) => {}
             },
             None => {
@@ -239,7 +239,7 @@ impl Tree {
     }
 
     /// The file `xml_document::save_file(path, "    ", format_indent | format_save_file_text)`
-    /// writes on Windows: `node_output` (`pugixml.cpp:4360-4457`), no byte order mark, the
+    /// writes on Windows: `node_output` (`pugixml.cpp:4360-4451`), no byte order mark, the
     /// existing declaration only (`:7921`), and every `\n` written as CR LF by the C runtime's
     /// text mode (`:7953`, mode `"w"`). Tessera writes the Windows bytes so that Notepad++ and
     /// Tessera produce the same file.
@@ -384,7 +384,7 @@ fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
 
 /// The attributes of `<?xml …?>`, read from the text itself because roxmltree does not keep the
 /// declaration. pugixml recognizes it only at the start of the document, as `<?xml` followed by
-/// a space character (`pugixml.cpp:2016`).
+/// a space character (the parser's `<?xml` branch, `pugixml.cpp:3258-3269`).
 fn declaration(text: &str) -> Result<Option<Vec<(String, String)>>, FormatError> {
     let Some(rest) = text.strip_prefix("<?xml") else {
         return Ok(None);
@@ -451,7 +451,7 @@ enum Context {
 /// (`:1953-1975`). Character data escapes `&`, `<`, `>` and control characters other than tab,
 /// LF and CR; attributes escape `&`, `<`, `"` and every control character (`>` and `'` stay).
 /// A control character is written as two decimal digits, `&#09;` (Notepad++'s change to pugixml,
-/// `:4062-4065`).
+/// `:4065-4068`).
 fn escape(out: &mut String, value: &str, context: Context) {
     for c in value.chars() {
         match c {

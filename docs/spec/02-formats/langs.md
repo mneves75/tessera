@@ -121,7 +121,7 @@ that Tessera cannot read yet.
 
 ## Writing (M4)
 
-Notepad++ writes `langs.xml` only through `insertTabInfo` (`Parameters.cpp:8933–8981`): it sets
+Notepad++ writes `langs.xml` only through `insertTabInfo` (`Parameters.cpp:8943–8981`): it sets
 `tabSettings` (`Lang::getTabInfo`, `Parameters.h:1023–1027`) and `backspaceUnindent` (`yes`/`no`)
 on the language and saves the loaded document with pugixml (`NppXml.h:47–48`). Tessera does the
 same for each language whose tab settings differ from the file's (`npp_core::formats::langs`), so
