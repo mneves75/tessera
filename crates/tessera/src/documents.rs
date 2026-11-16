@@ -2118,6 +2118,69 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
     }
 
+    /// Codex m1g P2: `Fs::create_file` with `overwrite` empties a file, so on an open document's
+    /// file it is refused; elsewhere it goes through safe_save, and the other options keep Zed's
+    /// meaning (`fs/src/fs.rs:771-784`).
+    #[gpui::test]
+    async fn create_file_never_empties_an_open_document(cx: &mut TestAppContext) {
+        let (app_state, _window, project) = window(cx).await;
+        let (folder, path) = copy("p.txt", b"theirs\r\n");
+        let _document = open(&project, &path, cx).await;
+        let overwrite = fs::CreateOptions {
+            overwrite: true,
+            ignore_if_exists: false,
+        };
+        let refused = app_state
+            .fs
+            .create_file(&path, overwrite)
+            .await
+            .expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("without its encoding"),
+            "{refused:#}"
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
+
+        let other = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("other.txt");
+        std::fs::write(&other, b"kept").expect("write");
+        let keep = fs::CreateOptions {
+            overwrite: false,
+            ignore_if_exists: true,
+        };
+        app_state
+            .fs
+            .create_file(&other, keep)
+            .await
+            .expect("ignored");
+        assert_eq!(std::fs::read(&other).expect("read"), b"kept");
+        let fresh = fs::CreateOptions {
+            overwrite: false,
+            ignore_if_exists: false,
+        };
+        app_state
+            .fs
+            .create_file(&other, fresh)
+            .await
+            .expect_err("it exists");
+        app_state
+            .fs
+            .create_file(&other, overwrite)
+            .await
+            .expect("emptied");
+        assert_eq!(std::fs::read(&other).expect("read"), b"");
+        let new = other.with_file_name("new.txt");
+        app_state
+            .fs
+            .create_file(&new, fresh)
+            .await
+            .expect("created");
+        assert_eq!(std::fs::read(&new).expect("read"), b"");
+    }
+
     /// A raw `Fs` write is refused on an open document's file under any spelling, compared as
     /// safe_save resolves it: a link to the file, or, once the file is gone, a link to its folder
     /// plus its name.

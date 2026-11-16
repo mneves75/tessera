@@ -368,8 +368,20 @@ impl Fs for TesseraFs {
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
         self.inner.create_symlink(path, target).await
     }
+    /// Zed's meaning (`fs/src/fs.rs:771-784`): `overwrite` empties the file, otherwise an existing
+    /// file is kept (`ignore_if_exists`) or is an error. The empty file goes through the door, so
+    /// an open document's file is never emptied.
     async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
-        self.inner.create_file(path, options).await
+        if !options.overwrite && std::fs::symlink_metadata(path).is_ok() {
+            return match options.ignore_if_exists {
+                true => Ok(()),
+                false => Err(anyhow::Error::new(std::io::Error::from(
+                    std::io::ErrorKind::AlreadyExists,
+                ))
+                .context(format!("Failed to create file at {path:?}"))),
+            };
+        }
+        self.save_bytes(path, Vec::new()).await
     }
     async fn create_file_with(
         &self,
