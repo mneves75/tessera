@@ -214,6 +214,11 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   Notepad++'s defaults (`Parameters.cpp:115–122`) through the Ctrl→⌘ rule of
   [windows-mapping.md](windows-mapping.md); Save As keeps ⇧⌘S, which macOS reserves for it, so
   Save All takes ⌥⌘S.
+- View › Always on Top (`NppCommands.cpp:2412-2418`) flips its check mark and keeps that window
+  above the others: `NSFloatingWindowLevel`, or `NSNormalWindowLevel` when turned off, set on the
+  NSWindow behind GPUI's view. The check follows the active window. Test
+  `always_on_top_toggles_its_check_mark` (the check; GPUI's test platform has no NSWindow, so the
+  level is not observed by a test).
 
 ### MAC-CHROME-3 — Status bar (M2a chrome)
 

@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use editor::display_map::Crease;
 use editor::{Editor, FoldPlaceholder, MultiBufferOffset, ToPoint as _};
-use gpui::{BorrowAppContext as _, Context, Window};
+use std::collections::HashSet;
+
+use gpui::{App, BorrowAppContext as _, Context, Global, Window, WindowId};
 use language::Point;
 use language::language_settings::AllLanguageSettings;
 use settings::{Settings as _, SettingsStore, ShowWhitespaceSetting};
@@ -13,6 +15,7 @@ use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_VIEW_ALWAYSONTOP",
     "IDM_VIEW_IN_FIREFOX",
     "IDM_VIEW_IN_CHROME",
     "IDM_VIEW_IN_EDGE",
@@ -37,6 +40,7 @@ pub(crate) fn run(
     cx: &mut Context<Workspace>,
 ) {
     match name {
+        "IDM_VIEW_ALWAYSONTOP" => toggle_always_on_top(window, cx),
         "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
             super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
         }
@@ -166,6 +170,55 @@ fn unfold_level(level: u32, editor: &mut Editor, window: &mut Window, cx: &mut C
     editor.fold_creases(kept, false, window, cx);
 }
 
+/// The windows Always on Top is set for.
+#[derive(Default)]
+struct AlwaysOnTop(HashSet<WindowId>);
+
+impl Global for AlwaysOnTop {}
+
+pub(crate) fn always_on_top(window: WindowId, cx: &App) -> bool {
+    cx.try_global::<AlwaysOnTop>()
+        .is_some_and(|on_top| on_top.0.contains(&window))
+}
+
+/// NppCommands.cpp:2412-2418: the item's check flips, and the window becomes `HWND_TOPMOST` or
+/// stops being it; here `NSFloatingWindowLevel` (3) or `NSNormalWindowLevel` (0), the levels
+/// GPUI's own floating windows use (`Z/gpui_macos/src/window.rs:87-93`).
+fn toggle_always_on_top(window: &mut Window, cx: &mut Context<Workspace>) {
+    let id = window.window_handle().window_id();
+    let on = cx.update_default_global(|on_top: &mut AlwaysOnTop, _| {
+        let on = !on_top.0.remove(&id);
+        if on {
+            on_top.0.insert(id);
+        }
+        on
+    });
+    set_window_level(window, if on { 3 } else { 0 });
+    crate::menus::refresh(cx);
+}
+
+/// `-[NSWindow setLevel:]` on the window behind GPUI's AppKit view; nothing on a platform
+/// without one, such as GPUI's test platform.
+fn set_window_level(window: &Window, level: isize) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the view is GPUI's live NSView for `window`, on the main thread.
+    unsafe {
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if let Some(ns_window) = ns_window.as_ref() {
+            let _: () = msg_send![ns_window, setLevel: level];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use editor::Editor;
@@ -174,6 +227,22 @@ mod tests {
     use settings::{Settings as _, ShowWhitespaceSetting};
 
     use super::super::file::tests::{active_editor, run, tabs, window_with_files};
+
+    /// Always on Top toggles its check mark and the window's level, per window
+    /// (NppCommands.cpp:2412-2418). The test platform has no NSWindow, so the level itself is not
+    /// observed here.
+    #[gpui::test]
+    async fn always_on_top_toggles_its_check_mark(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        let shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.read(|cx| crate::menus::shown(cx).map(|state| state.always_on_top))
+        };
+        run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
+        assert_eq!(shown(cx), Some(true));
+        run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
+        assert_eq!(shown(cx), Some(false));
+    }
 
     #[gpui::test]
     async fn full_screen_toggles_the_window(cx: &mut TestAppContext) {

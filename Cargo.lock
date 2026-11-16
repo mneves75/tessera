@@ -9870,6 +9870,7 @@ dependencies = [
  "paths",
  "pi_rpc",
  "project",
+ "raw-window-handle",
  "release_channel",
  "rope",
  "safe_save",

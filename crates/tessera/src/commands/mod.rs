@@ -30,6 +30,7 @@ const MODULES: &[(&[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
+pub(crate) use view::always_on_top;
 
 /// The View Current File in commands whose browser Launch Services cannot find.
 pub(crate) fn missing_browsers() -> Vec<&'static str> {

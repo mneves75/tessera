@@ -61,6 +61,8 @@ pub struct MenuState {
     pub begin_select: Option<bool>,
     /// The View Current File in commands whose browser is not installed, shown disabled.
     pub missing_browsers: Vec<&'static str>,
+    /// Always on Top is set for the active window.
+    pub always_on_top: bool,
 }
 
 /// The menu state of a workspace window.
@@ -81,6 +83,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         active,
         begin_select,
         missing_browsers: Vec::new(),
+        always_on_top: false,
     }
 }
 
@@ -89,19 +92,27 @@ struct ShownMenus(MenuState);
 
 impl gpui::Global for ShownMenus {}
 
+/// The state the menu bar was last built from.
+#[cfg(test)]
+pub(crate) fn shown(cx: &App) -> Option<&MenuState> {
+    cx.try_global::<ShownMenus>().map(|shown| &shown.0)
+}
+
 /// Rebuilds the menu bar from the active window once the current update is over, when what it
 /// shows changed. GPUI fixes check marks and labels at `set_menus`
 /// (`Z/gpui_macos/src/platform.rs:346`), so every change of tabs, titles, dirty flags or Begin/End
 /// Select comes through here.
 pub fn refresh(cx: &mut App) {
     cx.defer(|cx| {
-        let state = cx
-            .active_window()
+        let active = cx.active_window();
+        let state = active
             .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
             .and_then(|window| window.read(cx).ok())
             .map(|multi| menu_state(multi.workspace().read(cx), cx))
             .map(|mut state| {
                 state.missing_browsers = crate::commands::missing_browsers();
+                state.always_on_top = active
+                    .is_some_and(|window| crate::commands::always_on_top(window.window_id(), cx));
                 state
             })
             .unwrap_or_default();
@@ -388,6 +399,7 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                 let (checked, disabled) = match id.name {
                     "IDM_EDIT_BEGINENDSELECT" => (started(false), started(true)),
                     "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => (started(true), started(false)),
+                    "IDM_VIEW_ALWAYSONTOP" => (state.always_on_top, false),
                     _ => (false, false),
                 };
                 items.push(MenuItem::Action {
@@ -747,7 +759,6 @@ mod tests {
             ("IDM_TOOL_", "M5 ticket 11 (hashing)"),
             ("IDM_EDIT_SORTLINES_", "M5 ticket 12 (sorts)"),
             ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
-            ("IDM_VIEW_ALWAYSONTOP", "M5 ticket 13"),
             ("IDM_VIEW_POSTIT", "M5 ticket 13"),
             ("IDM_VIEW_DISTRACTIONFREE", "M5 ticket 13"),
             ("IDM_VIEW_HIDELINES", "M5 ticket 13"),

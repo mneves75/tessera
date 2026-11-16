@@ -22,6 +22,7 @@ log.workspace = true
 npp_core.workspace = true
 objc2 = "0.6.3"
 pi_rpc.workspace = true
+raw-window-handle.workspace = true
 safe_save.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

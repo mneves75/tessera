@@ -45,6 +45,7 @@ smol = "2.0"
 tempfile = "3"
 thiserror = "2"
 urlencoding = "2"
+raw-window-handle = "0.6"
 uuid = { version = "1", features = ["v4"] }
 
 # Zed v1.28.1 (commit e8bc16a), the editor and workspace Tessera is built on (ADR 0011).
