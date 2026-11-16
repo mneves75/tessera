@@ -30,6 +30,15 @@ pub(crate) const COMMANDS: &[&str] = &[
 struct Recorder {
     recording: bool,
     steps: Vec<Step>,
+    /// Why the current recording cannot be played back, when it cannot.
+    refused: Option<&'static str>,
+}
+
+/// Marks the current recording as one playback refuses, saying why.
+fn refuse(cx: &mut App, reason: &'static str) {
+    if cx.has_global::<Recorder>() {
+        cx.global_mut::<Recorder>().refused.get_or_insert(reason);
+    }
 }
 
 impl Global for Recorder {}
@@ -73,6 +82,7 @@ fn perform(
         recorder.recording = false;
     } else {
         recorder.steps.clear();
+        recorder.refused = None;
         recorder.recording = true;
     }
     crate::menus::refresh(cx);
@@ -367,7 +377,10 @@ fn play(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if recording(cx) {
         return;
     }
-    match playable(&recorded(cx)) {
+    let refused = cx
+        .try_global::<Recorder>()
+        .and_then(|recorder| recorder.refused);
+    match refused.map_or_else(|| playable(&recorded(cx)), |reason| Err(reason.to_string())) {
         Err(reason) => {
             let detail = format!("This macro cannot be played. {reason}.");
             let answer = window.prompt(
@@ -390,7 +403,9 @@ fn play(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
 /// Replaces the current macro, for tests.
 #[cfg(test)]
 pub(crate) fn set_macro(steps: Vec<Step>, cx: &mut App) {
-    cx.default_global::<Recorder>().steps = steps;
+    let recorder = cx.default_global::<Recorder>();
+    recorder.steps = steps;
+    recorder.refused = None;
 }
 
 fn record(cx: &mut App, f: impl FnOnce(&mut Vec<Step>)) {
@@ -579,11 +594,27 @@ fn record_keystroke(action: &dyn Action, window: &Window, cx: &mut App) {
     });
 }
 
-/// What the recorder keeps for one pane editor: its text before the edit an input makes (each
-/// `BufferEdited` follows the `InputHandled` that caused it), and whether a composition is open.
+/// What the recorder keeps for one pane editor: its text and its carets before the edit an input
+/// makes (each `BufferEdited` and `SelectionsChanged` follows the `InputHandled` that caused it),
+/// and whether a composition is open.
 struct Watch {
     before: text::BufferSnapshot,
+    /// Each selection's caret, in UTF-16, the newest last.
+    carets: Vec<isize>,
     composing: bool,
+}
+
+/// `editor`'s carets in UTF-16, the newest last.
+fn caret_offsets(editor: &mut Editor, cx: &mut App) -> Vec<isize> {
+    let snapshot = editor.display_snapshot(cx);
+    let mut selections = editor
+        .selections
+        .all::<editor::MultiBufferOffsetUtf16>(&snapshot);
+    selections.sort_by_key(|selection| selection.id);
+    selections
+        .iter()
+        .map(|selection| selection.head().0.0 as isize)
+        .collect()
 }
 
 fn buffer_text(editor: &Editor, cx: &App) -> Option<text::BufferSnapshot> {
@@ -604,7 +635,10 @@ fn record_input(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let before = watch.borrow().before.clone();
+    let (before, carets) = {
+        let watch = watch.borrow();
+        (watch.before.clone(), watch.carets.clone())
+    };
     window.defer(cx, move |window, cx| {
         let composing = editor.update(cx, |editor, cx| {
             editor.marked_text_range(window, cx).is_some()
@@ -616,21 +650,19 @@ fn record_input(
         let commit = std::mem::take(&mut watch.borrow_mut().composing);
         let mut steps = Vec::new();
         if let Some(range) = range.filter(|range| !commit && !range.is_empty()) {
-            let head = editor.update(cx, |editor, cx| {
-                let snapshot = editor.display_snapshot(cx);
-                let head = editor
-                    .selections
-                    .newest::<editor::MultiBufferOffset>(&snapshot)
-                    .head()
-                    .0;
-                buffer_text(editor, cx)
-                    .map(|now| now.as_rope().offset_to_offset_utf16(head).0 as isize)
-            });
-            if let Some(head) = head {
-                // The replaced text started where the new text starts.
-                let start = head - text.encode_utf16().count() as isize;
-                let caret = start - range.start;
-                steps = selecting_moves(before.as_rope(), caret, range);
+            // Zed replaced `range` relative to each caret as it was before the edit
+            // (`editor/src/input.rs:43-66`); the moves select it from every caret at once, so
+            // they are the same from each.
+            let mut each = carets
+                .iter()
+                .map(|&caret| selecting_moves(before.as_rope(), caret, range.clone()));
+            steps = each.next().unwrap_or_default();
+            if each.any(|moves| moves != steps) {
+                refuse(
+                    cx,
+                    "a replacement input selected text of different lengths at its carets, \
+                     which Scintilla's moves cannot repeat",
+                );
             }
         }
         let windows = windows_eol(&editor, cx);
@@ -704,8 +736,10 @@ pub(crate) fn init(cx: &mut App) {
                         return;
                     };
                     editors.entry(item.item_id()).or_insert_with(|| {
+                        let carets = editor.update(cx, |editor, cx| caret_offsets(editor, cx));
                         let watch = Rc::new(RefCell::new(Watch {
                             before,
+                            carets,
                             composing: false,
                         }));
                         cx.subscribe_in(
@@ -727,6 +761,11 @@ pub(crate) fn init(cx: &mut App) {
                                     if let Some(now) = buffer_text(editor.read(cx), cx) {
                                         watch.borrow_mut().before = now;
                                     }
+                                }
+                                EditorEvent::SelectionsChanged { .. } => {
+                                    let now =
+                                        editor.update(cx, |editor, cx| caret_offsets(editor, cx));
+                                    watch.borrow_mut().carets = now;
                                 }
                                 _ => {}
                             },
@@ -1939,5 +1978,73 @@ mod tests {
                 "{name} is not recordable"
             );
         }
+    }
+
+    /// A replacement input at several carets (Codex m5i): Zed replaces the same range relative
+    /// to each caret (`editor/src/input.rs:43-66`), so the recording selects that range back
+    /// from each caret's place before the edit and replays the same text at both.
+    #[gpui::test]
+    async fn replacement_input_at_two_carets_replays(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let reset = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text("bad bad", window, cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([
+                        editor::MultiBufferOffset(3)..editor::MultiBufferOffset(3),
+                        editor::MultiBufferOffset(7)..editor::MultiBufferOffset(7),
+                    ])
+                });
+            });
+        };
+        reset(cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replay_insert_event("good", Some(-3..0), window, cx)
+        });
+        cx.run_until_parked();
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "good good");
+        let recorded = cx.update(|_, cx| recorded(cx));
+        let extend = || sci("SCI_CHARLEFTEXTEND");
+        assert_eq!(recorded, [extend(), extend(), extend(), typed("good")]);
+        reset(cx);
+        play(recorded, cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "good good");
+    }
+
+    /// When the replaced range holds different text at each caret, one sequence of Scintilla's
+    /// moves cannot select it at both ("e" + U+0301 is one step, "be" two), so playback refuses
+    /// the recording and says why.
+    #[gpui::test]
+    async fn uneven_replacement_refuses_the_recording(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let text = "ae\u{301} abe";
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    editor::MultiBufferOffset(4)..editor::MultiBufferOffset(4),
+                    editor::MultiBufferOffset(8)..editor::MultiBufferOffset(8),
+                ])
+            });
+        });
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replay_insert_event("x", Some(-2..0), window, cx)
+        });
+        cx.run_until_parked();
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        let after = editor.read_with(cx, |e, cx| e.text(cx));
+        perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
+        let prompt = cx.pending_prompt().expect("playback refuses");
+        assert!(prompt.1.contains("different lengths"), "{prompt:?}");
+        assert_eq!(
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            after,
+            "no step ran"
+        );
     }
 }

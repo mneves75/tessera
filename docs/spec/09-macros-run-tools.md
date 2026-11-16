@@ -129,7 +129,12 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     `REPLACESEL`. The counts are in Zed's steps (grapheme clusters), so Tessera replays its own
     recording onto the same text. Notepad++ would count characters there, the `CHARLEFT`
     difference below. A commit's range is the composition, which was never recorded, so a commit
-    records its text alone (test `replacement_input_replays_the_same_text`).
+    records its text alone (test `replacement_input_replays_the_same_text`). With several
+    carets Zed replaces the same relative range at each (`editor/src/input.rs:43-66`), taken
+    from the carets before the edit, which the recorder keeps from `SelectionsChanged`. The
+    moves select it at every caret at once (`replacement_input_at_two_carets_replays`). When the
+    range holds a different number of steps at two carets, no one sequence selects both, and
+    playback refuses the recording, saying why (`uneven_replacement_refuses_the_recording`).
 - Cut, Copy, Paste and Move Line Up/Down record the Scintilla messages Notepad++ sends for them,
   with the editor focused (`npp_core::macros::command_messages`; `NppCommands.cpp:495-660,
   2149-2155`). Test `recording_matches_fixture`.
