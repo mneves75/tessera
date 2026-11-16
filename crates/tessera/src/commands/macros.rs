@@ -88,7 +88,8 @@ fn perform(
 }
 
 /// Only messages whose actions match Scintilla remain here. Selection-sensitive text
-/// operations run on the pure model; view-dependent movements refuse the whole macro.
+/// operations and vertical moves run on the pure model; other view-dependent movements refuse
+/// the whole macro.
 fn editor_action(name: &str) -> Option<Box<dyn Action>> {
     use editor::actions as a;
     Some(match name {
@@ -111,9 +112,85 @@ fn message_name(message: u32) -> &'static str {
         .map_or("an unknown message", |m| m.name)
 }
 
+/// Scintilla's lastXChosen as a display column, while it is remembered: the editor, its buffer's
+/// edit count and the selections the last vertical move left, then the column. Any edit or
+/// selection change since makes it stale, as SetLastXChosen would have run
+/// (`S/Editor.cxx:949-952`); so does any other modelled move (`play_model`).
+#[derive(Default)]
+struct LastX(Option<(EntityId, usize, npp_core::macros::model::Selections, usize)>);
+
+impl Global for LastX {}
+
+/// The editor's selections in Scintilla's terms: creation order, main last. Native column
+/// selections use HorizontalRange goals (Z/editor/src/selections_collection.rs:419-457), unlike
+/// independently added carets.
+fn scintilla_selections(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> npp_core::macros::model::Selections {
+    use editor::MultiBufferOffset;
+    use language::SelectionGoal;
+    let snapshot = editor.display_snapshot(cx);
+    let mut all = editor.selections.all::<MultiBufferOffset>(&snapshot);
+    all.sort_by_key(|s| s.id);
+    npp_core::macros::model::Selections {
+        main: all.len() - 1,
+        ranges: all
+            .iter()
+            .map(|s| {
+                if s.reversed {
+                    (s.end.0, s.start.0)
+                } else {
+                    (s.start.0, s.end.0)
+                }
+            })
+            .collect(),
+        rectangle: all
+            .iter()
+            .all(|s| matches!(s.goal, SelectionGoal::HorizontalRange { .. })),
+    }
+}
+
+fn edit_count(editor: &Editor, cx: &App) -> usize {
+    editor.buffer().read(cx).snapshot(cx).edit_count()
+}
+
+/// The whole rows `editor` shows, or why it cannot play `name`, which needs a view where display
+/// lines are document lines (`npp_core::macros::needs_unwrapped_view`). The rows count only for
+/// a page; Zed knows them once the editor has been laid out (Z/editor/src/element.rs:8649).
+fn unwrapped_view(
+    name: &str,
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> Result<usize, String> {
+    use editor::MultiBufferOffset;
+    if !matches!(editor.soft_wrap_mode(cx), editor::SoftWrap::None) {
+        return Err(format!(
+            "{name}: word wrap is on, so a display line is not a document line"
+        ));
+    }
+    let snapshot = editor.display_snapshot(cx);
+    let len = snapshot.buffer_snapshot().len();
+    if snapshot
+        .folds_in_range(MultiBufferOffset(0)..len)
+        .next()
+        .is_some()
+    {
+        return Err(format!(
+            "{name}: lines are folded, and Scintilla moves over visible lines"
+        ));
+    }
+    if !name.starts_with("SCI_PAGE") {
+        return Ok(0);
+    }
+    editor
+        .visible_line_count()
+        .map(|rows| rows.floor() as usize)
+        .ok_or_else(|| format!("{name}: the view's rows are not known yet"))
+}
+
 /// Apply sequential model edits without opening/finalizing a transaction: playback owns the
-/// batch and its undo boundary. Native column selections use HorizontalRange goals
-/// (Z/editor/src/selections_collection.rs:419-457), unlike independently added carets.
+/// batch and its undo boundary.
 fn play_model(
     name: &str,
     editor: &Entity<Editor>,
@@ -122,29 +199,24 @@ fn play_model(
 ) -> anyhow::Result<()> {
     use editor::MultiBufferOffset;
     use language::SelectionGoal;
-    use npp_core::macros::model::{self, Selections};
+    use npp_core::macros::model;
 
     editor.update(cx, |editor, cx| {
-        let snapshot = editor.display_snapshot(cx);
-        let mut all = editor.selections.all::<MultiBufferOffset>(&snapshot);
-        all.sort_by_key(|s| s.id);
-        let rectangle = all
-            .iter()
-            .all(|s| matches!(s.goal, SelectionGoal::HorizontalRange { .. }));
-        let selections = Selections {
-            main: all.len() - 1,
-            ranges: all
-                .iter()
-                .map(|s| {
-                    if s.reversed {
-                        (s.end.0, s.start.0)
-                    } else {
-                        (s.start.0, s.end.0)
-                    }
-                })
-                .collect(),
-            rectangle,
+        let selections = scintilla_selections(editor, cx);
+        let lines_on_screen = if npp_core::macros::needs_unwrapped_view(name) {
+            unwrapped_view(name, editor, cx).map_err(anyhow::Error::msg)?
+        } else {
+            0
         };
+        let id = cx.entity_id();
+        let edits = edit_count(editor, cx);
+        let remembered = cx
+            .try_global::<LastX>()
+            .and_then(|last| last.0.as_ref())
+            .filter(|(editor_id, at, kept, _)| {
+                *editor_id == id && *at == edits && *kept == selections
+            })
+            .map(|(.., column)| *column);
         let buffer = editor
             .buffer()
             .read(cx)
@@ -157,8 +229,29 @@ fn play_model(
             use_tabs: settings.hard_tabs,
             ..Default::default()
         };
-        let change = model::apply(name, &editor.text(cx), selections, options)
+        let text = editor.text(cx);
+        let (change, column) = if model::VERTICAL.contains(&name) {
+            let (change, column) = model::vertical(
+                name,
+                &text,
+                selections,
+                options.tab_width,
+                remembered,
+                lines_on_screen,
+            )
             .map_err(anyhow::Error::msg)?;
+            (change, Some(column))
+        } else {
+            let plain = npp_core::macros::UNWRAPPED
+                .iter()
+                .find(|(wrap, _)| *wrap == name)
+                .map_or(name, |(_, plain)| plain);
+            let change =
+                model::apply(plain, &text, selections, options).map_err(anyhow::Error::msg)?;
+            // Cancel and LineDelete leave lastXChosen alone (`S/Editor.cxx:4061-4069`, 4144-4146).
+            let keeps = matches!(name, "SCI_CANCEL" | "SCI_LINEDELETE");
+            (change, remembered.filter(|_| keeps))
+        };
         // Zed absorbs an empty caret touching a selected range and merges overlaps
         // (selections_collection.rs:1398). Stop before applying this step instead of
         // silently giving the following Cancel/delete a different selection.
@@ -212,6 +305,15 @@ fn play_model(
                 });
             }
         });
+        let last = column.map(|column| {
+            (
+                id,
+                edit_count(editor, cx),
+                scintilla_selections(editor, cx),
+                column,
+            )
+        });
+        cx.default_global::<LastX>().0 = last;
         Ok(())
     })
 }
@@ -250,6 +352,7 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                     "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => continue,
                     name if npp_core::macros::model::DELETES.contains(&name)
                         || npp_core::macros::model::MOVES.contains(&name)
+                        || npp_core::macros::needs_unwrapped_view(name)
                         || matches!(name, "SCI_TAB" | "SCI_BACKTAB" | "SCI_CANCEL") =>
                     {
                         Play::Model(Box::new(move |editor, window, cx| {
@@ -424,14 +527,32 @@ fn command_id(value: u32) -> Option<CommandId> {
 
 /// Playback: nothing while recording (`NppCommands.cpp:1476-1481`). A refused macro says why,
 /// and no step runs.
-fn play(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+fn play(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if recording(cx) {
         return;
     }
     let refused = cx
         .try_global::<Recorder>()
         .and_then(|recorder| recorder.refused);
-    match refused.map_or_else(|| playable(&recorded(cx)), |reason| Err(reason.to_string())) {
+    let steps = recorded(cx);
+    let playable = refused
+        .map_or_else(|| playable(&steps), |reason| Err(reason.to_string()))
+        .and_then(|playable| {
+            // A move that needs an unwrapped view refuses the macro before its first step when
+            // the active editor wraps; one that meets a wrapped view later stops there.
+            let editor = workspace.active_item_as::<Editor>(cx);
+            for step in &steps {
+                if let Step::Message { message, .. } = step
+                    && let name = message_name(*message)
+                    && npp_core::macros::needs_unwrapped_view(name)
+                    && let Some(editor) = &editor
+                {
+                    editor.update(cx, |editor, cx| unwrapped_view(name, editor, cx))?;
+                }
+            }
+            Ok(playable)
+        });
+    match playable {
         Err(reason) => {
             let detail = format!("This macro cannot be played. {reason}.");
             let answer = window.prompt(
@@ -1333,23 +1454,7 @@ mod tests {
             .into_iter()
             .filter(|name| super::playable(&[sci(name)]).is_err())
             .collect();
-        assert_eq!(
-            refused,
-            [
-                "SCI_LINEDOWN",
-                "SCI_LINEDOWNEXTEND",
-                "SCI_LINEENDWRAP",
-                "SCI_LINEENDWRAPEXTEND",
-                "SCI_LINEUP",
-                "SCI_LINEUPEXTEND",
-                "SCI_PAGEDOWN",
-                "SCI_PAGEDOWNEXTEND",
-                "SCI_PAGEUP",
-                "SCI_PAGEUPEXTEND",
-                "SCI_VCHOMEWRAP",
-                "SCI_VCHOMEWRAPEXTEND"
-            ]
-        );
+        assert_eq!(refused, Vec::<&str>::new());
     }
 
     /// One macro on one text: Notepad++'s expected result, derived from the cited Scintilla
@@ -1375,8 +1480,7 @@ mod tests {
             editor.update_in(cx, |editor, window, cx| editor.set_text(f.text, window, cx));
             select(&editor, f.before.0, f.before.1, cx);
             if let Err(reason) = super::playable(&steps) {
-                // The view-dependent rows are now deliberately refused. Retain their original
-                // source-derived oracles above, and assert the replacement contract: no edit.
+                // A refused row keeps its source-derived oracle; the contract is no edit.
                 assert!(reason.contains("geometry"), "{what}: {reason}");
                 play(steps, cx);
                 assert_eq!(selection(&editor, cx), f.before);
@@ -1401,8 +1505,6 @@ mod tests {
     }
 
     const LINES: &str = "abcd\nx\nabcd";
-    const PAST_THE_END: &str =
-        "a page past the last line: Zed keeps the column on it, Scintilla goes to the end";
 
     /// LINEUP/DOWN and their EXTENDs move from the caret, not the selection's edge, keep the goal
     /// x (`S/Editor.cxx:3420-3466`, 3372-3417), and clamp below the last line to the document's
@@ -1411,24 +1513,32 @@ mod tests {
     /// page from the caret with the same clamp (`S/Editor.cxx:3142-3182`); these documents are
     /// shorter than a page.
     #[gpui::test]
-    async fn view_motion_fixtures_are_refused(cx: &mut TestAppContext) {
+    async fn view_motion_fixtures_match_scintilla(cx: &mut TestAppContext) {
+        let same = |steps, before, after| Fixture {
+            steps,
+            text: LINES,
+            before,
+            notepad: (after, LINES),
+            tessera: (after, LINES),
+            difference: "",
+        };
         check(
             &[
-                Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEDOWN", "SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((10, 10), LINES), tessera: ((10, 10), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (9, 9), notepad: ((11, 11), LINES), tessera: ((11, 11), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (2, 2), notepad: ((0, 0), LINES), tessera: ((0, 0), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (10, 10), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (1, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (10, 8), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (7, 9), notepad: ((6, 6), LINES), tessera: ((5, 5), LINES), difference: "with a selection Zed moves up from its start, Scintilla from the caret" },
-                Fixture { steps: &["SCI_LINEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 6), LINES), tessera: ((1, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (10, 10), notepad: ((10, 6), LINES), tessera: ((10, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (3, 3), notepad: ((3, 0), LINES), tessera: ((3, 0), LINES), difference: "" },
-                Fixture { steps: &["SCI_PAGEDOWN"], text: LINES, before: (1, 1), notepad: ((11, 11), LINES), tessera: ((8, 8), LINES), difference: PAST_THE_END },
-                Fixture { steps: &["SCI_PAGEUP"], text: LINES, before: (9, 9), notepad: ((2, 2), LINES), tessera: ((2, 2), LINES), difference: "" },
-                Fixture { steps: &["SCI_PAGEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 11), LINES), tessera: ((1, 8), LINES), difference: PAST_THE_END },
-                Fixture { steps: &["SCI_PAGEUPEXTEND"], text: LINES, before: (9, 9), notepad: ((9, 2), LINES), tessera: ((9, 2), LINES), difference: "" },
+                same(&["SCI_LINEDOWN"], (3, 3), (6, 6)),
+                same(&["SCI_LINEDOWN", "SCI_LINEDOWN"], (3, 3), (10, 10)),
+                same(&["SCI_LINEDOWN"], (9, 9), (11, 11)),
+                same(&["SCI_LINEUP"], (2, 2), (0, 0)),
+                same(&["SCI_LINEUP"], (10, 10), (6, 6)),
+                same(&["SCI_LINEDOWN"], (1, 3), (6, 6)),
+                same(&["SCI_LINEUP"], (10, 8), (6, 6)),
+                same(&["SCI_LINEUP"], (7, 9), (6, 6)),
+                same(&["SCI_LINEDOWNEXTEND"], (1, 1), (1, 6)),
+                same(&["SCI_LINEUPEXTEND"], (10, 10), (10, 6)),
+                same(&["SCI_LINEUPEXTEND"], (3, 3), (3, 0)),
+                same(&["SCI_PAGEDOWN"], (1, 1), (11, 11)),
+                same(&["SCI_PAGEUP"], (9, 9), (2, 2)),
+                same(&["SCI_PAGEDOWNEXTEND"], (1, 1), (1, 11)),
+                same(&["SCI_PAGEUPEXTEND"], (9, 9), (9, 2)),
             ],
             cx,
         )
@@ -1853,26 +1963,187 @@ mod tests {
         }
     }
 
-    // PositionUpOrDown (:3372-3417) uses LocationFromPosition, lastX and a same-line
-    // pixel loop (:3398). PageMove (:3142-3182) and *Wrap/Display likewise need view
-    // geometry. Reject the WHOLE macro before the leading Clear edits anything.
+    // Stuttered pages need the scroll position (:3142-3162), paragraphs skip folded lines
+    // (:3468-3482), display-line moves need wrapped sublines, and RECTEXTEND needs rectangle
+    // virtual space (Notepad_plus.cpp:422). Reject the WHOLE macro before the Clear edits.
     #[gpui::test]
     async fn geometry_moves_refuse_before_any_edit(cx: &mut TestAppContext) {
         let _ = window("abcd", cx).await;
         for name in [
-            "SCI_LINEUP",
-            "SCI_LINEDOWN",
-            "SCI_PAGEUP",
-            "SCI_PAGEDOWN",
-            "SCI_LINEUPEXTEND",
-            "SCI_VCHOMEWRAP",
-            "SCI_LINEENDWRAPEXTEND",
+            "SCI_STUTTEREDPAGEDOWN",
+            "SCI_PARAUP",
+            "SCI_LINEUPRECTEXTEND",
+            "SCI_PAGEDOWNRECTEXTEND",
+            "SCI_HOMEDISPLAY",
+            "SCI_LINEENDDISPLAYEXTEND",
         ] {
             let reason = super::playable(&[sci("SCI_CLEAR"), sci(name)])
                 .err()
                 .expect("geometry move must be refused");
             assert!(reason.contains("geometry"), "{name}: {reason}");
         }
+    }
+
+    /// Down, Down, End and "x", recorded by their keys on "abcd\nx\nabcd" from column 3, and
+    /// replayed from column 4 of "hello\nab\nhello world". Notepad++: Down stops at the end of
+    /// "ab" (8), Down returns to column 4 (13), End goes to the line's end (20) and "x" lands
+    /// there (`S/Editor.cxx:3420-3466`, :3625-3632). End records SCI_LINEENDWRAP, LINEEND here.
+    #[gpui::test]
+    async fn down_down_end_replays_as_notepad(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("abcd\nx\nabcd", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        select(&editor, 3, 3, cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.simulate_keystrokes("down down end");
+        cx.simulate_input("x");
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "abcd\nx\nabcdx");
+        let recorded = cx.update(|_, cx| recorded(cx));
+        assert_eq!(
+            recorded,
+            [
+                sci("SCI_LINEDOWN"),
+                sci("SCI_LINEDOWN"),
+                sci("SCI_LINEENDWRAP"),
+                typed("x")
+            ]
+        );
+        editor.update_in(cx, |e, window, cx| {
+            e.set_text("hello\nab\nhello world", window, cx)
+        });
+        select(&editor, 4, 4, cx);
+        play(recorded, cx);
+        assert_eq!(
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            "hello\nab\nhello worldx"
+        );
+    }
+
+    /// Scintilla keeps lastXChosen across consecutive vertical moves and resets it on any other
+    /// move (SetLastXChosen after HorizontalMove, `S/Editor.cxx:3850`), even one that leaves the
+    /// caret where it was. From column 4 of "hello\nab\nhello": Down, Down reaches column 4
+    /// (13), so "x" gives "hellxo"; with LINEEND at the end of "ab" between them the goal is
+    /// column 2 (11), giving "hexllo".
+    #[gpui::test]
+    async fn the_column_is_remembered_until_another_move(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (steps, expected) in [
+            (
+                vec![sci("SCI_LINEDOWN"), sci("SCI_LINEDOWN"), typed("x")],
+                "hello\nab\nhellxo",
+            ),
+            (
+                vec![
+                    sci("SCI_LINEDOWN"),
+                    sci("SCI_LINEEND"),
+                    sci("SCI_LINEDOWN"),
+                    typed("x"),
+                ],
+                "hello\nab\nhexllo",
+            ),
+            (
+                vec![
+                    sci("SCI_LINEDOWN"),
+                    sci("SCI_CANCEL"),
+                    sci("SCI_LINEDOWN"),
+                    typed("x"),
+                ],
+                "hello\nab\nhellxo",
+            ),
+        ] {
+            editor.update_in(cx, |e, window, cx| {
+                e.set_text("hello\nab\nhello", window, cx)
+            });
+            select(&editor, 4, 4, cx);
+            play(steps, cx);
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), expected);
+        }
+    }
+
+    /// Every caret moves; a rectangle drops to its main row and moves as a stream
+    /// (`S/Editor.cxx:3452-3462`). "abc\nabc\nabc", rows (1,2) and (5,6).
+    #[gpui::test]
+    async fn vertical_moves_act_at_every_caret_and_collapse_a_rectangle(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (rectangle, expected) in [(false, vec![(6, 6), (10, 10)]), (true, vec![(10, 10)])] {
+            model_select(&editor, "abc\nabc\nabc", &[(1, 2), (5, 6)], rectangle, cx);
+            play(vec![sci("SCI_LINEDOWN")], cx);
+            assert_eq!(
+                model_selections(&editor, cx),
+                (expected, false),
+                "{rectangle}"
+            );
+        }
+    }
+
+    /// PAGEDOWN moves by the rows Zed shows less one (`S/Editor.cxx:317-329`, 3164-3171), read
+    /// from the editor at the step.
+    #[gpui::test]
+    async fn page_moves_by_the_view_s_rows(cx: &mut TestAppContext) {
+        let text = (0..300)
+            .map(|k| format!("{k:03}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (window, _, editor) = window(&text, cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let rows = editor
+            .read_with(cx, |e, _| e.visible_line_count())
+            .expect("a drawn editor knows its rows")
+            .floor() as usize;
+        assert!(rows > 2 && rows < 150, "{rows}");
+        select(&editor, 5, 5, cx);
+        play(vec![sci("SCI_PAGEDOWN")], cx);
+        let line = 1 + (rows - 1);
+        assert_eq!(selection(&editor, cx), (4 * line + 1, 4 * line + 1));
+        play(vec![sci("SCI_PAGEUPEXTEND")], cx);
+        assert_eq!(selection(&editor, cx), (4 * line + 1, 5));
+    }
+
+    /// With word wrap on, a display line is not a document line, so a macro with a vertical move
+    /// or a wrap form of Home or End is refused before its first step (MACRO-STEP-1).
+    #[gpui::test]
+    async fn a_wrapped_view_refuses_vertical_moves(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("ab\ncd", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update(cx, |e, cx| {
+            e.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        cx.run_until_parked();
+        for name in ["SCI_LINEDOWN", "SCI_PAGEUP", "SCI_LINEENDWRAP"] {
+            select(&editor, 0, 0, cx);
+            play(vec![typed("x"), sci(name), typed("y")], cx);
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "ab\ncd", "{name}");
+        }
+        // Without wrap the same macro plays.
+        editor.update(cx, |e, cx| {
+            e.set_soft_wrap_mode(language::language_settings::SoftWrap::None, cx)
+        });
+        cx.run_until_parked();
+        play(vec![typed("x"), sci("SCI_LINEDOWN"), typed("y")], cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xab\ncyd");
+    }
+
+    /// Scintilla moves over visible lines and skips folded ones (MovePositionSoVisible,
+    /// `S/Editor.cxx:922-943`); the model counts document lines, so a fold refuses the macro.
+    #[gpui::test]
+    async fn folded_lines_refuse_vertical_moves(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("ab\ncd\nef", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |e, window, cx| {
+            e.fold_ranges(
+                vec![editor::MultiBufferOffset(4)..editor::MultiBufferOffset(7)],
+                false,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        select(&editor, 0, 0, cx);
+        play(vec![typed("x"), sci("SCI_LINEDOWN"), typed("y")], cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "ab\ncd\nef");
     }
 
     // SelectionMove/TrimOtherSelections (:3749, Selection.cxx:213-246) leaves the

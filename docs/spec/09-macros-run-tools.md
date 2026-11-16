@@ -40,13 +40,10 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   Zed's result would change other text than Notepad++'s:
   - `EDITTOGGLEOVERTYPE`: Zed has no overtype mode, so the typing after it would insert where
     Notepad++ overwrites. Tessera never records it.
-  - `LINEUP/DOWN`, page/stuttered-page, display-line/wrapped, paragraph and rectangle-extension
-    moves, with their `EXTEND`s: Scintilla needs pixel goal x, visible/display lines, folds,
-    or rectangle virtual space. The pure text model cannot read that geometry. In particular,
-    `PositionUpOrDown` uses a same-line pixel loop (Editor.cxx:3372-3417, especially :3398),
-    not a logical row/column clamp; paging uses the view height (:3142-3182), and paragraphs
-    skip folded lines (:3468-3482). A different caret can make a following delete remove
-    different text. These messages are refused before any step, even on an unwrapped fixture.
+  - Stuttered-page, display-line, paragraph and rectangle-extension (`…RECTEXTEND`) moves,
+    with their `EXTEND`s: Scintilla needs the scroll position (:3142-3162), display sublines,
+    folds (:3468-3482) or rectangle virtual space (`Notepad_plus.cpp:422`), which the pure text
+    model cannot read. A different caret can make a following delete remove different text.
   - `DOCUMENTSTARTEXTEND`/`DOCUMENTENDEXTEND`: `MovePositionTo`/`SetSelection(caret)`
     (Editor.cxx:882-907,684-699) can retain overlapping stream selections, and rebuild a
     rectangle. Zed merges overlaps and lacks Scintilla's rectangle geometry.
@@ -74,6 +71,39 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     (S/Editor.cxx:608-617,581-605). These state-dependent errors abort the remaining
     playback and close its undo step; earlier completed steps remain undoable together.
     They are runtime errors, distinct from the whole-macro preflight refusals above.
+  - `LINEUP/DOWN`, `PAGEUP/DOWN` and their `EXTEND`s run `npp_core::macros::model::vertical`,
+    a port of `CursorUpOrDown`/`PositionUpOrDown` (Editor.cxx:3372-3466) and `PageMove`
+    (:3142-3182). Approx: Scintilla's pixel x is the display column of Tessera's monospace
+    font, tabs reaching their stop and East Asian wide characters taking two
+    (`unicode-width`; Tessera had no width rule, and Zed lays text out by pixels). The x picks
+    a position by `FindPositionFromX`'s midpoint rule (PositionCache.cxx:289-304).
+    - lastXChosen is remembered across consecutive vertical moves, past the end of a shorter
+      line. Any edit, selection change or other modelled move resets it to the main caret's
+      column, as `SetLastXChosen` does; `CANCEL` and `LINEDELETE` keep it (:4061-4069,
+      4144-4146). At a macro's first vertical move it is the main caret's column, not a goal
+      left by moves the user made before playing.
+    - Every caret moves; only the main one uses the remembered column (:3456). A rectangle
+      drops to its main range and moves as a stream (:3452-3454); only `…RECTEXTEND` would
+      extend it. LINEUP on the first line goes to 0 (:3398-3405) and LINEDOWN on the last to
+      the document's end (EditView.cxx:735-737).
+    - A page is the editor's whole visible rows less one, at least one (`LinesToScroll`,
+      :317-329), read from Zed's editor at the step (Z/editor/src/element.rs:8649); it moves
+      the main caret from its line, to line 0 or the document's end past either edge. Plain
+      PAGE leaves one caret (`SetEmptySelection`, :709-716); EXTEND moves the main caret and
+      keeps the other ranges as streams (`SetSelection`, :684-699). The scroll position is not
+      modelled: Tessera does not scroll the view as Scintilla's `SetTopLine` would.
+    - `HOMEWRAP`, `VCHOMEWRAP`, `LINEENDWRAP` and their `EXTEND`s, which Tessera's Home and End
+      record, play as their plain forms: without wrap the display line is the document line
+      (:3594-3632).
+    - **Refused on a wrapped or folded view.** These messages need display lines equal to
+      document lines. When the active editor has word wrap on or folded lines, or a page's rows
+      are not known yet, the macro is refused by name before any step runs; a step that meets
+      such a view later, after a View › Word Wrap or a tab switch, stops playback there
+      (`a_wrapped_view_refuses_vertical_moves`, `folded_lines_refuse_vertical_moves`).
+    - Tests: `npp_core::macros::model` (tab, wide characters, a shorter line, first and last
+      lines, EXTEND, carets, rectangles, pages), `view_motion_fixtures_match_scintilla`,
+      `down_down_end_replays_as_notepad`, `the_column_is_remembered_until_another_move`,
+      `page_moves_by_the_view_s_rows`.
   - `CANCEL` keeps the main anchor/caret and drops additional stream ranges, preserving
     every rectangle row (Editor.cxx:4061-4069). Native Zed rectangles carry
     `SelectionGoal::HorizontalRange` (Z/editor/src/selections_collection.rs:419-457);
@@ -230,8 +260,9 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
       (`shortcut.cpp:1092-1106`). The difference: Zed's bracket rule wraps a selection in the pair,
       so "(" over "x" gives "(x)" where Scintilla gives "(" (`typed_text_matches_replacesel`).
 - **Tessera refuses some of its own recordings.** A recording holding a `none` message
-  is refused whole. Tab and Backtab now play through the pure model. The list is pinned by
-  `unplayable_recorded_messages_are_listed`. Recorded commands are refused as MACRO-STEP-1 lists.
+  is refused whole. Tab, Backtab, the arrow and page keys and the wrap forms of Home and End
+  now play through the pure model, so every editor key Tessera records plays on an unwrapped,
+  unfolded view; `unplayable_recorded_messages_are_listed` pins that the list is empty. Recorded commands are refused as MACRO-STEP-1 lists.
 - A refused macro shows a prompt that names the step and the reason; no step runs.
 - **Undo and Redo in a macro.** Notepad++ records them as type-2 steps (`NppCommands.cpp:4432-4433`)
   and plays them inside the macro's undo group. There, Scintilla's Undo reverts what the group

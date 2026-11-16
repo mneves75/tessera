@@ -82,10 +82,12 @@ row gets a fixture test before it ships.
 | `HOME`, `LINEEND`, their `EXTEND`s; `DOCUMENTSTART/END` | pure horizontal/document move port | exact | main index and direction follow Scintilla |
 | `DOCUMENTSTART/ENDEXTEND` | refused | none | Scintilla can retain overlapping selections and rebuild rectangles; Zed cannot represent that state |
 | `VCHOME`, `VCHOMEEXTEND` | pure `VCHomePosition` port | exact | toggles only at the first nonblank, including all-blank lines |
-| `HOMEDISPLAY`, `LINEENDDISPLAY`, `HOMEWRAP`, `LINEENDWRAP`, `VCHOMEDISPLAY`, `VCHOMEWRAP`, `…EXTEND` | refused | none | needs Scintilla display-line geometry; a later delete can act on different text |
+| `HOMEDISPLAY`, `LINEENDDISPLAY`, `VCHOMEDISPLAY`, `…EXTEND` | refused | none | needs Scintilla display-line geometry; a later delete can act on different text |
+| `HOMEWRAP`, `LINEENDWRAP`, `VCHOMEWRAP`, `…EXTEND` | their plain forms on the pure model | exact on an unwrapped, unfolded view | refused while word wrap is on or lines are folded (`a_wrapped_view_refuses_vertical_moves`) |
 | `WORDLEFT/RIGHT`, `WORDLEFTEND`, `WORDRIGHTEND`, `…EXTEND` | pure `NextWordStart/End` port | exact with default UTF-8 classes | same defaults as word deletes; stops at line ends; M1/M4 encoding/custom-word overrides remain outstanding |
 | `WORDPARTLEFT/RIGHT` and `EXTEND` | pure `WordPartLeft/Right` port | exact with default word characters | ASCII case/digit/punctuation runs, consecutive non-ASCII scalars |
-| `LINEUP/DOWN`, `PAGEUP/DOWN`, `STUTTEREDPAGE*`, `PARAUP/DOWN`, their `EXTEND`s | refused | none | pixel goal x and same-line loop, view height, visible/folded lines; pure text/selection inputs cannot reproduce them |
+| `LINEUP/DOWN`, `PAGEUP/DOWN`, their `EXTEND`s | `npp_core::macros::model::vertical`, `Step::Model` | approx | x is the display column (tab stops, East Asian wide as two), not Scintilla's pixel x; the page is the editor's whole rows less one; no scroll position; refused while word wrap is on or lines are folded (`view_motion_fixtures_match_scintilla`) |
+| `STUTTEREDPAGE*`, `PARAUP/DOWN`, their `EXTEND`s | refused | none | the scroll position, and folded lines for paragraphs |
 | `…RECTEXTEND` (9), `SETSELECTIONMODE` | refused | none | Scintilla rectangle geometry/virtual space is absent |
 | `DELLINELEFT/RIGHT`, `LINEDELETE`, `DELETEBACK`, `DELETEBACKNOTLINE`, `CLEAR` | `npp_core::macros::model::apply`, applied as `Step::Model` | exact for LF, no virtual space | `DelWordOrLine`, `LineDelete`, `ClearSelection`, `DelCharBack`; selection direction, creation order and main index preserved |
 | `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` | Tessera: `DelWordOrLine` on Scintilla's word classes (`npp_core::char_class`) | approx | UTF-8 classes in every document; Notepad++'s custom word characters not read yet |
