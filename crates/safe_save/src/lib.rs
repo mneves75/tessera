@@ -608,14 +608,23 @@ struct OpenedFolder {
 /// the open (ELOOP) instead of being followed. `following` is false for a kept deletion: the name
 /// is then taken as written, so an entry planted there is a change, never a link to follow. A name
 /// that resolves to nothing is taken as written too.
-fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<OpenedFolder, c_int> {
-    let resolved = if following { real(path).ok() } else { None };
-    let (folder_path, name) = match resolved {
+/// The file a save to `path` writes, as the writer resolves it: the path's real target when it
+/// leads somewhere (a link followed), otherwise its real folder plus its name. Two spellings name
+/// the same file exactly when they resolve alike. `None` when the folder cannot be resolved.
+pub fn resolved(path: &Path) -> Option<PathBuf> {
+    let (folder, name) = resolve(path, true).ok()?;
+    Some(folder.join(name))
+}
+
+/// The real folder and final name a save to `path` goes to; links are followed only when asked.
+fn resolve(path: &Path, following: bool) -> Result<(PathBuf, OsString), c_int> {
+    let target = if following { real(path).ok() } else { None };
+    match target {
         Some(target) => {
             let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
                 return Err(libc::EINVAL);
             };
-            (folder.to_path_buf(), name.to_os_string())
+            Ok((folder.to_path_buf(), name.to_os_string()))
         }
         None => {
             let Some(name) = path.file_name() else {
@@ -625,9 +634,13 @@ fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<Op
                 Some(parent) if !parent.as_os_str().is_empty() => parent,
                 _ => Path::new("."),
             };
-            (real(parent)?, name.to_os_string())
+            Ok((real(parent)?, name.to_os_string()))
         }
-    };
+    }
+}
+
+fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<OpenedFolder, c_int> {
+    let (folder_path, name) = resolve(path, following)?;
     seams.at(Step::FolderResolved)?;
     let fd = Fd::open(
         &sys::c_path(&folder_path)?,

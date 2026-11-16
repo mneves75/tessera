@@ -529,12 +529,13 @@ impl Documents {
         }
     }
 
-    /// Whether an open document has `path` as its file.
+    /// Whether an open document has `path` as its file, under any spelling.
     pub fn owns(&self, path: &Path) -> bool {
+        let same = same_file(path);
         self.lock()
             .documents
             .values()
-            .any(|document| document.path.as_deref() == Some(path))
+            .any(|document| document.path.as_deref().is_some_and(&same))
     }
 
     /// Another document that has `path` open, compared as files, not spellings.
@@ -1068,16 +1069,22 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Whether another path names `path`'s file, resolved as the writer resolves a save
+/// (`safe_save::resolved`): a link to it, or its real folder plus its name when it is gone.
+fn same_file(path: &Path) -> impl Fn(&Path) -> bool + '_ {
+    let resolved = safe_save::resolved(path);
+    move |other: &Path| {
+        other == path || resolved.is_some() && safe_save::resolved(other) == resolved
+    }
+}
+
 /// A document other than `buffer` whose file is `path`, compared as files, not spellings.
 fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<EntityId> {
-    let canonical = std::fs::canonicalize(path).ok();
-    let same = |other: &Path| {
-        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
-    };
+    let same = same_file(path);
     state
         .documents
         .iter()
-        .find(|&(&id, document)| id != buffer && document.path.as_deref().is_some_and(same))
+        .find(|&(&id, document)| id != buffer && document.path.as_deref().is_some_and(&same))
         .map(|(&id, _)| id)
 }
 
@@ -2058,6 +2065,44 @@ mod tests {
             "{refused:#}"
         );
         assert_eq!(std::fs::read(&path).expect("read"), raw);
+    }
+
+    /// A raw `Fs` write is refused on an open document's file under any spelling, compared as
+    /// safe_save resolves it: a link to the file, or, once the file is gone, a link to its folder
+    /// plus its name.
+    #[gpui::test]
+    async fn fs_write_through_a_link_to_an_open_file_is_refused(cx: &mut TestAppContext) {
+        let (app_state, _window, project) = window(cx).await;
+        let (folder, path) = copy("p.txt", b"theirs\r\n");
+        let _document = open(&project, &path, cx).await;
+        let links = tempfile::tempdir().expect("temporary folder");
+        let to_file = links.path().join("to-p.txt");
+        std::os::unix::fs::symlink(&path, &to_file).expect("symlink");
+        let refused = app_state
+            .fs
+            .write(&to_file, b"plain")
+            .await
+            .expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("without its encoding"),
+            "{refused:#}"
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
+
+        // The file deleted under its open tab: the folder's link and the name still name it.
+        std::fs::remove_file(&path).expect("remove");
+        let to_folder = links.path().join("to-folder");
+        std::os::unix::fs::symlink(folder.path(), &to_folder).expect("symlink");
+        let refused = app_state
+            .fs
+            .write(&to_folder.join("p.txt"), b"plain")
+            .await
+            .expect_err("refused");
+        assert!(
+            format!("{refused:#}").contains("without its encoding"),
+            "{refused:#}"
+        );
+        assert!(!path.exists(), "nothing was written");
     }
 
     /// A path through a symlinked folder (as Finder can hand one) opens, edits and saves in its
