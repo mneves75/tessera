@@ -1,0 +1,677 @@
+//! Seam probes for M1 (docs/specs/m1-encodings/plan.md, ticket 1): the Zed behaviors the encoding
+//! design reads but had not run. They stay as canaries for each Zed bump: a failing probe means a
+//! seam moved and the plan's fallback for it applies.
+
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::Result;
+use async_tar::Archive;
+use editor::Editor;
+use fs::{
+    CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
+    RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
+};
+use futures::{AsyncRead, Stream};
+use git::repository::GitRepository;
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, WindowHandle};
+use language::Buffer;
+use rope::Rope;
+use text::LineEnding;
+use workspace::{AppState, MultiWorkspace, Pane, SaveIntent, Workspace, item::Item as _};
+
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// One call through a door that carries document bytes.
+#[derive(Clone, Debug, PartialEq)]
+struct Call {
+    door: &'static str,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+/// Tessera's file system (`TesseraFs` over `RealFs`) with every document door recorded.
+struct Recorder {
+    inner: Arc<dyn Fs>,
+    calls: Mutex<Vec<Call>>,
+}
+
+impl Recorder {
+    fn record(&self, door: &'static str, path: &Path, bytes: &[u8]) {
+        self.calls.lock().expect("calls").push(Call {
+            door,
+            path: path.to_path_buf(),
+            bytes: bytes.to_vec(),
+        });
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Fs for Recorder {
+    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+        let mut bytes = Vec::new();
+        for chunk in text::chunks_with_line_ending(text, line_ending) {
+            bytes.extend_from_slice(chunk.as_bytes());
+        }
+        self.record("save", path, &bytes);
+        self.inner.save(path, text, line_ending).await
+    }
+    async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
+        self.record("write", path, content);
+        self.inner.write(path, content).await
+    }
+    async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
+        let bytes = self.inner.load_bytes(path).await?;
+        self.record("open_sync", path, &bytes);
+        Ok(Box::new(Cursor::new(bytes)))
+    }
+    async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        let bytes = self.inner.load_bytes(path).await?;
+        self.record("load_bytes", path, &bytes);
+        Ok(bytes)
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<()> {
+        self.inner.create_dir(path).await
+    }
+    async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
+        self.inner.create_symlink(path, target).await
+    }
+    async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
+        self.inner.create_file(path, options).await
+    }
+    async fn create_file_with(
+        &self,
+        path: &Path,
+        content: Pin<&mut (dyn AsyncRead + Send)>,
+    ) -> Result<()> {
+        self.inner.create_file_with(path, content).await
+    }
+    async fn extract_tar_file(
+        &self,
+        path: &Path,
+        content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
+    ) -> Result<()> {
+        self.inner.extract_tar_file(path, content).await
+    }
+    async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
+        self.inner.copy_file(source, target, options).await
+    }
+    async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
+        self.inner.rename(source, target, options).await
+    }
+    async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        self.inner.remove_dir(path, options).await
+    }
+    async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
+        self.inner.trash(path, options).await
+    }
+    async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        self.inner.remove_file(path, options).await
+    }
+    async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
+        self.inner.open_handle(path).await
+    }
+    async fn load(&self, path: &Path) -> Result<String> {
+        self.inner.load(path).await
+    }
+    async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
+        self.inner.atomic_write(path, text).await
+    }
+    async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.canonicalize(path).await
+    }
+    async fn is_file(&self, path: &Path) -> bool {
+        self.inner.is_file(path).await
+    }
+    async fn is_dir(&self, path: &Path) -> bool {
+        self.inner.is_dir(path).await
+    }
+    async fn metadata(&self, path: &Path) -> Result<Option<Metadata>> {
+        self.inner.metadata(path).await
+    }
+    async fn read_link(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.read_link(path).await
+    }
+    async fn read_dir(
+        &self,
+        path: &Path,
+    ) -> Result<Pin<Box<dyn Send + Stream<Item = Result<PathBuf>>>>> {
+        self.inner.read_dir(path).await
+    }
+    fn start_native_watcher(&self) -> Result<()> {
+        self.inner.start_native_watcher()
+    }
+    fn record_watcher_diagnostics(&self) -> Option<fs::fs_watcher::WatchRecording> {
+        self.inner.record_watcher_diagnostics()
+    }
+    fn path_exists(&self, path: &Path) -> bool {
+        self.inner.path_exists(path)
+    }
+    fn is_path_case_sensitive(&self, path: &Path) -> bool {
+        self.inner.is_path_case_sensitive(path)
+    }
+    fn requires_poll_watcher(&self, path: &Path) -> bool {
+        self.inner.requires_poll_watcher(path)
+    }
+    async fn watch(
+        &self,
+        path: &Path,
+        latency: Duration,
+    ) -> (
+        Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>,
+        Arc<dyn Watcher>,
+    ) {
+        self.inner.watch(path, latency).await
+    }
+    fn open_repo(
+        &self,
+        abs_dot_git: &Path,
+        system_git_binary_path: Option<&Path>,
+    ) -> Result<Arc<dyn GitRepository>> {
+        self.inner.open_repo(abs_dot_git, system_git_binary_path)
+    }
+    async fn git_init(
+        &self,
+        abs_work_directory: &Path,
+        fallback_branch_name: String,
+    ) -> Result<()> {
+        self.inner
+            .git_init(abs_work_directory, fallback_branch_name)
+            .await
+    }
+    async fn git_clone(&self, abs_work_directory: &Path, repo_url: &str) -> Result<()> {
+        self.inner.git_clone(abs_work_directory, repo_url).await
+    }
+    async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
+        self.inner.git_config(abs_work_directory, args).await
+    }
+    fn is_fake(&self) -> bool {
+        self.inner.is_fake()
+    }
+    async fn is_case_sensitive(&self) -> bool {
+        self.inner.is_case_sensitive().await
+    }
+    fn subscribe_to_jobs(&self) -> JobEventReceiver {
+        self.inner.subscribe_to_jobs()
+    }
+    fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
+        self.inner.original_path_for_trash_id(trash_id)
+    }
+    async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
+        self.inner.restore(trash_id).await
+    }
+}
+
+/// Tessera's app state (isolated Zed folders, Tessera's settings) on a recorded file system,
+/// with Zed's built-in path prompts (`use_system_path_prompts` off), as the plan's Save As needs.
+fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
+    let real = crate::tests::real_app_state(cx);
+    let recorder = Arc::new(Recorder {
+        inner: real.fs.clone(),
+        calls: Mutex::default(),
+    });
+    let app_state = Arc::new(AppState {
+        fs: recorder.clone(),
+        languages: real.languages.clone(),
+        client: real.client.clone(),
+        user_store: real.user_store.clone(),
+        workspace_store: real.workspace_store.clone(),
+        build_window_options: real.build_window_options,
+        node_runtime: real.node_runtime.clone(),
+        session: real.session.clone(),
+    });
+    cx.update(|cx| {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workspace.use_system_path_prompts = Some(false);
+            });
+        });
+    });
+    (app_state, recorder)
+}
+
+/// A canonical temporary folder: macOS's `/var` is itself a symlink, which would hide the one a
+/// probe makes on purpose.
+fn canonical_folder() -> (tempfile::TempDir, PathBuf) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let path = folder.path().canonicalize().expect("canonical");
+    (folder, path)
+}
+
+/// Opens `paths` in a new window (as a launch does) and waits until `count` editors are open.
+async fn window_with_editors(
+    paths: Vec<PathBuf>,
+    count: usize,
+    app_state: Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<MultiWorkspace>, Vec<Entity<Editor>>) {
+    cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
+        .await
+        .expect("window");
+    let window = cx
+        .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+        .expect("a workspace window");
+    let mut editors = Vec::new();
+    for _ in 0..400 {
+        cx.run_until_parked();
+        editors = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items(cx)
+                    .filter_map(|item| item.act_as::<Editor>(cx))
+                    .collect::<Vec<_>>()
+            })
+            .expect("window");
+        if editors.len() == count {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(editors.len(), count, "editors open");
+    (window, editors)
+}
+
+fn workspace_of(
+    window: WindowHandle<MultiWorkspace>,
+    cx: &mut TestAppContext,
+) -> Entity<Workspace> {
+    window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window")
+}
+
+fn singleton(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<Buffer> {
+    editor.read_with(cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().expect("one buffer")
+    })
+}
+
+/// Runs the app until `done` holds, letting real file system threads finish.
+fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("condition never held");
+}
+
+/// Plan, "Detection bypass, NUL, binary": bytes that start with a UTF-8 BOM skip Zed's binary and
+/// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`),
+/// and the buffer keeps `has_bom`, so its save arrives BOM-tagged at `Fs::write`, not `Fs::save`.
+#[gpui::test]
+async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
+    let (app_state, recorder) = recorded_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    // NUL, ESC, a PNG signature as UTF-8 (U+0089 "PNG" CR LF SUB LF), and a non-ASCII letter that a
+    // chardetng re-decode would change.
+    let text = "caf\u{e9}\0\x1b[0m\u{89}PNG\r\n\x1a\nend";
+    let tagged = [BOM, text.as_bytes()].concat();
+
+    // Control: the same bytes untagged trip Zed's detection (its NUL count reads as UTF-16LE),
+    // so the fixture exercises the gate the tag bypasses.
+    let untagged = dir.join("untagged.txt");
+    std::fs::write(&untagged, text).expect("write");
+    let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    let misread = project
+        .update(cx, |project, cx| project.open_local_buffer(&untagged, cx))
+        .await
+        .expect("untagged bytes open");
+    misread.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_16LE);
+        assert_ne!(buffer.text(), text.replace("\r\n", "\n"));
+    });
+
+    let path = dir.join("tagged.txt");
+    std::fs::write(&path, &tagged).expect("write");
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+        .await
+        .expect("tagged bytes open as text");
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "caf\u{e9}\0\x1b[0m\u{89}PNG\n\x1a\nend");
+        assert_eq!(buffer.line_ending(), LineEnding::Windows);
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+        assert!(buffer.has_bom());
+    });
+    assert!(
+        recorder
+            .calls()
+            .iter()
+            .any(|call| call.door == "open_sync" && call.path == path && call.bytes == tagged),
+        "the open read through open_sync"
+    );
+
+    // Reload: other tagged bytes on disk come in through `load_bytes`, undetected.
+    let reloaded = "second\0\x1b\u{89}PNG\u{e9}";
+    std::fs::write(&path, [BOM, reloaded.as_bytes()].concat()).expect("rewrite");
+    let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+    run_until(cx, |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == reloaded)
+    });
+    drop(reload);
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+        assert!(buffer.has_bom());
+    });
+    assert!(
+        recorder
+            .calls()
+            .iter()
+            .any(|call| call.door == "load_bytes" && call.path == path),
+        "the reload read through load_bytes"
+    );
+
+    // Save: the buffer's text, BOM-tagged, at `Fs::write`; no untagged `Fs::save`.
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(buffer.len()..buffer.len(), "!")], None, cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("saved");
+    let saves: Vec<_> = recorder
+        .calls()
+        .into_iter()
+        .filter(|call| call.path == path && matches!(call.door, "save" | "write"))
+        .collect();
+    let expected = [BOM, b"second\0\x1b\xC2\x89PNG\xC3\xA9!"].concat();
+    assert_eq!(
+        saves,
+        [Call {
+            door: "write",
+            path: path.clone(),
+            bytes: expected.clone(),
+        }]
+    );
+    assert_eq!(std::fs::read(&path).expect("read back"), expected);
+}
+
+/// Plan, "Conversions dirty": dirty is structural, so replacing one non-break character with
+/// itself dirties a clean buffer; undo cleans it and redo dirties it again; `forget_transaction`
+/// takes it out of undo.
+#[gpui::test]
+fn noop_replace_dirties_undo_cleans(cx: &mut TestAppContext) {
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        assert!(!buffer.is_dirty());
+        let marker = mark(buffer, cx).expect("the no-op replace is a transaction");
+        assert_eq!(buffer.text(), "abc\n");
+        assert!(buffer.is_dirty(), "the marker dirties");
+        assert_eq!(buffer.undo(cx), Some(marker));
+        assert!(!buffer.is_dirty(), "undo cleans");
+        assert_eq!(buffer.redo(cx), Some(marker));
+        assert!(buffer.is_dirty(), "redo dirties");
+        assert!(buffer.forget_transaction(marker).is_some());
+        assert_eq!(buffer.undo(cx), None, "the marker left undo");
+        assert!(buffer.is_dirty(), "a forgotten marker stays applied");
+    });
+
+    // Forgetting the marker does not empty undo, and what stays there is damaged: the marker
+    // replaced the character an earlier edit typed, so undoing that edit hides a fragment that is
+    // already hidden and the text does not change. ENC-MENU-1's "empty undo" needs more than
+    // `forget_transaction`: every earlier transaction must go too.
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "z")], None, cx);
+        buffer.finalize_last_transaction();
+        let marker = mark(buffer, cx).expect("marker");
+        buffer.forget_transaction(marker);
+        assert!(
+            buffer.undo(cx).is_some(),
+            "the earlier edit is still in undo"
+        );
+        assert_eq!(
+            buffer.text(),
+            "zabc\n",
+            "but undoing it no longer removes its text"
+        );
+        assert!(buffer.is_dirty());
+        assert_eq!(buffer.undo(cx), None);
+    });
+}
+
+/// The conversion marker: the first character replaced with itself, in its own transaction.
+fn mark(buffer: &mut Buffer, cx: &mut gpui::Context<Buffer>) -> Option<text::TransactionId> {
+    buffer.finalize_last_transaction();
+    buffer.start_transaction();
+    let first = buffer.text()[..1].to_string();
+    buffer.edit([(0..1, first)], None, cx);
+    let id = buffer.end_transaction(cx);
+    buffer.finalize_last_transaction();
+    id
+}
+
+/// What Tessera's new-path callback saw when Zed called it.
+#[derive(Debug, Default)]
+struct Asked {
+    suggested_name: Option<String>,
+    /// Reading the pane Zed is saving from inside the callback panics (a double lease).
+    pane_read_panicked: bool,
+    /// The active item, read once Zed's pane update has returned.
+    deferred_active_item: Option<gpui::EntityId>,
+}
+
+/// Plan, "Save identity": with `use_system_path_prompts` off, Save As on an untitled buffer calls
+/// a new-path callback Tessera installs (`workspace.rs:3439`), and `pane.rs:2478` has activated
+/// the item being saved, so the callback can claim the chosen path for that item.
+///
+/// The callback runs inside Zed's `pane.update_in`, so it cannot read that pane (the active pane)
+/// synchronously: it learns the item by reading the active item after the update returns, as a
+/// deferred step. A path through a symlinked folder reaches `Fs::save` and the buffer's file as the
+/// symlinked path, not its target: a claim must be keyed by the path the callback returned.
+#[gpui::test]
+async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
+    let (app_state, recorder) = recorded_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    std::fs::create_dir(dir.join("real")).expect("folder");
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).expect("symlink");
+    let chosen = dir.join("link").join("saved.txt");
+
+    let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let workspace = workspace_of(window, cx);
+    // A second untitled tab, made active; the first is the one saved.
+    window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                Editor::new_file(workspace, &workspace::NewFile, window, cx)
+            });
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let (first, second) = workspace.read_with(cx, |workspace, cx| {
+        let items: Vec<_> = workspace.items(cx).map(|item| item.boxed_clone()).collect();
+        assert_eq!(items.len(), 2);
+        (items[0].boxed_clone(), items[1].boxed_clone())
+    });
+    let first_editor = cx.update(|cx| first.act_as::<Editor>(cx)).expect("editor");
+    workspace.read_with(cx, |workspace, cx| {
+        let active = workspace.active_item(cx).expect("active");
+        assert_eq!(
+            active.item_id(),
+            second.item_id(),
+            "the second tab is active"
+        );
+    });
+    window
+        .update(cx, |_, window, cx| {
+            first_editor.update(cx, |editor, cx| editor.insert("saved text", window, cx));
+        })
+        .expect("window");
+
+    let asked = Arc::new(Mutex::new(None::<Asked>));
+    workspace.update(cx, |workspace, _| {
+        let asked = asked.clone();
+        let chosen = chosen.clone();
+        workspace.set_prompt_for_new_path(Box::new(
+            move |workspace, _lister, suggested_name, window, cx| {
+                let pane = workspace.active_pane().clone();
+                let pane_read_panicked =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        pane.read(cx).active_item().map(|item| item.item_id())
+                    }))
+                    .is_err();
+                *asked.lock().expect("asked") = Some(Asked {
+                    suggested_name,
+                    pane_read_panicked,
+                    deferred_active_item: None,
+                });
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let asked = asked.clone();
+                let chosen = chosen.clone();
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let active = workspace
+                        .read_with(cx, |workspace, cx| {
+                            workspace.active_item(cx).map(|item| item.item_id())
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(asked) = asked.lock().expect("asked").as_mut() {
+                        asked.deferred_active_item = active;
+                    }
+                    tx.send(Some(vec![chosen])).ok();
+                })
+                .detach();
+                rx
+            },
+        ));
+    });
+
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let save = window
+        .update(cx, |_, window, cx| {
+            let item = first.boxed_clone();
+            window.spawn(cx, async move |cx| {
+                Pane::save_item(project, pane, item.as_ref(), SaveIntent::SaveAs, cx).await
+            })
+        })
+        .expect("window");
+    run_until(cx, |_| chosen.exists());
+    let saved = save.await.expect("Save As");
+    assert!(saved);
+
+    let asked = asked
+        .lock()
+        .expect("asked")
+        .take()
+        .expect("the callback ran");
+    assert!(
+        asked.pane_read_panicked,
+        "the pane is leased during the call"
+    );
+    assert_eq!(asked.suggested_name.as_deref(), Some("saved text"));
+    assert_eq!(asked.deferred_active_item, Some(first.item_id()));
+
+    let buffer = singleton(&first_editor, cx);
+    let file_path = buffer.read_with(cx, |buffer, cx| {
+        buffer
+            .file()
+            .and_then(|file| file.as_local())
+            .expect("a local file")
+            .abs_path(cx)
+    });
+    // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both through
+    // `Fs::save` with the path the callback returned.
+    let written: Vec<_> = recorder
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call.door, "save" | "write"))
+        .collect();
+    let once = Call {
+        door: "save",
+        path: chosen.clone(),
+        bytes: b"saved text".to_vec(),
+    };
+    assert_eq!(written, [once.clone(), once]);
+    assert_eq!(
+        file_path, chosen,
+        "the buffer's file keeps the symlinked path"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("real").join("saved.txt")).expect("on disk"),
+        b"saved text"
+    );
+}
+
+/// Plan, "\"new N\"": `MultiBuffer::set_title` names an untitled editor's tab.
+///
+/// REFUTES plan ("`MultiBuffer::set_title` (`multi_buffer.rs:2257`) outranks the file name
+/// (`2199`) and cannot be cleared, so Tessera re-sets it on `FileHandleChanged`"): the title
+/// outranks the file name only in `MultiBuffer::title`. The tab text (`Editor::tab_content_text`,
+/// `editor/src/items.rs:732`) asks `path_for_buffer` first, so after Save As the tab shows the
+/// file name on its own while `title()` still says "new 1". Tessera needs no `FileHandleChanged`
+/// re-set for the tab; what reads `title()` (the window title, `suggested_filename`) keeps "new 1"
+/// unless Tessera clears it, which `MultiBuffer` cannot do, so those readers must be checked.
+#[gpui::test]
+async fn set_title_names_the_tab(cx: &mut TestAppContext) {
+    let (app_state, _) = recorded_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    let chosen = dir.join("named.txt");
+    let (window, editors) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let editor = editors[0].clone();
+    let workspace = workspace_of(window, cx);
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.insert("body", window, cx);
+                editor
+                    .buffer()
+                    .update(cx, |buffer, cx| buffer.set_title("new 1".into(), cx));
+            });
+        })
+        .expect("window");
+    let names = |cx: &mut TestAppContext| {
+        editor.read_with(cx, |editor, cx| {
+            (
+                editor.tab_content_text(0, cx).to_string(),
+                editor.buffer().read(cx).title(cx).to_string(),
+                editor.suggested_filename(cx).to_string(),
+            )
+        })
+    };
+    assert_eq!(
+        names(cx),
+        ("new 1".into(), "new 1".into(), "new 1".into()),
+        "the title names an untitled tab"
+    );
+
+    workspace.update(cx, |workspace, _| {
+        let chosen = chosen.clone();
+        workspace.set_prompt_for_new_path(Box::new(move |_, _, _, _, _| {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            tx.send(Some(vec![chosen.clone()])).ok();
+            rx
+        }));
+    });
+    let save = window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.save_active_item(SaveIntent::SaveAs, window, cx)
+            })
+        })
+        .expect("window");
+    run_until(cx, |_| chosen.exists());
+    save.await.expect("Save As");
+    assert_eq!(
+        names(cx),
+        ("named.txt".into(), "new 1".into(), "new 1".into()),
+        "after Save As the tab shows the file name; the title stays"
+    );
+}
