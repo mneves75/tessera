@@ -429,13 +429,13 @@ impl State {
     /// (two documents) shares. Files compare as `safe_save::FileId`s taken now, since every save
     /// swaps a new inode in.
     fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
-        let target = FileId::of(path);
-        // An unresolvable target fails closed. An unresolvable claim (a dangling link, a
-        // folder without permission) still names its own spelling, never every other file.
-        let touches = |claim: &Path| match (&target, FileId::of(claim)) {
-            (Some(target), Some(claim)) => target.is(&claim) || target.holds(&claim),
-            (Some(_), None) => claim == path,
-            (None, _) => true,
+        // A target that cannot be resolved is refused, even to its owner: its file is unknown.
+        let Some(target) = FileId::of(path) else {
+            return Some(path.to_path_buf());
+        };
+        let touches = |claim: &Path| match claim_id(claim) {
+            Some(claim) => target.is(&claim) || target.holds(&claim),
+            None => claim == path,
         };
         let touched: Vec<_> = self.claims().filter(|(_, claim)| touches(claim)).collect();
         // A pending load has no document yet. Even an existing owner must wait until its
@@ -1243,6 +1243,21 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// The file a claimed path names. A dangling link names the file its chain points to: a write
+/// that creates that file would make the claimed name show bytes its document never wrote.
+/// `None` (a link loop, a folder without permission) leaves only the claim's own spelling.
+fn claim_id(claim: &Path) -> Option<FileId> {
+    let mut place = claim.to_path_buf();
+    for _ in 0..32 {
+        if let Some(id) = FileId::of(&place) {
+            return Some(id);
+        }
+        let link = std::fs::read_link(&place).ok()?;
+        place = place.parent()?.join(link);
+    }
+    None
+}
+
 /// A document other than `buffer` whose file is `path`, compared as files, not spellings.
 fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<EntityId> {
     let target = FileId::of(path);
@@ -1252,7 +1267,7 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
         .find(|&(&id, document)| {
             id != buffer
                 && document.path.as_deref().is_some_and(|open| {
-                    match (&target, FileId::of(open)) {
+                    match (&target, claim_id(open)) {
                         (Some(target), Some(open)) => target.is(&open),
                         (Some(_), None) => open == path,
                         (None, _) => true,

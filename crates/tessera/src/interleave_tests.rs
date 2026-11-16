@@ -2006,11 +2006,12 @@ async fn m1i_deleted_unicode_and_parent_aliases_stay_claimed(cx: &mut TestAppCon
     }
 }
 
-/// Review of 076f689, P2: an open file that no longer resolves (here a dangling link) is one
-/// claim, not a lock on every other file. Writing an unrelated file still succeeds; writing the
-/// unresolvable name itself still fails closed.
+/// Review of 076f689, P2, and of b39216d, P1 and P2: an open file that no longer resolves (here
+/// a dangling link) is one claim, not a lock on every other file. Its own name and the file its
+/// link points to stay claimed, in the claim table and in `open_elsewhere` alike; an unresolvable
+/// target is refused to everyone, its owner included.
 #[gpui::test]
-async fn m1i_unresolvable_claim_blocks_only_its_own_name(cx: &mut TestAppContext) {
+async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContext) {
     let (_app_state, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("folder");
     let dir = folder.path().canonicalize().expect("canonical");
@@ -2018,20 +2019,40 @@ async fn m1i_unresolvable_claim_blocks_only_its_own_name(cx: &mut TestAppContext
     std::fs::write(&a_path, b"a\n").expect("seed");
     let b_path = dir.join("b.txt");
     std::fs::write(&b_path, b"b\n").expect("seed");
-    let _a = open(&project, &a_path, cx).await;
+    let a = open(&project, &a_path, cx).await;
     let b = open(&project, &b_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
     std::fs::remove_file(&a_path).expect("delete");
-    std::os::unix::fs::symlink(dir.join("nowhere"), &a_path).expect("dangling link");
+    let destination = dir.join("destination.txt");
+    std::os::unix::fs::symlink("destination.txt", &a_path).expect("dangling link");
+
     let c_path = dir.join("c.txt");
+    assert_eq!(documents.claimant(&c_path, Some(b_id)), None, "an unrelated file is free");
+    assert_eq!(documents.open_elsewhere(b_id, &c_path), None, "nothing else has it open");
+    assert_eq!(
+        documents.claimant(&destination, Some(b_id)).as_deref(),
+        Some(a_path.as_path()),
+        "the link's destination is A's"
+    );
+    assert_eq!(documents.open_elsewhere(b_id, &destination), Some(a_id));
+    assert_eq!(
+        documents.claimant(&a_path, Some(a_id)).as_deref(),
+        Some(a_path.as_path()),
+        "an unresolvable target is refused even to its owner"
+    );
+    assert_eq!(documents.open_elsewhere(b_id, &a_path), Some(a_id));
+
     save_as_path(&project, &b, &c_path, cx)
         .await
         .await
         .expect("an unrelated Save As is not blocked by A's dangling name");
     assert_eq!(std::fs::read(&c_path).expect("read"), b"b\n");
-    save_as_path(&project, &b, &a_path, cx)
+    save_as_path(&project, &b, &destination, cx)
         .await
         .await
-        .expect_err("A's own name stays claimed");
+        .expect_err("creating A's link destination is refused");
+    assert!(!destination.exists(), "no byte reached A's destination");
 }
 
 /// Hold successful writer results before Zed's continuation can adopt them.
