@@ -820,7 +820,7 @@ fn indent(out: &mut String, depth: usize) {
 /// `text_output_cdata` (`pugixml.cpp:4083-4103`): a `]]>` in the value closes the section after
 /// `]]` and opens another for `>`.
 fn write_cdata(out: &mut String, value: &str) {
-    let mut rest = value.split('\0').next().unwrap_or("");
+    let mut rest = value;
     loop {
         out.push_str("<![CDATA[");
         match rest.find("]]>") {
@@ -852,7 +852,6 @@ fn write_attributes(out: &mut String, attributes: &[(String, String)]) {
 /// `node_output_comment` (`pugixml.cpp:4145-4168`): a `-` followed by `-` or by the end becomes
 /// `- `, since `--` cannot appear in a comment.
 fn write_comment(out: &mut String, value: &str) {
-    let value = value.split('\0').next().unwrap_or("");
     out.push_str("<!--");
     let bytes = value.as_bytes();
     let mut start = 0;

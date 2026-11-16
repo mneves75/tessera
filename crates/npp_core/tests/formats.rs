@@ -1119,8 +1119,20 @@ fn invalid_character_references_are_refused() {
     // and U+FFFE and U+FFFF raw (`:1974`), in attributes, text and comments.
     assert!(StylersFile::parse(b"<NotepadPlus a=\"&#xD7FF;&#x10FFFF;\"/>").is_ok());
     let odd = "<NotepadPlus a=\"&#01;&#x1F;&#0;\u{FFFF}\"><x>&#31;\u{FFFE}</x><!--\u{FFFF}--></NotepadPlus>";
-    assert!(StylersFile::parse(odd.as_bytes()).is_ok());
     assert!(LangsFile::parse(odd.as_bytes()).is_ok());
+    // Read from the file, not roxmltree's masked copy, and `&#0;` ends the value: a save writes
+    // back what pugixml would.
+    let saved = StylersFile::parse(odd.as_bytes())
+        .expect("reads")
+        .to_bytes();
+    assert_eq!(
+        String::from_utf8(saved).expect("UTF-8"),
+        "<?xml version=\"1.0\"?>\r\n<NotepadPlus a=\"&#01;&#31;\">\r\n    <x>&#31;\u{FFFE}</x>\r\n    <!--\u{FFFF}-->\r\n</NotepadPlus>\r\n"
+    );
+    let text = r#"<NotepadPlus><Languages><Language name="c" ext="a&#0;b"><Keywords name="instre1">k&#1;&#0;z</Keywords></Language></Languages></NotepadPlus>"#;
+    let langs = parse_langs(text).langs;
+    let c = langs.language("c").expect("c");
+    assert_eq!((c.ext.as_str(), c.keywords[0].as_str()), ("a", "k\u{1}"));
 }
 
 /// A prefix no `xmlns:` declaration binds is refused by roxmltree's namespace resolution
