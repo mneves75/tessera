@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 48, SMALL 97, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 48, SMALL 104, MILESTONE 276 (M1 56, M2 10, M3 42, M4 95, M5 55, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
 
 ## ZED
 
@@ -167,6 +167,13 @@ Counts: ZED 48, SMALL 97, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | ? | Notepad++ Project Page | `IDM_PROJECTPAGE` | SMALL | `cx.open_url` (project page) | NppCommands.cpp:3792 | Performed (C1c) |
 | ? | Notepad++ Online User Manual | `IDM_ONLINEDOCUMENT` | SMALL | `cx.open_url` (user manual) | NppCommands.cpp:3798 | Performed (C1c) |
 | ? | Notepad++ Community (Forum) | `IDM_FORUM` | SMALL | `cx.open_url` (community forum) | NppCommands.cpp:3810 | Performed (C1c) |
+| Edit › Line Operations | Sort Lines As Integers Ascending | `IDM_EDIT_SORTLINES_INTEGER_ASCENDING` | SMALL | `npp_core::sort` (IntegerSorter, Sorters.h), ported from M5 | NppCommands.cpp:940 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Comma) Ascending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING` | SMALL | `npp_core::sort` (DecimalCommaSorter, Sorters.h), ported from M5 | NppCommands.cpp:942 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Dot) Ascending | `IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING` | SMALL | `npp_core::sort` (DecimalDotSorter, Sorters.h), ported from M5 | NppCommands.cpp:944 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Integers Descending | `IDM_EDIT_SORTLINES_INTEGER_DESCENDING` | SMALL | `npp_core::sort` (IntegerSorter, Sorters.h), ported from M5 | NppCommands.cpp:941 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Comma) Descending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING` | SMALL | `npp_core::sort` (DecimalCommaSorter, Sorters.h), ported from M5 | NppCommands.cpp:943 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Dot) Descending | `IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING` | SMALL | `npp_core::sort` (DecimalDotSorter, Sorters.h), ported from M5 | NppCommands.cpp:945 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Split Lines | `IDM_EDIT_SPLIT_LINES` | SMALL | `npp_core::split` (Scintilla `LinesSplit` and `WrapLine`) at `Editor::visible_column_count` | NppCommands.cpp:2104 | Performed (0.4.0 correction): EDGE_NONE, Notepad++'s default, since Tessera has no edge setting; the width is the columns Zed lays the text out in (its soft-wrap width, 2 em narrower than the text area); one column per character, a tab to its stop; no break at a lexer style boundary (Tessera has no Scintilla lexer); EDIT-SPLIT-1 |
 
 ## MILESTONE
 
@@ -389,13 +396,7 @@ Counts: ZED 48, SMALL 97, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | File | Print... | `IDM_FILE_PRINT` | MILESTONE M5 | NSPrintOperation over the styled text (no dedicated milestone; M5 owns full coverage) | NppCommands.cpp:469 | — |
 | File | Print Now | `IDM_FILE_PRINTNOW` | MILESTONE M5 | as Print, without the dialog | NppCommands.cpp:465 | — |
 | Edit › Line Operations | Sort Lines In Locale Order Ascending | `IDM_EDIT_SORTLINES_LOCALE_ASCENDING` | MILESTONE M5 | ICU collation per windows-mapping.md (`SortLocale.cpp`) | NppCommands.cpp:1069 | — |
-| Edit › Line Operations | Sort Lines As Integers Ascending | `IDM_EDIT_SORTLINES_INTEGER_ASCENDING` | MILESTONE M5 | port `IntegerSorter` (Sorters.h, ~170 lines) to `npp_core` | NppCommands.cpp:940 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Comma) Ascending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING` | MILESTONE M5 | port `DecimalCommaSorter` to `npp_core` | NppCommands.cpp:942 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Dot) Ascending | `IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING` | MILESTONE M5 | port `DecimalDotSorter` to `npp_core` | NppCommands.cpp:944 | — |
 | Edit › Line Operations | Sort Lines In Locale Order Descending | `IDM_EDIT_SORTLINES_LOCALE_DESCENDING` | MILESTONE M5 | ICU collation, descending | NppCommands.cpp:1070 | — |
-| Edit › Line Operations | Sort Lines As Integers Descending | `IDM_EDIT_SORTLINES_INTEGER_DESCENDING` | MILESTONE M5 | IntegerSorter port, descending | NppCommands.cpp:941 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Comma) Descending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING` | MILESTONE M5 | DecimalCommaSorter port, descending | NppCommands.cpp:943 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Dot) Descending | `IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING` | MILESTONE M5 | DecimalDotSorter port, descending | NppCommands.cpp:945 | — |
 | Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | MILESTONE M5 | path completion provider (custom completion source) | NppCommands.cpp:3882 | — |
 | Edit | Column Editor... | `IDM_EDIT_COLUMNMODE` | MILESTONE M5 | Column Editor dialog (insert text / number sequence) | NppCommands.cpp:1934 | — |
 | View | Post-It | `IDM_VIEW_POSTIT` | MILESTONE M5 | hide menu-less chrome: tab bar, status bar, title; always on top | NppCommands.cpp:2484 | — |
@@ -452,7 +453,6 @@ Counts: ZED 48, SMALL 97, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › On Selection | Change Search Engine... | `IDM_EDIT_CHANGESEARCHENGINE` | MILESTONE M7 | Preferences > Search Engine | NppCommands.cpp:888 | — |
 | Settings | Preferences... | `IDM_SETTING_PREFERENCE` | MILESTONE M7 | Preferences dialog | NppCommands.cpp:3509 | — |
 | Settings | Edit Popup ContextMenu | `IDM_SETTING_EDITCONTEXTMENU` | MILESTONE M7 | open `contextMenu.xml` from the settings folder | NppCommands.cpp:3521 | — |
-| Edit › Line Operations | Split Lines | `IDM_EDIT_SPLIT_LINES` | MILESTONE M7 | Moved from SMALL (C1b): SCI_LINESSPLIT at the vertical edge column (Preferences > Margins/Border/Edge, `config.xml`), or at the window's pixel width when no edge is set, Notepad++'s default (EDGE_NONE); Tessera has no edge setting | NppCommands.cpp:2104 | — |
 | Settings › Import | Import plugin(s)... | `IDM_SETTING_IMPORTPLUGIN` | MILESTONE M8 | plugin import | NppCommands.cpp:3429 | — |
 | Plugins | Open Plugins Folder... | `IDM_SETTING_OPENPLUGINSDIR` | MILESTONE M8 | plugins folder | NppCommands.cpp:3488 | — |
 
