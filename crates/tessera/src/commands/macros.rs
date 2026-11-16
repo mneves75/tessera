@@ -1367,4 +1367,26 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    /// Next Tab activates its document synchronously (`workspace/src/pane.rs`, `activate_item`),
+    /// so the text after it goes to that document.
+    #[gpui::test]
+    async fn next_tab_then_text_goes_to_the_next_document(cx: &mut TestAppContext) {
+        let (window, workspace, first) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_FILE_NEW", cx);
+        cx.run_until_parked();
+        let second = workspace
+            .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
+            .expect("the new editor");
+        play(
+            vec![
+                Step::Command(command("IDM_VIEW_TAB_NEXT").value),
+                typed("x"),
+            ],
+            cx,
+        );
+        assert_eq!(first.read_with(cx, |e, cx| e.text(cx)), "xone");
+        assert_eq!(second.read_with(cx, |e, cx| e.text(cx)), "");
+    }
 }

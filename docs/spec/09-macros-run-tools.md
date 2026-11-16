@@ -117,7 +117,8 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
     `a_command_step_runs_before_the_next`); the funnel would dispatch it later. The others go
     through the funnel, and Save and Close are awaited. New is awaited too: Zed adds its editor
     asynchronously (`editor/src/editor.rs:3017-3035`), so text after it would land in the old
-    document (test `new_then_text_goes_to_the_new_document`). Tab switches activate at once. The
+    document (test `new_then_text_goes_to_the_new_document`). Tab switches activate at once (test
+    `next_tab_then_text_goes_to_the_next_document`). The
     Close All family closes in a detached task playback cannot await, so a macro holding one is
     refused (`open_and_close_all_refuse_the_macro`).
   - approx, each with a fixture beside Notepad++'s expected result:
@@ -154,7 +155,10 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
   - Tab, Backtab and Cancel.
 
   A recording holding one is refused whole. The list is pinned by
-  `unplayable_recorded_messages_are_listed`.
+  `unplayable_recorded_messages_are_listed`. A recorded Close All, Close All But Current and the
+  other `IDM_FILE_CLOSEALL*` commands are refused too: they close documents in a detached task
+  playback cannot await, so the steps after them could edit a document that is closing
+  (`open_and_close_all_refuse_the_macro`).
 - A refused macro shows a prompt that names the step and the reason; no step runs.
 - **Undo and Redo in a macro.** Notepad++ records them as type-2 steps (`NppCommands.cpp:4432-4433`)
   and plays them inside the macro's undo group. There, Scintilla's Undo reverts what the group
