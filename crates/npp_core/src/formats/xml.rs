@@ -162,6 +162,11 @@ impl Tree {
                     )
                 }
             };
+            // Elements and comments count too: CDATA sections roxmltree merged into one node
+            // can fill the budget before them.
+            if tree.nodes.len() >= limits.nodes {
+                return Err(FormatError::TooManyNodes);
+            }
             let is_element = matches!(kind, Kind::Element { .. });
             let index = tree.push(kind);
             let parent = node

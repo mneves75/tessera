@@ -1039,3 +1039,24 @@ fn check_reads_back(session: &Session, round: usize) {
         .expect("writes");
     assert_eq!(third, again, "round {round}");
 }
+
+/// Reader bounds: every node counts against the 4,000,000-node total, whatever its kind and
+/// wherever it falls. `NotepadPlus`, `Session` and 3,999,998 empty CDATA sections are exactly the
+/// limit, so the 1,000 elements after them are over it.
+#[test]
+fn every_node_counts_against_the_limit() {
+    let cdata = "<![CDATA[]]>".repeat(3_999_998);
+    let at_limit = format!("<NotepadPlus><Session>{cdata}</Session></NotepadPlus>");
+    assert!(SessionFile::parse(at_limit.as_bytes()).is_ok());
+    for tail in ["<a/>", "<!--c-->"] {
+        let over = format!(
+            "<NotepadPlus><Session>{cdata}{}</Session></NotepadPlus>",
+            tail.repeat(1_000)
+        );
+        assert_eq!(
+            SessionFile::parse(over.as_bytes()).err(),
+            Some(FormatError::TooManyNodes),
+            "{tail}"
+        );
+    }
+}
