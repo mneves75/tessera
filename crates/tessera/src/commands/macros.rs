@@ -120,6 +120,11 @@ struct LastX(Option<(EntityId, usize, npp_core::macros::model::Selections, usize
 
 impl Global for LastX {}
 
+/// SetLastXChosen: the next vertical move starts from the main caret's column.
+fn forget_last_x(cx: &mut App) {
+    cx.default_global::<LastX>().0 = None;
+}
+
 /// The editor's selections in Scintilla's terms: creation order, main last. Native column
 /// selections use HorizontalRange goals (Z/editor/src/selections_collection.rs:419-457), unlike
 /// independently added carets.
@@ -346,6 +351,17 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
             }
             Verdict::Play(_) => {}
         }
+        // ReplaceSel, NewLine and Paste call SetLastXChosen whatever they change
+        // (`S/Editor.cxx:6485-6491`, 3365, 6361-6365), so the reset does not wait on a
+        // changed text or selection. Tessera's model steps reset in `play_model`.
+        if let Step::Message { message, .. } | Step::Text { message, .. } = step
+            && matches!(
+                message_name(*message),
+                "SCI_REPLACESEL" | "SCI_NEWLINE" | "SCI_PASTE"
+            )
+        {
+            out.push(Play::App(Box::new(forget_last_x)));
+        }
         out.push(match step {
             Step::Text { message, text, .. } if *message == SCI_REPLACESEL => {
                 Play::Editor(Box::new(editor::actions::HandleInput(text.clone())))
@@ -371,6 +387,8 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                     // Zed's action would change other text; Tessera performs Notepad++'s model.
                     name if super::edit::MODELLED.contains(&name) => {
                         Play::Model(Box::new(move |editor, window, cx| {
+                            // DelWordOrLine resets lastXChosen, even deleting nothing (:3923).
+                            forget_last_x(cx);
                             super::edit::play_message(name, editor, window, cx);
                             Ok(())
                         }))
@@ -2102,6 +2120,39 @@ mod tests {
             cx,
         );
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "hellxo\nhello");
+    }
+
+    /// The messages that call SetLastXChosen reset it even when they change nothing: DelWordOrLine
+    /// (`S/Editor.cxx:3923`) and Paste (:6361-6365). In "abcdef\nx" from 5, Down stops at the
+    /// end (8), a word delete there deletes nothing, and Up uses column 1 (1), not 5. In
+    /// "hello\nab\nhello" from 4, Down stops at 8, an empty paste inserts nothing, and Down uses
+    /// column 2 (11), not 4.
+    #[gpui::test]
+    async fn a_message_that_changes_nothing_still_resets_the_column(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |e, window, cx| e.set_text("abcdef\nx", window, cx));
+        select(&editor, 5, 5, cx);
+        play(
+            vec![
+                sci("SCI_LINEDOWN"),
+                sci("SCI_DELWORDRIGHT"),
+                sci("SCI_LINEUP"),
+            ],
+            cx,
+        );
+        assert_eq!(selection(&editor, cx), (1, 1), "DELWORDRIGHT");
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        editor.update_in(cx, |e, window, cx| {
+            e.set_text("hello\nab\nhello", window, cx)
+        });
+        select(&editor, 4, 4, cx);
+        play(
+            vec![sci("SCI_LINEDOWN"), sci("SCI_PASTE"), sci("SCI_LINEDOWN")],
+            cx,
+        );
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "hello\nab\nhello");
+        assert_eq!(selection(&editor, cx), (11, 11), "PASTE");
     }
 
     /// Every caret moves; a rectangle drops to its main row and moves as a stream

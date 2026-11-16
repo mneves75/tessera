@@ -44,6 +44,8 @@ pub(crate) enum Step {
     Model(Box<ModelEdit>),
     /// A pane or workspace action that takes effect at once, such as Next Tab.
     Workspace(Box<dyn Action>),
+    /// Playback's own state, changed between steps; it needs no editor.
+    App(Box<dyn FnOnce(&mut App)>),
     /// A command whose task resolves when its effect is done, prompts answered included; the
     /// steps after it wait for it.
     Command(Box<Command>),
@@ -197,7 +199,10 @@ async fn run(
         // loop does: no frame is drawn between them unless playback draws one.
         let yielded = cx.update(|window, cx| -> Result<bool> {
             while let Some(step) = steps.next_if(|step| {
-                matches!(step, Step::Editor(_) | Step::Model(_) | Step::Workspace(_))
+                matches!(
+                    step,
+                    Step::Editor(_) | Step::Model(_) | Step::Workspace(_) | Step::App(_)
+                )
             }) {
                 match step {
                     step @ (Step::Editor(_) | Step::Model(_)) => {
@@ -244,6 +249,7 @@ async fn run(
                         // effects flush, so the next step starts a new update.
                         return Ok(true);
                     }
+                    Step::App(change) => change(cx),
                     // `next_if` let only the kinds above through.
                     Step::Command(_) => {}
                 }
