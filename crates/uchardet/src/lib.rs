@@ -34,8 +34,9 @@ impl Drop for Detector {
 /// the length as 32 bits (`uchardet.cpp`, `(PRUint32)len`), so a slice of 4 GiB or more is cut
 /// exactly as upstream would cut it.
 pub fn detect(bytes: &[u8]) -> Option<String> {
-    // SAFETY: `uchardet_new` allocates with `new` and never returns null (an allocation failure
-    // throws, which aborts at the C boundary).
+    // SAFETY: `uchardet_new` allocates with throwing `new`, so it never returns null. A
+    // `std::bad_alloc` escaping uchardet is outside this binding's contract (ADR 0014), as it is
+    // for Notepad++'s `detectCodepage`.
     let detector = Detector(unsafe { uchardet_new() });
     // SAFETY: the handle is live until `detector` drops; `bytes` is valid for `bytes.len()` bytes
     // and uchardet only reads it during the call. A non-zero return means a prober allocation

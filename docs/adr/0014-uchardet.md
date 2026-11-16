@@ -1,6 +1,7 @@
 # ADR 0014 — Charset detection with Notepad++'s uchardet
 
-Status: accepted, 2026-11-16 (M1, ticket 4 of [the M1 plan](../specs/m1-encodings/plan.md)).
+Status: proposed, 2026-11-16 (M1, ticket 4 of [the M1 plan](../specs/m1-encodings/plan.md));
+acceptance is the main session's.
 
 ## Context
 
@@ -29,12 +30,17 @@ stay in `npp_core`, which owns ENC-LOAD-1.
   and `NDEBUG` served other files) and turns warnings off for the vendored code. The `*.tab` files
   and `README.TXT` are not build inputs, as in the archived `Package.swift`: the distribution
   tables are compiled in through `CharDistribution.h`.
-- **Dependencies.** Only `cc` (build-only). `cc` 1.4.3 was already in `Cargo.lock` through Zed, so
-  the lock gains only the `uchardet` package block. The crate has no runtime dependency.
-- **Safety.** Each call owns its detector, and a `Drop` guard deletes it. The sources hold no
-  mutable global state, so `detect` is safe from any thread. The name is copied before the
-  delete. A C++ allocation failure aborts at the `extern "C"` boundary, as a Rust allocation
-  failure would.
+- **Dependencies.** Only `cc` (build-only). `cc` 1.4.3 was already in `Cargo.lock`
+  (`cargo tree -i cc` shows it under `cmake`, `aws-lc-sys` and Zed's `client`), so the lock gains
+  only the `uchardet` package block. The crate has no runtime dependency.
+- **Safety.** Each call owns its detector, and a `Drop` guard deletes it; the name is copied
+  before the delete. The only writable globals in the compiled library (`nm -m libuchardet.a`:
+  25 `__DATA,__common` symbols) are the `const SequenceModel` and `const SMModel` tables
+  (`LangCyrillicModel.cpp:311`, `nsMBCSSM.cpp:93`, …), filled by static initialization before
+  `main` and only read afterwards, so `detect` is safe from any thread. A C++ exception escaping
+  uchardet (only `std::bad_alloc` can) is outside the binding's contract: unwinding through
+  `extern "C"` into Rust is undefined behavior. That is the exposure Notepad++ has, where
+  `detectCodepage` catches nothing either.
 - **Limit.** uchardet reads the length as `PRUint32` (`uchardet.cpp`), so a slice of 4 GiB or
   more is cut exactly as upstream would cut it. Notepad++ passes only the first block
   (128 KiB + 4, `Buffer.cpp:56`).
@@ -45,7 +51,8 @@ stay in `npp_core`, which owns ENC-LOAD-1.
 
 - `cargo test -p uchardet` (2026-11-16): `uchardet_matches_archive_corpus` passes. Its expected
   names come from the archived Swift tests, not from this crate: Shift_JIS text gives
-  `"Shift_JIS"`, the Thai bytes give `"TIS-620"`, and pure ASCII gives no answer. The other tests
+  `"Shift_JIS"` and the Thai bytes give `"TIS-620"`. Pure ASCII giving no answer comes from
+  `uchardet.h` (`""` "on failure or pure ascii"). The other tests
   cover empty and one-byte inputs, 2,000 seeded random inputs without a panic, and a 4 MiB input
   whose only non-ASCII bytes are at its end.
 - `diff -r` of the upstream clone's `PowerEditor/src/uchardet` against the archived copy finds no

@@ -25,7 +25,7 @@ fn uchardet_matches_archive_corpus() {
     ];
     assert_eq!(detect(tis_620).as_deref(), Some("TIS-620"));
 
-    // pureASCIIGetsCodePage65001AndResolvesToUTF8: uchardet answers "" for pure ASCII (uchardet.h).
+    // Not an archived assertion: uchardet.h documents "" for pure ASCII.
     assert_eq!(detect(b"plain ASCII text\n"), None);
 }
 
