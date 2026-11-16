@@ -88,6 +88,14 @@ public:
 
 	const std::string &Text() const noexcept { return text; }
 
+	// Whether the regex engine's last match was made on the text as it is now. Boost's
+	// match_results keeps iterators at byte positions of the text it matched; after an edit they
+	// point into other characters, and UTF8DocumentIterator decodes from there (a trail byte read
+	// as a lead indexes past m_firstByteMask, UTF8DocumentIterator.cxx:92, :130-140, :178). Only
+	// FindText's regex branch records a match, when the engine returns one; the empty-search
+	// return (Document.cxx:2355) never does.
+	bool RegexMatchIsCurrent() const noexcept { return hasRegexMatch && regexMatchGeneration == editGeneration; }
+
 private:
 	bool InGoodUTF8(Sci::Position pos, Sci::Position &start, Sci::Position &end) const noexcept;
 	unsigned char UCharAt(Sci::Position position) const noexcept { return static_cast<unsigned char>(CharAt(position)); }
@@ -107,6 +115,9 @@ private:
 	std::string text;
 	std::vector<WatcherWithUserData> watchers;
 	std::unique_ptr<RegexSearchBase> regex;
+	unsigned long long editGeneration = 0;
+	unsigned long long regexMatchGeneration = 0;
+	bool hasRegexMatch = false;
 };
 
 }

@@ -198,7 +198,13 @@ Sci::Position Document::FindText(Sci::Position minPos, Sci::Position maxPos, con
 	const bool wordStart = FlagSet(flags, FindOption::WordStart);
 	if (!regex)
 		regex = std::unique_ptr<RegexSearchBase>(CreateRegexSearch(nullptr));
-	return regex->FindText(this, minPos, maxPos, search, caseSensitive, word, wordStart, flags, length);
+	const Sci::Position position =
+		regex->FindText(this, minPos, maxPos, search, caseSensitive, word, wordStart, flags, length);
+	if (position >= 0) {
+		hasRegexMatch = true;
+		regexMatchGeneration = editGeneration;
+	}
+	return position;
 }
 
 // Document.cxx:2569-2574.
@@ -214,6 +220,7 @@ const char *Document::SubstituteByPosition(const char *text_, Sci::Position *len
 // (Document.cxx:1548-1570); InsertCheck is left out because no container answers it here.
 void Document::Replace(Sci::Position position, Sci::Position deleteLength, std::string_view insertion,
 	ModificationFlags source) {
+	++editGeneration;
 	if (deleteLength > 0) {
 		NotifyModified(DocModification(ModificationFlags::BeforeDelete | source, position, deleteLength));
 		text.erase(static_cast<size_t>(position), static_cast<size_t>(deleteLength));
@@ -242,11 +249,6 @@ struct Handle {
 	std::string output;
 	// Whether SubstituteByPosition has returned a buffer, see npp_regex_format.
 	bool substituted = false;
-	// Whether the document changed since the last successful search. Boost's match_results keeps
-	// iterators at byte positions of the text it matched; after an edit they point into other
-	// characters, and UTF8DocumentIterator decodes from there (a trail byte read as a lead indexes
-	// past m_firstByteMask, UTF8DocumentIterator.cxx:130-139). Formatting waits for a new match.
-	bool matchStale = false;
 };
 
 void keepMessage(Handle *handle, const char *what) noexcept {
@@ -294,7 +296,6 @@ bool npp_regex_replace(Handle *handle, ptrdiff_t position, ptrdiff_t deleteLengt
 		: source == 2 ? ModificationFlags::Redo
 		: ModificationFlags::User;
 	try {
-		handle->matchStale = true;
 		handle->doc.Replace(position, deleteLength, std::string_view(insertion, insertionLength), flags);
 		return true;
 	} catch (...) {
@@ -309,8 +310,6 @@ ptrdiff_t npp_regex_find(Handle *handle, const char *pattern, ptrdiff_t minPos, 
 	try {
 		const std::lock_guard<std::mutex> lock(g_findLock);
 		const ptrdiff_t position = handle->doc.FindText(minPos, maxPos, pattern, static_cast<FindOption>(flags), length);
-		if (position >= 0)
-			handle->matchStale = false;
 		if (position < -1)
 			keepMessage(handle, g_exceptionMessage.c_str());
 		return position;
@@ -323,17 +322,17 @@ ptrdiff_t npp_regex_find(Handle *handle, const char *pattern, ptrdiff_t minPos, 
 }
 
 // SCI_REPLACETARGETRE's substitution step: Boost format_all over the last match. Returns false
-// with the exception's text in the message when Boost throws (for example before any match).
+// with the exception's text in the message when Boost throws. Refused before Boost runs unless the
+// engine's last match was made on the current text (Document::RegexMatchIsCurrent).
 //
 // SubstituteByPosition deletes its previous buffer before formatting and assigns the new one
 // after (BoostRegExSearch.cxx:466-471), so an exception after an earlier success leaves a freed
 // pointer that the next call or the destructor frees again. Only an allocation failure can throw
-// then (an unmatched match_results throws only before the first search, when no buffer exists,
-// and src/lib.rs refuses the wide \x{...} escapes before they get here), and that aborts, as a
+// then (an unmatched match_results is refused above, and src/lib.rs refuses the wide \x{...} escapes before they get here), and that aborts, as a
 // failed Rust allocation does.
 bool npp_regex_format(Handle *handle, const char *format, const char **out, size_t *outLength) noexcept {
-	if (handle->matchStale) {
-		keepMessage(handle, "The document changed after the last match");
+	if (!handle->doc.RegexMatchIsCurrent()) {
+		keepMessage(handle, "No regex match on the text as it is now");
 		return false;
 	}
 	const bool hadBuffer = handle->substituted;

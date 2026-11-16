@@ -289,8 +289,9 @@ impl SearchDocument {
     /// buffer would overflow. On Windows the value is cut to 16 bits instead. The check cannot sit
     /// on the formatted string: `SubstituteByPosition` formats and converts in one call.
     ///
-    /// After any edit the last match is stale (its iterators hold old positions) and formatting
-    /// fails until a search matches again.
+    /// Only a match the regex engine returned on the text as it is now can be formatted: before
+    /// any match, after any edit, and after an empty search, formatting fails until the engine
+    /// matches again (Boost's match keeps iterators at the old positions).
     ///
     /// With every unit at most FFFF the result is UTF-8: `UTF8FromUTF16` reads any surrogate as
     /// the lead of a pair with the unit after it (`UniConversion.cxx:117-131`).

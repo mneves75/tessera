@@ -229,6 +229,18 @@ fn edit_notifies_the_watcher() {
         Ok(Some(0..3))
     );
     assert_eq!(doc.format_all("[$&]").as_deref(), Ok("[\u{ff}b]"));
+
+    // An empty search returns its start before the engine runs (Document.cxx:2355), so it
+    // makes no new match: after an edit it must not unlock formatting.
+    doc.replace(2..3, "\u{e9}", EditSource::User)
+        .expect("in range");
+    assert_eq!(doc.find("", 1, 4, FindFlags::default()), Ok(Some(1..1)));
+    assert!(matches!(doc.format_all("$&"), Err(Error::Format(_))));
+    assert_eq!(
+        doc.find("\u{e9}", 0, 4, FindFlags::default()),
+        Ok(Some(2..4))
+    );
+    assert_eq!(doc.format_all("$&").as_deref(), Ok("\u{e9}"));
 }
 
 #[test]
@@ -255,18 +267,17 @@ fn pathological_pattern_returns() {
     assert!(doc.find("(?R)", 0, 4, FIND_NEXT).is_err());
     assert!(doc.find("a(?R)?", 0, 4, FIND_NEXT).is_ok());
 
-    // Formatting before any search: Boost throws logic_error on a singular match_results
-    // (match_results.hpp:113-114), which SubstituteByPosition does not catch; the bridge does.
+    // Formatting before any match: Boost would throw logic_error on a singular match_results
+    // (match_results.hpp:113-114); the bridge refuses first, also after a search that failed to
+    // compile, because only a match the engine returned can be formatted.
     let mut doc = SearchDocument::new("abc");
     assert!(matches!(doc.format_all("$&"), Err(Error::Format(_))));
-    // The same after a search that failed to compile: now the regex exists and Boost itself
-    // throws through SubstituteByPosition.
     assert!(matches!(
         doc.find("(", 0, 3, FIND_NEXT),
         Err(Error::InvalidRegex(_))
     ));
     match doc.format_all("$&") {
-        Err(Error::Format(message)) => assert!(message.contains("match_results"), "{message}"),
+        Err(Error::Format(message)) => assert!(message.contains("No regex match"), "{message}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(doc.find("a\0", 0, 3, FIND_NEXT), Err(Error::Nul));

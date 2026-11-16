@@ -70,8 +70,8 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   reads "Invalid Regular Expression" with Boost's complexity text. It returns −3 for other
   exceptions. Each becomes `Error::InvalidRegex` or `Error::Search` with `g_exceptionMessage`. The
   bridge catches every exception its entry points can see. `SubstituteByPosition` catches none:
-  formatting before the first search throws `logic_error` (`match_results.hpp:113–114`), and the
-  bridge returns that as `Error::Format`.
+  formatting an unmatched result throws `logic_error` (`match_results.hpp:113–114`). The bridge
+  refuses before that (next point) and still returns any throw as `Error::Format`.
 - **Safety.**
   - `g_exceptionMessage` is a process global that every `FindText` clears
     (`BoostRegExSearch.cxx:274`, `:284`). One lock covers each `FindText` and the copy of the
@@ -81,9 +81,12 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
     failure can throw then, and the bridge aborts, as a failed Rust allocation does.
   - Boost's `match_results` keeps iterators at the byte positions of the text it matched. After
     an edit they point into other characters: a trail byte decoded as a lead indexes past
-    `m_firstByteMask` (`UTF8DocumentIterator.cxx:92`, `:130–140`, `:178`). Any `replace` marks
-    the last match stale, and `format_all` fails until a search matches again. The continuation
-    state the watcher keeps is unchanged (found in review, 2026-11-16).
+    `m_firstByteMask` (`UTF8DocumentIterator.cxx:92`, `:130–140`, `:178`). The bridge's
+    `Document` counts edits, and only its `FindText` regex branch records the count, when the
+    engine returns a match. `format_all` fails unless that record equals the current count, so
+    an edit, or a search that never reached the engine (the empty search returns its start
+    first, `Document.cxx:2355`), leaves nothing to format until the engine matches again. The
+    continuation state the watcher keeps is unchanged (found in review, 2026-11-16).
   - `format_all` refuses a replacement that Boost would turn into a unit above FFFF. Boost puts
     a `\x{…}` value as one `wchar_t` (`regex_format.hpp:536–558`), which is 32 bits on macOS.
     Scintilla's `UTF8Length` counts 3 bytes for a unit above FFFF, but `UTF8AppendCharacter`
