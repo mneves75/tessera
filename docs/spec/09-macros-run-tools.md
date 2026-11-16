@@ -100,7 +100,11 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
    through a surrogate pair drops its first half (Tessera; Rust text cannot hold it). Test
    `extract_args_cut_scans_259_and_copies_260` (`npp_core::run`).
 2. **Environment** (`ExpandEnvironmentStrings`, 220-230): `%NAME%` is replaced by Windows
-   environment values.
+   environment values, into a 260-unit buffer for the program and 520 for the arguments; a name
+   that is not defined, `%%` and an unclosed `%` stay as written (Microsoft's documented rule; how
+   Windows treats `%A%B%` with `A` undefined is not read, fixture RUN-F-VARS). It runs before step
+   3, so an environment value holding `$(FILE_NAME)` is expanded. Test
+   `env_expands_from_the_mac_environment`.
 3. **Variables** (`expandNppEnvironmentStrs`, 124-200): `$(NAME)` for the eleven names of
    `RunDlg.h:27-37` is replaced, matched case-sensitively (`whichVar`, 96-122). An unknown name,
    `$()` or a `$(` without `)` copies only the `$` and the scan resumes at `(` (146, 184), so
@@ -132,8 +136,14 @@ Tessera (ADR 0018):
   `url_opens_not_executes`.
 - Anything else runs as `/bin/zsh -f -c <script>`, where the script is the command line with each
   variable replaced by `"${NPP_<NAME>}"` and the value passed in the child's environment, so a file
-  name or `CURRENT_WORD` holding `;`, `$( )` or quotes is data, never shell text. Test
-  `hostile_file_name_runs_nothing_extra`; `variables_expand_as_rundlg` checks the values.
+  name or `CURRENT_WORD` holding `;`, `$( )` or quotes is data, never shell text. A defined
+  `%NAME%` whose name is a shell identifier becomes `"${NAME}"` the same way; any other stays as
+  written. Inside the user's double quotes the replacement reads `""${…}""`, still one word;
+  inside single quotes it is not expanded. Deviations: an environment value is not scanned for
+  `$(NAME)`, and the 259 and 2567 cuts apply to what Tessera opens and shows, not to a script's
+  values, each of which keeps its own cut. Tests `shell_script_passes_values_as_environment`
+  (`npp_core::run`), `hostile_file_name_runs_nothing_extra`; `variables_expand_as_rundlg` checks
+  the values.
 - `NPP_DIRECTORY` and `NPP_FULL_FILE_PATH` are the app bundle's folder and `Tessera.app`, so the
   shipped "Open selected file path in new instance" command (`NppConstants.h:447-449`) opens the
   file in Tessera.

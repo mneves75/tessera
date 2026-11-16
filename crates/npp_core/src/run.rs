@@ -240,6 +240,88 @@ pub fn column(before_caret: &str, tab_width: usize) -> usize {
         })
 }
 
+/// `ExpandEnvironmentStrings` (`RunDlg.cpp:220-230`) into `dest_len` units, from `lookup`
+/// (Tessera: its own environment). A `%NAME%` that is not defined stays as written.
+pub fn expand_env(src: &str, dest_len: usize, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = src;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let name = &after[..end];
+        match lookup(name).filter(|_| !name.is_empty()) {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(&rest[start..start + end + 2]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    let out = units(&out);
+    text(&out[..out.len().min(dest_len.saturating_sub(1))])
+}
+
+/// The program and arguments `ShellExecute` receives (`RunDlg.cpp:219-235`): split, then
+/// `%NAME%`, then `$(NAME)`, each into the buffer Notepad++ gives it.
+pub fn expand_command(line: &str, env: impl Fn(&str) -> Option<String>, values: &Values) -> Split {
+    let Split { program, arguments } = extract_args(line);
+    let program = expand_env(&program, MAX_PATH, &env);
+    let arguments = expand_env(&arguments, 2 * MAX_PATH, &env);
+    Split {
+        program: expand_vars(&program, MAX_PATH, |var| values.get(var)),
+        arguments: expand_vars(&arguments, CURRENTWORD_MAXLENGTH + 2 * MAX_PATH, |var| {
+            values.get(var)
+        }),
+    }
+}
+
+/// A command line as a `zsh` script whose values travel in the environment (ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    pub text: String,
+    /// `NPP_<NAME>` and its value, for each variable the script reads.
+    pub env: Vec<(String, String)>,
+}
+
+/// Each `$(NAME)` becomes `"${NPP_NAME}"`, and each defined `%NAME%` whose name is a shell
+/// identifier becomes `"${NAME}"`, so no value is ever script text.
+pub fn shell_script(line: &str, env: impl Fn(&str) -> Option<String>, values: &Values) -> Script {
+    let identifier = |name: &str| {
+        let mut chars = name.chars();
+        chars
+            .next()
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+            && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    let mut read: Vec<Var> = Vec::new();
+    let mut render = |part: &str| {
+        let part = expand_env(part, usize::MAX, |name| {
+            (identifier(name) && env(name).is_some()).then(|| format!("\"${{{name}}}\""))
+        });
+        expand_vars(&part, usize::MAX, |var| {
+            if !read.contains(&var) {
+                read.push(var);
+            }
+            format!("\"${{NPP_{}}}\"", var.name())
+        })
+    };
+    let Split { program, arguments } = extract_args(line);
+    let mut text = render(&program);
+    if !arguments.is_empty() {
+        text.push(' ');
+        text.push_str(&render(&arguments));
+    }
+    let env = read
+        .into_iter()
+        .map(|var| (format!("NPP_{}", var.name()), values.get(var)))
+        .collect();
+    Script { text, env }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +499,75 @@ mod tests {
         assert_eq!(line(format!("{}\n", "a".repeat(2046))).len(), 2047);
         assert_eq!(line(format!("{}\n", "a".repeat(2047))), "");
         assert_eq!(line(format!("{}\n", "é".repeat(1024))), "");
+    }
+
+    fn env(name: &str) -> Option<String> {
+        match name {
+            "HOME" => Some("/Users/me".into()),
+            "TOOL" => Some("$(FILE_NAME)".into()),
+            "My Var" => Some("spaced".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn env_expands_from_the_mac_environment() {
+        let e = |src: &str| expand_env(src, 1000, env);
+        assert_eq!(e("%HOME%/x"), "/Users/me/x");
+        // Not defined, empty, or unclosed: left as written.
+        assert_eq!(e("%NOPE% %% 100%"), "%NOPE% %% 100%");
+        assert_eq!(e("a%HOME"), "a%HOME");
+        assert_eq!(expand_env("%HOME%", 4, env), "/Us");
+        // Split first, then %NAME%, then $(NAME) (219-233): an environment value is scanned for
+        // variables, a variable's value is not.
+        let values = values();
+        let got = expand_command("%TOOL% -o \"%HOME%\" $(CURRENT_WORD)", env, &values);
+        assert_eq!(
+            got,
+            Split {
+                program: "main.rs".into(),
+                arguments: "-o \"/Users/me\" hello".into()
+            }
+        );
+        // The program is cut at 259 units after expansion (227, 232).
+        let long = Values {
+            word: "w".repeat(400),
+            ..values.clone()
+        };
+        assert_eq!(
+            expand_command("$(CURRENT_WORD)", env, &long).program.len(),
+            259
+        );
+        // The arguments are cut at 2567 (args2ExecLen - 1).
+        let word = Values {
+            word: "w".repeat(2047),
+            ..values
+        };
+        let many = format!("p {}", ["$(CURRENT_WORD)"; 2].join(" "));
+        assert_eq!(expand_command(&many, env, &word).arguments.len(), 2567);
+    }
+
+    #[test]
+    fn shell_script_passes_values_as_environment() {
+        let hostile = "/tmp/a;touch pwned $(id) `id` \"q'.txt";
+        let values = Values {
+            path: hostile.into(),
+            word: "$(FILE_NAME)".into(),
+            ..values()
+        };
+        let line =
+            "wc -l \"$(FULL_CURRENT_PATH)\" $(CURRENT_WORD) %HOME% %My Var% $(FULL_CURRENT_PATH)";
+        let script = shell_script(line, env, &values);
+        assert_eq!(
+            script.text,
+            "wc -l \"\"${NPP_FULL_CURRENT_PATH}\"\" \"${NPP_CURRENT_WORD}\" \"${HOME}\" %My Var% \"${NPP_FULL_CURRENT_PATH}\""
+        );
+        assert_eq!(
+            script.env,
+            [
+                ("NPP_FULL_CURRENT_PATH".to_string(), hostile.to_string()),
+                ("NPP_CURRENT_WORD".to_string(), "$(FILE_NAME)".to_string()),
+            ]
+        );
     }
 }
