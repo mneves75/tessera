@@ -28,7 +28,9 @@ pub(crate) struct Child {
 pub(crate) trait Host {
     /// An environment variable, for `%NAME%`.
     fn env(&self, name: &str) -> Option<String>;
-    fn exists(&self, path: &str) -> bool;
+    /// An existing document (a folder, such as an app bundle, or a file without execute
+    /// permission): opened, where a program is run.
+    fn document(&self, path: &Path) -> bool;
     /// `NPP_FULL_FILE_PATH`: the app bundle.
     fn app_path(&self) -> String;
     fn home(&self) -> PathBuf;
@@ -74,8 +76,20 @@ pub(crate) fn run_line(
     values.app_path = host.app_path();
     let env = |name: &str| host.env(name);
     let program = rules::expand_command(line, env, &values).program;
-    match rules::launch(&program, |path| host.exists(path)) {
+    // The active document's folder, else the home folder (ADR 0018); a relative program is
+    // looked for there.
+    let cwd = Path::new(&values.path)
+        .parent()
+        .filter(|dir| dir.is_absolute())
+        .map_or_else(|| host.home(), Path::to_path_buf);
+    match rules::launch(&program, |path| host.document(&cwd.join(path))) {
         Launch::Open(target) => {
+            let path = cwd.join(&target);
+            let target = if host.document(&path) {
+                path.to_string_lossy().into_owned()
+            } else {
+                target
+            };
             host.open(&target, cx);
             Outcome::Opened(target)
         }
@@ -85,11 +99,6 @@ pub(crate) fn run_line(
         }
         Launch::Shell => {
             let rules::Script { text, env } = rules::shell_script(line, env, &values);
-            // The active document's folder, else the home folder (ADR 0018).
-            let cwd = Path::new(&values.path)
-                .parent()
-                .filter(|dir| dir.is_absolute())
-                .map_or_else(|| host.home(), Path::to_path_buf);
             host.spawn(
                 Child {
                     script: text,
@@ -156,8 +165,10 @@ impl Host for System {
         std::env::var(name).ok()
     }
 
-    fn exists(&self, path: &str) -> bool {
-        Path::new(path).exists()
+    fn document(&self, path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_dir() || meta.permissions().mode() & 0o111 == 0)
     }
 
     fn app_path(&self) -> String {
@@ -262,8 +273,8 @@ mod tests {
         fn env(&self, name: &str) -> Option<String> {
             (name == "HOME").then(|| "/Users/me".into())
         }
-        fn exists(&self, path: &str) -> bool {
-            path == "/Applications/Tessera.app"
+        fn document(&self, path: &Path) -> bool {
+            path == Path::new("/Applications/Tessera.app") || path == Path::new("/root/notes.txt")
         }
         fn app_path(&self) -> String {
             "/Applications/Tessera.app".into()
@@ -311,7 +322,7 @@ mod tests {
     async fn hostile_file_name_runs_nothing_extra(cx: &mut TestAppContext) {
         let (mut cx, workspace) = setup(cx).await;
         let host = Recorder::default();
-        let line = "wc -c \"$(FULL_CURRENT_PATH)\" $(FILE_NAME) $(CURRENT_LINE):$(CURRENT_COLUMN) $(CURRENT_WORD) %HOME%";
+        let line = "wc -c \"$(FULL_CURRENT_PATH)\" $(FILE_NAME) $(CURRENT_LINE):$(CURRENT_COLUMN) $(CURRENT_WORD) %HOME% $(CURRENT_LINESTR)";
         assert_eq!(run(&mut cx, &workspace, line, &host), Outcome::Ran);
         assert!(host.opened.borrow().is_empty());
         let child = host.spawned.borrow()[0].clone();
@@ -319,7 +330,7 @@ mod tests {
         assert_eq!(
             child.script,
             "wc -c \"\"${NPP_FULL_CURRENT_PATH}\"\" \"${NPP_FILE_NAME}\" \
-             \"${NPP_CURRENT_LINE}\":\"${NPP_CURRENT_COLUMN}\" \"${NPP_CURRENT_WORD}\" \"${HOME}\""
+             \"${NPP_CURRENT_LINE}\":\"${NPP_CURRENT_COLUMN}\" \"${NPP_CURRENT_WORD}\" \"${HOME}\" \"${NPP_CURRENT_LINESTR}\""
         );
         let env = |name: &str| {
             child
@@ -334,6 +345,8 @@ mod tests {
         assert_eq!(env("NPP_CURRENT_LINE"), Some("1"));
         assert_eq!(env("NPP_CURRENT_COLUMN"), Some("5"));
         assert_eq!(env("NPP_CURRENT_WORD"), Some("word"));
+        // The line keeps the document's CR LF.
+        assert_eq!(env("NPP_CURRENT_LINESTR"), Some("\tword two\r\n"));
         assert!(!child.script.contains("pwned"));
         assert_eq!(child.cwd, PathBuf::from("/root"));
         // The process: exactly /bin/zsh -f -c <script>, the values in its environment.
@@ -367,11 +380,49 @@ mod tests {
             Outcome::Opened("/Applications/Tessera.app".into())
         );
         assert_eq!(run("cmd /c dir"), Outcome::WindowsOnly("cmd".into()));
+        // A relative document is found in the folder the child would get.
+        assert_eq!(run("notes.txt"), Outcome::Opened("/root/notes.txt".into()));
+        // An existing program is run, not opened.
+        assert_eq!(run("/usr/bin/wc -l \"$(FULL_CURRENT_PATH)\""), Outcome::Ran);
         assert_eq!(
             *host.opened.borrow(),
-            ["https://www.php.net/word", "/Applications/Tessera.app"]
+            [
+                "https://www.php.net/word",
+                "/Applications/Tessera.app",
+                "/root/notes.txt"
+            ]
         );
-        assert!(host.spawned.borrow().is_empty());
+        assert_eq!(host.spawned.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    async fn untitled_tab_runs_at_home(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            editor::Editor::new_file(workspace, &Default::default(), window, cx)
+        });
+        cx.run_until_parked();
+        let title = workspace.update(&mut cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .expect("a tab")
+                .tab_content_text(0, cx)
+                .to_string()
+        });
+        let host = Recorder::default();
+        let line = "echo $(FILE_NAME) $(CURRENT_DIRECTORY)";
+        assert_eq!(run(&mut cx, &workspace, line, &host), Outcome::Ran);
+        let child = host.spawned.borrow()[0].clone();
+        let env = |name: &str| {
+            child
+                .env
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(env("NPP_FILE_NAME"), Some(title));
+        assert_eq!(env("NPP_CURRENT_DIRECTORY").as_deref(), Some(""));
+        assert_eq!(child.cwd, PathBuf::from("/Users/me"));
     }
 
     #[gpui::test]
@@ -387,6 +438,15 @@ mod tests {
         let home = PathBuf::from("/Users/me");
         assert_eq!(*host.terminals.borrow(), [PathBuf::from("/root"), home]);
         assert!(host.spawned.borrow().is_empty());
+    }
+
+    /// Reads metadata only: a folder and a plain file are documents, an executable is not.
+    #[test]
+    fn system_documents_are_not_programs() {
+        assert!(System.document(Path::new("/bin")));
+        assert!(System.document(Path::new("/etc/hosts")));
+        assert!(!System.document(Path::new("/bin/zsh")));
+        assert!(!System.document(Path::new("/nonexistent/x")));
     }
 
     #[test]

@@ -191,7 +191,10 @@ impl Values {
         // with `/` as the separator.
         let slash = self.path.rfind('/');
         let file = slash.map_or(self.path.as_str(), |at| &self.path[at + 1..]);
-        let dot = file.rfind('.').unwrap_or(file.len());
+        let dot = file
+            .rfind('.')
+            .filter(|&at| !file[at..].contains(' '))
+            .unwrap_or(file.len());
         let parent = |path: &str| match path.rfind('/') {
             Some(0) => "/".to_string(),
             Some(at) => path[..at].to_string(),
@@ -204,7 +207,7 @@ impl Values {
                 .collect();
             text(&cut)
         };
-        match var {
+        let value = match var {
             Var::FullCurrentPath => self.path.clone(),
             Var::CurrentDirectory => parent(&self.path),
             Var::FileName => file.to_string(),
@@ -222,6 +225,10 @@ impl Values {
             // (ScintillaEditView.cpp:2991-3008).
             Var::CurrentLineStr if self.line_text.len() >= CURRENTWORD_MAXLENGTH => String::new(),
             Var::CurrentLineStr => self.line_text.clone(),
+        };
+        match value.find('\0') {
+            Some(nul) => value[..nul].to_string(),
+            None => value,
         }
     }
 }
@@ -326,7 +333,7 @@ pub fn shell_script(line: &str, env: impl Fn(&str) -> Option<String>, values: &V
 /// (`RunDlg.cpp:238`; ADR 0018).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
-    /// A URL or an existing path, opened and never executed; the arguments are not passed.
+    /// A URL or an existing document, opened and never executed; the arguments are not passed.
     Open(String),
     /// A program only Windows has: reported, not run.
     WindowsOnly(String),
@@ -334,8 +341,9 @@ pub enum Launch {
     Shell,
 }
 
-/// Classifies the expanded program ([`expand_command`]); `exists` tells whether a path exists.
-pub fn launch(program: &str, exists: impl Fn(&str) -> bool) -> Launch {
+/// Classifies the expanded program ([`expand_command`]); `document` tells whether a path is an
+/// existing document, not a program (ADR 0018: "an existing document path is opened").
+pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
     let target: String = program.chars().filter(|&c| c != '"').collect();
     // A scheme of two or more characters, so a drive letter (`C:\x.exe`) is not a URL.
     let url = target.split_once(':').is_some_and(|(scheme, _)| {
@@ -360,7 +368,7 @@ pub fn launch(program: &str, exists: impl Fn(&str) -> bool) -> Launch {
     {
         return Launch::WindowsOnly(target);
     }
-    if exists(&target) {
+    if document(&target) {
         return Launch::Open(target);
     }
     Launch::Shell
@@ -509,6 +517,9 @@ mod tests {
             parts("/r.d/Makefile"),
             ["/r.d/Makefile", "/r.d", "Makefile", "Makefile", ""]
         );
+        // "A valid file name extension cannot contain a space" (PathFindExtension's page).
+        assert_eq!(parts("/r/a.b c"), ["/r/a.b c", "/r", "a.b c", "a.b c", ""]);
+        assert_eq!(parts("/r/a b.c"), ["/r/a b.c", "/r", "a b.c", "a b", ".c"]);
     }
 
     #[test]
@@ -525,6 +536,14 @@ mod tests {
         };
         assert_eq!(at(0, 0).get(Var::CurrentLine), "0");
         assert_eq!(at(0, 0).get(Var::CurrentColumn), "0");
+        // Every value ends at a NUL, as the wchar_t copies do (wcslen).
+        let nul = Values {
+            word: "ab\0cd".into(),
+            path: "/r/x\0y".into(),
+            ..values()
+        };
+        assert_eq!(nul.get(Var::CurrentWord), "ab");
+        assert_eq!(nul.get(Var::FullCurrentPath), "/r/x");
         // CURRENT_WORD is cut at 2047 units (wcsncpy_s _TRUNCATE, NppBigSwitch.cpp:1120-1124).
         let word = Values {
             word: "😀".repeat(1100),

@@ -101,10 +101,12 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
    `extract_args_cut_scans_259_and_copies_260` (`npp_core::run`).
 2. **Environment** (`ExpandEnvironmentStrings`, 220-230): `%NAME%` is replaced by Windows
    environment values, into a 260-unit buffer for the program and 520 for the arguments; a name
-   that is not defined, `%%` and an unclosed `%` stay as written (Microsoft's documented rule; how
-   Windows treats `%A%B%` with `A` undefined is not read, fixture RUN-F-VARS). It runs before step
-   3, so an environment value holding `$(FILE_NAME)` is expanded. Test
-   `env_expands_from_the_mac_environment`.
+   that is not defined stays as written, and the name is looked up ignoring case (Microsoft,
+   `ExpandEnvironmentStringsW` reference, learn.microsoft.com, read 2026-11-16). `%%` and an
+   unclosed `%` stay as written too; how Windows treats `%A%B%` with `A` undefined is not
+   documented, fixture RUN-F-VARS. It runs before step 3, so an environment value holding
+   `$(FILE_NAME)` is expanded. Tessera's lookup is case-sensitive, as the macOS environment is
+   (deviation). Test `env_expands_from_the_mac_environment`.
 3. **Variables** (`expandNppEnvironmentStrs`, 124-200): `$(NAME)` for the eleven names of
    `RunDlg.h:27-37` is replaced, matched case-sensitively (`whichVar`, 96-122). An unknown name,
    `$()` or a `$(` without `)` copies only the `$` and the scan resumes at `(` (146, 184), so
@@ -115,7 +117,7 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
 
    | Variable | Value |
    |---|---|
-   | `FULL_CURRENT_PATH`, `CURRENT_DIRECTORY`, `FILE_NAME`, `NAME_PART`, `EXT_PART` | the active document's path, its folder (`PathRemoveFileSpec`; empty for an untitled `new 1`, `/` at the root), its last component, that name without its extension, and the extension from the last dot of the name, dot included, so `.gitignore` is all extension (`PathFindExtension`) (`NppBigSwitch.cpp:1071-1105`). Test `path_parts_as_shlwapi`. Whether Windows also ends an extension at a space is not read (Microsoft's page does not say); fixture RUN-F-VARS |
+   | `FULL_CURRENT_PATH`, `CURRENT_DIRECTORY`, `FILE_NAME`, `NAME_PART`, `EXT_PART` | the active document's path, its folder (`PathRemoveFileSpec`; empty for an untitled `new 1`, `/` at the root), its last component, that name without its extension, and the extension from the last dot of the name, dot included, so `.gitignore` is all extension, and none when the text after that dot holds a space, since "a valid file name extension cannot contain a space" (`PathFindExtensionW` reference, learn.microsoft.com, read 2026-11-16) (`NppBigSwitch.cpp:1071-1105`). Test `path_parts_as_shlwapi`. Each value ends at a NUL, as the `wchar_t` copies do |
    | `CURRENT_WORD` | the selection, or the word at the caret when nothing is selected, which also selects that word (`getSelectedTextToWChar(expand = true)`, `ScintillaEditView.cpp:2861-2873`); cut at 2047 units (`wcsncpy_s … _TRUNCATE`, `NppBigSwitch.cpp:1120-1124`) |
    | `CURRENT_LINE`, `CURRENT_COLUMN` | the caret's line and column, both from 0, as decimal (`SCI_LINEFROMPOSITION`, `SCI_GETCOLUMN`; `ScintillaEditView.h:505-507`, 545-547; `RunDlg.cpp:165-170`). The column moves a tab to the next tab stop and counts any other character as one (`scintilla/src/Document.cxx:1831-1857`, `NextTab` 1315). Test `line_column_and_word_as_editview` |
    | `CURRENT_LINESTR` | the caret's line with its line ending; empty when the line is 2048 bytes or more (`getLine`, `ScintillaEditView.cpp:2991-3008`; `NppBigSwitch.cpp:1125-1128`) |
@@ -135,14 +137,17 @@ Tessera (ADR 0018):
   (`npp_core::run::launch`, test `launch_opens_urls_and_paths_and_refuses_windows_programs`): a
   URL (`scheme:` with a scheme of two or more letters, digits, `+`, `-`, `.`, starting with a
   letter, so `C:\x.exe` is not one) is opened; a Windows-only program (below) is refused; an
-  existing path is opened; anything else runs. Opening uses `NSWorkspace` (`open`), never runs,
-  and passes no arguments. Test `url_opens_not_executes`.
+  existing document, a folder (an app bundle among them) or a file without execute permission,
+  looked for from the child's working folder, is opened; anything else runs, an existing program
+  included. Opening uses `NSWorkspace` (`open`), never runs, and passes no arguments. Tests
+  `url_opens_not_executes`, `system_documents_are_not_programs`.
 - Anything else runs as `/bin/zsh -f -c <script>`, where the script is the command line with each
   variable replaced by `"${NPP_<NAME>}"` and the value passed in the child's environment, so a file
   name or `CURRENT_WORD` holding `;`, `$( )` or quotes is data, never shell text. A defined
   `%NAME%` whose name is a shell identifier becomes `"${NAME}"` the same way; any other stays as
-  written. Inside the user's double quotes the replacement reads `""${…}""`, still one word;
-  inside single quotes it is not expanded. Deviations: an environment value is not scanned for
+  written. Inside the user's double quotes the replacement reads `""${…}""`; checked by hand on
+  2026-11-16, `/bin/zsh -f -c` keeps it, and the bare `"${…}"`, as one word with no globbing for a
+  value of `a b *`. Inside single quotes it is not expanded. Deviations: an environment value is not scanned for
   `$(NAME)`, and the 259 and 2567 cuts apply to what Tessera opens and shows, not to a script's
   values, each of which keeps its own cut. Tests `shell_script_passes_values_as_environment`
   (`npp_core::run`), `hostile_file_name_runs_nothing_extra`; `variables_expand_as_rundlg` checks
@@ -152,12 +157,15 @@ Tessera (ADR 0018):
   (`NppConstants.h:447-449`) is an existing path with arguments, so by the order above it opens
   Tessera without the file. Passing the arguments needs New Instance's rules, which are M2's.
 - The app half is `crates/tessera/src/commands/run.rs`: `run_line` reads the variables from the
-  active editor (the document's line ending kept, an untitled tab's name as its path) and goes
+  active editor (the document's line ending kept, an untitled tab's name as its path; tests
+  `hostile_file_name_runs_nothing_extra`, `untitled_tab_runs_at_home`) and goes
   through a `Host`, so tests record opens and launches. The child is `/bin/zsh -f -c <script>`
   with the login shell's `PATH`, the document's folder (else home) as working folder, stdin from
   `/dev/null`, and stdout and stderr together logged up to 1 MiB, then read and dropped so the
   child never blocks (test `run_log_stops_at_one_mib`). Tessera reaps it on a thread and does not
-  wait. Deviation: an empty selection reads the word at the caret but does not select it, as
+  wait. The login shell's `PATH` is read again for each command (up to `LOGIN_SHELL_LIMIT`,
+  10 s). The real `System` host is not exercised by any test beyond its metadata check, and was not
+  run by hand. Deviation: an empty selection reads the word at the caret but does not select it, as
   `expandWordSelection` does. Nothing calls `run_line` yet: the Run dialog and the saved commands
   of `shortcuts.xml` (ticket 4) are its callers.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
