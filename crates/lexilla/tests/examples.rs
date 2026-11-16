@@ -779,11 +779,8 @@ fn test_file(path: &Path, properties: &PropertyMap, failures: &mut Failures) -> 
 /// that an edit leaves stale shows here. Sound only for files whose per-line restart is exact,
 /// which the per-line pass checks first.
 ///
-/// The last line's fold level is left out. No character of the text is on it (it is empty, or
-/// past the last line end a restyle relexes), so a restyle does not rewrite it and it keeps
-/// what the intermediate lex wrote, moved as Scintilla moves per-line data (PerLine.cxx:217-246);
-/// some folders also read it and keep its upper bits (LexPerl.cxx:1950-1951,
-/// LexBaan.cxx:994-995). Scintilla shows the same. Every byte's style is compared.
+/// Every byte's style and every line's fold level is compared, except the last line's level in
+/// `LAST_LEVEL_KEPT`.
 fn test_edit_round_trip(
     path: &Path,
     text: &[u8],
@@ -830,17 +827,22 @@ fn test_edit_round_trip(
         assert_eq!(doc.text(), text);
         let item = format!("styles after edit {round} ({start}..{end}, {insertion:?})");
         let folds = format!("folds after edit {round} ({start}..{end}, {insertion:?})");
-        let but_last_line = |folded: &[u8]| {
-            let cut = folded
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |at| at + 1);
+        let keeps_last_level = LAST_LEVEL_KEPT.iter().any(|(file, _)| path.ends_with(file));
+        let compared = |folded: &[u8]| {
+            let cut = if keeps_last_level {
+                folded
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |at| at + 1)
+            } else {
+                folded.len()
+            };
             folded[..cut].to_vec()
         };
         if !failures.check_same(styled_text, &marked_document(&doc), &item, path)
             || !failures.check_same(
-                &but_last_line(folded_text),
-                &but_last_line(&folded_document(&doc)),
+                &compared(folded_text),
+                &compared(&folded_document(&doc)),
                 &folds,
                 path,
             )
@@ -850,6 +852,34 @@ fn test_edit_round_trip(
     }
     true
 }
+
+/// Files whose last line keeps a fold level from the intermediate lex after an edit and its
+/// inverse. The level moves with its line as Scintilla moves per-line data
+/// (PerLine.cxx:217-246), and the folder then keeps part of it:
+const LAST_LEVEL_KEPT: [(&str, &str); 5] = [
+    // The folder ends by setting the line after the last one it folds to `levelPrev` plus the
+    // flags and next-level bits it reads there (LexBaan.cxx:994-995, LexHTML.cxx:2749-2750,
+    // LexPerl.cxx:1950-1951); the edit left those bits, and Bug2219's white flag, on the line.
+    (
+        "baan/example.bc",
+        "LexBaan.cxx:994-995 keeps the read flags",
+    ),
+    (
+        "hypertext/Bug2219.html",
+        "LexHTML.cxx:2749-2750 keeps the read flags",
+    ),
+    (
+        "perl/389_NUL_Here.pl",
+        "LexPerl.cxx:1950-1951 keeps the read flags",
+    ),
+    ("perl/x.pl", "LexPerl.cxx:1950-1951 keeps the read flags"),
+    // The folder sets a level only on a line holding a character it visits
+    // (LexJSON.cxx:479-498); the empty line after the final line end has none.
+    (
+        "json/processed_esc_0.json",
+        "LexJSON.cxx:479-498 never sets the empty last line",
+    ),
+];
 
 // TestLexers.cxx:929-971
 #[test]
