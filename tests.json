@@ -1,17 +1,16 @@
 {
-  "commit": "fa2c63035dc748a6c37975c4306eaa8e06bd1bdd",
+  "commit": "8a6cf933a2135553a64672bfad6383ff9a784e37",
   "dirtyTree": false,
-  "ranAt": "2026-11-16T08:06:02Z",
+  "ranAt": "2026-11-16T17:44:11Z",
   "checks": [
     {"name":"fmt","status":"pass","seconds":0,"last":""},
-    {"name":"clippy","status":"pass","seconds":31,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 30.38s"},
-    {"name":"test","status":"pass","seconds":29,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
-    {"name":"release-build","status":"pass","seconds":475,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 7m 55s"},
-    {"name":"menu-table","status":"pass","seconds":1,"last":"menu table matches Notepad_plus.rc v8.9.9"},
+    {"name":"clippy","status":"pass","seconds":5,"last":"    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.69s"},
+    {"name":"test","status":"pass","seconds":22,"last":"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"},
+    {"name":"release-build","status":"pass","seconds":652,"last":"    Finished `release` profile [optimized + debuginfo] target(s) in 10m 51s"},
+    {"name":"menu-table","status":"pass","seconds":0,"last":"menu table matches Notepad_plus.rc v8.9.9"},
     {"name":"sign-args","status":"pass","seconds":0,"last":"-"},
-    {"name":"scripts","status":"pass","seconds":0,"last":"OK"},
-    {"name":"diff-check","status":"pass","seconds":0,"last":""},
-    {"name":"app","status":"pass","seconds":6,"last":"built /Users/mneves/Library/Developer/Tessera/app/Tessera.app"},
-    {"name":"archive","status":"pass","seconds":254,"last":"diff-check             pass  "}
+    {"name":"scripts","status":"pass","seconds":1,"last":"OK"},
+    {"name":"diff-check","status":"pass","seconds":1,"last":""},
+    {"name":"app","status":"pass","seconds":6,"last":"built /Users/mneves/Library/Developer/Tessera/app/Tessera.app"}
   ]
 }
