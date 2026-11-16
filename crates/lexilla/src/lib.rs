@@ -27,8 +27,8 @@ type SciPosition = isize;
 
 unsafe extern "C" {
     fn tl_last_error() -> *const c_char;
-    fn tl_lexer_count(count: *mut c_int) -> c_int;
-    fn tl_lexer_name(index: c_int, name: *mut c_char, capacity: c_int) -> c_int;
+    fn tl_lexer_count() -> c_int;
+    fn tl_lexer_name(index: c_int) -> *const c_char;
     fn tl_new(
         lexer: *const c_char,
         text: *const c_char,
@@ -94,7 +94,7 @@ unsafe extern "C" {
 /// Why a call into Lexilla did not happen or did not finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// Lexilla's catalogue has no lexer of this name (`CreateLexer`, src/Lexilla.cxx:369).
+    /// Notepad++ creates no lexer of this name (see [`lexer_names`]).
     UnknownLexer(String),
     /// A name, key, value or word list holds a NUL byte, which ends a C string early.
     InteriorNul,
@@ -115,7 +115,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::UnknownLexer(name) => write!(f, "Lexilla has no lexer named {name:?}"),
+            Error::UnknownLexer(name) => write!(f, "Notepad++ creates no lexer named {name:?}"),
             Error::InteriorNul => f.write_str("text passed to Lexilla holds a NUL byte"),
             Error::ReservedProperty(key) => write!(f, "property {key:?} is set by this crate"),
             Error::OutOfBounds { position, len } => {
@@ -176,22 +176,20 @@ fn unsci(position: SciPosition) -> usize {
     usize::try_from(position).unwrap_or(0)
 }
 
-/// Every lexer name in Lexilla's catalogue, in catalogue order (src/Lexilla.cxx:200-340).
-pub fn lexer_names() -> Result<Vec<String>, Error> {
-    let mut count: c_int = 0;
-    // SAFETY: `count` is a valid out-pointer for the call.
-    check(unsafe { tl_lexer_count(&mut count) })?;
-    let mut names = Vec::new();
-    for index in 0..count {
-        let mut buffer = [0 as c_char; 256];
-        // SAFETY: `buffer` holds `buffer.len()` bytes and `GetLexerName` writes at most that many,
-        // NUL included (src/Lexilla.cxx:355-362); `index` is below the catalogue count.
-        check(unsafe { tl_lexer_name(index, buffer.as_mut_ptr(), buffer.len() as c_int) })?;
-        // SAFETY: the buffer was zeroed and `GetLexerName` leaves it NUL-terminated.
-        let name = unsafe { CStr::from_ptr(buffer.as_ptr()) };
-        names.push(name.to_string_lossy().into_owned());
-    }
-    Ok(names)
+/// The lexers a [`Document`] can be created with: exactly those Notepad++ v8.9.9 creates (the
+/// `_lexerID` column of `ScintillaEditView::_langNameInfoArray`, ScintillaEditView.cpp:99-204).
+/// Lexilla's other lexers are not compiled.
+pub fn lexer_names() -> Vec<&'static str> {
+    // SAFETY: no arguments; the bridge returns its catalogue's length.
+    let count = unsafe { tl_lexer_count() };
+    (0..count)
+        .map(|index| {
+            // SAFETY: `index` is below the catalogue length; the bridge returns a module's
+            // `languageName`, a NUL-terminated string literal that lives as long as the program.
+            let name = unsafe { CStr::from_ptr(tl_lexer_name(index)) };
+            name.to_str().unwrap_or_default()
+        })
+        .collect()
 }
 
 /// One Lexilla lexer bound to one text, with a style byte per text byte.

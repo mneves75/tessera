@@ -1,7 +1,9 @@
 //! Compiles Notepad++'s Lexilla 5.5.5 (`upstream/lexilla`, byte-identical to
 //! `archive/swift/Sources/NppEngine/lexilla`, itself identical to Notepad++ v8.9.9's `lexilla/`)
-//! as-is, with upstream's `test/TestDocument.cxx` as the `IDocument` and Tessera's
-//! `src/bridge.cxx` as the only C ABI Rust sees. `test/examples` is test data, never compiled.
+//! as-is: `lexlib` and the lexer files that hold a lexer Notepad++ creates (the others, and
+//! Lexilla's catalogue `src/Lexilla.cxx`, are not vendored), with upstream's
+//! `test/TestDocument.cxx` as the `IDocument` and Tessera's `src/bridge.cxx`, which holds the
+//! catalogue, as the only C ABI Rust sees. `test/examples` is test data, never compiled.
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +25,6 @@ fn main() {
 
     let mut sources = cxx_files(&lexilla.join("lexlib"));
     sources.extend(cxx_files(&lexilla.join("lexers")));
-    sources.push(lexilla.join("src/Lexilla.cxx"));
     sources.push(lexilla.join("test/TestDocument.cxx"));
     sources.push(PathBuf::from("src/bridge.cxx"));
 

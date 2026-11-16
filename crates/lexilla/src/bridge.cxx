@@ -7,17 +7,193 @@
 
 #include <algorithm>
 #include <exception>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ILexer.h"
 #include "Scintilla.h"
-#include "Lexilla.h"
+#include "LexerModule.h"
 
 #include "TestDocument.h"
 
+using Lexilla::LexerModule;
+
+// The lexers Notepad++ v8.9.9 creates: the `_lexerID` column of
+// ScintillaEditView::_langNameInfoArray (PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:
+// 99-204), the only table its CreateLexer calls read (ScintillaEditView.cpp:2336-2337,
+// Buffer.cpp:2123-2124). build.rs compiles only their source files; Lexilla's own catalogue
+// (src/Lexilla.cxx) is not vendored.
+extern const LexerModule lmAU3;
+extern const LexerModule lmAVS;
+extern const LexerModule lmAda;
+extern const LexerModule lmAsm;
+extern const LexerModule lmAsn1;
+extern const LexerModule lmBaan;
+extern const LexerModule lmBash;
+extern const LexerModule lmBatch;
+extern const LexerModule lmBlitzBasic;
+extern const LexerModule lmCOBOL;
+extern const LexerModule lmCPP;
+extern const LexerModule lmCaml;
+extern const LexerModule lmCmake;
+extern const LexerModule lmCoffeeScript;
+extern const LexerModule lmCsound;
+extern const LexerModule lmCss;
+extern const LexerModule lmD;
+extern const LexerModule lmDiff;
+extern const LexerModule lmESCRIPT;
+extern const LexerModule lmErlang;
+extern const LexerModule lmErrorList;
+extern const LexerModule lmEscSeq;
+extern const LexerModule lmF77;
+extern const LexerModule lmForth;
+extern const LexerModule lmFortran;
+extern const LexerModule lmFreeBasic;
+extern const LexerModule lmGDScript;
+extern const LexerModule lmGui4Cli;
+extern const LexerModule lmHTML;
+extern const LexerModule lmHaskell;
+extern const LexerModule lmHollywood;
+extern const LexerModule lmIHex;
+extern const LexerModule lmInno;
+extern const LexerModule lmJSON;
+extern const LexerModule lmKix;
+extern const LexerModule lmLISP;
+extern const LexerModule lmLatex;
+extern const LexerModule lmLua;
+extern const LexerModule lmMMIXAL;
+extern const LexerModule lmMSSQL;
+extern const LexerModule lmMake;
+extern const LexerModule lmMatlab;
+extern const LexerModule lmNimrod;
+extern const LexerModule lmNncrontab;
+extern const LexerModule lmNsis;
+extern const LexerModule lmNull;
+extern const LexerModule lmOScript;
+extern const LexerModule lmObjC;
+extern const LexerModule lmPHPSCRIPT;
+extern const LexerModule lmPS;
+extern const LexerModule lmPascal;
+extern const LexerModule lmPerl;
+extern const LexerModule lmPowerShell;
+extern const LexerModule lmProps;
+extern const LexerModule lmPureBasic;
+extern const LexerModule lmPython;
+extern const LexerModule lmR;
+extern const LexerModule lmREBOL;
+extern const LexerModule lmRaku;
+extern const LexerModule lmRegistry;
+extern const LexerModule lmRuby;
+extern const LexerModule lmRust;
+extern const LexerModule lmSAS;
+extern const LexerModule lmSQL;
+extern const LexerModule lmSTTXT;
+extern const LexerModule lmSearchResult;
+extern const LexerModule lmSmalltalk;
+extern const LexerModule lmSpice;
+extern const LexerModule lmSrec;
+extern const LexerModule lmTCL;
+extern const LexerModule lmTEHex;
+extern const LexerModule lmTOML;
+extern const LexerModule lmTeX;
+extern const LexerModule lmTxt2tags;
+extern const LexerModule lmUserDefine;
+extern const LexerModule lmVB;
+extern const LexerModule lmVHDL;
+extern const LexerModule lmVerilog;
+extern const LexerModule lmVisualProlog;
+extern const LexerModule lmXML;
+extern const LexerModule lmYAML;
+
 namespace {
+
+const LexerModule *const catalogue[] = {
+	&lmAU3,
+	&lmAVS,
+	&lmAda,
+	&lmAsm,
+	&lmAsn1,
+	&lmBaan,
+	&lmBash,
+	&lmBatch,
+	&lmBlitzBasic,
+	&lmCOBOL,
+	&lmCPP,
+	&lmCaml,
+	&lmCmake,
+	&lmCoffeeScript,
+	&lmCsound,
+	&lmCss,
+	&lmD,
+	&lmDiff,
+	&lmESCRIPT,
+	&lmErlang,
+	&lmErrorList,
+	&lmEscSeq,
+	&lmF77,
+	&lmForth,
+	&lmFortran,
+	&lmFreeBasic,
+	&lmGDScript,
+	&lmGui4Cli,
+	&lmHTML,
+	&lmHaskell,
+	&lmHollywood,
+	&lmIHex,
+	&lmInno,
+	&lmJSON,
+	&lmKix,
+	&lmLISP,
+	&lmLatex,
+	&lmLua,
+	&lmMMIXAL,
+	&lmMSSQL,
+	&lmMake,
+	&lmMatlab,
+	&lmNimrod,
+	&lmNncrontab,
+	&lmNsis,
+	&lmNull,
+	&lmOScript,
+	&lmObjC,
+	&lmPHPSCRIPT,
+	&lmPS,
+	&lmPascal,
+	&lmPerl,
+	&lmPowerShell,
+	&lmProps,
+	&lmPureBasic,
+	&lmPython,
+	&lmR,
+	&lmREBOL,
+	&lmRaku,
+	&lmRegistry,
+	&lmRuby,
+	&lmRust,
+	&lmSAS,
+	&lmSQL,
+	&lmSTTXT,
+	&lmSearchResult,
+	&lmSmalltalk,
+	&lmSpice,
+	&lmSrec,
+	&lmTCL,
+	&lmTEHex,
+	&lmTOML,
+	&lmTeX,
+	&lmTxt2tags,
+	&lmUserDefine,
+	&lmVB,
+	&lmVHDL,
+	&lmVerilog,
+	&lmVisualProlog,
+	&lmXML,
+	&lmYAML,
+};
+
+constexpr int catalogueCount = static_cast<int>(std::size(catalogue));
 
 thread_local std::string lastError;
 
@@ -32,13 +208,6 @@ int Guard(F f) noexcept {
 		lastError = "non-standard C++ exception";
 	}
 	return 1;
-}
-
-// Lexilla fills its catalogue on first use without a lock (AddEachLexer, src/Lexilla.cxx:188).
-// A function-local static is initialised exactly once even under concurrent first calls.
-int CatalogueCount() {
-	static const int count = GetLexerCount();
-	return count;
 }
 
 // Upstream's TestDocument plus what an editor needs: an end-styled mark kept the way Scintilla
@@ -190,15 +359,13 @@ const char *tl_last_error() noexcept {
 	return lastError.c_str();
 }
 
-int tl_lexer_count(int *count) noexcept {
-	return Guard([&] { *count = CatalogueCount(); });
+int tl_lexer_count() noexcept {
+	return catalogueCount;
 }
 
-int tl_lexer_name(int index, char *name, int capacity) noexcept {
-	return Guard([&] {
-		CatalogueCount();
-		GetLexerName(static_cast<unsigned int>(index), name, capacity);
-	});
+// The name of catalogue entry index (0 <= index < tl_lexer_count()), NUL-terminated, static.
+const char *tl_lexer_name(int index) noexcept {
+	return catalogue[index]->languageName;
 }
 
 // 0 and *out set, 1 on an exception, 2 when Lexilla has no lexer of that name.
@@ -206,12 +373,13 @@ int tl_new(const char *lexerName, const char *text, size_t length, TesseraLexill
 	*out = nullptr;
 	bool unknown = false;
 	const int status = Guard([&] {
-		CatalogueCount();
-		Scintilla::ILexer5 *lexer = CreateLexer(lexerName);
-		if (!lexer) {
+		const LexerModule *const *module = std::find_if(std::begin(catalogue), std::end(catalogue),
+			[&](const LexerModule *m) { return std::strcmp(m->languageName, lexerName) == 0; });
+		if (module == std::end(catalogue)) {
 			unknown = true;
 			return;
 		}
+		Scintilla::ILexer5 *lexer = (*module)->Create();
 		TesseraLexilla *handle = nullptr;
 		try {
 			handle = new TesseraLexilla();

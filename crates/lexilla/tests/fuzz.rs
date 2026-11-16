@@ -8,19 +8,30 @@ use std::time::{Duration, Instant};
 use common::{NOTEPAD_PLUS_PLUS_LEXERS, Rng, example, set_up_udl, token_soup};
 use lexilla::{Document, Error, lexer_names};
 
+/// The catalogue is exactly the lexers Notepad++ creates. Others in Lexilla are refused: `magik`
+/// reads past a keyword buffer (LexMagik.cxx:135-154, WordList.cxx:166-170), `magik` and
+/// `modula` never end on some inputs.
 #[test]
-fn catalogue_holds_notepad_plus_plus_lexers() {
-    let names = lexer_names().expect("catalogue");
-    for name in NOTEPAD_PLUS_PLUS_LEXERS {
-        assert!(
-            names.iter().any(|n| n == name),
-            "{name} missing from {names:?}"
+fn only_notepad_plus_plus_lexers_are_offered() {
+    let mut names = lexer_names();
+    names.sort_unstable();
+    let mut expected = NOTEPAD_PLUS_PLUS_LEXERS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    for name in [
+        "magik",
+        "modula",
+        "cppnocase",
+        "vbscript",
+        "no-such-lexer",
+        "",
+    ] {
+        assert_eq!(
+            Document::new(name, b"").err(),
+            Some(Error::UnknownLexer(name.to_owned())),
+            "{name}"
         );
     }
-    assert_eq!(
-        Document::new("no-such-lexer", b"").err(),
-        Some(Error::UnknownLexer("no-such-lexer".to_owned()))
-    );
 }
 
 #[test]
@@ -81,9 +92,9 @@ fn short_texts_lex_and_fold_in_every_lexer() {
         b"{\n",
         b"(*\n",
     ];
-    for name in lexer_names().expect("catalogue") {
+    for name in lexer_names() {
         for text in texts {
-            let mut doc = Document::new(&name, text).expect("lexer");
+            let mut doc = Document::new(name, text).expect("lexer");
             doc.set_property("fold", "1").expect("property");
             doc.set_property("fold.compact", "1").expect("property");
             doc.colourise(0..doc.len())
@@ -146,8 +157,8 @@ fn deleting_the_end_restyles_the_last_character() {
 
 #[test]
 fn random_bytes_never_crash_any_lexer() {
-    // The lexers Notepad++ selects. Two others in the catalogue never end on some random inputs:
-    // `modula` (ColouriseModulaDoc, seen on a 1209-byte input) and `magik` (ColouriseMagikDoc).
+    // Every lexer offered. An out-of-bounds read that does not crash (LexMagik's, refused) stays
+    // invisible here: this build has no sanitizer.
     let names = NOTEPAD_PLUS_PLUS_LEXERS;
     let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     let mut errors = Vec::new();
@@ -170,9 +181,34 @@ fn random_bytes_never_crash_any_lexer() {
                     })
                     .collect(),
             };
+            // Every other round, words of 1 to 300 bytes in every keyword list, also put in the text:
+            // lexers copy words into fixed buffers before looking them up.
+            let mut text = text;
+            let mut words = Vec::new();
+            if round % 2 == 1 {
+                for _ in 0..8 {
+                    let length = [1, 30, 49, 50, 51, 63, 64, 65, 127, 128, 300][rng.below(11)];
+                    let byte = b"a_z1#"[rng.below(5)];
+                    words.push(String::from_utf8(vec![byte; length]).expect("ASCII"));
+                }
+                for word in &words {
+                    let at = rng.below(text.len() + 1);
+                    let mut spliced = text[..at].to_vec();
+                    spliced.extend_from_slice(b" _");
+                    spliced.extend_from_slice(word.as_bytes());
+                    spliced.extend_from_slice(b" ");
+                    spliced.extend_from_slice(&text[at..]);
+                    text = spliced;
+                }
+            }
             let mut doc = Document::new(name, &text).expect("lexer");
             if name == "user" {
                 set_up_udl(&mut doc);
+            }
+            if !words.is_empty() {
+                for list in 0..9 {
+                    doc.set_keywords(list, &words.join(" ")).expect("keywords");
+                }
             }
             doc.set_property("fold", "1").expect("property");
             let mut outcome = doc.colourise(0..doc.len());
