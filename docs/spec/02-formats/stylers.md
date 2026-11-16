@@ -149,6 +149,11 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   `:1561-1602`), which no Rust string holds, and roxmltree would substitute U+FFFD
   (`tokenizer.rs:988-995`), which a save would write back as a different character. Applies to
   `langs.xml` too.
+- STYLE-READ-6 (Tessera deviation, parser choice). A name with a prefix no `xmlns:` declaration
+  binds (`<NotepadPlus p:a="1"/>`) is refused as `FormatError::UndeclaredPrefix("p")`: roxmltree
+  resolves every prefix (`parse.rs:1274-1284`), where pugixml stores names literally
+  (`pugixml.cpp:3373-3401`). Declared prefixes and `xmlns` attributes are kept as written. No
+  shipped file uses a prefix. Applies to `langs.xml` too.
 
 ## macOS adaptation
 

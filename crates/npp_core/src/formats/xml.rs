@@ -83,8 +83,17 @@ impl Tree {
             nodes_limit: NODES_LIMIT,
             entity_resolver: None,
         };
-        let document = roxmltree::Document::parse_with_options(text, options)
-            .map_err(|error| FormatError::Xml(error.to_string()))?;
+        let document =
+            roxmltree::Document::parse_with_options(text, options).map_err(
+                |error| match error {
+                    // pugixml keeps such a name as written (`pugixml.cpp:3373-3401`); roxmltree
+                    // resolves every prefix (`parse.rs:1274-1284`). Tessera deviation, STYLE-READ-6.
+                    roxmltree::Error::UnknownNamespace(prefix, _) => {
+                        FormatError::UndeclaredPrefix(prefix)
+                    }
+                    error => FormatError::Xml(error.to_string()),
+                },
+            )?;
 
         let mut tree = Tree {
             nodes: Vec::new(),

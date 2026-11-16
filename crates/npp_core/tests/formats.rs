@@ -1108,6 +1108,28 @@ fn invalid_character_references_are_refused() {
     assert!(StylersFile::parse(b"<NotepadPlus a=\"&#xD7FF;&#x10FFFF;\"/>").is_ok());
 }
 
+/// A prefix no `xmlns:` declaration binds is refused by roxmltree's namespace resolution
+/// (`parse.rs:1274-1284`) where pugixml keeps the name as written (`pugixml.cpp:3373-3401`); the
+/// error names the prefix.
+#[test]
+fn undeclared_prefixes_are_typed_errors() {
+    for (input, prefix) in [
+        ("<NotepadPlus p:a=\"1\"/>", "p"),
+        ("<NotepadPlus><q:E/></NotepadPlus>", "q"),
+    ] {
+        assert_eq!(
+            StylersFile::parse(input.as_bytes()).err(),
+            Some(FormatError::UndeclaredPrefix(prefix.into())),
+            "{input}"
+        );
+        assert_eq!(
+            LangsFile::parse(input.as_bytes()).err(),
+            Some(FormatError::UndeclaredPrefix(prefix.into())),
+            "{input}"
+        );
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

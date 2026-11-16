@@ -34,6 +34,9 @@ pub enum FormatError {
     /// holds; the byte offset of its `&` is attached (Tessera deviation: pugixml encodes the raw
     /// value, `pugixml.cpp:2595-2602`, `:1561-1602`).
     InvalidCharacterReference(usize),
+    /// An element or attribute name uses a prefix no `xmlns:` declaration binds; the prefix is
+    /// attached (Tessera deviation: pugixml stores names literally, `pugixml.cpp:3373-3401`).
+    UndeclaredPrefix(String),
 }
 
 impl fmt::Display for FormatError {
@@ -50,6 +53,9 @@ impl fmt::Display for FormatError {
                     f,
                     "character reference at byte {at} names no Unicode scalar value"
                 )
+            }
+            Self::UndeclaredPrefix(prefix) => {
+                write!(f, "namespace prefix {prefix:?} is not declared")
             }
         }
     }

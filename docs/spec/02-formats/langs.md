@@ -126,7 +126,8 @@ Notepad++ writes `langs.xml` only through `insertTabInfo` (`Parameters.cpp:8943â
 on the language and saves the loaded document with pugixml (`NppXml.h:47â€“48`). Tessera does the
 same for each language whose tab settings differ from the file's (`npp_core::formats::langs`), so
 an unchanged model sets no attribute. The save layout is chapter [stylers.md](stylers.md)'s
-*Writing*.
+*Writing*, and its reader deviations STYLE-READ-4 to STYLE-READ-6 (bounds, character references,
+undeclared namespace prefixes) apply to `langs.xml` too.
 
 ## macOS adaptation
 
