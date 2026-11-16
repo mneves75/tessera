@@ -503,7 +503,8 @@ fn apply(
     cx: &mut Context<Workspace>,
 ) {
     editor.update(cx, |editor, cx| {
-        if editor.read_only(cx) {
+        // A read-only document refuses edits, not selections (Multi-select still selects).
+        if !change.edits.is_empty() && editor.read_only(cx) {
             return;
         }
         let buffer = editor.buffer().clone();
@@ -893,7 +894,26 @@ fn edit_lines(
 /// a selection is widened to its lines and stays over them.
 fn trim(doc: &Doc, part: Trim) -> Option<Change> {
     let (first, last, widened) = blank_scope(doc);
-    let edits = edit_lines(doc, first, last, |line| part.apply(line).to_string());
+    // The regex replacement deletes only the blanks, so a caret elsewhere stays where it was.
+    let mut edits = Vec::new();
+    for line in first..=last {
+        let (start, text) = (doc.start(line), doc.line(line));
+        let kept = part.apply(text);
+        if kept.is_empty() {
+            if !text.is_empty() {
+                edits.push((start..start + text.len(), String::new()));
+            }
+            continue;
+        }
+        let head = kept.as_ptr() as usize - text.as_ptr() as usize;
+        let tail = head + kept.len();
+        if head > 0 {
+            edits.push((start..start + head, String::new()));
+        }
+        if tail < text.len() {
+            edits.push((start + tail..start + text.len(), String::new()));
+        }
+    }
     if edits.is_empty() {
         return None;
     }
@@ -947,44 +967,73 @@ enum Blanks {
 /// over its widened lines when something changed.
 fn convert_blanks(doc: &Doc, way: Blanks) -> Option<Change> {
     let (first, last, widened) = blank_scope(doc);
-    let edits = edit_lines(doc, first, last, |line| match way {
-        Blanks::TabsToSpaces => tabs_to_spaces(line, doc.tab),
-        _ => spaces_to_tabs(line, doc.tab, way == Blanks::LeadingSpacesToTabs),
-    });
+    // The converted line, and the bytes of it before the source's `caret`-th character
+    // (`newCurrentPos`).
+    let convert = |line: &str, caret: usize| match way {
+        Blanks::TabsToSpaces => tabs_to_spaces(line, doc.tab, caret),
+        _ => spaces_to_tabs(line, doc.tab, way == Blanks::LeadingSpacesToTabs, caret),
+    };
+    let edits = edit_lines(doc, first, last, |line| convert(line, 0).0);
     if edits.is_empty() {
         return None;
     }
-    let sels = widened.map(|(start, end)| vec![(map_pos(&edits, start), map_pos(&edits, end))]);
-    Some(Change { edits, sels })
+    let sels = match widened {
+        Some((start, end)) => vec![(map_pos(&edits, start), map_pos(&edits, end))],
+        None => {
+            // `SCI_GOTOPOS` on the caret's line at `newCurrentPos` (Notepad_plus.cpp:1700).
+            let caret = doc.main().1;
+            let line = doc.line_of(caret);
+            let column = doc.text[doc.start(line)..caret].chars().count();
+            let (_, offset) = convert(doc.line(line), column);
+            let at = map_pos(&edits, doc.start(line)) + offset;
+            vec![(at, at)]
+        }
+    };
+    Some(Change {
+        edits,
+        sels: Some(sels),
+    })
 }
 
 /// The `tab2Space` case of `wsTabConvert` (Notepad_plus.cpp:1531): each tab becomes the spaces
-/// to the next tab stop.
-fn tabs_to_spaces(line: &str, tab: usize) -> String {
+/// to the next tab stop. Also the bytes before the `caret`-th character; a line without a tab is
+/// skipped there before counting, so its count stays 0, as in Notepad++.
+fn tabs_to_spaces(line: &str, tab: usize, caret: usize) -> (String, usize) {
     let mut out = String::with_capacity(line.len());
-    let mut column = 0;
-    for c in line.chars() {
+    let (mut column, mut before) = (0, 0);
+    if !line.contains('\t') {
+        return (line.to_string(), 0);
+    }
+    for (i, c) in line.chars().enumerate() {
         if c == '\t' {
             let spaces = tab - column % tab;
             out.extend(std::iter::repeat_n(' ', spaces));
             column += spaces;
+            if i < caret {
+                before += spaces;
+            }
         } else {
             out.push(c);
             column += 1;
+            if i < caret {
+                before += c.len_utf8();
+            }
         }
     }
-    out
+    (out, before)
 }
 
 /// The `space2TabAll` and `space2TabLeading` cases of `wsTabConvert` (Notepad_plus.cpp:1566),
 /// ported statement for statement: a run of spaces reaching a tab stop becomes a tab, a single
-/// space only when a blank follows it, and spaces before a tab are absorbed by it.
-fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool) -> String {
+/// space only when a blank follows it, and spaces before a tab are absorbed by it. Also
+/// `newCurrentPos` for a caret before the `caret`-th character, counted where Notepad++ counts it.
+fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool, caret: usize) -> (String, usize) {
     let source: Vec<char> = line.chars().collect();
     let at = |i: usize| source.get(i).copied().unwrap_or('\0');
     let mut out = String::with_capacity(line.len());
     let (mut column, mut tab_stop) = (0usize, tab - 1);
     let (mut counter, mut next_char, mut non_space_found) = (0usize, false, false);
+    let mut before = 0;
     let mut i = 0;
     while i < source.len() {
         if !non_space_found {
@@ -997,17 +1046,26 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool) -> String {
                         column += counter + 1;
                         counter = 0;
                         next_char = true;
+                        if i <= caret {
+                            before += 1;
+                        }
                         break;
                     } else if at(i + 1) == ' ' || at(i + 1) == '\t' {
                         out.push('\t');
                         i += 1;
                         column += 1;
                         counter = 0;
+                        if i <= caret {
+                            before += 1;
+                        }
                     } else {
                         out.push(source[i]);
                         column += 1;
                         counter = 0;
                         next_char = true;
+                        if i <= caret {
+                            before += 1;
+                        }
                         break;
                     }
                 } else {
@@ -1025,6 +1083,9 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool) -> String {
                 column = tab_stop + 1;
                 tab_stop += tab;
                 counter = 0;
+                if i <= caret {
+                    before += 1;
+                }
                 i += 1;
                 continue;
             }
@@ -1044,9 +1105,12 @@ fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool) -> String {
                 tab_stop += tab;
             }
         }
+        if i < caret {
+            before += c.len_utf8();
+        }
         i += 1;
     }
-    out
+    (out, before)
 }
 
 /// The lines Notepad++'s sort and Remove Duplicate Lines act on (NppCommands.cpp:950,
@@ -1112,7 +1176,9 @@ fn sort(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => lines.sort_by_key(|line| Reverse(length(line))),
         _ => {}
     };
-    if !COMMANDS.contains(&name) || !name.starts_with("IDM_EDIT_SORTLINES_") {
+    // Several selections that are not a rectangle are refused (NppCommands.cpp:956); Zed has no
+    // rectangular mode, so several selections are refused.
+    if !name.starts_with("IDM_EDIT_SORTLINES_") || doc.sels.len() > 1 {
         return None;
     }
     let (first, last, selected) = sort_scope(doc)?;
@@ -1180,11 +1246,12 @@ fn remove_consecutive_duplicates(doc: &Doc) -> Option<Change> {
     if first >= last {
         return None;
     }
+    let reaches_end = last == doc.last_line();
     let edit = rewrite_lines(doc, first, last, |lines| {
         let count = lines.len();
         let mut kept: Vec<&str> = Vec::with_capacity(count);
         for (i, line) in lines.iter().enumerate() {
-            let empty_last = i + 1 == count && line.is_empty();
+            let empty_last = reaches_end && i + 1 == count && line.is_empty();
             if kept.last() != Some(line) || empty_last {
                 kept.push(line);
             }
@@ -1358,7 +1425,11 @@ fn increase_indent(doc: &Doc) -> Option<Change> {
                 let step = columns + tab - columns % tab;
                 let (range, text) = set_indent(caret_line, step);
                 results.push(Result::After(range.start, text.len()));
-                edits.push((range, text));
+                // Two carets in one line's indentation indent it once here; Scintilla, taking
+                // them in turn, would indent it twice.
+                if lines_done.insert(caret_line) {
+                    edits.push((range, text));
+                }
             } else {
                 let spaces = if doc.hard_tabs {
                     "\t".to_string()
@@ -1606,6 +1677,12 @@ mod tests {
         ),
         // An empty last line has no EOL, so it never equals the line above.
         ("IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES", "aˇ\n\n", "a\n\n"),
+        // Inside a selection an empty line has its EOL, so it can repeat the one above.
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "«a\n\n\nˇ»b",
+            "a\n\nb",
+        ),
         // removeEmptyLine: `^[\r\n]+` goes, then an empty last line takes its EOL.
         ("IDM_EDIT_REMOVEEMPTYLINES", "aˇ\n\n\nb\n", "a\nb"),
         ("IDM_EDIT_REMOVEEMPTYLINES", "ˇ\n\na", "a"),
@@ -1631,34 +1708,48 @@ mod tests {
         ("IDM_EDIT_INS_TAB", "  «abˇ»", "      «abˇ»"),
         ("IDM_EDIT_INS_TAB", "«a\n\nbˇ»", "«    a\n\n    bˇ»"),
         ("IDM_EDIT_INS_TAB", "«a\nˇ»b", "«    a\nˇ»b"),
+        // Several carets take SCI_TAB one by one: in the indentation, the next indent stop;
+        // past it, spaces to the next tab stop.
+        ("IDM_EDIT_INS_TAB", "  ˇa\nˇb", "    ˇa\n    ˇb"),
+        ("IDM_EDIT_INS_TAB", "aˇb\ncˇd", "a   ˇb\nc   ˇd"),
+        // Several selections that are not a rectangle are not sorted (NppCommands.cpp:956).
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "ˇb\nˇa",
+            "ˇb\nˇa",
+        ),
     ];
 
     /// Blank operations (NppCommands.cpp:2221–2278); with a caret the whole document, with a
     /// selection its lines, the selection widened over them.
     const BLANK_CASES: &[(&str, &str, &str)] = &[
-        ("IDM_EDIT_TRIMTRAILING", "a  \nb\t\n c ˇ", "a\nb\n c"),
+        ("IDM_EDIT_TRIMTRAILING", "a  \nb\t\n c ˇ", "a\nb\n cˇ"),
+        // Only the blanks go, so a caret elsewhere stays by its text.
+        ("IDM_EDIT_TRIM_BOTH", "  abˇc  \nd", "abˇc\nd"),
         (
             "IDM_EDIT_TRIMTRAILING",
             "x  \n«a  \nbˇ» \nc  ",
             "x  \n«a\nbˇ»\nc  ",
         ),
-        ("IDM_EDIT_TRIMLINEHEAD", "  aˇ\n\t b ", "a\nb "),
-        ("IDM_EDIT_TRIM_BOTH", " a ˇ\n\tb\t", "a\nb"),
+        ("IDM_EDIT_TRIMLINEHEAD", "  aˇ\n\t b ", "aˇ\nb "),
+        ("IDM_EDIT_TRIM_BOTH", " a ˇ\n\tb\t", "aˇ\nb"),
         // SCI_LINESJOIN: an empty line adds no second space.
         ("IDM_EDIT_EOL2WS", "aˇ\nb\n\nc", "a b c"),
         ("IDM_EDIT_EOL2WS", "x\n«a\nbˇ»\ny", "x\na b\ny"),
         ("IDM_EDIT_TRIMALL", " a \n b ˇ", "a b"),
         // Tab stops every 4 columns, Zed's default tab size.
-        ("IDM_EDIT_TAB2SW", "a\tb\n\tcˇ", "a   b\n    c"),
+        ("IDM_EDIT_TAB2SW", "a\tb\n\tcˇ", "a   b\n    cˇ"),
+        // newCurrentPos is never counted on a caret line without a tab: the caret goes to its start.
+        ("IDM_EDIT_TAB2SW", "a\tb\ncˇd", "a   b\nˇcd"),
         (
             "IDM_EDIT_TAB2SW",
             "x\n«\ta\n\tbˇ»\n\ty",
             "x\n«    a\n    bˇ»\n\ty",
         ),
-        ("IDM_EDIT_SW2TAB_ALL", "a       bˇ", "a\t\tb"),
+        ("IDM_EDIT_SW2TAB_ALL", "a       bˇ", "a\t\tbˇ"),
         // A single space reaching a tab stop stays a space when no blank follows it.
         ("IDM_EDIT_SW2TAB_ALL", "abc dˇ", "abc d"),
-        ("IDM_EDIT_SW2TAB_LEADING", "        aˇ  b", "\t\ta  b"),
+        ("IDM_EDIT_SW2TAB_LEADING", "        aˇ  b", "\t\taˇ  b"),
         ("IDM_EDIT_SW2TAB_LEADING", "a       bˇ", "a       b"),
     ];
 
@@ -1831,6 +1922,7 @@ mod tests {
         let (window, workspace, untitled) = editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         let (_folder, _) = two_files(&workspace, cx).await;
+        set_marked(&untitled, "foˇo foo", cx);
         let read_only = |cx: &mut VisualTestContext| {
             workspace.read_with(cx, |workspace, cx| {
                 workspace
@@ -1850,7 +1942,13 @@ mod tests {
             window.focus(&editor.focus_handle(cx), cx)
         });
         send("IDM_EDIT_BLANKLINEBELOWCURRENT", &workspace, cx);
-        assert_eq!(untitled.read_with(cx, |editor, cx| editor.text(cx)), "");
+        assert_eq!(
+            untitled.read_with(cx, |editor, cx| editor.text(cx)),
+            "foo foo"
+        );
+        // Selecting is not editing: Multi-select still works.
+        send("IDM_EDIT_MULTISELECTNEXTMATCHCASE", &workspace, cx);
+        assert_eq!(marked(&untitled, cx), "«fooˇ» foo");
         send("IDM_EDIT_CLEARREADONLYFORALLDOCS", &workspace, cx);
         assert_eq!(read_only(cx), [false, false, false]);
     }
