@@ -82,7 +82,10 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
 ### The view's styles (`npp_core::view_style`, M4 ticket 3)
 
 What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s style steps. The
-list of languages whose styles a setup applies comes from the lexer setup (STYLE-LEX-2).
+lexer setup (STYLE-LEX-2) drives a `Definition` in upstream order:
+- `new`;
+- the language's `makeStyle` and `setStyle` calls;
+- `finish`.
 
 - STYLE-VIEW-1. Start from Scintilla's style, black on white with no face or size of its own
   (`scintilla/src/Style.h:48–49`). Apply the first widget with `styleID` 32 to `STYLE_DEFAULT`
@@ -103,6 +106,13 @@ list of languages whose styles a setup applies comes from the lexer setup (STYLE
 - STYLE-VIEW-3. `makeStyle` (`:1587–1602`) applies every style of the language's `<LexerType>`
   (`getLexerStylerByName`), once per language the setup names and in that order. A later
   language overwrites an earlier one's style of the same ID. No `<LexerType>` applies nothing.
+  Two setters also call `setStyle` with styles they build:
+  - `setJsLexer` without a `javascript.js` lexer applies the `javascript` styles under C++ IDs
+    (`:1335–1351`, `SCE_HJ_DEFAULT` 41 to `SCE_C_DEFAULT` 11 and ten more) before its own
+    `makeStyle` (`:1356`);
+  - `setUserLexer` applies a UDL's styles (`:1196–1207`).
+
+  Each such style applies under its own ID, as STYLE-VIEW-2 says.
 - STYLE-VIEW-4. Then the widgets found by ID (`StyleArray::findByID`, `Parameters.h:392–397`, the
   first of that ID): 37, 34 and 35 through `setStyle`, then 33 through `setSpecialStyle`
   (`:2153–2172`). They override the lexer's styles of those IDs; no other ID is touched.
