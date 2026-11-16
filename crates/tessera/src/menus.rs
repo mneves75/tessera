@@ -352,8 +352,8 @@ pub fn register(workspace: &mut Workspace) {
     });
 }
 
-/// Save All, as Notepad++'s: each unsaved document is saved in turn, and the first that cannot be
-/// (the K1 refusal of a replaced file, a full disk) is named in a prompt, as a single Save names
+/// Save All, as Notepad++'s: every unsaved document is saved in turn, and each one that cannot be
+/// (the K1 refusal of a replaced file, a full disk) is named in one prompt, as a single Save names
 /// it. Zed's own Save All only logs the failure.
 pub(crate) fn save_all(
     workspace: &mut Workspace,
@@ -376,20 +376,29 @@ pub(crate) fn save_all(
         .collect();
     window
         .spawn(cx, async move |cx| {
+            // Every document is tried, as Notepad++ saves every tab in turn (NppIO.cpp:1972-1988);
+            // a refusal never stops the documents after it.
+            let mut refused = Vec::new();
             for (pane, item) in unsaved {
                 // A document shown in two panes is saved once.
-                if cx.update(|_, cx| item.is_dirty(cx))? {
-                    workspace::Pane::save_item(
+                if cx.update(|_, cx| item.is_dirty(cx))?
+                    && let Err(error) = workspace::Pane::save_item(
                         project.clone(),
                         pane,
                         &*item,
                         SaveIntent::SaveAll,
                         cx,
                     )
-                    .await?;
+                    .await
+                {
+                    refused.push(format!("{error:#}"));
                 }
             }
-            anyhow::Ok(())
+            if refused.is_empty() {
+                anyhow::Ok(())
+            } else {
+                Err(anyhow::anyhow!(refused.join("\n\n")))
+            }
         })
         .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }

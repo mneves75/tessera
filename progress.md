@@ -52,7 +52,7 @@ performed, or disabled with a recorded reason. Each release ships a working app 
 |---|---|---|---|---|
 | C1 | 0.4.0 command wave | every missing command a linked Zed action performs, and the small Tessera ones (map: scratchpad command-wave-map.md, to be checked in as docs/specs/command-wave/) | coverage rises by every ZED/SMALL row; one test per Tessera command; live spot checks | planned |
 | C2 | 0.5.0 M1 encodings | 05-encodings parity | 15-roadmap M1 exit checks | planned |
-| C3 | 0.6.0 M2 session and lifecycle | 02-formats/session, 03-editing | M2 exit checks | planned |
+| C3 | 0.6.0 M2 session and lifecycle | 02-formats/session, 03-editing; carries Codex review 4 (P2, plausible): AppleScript `quit` replies before the question is answered (suspend the event, reply userCanceledErr on Cancel); the refused-save slot is process-global (scope it to the quit); the quit question names a launched file "untitled" | M2 exit checks | planned |
 | C4 | 0.7.0 M3 search | 04-search, ADR 0013 | M3 exit checks | planned |
 | C5 | 0.8.0 M4 languages and styles | langs, stylers, UDL | M4 exit checks | planned |
 | C6 | 0.9.0 M5 macros, Run, shortcuts | 06, 09, shortcuts | M5 exit checks | planned |

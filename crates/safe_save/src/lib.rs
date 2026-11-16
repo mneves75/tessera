@@ -150,8 +150,9 @@ pub enum SaveError {
         needed: u64,
         available: u64,
     },
-    /// The staging directory could not be created beside the target; the app offers Save As.
-    #[error("“{}” cannot be saved: the folder does not allow a temporary file.", path.display())]
+    /// The staging directory could not be created beside the document, named by `path`, so two
+    /// refused documents in one folder are told apart; the app offers Save As.
+    #[error("“{}” cannot be saved: its folder does not allow a temporary file.", path.display())]
     DirectoryNotWritable { path: PathBuf },
     #[error("“{}” could not be written: {reason}", path.display())]
     WriteFailed { path: PathBuf, reason: String },
@@ -478,8 +479,7 @@ pub(crate) fn write_atomically_with(
     };
 
     let stage_name = format!(".tessera-{}", sys::random_uuid());
-    let given_folder = path.parent().unwrap_or(Path::new(""));
-    let mut stage = make_staging_directory(&folder.fd, &stage_name, given_folder, seams)?;
+    let mut stage = make_staging_directory(&folder.fd, &stage_name, path, seams)?;
 
     // A kept deletion comes back owner-only: the owner's bits of the mode its file last had, the
     // folder's group, no ACL (hardening K9, G1, G2).
@@ -714,10 +714,10 @@ fn remove_staging_directory(stage: &Fd, folder: &Fd, name: &CStr) {
 fn make_staging_directory<'f>(
     folder: &'f Fd,
     name: &str,
-    given_folder: &Path,
+    document: &Path,
     seams: &mut Seams<'_>,
 ) -> Result<Stage<'f>, SaveError> {
-    let path = given_folder.join(name);
+    let path = document.parent().unwrap_or(Path::new("")).join(name);
     let c_name = sys::c_bytes(name.as_bytes()).map_err(|code| write_failed(&path, code))?;
     // SAFETY: the name is NUL-terminated.
     if let Err(code) = check(unsafe { libc::mkdirat(folder.raw(), c_name.as_ptr(), 0o700) }) {
@@ -725,7 +725,7 @@ fn make_staging_directory<'f>(
             return Err(write_failed_because(&path, "the name is already taken"));
         }
         return Err(SaveError::DirectoryNotWritable {
-            path: given_folder.to_path_buf(),
+            path: document.to_path_buf(),
         });
     }
     seams

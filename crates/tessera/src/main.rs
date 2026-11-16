@@ -688,18 +688,21 @@ mod tests {
 
     /// Opens `a.txt` and `b.txt` from a temporary folder in a new window, types into both, then
     /// replaces `b.txt` on disk with another file, so saving `b.txt` is refused (K1).
-    async fn two_edits_and_a_replaced_file(
+    async fn edits_and_replaced_files(
         cx: &mut gpui::TestAppContext,
+        names: &[&str],
+        replaced: &[&str],
     ) -> (
         tempfile::TempDir,
         gpui::WindowHandle<workspace::MultiWorkspace>,
     ) {
         let app_state = real_app_state(cx);
         let folder = tempfile::tempdir().expect("temporary folder");
-        let (a, b) = (folder.path().join("a.txt"), folder.path().join("b.txt"));
-        std::fs::write(&a, "a\n").expect("write a");
-        std::fs::write(&b, "b\n").expect("write b");
-        cx.update(|cx| super::open_in_new_window(vec![a, b.clone()], app_state, cx))
+        let paths: Vec<_> = names.iter().map(|name| folder.path().join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        cx.update(|cx| super::open_in_new_window(paths.clone(), app_state, cx))
             .await
             .expect("window");
         let window = cx
@@ -718,12 +721,12 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .expect("window");
-            if editors.len() == 2 {
+            if editors.len() == names.len() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(editors.len(), 2, "both files open");
+        assert_eq!(editors.len(), names.len(), "every file open");
         for editor in editors {
             window
                 .update(cx, |_, window, cx| {
@@ -731,9 +734,11 @@ mod tests {
                 })
                 .expect("window");
         }
-        let replacement = folder.path().join("b.new");
-        std::fs::write(&replacement, "other\n").expect("write replacement");
-        std::fs::rename(&replacement, &b).expect("replace b");
+        for name in replaced {
+            let replacement = folder.path().join("replacement.new");
+            std::fs::write(&replacement, "other\n").expect("write replacement");
+            std::fs::rename(&replacement, folder.path().join(name)).expect("replace");
+        }
         (folder, window)
     }
 
@@ -760,10 +765,12 @@ mod tests {
         None
     }
 
-    /// Save All saves what it can and names the replaced file it refused, as Save does.
+    /// Save All saves every document it can, past the ones it cannot, and names each refused file,
+    /// as Notepad++'s `fileSaveAll` saves every tab in turn (NppIO.cpp:1972-1988).
     #[gpui::test]
-    async fn save_all_names_a_file_it_refused(cx: &mut gpui::TestAppContext) {
-        let (folder, window) = two_edits_and_a_replaced_file(cx).await;
+    async fn save_all_saves_past_refusals_and_names_each(cx: &mut gpui::TestAppContext) {
+        let (folder, window) =
+            edits_and_replaced_files(cx, &["a.txt", "b.txt", "c.txt"], &["a.txt", "b.txt"]).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         window
             .update(cx, |multi, window, cx| {
@@ -773,22 +780,25 @@ mod tests {
             })
             .expect("window");
         let named = failed_save_after(cx, "Cancel");
+        let read = |name: &str| std::fs::read(folder.path().join(name)).expect("read");
         assert_eq!(
-            std::fs::read(folder.path().join("a.txt")).expect("a"),
-            b"xa\n"
+            read("c.txt"),
+            b"xa\n",
+            "the saveable document after the refusals is saved"
         );
-        assert_eq!(
-            std::fs::read(folder.path().join("b.txt")).expect("b"),
-            b"other\n"
+        assert_eq!(read("a.txt"), b"other\n");
+        assert_eq!(read("b.txt"), b"other\n");
+        let named = named.expect("a prompt names the refused saves");
+        assert!(
+            named.contains("a.txt") && named.contains("b.txt"),
+            "{named}"
         );
-        let named = named.expect("a prompt names the refused save");
-        assert!(named.contains("b.txt"), "{named}");
     }
 
     /// Quit with Save chosen for a file that was replaced: the app stays and names the refusal.
     #[gpui::test]
     async fn quit_names_a_save_it_refused(cx: &mut gpui::TestAppContext) {
-        let (folder, window) = two_edits_and_a_replaced_file(cx).await;
+        let (folder, window) = edits_and_replaced_files(cx, &["a.txt", "b.txt"], &["b.txt"]).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|_, cx| crate::menus::quit(&crate::menus::Quit, cx));
         let named = failed_save_after(cx, "Save all");

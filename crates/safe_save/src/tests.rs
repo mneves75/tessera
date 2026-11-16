@@ -1758,7 +1758,7 @@ fn k7_3_the_staging_directory_refuses_an_existing_name() {
     let result = make_staging_directory(
         &folder,
         ".tessera-probe",
-        directory.path(),
+        &directory.path().join("doc.txt"),
         &mut Seams::default(),
     );
 
@@ -1786,7 +1786,7 @@ fn k7_3_a_symlink_planted_at_the_staging_name_is_refused() {
     let result = make_staging_directory(
         &folder,
         ".tessera-planted",
-        directory.path(),
+        &directory.path().join("doc.txt"),
         &mut Seams::default(),
     );
 
@@ -1923,7 +1923,7 @@ fn enc_save_1_6_fails_when_the_folder_refuses_a_temporary_file() {
     assert_eq!(
         save(&document, "replacement\n", &FileBinding::Unknown),
         Err(SaveError::DirectoryNotWritable {
-            path: directory.path().to_path_buf()
+            path: document.clone()
         })
     );
     assert_eq!(read(&document), "original\n");
@@ -1940,7 +1940,7 @@ fn enc_save_1_6_creating_a_new_file_in_a_read_only_folder_fails_with_a_typed_err
     assert_eq!(
         save(&document, "hello\n", &FileBinding::Unknown),
         Err(SaveError::DirectoryNotWritable {
-            path: directory.path().to_path_buf()
+            path: document.clone()
         })
     );
     assert!(!document.exists());
@@ -2091,10 +2091,8 @@ fn the_error_messages_are_the_archived_ones() {
             "“/tmp/doc.txt” cannot be saved: 9 bytes are needed and 8 are free.",
         ),
         (
-            SaveError::DirectoryNotWritable {
-                path: PathBuf::from("/tmp"),
-            },
-            "“/tmp” cannot be saved: the folder does not allow a temporary file.",
+            SaveError::DirectoryNotWritable { path: path.clone() },
+            "“/tmp/doc.txt” cannot be saved: its folder does not allow a temporary file.",
         ),
         (
             write_failed(&path, libc::EIO),
