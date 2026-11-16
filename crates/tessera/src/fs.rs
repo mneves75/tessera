@@ -143,7 +143,15 @@ impl TesseraFs {
         smol::unblock(move || {
             #[cfg(test)]
             gate::pass(&target);
-            let bytes = bindings.read(&target)?;
+            let bytes = match bindings.read(&target) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    if let ReadDoor::Load = door {
+                        documents.read_failed(&target);
+                    }
+                    return Err(error);
+                }
+            };
             Ok(match door {
                 ReadDoor::Open => documents.open(&target, &bytes),
                 ReadDoor::Load => documents.reload(&target, bytes),
