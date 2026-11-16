@@ -145,6 +145,13 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
   A recording holding one is refused whole. The list is pinned by
   `unplayable_recorded_messages_are_listed`.
 - A refused macro shows a prompt that names the step and the reason; no step runs.
+- **Undo and Redo in a macro.** Notepad++ records them as type-2 steps (`NppCommands.cpp:4432-4433`)
+  and plays them inside the macro's undo group. There, Scintilla's Undo reverts what the group
+  holds so far, the macro's own edits in that document (`scintilla/src/Document.cxx:1605-1616`,
+  `UndoHistory.cxx:565-579`). Tessera closes the document's transaction before the step and opens
+  a new one after it. The step then reverts the same edits; Zed's Undo also requires no open
+  transaction (`text/src/text.rs:399`). One Undo after the macro reverts what the macro did after
+  its last Undo or Redo, as in Notepad++. Test `recorded_undo_replays`.
 - A recording played back on its starting text gives the recorded result
   (`playback_replays_the_recording`).
 

@@ -1099,4 +1099,36 @@ mod tests {
         )
         .await;
     }
+
+    /// A recorded Undo plays without panicking. Notepad++ records it as IDM_EDIT_UNDO
+    /// (`NppCommands.cpp:4432`) and plays it inside the macro's undo group, where Scintilla's Undo
+    /// reverts what the group holds so far (`S/Document.cxx:1605-1616`,
+    /// `S/UndoHistory.cxx:565-579`): the macro's own edits. One Undo afterwards reverts the edits
+    /// after it.
+    #[gpui::test]
+    async fn recorded_undo_replays(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        cx.simulate_keystrokes("cmd-right");
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.simulate_input("ab");
+        cx.simulate_keystrokes(&key("IDM_EDIT_UNDO"));
+        cx.simulate_input("c");
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        // Test buffers group no typing (`text/src/text.rs:225-230`), so the recording's own Undo
+        // removed only "b"; playback follows Notepad++'s group instead.
+        assert_eq!(text(cx), "oneac");
+        let macro_ = cx.update(|_, cx| recorded(cx));
+        assert!(macro_.contains(&Step::Command(command("IDM_EDIT_UNDO").value)));
+        editor.update_in(cx, |editor, window, cx| editor.set_text("one", window, cx));
+        select(&editor, 3, 3, cx);
+        // Typing before the macro stays its own undo step.
+        cx.simulate_input("q");
+        play(macro_, cx);
+        assert_eq!(text(cx), "oneqc");
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(text(cx), "oneq");
+    }
 }

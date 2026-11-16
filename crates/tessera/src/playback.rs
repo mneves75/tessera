@@ -94,9 +94,30 @@ async fn run(
                             });
                             touched.push(editor.clone());
                         }
+                        // Undo and Redo need no open transaction (`text/src/text.rs:399`). Closing
+                        // it first undoes what the macro did so far, as Scintilla's Undo inside
+                        // the macro's undo group does (`S/Document.cxx:1605-1616`); the steps
+                        // after it open a new one, which the final Undo reverts.
+                        let history = matches!(action.name(), "editor::Undo" | "editor::Redo");
+                        if history {
+                            editor.update(cx, |editor, cx| {
+                                editor.end_transaction_at(Instant::now(), cx);
+                                editor
+                                    .buffer()
+                                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+                            });
+                        }
                         editor
                             .focus_handle(cx)
                             .dispatch_action(action.as_ref(), window, cx);
+                        if history {
+                            editor.update(cx, |editor, cx| {
+                                editor
+                                    .buffer()
+                                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+                                editor.start_transaction_at(Instant::now(), window, cx);
+                            });
+                        }
                     }
                     Step::Workspace(action) => {
                         let pane = workspace
