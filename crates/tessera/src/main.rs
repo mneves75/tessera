@@ -5,6 +5,8 @@ mod commands;
 mod fs;
 mod menus;
 mod quit_event;
+#[cfg(test)]
+mod seams;
 
 use std::{path::PathBuf, sync::Arc};
 
