@@ -4,7 +4,7 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
-## 0.3.0 — 2026-11-15
+## 0.3.0 — 2026-11-16
 
 Tessera is now a Rust app on Zed's editor and workspace crates (v1.28.1), with AI requests through
 pi ([ADR 0011](docs/adr/0011-rust-on-zed.md), [ADR 0012](docs/adr/0012-pi-over-rpc.md),
@@ -63,6 +63,12 @@ still builds and tests.
   moving a pane's only tab does nothing. Notepad++'s main and sub view are M2's.
 - The question at quit lists a file opened on its own as "untitled" (Zed names a document by
   its path inside a folder). Tessera's own quit question, with Notepad++'s wording, is M2's.
+- Zed can lose an edit typed while it reloads a file that changed on disk: the reload replaces
+  the typed text and marks the tab saved. Closing it needs a Zed patch; it is M2's first item.
+- pi runs in your home folder, and the pi agent may index it and start its own MCP servers
+  from its configuration; Tessera sends it only the request's text with tools off (ADR 0012).
+  Running pi in a private folder is M9's (AI agent mode).
+- Settings › Preferences… is labelled "Settings…" (M7's preferences window).
 - Zed's macOS key bindings, not Notepad++'s (M5). Sessions, search syntax, styles, macros,
   plugins and preferences follow the roadmap.
 
