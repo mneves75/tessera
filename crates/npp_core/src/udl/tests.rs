@@ -704,13 +704,36 @@ fn encodings() {
     assert_eq!(one_bytes(&utf16).name, "Ü");
     let latin1 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><NotepadPlus><UserLang name=\"\xDC\"><Settings/><KeywordLists/><Styles/></UserLang></NotepadPlus>";
     assert_eq!(one_bytes(latin1).name, "Ü");
+}
 
-    // pugixml saves UTF-8 under the kept ISO-8859-1 declaration, so the next read is mojibake,
-    // in Notepad++ as here.
-    let written = write(&read(latin1, 0).expect("latin1"));
-    assert!(written.starts_with("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\r\n"));
-    assert!(written.contains("name=\"\u{dc}\""));
-    assert_eq!(one_bytes(written.as_bytes()).name, "\u{c3}\u{9c}");
+#[test]
+fn declared_latin1_udl_saves_consistent_utf8() {
+    // Deviation from Notepad++, which keeps the ISO-8859-1 declaration over UTF-8 bytes.
+    // The shipped light file (ASCII, so its bytes are also Latin-1), declared ISO-8859-1, with a
+    // 0xDC (Latin-1 for U+00DC) in its name.
+    let text = String::from_utf8_lossy(LIGHT)
+        .replace("encoding=\"UTF-8\"", "encoding=\"ISO-8859-1\"")
+        .replace("Markdown (preinstalled)", "Markdown (\u{1})");
+    let latin1: Vec<u8> = text
+        .bytes()
+        .map(|b| if b == 1 { 0xDC } else { b })
+        .collect();
+    let file = read(&latin1, 0).expect("latin1");
+    assert_eq!(file.langs[0].name, "Markdown (\u{dc})");
+    let written = write(&file);
+    assert!(written.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"));
+    assert!(written.contains("name=\"Markdown (\u{dc})\""));
+    assert_eq!(read(written.as_bytes(), 0), Some(file));
+
+    // A hand-built model gets the same declaration, and UTF-8 in any case is kept as written.
+    let mut built = UdlFile::new();
+    built.kept = vec![Kept::Declaration(vec![(
+        "encoding".into(),
+        "windows-1252".into(),
+    )])];
+    assert!(write(&built).starts_with("<?xml encoding=\"UTF-8\"?>"));
+    built.kept = vec![Kept::Declaration(vec![("encoding".into(), "utf-8".into())])];
+    assert!(write(&built).starts_with("<?xml encoding=\"utf-8\"?>"));
 }
 
 fn one_bytes(bytes: &[u8]) -> UserLang {

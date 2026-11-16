@@ -217,7 +217,7 @@ pub fn read(bytes: &[u8], loaded: usize) -> Option<UdlFile> {
 
     let mut kept = Vec::new();
     if let Some(declaration) = declaration(&text) {
-        kept.push(Kept::Declaration(declaration));
+        kept.push(Kept::Declaration(utf8_declaration(declaration)));
     }
     // Comment text keeps its CRs in roxmltree as in pugixml without `parse_eol`; the writer
     // normalises it (`NppXml.h:107-125`), so the model holds it normalised.
@@ -505,6 +505,18 @@ fn declaration(text: &str) -> Option<Vec<(String, String)>> {
     )
 }
 
+/// Tessera's deviation: the bytes written are UTF-8 (`save_file` defaults to `encoding_auto`,
+/// `pugixml.hpp:1201`, `pugixml.cpp:3675-3687`), and Notepad++ keeps a declaration naming another
+/// encoding (`pugixml.cpp:7921-7929`), so its next read is mojibake. Tessera declares UTF-8.
+fn utf8_declaration(mut attributes: Vec<(String, String)>) -> Vec<(String, String)> {
+    for (name, value) in &mut attributes {
+        if name == "encoding" && !value.eq_ignore_ascii_case("UTF-8") {
+            *value = "UTF-8".to_owned();
+        }
+    }
+    attributes
+}
+
 /// Writes a UDL file as `writeDefaultUDL`/`writeNonDefaultUDL` (`:4619-4712`) do: the kept
 /// top-level nodes in order, then a new `<NotepadPlus>` built by `insertUserLang2Tree`
 /// (`:9046-9142`), laid out as pugixml's `format_indent` with four spaces and saved in Windows
@@ -515,7 +527,7 @@ pub fn write(file: &UdlFile) -> String {
         match node {
             Kept::Declaration(attributes) => {
                 out.push_str("<?xml");
-                for (name, value) in attributes {
+                for (name, value) in &utf8_declaration(attributes.clone()) {
                     out.push_str(&format!(" {name}=\"{}\"", escape_attribute(value)));
                 }
                 out.push_str("?>\n");

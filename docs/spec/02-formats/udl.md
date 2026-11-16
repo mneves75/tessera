@@ -155,10 +155,13 @@ LexUser) is a later part of ticket 8.
   - `fontName` is omitted when empty;
   - `fontStyle` −1 is written `0`;
   - `fontSize` is omitted when −1 and written empty when 0 (`:9046–9142`);
-  - the bytes are UTF-8 whatever the kept declaration says: `save_file` defaults to
-    `encoding_auto`, which is UTF-8 (`pugixml.hpp:1201`, `pugixml.cpp:3675–3687`). A file declared
-    ISO-8859-1 is written as UTF-8 under that declaration, so its next read is mojibake, in
-    Notepad++ as in Tessera (`encodings`).
+  - the bytes are UTF-8: `save_file` defaults to `encoding_auto`, which is UTF-8
+    (`pugixml.hpp:1201`, `pugixml.cpp:3675–3687`). **Deviation:** Notepad++ keeps an existing
+    declaration as it was (`pugixml.cpp:7921–7929`), so a file declared ISO-8859-1 is saved as
+    UTF-8 under that declaration and its next read is mojibake. Tessera never writes a declaration
+    that disagrees with its bytes: an `encoding` other than UTF-8 (any case) is read and written as
+    `encoding="UTF-8"`, so a write then a read gives back the same model
+    (`declared_latin1_udl_saves_consistent_utf8`).
 - UDL-WRITE-3. `saveFileUDL` turns CRLF and CR into LF in every text and comment value
   (`NppXml.h:107–125`, `:283–308`); attributes are left alone. pugixml's `format_indent`
   (`pugixml.cpp:4145–4450`) sets the layout:
@@ -210,5 +213,6 @@ LexUser) is a later part of ticket 8.
   `ext` only where whitespace splits it anyway.
 - **CDATA.** roxmltree merges CDATA with neighbouring text, so a list whose first child is text
   followed by CDATA reads both. pugixml reads only the text.
+- **Declared encoding.** See UDL-WRITE-2: a non-UTF-8 declaration is rewritten to UTF-8.
 - **Short old-style `Delimiters`.** Under six characters, Notepad++ reads past the value;
   Tessera takes a missing character as `0`.
