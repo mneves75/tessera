@@ -97,6 +97,7 @@ impl Tree {
                     roxmltree::Error::UnknownNamespace(prefix, _) => {
                         FormatError::UndeclaredPrefix(prefix)
                     }
+                    roxmltree::Error::NodesLimitReached => FormatError::TooManyNodes,
                     error => FormatError::Xml(error.to_string()),
                 },
             )?;
@@ -124,7 +125,9 @@ impl Tree {
                     let parent = node
                         .parent()
                         .and_then(|p| elements.get(p.id().get_usize()).copied().flatten());
-                    for kind in text_run(text, node.range().start)? {
+                    // Each part is a node of its own, counted against the same limit.
+                    let budget = (NODES_LIMIT as usize).saturating_sub(tree.nodes.len());
+                    for kind in text_run(text, node.range().start, budget)? {
                         let index = tree.push(kind);
                         match parent {
                             Some(parent) => tree.nodes[parent].children.push(index),
@@ -599,11 +602,15 @@ fn pcdata_value(raw: &str, at: usize) -> Result<String, FormatError> {
 /// The run of character data and CDATA sections starting at `at`, which roxmltree reports as one
 /// merged text node, split as pugixml's parser splits it: a CDATA section is a node of its own
 /// (EOL-normalized, `strconv_cdata`), and character data between sections is a text node unless
-/// its raw text is only spaces, tabs, CR and LF (no `parse_ws_pcdata`).
-fn text_run(text: &str, mut at: usize) -> Result<Vec<Kind>, FormatError> {
+/// its raw text is only spaces, tabs, CR and LF (no `parse_ws_pcdata`). More than `budget`
+/// parts is [`FormatError::TooManyNodes`].
+fn text_run(text: &str, mut at: usize, budget: usize) -> Result<Vec<Kind>, FormatError> {
     const OPEN: &str = "<![CDATA[";
     let mut kinds = Vec::new();
     while at < text.len() {
+        if kinds.len() > budget {
+            return Err(FormatError::TooManyNodes);
+        }
         let rest = &text[at..];
         if let Some(body) = rest.strip_prefix(OPEN) {
             let end = body.find("]]>").unwrap_or(body.len());
@@ -624,6 +631,9 @@ fn text_run(text: &str, mut at: usize) -> Result<Vec<Kind>, FormatError> {
             }
             at += end;
         }
+    }
+    if kinds.len() > budget {
+        return Err(FormatError::TooManyNodes);
     }
     Ok(kinds)
 }

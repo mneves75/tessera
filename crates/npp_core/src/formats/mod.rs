@@ -39,6 +39,9 @@ pub enum FormatError {
     /// holds; the byte offset of its `&` is attached (Tessera deviation: pugixml encodes the raw
     /// value, `pugixml.cpp:2595-2602`, `:1561-1602`).
     InvalidCharacterReference(usize),
+    /// The file has more nodes than the reader builds (a million; the shipped files have about
+    /// 4,000).
+    TooManyNodes,
     /// The file declares more namespaces (`xmlns` and `xmlns:` attributes) than the reader parses:
     /// 1,024 in all; the shipped files declare none.
     TooManyNamespaceDeclarations,
@@ -63,6 +66,7 @@ impl fmt::Display for FormatError {
                     "character reference at byte {at} names no Unicode scalar value"
                 )
             }
+            Self::TooManyNodes => f.write_str("too many nodes"),
             Self::TooManyNamespaceDeclarations => f.write_str("too many namespace declarations"),
             Self::UndeclaredPrefix(prefix) => {
                 write!(f, "namespace prefix {prefix:?} is not declared")

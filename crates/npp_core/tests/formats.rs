@@ -964,10 +964,20 @@ fn huge_inputs_are_bounded() {
         "<NotepadPlus>{}</NotepadPlus>",
         "<a/>".repeat(50 << 20 >> 2)
     );
-    assert!(matches!(
-        StylersFile::parse(many.as_bytes()),
-        Err(FormatError::Xml(_))
-    ));
+    assert_eq!(
+        StylersFile::parse(many.as_bytes()).err(),
+        Some(FormatError::TooManyNodes)
+    );
+    // CDATA sections roxmltree merges into one text node still become a node each
+    // (`parse.rs:599-640`), so they count too.
+    let sections = format!(
+        "<NotepadPlus>{}</NotepadPlus>",
+        "<![CDATA[]]>".repeat(1_000_001)
+    );
+    assert_eq!(
+        StylersFile::parse(sections.as_bytes()).err(),
+        Some(FormatError::TooManyNodes)
+    );
 
     // Past the size bound the file is not parsed at all.
     let oversized = vec![b' '; MAX_FILE_BYTES + 1];
