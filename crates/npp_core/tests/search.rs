@@ -317,3 +317,93 @@ fn invalid_regex_is_an_error() {
         Err(npp_core::search::Error::InvalidRegex(_))
     ));
 }
+
+#[test]
+fn random_searches_never_panic() {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    const TEXT: &[&str] = &[
+        "a",
+        "B",
+        "é",
+        "\u{1F600}",
+        "\r\n",
+        "\n",
+        "\r",
+        "\0",
+        " ",
+        "ß",
+        "_",
+    ];
+    const QUERY: &[&str] = &[
+        "a",
+        "b",
+        "\\0",
+        "\\0é",
+        "é\\0",
+        "\\r\\n",
+        "\\x",
+        "\\u",
+        "^",
+        "$",
+        ".",
+        "\\b",
+        "x*",
+        "(",
+        "\u{1F600}",
+        "ss",
+        "\\",
+        "a\\0",
+    ];
+    const WITH: &[&str] = &["", "x", "\\0y", "$&", "\\U$&\\E", "\r\n", "é"];
+    for round in 0..4_000 {
+        let text: String = (0..next() % 10)
+            .map(|_| TEXT[(next() % TEXT.len() as u64) as usize])
+            .collect();
+        let query: String = (0..1 + next() % 3)
+            .map(|_| QUERY[(next() % QUERY.len() as u64) as usize])
+            .collect();
+        let bits = next();
+        let options = Options {
+            mode: [Mode::Normal, Mode::Extended, Mode::Regex][(bits % 3) as usize],
+            match_case: bits & 4 != 0,
+            whole_word: bits & 8 != 0,
+            wrap: bits & 16 != 0,
+            direction: if bits & 32 != 0 {
+                Direction::Up
+            } else {
+                Direction::Down
+            },
+            dot_matches_newline: bits & 64 != 0,
+            in_selection: bits & 128 != 0,
+        };
+        let edges: Vec<usize> = (0..=text.len())
+            .filter(|&at| text.is_char_boundary(at))
+            .collect();
+        let a = edges[(next() % edges.len() as u64) as usize];
+        let b = edges[(next() % edges.len() as u64) as usize];
+        let selection = a.min(b)..a.max(b);
+        let context = format!("round {round}: {query:?} on {text:?} {options:?} {selection:?}");
+        let mut searcher = Searcher::new(&text);
+        if let Ok(Some(found)) = searcher.find_next(&query, &options, selection.clone()) {
+            assert!(found.selection.start <= found.selection.end, "{context}");
+            assert!(found.selection.end <= text.len(), "{context}");
+            assert!(found.target.start <= found.target.end, "{context}");
+        }
+        let _ = searcher.count(&query, &options, selection.clone());
+        let with = WITH[(next() % WITH.len() as u64) as usize];
+        if let Ok(done) = searcher.replace_all(&query, with, &options, selection) {
+            let mut at = 0;
+            for (range, _) in &done.edits {
+                assert!(at <= range.start && range.start <= range.end, "{context}");
+                assert!(range.end <= text.len(), "{context}");
+                at = range.end;
+            }
+        }
+    }
+}
