@@ -23,6 +23,7 @@ use workspace::Workspace;
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_INS_TAB",
     "IDM_EDIT_JOIN_LINES",
+    "IDM_EDIT_DUP_LINE",
     "IDM_EDIT_BLANKLINEABOVECURRENT",
     "IDM_EDIT_BLANKLINEBELOWCURRENT",
     "IDM_EDIT_REMOVE_ANY_DUP_LINES",
@@ -541,6 +542,7 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
     match name {
         "IDM_EDIT_INS_TAB" => increase_indent(doc),
         "IDM_EDIT_JOIN_LINES" => join_lines(doc),
+        "IDM_EDIT_DUP_LINE" => duplicate_line(doc),
         "IDM_EDIT_BLANKLINEABOVECURRENT" => blank_line(doc, true),
         "IDM_EDIT_BLANKLINEBELOWCURRENT" => blank_line(doc, false),
         "IDM_EDIT_REMOVE_ANY_DUP_LINES" => remove_any_duplicates(doc),
@@ -1342,6 +1344,66 @@ fn lines_join(text: &str, before: Option<char>) -> String {
     out
 }
 
+/// `SelectionRange::MoveForInsertDelete` (scintilla/src/Selection.cxx:131) for `len` bytes
+/// inserted at `at`: an endpoint after it moves, one at it only when it starts a selection.
+fn move_for_insert(sel: (usize, usize), at: usize, len: usize) -> (usize, usize) {
+    let (anchor, caret) = sel;
+    let moved = |pos: usize, starts: bool| {
+        if pos > at || (pos == at && starts) {
+            pos + len
+        } else {
+            pos
+        }
+    };
+    (moved(anchor, anchor < caret), moved(caret, caret < anchor))
+}
+
+/// IDM_EDIT_DUP_LINE (NppCommands.cpp:2088): `SCI_LINEDUPLICATE`, `Editor::Duplicate(true)`
+/// (scintilla/src/Editor.cxx:3284). Selection by selection, the caret's line is copied after its
+/// end, behind an EOL; the selections move as Scintilla moves them.
+fn duplicate_line(doc: &Doc) -> Option<Change> {
+    let mut text = doc.text.clone();
+    let mut sels = doc.sels.clone();
+    // Each copy as (start, length) in the current text, and its offset in the document.
+    let mut copies: Vec<(usize, usize, usize)> = Vec::new();
+    for r in 0..sels.len() {
+        let caret = sels[r].1;
+        let start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[caret..].find('\n').map_or(text.len(), |i| caret + i);
+        let copy = format!("\n{}", &text[start..end]);
+        // `end` is a document line's end or a copy's end, never inside a copy.
+        let old = end
+            - copies
+                .iter()
+                .filter(|(at, len, _)| at + len <= end)
+                .map(|(_, len, _)| len)
+                .sum::<usize>();
+        for (at, _, _) in &mut copies {
+            if *at >= end {
+                *at += copy.len();
+            }
+        }
+        for sel in &mut sels {
+            *sel = move_for_insert(*sel, end, copy.len());
+        }
+        copies.push((end, copy.len(), old));
+        text.insert_str(end, &copy);
+    }
+    copies.sort_by_key(|(at, _, _)| *at);
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for (at, len, old) in copies {
+        let copy = &text[at..at + len];
+        match edits.last_mut() {
+            Some((range, inserted)) if range.start == old => inserted.push_str(copy),
+            _ => edits.push((old..old, copy.to_string())),
+        }
+    }
+    Some(Change {
+        edits,
+        sels: Some(sels),
+    })
+}
+
 /// `insertNewLineAboveCurrentLine` and `insertNewLineBelowCurrentLine`
 /// (ScintillaEditView.cpp:4453, 4472): an EOL above or below the caret's line, and a lone caret at
 /// the start of the new line.
@@ -1737,6 +1799,24 @@ mod tests {
         // past it, spaces to the next tab stop.
         ("IDM_EDIT_INS_TAB", "  ˇa\nˇb", "    ˇa\n    ˇb"),
         ("IDM_EDIT_INS_TAB", "aˇb\ncˇd", "a   ˇb\nc   ˇd"),
+        // NppCommands.cpp:2088: SCI_LINEDUPLICATE (Editor::Duplicate, Editor.cxx:3297) copies
+        // the line of each selection's caret below it; the selection stays, a start endpoint at
+        // the insertion point moving with it (SelectionRange::MoveForInsertDelete).
+        (
+            "IDM_EDIT_DUP_LINE",
+            "one\ntwˇo\nthree",
+            "one\ntwˇo\ntwo\nthree",
+        ),
+        (
+            "IDM_EDIT_DUP_LINE",
+            "«one\ntwˇ»o\nthree",
+            "«one\ntwˇ»o\ntwo\nthree",
+        ),
+        ("IDM_EDIT_DUP_LINE", "«a\nˇ»b", "«a\nˇ»b\nb"),
+        ("IDM_EDIT_DUP_LINE", "twoˇ\nx", "twoˇ\ntwo\nx"),
+        ("IDM_EDIT_DUP_LINE", "«twoˇ»\nx", "«twoˇ»\ntwo\nx"),
+        // Two carets on one line copy it twice.
+        ("IDM_EDIT_DUP_LINE", "aˇb ˇc", "aˇb ˇc\nab c\nab c"),
         // Several selections that are not a rectangle are not sorted (NppCommands.cpp:956).
         (
             "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",

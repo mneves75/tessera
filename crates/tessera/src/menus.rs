@@ -133,7 +133,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
         "IDM_EDIT_RMV_TAB" => plain(Box::new(editor_actions::Outdent)),
-        "IDM_EDIT_DUP_LINE" => plain(Box::new(editor_actions::DuplicateLineDown)),
         "IDM_EDIT_LINE_UP" => plain(Box::new(editor_actions::MoveLineUp)),
         "IDM_EDIT_LINE_DOWN" => plain(Box::new(editor_actions::MoveLineDown)),
         "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
@@ -654,12 +653,6 @@ mod tests {
         ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "abc\ndef"),
         // An empty line has no indent to lose; a tab is one tab width of indent.
         ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "abc\n\ndef"),
-        // NppCommands.cpp:2088: SCI_LINEDUPLICATE copies the caret's line below it.
-        (
-            "IDM_EDIT_DUP_LINE",
-            "one\ntwˇo\nthree",
-            "one\ntwo\ntwo\nthree",
-        ),
         // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN.
         ("IDM_EDIT_LINE_UP", "one\ntwˇo\nthree", "two\none\nthree"),
         ("IDM_EDIT_LINE_DOWN", "one\ntwˇo\nthree", "one\nthree\ntwo"),
