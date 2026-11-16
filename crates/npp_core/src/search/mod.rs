@@ -176,8 +176,8 @@ impl Query {
 
 /// Replacements made one after another on the live text, as edits of the text before the
 /// first: ascending and disjoint. A match can start before the previous one ends (`\K` in a
-/// lookbehind, `basic_regex_parser.hpp:828-836`), so an edit that meets earlier ones merges
-/// with them.
+/// lookbehind, `basic_regex_parser.hpp:828-836`), so an edit that overlaps earlier ones merges
+/// with them; edits that only touch stay separate (`doc::View::apply` takes them).
 #[derive(Default)]
 struct Composed {
     edits: Vec<(Range<usize>, String)>,
@@ -187,46 +187,62 @@ struct Composed {
 
 impl Composed {
     /// Records replacing `live` of `current` (the text before this replacement) by `with`.
+    /// Matches move forward, so this looks at the last edit or two: linear in the replaced text.
     fn push(&mut self, live: Range<usize>, with: &str, current: &str) {
-        // Walk back over the edits whose live span ends at or after `live.start`:
-        // (index, live start, live end, shift before it).
-        let mut walked = Vec::new();
+        // Walk back from the last edit, tracking each one's live span and the shift before it,
+        // past edits after `live` and those it overlaps, to the first one before it.
         let mut after = self.shift;
-        for (index, (old, text)) in self.edits.iter().enumerate().rev() {
+        let mut index = self.edits.len();
+        // (low index, its live start, high index, its live end)
+        let mut met: Option<(usize, usize, usize, usize)> = None;
+        while index > 0 {
+            let (old, text) = &self.edits[index - 1];
             let before = after - (text.len() as isize - old.len() as isize);
             let start = (old.start as isize + before) as usize;
             let end = start + text.len();
-            if end < live.start {
+            if end <= live.start && !(live.is_empty() && start < live.start && live.start < end) {
                 break;
             }
-            walked.push((index, start, end, before));
-            after = before;
-        }
-        let meeting: Vec<_> = walked
-            .iter()
-            .filter(|&&(_, start, _, _)| start <= live.end)
-            .collect();
-        match (meeting.last(), meeting.first()) {
-            (Some(&&(low, low_start, _, _)), Some(&&(high, _, high_end, _))) => {
-                let start = live.start.min(low_start);
-                let end = live.end.max(high_end);
-                let old = self.edits[low].0.start - (low_start - start)
-                    ..self.edits[high].0.end + (end - high_end);
-                let mut text = String::with_capacity(end - start + with.len());
-                text.push_str(&current[start..live.start]);
-                text.push_str(with);
-                text.push_str(&current[live.end..end]);
-                self.edits.splice(low..=high, [(old, text)]);
+            let overlaps = start.max(live.start) < end.min(live.end)
+                || (live.is_empty() && start < live.start && live.start < end)
+                || (start == end && live.start < start && start < live.end);
+            if overlaps {
+                met = Some(match met {
+                    None => (index - 1, start, index - 1, end),
+                    Some((_, _, high, high_end)) => (index - 1, start, high, high_end),
+                });
+            } else if met.is_some() {
+                break;
             }
-            _ => {
-                let (index, before) = walked
-                    .last()
-                    .map_or((self.edits.len(), self.shift), |&(index, _, _, before)| {
-                        (index, before)
-                    });
-                let start = (live.start as isize - before) as usize;
+            after = before;
+            index -= 1;
+        }
+        match met {
+            None => {
+                let start = (live.start as isize - after) as usize;
                 self.edits
                     .insert(index, (start..start + live.len(), with.to_owned()));
+            }
+            Some((low, low_start, high, high_end)) => {
+                let end = live.end.max(high_end);
+                let tail = &current[live.end..end];
+                if low == high && live.start >= low_start {
+                    // The common case: overwrite the met edit's tail in place.
+                    let (old, text) = &mut self.edits[low];
+                    text.truncate(live.start - low_start);
+                    text.push_str(with);
+                    text.push_str(tail);
+                    old.end += end - high_end;
+                } else {
+                    let start = live.start.min(low_start);
+                    let old = self.edits[low].0.start - (low_start - start)
+                        ..self.edits[high].0.end + (end - high_end);
+                    let mut text = String::with_capacity(end - start + with.len());
+                    text.push_str(&current[start..live.start]);
+                    text.push_str(with);
+                    text.push_str(tail);
+                    self.edits.splice(low..=high, [(old, text)]);
+                }
             }
         }
         self.shift += with.len() as isize - live.len() as isize;
@@ -640,5 +656,77 @@ fn flags(options: &Options, operation: Operation) -> FindFlags {
         empty_match,
         allow_empty_at_start,
         skip_crlf_as_one: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Composed;
+    use std::time::{Duration, Instant};
+
+    const N: usize = 1_000_000;
+
+    /// Sets `text[at..at + with.len()]` to the ASCII `with` (same length), as the live text
+    /// changes under an equal-length replacement.
+    fn overwrite(text: &mut str, at: usize, with: &str) {
+        assert!(with.is_ascii() && text.is_char_boundary(at));
+        // SAFETY: ASCII bytes over ASCII bytes keep the string valid UTF-8.
+        unsafe { text.as_bytes_mut()[at..at + with.len()].copy_from_slice(with.as_bytes()) }
+    }
+
+    #[test]
+    fn adjacent_replacements_compose_in_linear_time() {
+        // a -> b over N a's: matches k..k+1 on the live text, each touching the last.
+        let mut live = "a".repeat(N);
+        let mut composed = Composed::default();
+        let begun = Instant::now();
+        for k in 0..N {
+            composed.push(k..k + 1, "b", &live);
+            overwrite(&mut live, k, "b");
+        }
+        let took = begun.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "{N} adjacent edits took {took:?}"
+        );
+        assert_eq!(composed.edits.len(), N);
+        assert!(
+            composed
+                .edits
+                .iter()
+                .enumerate()
+                .all(|(k, (range, with))| *range == (k..k + 1) && with == "b")
+        );
+    }
+
+    #[test]
+    fn overlapping_replacements_compose_in_linear_time() {
+        // (?<=\Ka)a -> ba over N + 1 a's: matches k..k+2, each overlapping the last by one;
+        // the live text ends as b repeated N times, then a.
+        let mut live = "a".repeat(N + 1);
+        let mut composed = Composed::default();
+        let begun = Instant::now();
+        for k in 0..N {
+            composed.push(k..k + 2, "ba", &live);
+            overwrite(&mut live, k, "ba");
+        }
+        let took = begun.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "{N} overlapping edits took {took:?}"
+        );
+        assert_eq!(composed.edits, vec![(0..N + 1, live.clone())]);
+        assert_eq!(live, format!("{}a", "b".repeat(N)));
+    }
+
+    #[test]
+    fn deletions_keep_their_order() {
+        // a -> "" over aaa: each match is 0..1 on the live text, right after the last deletion.
+        let mut composed = Composed::default();
+        for live in ["aaa", "aa", "a"] {
+            composed.push(0..1, "", live);
+        }
+        let expected: Vec<_> = (0..3).map(|k| (k..k + 1, String::new())).collect();
+        assert_eq!(composed.edits, expected);
     }
 }
