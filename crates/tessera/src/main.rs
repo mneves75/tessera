@@ -146,6 +146,7 @@ fn main() -> anyhow::Result<()> {
         command_palette::init(cx);
         search::init(cx);
         add_search_bars(cx);
+        never_empty(cx);
         go_to_line::init(cx);
         language_selector::init(cx);
         encoding_selector::init(cx);
@@ -279,6 +280,38 @@ fn add_search_bars(cx: &mut gpui::App) {
     .detach();
 }
 
+/// A window is never left without a document, as in Notepad++: no pane shows Zed's welcome page
+/// (pane.rs:4668), and closing the window's last document opens a new untitled one in its place
+/// (`Notepad_plus::removeBufferFromView`, Notepad_plus.cpp:4984-4992). Closing the window removes
+/// no item, so it opens nothing.
+fn never_empty(cx: &mut gpui::App) {
+    fn watch(pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+        pane.update(cx, |pane, _| pane.set_should_display_welcome_page(false));
+        cx.subscribe_in(pane, window, |workspace, _, event, window, cx| {
+            if let workspace::pane::Event::RemovedItem { .. } = event
+                && workspace
+                    .panes()
+                    .iter()
+                    .all(|pane| pane.read(cx).items_len() == 0)
+            {
+                Editor::new_file(workspace, &NewFile, window, cx);
+            }
+        })
+        .detach();
+    }
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        let Some(window) = window else { return };
+        watch(&workspace.active_pane().clone(), window, cx);
+        cx.subscribe_in(&cx.entity(), window, |_, _, event, window, cx| {
+            if let workspace::Event::PaneAdded(pane) = event {
+                watch(pane, window, cx);
+            }
+        })
+        .detach();
+    })
+    .detach();
+}
+
 /// Zed's macOS keymap, with Tessera's own app commands bound after it so they take precedence.
 fn load_keymap(cx: &mut gpui::App) {
     let keymap = util::asset_str::<settings::SettingsAssets>(settings::DEFAULT_KEYMAP_PATH);
@@ -359,6 +392,11 @@ fn open_in_new_window(
         app_state,
         cx,
         move |workspace, window, cx| {
+            // Before the window's first draw, which comes before the new document's tab
+            // (`never_empty` sees the workspace only after that draw).
+            workspace
+                .active_pane()
+                .update(cx, |pane, _| pane.set_should_display_welcome_page(false));
             if paths.is_empty() {
                 Editor::new_file(workspace, &NewFile, window, cx);
             } else {
@@ -657,6 +695,82 @@ mod tests {
         assert_eq!(kinds, [(true, false)], "one error tab, no editor");
     }
 
+    /// A launch with no file in a new window, as `main` does, with Zed's welcome pages counted
+    /// as they are made. Returns the window, its context and the count.
+    async fn launch_without_files(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        std::rc::Rc<std::cell::Cell<usize>>,
+    ) {
+        let app_state = real_app_state(cx);
+        let welcome_pages = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = welcome_pages.clone();
+        cx.update(|cx| {
+            cx.observe_new(move |_: &mut workspace::welcome::WelcomePage, _, _| {
+                count.set(count.get() + 1)
+            })
+            .detach()
+        });
+        cx.update(|cx| super::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        cx.run_until_parked();
+        (window, welcome_pages)
+    }
+
+    /// The untitled editors of the window's panes, after drawing the window.
+    fn untitled_tabs(
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<gpui::Entity<editor::Editor>> {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        window
+            .read_with(cx, |multi, cx| {
+                let workspace = multi.workspace().read(cx);
+                workspace
+                    .panes()
+                    .iter()
+                    .flat_map(|pane| pane.read(cx).items().cloned().collect::<Vec<_>>())
+                    .filter(|item| item.project_path(cx).is_none())
+                    .map(|item| item.act_as::<editor::Editor>(cx).expect("an editor"))
+                    .collect()
+            })
+            .expect("window")
+    }
+
+    /// A launch with no file shows one untitled document (R1), never Zed's welcome page.
+    #[gpui::test]
+    async fn launch_without_files_shows_one_untitled_tab(cx: &mut gpui::TestAppContext) {
+        let (window, welcome_pages) = launch_without_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert_eq!(untitled_tabs(window, cx).len(), 1);
+        assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
+    /// Notepad++ never leaves a view empty: closing its last document puts a new empty one in
+    /// its place (`Notepad_plus::removeBufferFromView`, Notepad_plus.cpp:4984-4992). Zed would
+    /// show its welcome page in the empty pane (pane.rs:4668).
+    #[gpui::test]
+    async fn closing_the_only_tab_leaves_a_new_untitled_tab(cx: &mut gpui::TestAppContext) {
+        let (window, welcome_pages) = launch_without_files(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let first = untitled_tabs(window, cx);
+        assert_eq!(first.len(), 1);
+        cx.dispatch_action(workspace::pane::CloseActiveItem {
+            save_intent: None,
+            close_pinned: false,
+        });
+        let after = untitled_tabs(window, cx);
+        assert_eq!(after.len(), 1, "one untitled tab");
+        assert_ne!(after[0], first[0], "a new document");
+        assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
     /// Tessera's app state on its own file system, `TesseraFs` over `RealFs`, with the
     /// workspace, its menus and the trust store set up as `main` does.
     pub(crate) fn real_app_state(
@@ -689,6 +803,7 @@ mod tests {
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
             super::trust_no_folder(cx);
+            super::never_empty(cx);
             cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
                 .detach();
             app_state

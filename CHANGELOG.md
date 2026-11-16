@@ -29,6 +29,8 @@ milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) an
 - Whitespace is hidden until View › Show Symbol › Show Space and Tab, as Notepad++ starts.
 - Commands with several selections take them in the order they were made, as Scintilla does,
   and keep the main one.
+- Closing a window's last document opens a new untitled one, as Notepad++ does (VIEW-CLOSE-1);
+  Zed's welcome page no longer appears, not even for a moment at launch.
 
 ### Not yet
 

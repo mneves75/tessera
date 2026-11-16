@@ -86,7 +86,8 @@ and command-line arguments; all of them go through VIEW-OPEN-1.
 5. Closing the active tab activates, by default (`_styleMRU = true`, `Parameters.h:782`), the most
    recently used other tab of that view; with MRU off, the tab now at the same index, or the
    previous one when the closed tab was last.
-6. Closing the only tab of a view puts a fresh `new N` in its place.
+6. Closing the only tab of a view puts a fresh `new N` in its place (`Notepad_plus.cpp:4984–4992`);
+   no view is ever empty, so Tessera never shows Zed's welcome page.
 7. If the view now holds a single clean untitled tab and the other view is visible, the view hides
    (`canHideView`, `Notepad_plus.cpp:4898–4908`).
 8. An existing file goes to the recent-files list once no view holds it.
