@@ -509,6 +509,22 @@ impl Documents {
                 }
                 document.snapshots.push_back(snapshot);
             }
+            // Zed marks the buffer clean when the text matches (`buffer.rs:1756`), even when an
+            // Undo since the write left it in another format: the version written stays the
+            // saved one.
+            let on_disk = document
+                .written
+                .as_ref()
+                .map(|(_, _, used)| used.version().clone());
+            drop(state);
+            if let Some(on_disk) = on_disk
+                && *buffer.read(cx).saved_version() != on_disk
+            {
+                buffer.update(cx, |buffer, cx| {
+                    let mtime = buffer.saved_mtime();
+                    buffer.did_save(on_disk, mtime, cx);
+                });
+            }
             return;
         }
         let exceptions = read
@@ -821,28 +837,30 @@ impl Documents {
     }
 
     /// Zed marks saved the version it took when Save started (`buffer_store.rs:402-406`, `453`),
-    /// but the bytes were encoded from the newest snapshot with that text, which a conversion in
-    /// between may have changed. If that version's format is not the one written, the buffer
-    /// is made unsaved again: a clean buffer always means its bytes are on disk.
+    /// but the bytes on disk are those of the last write, encoded from the snapshot Tessera
+    /// matched, which a conversion in between may have changed. The registry knows which
+    /// version that was, so it becomes Zed's saved version: the buffer is clean exactly when it
+    /// is structurally what is on disk, and an Undo past it dirties it, with or without any
+    /// character left to carry a marker.
     fn saved(&self, buffer: &Entity<Buffer>, cx: &mut App) {
         let saved = buffer.read(cx).saved_version().clone();
-        let state = self.lock();
-        let Some(document) = state.documents.get(&buffer.entity_id()) else {
-            return;
+        let on_disk = {
+            let state = self.lock();
+            let Some((_, _, used)) = state
+                .documents
+                .get(&buffer.entity_id())
+                .and_then(|document| document.written.as_ref())
+            else {
+                return;
+            };
+            used.version().clone()
         };
-        let Some((_, format, used)) = &document.written else {
-            return;
-        };
-        let agrees = *used.version() == saved
-            || document
-                .snapshots
-                .iter()
-                .find(|snapshot| *snapshot.version() == saved)
-                .and_then(|snapshot| document.format_at(snapshot))
-                .is_some_and(|at_saved| at_saved == *format);
-        drop(state);
-        if !agrees {
-            self.mark_unsaved(buffer, cx);
+        // `did_save` emits `Saved` again, and this returns on the equal versions then.
+        if on_disk != saved {
+            buffer.update(cx, |buffer, cx| {
+                let mtime = buffer.saved_mtime();
+                buffer.did_save(on_disk, mtime, cx);
+            });
         }
     }
 
@@ -2700,23 +2718,84 @@ mod tests {
 
     /// Zed takes the text and version it saves when Save starts (`buffer_store.rs:402-406`) and
     /// marks that version saved after the write (`453`). A conversion between the two must not
-    /// leave a clean buffer over bytes written in another format.
+    /// leave a clean buffer over bytes written in another format, even when the conversion
+    /// replaced every character the file was read with.
     #[gpui::test]
     async fn save_racing_a_conversion_keeps_clean_true(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("lf.txt", b"a\n");
+        let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let door = crate::fs::gate::hold(&path);
+        let saving = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        run_until(cx, |_| door.reached() >= 1);
+        cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Mac, cx));
+        door.open();
+        saving.await.expect("saved");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r");
+        assert!(!buffer.read_with(cx, |b, _| b.is_dirty()), "CR is on disk");
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "LF is not on disk"
+        );
+    }
+
+    /// The watcher's reload of Tessera's own save can read the file after an Undo past it. Zed
+    /// sees the same text and marks the buffer clean (`buffer.rs:1756`); the bytes are still the
+    /// CR ones, so the buffer stays unsaved.
+    #[gpui::test]
+    async fn own_reload_after_undo_keeps_unsaved(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("lf.txt", b"a\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r");
+        let door = crate::fs::gate::hold(&path);
+        // As a watcher event reloads (`project.rs:4130-4133`).
+        let reload = project.update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+        });
+        run_until(cx, |_| door.reached() >= 1);
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        door.open();
+        reload.await.expect("reloaded");
+        cx.run_until_parked();
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "LF is not on disk"
+        );
+    }
+
+    /// Two saves queued around a conversion: each completion is judged against the bytes that
+    /// reached disk, so the buffer is clean exactly when its format is the one written.
+    #[gpui::test]
+    async fn queued_saves_around_a_conversion_end_true(cx: &mut TestAppContext) {
         let (_folder, path) = copy("lf.txt", b"a\nb\n");
         let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
-        let saving = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        let door = crate::fs::gate::hold(&path);
+        let first = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        run_until(cx, |_| door.reached() >= 1);
         cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Mac, cx));
-        saving.await.expect("saved");
-        cx.run_until_parked();
-        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        let second = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        run_until(cx, |_| door.reached() >= 2);
+        door.open();
+        let (first, second) = futures::join!(first, second);
         cx.run_until_parked();
         let disk = std::fs::read(&path).expect("read");
-        let clean = buffer.read_with(cx, |buffer, _| !buffer.is_dirty());
+        assert!(first.is_ok() || second.is_ok(), "{first:?} {second:?}");
+        assert_eq!(disk, b"a\rb\r");
+        assert!(!buffer.read_with(cx, |b, _| b.is_dirty()), "CR is on disk");
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
         assert!(
-            !clean || disk == b"a\nb\n",
-            "clean, yet the disk holds {disk:?}"
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "LF is not on disk"
         );
     }
 

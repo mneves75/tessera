@@ -89,6 +89,9 @@ pub struct TesseraFs {
     inner: Arc<RealFs>,
     bindings: Arc<Bindings>,
     documents: Arc<Documents>,
+    /// One save at a time from encoding to record, so the registry's last write is the one on
+    /// disk.
+    saving: Arc<Mutex<()>>,
 }
 
 /// Why a save did not reach the disk: the registry's refusal or the writer's.
@@ -122,6 +125,7 @@ impl TesseraFs {
             inner,
             bindings: Arc::default(),
             documents: Arc::default(),
+            saving: Arc::default(),
         }
     }
 
@@ -137,6 +141,8 @@ impl TesseraFs {
         let documents = self.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
+            #[cfg(test)]
+            gate::pass(&target);
             let bytes = bindings.read(&target)?;
             Ok(match door {
                 ReadDoor::Open => documents.open(&target, &bytes),
@@ -150,8 +156,12 @@ impl TesseraFs {
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
         let bindings = self.bindings.clone();
         let documents = self.documents.clone();
+        let saving = self.saving.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
+            #[cfg(test)]
+            gate::pass(&target);
+            let _one_at_a_time = saving.lock().unwrap_or_else(PoisonError::into_inner);
             let saved = documents
                 .outgoing(&target, bytes)
                 .map_err(Refused::Document)
@@ -353,6 +363,81 @@ impl Fs for TesseraFs {
     }
     async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
         self.inner.restore(trash_id).await
+    }
+}
+
+/// Tests hold a door shut on one path, so a read or a save can be caught between Zed starting it
+/// and Tessera handling it. The doors run on blocking threads, so waiting there is safe.
+#[cfg(test)]
+pub(crate) mod gate {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Condvar, Mutex, PoisonError},
+    };
+
+    #[derive(Default)]
+    struct Door {
+        open: bool,
+        arrived: usize,
+    }
+
+    type Shared = Arc<(Mutex<Door>, Condvar)>;
+
+    static HELD: Mutex<Vec<(PathBuf, Shared)>> = Mutex::new(Vec::new());
+
+    /// The door for one path, shut until [`Held::open`] or drop.
+    pub struct Held(Shared);
+
+    pub fn hold(path: &Path) -> Held {
+        let shared: Shared = Arc::default();
+        HELD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((path.to_path_buf(), shared.clone()));
+        Held(shared)
+    }
+
+    impl Held {
+        /// How many calls have reached the door. Zed starts them on the test's executor, so a
+        /// test polls this while running it.
+        pub fn reached(&self) -> usize {
+            self.0
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .arrived
+        }
+
+        pub fn open(self) {}
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            HELD.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|(_, shared)| !Arc::ptr_eq(shared, &self.0));
+            let (door, signal) = &*self.0;
+            door.lock().unwrap_or_else(PoisonError::into_inner).open = true;
+            signal.notify_all();
+        }
+    }
+
+    pub(super) fn pass(path: &Path) {
+        let shared = HELD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(held, _)| held == path)
+            .map(|(_, shared)| shared.clone());
+        let Some(shared) = shared else {
+            return;
+        };
+        let (door, signal) = &*shared;
+        let mut door = door.lock().unwrap_or_else(PoisonError::into_inner);
+        door.arrived += 1;
+        signal.notify_all();
+        while !door.open {
+            door = signal.wait(door).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
