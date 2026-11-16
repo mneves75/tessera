@@ -219,6 +219,16 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   NSWindow behind GPUI's view. The check follows the active window. Test
   `always_on_top_toggles_its_check_mark` (the check; GPUI's test platform has no NSWindow, so the
   level is not observed by a test).
+- View › Post-It (`NppCommands.cpp:2484-2489`, `postItToggle`, `Notepad_plus.cpp:6298-6409`)
+  hides the status bar and the window's tab bars and keeps the window on top; leaving it gives
+  them back and turns Always on Top off only if it was off before (6308). Departures: the title
+  bar stays (Notepad++ sets `WS_POPUP`); the menu bar stays, because AppKit hides it outside full
+  screen only with the Dock too (`NSApplicationPresentationAutoHideMenuBar` needs
+  `AutoHideDock` or `HideDock`, Apple's Kiosk Mode tech note, "Valid Combinations of
+  Settings"), so Notepad++'s restore button is not needed: the menu item or F12 leaves. Zed's
+  status bar is one setting for the app, so it stays hidden while any window is in Post-It. Test
+  `post_it_hides_the_chrome_and_gives_it_back` (the tab bar through the rule every pane gets,
+  `commands::view::shows_tab_bar`).
 - View › Hide Lines (`NppCommands.cpp:2758-2762`, `ScintillaEditView.cpp:4126-4148`) is not
   performed. Notepad++ hides lines with markers of its own: Delete or Backspace beside them
   removes one character (`Editor.cxx:2418`), Unfold All hides them again after expanding

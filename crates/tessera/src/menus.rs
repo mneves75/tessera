@@ -760,10 +760,6 @@ mod tests {
             ("IDM_EDIT_SORTLINES_", "M5 ticket 12 (sorts)"),
             ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
             (
-                "IDM_VIEW_POSTIT",
-                "M5 ticket 13: not attempted: a window style change, saving and restoring the chrome (Notepad_plus.cpp:6298)",
-            ),
-            (
                 "IDM_VIEW_DISTRACTIONFREE",
                 "M5 ticket 13: full screen with Post-It, which it waits on (Notepad_plus.cpp:6412)",
             ),

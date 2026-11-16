@@ -5,17 +5,18 @@ use std::ops::Range;
 
 use editor::display_map::Crease;
 use editor::{Editor, FoldPlaceholder, MultiBufferOffset, ToPoint as _};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{App, BorrowAppContext as _, Context, Global, Window, WindowId};
 use language::Point;
 use language::language_settings::AllLanguageSettings;
 use settings::{Settings as _, SettingsStore, ShowWhitespaceSetting};
-use workspace::Workspace;
+use workspace::{Pane, StatusBarSettings, TabBarSettings, Workspace};
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_VIEW_ALWAYSONTOP",
+    "IDM_VIEW_POSTIT",
     "IDM_VIEW_IN_FIREFOX",
     "IDM_VIEW_IN_CHROME",
     "IDM_VIEW_IN_EDGE",
@@ -41,6 +42,7 @@ pub(crate) fn run(
 ) {
     match name {
         "IDM_VIEW_ALWAYSONTOP" => toggle_always_on_top(window, cx),
+        "IDM_VIEW_POSTIT" => toggle_post_it(workspace, window, cx),
         "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
             super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
         }
@@ -170,6 +172,91 @@ fn unfold_level(level: u32, editor: &mut Editor, window: &mut Window, cx: &mut C
     editor.fold_creases(kept, false, window, cx);
 }
 
+/// A window's Post-It state (`_beforeSpecialView`, Notepad_plus.h), kept per window.
+#[derive(Default, Clone, Copy)]
+struct Special {
+    post_it: bool,
+    /// Always on Top was on when Post-It began (Notepad_plus.cpp:6308).
+    was_on_top: bool,
+}
+
+#[derive(Default)]
+struct SpecialViews(HashMap<WindowId, Special>);
+
+impl Global for SpecialViews {}
+
+fn special(window: WindowId, cx: &App) -> Special {
+    cx.try_global::<SpecialViews>()
+        .and_then(|views| views.0.get(&window).copied())
+        .unwrap_or_default()
+}
+
+pub(crate) fn post_it(window: WindowId, cx: &App) -> bool {
+    special(window, cx).post_it
+}
+
+/// Each pane's tab bar: hidden in a Post-It window, else as Zed's setting says. Installed on
+/// every pane by [`init`].
+pub(crate) fn shows_tab_bar(window: &Window, cx: &App) -> bool {
+    !post_it(window.window_handle().window_id(), cx) && TabBarSettings::get_global(cx).show
+}
+
+/// Gives every pane Post-It's tab bar rule.
+pub(crate) fn init(cx: &mut App) {
+    cx.observe_new(|pane: &mut Pane, _, _| {
+        pane.set_should_display_tab_bar(|window, cx| shows_tab_bar(window, cx));
+    })
+    .detach();
+}
+
+/// NppCommands.cpp:2484-2489 and `postItToggle` (Notepad_plus.cpp:6298-6409): the status bar and
+/// tab bar hide and the window goes on top; leaving gives them back, and turns Always on Top off
+/// only when it was off before. Notepad++ also hides its menu and caption (`WS_POPUP`) and shows
+/// a restore button; Tessera keeps the title bar, and the macOS menu bar stays, since AppKit hides
+/// it outside full screen only together with the Dock (Kiosk Mode tech note), so no restore
+/// button is needed. Zed's status bar is one setting for the app: it is hidden while any window
+/// is in Post-It.
+fn toggle_post_it(workspace: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let id = window.window_handle().window_id();
+    let mut state = special(id, cx);
+    if !state.post_it {
+        state.was_on_top = always_on_top(id, cx);
+    }
+    state.post_it = !state.post_it;
+    cx.update_default_global(|views: &mut SpecialViews, _| views.0.insert(id, state));
+    if !state.was_on_top {
+        toggle_always_on_top(window, cx);
+    }
+    let any_post_it = cx
+        .global::<SpecialViews>()
+        .0
+        .values()
+        .any(|special| special.post_it);
+    set_status_bar(!any_post_it, cx);
+    for pane in workspace.panes() {
+        pane.update(cx, |_, cx| cx.notify());
+    }
+}
+
+/// Zed's `status_bar.show`, in the user layer as `toggle_space_and_tab` writes it.
+fn set_status_bar(show: bool, cx: &mut App) {
+    if StatusBarSettings::get_global(cx).show == show {
+        return;
+    }
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        let mut user = store.raw_user_settings().cloned().unwrap_or_default();
+        user.content.status_bar.get_or_insert_default().show = Some(show);
+        match serde_json::to_string(&user) {
+            Ok(json) => {
+                if let Some(error) = store.set_user_settings(&json, cx).parse_error() {
+                    log::error!("Post-It: {error}");
+                }
+            }
+            Err(error) => log::error!("Post-It: {error}"),
+        }
+    });
+}
+
 /// The windows Always on Top is set for.
 #[derive(Default)]
 struct AlwaysOnTop(HashSet<WindowId>);
@@ -243,6 +330,43 @@ mod tests {
         assert_eq!(shown(cx), Some(true));
         run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
         assert_eq!(shown(cx), Some(false));
+    }
+
+    /// What Post-It changes in a window: (Post-It, status bar shown, tab bar shown, on top).
+    fn chrome(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+    ) -> (bool, bool, bool, bool) {
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let id = window.window_handle().window_id();
+                (
+                    super::post_it(id, cx),
+                    workspace.read(cx).status_bar_visible(cx),
+                    super::shows_tab_bar(window, cx),
+                    super::always_on_top(id, cx),
+                )
+            })
+            .expect("window")
+    }
+
+    /// Post-It (Notepad_plus.cpp:6298-6409) hides the status bar and tab bar and keeps the window
+    /// on top, then gives back what was there; Always on Top stays on when it was on before.
+    #[gpui::test]
+    async fn post_it_hides_the_chrome_and_gives_it_back(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        assert_eq!(chrome(cx, window, &workspace), (false, true, true, false));
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(chrome(cx, window, &workspace), (true, false, false, true));
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(chrome(cx, window, &workspace), (false, true, true, false));
+
+        run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(chrome(cx, window, &workspace), (false, true, true, true));
     }
 
     #[gpui::test]

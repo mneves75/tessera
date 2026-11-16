@@ -181,6 +181,7 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
+        commands::init(cx);
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
             menus::register(workspace);
@@ -678,6 +679,7 @@ mod tests {
             super::trust_no_folder(cx);
             cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
                 .detach();
+            crate::commands::init(cx);
             app_state
         })
     }
