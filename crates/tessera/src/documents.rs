@@ -111,8 +111,9 @@ struct Document {
     read_only: Option<String>,
     /// The buffer's latest texts, newest last.
     snapshots: VecDeque<BufferSnapshot>,
-    /// The bytes Tessera last wrote for it and the format, exceptions placed, that wrote them.
-    written: Option<(TextId, Format)>,
+    /// The bytes Tessera last wrote for it, the format, exceptions placed, that wrote them, and
+    /// the snapshot whose format that was.
+    written: Option<(TextId, Format, BufferSnapshot)>,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -315,8 +316,8 @@ impl Documents {
                 let kept = document
                     .written
                     .as_ref()
-                    .filter(|(written, _)| *written == TextId::of_bytes(&bytes))
-                    .map(|(_, format)| format.clone());
+                    .filter(|(written, _, _)| *written == TextId::of_bytes(&bytes))
+                    .map(|(_, format, _)| format.clone());
                 let code_page = document.format.as_ref().and_then(|format| format.code_page);
                 let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
                 (load_options(encoding), kept)
@@ -428,7 +429,7 @@ impl Documents {
                     lost.describe(&encoding_name(&format)),
                 ));
             }
-            document.written = Some((TextId::of_bytes(&encoded), format));
+            document.written = Some((TextId::of_bytes(&encoded), format, snapshot.clone()));
             if document.save_as.take().is_some() {
                 document.path = Some(path.to_path_buf());
                 document.untitled = None;
@@ -685,8 +686,6 @@ impl Documents {
             buffer.update(cx, |_, cx| cx.notify());
             return;
         }
-        let snapshot = buffer.read(cx).text_snapshot();
-        let history_empty = buffer.read(cx).peek_undo_stack().is_none();
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
             return;
@@ -699,6 +698,21 @@ impl Documents {
         };
         format.mode = mode;
         format.code_page = code_page;
+        drop(state);
+        self.mark_unsaved(buffer, cx);
+        if change == Change::UnsavedEmptyingUndo {
+            forget_history(buffer, cx);
+        }
+    }
+
+    /// Makes the document unsaved outside undo: a marker transaction, forgotten.
+    fn mark_unsaved(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let history_empty = buffer.read(cx).peek_undo_stack().is_none();
+        let mut state = self.lock();
+        let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+            return;
+        };
         let marker = marker_for(document, &snapshot, history_empty);
         if marker.is_some() {
             document
@@ -716,8 +730,31 @@ impl Documents {
             // the buffer stays clean (ENC-EX-8).
             None => buffer.update(cx, |_, cx| cx.notify()),
         }
-        if change == Change::UnsavedEmptyingUndo {
-            forget_history(buffer, cx);
+    }
+
+    /// Zed marks saved the version it took when Save started (`buffer_store.rs:402-406`, `453`),
+    /// but the bytes were encoded from the newest snapshot with that text, which a conversion in
+    /// between may have changed. If that version's format is not the one written, the buffer
+    /// is made unsaved again: a clean buffer always means its bytes are on disk.
+    fn saved(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        let saved = buffer.read(cx).saved_version().clone();
+        let state = self.lock();
+        let Some(document) = state.documents.get(&buffer.entity_id()) else {
+            return;
+        };
+        let Some((_, format, used)) = &document.written else {
+            return;
+        };
+        let agrees = *used.version() == saved
+            || document
+                .snapshots
+                .iter()
+                .find(|snapshot| *snapshot.version() == saved)
+                .and_then(|snapshot| document.format_at(snapshot))
+                .is_some_and(|at_saved| at_saved == *format);
+        drop(state);
+        if !agrees {
+            self.mark_unsaved(buffer, cx);
         }
     }
 
@@ -988,6 +1025,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                     move |_, buffer, event: &BufferEvent, cx| match event {
                         BufferEvent::Edited { .. } => on_event.edited(&buffer, cx),
                         BufferEvent::Reloaded => on_event.adopt(&buffer, cx),
+                        BufferEvent::Saved => on_event.saved(&buffer, cx),
                         _ => {}
                     },
                 )
@@ -2308,6 +2346,28 @@ mod tests {
         edit(&buffer, 0, "АБВ\n", cx);
         save_as(0, &saved, window, &workspace, cx);
         assert_eq!(std::fs::read(&saved).expect("read"), b"\xC0\xC1\xC2\n");
+    }
+
+    /// Zed takes the text and version it saves when Save starts (`buffer_store.rs:402-406`) and
+    /// marks that version saved after the write (`453`). A conversion between the two must not
+    /// leave a clean buffer over bytes written in another format.
+    #[gpui::test]
+    async fn save_racing_a_conversion_keeps_clean_true(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("lf.txt", b"a\nb\n");
+        let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let saving = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Mac, cx));
+        saving.await.expect("saved");
+        cx.run_until_parked();
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        let disk = std::fs::read(&path).expect("read");
+        let clean = buffer.read_with(cx, |buffer, _| !buffer.is_dirty());
+        assert!(
+            !clean || disk == b"a\nb\n",
+            "clean, yet the disk holds {disk:?}"
+        );
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.

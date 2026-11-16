@@ -275,6 +275,9 @@ undo never reaches it; *Encode in* and *Character sets* forget all undo after th
   The Encoding menu's format changes use the same marker outside undo; while undo is empty any
   character may carry it, and a document of line breaks only has none, so its format changes
   without dirtying it.
+  Zed marks saved the version it took when Save started (`buffer_store.rs:402-406`, `453`); if a
+  conversion in between changed the format written, the document is made unsaved again, so a clean
+  document always has its bytes on disk. Test: `save_racing_a_conversion_keeps_clean_true`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
