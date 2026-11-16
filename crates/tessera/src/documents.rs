@@ -721,6 +721,10 @@ impl Documents {
     /// edit Edit > Undo takes back (plan, "Conversions dirty"). Scintilla's `SCI_CONVERTEOLS`
     /// changes nothing when no break differs, so neither does this, beyond the EOL mode.
     fn convert_eol(&self, buffer: &Entity<Buffer>, eol: Eol, cx: &mut App) {
+        // A read-only document keeps its endings (`NppCommands.cpp:2984`).
+        if buffer.read(cx).capability() != Capability::ReadWrite {
+            return;
+        }
         let snapshot = buffer.read(cx).text_snapshot();
         let history_empty = buffer.read(cx).peek_undo_stack().is_none();
         let mut state = self.lock();
@@ -1588,8 +1592,16 @@ impl DocumentStatus {
             return Vec::new();
         };
         let mut labels = Vec::new();
-        if let Some(reason) = status.read_only {
-            labels.push(format!("Read-only: {reason}"));
+        // MAC-CHROME-3: `Read-Only` when it applies: Edit › Read-Only, a file Tessera may not
+        // write (`buffer_store.rs:702-707`), or ENC-EX-7, which also says why.
+        let editable = self
+            .buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.read(cx).capability() == Capability::ReadWrite);
+        match status.read_only {
+            Some(reason) => labels.push(format!("Read-Only: {reason}")),
+            None if !editable => labels.push("Read-Only".to_string()),
+            None => {}
         }
         labels.extend(status.eol.map(str::to_string));
         labels.extend(status.encoding);
@@ -3046,6 +3058,159 @@ mod tests {
             "both editors type again: {text:?}"
         );
         assert_eq!(text.replace('x', ""), "АБВ\n");
+    }
+
+    /// The status bar's labels for the window's active document.
+    fn status_labels(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> Vec<String> {
+        window
+            .read_with(cx, |multi, cx| {
+                let status = multi
+                    .workspace()
+                    .read(cx)
+                    .status_bar()
+                    .read(cx)
+                    .item_of_type::<DocumentStatus>()
+                    .expect("Tessera's status item");
+                status.read(cx).labels(cx)
+            })
+            .expect("window")
+    }
+
+    /// Edit › Read-Only (`NppCommands.cpp:2282-2287`, `Buffer::setUserReadOnly`) blocks typing
+    /// and every edit command, EOL conversion included (`2984`), and leaves the unsaved edit and
+    /// its undo as they were; toggled back, both work again.
+    #[gpui::test]
+    async fn toggle_blocks_edits_and_restores(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("a.txt", b"a\nb\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let editor = active_editor(&workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    window.focus(&gpui::Focusable::focus_handle(editor, cx), cx);
+                    editor.insert("x", window, cx);
+                })
+            })
+            .expect("window");
+        let state = |cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| {
+                (
+                    buffer.text(),
+                    buffer.is_dirty(),
+                    buffer.peek_undo_stack().map(|entry| entry.transaction_id()),
+                )
+            })
+        };
+        let before = state(cx);
+        assert!(before.1, "the edit is unsaved");
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert!(status_labels(window, cx).contains(&"Read-Only".to_string()));
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("y", window, cx))
+            })
+            .expect("window");
+        let commands: Vec<Box<dyn gpui::Action>> = vec![
+            Box::new(editor::actions::Backspace),
+            Box::new(editor::actions::Delete),
+            Box::new(editor::actions::Newline),
+            Box::new(editor::actions::DeleteLine),
+            Box::new(editor::actions::DuplicateLineDown::default()),
+            Box::new(editor::actions::MoveLineDown),
+            Box::new(editor::actions::Cut),
+            Box::new(editor::actions::Paste),
+            Box::new(editor::actions::Undo),
+            Box::new(editor::actions::Redo),
+            Box::new(editor::actions::ConvertToUpperCase),
+        ];
+        for command in commands {
+            let name = command.name();
+            window
+                .update(cx, |_, window, cx| window.dispatch_action(command, cx))
+                .expect("window");
+            cx.run_until_parked();
+            assert_eq!(state(cx), before, "{name} changed a read-only document");
+        }
+        menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
+        assert_eq!(
+            state(cx),
+            before,
+            "EOL conversion changed a read-only document"
+        );
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert!(!status_labels(window, cx).contains(&"Read-Only".to_string()));
+        cx.dispatch_action(window.into(), editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nb\n");
+        assert!(
+            !buffer.read_with(cx, |b, _| b.is_dirty()),
+            "undo cleans again"
+        );
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("z", window, cx))
+            })
+            .expect("window");
+        assert!(buffer.read_with(cx, |b, _| b.text()).contains('z'));
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\n");
+    }
+
+    /// A file Tessera cannot write back as it read it opens read-only and the status bar says so:
+    /// one it has no permission to write (Zed's `is_writable`, `buffer_store.rs:702-707`; Notepad++'s
+    /// file attribute, `Buffer.cpp:519`, `533-536`), and ENC-EX-7's, with the reason.
+    #[gpui::test]
+    async fn unwritable_file_opens_read_only(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let locked = dir.join("locked.txt");
+        std::fs::write(&locked, "a\n").expect("write");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+        std::fs::write(dir.join("bad.txt"), b"\xEF\xBB\xBFa\xFF\n").expect("write");
+        let (window, workspace) = window_on(vec![dir.join("bad.txt"), locked.clone()], cx).await;
+        let show = |name: &str, cx: &mut TestAppContext| {
+            let index = tab_named(name, &workspace, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    let pane = workspace.read(cx).active_pane().clone();
+                    pane.update(cx, |pane, cx| {
+                        pane.activate_item(index, true, true, window, cx)
+                    });
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        show("locked.txt", cx);
+        let buffer = buffer_of(&active_editor(&workspace, cx), cx);
+        assert_eq!(
+            buffer
+                .read_with(cx, |b, cx| b.file().map(|f| f.file_name(cx).to_string()))
+                .as_deref(),
+            Some("locked.txt")
+        );
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        run_until(cx, |cx| !status_labels(window, cx).is_empty());
+        assert_eq!(
+            status_labels(window, cx).first().map(String::as_str),
+            Some("Read-Only")
+        );
+        show("bad.txt", cx);
+        let first = status_labels(window, cx)
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            first.starts_with("Read-Only: ") && first.contains("invalid UTF-8"),
+            "{first}"
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.
