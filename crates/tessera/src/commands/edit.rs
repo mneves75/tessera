@@ -626,7 +626,10 @@ fn is_word_at(text: &str, start: usize, end: usize) -> bool {
     word_start && word_end
 }
 
-/// `Document::FindText` for a plain string: the first match in `from..to`, its byte range.
+/// `Document::FindText` for a plain string (scintilla/src/Document.cxx): the first match in
+/// `from..to`, its byte range. Without Match Case the needle is folded whole and the document
+/// character by character, each folded character matching the needle's next bytes, and the match
+/// ends where the folded needle does (Document.cxx:2428-2478), so `Straße` matches `STRASSE`.
 fn find_text(
     text: &str,
     needle: &str,
@@ -635,20 +638,30 @@ fn find_text(
     match_case: bool,
     whole_word: bool,
 ) -> Option<(usize, usize)> {
-    let same = |a: char, b: char| a == b || !match_case && lower(a) == lower(b);
+    let needle = if match_case {
+        needle.to_string()
+    } else {
+        super::case_fold::fold(needle)
+    };
+    let mut folded = String::new();
     text[from..to].char_indices().find_map(|(i, _)| {
         let start = from + i;
-        let mut hay = text[start..to].char_indices();
-        let mut len = 0;
-        for n in needle.chars() {
-            let (at, c) = hay.next()?;
-            if !same(c, n) {
-                return None;
+        let mut rest = needle.as_str();
+        let mut end = start;
+        for (at, c) in text[start..to].char_indices() {
+            if rest.is_empty() {
+                break;
             }
-            len = at + c.len_utf8();
+            folded.clear();
+            if match_case {
+                folded.push(c);
+            } else {
+                super::case_fold::push_folded(c, &mut folded);
+            }
+            rest = rest.strip_prefix(folded.as_str())?;
+            end = start + at + c.len_utf8();
         }
-        let end = start + len;
-        (!whole_word || is_word_at(text, start, end)).then_some((start, end))
+        (rest.is_empty() && (!whole_word || is_word_at(text, start, end))).then_some((start, end))
     })
 }
 
@@ -2249,6 +2262,40 @@ mod tests {
             "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
             "foo Foo food «fooˇ»",
             "«fooˇ» Foo food «fooˇ»",
+        ),
+        // Without Match Case, text is compared folded as Scintilla folds it (Document.cxx:2428,
+        // CaseConvert.cxx): ß is ss both ways, the ﬀ ligature is ff (a match longer than the
+        // selection), the Kelvin sign is k.
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«Straßeˇ» STRASSE",
+            "«Straßeˇ» «STRASSEˇ»",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«STRASSEˇ» straße",
+            "«STRASSEˇ» «straßeˇ»",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTALLWHOLEWORD",
+            "«ffˇ» \u{fb00} FF",
+            "«ffˇ» «\u{fb00}ˇ» «FFˇ»",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«\u{fb00}ˇ» ff",
+            "«\u{fb00}ˇ» «ffˇ»",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«kˇ» \u{212a}",
+            "«kˇ» «\u{212a}ˇ»",
+        ),
+        // Match Case compares the characters as they are.
+        (
+            "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
+            "«Straßeˇ» STRASSE",
+            "«Straßeˇ» STRASSE",
         ),
     ];
 
