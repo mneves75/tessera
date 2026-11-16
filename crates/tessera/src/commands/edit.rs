@@ -1147,10 +1147,12 @@ fn rewrite_lines(
         lines.pop();
     }
     f(&mut lines);
-    let mut joined = lines.join("\n");
-    if !entire {
-        joined.push('\n');
-    }
+    // Inside the document every line keeps its EOL, so dropping all of them leaves nothing.
+    let joined = if entire {
+        lines.join("\n")
+    } else {
+        lines.iter().map(|line| format!("{line}\n")).collect()
+    };
     (joined != text).then_some((start..end, joined))
 }
 
@@ -1687,6 +1689,10 @@ mod tests {
         ("IDM_EDIT_REMOVEEMPTYLINES", "aˇ\n\n\nb\n", "a\nb"),
         ("IDM_EDIT_REMOVEEMPTYLINES", "ˇ\n\na", "a"),
         ("IDM_EDIT_REMOVEEMPTYLINES", "aˇ\n  \n\nb", "a\n  \nb"),
+        // In a selection `^[\r\n]+` takes the selected empty lines with their EOLs
+        // (Notepad_plus.cpp:1791-1800); the selection ends at a line start, so the last-line
+        // pass returns.
+        ("IDM_EDIT_REMOVEEMPTYLINES", "a\n«\n\nˇ»b", "a\nb"),
         (
             "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
             "aˇ\n  \n\t\nb\n \t",
