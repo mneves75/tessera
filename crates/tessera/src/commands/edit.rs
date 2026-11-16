@@ -148,9 +148,53 @@ pub(crate) fn run(
         }
         _ => text_change(name, &doc),
     };
-    if let Some(change) = change {
+    if let Some(mut change) = change {
+        // A command that sets no selection leaves each where Scintilla moves it.
+        if change.sels.is_none() && !change.edits.is_empty() {
+            change.sels = Some(in_creation_order(&moved_by(&doc.sels, &change.edits), &doc));
+        }
         apply(&editor, change, window, cx);
     }
+}
+
+/// `sels` moved across `edits` (sorted, disjoint, in the old text's offsets) as Scintilla moves
+/// them when each edit is made in turn as one target: a deletion, then an insertion
+/// (`Editor::ReplaceTarget`, scintilla/src/Editor.cxx:5916-5962; `SelectionPosition` and
+/// `SelectionRange::MoveForInsertDelete`, Selection.cxx:54-82, 131-143). An endpoint inside a
+/// deletion goes to its start; an insertion moves the endpoints after it, and one at it only when
+/// it starts a selection.
+pub(super) fn moved_by(
+    sels: &[(usize, usize)],
+    edits: &[(Range<usize>, String)],
+) -> Vec<(usize, usize)> {
+    let mut sels = sels.to_vec();
+    let mut delta = 0isize;
+    for (range, text) in edits {
+        let at = (range.start as isize + delta) as usize;
+        for sel in &mut sels {
+            let (anchor, caret) = *sel;
+            let deleted = (
+                move_for_delete(anchor, at, range.len()),
+                move_for_delete(caret, at, range.len()),
+            );
+            *sel = move_for_insert(deleted, at, text.len());
+        }
+        delta += text.len() as isize - range.len() as isize;
+    }
+    sels
+}
+
+/// `text` with `edits` (sorted, disjoint, in its offsets) made.
+fn edited(text: &str, edits: &[(Range<usize>, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut kept = 0;
+    for (range, new) in edits {
+        out.push_str(&text[kept..range.start]);
+        out.push_str(new);
+        kept = range.end;
+    }
+    out.push_str(&text[kept..]);
+    out
 }
 
 /// `SCI_REPLACESEL`: `text` over the main selection, the caret after it.
@@ -1171,6 +1215,29 @@ fn trim(doc: &Doc, part: Trim) -> Option<Change> {
     Some(Change { edits, sels })
 }
 
+/// `Editor::LinesJoin` (scintilla/src/Editor.cxx:1778-1793) over `start..end` of `text`, as the
+/// edits it makes in turn: each EOL deleted, and a space inserted in its place unless the
+/// character now before it is one (none before the document counts as not a space).
+fn join_edits(text: &str, start: usize, end: usize) -> Vec<(Range<usize>, String)> {
+    let mut before = text[..start].chars().next_back();
+    let mut edits = Vec::new();
+    for (i, c) in text[start..end].char_indices() {
+        if c != '\n' {
+            before = Some(c);
+            continue;
+        }
+        let space = before != Some(' ');
+        edits.push((
+            start + i..start + i + 1,
+            if space { " " } else { "" }.into(),
+        ));
+        if space {
+            before = Some(' ');
+        }
+    }
+    edits
+}
+
 /// `Notepad_plus::eol2ws` (Notepad_plus.cpp:1769): `SCI_LINESJOIN` over the selection as it is,
 /// or over the whole document with a caret.
 fn eol_to_space(doc: &Doc) -> Option<Change> {
@@ -1180,29 +1247,57 @@ fn eol_to_space(doc: &Doc) -> Option<Change> {
     } else {
         doc.main_range()
     };
-    let region = &doc.text[start..end];
-    let joined = lines_join(region, doc.text[..start].chars().next_back());
-    (joined != region).then(|| Change {
-        edits: vec![(start..end, joined)],
-        sels: None,
-    })
+    let edits = join_edits(&doc.text, start, end);
+    (!edits.is_empty()).then_some(Change { edits, sels: None })
 }
 
-/// IDM_EDIT_TRIMALL (NppCommands.cpp:2257): Trim Leading and Trailing Space, then EOL to Space
-/// over the lines the trim left selected (or the whole document).
+/// IDM_EDIT_TRIMALL (NppCommands.cpp:2257-2266): `doTrim(lineBoth)`, then `eol2ws` over the whole
+/// document, or over the selection doTrim leaves when it is not empty: its lines, set forwards
+/// when something was trimmed (FindReplaceDlg.cpp:3437), else the original selection
+/// (Notepad_plus.cpp:1757).
 fn trim_all(doc: &Doc) -> Option<Change> {
-    let (_, _, widened) = blank_scope(doc);
-    let (start, end) = widened.unwrap_or((0, doc.text.len()));
-    let region = &doc.text[start..end];
-    let trimmed = region
-        .split('\n')
-        .map(|line| Trim::Both.apply(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let joined = lines_join(&trimmed, doc.text[..start].chars().next_back());
-    (joined != region).then(|| Change {
-        edits: vec![(start..end, joined)],
-        sels: None,
+    let (anchor, caret) = doc.main();
+    let entire = anchor == caret;
+    let trimmed = trim(doc, Trim::Both);
+    let trims = trimmed
+        .as_ref()
+        .map_or(Vec::new(), |change| change.edits.clone());
+    let text = edited(&doc.text, &trims);
+    let sels = match trimmed.and_then(|change| change.sels) {
+        _ if entire => moved_by(&doc.sels, &trims),
+        Some(sels) => sels,
+        None => vec![doc.main()],
+    };
+    let main = if entire { doc.main } else { 0 };
+    let (anchor, caret) = sels[main];
+    let joins = if entire {
+        join_edits(&text, 0, text.len())
+    } else if anchor != caret {
+        join_edits(&text, anchor.min(caret), anchor.max(caret))
+    } else {
+        Vec::new()
+    };
+    let sels = moved_by(&sels, &joins);
+    // Trimming never removes an EOL, so each joined EOL is the same EOL of the document.
+    let eols: Vec<usize> = doc.text.match_indices('\n').map(|(i, _)| i).collect();
+    let mut new_eols = text.match_indices('\n').map(|(i, _)| i).enumerate();
+    let mut edits = trims;
+    for (range, space) in joins {
+        let (k, _) = new_eols.find(|&(_, at)| at == range.start)?;
+        edits.push((eols[k]..eols[k] + 1, space));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    if edits.is_empty() {
+        return None;
+    }
+    let sels = if entire {
+        in_creation_order(&sels, doc)
+    } else {
+        sels
+    };
+    Some(Change {
+        edits,
+        sels: Some(sels),
     })
 }
 
@@ -1481,39 +1576,76 @@ fn remove_any_duplicates(doc: &Doc) -> Option<Change> {
     })
 }
 
-/// `Notepad_plus::removeDuplicateLines` (Notepad_plus.cpp:1821): a line equal to the one before
-/// it goes. It compares lines with their EOLs, so an empty last line is never a repeat.
+/// `Notepad_plus::removeDuplicateLines` (Notepad_plus.cpp:1821-1892), ported loop for loop: a
+/// run of lines equal to the one before it goes as one `SCI_DELETERANGE`. Lines are compared with
+/// their EOLs, so an empty last line is never a repeat (an empty line restarts the comparison,
+/// :1848), and a last line without an EOL that repeats the one above deletes the one above
+/// (:1878-1890).
 fn remove_consecutive_duplicates(doc: &Doc) -> Option<Change> {
     let (anchor, caret) = doc.main();
-    let (first, last) = if anchor == caret {
-        (0, doc.last_line())
+    let (start_line, mut end_line) = if anchor == caret {
+        (0, doc.last_line() as isize)
     } else {
         let (start, end) = doc.main_range();
-        let mut last = doc.line_of(end);
-        if end == doc.start(last) {
-            last = last.saturating_sub(1);
+        let mut last = doc.line_of(end) as isize;
+        if end == doc.start(last as usize) {
+            last -= 1;
         }
         (doc.line_of(start), last)
     };
-    if first >= last {
+    if start_line as isize == end_line {
         return None;
     }
-    let reaches_end = last == doc.last_line();
-    let edit = rewrite_lines(doc, first, last, |lines| {
-        let count = lines.len();
-        let mut kept: Vec<&str> = Vec::with_capacity(count);
-        for (i, line) in lines.iter().enumerate() {
-            let empty_last = reaches_end && i + 1 == count && line.is_empty();
-            if kept.last() != Some(line) || empty_last {
-                kept.push(line);
+    // The document's lines still there, by their number in `doc`.
+    let mut lines: Vec<usize> = (0..=doc.last_line()).collect();
+    let with_eol = |line: usize| {
+        let end = doc.starts.get(line + 1).copied().unwrap_or(doc.text.len());
+        doc.start(line)..end
+    };
+    let get = |lines: &[usize], i: isize| &doc.text[with_eol(lines[i as usize])];
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let (mut first_nr, mut last_nr) = (0isize, 0isize);
+    let mut first = "";
+    let mut i = start_line as isize;
+    while i <= end_line {
+        if first.is_empty() {
+            (first_nr, last_nr) = (i, i);
+            first = get(&lines, i);
+            i += 1;
+            continue;
+        }
+        let last = get(&lines, i);
+        if first == last {
+            last_nr = i;
+            if i != end_line {
+                i += 1;
+                continue;
             }
         }
-        *lines = kept;
-    })?;
-    Some(Change {
-        edits: vec![edit],
-        sels: None,
-    })
+        if first_nr != last_nr {
+            let (from, to) = (first_nr as usize + 1, last_nr as usize);
+            edits.push((
+                with_eol(lines[from]).start..with_eol(lines[to]).end,
+                String::new(),
+            ));
+            lines.drain(from..=to);
+            let removed = last_nr - first_nr;
+            i -= removed;
+            end_line -= removed;
+        }
+        first = last;
+        (first_nr, last_nr) = (i, i);
+        i += 1;
+    }
+    let end = end_line as usize;
+    if end + 1 == lines.len() && end > 0 {
+        let (last, previous) = (doc.line(lines[end]), lines[end - 1]);
+        if !last.is_empty() && doc.line(previous) == last {
+            edits.push((with_eol(previous), String::new()));
+        }
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    (!edits.is_empty()).then_some(Change { edits, sels: None })
 }
 
 /// `Notepad_plus::removeEmptyLine` (Notepad_plus.cpp:1781), its two regex passes ported over the
@@ -1608,6 +1740,19 @@ fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
             after_eols || blank_line
         })
     });
+    // With a selection, Replace All sets it forwards over the result when it replaced something
+    // (FindReplaceDlg.cpp:3434-3437); the last-line pass then moves it as any deletion does.
+    let sels = (!entire).then(|| {
+        let sels = if removed > 0 {
+            vec![(sel_start, sel_end - removed)]
+        } else {
+            in_creation_order(&doc.sels, doc)
+        };
+        match found {
+            Some(at) => moved_by(&sels, &[(at..len, String::new())]),
+            None => sels,
+        }
+    });
     if let Some(at) = found {
         // Back to the document's offsets: past every deletion that starts at or before it.
         let mut old = at;
@@ -1626,7 +1771,7 @@ fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
             _ => edits.push((range, String::new())),
         }
     }
-    (!edits.is_empty()).then_some(Change { edits, sels: None })
+    (!edits.is_empty()).then_some(Change { edits, sels })
 }
 
 /// IDM_EDIT_JOIN_LINES (NppCommands.cpp:2135): `SCI_LINESJOIN` over the selection's lines.
@@ -3194,6 +3339,105 @@ mod tests {
     #[gpui::test]
     async fn line_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
         check(LINE_CASES, cx).await;
+    }
+
+    /// The selections a text command leaves, each derived from the Scintilla calls Notepad++
+    /// makes. `SCI_REPLACETARGET` deletes the target, then inserts (Editor.cxx:5916-5962), and
+    /// every selection moves with each step (`SelectionPosition::MoveForInsertDelete`,
+    /// Selection.cxx:54-82; `SelectionRange::MoveForInsertDelete`, :131-143): an endpoint inside
+    /// a deletion goes to its start, and an insertion moves only endpoints after it, or at it
+    /// when they start a selection.
+    const SELECTION_CASES: &[(&str, &str, &str)] = &[
+        // sortLines (ScintillaEditView.cpp:4491) replaces the whole document as one target, so
+        // a caret inside it goes to the start; only a selection is put back (NppCommands.cpp:1059).
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "b\nB\naˇ\nC\n",
+            "ˇ\nB\nC\na\nb",
+        ),
+        ("IDM_EDIT_SORTLINES_REVERSE_ORDER", "1\n2\n3ˇ", "ˇ3\n2\n1"),
+        (
+            "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+            "a\ncccˇ\nbb\n",
+            "ˇccc\nbb\na\n",
+        ),
+        // removeAnyDuplicateLines (ScintillaEditView.cpp:4823): one target over the lines, and
+        // no selection put back.
+        (
+            "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+            "b\na\nb\ncˇ\na\n",
+            "ˇb\na\nc\n",
+        ),
+        (
+            "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+            "a\n«b\nb\nb\nˇ»c\nb\n",
+            "a\nˇb\nc\nb\n",
+        ),
+        (
+            "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+            "a\n«ˇb\nb\nb\n»c\nb\n",
+            "a\nˇb\nc\nb\n",
+        ),
+        // removeDuplicateLines (Notepad_plus.cpp:1821): one SCI_DELETERANGE per run of repeats,
+        // so a caret after them moves back and a selection keeps what is left of it.
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "a\na\nb\na\na\na\ncˇ\n",
+            "a\nb\na\ncˇ\n",
+        ),
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "ˇa\na\nb\na\na\na\nc\n",
+            "ˇa\nb\na\nc\n",
+        ),
+        ("IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES", "a\naˇ\nb", "a\nˇb"),
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "«a\na\nˇ»b\nb\n",
+            "«a\nˇ»b\nb\n",
+        ),
+        // A last line without an EOL that repeats the one above deletes the one above
+        // (Notepad_plus.cpp:1878-1890), so a caret on that line goes to its start.
+        ("IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES", "a\nbˇ\nb", "a\nˇb"),
+        // eol2ws (Notepad_plus.cpp:1769): SCI_LINESJOIN deletes each EOL, then inserts a space
+        // (Editor.cxx:1778-1793); a caret before them stays.
+        ("IDM_EDIT_EOL2WS", "aˇ\nb \nc\n", "aˇ b c "),
+        ("IDM_EDIT_EOL2WS", "a\nˇb", "aˇ b"),
+        ("IDM_EDIT_EOL2WS", "«a\nbˇ»\nc\nd\n", "«a bˇ»\nc\nd\n"),
+        ("IDM_EDIT_EOL2WS", "«ˇa\nb»\nc", "«ˇa b»\nc"),
+        // IDM_EDIT_TRIMALL (NppCommands.cpp:2257): doTrim's regex deletions, then eol2ws.
+        ("IDM_EDIT_TRIMALL", "  a  \n\tbˇ\t\n", "a bˇ "),
+        ("IDM_EDIT_TRIMALL", "ˇ  a  \n\tb\t\n", "ˇa b "),
+        // A selection is widened to its lines and put back over them forwards
+        // (FindReplaceDlg.cpp:3437), then joined.
+        ("IDM_EDIT_TRIMALL", "x\n« a \n bˇ»\ny", "x\n«a bˇ»\ny"),
+        // Nothing trimmed: doTrim puts the original selection back (Notepad_plus.cpp:1757), and
+        // that one is joined.
+        ("IDM_EDIT_TRIMALL", "a«b\ncˇ»d\ne", "a«b cˇ»d\ne"),
+        // IDM_EDIT_REDACT_SELECTION (NppCommands.cpp:711-758): each selection is one target, so
+        // it ends as a caret before its mask.
+        (
+            "IDM_EDIT_REDACT_SELECTION",
+            "«secret çã\nliˇ»ne2\n",
+            "ˇ█████████\n██ne2\n",
+        ),
+        ("IDM_EDIT_REDACT_SELECTION", "«aˇ»b\n«cˇ»d", "ˇ█b\nˇ█d"),
+        ("IDM_EDIT_REDACT_SELECTION", "«ˇab»c", "ˇ██c"),
+        // Replace All in a selection sets it forwards over the result (FindReplaceDlg.cpp:3437),
+        // whichever way it was made.
+        ("IDM_EDIT_REMOVEEMPTYLINES", "«ˇa\n\n\nb»", "«a\nbˇ»"),
+        (
+            "IDM_EDIT_TRIMTRAILING",
+            "x  \n«ˇa  \nb» \nc  ",
+            "x  \n«a\nbˇ»\nc  ",
+        ),
+        // Over the whole document a caret in a deleted run goes to its start.
+        ("IDM_EDIT_REMOVEEMPTYLINES", "a\n\nˇ\nb", "a\nˇb"),
+    ];
+
+    #[gpui::test]
+    async fn text_commands_leave_notepad_plus_plus_s_selections(cx: &mut gpui::TestAppContext) {
+        check(SELECTION_CASES, cx).await;
     }
 
     /// RandomSorter (Sorters.h:645) shuffles: the lines are the same ones, and one Undo
