@@ -839,19 +839,22 @@ fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change
     let (anchor, caret) = *sels.last()?;
     let (start, end) = (anchor.min(caret), anchor.max(caret));
     let needle = &doc.text[start..end];
+    // The ranges searched: after the main selection, then wrapped before it, each only when
+    // not empty (Editor.cxx:759-779).
+    let ranges = [(end, doc.text.len()), (0, start)];
     // An empty main selection beside other selections: `FindText` matches an empty needle at
-    // the search start (Document.cxx:2354), so Add Next adds a caret at the main one's end; Add
-    // Each would add it forever in Scintilla, and adds it once here.
+    // the start of the first range searched (Document.cxx:2354): the main one's end, or 0 at
+    // the end of the text. Add Each would add it forever in Scintilla, and adds it once here.
     if needle.is_empty() {
-        if end < doc.text.len() {
-            trim_others(&mut sels, (end, end));
-            sels.push((end, end));
+        if let Some(&(at, _)) = ranges.iter().find(|(from, to)| from < to) {
+            trim_others(&mut sels, (at, at));
+            sels.push((at, at));
         }
         return done(sels);
     }
     // Each match is added as `Selection::AddSelection` adds it (Selection.cxx:490): it trims the
     // other selections first, so none overlaps it and `apply` has nothing to merge.
-    for (from, to) in [(end, doc.text.len()), (0, start)] {
+    for (from, to) in ranges {
         let mut from = from;
         while let Some((at, found)) = find_text(&doc.text, needle, from, to, match_case, whole_word)
         {
@@ -2702,6 +2705,39 @@ mod tests {
         }
     }
 
+    /// Each match Next adds trims the older selections it touches (SelectionRange::Trim,
+    /// Selection.cxx:213: an overlapped end or start is cut, a selection inside the match or
+    /// holding it goes, never split) and becomes the main one (AddSelection, :490). An empty
+    /// needle at the end of the text searches the wrapped range and matches at 0
+    /// (Editor.cxx:759-779, Document.cxx:2354). Each case: before, after, the main selection.
+    #[gpui::test]
+    async fn multi_select_next_trims_and_makes_the_match_main(cx: &mut gpui::TestAppContext) {
+        const CASES: &[(&str, &str, std::ops::Range<usize>)] = &[
+            ("«abˇ» ˇ", "ˇab ˇ", 0..0),
+            // The match overlaps the older selection's start: it keeps its end.
+            ("a«bcˇ»«abˇ»", "«abˇ»«cˇ»«abˇ»", 0..2),
+            // The match overlaps the older selection's end: it keeps its start.
+            ("«xaˇ»b «abˇ»", "«xˇ»«abˇ» «abˇ»", 1..3),
+            // The older selection lies inside the match: it goes.
+            ("a«bˇ»c «abcˇ»", "«abcˇ» «abcˇ»", 0..3),
+            // The match lies inside the older selection: it goes, not split in two.
+            ("«xabxˇ» «abˇ»", "x«abˇ»x «abˇ»", 1..3),
+        ];
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (before, after, main) in CASES {
+            set_marked(&editor, before, cx);
+            send("IDM_EDIT_MULTISELECTNEXT", &workspace, cx);
+            assert_eq!(marked(&editor, cx), *after, "Next on {before:?}");
+            let newest = editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let newest = editor.selections.newest::<MultiBufferOffset>(&snapshot);
+                newest.start.0..newest.end.0
+            });
+            assert_eq!(newest, *main, "the main selection after Next on {before:?}");
+        }
+    }
+
     /// Skip adds the next match with the last Multi-select flags and drops the one before the
     /// newest (NppCommands.cpp:2375-2384); Undo drops the newest (:2367-2372). Each case: the
     /// items clicked in turn, before, text after typing Q.
@@ -2714,6 +2750,8 @@ mod tests {
                 "«catˇ» Cat catalog concat",
                 "Q Q catalog conQ",
             ),
+            // At the end of the text Skip's empty needle matches at 0, which stays alone.
+            (&["IDM_EDIT_MULTISELECTSSKIP"], "«abˇ» ˇ", "Qab "),
             (
                 &[NEXT, NEXT, "IDM_EDIT_MULTISELECTUNDO"],
                 "«catˇ» Cat catalog concat",
