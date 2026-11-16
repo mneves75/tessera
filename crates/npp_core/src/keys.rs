@@ -1244,6 +1244,11 @@ mod binding_tests {
         );
         assert_eq!(find("IDM_EDIT_REDO"), ["cmd-y", "shift-cmd-z"]);
         assert_eq!(find("IDM_EDIT_SELECTALL"), ["cmd-a"]);
+        // Deliberate departures from macOS conventions (06-commands.md, CMD-KEY-1).
+        assert_eq!(find("IDM_SEARCH_GOTOLINE"), ["cmd-g"]);
+        assert_eq!(find("IDM_SEARCH_REPLACE"), ["ctrl-h"]);
+        assert_eq!(find("IDM_EDIT_LINE_UP"), ["shift-cmd-up"]);
+        assert_eq!(find("IDM_EDIT_LINE_DOWN"), ["shift-cmd-down"]);
         let mut chords: Vec<_> = bindings.iter().map(|(_, chord)| *chord).collect();
         let count = chords.len();
         chords.sort_by_key(|chord| chord.keystroke());

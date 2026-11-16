@@ -41,7 +41,9 @@ lists the active pane's documents where the "Recent Window" item stands, at most
 (`WindowsMenu::initPopupMenu`, `WindowsDlg.cpp:1339-1416`), labelled `npp_core::menu::window_menu_label`;
 the active one is checked, and choosing one sends `NppWindowDocument { pos }`, which activates
 that tab (`activateDoc`, `Notepad_plus.cpp:4424-4439`). While Begin/End Select is started, its
-item is checked and the sibling disabled (`NppCommands.cpp:929-932`). AppKit treats a menu named
+item is checked and the sibling disabled (`NppCommands.cpp:929-932`); GPUI still sends a disabled
+item's action (`Z/gpui_macos/src/platform.rs:1536-1559`), so the handler refuses the sibling
+while the other variant is started. AppKit treats a menu named
 Window as its `windowsMenu` (`Z/gpui_macos/src/platform.rs:296-298`) and may add its own window
 items beside the list; that was not checked live. Tests `window_menu_lists_open_tabs`,
 `begin_end_select_selects_a_stream_or_a_rectangle`.
@@ -100,7 +102,16 @@ The layers are loaded by `crates/tessera/src/keymap.rs` after `clear_key_binding
 `crates/tessera/src/keymap-base.json`, copied from Zed's `default-macos.json` (each group cites
 its lines) minus every chord a default takes: ⌘↩ (also in the replace field), ⌃H, ⇧⌘↑ and
 ⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke. No
-`shortcuts.xml` layer yet (ticket 4). Tests `keymap_holds_no_zed_binding` (exactly the two layers,
+`shortcuts.xml` layer yet (ticket 4). The base also keeps Zed's popup contexts (an inline input,
+the completion and code-action menus; `default-macos.json:894-956`), so Enter accepts a completion
+rather than inserting a newline (`Editor::newline` would run, `Z/editor/src/input.rs:543-548`;
+test `enter_accepts_a_completion`).
+
+Deliberate departures from macOS conventions (coordinator's decision, 2026-11-16): Notepad++'s
+bindings win where they meet macOS's. ⌘G is Go To Line, as Ctrl+G is in Notepad++, not Find
+Next, which is F3. ⇧⌘↑ and ⇧⌘↓ move lines (Ctrl+Shift+Up/Down), not select to the document's
+ends; ⌃H is Replace (Ctrl+H moved off ⌘H, which is Hide), not delete-backward; ⌘↩ is
+Notepad++'s, so pickers lose Secondary Confirm and the replace field loses Replace All by key. Tests `keymap_holds_no_zed_binding` (exactly the two layers,
 no chord, ⌘C ⌘V ⌘X ⌘Z ⌘A ⌘S ⌘F ⌘W bound), `no_base_binding_shadows_a_default`.
 
 **Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line

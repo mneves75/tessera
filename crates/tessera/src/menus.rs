@@ -1175,6 +1175,33 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "    a\n\tb");
     }
 
+    /// With the base layer's popup contexts, Enter in an open completion menu accepts the
+    /// completion instead of inserting a newline (Z/assets/keymaps/default-macos.json:902-907).
+    #[gpui::test]
+    async fn enter_accepts_a_completion(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::keymap::load);
+        let (window, _, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("alphabet al", window, cx);
+            window.focus(&editor.focus_handle(cx), cx);
+            editor.move_to_end(&editor_actions::MoveToEnd, window, cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(editor_actions::ShowWordCompletions);
+        cx.run_until_parked();
+        assert!(
+            editor.read_with(cx, |editor, _| editor.has_visible_completions_menu()),
+            "the completion menu is open"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "alphabet alphabet"
+        );
+    }
+
     /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).
     #[gpui::test]
     async fn column_mode_shows_its_tip(cx: &mut gpui::TestAppContext) {
