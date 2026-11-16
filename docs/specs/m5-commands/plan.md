@@ -49,6 +49,9 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
 | Trust | HMAC-SHA256 (`N/MISC/hmac/hmac.h:24`) over the bytes parsed, once. Key behind a `KeyStore` trait (Keychain; `cx.write_credentials`, `app.rs:1907`). Gate as `N/NppCommands.cpp:4330-4375`. | HMAC in Zed's database: `config.xml` would not round-trip. |
 | Run | `extractArgs` (`RunDlg.cpp:46`); a URL or document opens, anything else runs under `/bin/zsh -f -c`. Variables travel as environment values, never as script text. | Textual expansion: injection through a file name or `CURRENT_WORD`. |
 | Libraries | `md-5`, `sha1`, `sha2`, `hmac`, `icu_collator`: already locked. | Ports of `N/MISC/sha*`. |
+| Limit: `shortcuts.xml` ≤ 16 MiB | The file is read whole, hashed and parsed into a tree before the menus exist; a file of a few hundred shortcuts and macros is kilobytes, so 16 MiB is far past real use and still bounds the memory and launch time a corrupt or hostile file can take (SHORT-PARSE-1). | No limit, as Notepad++: one bad file can stall launch. |
+| Limit: a macro ≤ 100,000 steps | Playback dispatches every step synchronously on the main thread inside one undo group; recorded macros run to hundreds of steps, and this bounds the freeze and the undo entry. | No limit: a pasted or generated macro freezes the window. |
+| Limit: Run output log ≤ 1 MiB | Tessera does not wait for a Run child and pipes its stdout and stderr to its own log (ADR 0018); the cap stops a chatty or endless child from filling the disk. | Discard the output: a failing command leaves no trace. |
 
 ## Tickets
 
