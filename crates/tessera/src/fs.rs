@@ -152,14 +152,26 @@ impl TesseraFs {
         let documents = self.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
-            let (bytes, written) = documents
+            let saved = documents
                 .outgoing(&target, bytes)
-                .map_err(Refused::Document)?;
-            bindings.write(&target, &bytes).map_err(Refused::Writer)?;
-            if let Some(written) = written {
-                documents.wrote(written);
+                .map_err(Refused::Document)
+                .and_then(|(bytes, written)| {
+                    bindings.write(&target, &bytes).map_err(Refused::Writer)?;
+                    Ok(written)
+                });
+            match saved {
+                Ok(written) => {
+                    if let Some(written) = written {
+                        documents.wrote(written);
+                    }
+                    Ok(())
+                }
+                // A refused Save As is over: its path is free for another document at once.
+                Err(refused) => {
+                    documents.release_save_as(&target);
+                    Err(refused)
+                }
             }
-            Ok::<(), Refused>(())
         })
         .await
         .map_err(|refused| {

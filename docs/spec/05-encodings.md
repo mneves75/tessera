@@ -249,8 +249,12 @@ every editor of the document read-only from the command until its reload ends. T
 - A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
   there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
   only after safe_save has written it.
+- A Save As that ends without writing frees its path at once: a refused save drops the claim, and
+  a new claim drops any older one (the path panel is modal, so it belongs to a Save As Zed ended
+  before writing).
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
-  `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`.
+  `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
+  `ended_save_as_releases_its_path`.
 
 ## Documented exceptions (M1)
 

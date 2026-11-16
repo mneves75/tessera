@@ -641,24 +641,40 @@ impl Documents {
 
     /// Save As chose `path` for `buffer`'s document.
     /// Claims `path` for the Save As of `buffer`, unless another document has that file open
-    /// (`NppIO.cpp:2048-2053`): that document is returned instead.
+    /// (`NppIO.cpp:2048-2053`): that document is returned instead. The path panel is modal, so
+    /// any other claim on the path belongs to a Save As that ended without writing (one Zed
+    /// failed before any byte reached Tessera) and is dropped.
     fn claim_save_as(&self, buffer: EntityId, path: PathBuf) -> Result<(), EntityId> {
         let mut state = self.lock();
         let canonical = std::fs::canonicalize(&path).ok();
         let same = |other: &Path| {
             other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
         };
-        if let Some((&other, _)) = state.documents.iter().find(|&(&id, document)| {
-            id != buffer
-                && (document.path.as_deref().is_some_and(same)
-                    || document.save_as.as_deref().is_some_and(same))
-        }) {
+        if let Some((&other, _)) = state
+            .documents
+            .iter()
+            .find(|&(&id, document)| id != buffer && document.path.as_deref().is_some_and(same))
+        {
             return Err(other);
+        }
+        for document in state.documents.values_mut() {
+            if document.save_as.as_deref().is_some_and(same) {
+                document.save_as = None;
+            }
         }
         if let Some(document) = state.documents.get_mut(&buffer) {
             document.save_as = Some(path);
         }
         Ok(())
+    }
+
+    /// A save to `path` was refused: a Save As claiming it is over and frees the path.
+    pub fn release_save_as(&self, path: &Path) {
+        for document in self.lock().documents.values_mut() {
+            if document.save_as.as_deref() == Some(path) {
+                document.save_as = None;
+            }
+        }
     }
 
     /// The status bar's view of a buffer: the read-only reason, the encoding name and the EOL.
@@ -2480,6 +2496,53 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), b"xa\n");
+    }
+
+    /// A Save As that ends without writing leaves no claim behind: cancelled in the panel or
+    /// refused by the writer, another document's Save As onto the same file then succeeds.
+    #[gpui::test]
+    async fn ended_save_as_releases_its_path(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).expect("folder");
+        std::fs::write(dir.join("a.txt"), "a\n").expect("write");
+        std::fs::write(dir.join("b.txt"), "b\n").expect("write");
+        let (window, workspace) = window_on(vec![dir.join("a.txt"), dir.join("b.txt")], cx).await;
+        let a = tab_named("a.txt", &workspace, cx);
+        let b = tab_named("b.txt", &workspace, cx);
+        let target = locked.join("x.txt");
+        let attempt = |chosen: Option<PathBuf>, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    let pane = workspace.read(cx).active_pane().clone();
+                    pane.update(cx, |pane, cx| pane.activate_item(a, true, true, window, cx));
+                })
+                .expect("window");
+            cx.dispatch_action(window.into(), workspace::SaveAs);
+            cx.run_until_parked();
+            cx.simulate_new_path_selection(move |_| chosen);
+            for _ in 0..5 {
+                cx.run_until_parked();
+                if cx.has_pending_prompt() {
+                    cx.simulate_prompt_answer("OK");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        attempt(None, cx);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        attempt(Some(target.clone()), cx);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert!(!target.exists(), "the refused Save As wrote nothing");
+        let first = buffer_of(&editor_at(a, &workspace, cx), cx);
+        let claim = registry(cx).lock().documents[&first.entity_id()]
+            .save_as
+            .clone();
+        assert_eq!(claim, None, "the refusal released the claim at once");
+        save_as(b, &target, window, &workspace, cx);
+        assert_eq!(std::fs::read(&target).expect("read"), b"b\n");
     }
 
     /// A file Rust text cannot hold opens read-only, and a character set reads it again in that
