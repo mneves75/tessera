@@ -130,8 +130,8 @@ fn toggle_bookmarks(
 
 /// The Search > Bookmark line commands, as Notepad_plus.cpp performs them. A line's text
 /// includes its line break, in the document's own ending (`getMarkedLine`, `SCI_LINELENGTH`);
-/// the last line has none. Edits are one buffer transaction, so one Undo reverts the command
-/// (`SCI_BEGINUNDOACTION`). A read-only document refuses the edits and nothing else
+/// the last line has none. Edits are one finalized buffer transaction, so one Undo reverts the
+/// command and nothing else (`SCI_BEGINUNDOACTION`, Notepad_plus.cpp:3128-3136). A read-only document refuses the edits and nothing else
 /// (Document.cxx:1485): bookmarks still go and Cut still copies, as `deleteMarkedline` removes the
 /// bookmark before its refused `replaceTarget` (Notepad_plus.cpp:3144).
 fn bookmark_command(
@@ -167,7 +167,12 @@ fn bookmark_command(
     };
     let edit = |edits: Vec<(Range<Point>, String)>, cx: &mut App| {
         if editable {
-            buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+            // Its own undo step (`SCI_BEGINUNDOACTION`), never grouped with typing around it.
+            buffer.update(cx, |buffer, cx| {
+                buffer.finalize_last_transaction();
+                buffer.edit(edits, None, cx);
+                buffer.finalize_last_transaction();
+            });
         }
     };
     let delete = |rows: &BTreeSet<u32>, cx: &mut App| {
@@ -344,6 +349,39 @@ mod tests {
         assert_eq!(edited, "X\ntwo\nthree\nX");
         assert_eq!(bookmarks, [0, 3].into_iter().collect());
         assert_eq!(undone, TEXT);
+    }
+
+    /// The command is its own undo step (Notepad_plus.cpp:3128-3136, `SCI_BEGINUNDOACTION`):
+    /// typing just before or after it is never grouped with it, even within Zed's group interval.
+    #[gpui::test]
+    async fn a_bookmark_line_command_is_its_own_undo_step(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("u.txt", TEXT)]).await;
+        mark(cx, &workspace, &[1]);
+        let editor = active_editor(cx, &workspace);
+        buffer(cx, &editor).update(cx, |buffer, _| {
+            buffer.set_group_interval(std::time::Duration::from_secs(3600))
+        });
+        let type_text = |cx: &mut TestAppContext, text: &str| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert(text, window, cx))
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        let text = |cx: &mut TestAppContext| editor.read_with(cx, |editor, cx| editor.text(cx));
+        type_text(cx, "x");
+        run(cx, window, &workspace, "IDM_SEARCH_DELETEMARKEDLINES");
+        type_text(cx, "y");
+        assert_eq!(text(cx), "xyone\nthree\nfour");
+        undo(cx, window, &editor);
+        assert_eq!(text(cx), "xone\nthree\nfour", "typing after stays apart");
+        undo(cx, window, &editor);
+        assert_eq!(
+            text(cx),
+            "xone\ntwo\nthree\nfour",
+            "typing before stays apart"
+        );
     }
 
     /// A read-only document keeps its text: Scintilla refuses the edits (Document.cxx:1485), but
