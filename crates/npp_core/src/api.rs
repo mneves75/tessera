@@ -272,7 +272,8 @@ pub fn completions(
     let len = caret - start;
     if source == Source::Api {
         return match api {
-            Some(api) if len < api.max_len => api.sorted.clone(),
+            // `_keyWords` puts a space after every keyword (`AutoCompletion.cpp:1227-1231`).
+            Some(api) if len < api.max_len => list_box(&api.sorted, true),
             _ => Vec::new(),
         };
     }
@@ -331,10 +332,51 @@ pub fn completions(
             }
         }
     }
+    if list.is_empty() {
+        return list;
+    }
     if matches!(source, Source::Words | Source::ApiAndWords) {
         sort(&mut list, ignore_case);
     }
-    list
+    // Joined with spaces (`:413-418`).
+    list_box(&list, false)
+}
+
+/// The items Scintilla's list box makes of the list (`ListBoxX::SetList`,
+/// `scintilla/win32/ListBox.cxx:511-535`): it splits at every space, so a keyword with a space
+/// in its name becomes several items, and only an item holding a `\x1E` takes the icon after
+/// the last one. A trailing space leaves an empty last item.
+fn list_box(list: &[Completion], trailing_space: bool) -> Vec<Completion> {
+    let mut joined: Vec<u8> = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        if i > 0 {
+            joined.push(b' ');
+        }
+        joined.extend(entry.bytes());
+    }
+    if trailing_space {
+        joined.push(b' ');
+    }
+    joined
+        .split(|&b| b == b' ')
+        .map(|item| {
+            let (text, image) = match item.iter().rposition(|&b| b == 0x1e) {
+                Some(at) => {
+                    let image = match &item[at..] {
+                        b"\x1e1000" => Some(Image::Function),
+                        b"\x1e1001" => Some(Image::Keyword),
+                        _ => None,
+                    };
+                    (&item[..at], image)
+                }
+                None => (item, None),
+            };
+            Completion {
+                word: String::from_utf8_lossy(text).into_owned(),
+                image,
+            }
+        })
+        .collect()
 }
 
 /// Scintilla's default word bytes (`CharClassify.cxx:22-34`), which RESearch tests byte by byte.

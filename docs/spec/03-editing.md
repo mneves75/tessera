@@ -377,6 +377,10 @@ and `sql.xml`.
     word under the caret is left out, and an all-digit word is skipped when "ignore numbers" is
     on. A document word gets a keyword's icon only on an exact match, and duplicates go.
   - Case is matched as `ignoreCase` says, except that Normal Text always matches case.
+  - The list goes to Scintilla as one space-separated string, and its list box splits it at every
+    space (`ListBox.cxx:511-535`). So `using static` (`cs.xml:1013`) becomes `using`, with no
+    icon, and `static`, with one. Function completion's string ends in a space, which leaves an
+    empty last item.
 - **Call tip** (`FunctionCallTip.cpp:137-451`): it works from the caret's line, before the caret.
   - It needs at least two bytes before the caret and a line under 253 bytes.
   - String literals in `"` or `'` are skipped, escapes included.

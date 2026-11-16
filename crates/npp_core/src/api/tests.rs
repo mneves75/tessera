@@ -7,6 +7,29 @@ use super::*;
 
 const C_XML: &[u8] = include_bytes!("../../tests/fixtures/autoCompletion/c.xml");
 const SQL_XML: &[u8] = include_bytes!("../../tests/fixtures/autoCompletion/sql.xml");
+const CS_XML: &[u8] = include_bytes!("../../tests/fixtures/autoCompletion/cs.xml");
+
+#[test]
+fn multiword_keyword_splits_in_the_list() {
+    // cs.xml:1013 "using static": Scintilla's list box splits the list at every space, and only
+    // the piece holding the "\x1E" icon id keeps an icon (ListBox.cxx:511-535).
+    let cs = parse(CS_XML).expect("cs.xml parses");
+    assert_eq!(
+        list(Some(&cs), "us", Source::ApiBrief),
+        [
+            w("ushort", K),
+            w("using", K),
+            w("using", None),
+            w("static", K)
+        ]
+    );
+    let all = list(Some(&cs), "u", Source::Api);
+    let at = all.iter().position(|e| e.0 == "using").expect("using");
+    assert_eq!(
+        all[at..at + 3],
+        [w("using", K), w("using", None), w("static", K)]
+    );
+}
 
 const WORDS: WordSettings = WordSettings {
     ignore_numbers: true,
@@ -122,7 +145,12 @@ fn unusable_files() {
     )
     .expect("fixture");
     assert_eq!(api.keywords.len(), 2);
-    assert_eq!(list(Some(&api), "a", Source::Api), [w("ab", K)]);
+    // autocFunc hands Scintilla the keywords each followed by a space, so the list box ends in
+    // an empty item (ListBox.cxx:531-535).
+    assert_eq!(
+        list(Some(&api), "a", Source::Api),
+        [w("ab", K), w("", None)]
+    );
 }
 
 #[test]
@@ -160,8 +188,8 @@ fn api_xml_completes_function() {
         [w("printf", F)]
     );
     // autocFunc lists every keyword while the word is shorter than the longest one.
-    assert_eq!(list(Some(&c), "f", Source::Api).len(), 682);
-    assert_eq!(list(Some(&c), &"a".repeat(21), Source::Api).len(), 682);
+    assert_eq!(list(Some(&c), "f", Source::Api).len(), 683);
+    assert_eq!(list(Some(&c), &"a".repeat(21), Source::Api).len(), 683);
     assert_eq!(list(Some(&c), &"a".repeat(22), Source::Api), []);
     assert_eq!(list(None, "f", Source::Api), []);
 
@@ -195,7 +223,10 @@ fn sort_order() {
         br#"<NotepadPlus><AutoComplete><Environment ignoreCase="no" /><KeyWord name="ab" /><KeyWord name="ab" func="yes" /></AutoComplete></NotepadPlus>"#,
     )
     .expect("fixture");
-    assert_eq!(list(Some(&api), "a", Source::Api), [w("ab", F), w("ab", K)]);
+    assert_eq!(
+        list(Some(&api), "a", Source::Api),
+        [w("ab", F), w("ab", K), w("", None)]
+    );
     // Ignoring case, signed chars put bytes from 0x80 first; matching case, unsigned last.
     let xml = |ignore: &str| {
         format!(
