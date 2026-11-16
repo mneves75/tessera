@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Runs the repository's checks and records each result in a JSON file.
 #
-#   ./init.sh               format, lints, tests, release build, menu table, sign args, diff check
+#   ./init.sh               format, lints, tests, release build, menu table, vendored Zed,
+#                           sign args, diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
 #   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
@@ -88,6 +89,8 @@ check clippy         "${cargo[@]}" clippy --workspace --all-targets -- -D warnin
 check test           "${cargo[@]}" test --workspace
 check release-build  "${cargo[@]}" build --release -p tessera
 check menu-table     menu_table
+check vendor-zed     python3 -I tools/vendor_zed.py --check
+check vendor-zed-test python3 -I tools/vendor_zed_test.py
 check sign-args      ./build.sh --print-sign-args
 check scripts        python3 -I tests/scripts_test.py
 check diff-check     git diff --check

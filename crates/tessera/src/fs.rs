@@ -580,3 +580,94 @@ mod tests {
         ));
     }
 }
+
+/// Zed's `Buffer::reload` against text typed while it runs (ADR 0016, vendor/zed/language.patch).
+/// The reload starts, the typing lands before its task reads the file, then the executor runs it.
+#[cfg(test)]
+mod reload_tests {
+    use ::fs::FakeFs;
+    use gpui::{Entity, TestAppContext};
+    use language::Buffer;
+
+    const PATH: &str = "/f/a.txt";
+
+    /// A buffer open on "disk one\n", whose file now holds "disk two\n". Events are paused so
+    /// Zed's watcher does not start a reload of its own.
+    async fn buffer_behind_its_file(cx: &mut TestAppContext) -> Entity<Buffer> {
+        crate::tests::isolate_zed_folders();
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/f", serde_json::json!({ "a.txt": "disk one\n" }))
+            .await;
+        let project = project::Project::test(fs.clone(), [PATH.as_ref()], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
+            .await
+            .expect("open");
+        cx.run_until_parked();
+        fs.pause_events();
+        fs.insert_file(PATH, b"disk two\n".to_vec()).await;
+        buffer
+    }
+
+    fn type_at_end(buffer: &mut Buffer, text: &str, cx: &mut gpui::Context<Buffer>) {
+        let end = buffer.len();
+        buffer.edit([(end..end, text)], None, cx);
+    }
+
+    fn assert_dirty(buffer: &Entity<Buffer>, cx: &mut TestAppContext) {
+        buffer.read_with(cx, |buffer, _| {
+            assert!(buffer.has_unsaved_edits(), "has unsaved edits");
+            assert!(buffer.is_dirty(), "is dirty");
+        });
+    }
+
+    #[gpui::test]
+    async fn typing_during_reload_survives_and_stays_dirty(cx: &mut TestAppContext) {
+        let buffer = buffer_behind_its_file(cx).await;
+        let _reload = buffer.update(cx, |buffer, cx| {
+            let reload = buffer.reload(cx);
+            type_at_end(buffer, "typed", cx);
+            reload
+        });
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "disk one\ntyped");
+            assert!(buffer.has_conflict(), "the file changed under the typing");
+        });
+        assert_dirty(&buffer, cx);
+    }
+
+    /// Control: an explicit reload with nothing typed during it replaces unsaved text.
+    #[gpui::test]
+    async fn reload_of_dirty_buffer_still_discards(cx: &mut TestAppContext) {
+        let buffer = buffer_behind_its_file(cx).await;
+        buffer.update(cx, |buffer, cx| type_at_end(buffer, "unsaved", cx));
+        let _reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "disk two\n");
+            assert!(!buffer.is_dirty(), "the reload marked it clean");
+            assert!(!buffer.has_conflict());
+        });
+    }
+
+    #[gpui::test]
+    async fn dirty_then_typed_during_reload_stays_dirty(cx: &mut TestAppContext) {
+        let buffer = buffer_behind_its_file(cx).await;
+        buffer.update(cx, |buffer, cx| type_at_end(buffer, "unsaved", cx));
+        let _reload = buffer.update(cx, |buffer, cx| {
+            let reload = buffer.reload(cx);
+            type_at_end(buffer, " typed", cx);
+            reload
+        });
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "disk one\nunsaved typed");
+        });
+        assert_dirty(&buffer, cx);
+    }
+}

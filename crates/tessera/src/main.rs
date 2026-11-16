@@ -394,7 +394,7 @@ mod tests {
     /// Points Zed's folders at one temporary folder for this test process, before anything reads
     /// them: Zed creates its telemetry log as it starts, and the user's own Zed folders are never
     /// written (spec R1). Every test that starts Zed code calls this first.
-    fn isolate_zed_folders() {
+    pub(crate) fn isolate_zed_folders() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let folder = tempfile::tempdir().expect("temporary folder").keep();
