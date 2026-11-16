@@ -13,6 +13,9 @@ use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_VIEW_IN_FIREFOX",
+    "IDM_VIEW_IN_CHROME",
+    "IDM_VIEW_IN_EDGE",
     "IDM_VIEW_FULLSCREENTOGGLE",
     "IDM_VIEW_TAB_SPACE",
     "IDM_VIEW_GOTO_START",
@@ -34,6 +37,9 @@ pub(crate) fn run(
     cx: &mut Context<Workspace>,
 ) {
     match name {
+        "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
+            super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
+        }
         // NppCommands.cpp:2477: Notepad++'s borderless maximised window; on macOS the window's
         // own full screen space.
         "IDM_VIEW_FULLSCREENTOGGLE" => window.toggle_fullscreen(),

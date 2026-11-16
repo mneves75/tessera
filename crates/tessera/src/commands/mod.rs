@@ -31,6 +31,16 @@ const MODULES: &[(&[&str], Run)] = &[
 
 pub(crate) use edit::begin_select_mode;
 
+/// The View Current File in commands whose browser Launch Services cannot find.
+pub(crate) fn missing_browsers() -> Vec<&'static str> {
+    use run::Host as _;
+    run::BROWSERS
+        .iter()
+        .filter(|(_, bundle_id)| run::System.find_app(bundle_id).is_none())
+        .map(|(name, _)| *name)
+        .collect()
+}
+
 pub(crate) fn handles(name: &str) -> bool {
     MODULES.iter().any(|(names, _)| names.contains(&name))
 }

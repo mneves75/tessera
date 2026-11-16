@@ -40,6 +40,68 @@ pub(crate) trait Host {
     fn spawn(&self, child: Child, cx: &App);
     /// Opens Terminal at `dir`.
     fn terminal(&self, dir: &Path, cx: &App);
+    /// The installed application with this bundle identifier.
+    fn find_app(&self, bundle_id: &str) -> Option<PathBuf>;
+    /// Opens `file` in the application at `app`.
+    fn view_in(&self, app: &Path, file: &Path, cx: &App);
+}
+
+/// View › View Current File in, by command: the macOS browser and its bundle identifier, where
+/// Notepad++ looks up `firefox.exe`, `chrome.exe` and `msedge.exe` under the registry's App Paths
+/// (`NppCommands.cpp:2499-2520`). Internet Explorer has no macOS build (windows-mapping.md).
+pub(crate) const BROWSERS: &[(&str, &str)] = &[
+    ("IDM_VIEW_IN_FIREFOX", "org.mozilla.firefox"),
+    ("IDM_VIEW_IN_CHROME", "com.google.Chrome"),
+    ("IDM_VIEW_IN_EDGE", "com.microsoft.edgemac"),
+];
+
+/// View Current File in a browser (`NppCommands.cpp:2499-2560`): the saved file on disk, opened
+/// by that browser only on this command; nothing for an untitled tab, and Notepad++'s "cannot be
+/// found" message when the browser is not installed. Notepad++'s legacy Edge fallback (2540-2548)
+/// has no macOS counterpart.
+pub(crate) fn view_in_browser(
+    name: &str,
+    workspace: &Workspace,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+    host: &dyn Host,
+) {
+    let Some(&(_, bundle_id)) = BROWSERS.iter().find(|(id, _)| *id == name) else {
+        return;
+    };
+    // An untitled tab has no file to show (2506).
+    let path = workspace
+        .active_item_as::<editor::Editor>(cx)
+        .and_then(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            let file = buffer.read(cx).file()?.as_local()?;
+            Some(file.abs_path(cx))
+        });
+    let Some(path) = path else {
+        return;
+    };
+    match host.find_app(bundle_id) {
+        Some(app) => host.view_in(&app, &path, cx),
+        // 2550-2556: the browser is not installed.
+        None => {
+            let answer = window.prompt(
+                gpui::PromptLevel::Info,
+                "View Current File in Browser",
+                Some("Application cannot be found in your system."),
+                &["OK"],
+                cx,
+            );
+            cx.background_executor().spawn(answer).detach();
+        }
+    }
+}
+
+/// `open -a <app> <file>`: the file is its own argv element and an absolute path, so neither a
+/// shell nor `open`'s option parser reads it.
+fn browser_command(app: &Path, file: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    command.arg("-a").arg(app).arg(file).stdin(Stdio::null());
+    command
 }
 
 /// File › Open Containing Folder › cmd and PowerShell (`NppCommands.cpp:241-272`): Notepad++
@@ -254,6 +316,40 @@ impl Host for System {
             Err(error) => log::error!("opening Terminal at {}: {error}", dir.display()),
         }
     }
+
+    /// `-[NSWorkspace URLForApplicationWithBundleIdentifier:]`, Launch Services' answer.
+    fn find_app(&self, bundle_id: &str) -> Option<PathBuf> {
+        use objc2::rc::{Retained, autoreleasepool};
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        autoreleasepool(|_| unsafe {
+            let id: Retained<AnyObject> = {
+                let text = std::ffi::CString::new(bundle_id).ok()?;
+                msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()]
+            };
+            let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let url: Option<Retained<AnyObject>> =
+                msg_send![&*workspace, URLForApplicationWithBundleIdentifier: &*id];
+            let path: Option<Retained<AnyObject>> = msg_send![&*url?, path];
+            let utf8: *const std::ffi::c_char = msg_send![&*path?, UTF8String];
+            (!utf8.is_null()).then(|| {
+                PathBuf::from(
+                    std::ffi::CStr::from_ptr(utf8)
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
+        })
+    }
+
+    fn view_in(&self, app: &Path, file: &Path, _: &App) {
+        match browser_command(app, file).spawn() {
+            Ok(mut process) => {
+                std::thread::spawn(move || process.wait());
+            }
+            Err(error) => log::error!("opening {} in {}: {error}", file.display(), app.display()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +368,7 @@ mod tests {
         opened: RefCell<Vec<String>>,
         spawned: RefCell<Vec<Child>>,
         terminals: RefCell<Vec<PathBuf>>,
+        viewed: RefCell<Vec<(PathBuf, PathBuf)>>,
     }
 
     impl Host for Recorder {
@@ -295,6 +392,12 @@ mod tests {
         }
         fn terminal(&self, dir: &Path, _: &App) {
             self.terminals.borrow_mut().push(dir.into());
+        }
+        fn find_app(&self, bundle_id: &str) -> Option<PathBuf> {
+            (bundle_id == "org.mozilla.firefox").then(|| "/Applications/Firefox.app".into())
+        }
+        fn view_in(&self, app: &Path, file: &Path, _: &App) {
+            self.viewed.borrow_mut().push((app.into(), file.into()));
         }
     }
 
@@ -498,6 +601,65 @@ mod tests {
         let home = PathBuf::from("/Users/me");
         assert_eq!(*host.terminals.borrow(), [PathBuf::from("/root"), home]);
         assert!(host.spawned.borrow().is_empty());
+    }
+
+    /// View in Firefox opens the saved file in the installed browser; a browser that is not
+    /// installed shows Notepad++'s message instead (NppCommands.cpp:2499-2560); an untitled tab
+    /// opens nothing.
+    #[gpui::test]
+    async fn view_in_browser_opens_the_saved_file_only(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        let host = Recorder::default();
+        let view = |name: &'static str, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                view_in_browser(name, workspace, window, cx, &host)
+            });
+            cx.run_until_parked();
+        };
+        view("IDM_VIEW_IN_FIREFOX", &mut cx);
+        assert_eq!(
+            *host.viewed.borrow(),
+            [(
+                PathBuf::from("/Applications/Firefox.app"),
+                Path::new("/root").join(HOSTILE)
+            )]
+        );
+        view("IDM_VIEW_IN_CHROME", &mut cx);
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        assert_eq!(message, "View Current File in Browser");
+        assert_eq!(detail, "Application cannot be found in your system.");
+        cx.simulate_prompt_answer("OK");
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            editor::Editor::new_file(workspace, &Default::default(), window, cx)
+        });
+        cx.run_until_parked();
+        view("IDM_VIEW_IN_FIREFOX", &mut cx);
+        assert_eq!(
+            host.viewed.borrow().len(),
+            1,
+            "an untitled tab opens nothing"
+        );
+        assert!(host.spawned.borrow().is_empty() && host.opened.borrow().is_empty());
+    }
+
+    /// Launch Services finds an installed app by bundle identifier and nothing for an unknown
+    /// one; only a lookup, nothing is launched.
+    #[test]
+    fn launch_services_finds_installed_apps_only() {
+        let finder = System.find_app("com.apple.finder").expect("Finder");
+        assert!(finder.ends_with("Finder.app"), "{}", finder.display());
+        assert_eq!(System.find_app("org.tessera.no-such-app"), None);
+    }
+
+    /// The browser's file is one argv element of `open`; no browser is launched.
+    #[test]
+    fn hostile_file_reaches_the_browser_as_one_argument() {
+        let app = Path::new("/Applications/Firefox.app");
+        let file = Path::new("/tmp/x;$(id) `id` \"q\"\nz.html");
+        let command = browser_command(app, file);
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(args, [OsStr::new("-a"), app.as_os_str(), file.as_os_str()]);
     }
 
     /// The folder is one argv element of `open`; Terminal is not launched.

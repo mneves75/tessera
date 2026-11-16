@@ -59,6 +59,8 @@ pub struct MenuState {
     pub active: Option<usize>,
     /// Begin/End Select started in the active editor, and whether in column mode.
     pub begin_select: Option<bool>,
+    /// The View Current File in commands whose browser is not installed, shown disabled.
+    pub missing_browsers: Vec<&'static str>,
 }
 
 /// The menu state of a workspace window.
@@ -78,6 +80,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         documents,
         active,
         begin_select,
+        missing_browsers: Vec::new(),
     }
 }
 
@@ -97,6 +100,10 @@ pub fn refresh(cx: &mut App) {
             .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
             .and_then(|window| window.read(cx).ok())
             .map(|multi| menu_state(multi.workspace().read(cx), cx))
+            .map(|mut state| {
+                state.missing_browsers = crate::commands::missing_browsers();
+                state
+            })
             .unwrap_or_default();
         if cx
             .try_global::<ShownMenus>()
@@ -376,7 +383,7 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                 let (checked, disabled) = match id.name {
                     "IDM_EDIT_BEGINENDSELECT" => (started(false), started(true)),
                     "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => (started(true), started(false)),
-                    _ => (false, false),
+                    name => (false, state.missing_browsers.contains(&name)),
                 };
                 items.push(MenuItem::Action {
                     name: label(name).into(),
@@ -1200,6 +1207,33 @@ mod tests {
             editor.read_with(cx, |editor, cx| editor.text(cx)),
             "alphabet alphabet"
         );
+    }
+
+    /// A browser that is not installed has its View Current File in item greyed out.
+    #[test]
+    fn a_missing_browser_is_greyed_out() {
+        let state = MenuState {
+            missing_browsers: vec!["IDM_VIEW_IN_CHROME"],
+            ..Default::default()
+        };
+        let mut flags = Vec::new();
+        fn walk(items: &[MenuItem], flags: &mut Vec<(String, bool)>) {
+            for item in items {
+                match item {
+                    MenuItem::Action { name, disabled, .. } => {
+                        flags.push((name.to_string(), *disabled))
+                    }
+                    MenuItem::Submenu(menu) => walk(&menu.items, flags),
+                    _ => {}
+                }
+            }
+        }
+        for menu in app_menus(&state) {
+            walk(&menu.items, &mut flags);
+        }
+        let disabled = |name: &str| flags.iter().find(|(n, _)| n == name).map(|(_, d)| *d);
+        assert_eq!(disabled("Chrome"), Some(true));
+        assert_eq!(disabled("Firefox"), Some(false));
     }
 
     /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).

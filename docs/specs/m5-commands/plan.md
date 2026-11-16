@@ -92,6 +92,8 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
    launch); app half in `commands/run.rs` behind a `Host`; cmd and PowerShell open Terminal. Open:
    nothing calls `run_line` until the Run dialog and ticket 4 exist; the shipped New Instance
    command opens Tessera without its file, since an opened path takes no arguments (M2).
+   View Current File in Firefox, Chrome and Edge open the saved file with `open -a`, greyed out when
+   Launch Services cannot find the browser.
 10. **Shortcut Mapper** (1 row). Tests: `five_tabs_list_their_commands`, `modify_writes_file_and_rebinds`,
     `conflict_shown_not_bound`.
 11. **Hashing** (12 rows). Tests: `digests_match_vectors`, `selection_hash_uses_document_bytes_and_stops_at_nul`

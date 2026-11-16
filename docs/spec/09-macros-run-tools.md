@@ -183,6 +183,17 @@ Tessera (ADR 0018):
   `/usr/bin/open -a Terminal <folder>`, the folder one argv element. Tests
   `terminal_opens_at_the_document_folder`, `hostile_folder_reaches_terminal_as_one_argument`
   (asserts the argv; Terminal is not launched).
+- View › View Current File in Firefox, Chrome and Edge (`NppCommands.cpp:2499-2560`): Notepad++
+  looks up `firefox.exe`, `chrome.exe` or `msedge.exe` under the registry's App Paths and
+  `ShellExecute`s it with the quoted path; an untitled tab opens nothing (2506), and a missing
+  browser shows "Application cannot be found in your system." (2550-2556). Tessera asks Launch
+  Services for `org.mozilla.firefox`, `com.google.Chrome` or `com.microsoft.edgemac` and runs
+  `/usr/bin/open -a <app> <file>`, the file one argv element, only on that command. The menu
+  greys out a browser Launch Services cannot find; the command, reached by a shortcut, shows
+  Notepad++'s message. Notepad++'s legacy Edge fallback (2540-2548) and Internet Explorer have no
+  macOS counterpart. Tests `view_in_browser_opens_the_saved_file_only`,
+  `hostile_file_reaches_the_browser_as_one_argument` (asserts the argv; no browser is launched),
+  `a_missing_browser_is_greyed_out`.
 - Trust is checked first for saved commands (SHORT-TRUST-1). A command typed in the Run dialog is
   not checked: OK reads the box into a `MAX_PATH` buffer, so at most 259 units, and runs it
   (`RunDlg.cpp:394-411`).
