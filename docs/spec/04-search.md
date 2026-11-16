@@ -318,6 +318,34 @@ before the new attributes are read.
 `replaceStopsWithoutFindingNext` and `confirmReplaceInAllOpenDocs` also have checkboxes on the
 Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the setting directly.
 
+## SRCH-CHAR-1 — Find Characters in Range
+
+Search > Find Characters in Range… (`IDM_SEARCH_FINDCHARINRANGE`, `NppCommands.cpp:1908`) opens
+`FindCharsInRangeDlg` (`WinControls/FindCharsInRange/FindCharsInRange.cpp`, a bare `:<line>` in
+this section). `npp_core::search::chars_in_range` is the pure half.
+
+- Choices (`findCharsInRange.rc`, `WM_INITDIALOG` `:27-42`): Non-ASCII characters (128–255), the
+  default; ASCII characters (0–127); Custom range, two fields of at most three digits
+  (`EM_LIMITTEXT 3`, `ES_NUMBER`) filled with 0 and 255 and enabled only with that choice.
+  Direction Down by default; Wrap around unchecked by default (the handler's `isWrap = true` is
+  overwritten by `getDirectionFromUI`, `:138`, `:212-216`).
+- Range check (`getRangeFromUI`, `:218-253`): a blank custom field, a value over 255 or a start
+  past the end shows "You should type between 0 and 255." ("Range Value problem") and searches
+  nothing.
+- Search (`findCharInRange`, `:156-210`) runs on the document's **bytes**: down from the caret,
+  up from the byte before it; with Wrap around, the whole document again from its far end. The
+  first byte within the range is selected alone, anchor before and caret after it down, the
+  reverse up (`SCI_SETSEL`, `:206`; Scintilla does not move either end off a character,
+  `scintilla/src/Editor.cxx:657-671`). A UTF-8 character of two bytes is therefore found twice,
+  once per byte. Not found does nothing: no message, no beep. A caret past the end finds nothing
+  (`:161-162`).
+- Open points for the Tessera half: Zed cannot hold a selection inside a character, so selecting
+  a lone lead or trail byte needs a decision (an exception or widening to the character); and
+  for an ANSI document Notepad++ scans code-page bytes (é is one byte, 0xE9), while Tessera's
+  view holds UTF-8 (é is C3 A9).
+- Fixture: `non_ascii_range_wraps` and its neighbours in `crates/npp_core/tests/chars_in_range.rs`
+  (source-derived).
+
 ## SRCH-MAC-1 — macOS adaptation
 
 - The dialog is one floating `NSPanel` per app, hosting SwiftUI, acting on the active view of the

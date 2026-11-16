@@ -7,6 +7,7 @@
 //! The wrapper is stateful (its empty-match rules read the last match, and a replacement formats
 //! it), so a [`Searcher`] holds one search document per buffer and must hear every edit.
 
+pub mod chars_in_range;
 mod extended;
 mod plain;
 #[rustfmt::skip]
