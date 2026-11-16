@@ -140,8 +140,11 @@ LexUser) is a later part of ticket 8.
   - unknown elements and attributes;
   - lists and styles with unknown names.
 
-  The top-level nodes outside it keep their order before the new root: the XML declaration and
-  comments. `format_no_declaration` only stops pugixml adding a declaration; an existing one is
+  The top-level nodes outside it keep their order before the new root: the XML declaration,
+  comments and other top-level elements, which pugixml accepts beside `<NotepadPlus>`
+  (`Parameters.cpp:2901` picks the first one named so). A second `<NotepadPlus>` is such an
+  element, so after a write it comes first and is the one read next time. Text between
+  top-level elements is dropped (`pugixml.cpp:3535`). `format_no_declaration` only stops pugixml adding a declaration; an existing one is
   written with the rest of the document (`pugixml.cpp:7921–7929`). Processing instructions and
   DOCTYPE are not loaded, so they are gone too (`unknown_xml_kept_and_dropped`).
 - UDL-WRITE-2. Fixed values, so a first write is not the identity (`first_write_is_not_identity`):
@@ -206,7 +209,13 @@ LexUser) is a later part of ticket 8.
 - **Encoding detection** is pugixml's, as in EDIT-AC-1: BOMs, UTF-16 and UTF-32 by zero bytes,
   and a declared ISO-8859-1 or Latin1 (`encodings`).
 - **XML strictness.** roxmltree is stricter than pugixml. It refuses undefined entities, a bare
-  `&`, a DOCTYPE and text outside the root, which pugixml accepts.
+  `&` and a DOCTYPE, which pugixml accepts. roxmltree also wants one root: `read` parses the text
+  after the declaration inside a wrapper element, so several top-level elements and text between
+  them read as pugixml reads them (`top_level_siblings_are_kept_in_place`).
+- **Kept top-level elements** are written as their source text with LF line ends, not
+  re-serialised. pugixml re-serialises them, re-escaping text, indenting, and dropping
+  processing instructions and whitespace-only text. The content is the same; the bytes can
+  differ.
 - **Line ends and attribute whitespace.** Notepad++ loads without `parse_eol` or
   `parse_wconv_attribute`, so CRs stay in list text and tabs or line ends stay in attributes until
   the next save. roxmltree turns them into LF and spaces (`line_ends_and_attribute_whitespace`).

@@ -127,6 +127,8 @@ pub enum Kept {
     /// `<?xml …?>` and its pseudo-attributes.
     Declaration(Vec<(String, String)>),
     Comment(String),
+    /// Another top-level element, as its source text with LF line ends.
+    Element(String),
 }
 
 /// `UserLangContainer` (`Parameters.h:1032-1130`).
@@ -212,19 +214,29 @@ pub fn read(bytes: &[u8], loaded: usize) -> Option<UdlFile> {
     if nesting(&text)? > MAX_DEPTH {
         return None;
     }
-    let doc = roxmltree::Document::parse(&text).ok()?;
-    let root = child(doc.root(), "NotepadPlus")?;
+    // pugixml accepts several top-level elements and drops text between them
+    // (`pugixml.cpp:3535`); roxmltree wants one root, so the body after the declaration is read
+    // inside a wrapper element.
+    let (declaration, body) = declaration(&text);
+    let wrapped = format!("<w>{body}</w>");
+    let doc = roxmltree::Document::parse(&wrapped).ok()?;
+    let top = doc.root_element();
+    let root = child(top, "NotepadPlus")?;
 
     let mut kept = Vec::new();
-    if let Some(declaration) = declaration(&text) {
+    if let Some(declaration) = declaration {
         kept.push(Kept::Declaration(utf8_declaration(declaration)));
     }
     // Comment text keeps its CRs in roxmltree as in pugixml without `parse_eol`; the writer
     // normalises it (`NppXml.h:107-125`), so the model holds it normalised.
-    for node in doc.root().children().filter(|n| n.is_comment()) {
-        kept.push(Kept::Comment(normalize_eol(
-            node.text().unwrap_or_default(),
-        )));
+    for node in top.children().filter(|n| n.id() != root.id()) {
+        if node.is_comment() {
+            kept.push(Kept::Comment(normalize_eol(
+                node.text().unwrap_or_default(),
+            )));
+        } else if node.is_element() {
+            kept.push(Kept::Element(normalize_eol(&wrapped[node.range()])));
+        }
     }
 
     // `feedUserLang` (`:4352-4412`).
@@ -490,21 +502,28 @@ fn hex(value: &str) -> i32 {
     }
 }
 
-/// The pseudo-attributes of a leading `<?xml …?>`, which roxmltree reads but does not keep.
-fn declaration(text: &str) -> Option<Vec<(String, String)>> {
-    let rest = text.strip_prefix("<?xml")?;
-    if !rest.starts_with([' ', '\t', '\r', '\n']) {
-        return None;
-    }
-    let inner = &rest[..rest.find("?>")?];
-    let element = format!("<d{inner}/>");
-    let doc = roxmltree::Document::parse(&element).ok()?;
-    Some(
-        doc.root_element()
+/// The pseudo-attributes of a leading `<?xml …?>`, which roxmltree reads but does not keep, and
+/// the text after it. Without a readable declaration the whole text is the body.
+fn declaration(text: &str) -> (Option<Vec<(String, String)>>, &str) {
+    let parsed = || {
+        let rest = text.strip_prefix("<?xml")?;
+        if !rest.starts_with([' ', '\t', '\r', '\n']) {
+            return None;
+        }
+        let end = rest.find("?>")?;
+        let element = format!("<d{}/>", &rest[..end]);
+        let doc = roxmltree::Document::parse(&element).ok()?;
+        let attributes = doc
+            .root_element()
             .attributes()
             .map(|a| (a.name().to_owned(), a.value().to_owned()))
-            .collect(),
-    )
+            .collect();
+        Some((attributes, &rest[end + 2..]))
+    };
+    match parsed() {
+        Some((attributes, body)) => (Some(attributes), body),
+        None => (None, text),
+    }
 }
 
 /// Tessera's deviation: the bytes written are UTF-8 (`save_file` defaults to `encoding_auto`,
@@ -533,6 +552,10 @@ pub fn write(file: &UdlFile) -> String {
                     out.push_str(&format!(" {name}=\"{}\"", escape_attribute(value)));
                 }
                 out.push_str("?>\n");
+            }
+            Kept::Element(source) => {
+                out.push_str(source);
+                out.push('\n');
             }
             Kept::Comment(text) => {
                 out.push_str("<!--");

@@ -764,3 +764,34 @@ fn declared_latin1_udl_saves_consistent_utf8() {
 fn one_bytes(bytes: &[u8]) -> UserLang {
     read(bytes, 0).expect("readable").langs.remove(0)
 }
+
+#[test]
+fn top_level_siblings_are_kept_in_place() {
+    // pugixml accepts several top-level elements. Notepad++ takes the first NotepadPlus
+    // (Parameters.cpp:2901), rebuilds only that one and appends it last (:4694-4700).
+    let xml = "<?xml version=\"1.0\"?>\r\n<Extra a=\"1\">\r\n    <b>t &amp; u</b>\r\n</Extra>\r\n<!--c-->\r\n<NotepadPlus>\r\n    <UserLang name=\"L\"><Settings/><KeywordLists/><Styles/></UserLang>\r\n</NotepadPlus>\r\n<Tail/>\r\n";
+    let file = read(xml.as_bytes(), 0).expect("several top-level elements read");
+    assert_eq!(
+        file.kept,
+        vec![
+            Kept::Declaration(vec![("version".into(), "1.0".into())]),
+            Kept::Element("<Extra a=\"1\">\n    <b>t &amp; u</b>\n</Extra>".into()),
+            Kept::Comment("c".into()),
+            Kept::Element("<Tail/>".into()),
+        ]
+    );
+    assert_eq!(file.langs[0].name, "L");
+    let written = write(&file);
+    assert!(written.starts_with(
+        "<?xml version=\"1.0\"?>\r\n<Extra a=\"1\">\r\n    <b>t &amp; u</b>\r\n</Extra>\r\n<!--c-->\r\n<Tail/>\r\n<NotepadPlus>\r\n"
+    ));
+    // The language is not a write fixed point (UDL-WRITE-2); the kept nodes are.
+    assert_eq!(
+        read(written.as_bytes(), 0).expect("rewritten").kept,
+        file.kept
+    );
+
+    // Text outside every element is dropped, as pugixml drops it (pugixml.cpp:3535).
+    let file = read(b"x<NotepadPlus/>y", 0).expect("top-level text is ignored");
+    assert_eq!(file.kept, Vec::new());
+}
