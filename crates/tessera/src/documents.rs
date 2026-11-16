@@ -864,11 +864,11 @@ impl Documents {
         }
     }
 
-    fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Format, bool)> {
+    fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
         let snapshot = buffer.read(cx).text_snapshot();
         let state = self.lock();
         let document = state.documents.get(&buffer.entity_id())?;
-        Some((document.format_at(&snapshot)?, document.read_only.is_some()))
+        Some((document.format_at(&snapshot), document.read_only.is_some()))
     }
 
     #[cfg(test)]
@@ -1160,9 +1160,9 @@ pub fn run_encoding(
     };
     let (options, untitled_format) = match command {
         EncodingCommand::ConvertTo(mode) => {
-            if read_only {
+            let Some(format) = format.filter(|_| !read_only) else {
                 return;
-            }
+            };
             match format.code_page {
                 // `3236-3241`: dirty, code page cleared, undo kept.
                 Some(_) => documents.set_format(&buffer, mode, None, Change::Unsaved, cx),
@@ -1175,7 +1175,9 @@ pub fn run_encoding(
             return;
         }
         // `3091-3098`: no code page, so the mode changes and nothing is read again.
-        EncodingCommand::EncodeIn(mode) if format.code_page.is_none() => {
+        EncodingCommand::EncodeIn(mode)
+            if let Some(format) = format.as_ref().filter(|format| format.code_page.is_none()) =>
+        {
             if !read_only && format.mode != mode {
                 documents.set_format(&buffer, mode, None, Change::Unsaved, cx);
             }
@@ -2478,6 +2480,56 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), b"xa\n");
+    }
+
+    /// A file Rust text cannot hold opens read-only, and a character set reads it again in that
+    /// code page (ENC-EX-7; `NppCommands.cpp:3192-3198`): ASCII past the first block, then a byte
+    /// that is not UTF-8, is Windows-1252 text.
+    #[gpui::test]
+    async fn character_set_recovers_an_undecodable_file(cx: &mut TestAppContext) {
+        let mut bytes = vec![b'a'; npp_core::codepage::BLOCK_SIZE];
+        bytes.extend_from_slice(b"caf\xE9\n");
+        let (_folder, path) = copy("late.txt", &bytes);
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        assert!(
+            registry(cx)
+                .status(buffer.entity_id())
+                .expect("a document")
+                .read_only
+                .is_some()
+        );
+        menu("IDM_FORMAT_WIN_1252", window, &workspace, cx);
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text().ends_with("café\n"))
+        });
+        cx.run_until_parked();
+        let status = registry(cx).status(buffer.entity_id()).expect("a document");
+        assert_eq!(status.read_only, None);
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("Windows-1252"));
+        let editor = active_editor(&workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("x", window, cx))
+            })
+            .expect("window");
+        assert!(
+            buffer.read_with(cx, |buffer, _| buffer.is_dirty()),
+            "editable again"
+        );
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        save(&project, &buffer, cx).await;
+        // Written back in Windows-1252, the typed character wherever the caret was.
+        let mut disk = std::fs::read(&path).expect("read");
+        let typed = disk
+            .iter()
+            .position(|&byte| byte == b'x')
+            .expect("the typed x");
+        disk.remove(typed);
+        assert!(disk == bytes, "the file's own bytes, plus the x");
     }
 
     /// Save As onto a file another tab has open is refused and shows that tab

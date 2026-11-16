@@ -277,7 +277,9 @@ every editor of the document read-only from the command until its reload ends. T
   when Rust text cannot hold its bytes or when re-encoding the decoded text would not give back the
   same bytes (`npp_core::doc::Loaded::lossless`), shows the reason in the status bar, and refuses
   its save; it is never rewritten silently. Choosing a character set from the Encoding menu reloads
-  it in that code page (ENC-RELOAD-1). Test: `lossy_and_undecodable_files_open_read_only`.
+  it in that code page (ENC-RELOAD-1; `NppCommands.cpp:3192-3198`), even when no format could be
+  read at all, and the document is editable again if that reading holds. Tests:
+  `lossy_and_undecodable_files_open_read_only`, `character_set_recovers_an_undecodable_file`.
 - ENC-EX-8 — undoing an EOL conversion also restores the EOL mode. In Notepad++ the undo restores
   the breaks' bytes but `setEolFormat` is not undone, so the status bar keeps the new EOL and Enter
   inserts it. Tessera's conversion is one transaction (a character of the loaded text replaced by
