@@ -30,6 +30,14 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
     "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
     "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+    "IDM_EDIT_TRIMTRAILING",
+    "IDM_EDIT_TRIMLINEHEAD",
+    "IDM_EDIT_TRIM_BOTH",
+    "IDM_EDIT_EOL2WS",
+    "IDM_EDIT_TRIMALL",
+    "IDM_EDIT_TAB2SW",
+    "IDM_EDIT_SW2TAB_ALL",
+    "IDM_EDIT_SW2TAB_LEADING",
 ];
 
 pub(crate) fn run(
@@ -207,8 +215,235 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES" => remove_consecutive_duplicates(doc),
         "IDM_EDIT_REMOVEEMPTYLINES" => remove_empty_lines(doc, false),
         "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK" => remove_empty_lines(doc, true),
+        "IDM_EDIT_TRIMTRAILING" => trim(doc, Trim::Tail),
+        "IDM_EDIT_TRIMLINEHEAD" => trim(doc, Trim::Head),
+        "IDM_EDIT_TRIM_BOTH" => trim(doc, Trim::Both),
+        "IDM_EDIT_EOL2WS" => eol_to_space(doc),
+        "IDM_EDIT_TRIMALL" => trim_all(doc),
+        "IDM_EDIT_TAB2SW" => convert_blanks(doc, Blanks::TabsToSpaces),
+        "IDM_EDIT_SW2TAB_ALL" => convert_blanks(doc, Blanks::SpacesToTabs),
+        "IDM_EDIT_SW2TAB_LEADING" => convert_blanks(doc, Blanks::LeadingSpacesToTabs),
         _ => sort(name, doc),
     }
+}
+
+#[derive(Clone, Copy)]
+enum Trim {
+    Head,
+    Tail,
+    Both,
+}
+
+impl Trim {
+    /// `^[\t ]+`, `[\t ]+$` or both, replaced by nothing (Notepad_plus.cpp:1713).
+    fn apply(self, line: &str) -> &str {
+        let blank: &[char] = &[' ', '\t'];
+        match self {
+            Trim::Head => line.trim_start_matches(blank),
+            Trim::Tail => line.trim_end_matches(blank),
+            Trim::Both => line.trim_matches(blank),
+        }
+    }
+}
+
+/// The scope of `doTrim` and `wsTabConvert` (Notepad_plus.cpp:1713, 1428): every line with a
+/// caret; otherwise the selection widened to whole lines, a last line selected only at its start
+/// left out. Returns the lines and, for a selection, the widened (start, end) offsets.
+fn blank_scope(doc: &Doc) -> (usize, usize, Option<(usize, usize)>) {
+    let (anchor, caret) = doc.main();
+    if anchor == caret {
+        return (0, doc.last_line(), None);
+    }
+    let (start, end) = doc.main_range();
+    let (first, end_line) = (doc.line_of(start), doc.line_of(end));
+    let at_line_start = end == doc.start(end_line);
+    let last = if at_line_start && end_line > first {
+        end_line - 1
+    } else {
+        end_line
+    };
+    let end = if at_line_start {
+        end
+    } else {
+        doc.end(end_line)
+    };
+    (first, last, Some((doc.start(first), end)))
+}
+
+/// One edit per line of `first..=last` that `f` changes.
+fn edit_lines(
+    doc: &Doc,
+    first: usize,
+    last: usize,
+    f: impl Fn(&str) -> String,
+) -> Vec<(Range<usize>, String)> {
+    (first..=last)
+        .filter_map(|line| {
+            let text = doc.line(line);
+            let new = f(text);
+            (new != text).then(|| (doc.start(line)..doc.end(line), new))
+        })
+        .collect()
+}
+
+/// IDM_EDIT_TRIMTRAILING, IDM_EDIT_TRIMLINEHEAD, IDM_EDIT_TRIM_BOTH (NppCommands.cpp:2221–2249):
+/// a selection is widened to its lines and stays over them.
+fn trim(doc: &Doc, part: Trim) -> Option<Change> {
+    let (first, last, widened) = blank_scope(doc);
+    let edits = edit_lines(doc, first, last, |line| part.apply(line).to_string());
+    if edits.is_empty() {
+        return None;
+    }
+    let sels = widened.map(|(start, end)| vec![(map_pos(&edits, start), map_pos(&edits, end))]);
+    Some(Change { edits, sels })
+}
+
+/// `Notepad_plus::eol2ws` (Notepad_plus.cpp:1769): `SCI_LINESJOIN` over the selection as it is,
+/// or over the whole document with a caret.
+fn eol_to_space(doc: &Doc) -> Option<Change> {
+    let (anchor, caret) = doc.main();
+    let (start, end) = if anchor == caret {
+        (0, doc.text.len())
+    } else {
+        doc.main_range()
+    };
+    let region = &doc.text[start..end];
+    let joined = lines_join(region, doc.text[..start].chars().next_back());
+    (joined != region).then(|| Change {
+        edits: vec![(start..end, joined)],
+        sels: None,
+    })
+}
+
+/// IDM_EDIT_TRIMALL (NppCommands.cpp:2257): Trim Leading and Trailing Space, then EOL to Space
+/// over the lines the trim left selected (or the whole document).
+fn trim_all(doc: &Doc) -> Option<Change> {
+    let (_, _, widened) = blank_scope(doc);
+    let (start, end) = widened.unwrap_or((0, doc.text.len()));
+    let region = &doc.text[start..end];
+    let trimmed = region
+        .split('\n')
+        .map(|line| Trim::Both.apply(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let joined = lines_join(&trimmed, doc.text[..start].chars().next_back());
+    (joined != region).then(|| Change {
+        edits: vec![(start..end, joined)],
+        sels: None,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Blanks {
+    TabsToSpaces,
+    SpacesToTabs,
+    LeadingSpacesToTabs,
+}
+
+/// `Notepad_plus::wsTabConvert` (Notepad_plus.cpp:1428), line by line; a selection is put back
+/// over its widened lines when something changed.
+fn convert_blanks(doc: &Doc, way: Blanks) -> Option<Change> {
+    let (first, last, widened) = blank_scope(doc);
+    let edits = edit_lines(doc, first, last, |line| match way {
+        Blanks::TabsToSpaces => tabs_to_spaces(line, doc.tab),
+        _ => spaces_to_tabs(line, doc.tab, way == Blanks::LeadingSpacesToTabs),
+    });
+    if edits.is_empty() {
+        return None;
+    }
+    let sels = widened.map(|(start, end)| vec![(map_pos(&edits, start), map_pos(&edits, end))]);
+    Some(Change { edits, sels })
+}
+
+/// The `tab2Space` case of `wsTabConvert` (Notepad_plus.cpp:1531): each tab becomes the spaces
+/// to the next tab stop.
+fn tabs_to_spaces(line: &str, tab: usize) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut column = 0;
+    for c in line.chars() {
+        if c == '\t' {
+            let spaces = tab - column % tab;
+            out.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            out.push(c);
+            column += 1;
+        }
+    }
+    out
+}
+
+/// The `space2TabAll` and `space2TabLeading` cases of `wsTabConvert` (Notepad_plus.cpp:1566),
+/// ported statement for statement: a run of spaces reaching a tab stop becomes a tab, a single
+/// space only when a blank follows it, and spaces before a tab are absorbed by it.
+fn spaces_to_tabs(line: &str, tab: usize, only_leading: bool) -> String {
+    let source: Vec<char> = line.chars().collect();
+    let at = |i: usize| source.get(i).copied().unwrap_or('\0');
+    let mut out = String::with_capacity(line.len());
+    let (mut column, mut tab_stop) = (0usize, tab - 1);
+    let (mut counter, mut next_char, mut non_space_found) = (0usize, false, false);
+    let mut i = 0;
+    while i < source.len() {
+        if !non_space_found {
+            while at(i + counter) == ' ' {
+                if column + counter == tab_stop {
+                    tab_stop += tab;
+                    if counter >= 1 {
+                        out.push('\t');
+                        i += counter;
+                        column += counter + 1;
+                        counter = 0;
+                        next_char = true;
+                        break;
+                    } else if at(i + 1) == ' ' || at(i + 1) == '\t' {
+                        out.push('\t');
+                        i += 1;
+                        column += 1;
+                        counter = 0;
+                    } else {
+                        out.push(source[i]);
+                        column += 1;
+                        counter = 0;
+                        next_char = true;
+                        break;
+                    }
+                } else {
+                    counter += 1;
+                }
+            }
+            if next_char {
+                next_char = false;
+                i += 1;
+                continue;
+            }
+            if at(i) == ' ' && at(i + counter) == '\t' {
+                out.push('\t');
+                i += counter;
+                column = tab_stop + 1;
+                tab_stop += tab;
+                counter = 0;
+                i += 1;
+                continue;
+            }
+        }
+        if only_leading && !non_space_found {
+            non_space_found = true;
+        }
+        let c = source[i];
+        out.push(c);
+        counter = 0;
+        if c == '\t' {
+            column = tab_stop + 1;
+            tab_stop += tab;
+        } else {
+            column += 1;
+            if column % tab == 0 {
+                tab_stop += tab;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// The lines Notepad++'s sort and Remove Duplicate Lines act on (NppCommands.cpp:950,
@@ -790,6 +1025,40 @@ mod tests {
         ("IDM_EDIT_INS_TAB", "«a\n\nbˇ»", "«    a\n\n    bˇ»"),
         ("IDM_EDIT_INS_TAB", "«a\nˇ»b", "«    a\nˇ»b"),
     ];
+
+    /// Blank operations (NppCommands.cpp:2221–2278); with a caret the whole document, with a
+    /// selection its lines, the selection widened over them.
+    const BLANK_CASES: &[(&str, &str, &str)] = &[
+        ("IDM_EDIT_TRIMTRAILING", "a  \nb\t\n c ˇ", "a\nb\n c"),
+        (
+            "IDM_EDIT_TRIMTRAILING",
+            "x  \n«a  \nbˇ» \nc  ",
+            "x  \n«a\nbˇ»\nc  ",
+        ),
+        ("IDM_EDIT_TRIMLINEHEAD", "  aˇ\n\t b ", "a\nb "),
+        ("IDM_EDIT_TRIM_BOTH", " a ˇ\n\tb\t", "a\nb"),
+        // SCI_LINESJOIN: an empty line adds no second space.
+        ("IDM_EDIT_EOL2WS", "aˇ\nb\n\nc", "a b c"),
+        ("IDM_EDIT_EOL2WS", "x\n«a\nbˇ»\ny", "x\na b\ny"),
+        ("IDM_EDIT_TRIMALL", " a \n b ˇ", "a b"),
+        // Tab stops every 4 columns, Zed's default tab size.
+        ("IDM_EDIT_TAB2SW", "a\tb\n\tcˇ", "a   b\n    c"),
+        (
+            "IDM_EDIT_TAB2SW",
+            "x\n«\ta\n\tbˇ»\n\ty",
+            "x\n«    a\n    bˇ»\n\ty",
+        ),
+        ("IDM_EDIT_SW2TAB_ALL", "a       bˇ", "a\t\tb"),
+        // A single space reaching a tab stop stays a space when no blank follows it.
+        ("IDM_EDIT_SW2TAB_ALL", "abc dˇ", "abc d"),
+        ("IDM_EDIT_SW2TAB_LEADING", "        aˇ  b", "\t\ta  b"),
+        ("IDM_EDIT_SW2TAB_LEADING", "a       bˇ", "a       b"),
+    ];
+
+    #[gpui::test]
+    async fn blank_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
+        check(BLANK_CASES, cx).await;
+    }
 
     #[gpui::test]
     async fn line_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
