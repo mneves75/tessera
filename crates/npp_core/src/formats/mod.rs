@@ -30,6 +30,10 @@ pub enum FormatError {
     TooManyAttributes,
     /// There is no `<NotepadPlus>` root element (`NppXml::firstChildElement(doc, "NotepadPlus")`).
     WrongRoot,
+    /// A character reference names a surrogate or a value above U+10FFFF, which no Rust string
+    /// holds; the byte offset of its `&` is attached (Tessera deviation: pugixml encodes the raw
+    /// value, `pugixml.cpp:2595-2602`, `:1561-1602`).
+    InvalidCharacterReference(usize),
 }
 
 impl fmt::Display for FormatError {
@@ -41,6 +45,12 @@ impl fmt::Display for FormatError {
             Self::TooDeep => f.write_str("elements nest too deeply"),
             Self::TooManyAttributes => f.write_str("too many attributes"),
             Self::WrongRoot => f.write_str("no <NotepadPlus> root element"),
+            Self::InvalidCharacterReference(at) => {
+                write!(
+                    f,
+                    "character reference at byte {at} names no Unicode scalar value"
+                )
+            }
         }
     }
 }

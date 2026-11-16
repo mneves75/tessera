@@ -1085,6 +1085,29 @@ fn unterminated_tags_are_bounded_too() {
     );
 }
 
+/// A reference to a surrogate or past U+10FFFF is refused with its position: roxmltree would
+/// turn it into U+FFFD (`tokenizer.rs:988-995`) and pugixml writes the raw value
+/// (`pugixml.cpp:2595-2602`), which a Rust string cannot hold.
+#[test]
+fn invalid_character_references_are_refused() {
+    for reference in ["&#xD800;", "&#55296;", "&#x110000;", "&#1114112;"] {
+        let in_attribute = format!("<NotepadPlus a=\"x{reference}\"/>");
+        assert_eq!(
+            StylersFile::parse(in_attribute.as_bytes()).err(),
+            Some(FormatError::InvalidCharacterReference(17)),
+            "{in_attribute}"
+        );
+        let in_text = format!("<NotepadPlus><x>ab{reference}</x></NotepadPlus>");
+        assert_eq!(
+            StylersFile::parse(in_text.as_bytes()).err(),
+            Some(FormatError::InvalidCharacterReference(18)),
+            "{in_text}"
+        );
+    }
+    // The largest scalar value below the surrogates and the last one are fine.
+    assert!(StylersFile::parse(b"<NotepadPlus a=\"&#xD7FF;&#x10FFFF;\"/>").is_ok());
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

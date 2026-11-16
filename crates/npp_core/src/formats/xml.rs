@@ -101,7 +101,7 @@ impl Tree {
             let kind = match node.node_type() {
                 roxmltree::NodeType::Root | roxmltree::NodeType::PI => continue,
                 roxmltree::NodeType::Element => {
-                    let (name, attributes) = start_tag(text, node.range().start);
+                    let (name, attributes) = start_tag(text, node.range().start)?;
                     Kind::Element { name, attributes }
                 }
                 roxmltree::NodeType::Text => {
@@ -109,7 +109,7 @@ impl Tree {
                     let parent = node
                         .parent()
                         .and_then(|p| elements.get(p.id().get_usize()).copied().flatten());
-                    for kind in text_run(text, node.range().start) {
+                    for kind in text_run(text, node.range().start)? {
                         let index = tree.push(kind);
                         match parent {
                             Some(parent) => tree.nodes[parent].children.push(index),
@@ -427,7 +427,7 @@ fn prescan(text: &[u8]) -> Result<(), FormatError> {
 /// names literally and `xmlns` declarations as attributes (`pugixml.cpp:4196-4215`,
 /// `:4229-4232`), where roxmltree resolves prefixes and drops declarations. roxmltree has already
 /// checked the tag, so it is well-formed.
-fn start_tag(text: &str, at: usize) -> (String, Vec<(String, String)>) {
+fn start_tag(text: &str, at: usize) -> Result<(String, Vec<(String, String)>), FormatError> {
     let bytes = text.as_bytes();
     let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let name_end = |from: usize| {
@@ -457,16 +457,17 @@ fn start_tag(text: &str, at: usize) -> (String, Vec<(String, String)>) {
         let close = text[i + 1..]
             .find(char::from(quote))
             .map_or(text.len(), |n| i + 1 + n);
-        attributes.push((attribute, attribute_value(&text[i + 1..close])));
+        attributes.push((attribute, attribute_value(&text[i + 1..close], i + 1)?));
         i = close + 1;
     }
-    (name, attributes)
+    Ok((name, attributes))
 }
 
 /// An attribute's raw text as pugixml's `strconv_attribute` reads it with `parse_escapes |
 /// parse_wconv_attribute | parse_eol`: CR LF, CR, LF and tab become one space each, and
-/// references are decoded after that, so `&#10;` stays a line feed.
-fn attribute_value(raw: &str) -> String {
+/// references are decoded after that, so `&#10;` stays a line feed. `at` is the offset of `raw` in
+/// the file.
+fn attribute_value(raw: &str, at: usize) -> Result<String, FormatError> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
@@ -479,19 +480,19 @@ fn attribute_value(raw: &str) -> String {
                 out.push(' ');
                 rest = &rest[1..];
             }
-            '&' => rest = reference(rest, &mut out),
+            '&' => rest = reference(rest, &mut out, at + raw.len() - rest.len())?,
             c => {
                 out.push(c);
                 rest = &rest[c.len_utf8()..];
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Character data between tags with `parse_escapes | parse_eol` (`strconv_pcdata`): CR LF and
-/// CR become LF, references are decoded.
-fn pcdata_value(raw: &str) -> String {
+/// CR become LF, references are decoded. `at` is the offset of `raw` in the file.
+fn pcdata_value(raw: &str, at: usize) -> Result<String, FormatError> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
@@ -500,21 +501,21 @@ fn pcdata_value(raw: &str) -> String {
                 out.push('\n');
                 rest = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
             }
-            '&' => rest = reference(rest, &mut out),
+            '&' => rest = reference(rest, &mut out, at + raw.len() - rest.len())?,
             c => {
                 out.push(c);
                 rest = &rest[c.len_utf8()..];
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The run of character data and CDATA sections starting at `at`, which roxmltree reports as one
 /// merged text node, split as pugixml's parser splits it: a CDATA section is a node of its own
 /// (EOL-normalized, `strconv_cdata`), and character data between sections is a text node unless
 /// its raw text is only spaces, tabs, CR and LF (no `parse_ws_pcdata`).
-fn text_run(text: &str, mut at: usize) -> Vec<Kind> {
+fn text_run(text: &str, mut at: usize) -> Result<Vec<Kind>, FormatError> {
     const OPEN: &str = "<![CDATA[";
     let mut kinds = Vec::new();
     while at < text.len() {
@@ -534,21 +535,25 @@ fn text_run(text: &str, mut at: usize) -> Vec<Kind> {
                 .bytes()
                 .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
             {
-                kinds.push(Kind::Text(pcdata_value(raw)));
+                kinds.push(Kind::Text(pcdata_value(raw, at)?));
             }
             at += end;
         }
     }
-    kinds
+    Ok(kinds)
 }
 
-/// Decodes the reference at the start of `rest` into `out` and returns what follows it. Without a
-/// DTD (refused before parsing) roxmltree accepts only the five predefined entities and
-/// character references, so nothing else reaches here.
-fn reference<'a>(rest: &'a str, out: &mut String) -> &'a str {
+/// Decodes the reference at the start of `rest`, the `&` at byte `at` of the file, into `out`
+/// and returns what follows it. Without a DTD (refused before parsing) roxmltree accepts only the
+/// five predefined entities and character references, so nothing else reaches here.
+///
+/// A character reference to a surrogate or past U+10FFFF is refused: roxmltree would hand over
+/// U+FFFD (`tokenizer.rs:988-995`), and pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
+/// `:1561-1602`), which a Rust string cannot hold (Tessera deviation).
+fn reference<'a>(rest: &'a str, out: &mut String, at: usize) -> Result<&'a str, FormatError> {
     let Some(end) = rest.find(';') else {
         out.push('&');
-        return &rest[1..];
+        return Ok(&rest[1..]);
     };
     let body = &rest[1..end];
     let decoded = match body {
@@ -557,14 +562,18 @@ fn reference<'a>(rest: &'a str, out: &mut String) -> &'a str {
         "amp" => Some('&'),
         "quot" => Some('"'),
         "apos" => Some('\''),
-        _ => body
+        _ => match body
             .strip_prefix("#x")
             .map(|hex| u32::from_str_radix(hex, 16))
             .or_else(|| body.strip_prefix('#').map(str::parse::<u32>))
-            .and_then(Result::ok)
-            .and_then(char::from_u32),
+        {
+            Some(Ok(value)) => {
+                Some(char::from_u32(value).ok_or(FormatError::InvalidCharacterReference(at))?)
+            }
+            _ => None,
+        },
     };
-    match decoded {
+    Ok(match decoded {
         Some(c) => {
             out.push(c);
             &rest[end + 1..]
@@ -573,7 +582,7 @@ fn reference<'a>(rest: &'a str, out: &mut String) -> &'a str {
             out.push('&');
             &rest[1..]
         }
-    }
+    })
 }
 
 /// The attributes of `<?xml …?>`, read from the text itself because roxmltree does not keep the

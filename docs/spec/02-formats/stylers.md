@@ -143,6 +143,12 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   at most 8 and 13,327), with more than a million nodes, not UTF-8, with a DTD or an
   undeclared entity, or with more than one root element is a typed error where pugixml would
   read it. A CDATA section is a child of its own, as in pugixml, so only text before it supplies keywords. These apply to `langs.xml` too.
+- STYLE-READ-5 (Tessera deviation, data safety). A character reference to a surrogate or past
+  U+10FFFF (`&#xD800;`, `&#1114112;`) is refused as `FormatError::InvalidCharacterReference` with
+  the byte offset of its `&`. pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
+  `:1561-1602`), which no Rust string holds, and roxmltree would substitute U+FFFD
+  (`tokenizer.rs:988-995`), which a save would write back as a different character. Applies to
+  `langs.xml` too.
 
 ## macOS adaptation
 
