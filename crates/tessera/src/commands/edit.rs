@@ -46,6 +46,12 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
     "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
     "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+    "IDM_EDIT_SORTLINES_INTEGER_ASCENDING",
+    "IDM_EDIT_SORTLINES_INTEGER_DESCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING",
     "IDM_EDIT_TRIMTRAILING",
     "IDM_EDIT_TRIMLINEHEAD",
     "IDM_EDIT_TRIM_BOTH",
@@ -132,6 +138,22 @@ pub(crate) fn run(
             crate::menus::refresh(cx);
             change
         }
+        name if name.starts_with("IDM_EDIT_SORTLINES_DECIMAL") => match sort(name, &doc, 0) {
+            Ok(change) => change,
+            Err(line) => {
+                // NppCommands.cpp:1044-1055: the line, one-based in the document; nothing changes.
+                let detail = format!("Unable to perform numeric sorting due to line {line}.");
+                let answer = window.prompt(
+                    gpui::PromptLevel::Info,
+                    "Sorting Error",
+                    Some(&detail),
+                    &["OK"],
+                    cx,
+                );
+                cx.background_executor().spawn(answer).detach();
+                return;
+            }
+        },
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
@@ -805,7 +827,7 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
         "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
         // Notepad++ seeds Sort Randomly with the time (Sorters.h:651); Tessera with random bits.
-        _ => sort(name, doc, random_bits()()),
+        _ => sort(name, doc, random_bits()()).ok().flatten(),
     }
 }
 
@@ -1455,7 +1477,9 @@ fn rewrite_lines(
 
 /// NppCommands.cpp:936–1064: the sorts that need no number parsing or collation, through
 /// `npp_core::sort` (docs/spec/03-editing.md, EDIT-SORT-1). `seed` drives Sort Randomly.
-fn sort(name: &str, doc: &Doc, seed: u64) -> Option<Change> {
+/// Sort Lines; a decimal sort that cannot read a key gives the line it stopped at, one-based in
+/// the document (`NppCommands.cpp:1044-1055`), and changes nothing.
+fn sort(name: &str, doc: &Doc, seed: u64) -> Result<Option<Change>, usize> {
     use npp_core::sort::{Columns, SortKind, sort_order};
     let (kind, descending) = match name {
         "IDM_EDIT_SORTLINES_REVERSE_ORDER" => (SortKind::Reverse, false),
@@ -1470,30 +1494,47 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Option<Change> {
         }
         "IDM_EDIT_SORTLINES_LENGTH_ASCENDING" => (SortKind::Length, false),
         "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => (SortKind::Length, true),
-        _ => return None,
+        "IDM_EDIT_SORTLINES_INTEGER_ASCENDING" => (SortKind::Integer, false),
+        "IDM_EDIT_SORTLINES_INTEGER_DESCENDING" => (SortKind::Integer, true),
+        "IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING" => (SortKind::DecimalComma, false),
+        "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING" => (SortKind::DecimalComma, true),
+        "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING" => (SortKind::DecimalDot, false),
+        "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING" => (SortKind::DecimalDot, true),
+        _ => return Ok(None),
     };
     // Several selections sort only as a rectangle or thin selection, by its columns, and leave
     // the selections where the edit puts them (NppCommands.cpp:956-970, 1059).
-    let (first, last, selected, columns) = if doc.sels.len() > 1 {
-        let (first, last, columns) = rectangle(doc)?;
-        (first, last, false, columns)
+    let scope = if doc.sels.len() > 1 {
+        rectangle(doc).map(|(first, last, columns)| (first, last, false, columns))
     } else {
-        let (first, last, selected) = sort_scope(doc)?;
-        (first, last, selected, Columns::default())
+        sort_scope(doc).map(|(first, last, selected)| (first, last, selected, Columns::default()))
     };
+    let Some((first, last, selected, columns)) = scope else {
+        return Ok(None);
+    };
+    let mut failed = None;
     let edit = rewrite_lines(doc, first, last, |lines| {
-        // Only the decimal sorters can fail, and none of these is one.
-        if let Ok(order) = sort_order(lines, kind, descending, columns) {
-            let sorted: Vec<&str> = order.into_iter().map(|index| lines[index]).collect();
-            *lines = sorted;
+        // Only the decimal sorters can fail; a failure leaves the lines as they are.
+        match sort_order(lines, kind, descending, columns) {
+            Ok(order) => {
+                let sorted: Vec<&str> = order.into_iter().map(|index| lines[index]).collect();
+                *lines = sorted;
+            }
+            Err(npp_core::sort::NotANumber(index)) => failed = Some(first + index + 1),
         }
-    })?;
+    });
+    if let Some(line) = failed {
+        return Err(line);
+    }
+    let Some(edit) = edit else {
+        return Ok(None);
+    };
     // A sort keeps the line count; Notepad++ reselects the sorted lines (NppCommands.cpp:1056).
     let sels = selected.then(|| (doc.start(first), doc.end(last)));
-    Some(Change {
+    Ok(Some(Change {
         edits: vec![edit],
         sels: sels.map(|sel| vec![sel]),
-    })
+    }))
 }
 
 /// Several selections read as Notepad++'s rectangular or thin selection: its lines and the key
@@ -2366,6 +2407,44 @@ mod tests {
             "ccc\nbb\na",
         ),
         ("IDM_EDIT_SORTLINES_REVERSE_ORDER", "aˇ\nb\nc", "c\nb\na"),
+        // IntegerSorter (Sorters.h:156-500): digit runs as numbers, negatives first.
+        (
+            "IDM_EDIT_SORTLINES_INTEGER_ASCENDING",
+            "10ˇ\n9\n-1",
+            "-1\n9\n10",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_INTEGER_DESCENDING",
+            "9ˇ\n10\n-1",
+            "10\n9\n-1",
+        ),
+        // DecimalDotSorter and DecimalCommaSorter (Sorters.h:603-633).
+        (
+            "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
+            "1.5ˇ\n1.25\n0.5",
+            "0.5\n1.25\n1.5",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING",
+            "1.25ˇ\n1.5\n0.5",
+            "1.5\n1.25\n0.5",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING",
+            "1,5ˇ\n1,25\n0,5",
+            "0,5\n1,25\n1,5",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING",
+            "1,25ˇ\n1,5\n0,5",
+            "1,5\n1,25\n0,5",
+        ),
+        // A key that does not parse stops the sort and changes nothing (NppCommands.cpp:1044).
+        (
+            "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
+            "2ˇ\n1\n-",
+            "2\n1\n-",
+        ),
         // removeAnyDuplicateLines: later repeats go; the trailing empty line is a line.
         ("IDM_EDIT_REMOVE_ANY_DUP_LINES", "aˇ\nb\na\nb\nc", "a\nb\nc"),
         ("IDM_EDIT_REMOVE_ANY_DUP_LINES", "aˇ\n\na\n", "a\n"),
@@ -3182,6 +3261,21 @@ mod tests {
     #[gpui::test]
     async fn blank_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
         check(BLANK_CASES, cx).await;
+    }
+
+    /// A decimal sort that meets a key it cannot read says which line, one-based in the document,
+    /// as "Sorting Error" (NppCommands.cpp:1044-1055).
+    #[gpui::test]
+    async fn a_failed_numeric_sort_names_the_line(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "x\n«2\n1\n-ˇ»", cx);
+        send("IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING", &workspace, cx);
+        cx.run_until_parked();
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        assert_eq!(message, "Sorting Error");
+        assert_eq!(detail, "Unable to perform numeric sorting due to line 4.");
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "x\n2\n1\n-");
     }
 
     #[gpui::test]

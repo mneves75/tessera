@@ -339,7 +339,9 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   last descending; a key that does not parse, or sets `ERANGE` (overflow, underflow, and a
   subnormal result under UCRT: that boundary is unverified without a Windows run), stops the sort with "Unable to perform
   numeric sorting due to line N" and changes nothing (`Sorters.h:505-633`, `Common.cpp:899-932`,
-  `NppCommands.cpp:1044-1055`).
+  `NppCommands.cpp:1044-1055`). Tessera shows it as "Sorting Error" with the line counted from 1 in
+  the document (test `a_failed_numeric_sort_names_the_line`); the integer and decimal fixtures are
+  in `LINE_CASES`.
 - **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
   a shuffle of the lines from one seed: Notepad++'s sequence is the C++ library's.
 - **In locale order**: Windows `LCMapStringEx` sort keys with ignore-case and digits-as-numbers on,
