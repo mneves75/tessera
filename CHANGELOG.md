@@ -37,7 +37,8 @@ still builds and tests.
   it cannot turn language servers or whitespace rewriting back on.
 - Quit and window close ask about every unsaved document, including Quit from the Dock and
   AppleScript `quit`. Save All saves every document it can and names each one it could not;
-  Save in the quit question names a file it could not save.
+  Save in the quit question names a file it could not save, and stops there, as Notepad++'s
+  close-all does. A save refused by a folder that takes no temporary file names the document.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
   Zed's git integration and edit predictions are off. Zed still reads an enclosing git
   repository locally ([ADR 0011](docs/adr/0011-rust-on-zed.md)).
