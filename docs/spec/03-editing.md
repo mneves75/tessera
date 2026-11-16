@@ -368,6 +368,14 @@ and `sql.xml`.
   - A keyword with a name is listed with a function or keyword icon (`func="yes"`). The list is
     sorted together with the icon suffix `\x1E1000`/`\x1E1001`. With `ignoreCase` the sort
     compares the upper case of signed chars (`:288-305`); without it, it compares unsigned bytes.
+- **Reading** (`NppXml.h:39-41`): Notepad++ uses pugixml, and Tessera uses roxmltree.
+  - The encoding is guessed as pugixml guesses it (`pugixml.cpp:2064-2117`).
+  - roxmltree is stricter. pugixml keeps an undefined entity or a bare `&` as text, skips a DTD
+    and its entities, and takes text after the root element. roxmltree refuses all of these, so
+    Tessera skips such a file where Notepad++ uses it.
+  - None of the 34 shipped files does any of this; `every_shipped_file_reads` parses each one.
+  - Tessera also refuses a file over 16 MiB or nested more than 64 elements deep
+    (`api::MAX_FILE_BYTES`, `api::MAX_DEPTH`). Notepad++ has no such limits.
 - **List** (`showAutoComplete`, `getWordArray`, `:308-457`, `:469-532`): the word is the run of
   word characters before the caret.
   - Function completion with brief mode off shows every keyword while that word is shorter than

@@ -95,10 +95,23 @@ impl Completion {
     }
 }
 
+/// Tessera's resource limits, which Notepad++ does not have: the largest file read (the largest
+/// shipped one, autoit.xml, is 0.7 MiB) and the deepest element nesting (shipped files nest 5).
+pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DEPTH: usize = 64;
+
 /// Parses an `autoCompletion` file. `None` is a file Notepad++ does not use: unreadable XML,
-/// or no `NotepadPlus/AutoComplete/KeyWord` (`AutoCompletion.cpp:1119-1139`).
+/// or no `NotepadPlus/AutoComplete/KeyWord` (`AutoCompletion.cpp:1119-1139`). Tessera also
+/// refuses one over [`MAX_FILE_BYTES`] or nested deeper than [`MAX_DEPTH`].
 pub fn parse(bytes: &[u8]) -> Option<Api> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return None;
+    }
     let text = decode(bytes);
+    // roxmltree recurses with the nesting, so the depth is checked before it parses.
+    if nesting(&text)? > MAX_DEPTH {
+        return None;
+    }
     let doc = roxmltree::Document::parse(&text).ok()?;
     let auto = child(child(doc.root(), "NotepadPlus")?, "AutoComplete")?;
     child(auto, "KeyWord")?;
@@ -178,6 +191,54 @@ pub fn parse(bytes: &[u8]) -> Option<Api> {
     }
     sort(&mut api.sorted, api.ignore_case);
     Some(api)
+}
+
+/// The deepest element nesting of `text`, skipping comments, CDATA, processing instructions,
+/// declarations and quoted attribute values. `None` when one of them is left open.
+fn nesting(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let (mut depth, mut deepest, mut i) = (0_usize, 0_usize, 0);
+    let skip_to = |from: usize, end: &[u8]| -> Option<usize> {
+        let at = bytes[from..].windows(end.len()).position(|w| w == end)?;
+        Some(from + at + end.len())
+    };
+    while let Some(at) = bytes[i..].iter().position(|&b| b == b'<') {
+        i += at;
+        let rest = &bytes[i..];
+        if rest.starts_with(b"<!--") {
+            i = skip_to(i + 4, b"-->")?;
+        } else if rest.starts_with(b"<![CDATA[") {
+            i = skip_to(i + 9, b"]]>")?;
+        } else if rest.starts_with(b"<?") {
+            i = skip_to(i + 2, b"?>")?;
+        } else if rest.starts_with(b"<!") {
+            i = skip_to(i + 2, b">")?;
+        } else {
+            let closing = rest.get(1) == Some(&b'/');
+            let mut j = i + 1;
+            let mut quote = None;
+            while j < bytes.len() {
+                match (quote, bytes[j]) {
+                    (Some(q), b) if b == q => quote = None,
+                    (None, b'"' | b'\'') => quote = Some(bytes[j]),
+                    (None, b'>') => break,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if j == bytes.len() {
+                return None;
+            }
+            if closing {
+                depth = depth.saturating_sub(1);
+            } else if bytes[j - 1] != b'/' {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            i = j + 1;
+        }
+    }
+    Some(deepest)
 }
 
 /// pugixml's `first_child_element(name)`.

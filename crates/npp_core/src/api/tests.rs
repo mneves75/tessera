@@ -186,6 +186,75 @@ fn encodings_without_a_bom() {
 }
 
 #[test]
+fn every_shipped_file_reads() {
+    // The 34 files of PowerEditor/installer/APIs at v8.9.9, copied unchanged. Each one must parse
+    // and keep every KeyWord element outside a comment.
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/autoCompletion");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fixtures")
+        .map(|e| e.expect("entry").path())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 34);
+    for path in files {
+        let bytes = std::fs::read(&path).expect("read");
+        let text = String::from_utf8_lossy(&bytes);
+        let mut outside = String::new();
+        let mut rest = &*text;
+        while let Some(at) = rest.find("<!--") {
+            outside.push_str(&rest[..at]);
+            rest = rest[at..].split_once("-->").map_or("", |(_, after)| after);
+        }
+        outside.push_str(rest);
+        let expected = outside.matches("<KeyWord ").count() + outside.matches("<KeyWord/>").count();
+        let api = parse(&bytes).unwrap_or_else(|| panic!("{} does not parse", path.display()));
+        assert_eq!(api.keywords.len(), expected, "{}", path.display());
+    }
+}
+
+#[test]
+fn size_and_depth_limits() {
+    let wrap = |inner: &str| {
+        format!(
+            "<NotepadPlus><AutoComplete><KeyWord name=\"a\" />{inner}</AutoComplete></NotepadPlus>"
+        )
+    };
+    // MAX_FILE_BYTES, padded with spaces.
+    let base = wrap("");
+    let fill = |extra: usize| format!("{base}{}", " ".repeat(MAX_FILE_BYTES - base.len() + extra));
+    assert!(parse(fill(0).as_bytes()).is_some());
+    assert!(parse(fill(1).as_bytes()).is_none());
+    // MAX_DEPTH elements deep counting NotepadPlus, AutoComplete and the outer KeyWord.
+    let nest = |depth: usize| {
+        let n = depth - 3;
+        wrap(&format!(
+            "<KeyWord name=\"b\">{}{}</KeyWord>",
+            "<x>".repeat(n),
+            "</x>".repeat(n)
+        ))
+    };
+    assert!(parse(nest(MAX_DEPTH).as_bytes()).is_some());
+    assert!(parse(nest(MAX_DEPTH + 1).as_bytes()).is_none());
+    // Known gap (EDIT-AC-1): files pugixml reads and roxmltree refuses.
+    for inner in [r#"<KeyWord name="&nbsp;" />"#, r#"<KeyWord name="a&b" />"#] {
+        assert!(parse(wrap(inner).as_bytes()).is_none(), "{inner}");
+    }
+    assert!(parse(format!("{} trailing", wrap("")).as_bytes()).is_none());
+    assert!(parse(format!("<!DOCTYPE x [<!ENTITY e \"v\">]>{}", wrap("")).as_bytes()).is_none());
+    // Comments, CDATA, processing instructions and quoted ">" do not nest.
+    assert_eq!(
+        nesting(r#"<a x="<b>" y='>'><!-- <c> --><![CDATA[<d>]]><?pi <e>?><f/></a>"#),
+        Some(1)
+    );
+    assert_eq!(nesting("<a><!-- open"), None);
+    // Far deeper fails fast and without exhausting the stack.
+    let started = Instant::now();
+    assert!(parse(nest(200_000).as_bytes()).is_none());
+    assert!(started.elapsed().as_secs_f64() < 2.0);
+}
+
+#[test]
 fn unusable_files() {
     // pugixml fails on an empty or malformed file, and setLanguage needs a first KeyWord.
     for file in [
