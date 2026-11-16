@@ -304,6 +304,46 @@ Snapshot mode is `isSnapshotMode() = _isSnapshotMode && _rememberLastSession && 
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
 
+## Sort Lines (EDIT-SORT-1)
+
+Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
+`MISC/Common/Sorters.h`); pure half in `crates/npp_core/src/sort.rs`, shared with M5.
+
+- With no selection the whole document is sorted, the empty line after a final EOL included; a
+  selection sorts its lines and a one-line selection is refused (`NppCommands.cpp:950`). Several
+  selections sort only as a rectangle (`NppCommands.cpp:956-970`); Zed has no rectangular mode
+  in this build, so several selections are refused.
+- Keys compare as UTF-16 code units (`std::wstring`).
+- **Lexicographic** compares code units; **ignoring case** is `_wcsicmp` in the C locale (Notepad++
+  never calls `setlocale`), so only `A-Z` fold, to lowercase, `_` sorts before letters, and each
+  key ends at its first NUL (`c_str()`), so keys equal up to a NUL tie and keep their order
+  (`Sorters.h:74-154`).
+- **As integers**: digit runs compare as numbers of any length, a `-` before a digit makes them
+  negative, positive beats negative, digits beat letters, and at equal value more leading zeros
+  sort first (`Sorters.h:156-500`).
+- **As decimals** (comma or dot): the key is cut at the first character outside
+  `" \t\r\n0123456789,-"` (comma, then `,` becomes `.`) or `" \t\r\n0123456789.-"` (dot) and read by
+  `_wcstod_l` in en-US; keys left with only whitespace keep their order and go first ascending,
+  last descending; a key that does not parse, or sets `ERANGE` (overflow, underflow, and a
+  subnormal result under UCRT: that boundary is unverified without a Windows run), stops the sort
+  with "Unable to perform numeric sorting due to line N" and changes nothing (`Sorters.h:505-633`,
+  `Common.cpp:899-932`, `NppCommands.cpp:1044-1055`). Tessera shows it as "Sorting Error" with the
+  line counted from 1 in the document (test `a_failed_numeric_sort_names_the_line`); the integer
+  and decimal fixtures are in `LINE_CASES`.
+- After any sort of one selection, one that failed or changed nothing included, Notepad++ selects
+  the whole lines (`NppCommands.cpp:1059-1065`; test
+  `a_sort_reselects_whole_lines_after_an_error_or_no_change`). With no selection the document is
+  one `SCI_REPLACETARGET` (`ScintillaEditView.cpp:4491`), so a caret in it ends at its start
+  (test `text_commands_leave_notepad_plus_plus_s_selections`).
+- **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
+  a shuffle of the lines from one seed: Notepad++'s sequence is the C++ library's.
+- **In locale order** stays disabled until M5 (`SortLocale.cpp`); `npp_core::sort::locale_order`
+  is M5's and has no caller here.
+- Without columns Notepad++'s `std::sort` may reorder equal keys; Tessera always sorts stably,
+  one of the orders `std::sort` may give.
+- Tests: `integer_sort_matches`, `decimal_sorts`, `lexicographic_length_and_reverse`,
+  `locale_sort` (npp_core).
+
 ## Implementation decisions (M2)
 
 - **Two Scintilla views, documents swapped.** Each view is one `ScintillaView`; activating a buffer

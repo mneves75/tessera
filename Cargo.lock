@@ -5896,6 +5896,10 @@ dependencies = [
 [[package]]
 name = "npp_core"
 version = "0.4.0"
+dependencies = [
+ "icu_collator",
+ "icu_locale_core",
+]
 
 [[package]]
 name = "ntapi"

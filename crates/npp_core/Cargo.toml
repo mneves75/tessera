@@ -10,3 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+icu_collator.workspace = true
+icu_locale_core.workspace = true
