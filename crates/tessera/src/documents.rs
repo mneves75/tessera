@@ -67,6 +67,8 @@ struct Read {
     read_only: Option<String>,
     /// The bytes are exactly what Tessera last wrote for the document claiming the path.
     own: bool,
+    /// The file the path named at this read: the remembered place the document claims.
+    place: Option<FileId>,
 }
 
 /// What Tessera last wrote for a document: the path, the bytes, the format, exceptions placed,
@@ -80,6 +82,14 @@ struct Wrote {
     snapshot: BufferSnapshot,
 }
 
+/// A claim on a file: its name, and the file that name stood for when Tessera last read or wrote
+/// it (`None` when it did not resolve then).
+#[derive(Clone)]
+struct Claim {
+    path: PathBuf,
+    remembered: Option<FileId>,
+}
+
 /// One save of one buffer, taken in the turn Zed starts it (`buffer_store.rs:402-406`, ADR 0018):
 /// the bytes are that buffer's text in that buffer's format, whatever happens before they land.
 pub struct Ticket {
@@ -88,6 +98,8 @@ pub struct Ticket {
     save_as: bool,
     /// The document's path when the save started.
     from: Option<PathBuf>,
+    /// The file the target named when the save started.
+    place: Option<FileId>,
     pub(crate) bytes: Vec<u8>,
     format: Format,
     snapshot: BufferSnapshot,
@@ -211,6 +223,8 @@ impl TextId {
 struct Document {
     /// None while the document is untitled.
     path: Option<PathBuf>,
+    /// The file `path` named when Tessera last read or wrote it.
+    place: Option<FileId>,
     /// "new N" while untitled, once an editor shows it (`Buffer.cpp:1747`).
     untitled: Option<usize>,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
@@ -226,7 +240,7 @@ struct Document {
     /// Files its Save As writes landed on that Zed has not given it yet, one entry per write: each
     /// is the document's from the moment its bytes land (`Documents::landed`) until Zed gives the
     /// buffer the file (`buffer_store.rs:465`, [`Documents::file_changed`]) or the save fails.
-    saved_as: Vec<(u64, PathBuf)>,
+    saved_as: Vec<(u64, Claim)>,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -395,7 +409,7 @@ struct State {
     reads: VecDeque<Read>,
     documents: HashMap<EntityId, Document>,
     /// Files Zed is loading a buffer for (`BufferLoads`), one entry per load.
-    loading: Vec<(u64, PathBuf)>,
+    loading: Vec<(u64, Claim)>,
     /// Documents a character set or Encode in is reading again: an editor opened meanwhile
     /// starts locked (`run_encoding`).
     reinterpreting: HashSet<EntityId>,
@@ -412,15 +426,22 @@ impl State {
     /// the door's lock, so a write let through before the claim lands before the read and is what
     /// the document reads. Claims are dropped under this registry's lock alone (adoption, a load
     /// ending, a release, an abandoned save). The main thread never takes the door's lock.
-    fn claims(&self) -> impl Iterator<Item = (Option<EntityId>, &Path)> {
+    fn claims(&self) -> impl Iterator<Item = (Option<EntityId>, &Path, Option<&FileId>)> {
         let documents = self.documents.iter().flat_map(|(&id, document)| {
-            document
+            let path = document
                 .path
+                .as_deref()
+                .map(|path| (Some(id), path, document.place.as_ref()));
+            let saved_as = document
+                .saved_as
                 .iter()
-                .chain(document.saved_as.iter().map(|(_, path)| path))
-                .map(move |path| (Some(id), path.as_path()))
+                .map(move |(_, claim)| (Some(id), claim.path.as_path(), claim.remembered.as_ref()));
+            path.into_iter().chain(saved_as)
         });
-        let loading = self.loading.iter().map(|(_, path)| (None, path.as_path()));
+        let loading = self
+            .loading
+            .iter()
+            .map(|(_, claim)| (None, claim.path.as_path(), claim.remembered.as_ref()));
         documents.chain(loading)
     }
 
@@ -433,20 +454,19 @@ impl State {
         let Some(target) = FileId::of(path) else {
             return Some(path.to_path_buf());
         };
-        let touches = |claim: &Path| match claim_id(claim) {
-            Some(claim) => target.is(&claim) || target.holds(&claim),
-            None => claim == path,
-        };
-        let touched: Vec<_> = self.claims().filter(|(_, claim)| touches(claim)).collect();
+        let touched: Vec<_> = self
+            .claims()
+            .filter(|(_, claim, remembered)| touches(&target, path, claim, *remembered))
+            .collect();
         // A pending load has no document yet. Even an existing owner must wait until its
         // read has registered, otherwise the new buffer could open clean over stale bytes.
-        if let Some((_, path)) = touched.iter().find(|(holder, _)| holder.is_none()) {
+        if let Some((_, path, _)) = touched.iter().find(|(holder, _, _)| holder.is_none()) {
             return Some(path.to_path_buf());
         }
-        if asking.is_some() && touched.iter().any(|(holder, _)| *holder == asking) {
+        if asking.is_some() && touched.iter().any(|(holder, _, _)| *holder == asking) {
             return None;
         }
-        touched.first().map(|(_, claim)| claim.to_path_buf())
+        touched.first().map(|(_, claim, _)| claim.to_path_buf())
     }
 }
 
@@ -570,7 +590,14 @@ impl Documents {
                 false,
             ),
         };
+        // Taken right after the bound read, under the door's lock for an open.
+        let place = FileId::of(path);
         let mut state = self.lock();
+        for (_, claim) in &mut state.loading {
+            if claim.path == path {
+                claim.remembered = place.clone();
+            }
+        }
         state.reads.retain(|read| read.path != path);
         if state.reads.len() >= PENDING_READS {
             state.reads.pop_front();
@@ -581,6 +608,7 @@ impl Documents {
             format,
             read_only,
             own,
+            place,
         });
         drop(state);
         [BOM, text.as_bytes()].concat()
@@ -632,6 +660,7 @@ impl Documents {
             path: path.to_path_buf(),
             save_as,
             from: document.path.clone(),
+            place: FileId::of(path),
             bytes,
             format,
             snapshot,
@@ -647,16 +676,28 @@ impl Documents {
     /// vouches for nothing. A Save As's file is the document's from now on, though Zed gives the
     /// buffer the file only later ([`Documents::file_changed`]).
     pub fn landed(&self, ticket: &Ticket) {
+        // The file just written, still under the door's lock; the target at save start if it no
+        // longer resolves.
+        let place = FileId::of(&ticket.path).or_else(|| ticket.place.clone());
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
+        if document.path.as_deref() == Some(ticket.path.as_path()) {
+            document.place = place.clone();
+        }
         // An abandoned save's flag is set under this lock too, so its claim never outlives it.
         if ticket.save_as
             && !ticket.abandoned.load(Ordering::SeqCst)
             && document.path.as_deref() != Some(ticket.path.as_path())
         {
-            document.saved_as.push((ticket.save, ticket.path.clone()));
+            document.saved_as.push((
+                ticket.save,
+                Claim {
+                    path: ticket.path.clone(),
+                    remembered: place,
+                },
+            ));
         }
         let current = document.path.as_deref() == Some(ticket.path.as_path())
             || ticket.save_as && document.path == ticket.from;
@@ -683,7 +724,14 @@ impl Documents {
     /// The file at `path` is claimed until what this returns is dropped (`BufferLoads`).
     fn loading(self: &Arc<Self>, path: &Path) -> Loading {
         let id = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
-        self.lock().loading.push((id, path.to_path_buf()));
+        // Remembers its place at the bound read (`Documents::decode`).
+        self.lock().loading.push((
+            id,
+            Claim {
+                path: path.to_path_buf(),
+                remembered: None,
+            },
+        ));
         Loading {
             documents: self.clone(),
             id,
@@ -734,6 +782,7 @@ impl Documents {
         if read.own
             && let Some(document) = state.documents.get_mut(&buffer.entity_id())
         {
+            document.place = read.place;
             if document
                 .snapshots
                 .back()
@@ -796,6 +845,7 @@ impl Documents {
             buffer.entity_id(),
             Document {
                 path: Some(path),
+                place: read.place,
                 untitled: None,
                 format,
                 exceptions,
@@ -867,6 +917,7 @@ impl Documents {
             buffer.entity_id(),
             Document {
                 path: None,
+                place: None,
                 untitled: None,
                 format: Some(Format {
                     mode: UniMode::Utf8NoBom,
@@ -912,6 +963,15 @@ impl Documents {
         if let Some(path) = abs_path(buffer, cx)
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
+            if document.path.as_ref() != Some(&path) {
+                // A Save As's file is the place its write left; any other is what is there now.
+                document.place = document
+                    .saved_as
+                    .iter()
+                    .rev()
+                    .find(|(_, claim)| claim.path == path)
+                    .map_or_else(|| FileId::of(&path), |(_, claim)| claim.remembered.clone());
+            }
             document.path = Some(path);
             document.untitled = None;
         }
@@ -1258,7 +1318,18 @@ fn claim_id(claim: &Path) -> Option<FileId> {
     None
 }
 
-/// A document other than `buffer` whose file is `path`, compared as files, not spellings.
+/// Whether a write of `target` (spelled `path`) touches a claim on `claim`: the target is, or is a
+/// folder holding, the file the claim's name resolves to now or the one it `remembered`, or it is
+/// the claim's name as written.
+fn touches(target: &FileId, path: &Path, claim: &Path, remembered: Option<&FileId>) -> bool {
+    let covers = |file: &FileId| target.is(file) || target.holds(file);
+    claim == path
+        || claim_id(claim).is_some_and(|now| covers(&now))
+        || remembered.is_some_and(covers)
+}
+
+/// A document other than `buffer` whose file is `path`, compared as files, not spellings. A path
+/// that cannot be resolved is everyone's.
 fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<EntityId> {
     let target = FileId::of(path);
     state
@@ -1266,12 +1337,9 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
         .iter()
         .find(|&(&id, document)| {
             id != buffer
-                && document.path.as_deref().is_some_and(|open| {
-                    match (&target, claim_id(open)) {
-                        (Some(target), Some(open)) => target.is(&open),
-                        (Some(_), None) => open == path,
-                        (None, _) => true,
-                    }
+                && document.path.as_deref().is_some_and(|open| match &target {
+                    Some(target) => touches(target, path, open, document.place.as_ref()),
+                    None => true,
                 })
         })
         .map(|(&id, _)| id)

@@ -2028,8 +2028,16 @@ async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContex
     std::os::unix::fs::symlink("destination.txt", &a_path).expect("dangling link");
 
     let c_path = dir.join("c.txt");
-    assert_eq!(documents.claimant(&c_path, Some(b_id)), None, "an unrelated file is free");
-    assert_eq!(documents.open_elsewhere(b_id, &c_path), None, "nothing else has it open");
+    assert_eq!(
+        documents.claimant(&c_path, Some(b_id)),
+        None,
+        "an unrelated file is free"
+    );
+    assert_eq!(
+        documents.open_elsewhere(b_id, &c_path),
+        None,
+        "nothing else has it open"
+    );
     assert_eq!(
         documents.claimant(&destination, Some(b_id)).as_deref(),
         Some(a_path.as_path()),
@@ -2053,6 +2061,201 @@ async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContex
         .await
         .expect_err("creating A's link destination is refused");
     assert!(!destination.exists(), "no byte reached A's destination");
+}
+
+/// Remembered place (b): a claim keeps the file its name stood for at Tessera's last read or
+/// write, so another program cannot strip the claim by making the name unresolvable.
+fn assert_claimed(
+    documents: &Documents,
+    path: &Path,
+    by: (EntityId, &Path),
+    asking: EntityId,
+    why: &str,
+) {
+    assert_eq!(
+        documents.claimant(path, Some(asking)).as_deref(),
+        Some(by.1),
+        "{why}"
+    );
+    assert_eq!(documents.open_elsewhere(asking, path), Some(by.0), "{why}");
+}
+
+/// Codex on c8aada5: A's parent folder becomes a dangling link. A's name refuses everyone; an
+/// unrelated file is free; A's file, still reachable through a hard link, and A's place, once the
+/// folder is real again, stay A's.
+#[gpui::test]
+async fn m1i_dangling_parent_keeps_the_remembered_file(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let parent = dir.join("P");
+    std::fs::create_dir(&parent).expect("parent");
+    let a_path = parent.join("a.txt");
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    let b_path = dir.join("b.txt");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
+    let survivor = dir.join("survivor.txt");
+    std::fs::hard_link(&a_path, &survivor).expect("hard link");
+    std::fs::remove_file(&a_path).expect("delete");
+    std::fs::remove_dir(&parent).expect("delete parent");
+    std::os::unix::fs::symlink(dir.join("Q"), &parent).expect("dangling parent");
+
+    assert_eq!(
+        documents.claimant(&a_path, Some(a_id)).as_deref(),
+        Some(a_path.as_path()),
+        "an unresolvable target is refused even to its owner"
+    );
+    assert_eq!(documents.open_elsewhere(b_id, &a_path), Some(a_id));
+    let c_path = dir.join("c.txt");
+    assert_eq!(
+        documents.claimant(&c_path, Some(b_id)),
+        None,
+        "an unrelated file is free"
+    );
+    assert_eq!(documents.open_elsewhere(b_id, &c_path), None);
+    assert_claimed(
+        &documents,
+        &survivor,
+        (a_id, &a_path),
+        b_id,
+        "A's file, by its inode",
+    );
+    save_as_path(&project, &b, &survivor, cx)
+        .await
+        .await
+        .expect_err("Save As onto A's file is refused");
+    assert_eq!(std::fs::read(&survivor).expect("read"), b"a\n");
+
+    std::fs::remove_file(&parent).expect("remove the link");
+    std::fs::create_dir(&parent).expect("a real folder again");
+    assert_claimed(&documents, &a_path, (a_id, &a_path), b_id, "A's place");
+    save_as_path(&project, &b, &a_path, cx)
+        .await
+        .await
+        .expect_err("Save As onto A's place is refused");
+    assert!(!a_path.exists(), "no byte reached A's place");
+    save_as_path(&project, &b, &c_path, cx)
+        .await
+        .await
+        .expect("an unrelated Save As goes ahead");
+    assert_eq!(std::fs::read(&c_path).expect("read"), b"b\n");
+}
+
+/// Codex on c8aada5: A's name becomes the head of a 32-link chain to nowhere. The name refuses
+/// everyone, an unrelated file is free, and A's file, still reachable through a hard link, is A's.
+#[gpui::test]
+async fn m1i_long_link_chain_keeps_the_remembered_file(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let a_path = dir.join("a.txt");
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    let b_path = dir.join("b.txt");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
+    let survivor = dir.join("survivor.txt");
+    std::fs::hard_link(&a_path, &survivor).expect("hard link");
+    std::fs::remove_file(&a_path).expect("delete");
+    // a.txt -> l1 -> ... -> l31 -> missing: 32 links.
+    let mut from = a_path.clone();
+    for hop in 1..32 {
+        let to = format!("l{hop}");
+        std::os::unix::fs::symlink(&to, &from).expect("link");
+        from = dir.join(to);
+    }
+    std::os::unix::fs::symlink("missing", &from).expect("last link");
+
+    let c_path = dir.join("c.txt");
+    assert_eq!(
+        documents.claimant(&c_path, Some(b_id)),
+        None,
+        "an unrelated file is free"
+    );
+    assert_eq!(documents.open_elsewhere(b_id, &c_path), None);
+    assert_eq!(
+        documents.claimant(&a_path, Some(a_id)).as_deref(),
+        Some(a_path.as_path()),
+        "the name itself is refused, even to its owner"
+    );
+    assert_eq!(documents.open_elsewhere(b_id, &a_path), Some(a_id));
+    assert_claimed(
+        &documents,
+        &survivor,
+        (a_id, &a_path),
+        b_id,
+        "A's file, by its inode",
+    );
+    save_as_path(&project, &b, &survivor, cx)
+        .await
+        .await
+        .expect_err("Save As onto A's file is refused");
+    assert_eq!(std::fs::read(&survivor).expect("read"), b"a\n");
+    save_as_path(&project, &b, &c_path, cx)
+        .await
+        .await
+        .expect("an unrelated Save As goes ahead");
+    assert_eq!(std::fs::read(&c_path).expect("read"), b"b\n");
+}
+
+/// A saves, then another program renames A's file and puts a new file at A's name. The new file is
+/// A's by (a), its name; the renamed file is A's by (b), the inode A's save left, while it exists.
+#[gpui::test]
+async fn m1i_renamed_file_stays_claimed_by_its_inode(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let a_path = dir.join("a.txt");
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    let b_path = dir.join("b.txt");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
+    // The save swaps a new inode in: the claim must remember that one, not the one opened.
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A saves");
+    cx.run_until_parked();
+    // A clean A would reload the new file from its name, which rightly moves its remembered place:
+    // hold that read so A still shows the file that was renamed.
+    let _no_reload = gate::hold(&a_path);
+    let renamed = dir.join("renamed.txt");
+    std::fs::rename(&a_path, &renamed).expect("rename");
+    std::fs::write(&a_path, b"new\n").expect("a new file at A's name");
+
+    assert_claimed(
+        &documents,
+        &a_path,
+        (a_id, &a_path),
+        b_id,
+        "A's name, by (a)",
+    );
+    assert_claimed(
+        &documents,
+        &renamed,
+        (a_id, &a_path),
+        b_id,
+        "A's renamed file, by (b)",
+    );
+    save_as_path(&project, &b, &renamed, cx)
+        .await
+        .await
+        .expect_err("Save As onto A's renamed file is refused");
+    assert_eq!(std::fs::read(&renamed).expect("read"), b"a\n");
+    save_as_path(&project, &b, &a_path, cx)
+        .await
+        .await
+        .expect_err("Save As onto A's name is refused");
+    assert_eq!(std::fs::read(&a_path).expect("read"), b"new\n");
 }
 
 /// Hold successful writer results before Zed's continuation can adopt them.
