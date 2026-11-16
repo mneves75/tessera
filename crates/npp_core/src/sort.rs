@@ -87,9 +87,9 @@ pub fn sort_order(
         SortKind::LexicographicIgnoreCase => {
             order.sort_by(|&a, &b| directed(ascii_lowercase_cmp(keys[a], keys[b])))
         }
-        SortKind::Integer => {
-            order.sort_by(|&a, &b| directed(integer_compare(keys[a], keys[b]).cmp(&0)))
-        }
+        SortKind::Integer => merge_sort_by(&mut order, |&a, &b| {
+            directed(integer_compare(keys[a], keys[b]).cmp(&0))
+        }),
         SortKind::Length => order.sort_by(|&a, &b| directed(keys[a].len().cmp(&keys[b].len()))),
         SortKind::DecimalComma | SortKind::DecimalDot => {
             order = decimal_order(&keys, kind == SortKind::DecimalComma, descending)?;
@@ -97,6 +97,41 @@ pub fn sort_order(
         SortKind::Random { seed } => shuffle(&mut order, seed),
     }
     Ok(order)
+}
+
+/// A stable bottom-up merge sort that never panics, whatever `compare` answers. The integer
+/// comparison is not a total order (`integer_compare`), and `slice::sort_by` may panic on one
+/// since Rust 1.81; Notepad++'s `std::sort` and `std::stable_sort` are undefined behavior on it
+/// (C++ [alg.sorting]/3 requires a strict weak ordering), so the order such keys get is
+/// implementation-defined. For a consistent comparison this is the one stable order.
+fn merge_sort_by<T: Copy>(items: &mut [T], mut compare: impl FnMut(&T, &T) -> Ordering) {
+    let len = items.len();
+    let mut buffer = items.to_vec();
+    let mut width = 1;
+    while width < len {
+        let mut start = 0;
+        while start < len {
+            let middle = (start + width).min(len);
+            let end = (start + 2 * width).min(len);
+            let (mut left, mut right) = (start, middle);
+            for slot in &mut buffer[start..end] {
+                // The right item goes first only when it is strictly less: equal items keep
+                // their order.
+                let take_right = left == middle
+                    || (right < end && compare(&items[right], &items[left]) == Ordering::Less);
+                if take_right {
+                    *slot = items[right];
+                    right += 1;
+                } else {
+                    *slot = items[left];
+                    left += 1;
+                }
+            }
+            start = end;
+        }
+        items.copy_from_slice(&buffer);
+        width *= 2;
+    }
 }
 
 /// Fisher-Yates over xorshift64, which needs a non-zero state.
@@ -248,7 +283,7 @@ fn decimal_order(keys: &[&[u16]], comma: bool, descending: bool) -> Result<Vec<u
             numbers.push((index, wcstod(&prepared).ok_or(NotANumber(index))?));
         }
     }
-    numbers.sort_by(|a, b| {
+    merge_sort_by(&mut numbers, |a, b| {
         let ordering = a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal);
         if descending {
             ordering.reverse()
@@ -379,7 +414,7 @@ pub fn locale_order(
     let Ok(collator) = CollatorBorrowed::try_new(preferences, collator_options) else {
         return order;
     };
-    order.sort_by(|&a, &b| {
+    merge_sort_by(&mut order, |&a, &b| {
         let ordering = collator.compare(keys[a], keys[b]);
         if descending {
             ordering.reverse()
@@ -393,6 +428,48 @@ pub fn locale_order(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `IntegerSorter`'s comparison is not a total order (a lone `-` reads differently by what
+    /// follows it, and non-numbers subtract code units), and Rust's `sort_by` may panic on such a
+    /// comparator. Lines drawn from digits, `-`, `.`, `,`, spaces and letters, from fixed seeds,
+    /// go through every numeric kind both ways: none panics, and each order is a permutation.
+    #[test]
+    fn numeric_sorts_never_panic_on_any_lines() {
+        const ALPHABET: &[u8] = b"0123456789--..,,  aZ";
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let kinds = [
+            SortKind::Integer,
+            SortKind::DecimalComma,
+            SortKind::DecimalDot,
+        ];
+        for case in 0..2400 {
+            let count = (next() % 64) as usize;
+            let lines: Vec<String> = (0..count)
+                .map(|_| {
+                    let len = (next() % 7) as usize;
+                    (0..len)
+                        .map(|_| ALPHABET[(next() % ALPHABET.len() as u64) as usize] as char)
+                        .collect()
+                })
+                .collect();
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            for kind in kinds {
+                for descending in [false, true] {
+                    if let Ok(mut order) = sort_order(&lines, kind, descending, Columns::default())
+                    {
+                        order.sort_unstable();
+                        assert!(order.iter().copied().eq(0..count), "case {case}: {lines:?}");
+                    }
+                }
+            }
+        }
+    }
 
     fn sorted<'a>(
         lines: &[&'a str],

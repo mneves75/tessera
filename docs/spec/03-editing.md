@@ -353,6 +353,12 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   Unverified until a Windows fixture exists.
 - Without columns Notepad++'s `std::sort` may reorder equal keys; Tessera always sorts stably,
   one of the orders `std::sort` may give.
+- `IntegerSorter`'s comparison is not a total order (a lone `-` reads by what follows it, and
+  non-numbers subtract code units, `Sorters.h:161-327`). Notepad++'s `std::sort` on it is
+  undefined behavior (C++ [alg.sorting]/3 asks for a strict weak ordering), so the order of keys
+  that compare inconsistently is implementation-defined: Tessera's is its own stable merge sort,
+  which never panics where Rust's `sort_by` may (test `numeric_sorts_never_panic_on_any_lines`,
+  2400 seeded cases through the integer and decimal kinds). Consistent keys sort as before.
 - Tests: `integer_sort_matches`, `decimal_sorts`, `lexicographic_length_and_reverse`,
   `locale_sort`.
 
