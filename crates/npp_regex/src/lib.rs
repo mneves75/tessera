@@ -1,0 +1,313 @@
+//! Notepad++'s regular-expression search: its Boost wrapper (`boostregex/BoostRegExSearch.cxx`,
+//! v8.9.9) with the Boost.Regex 1.92 headers it ships and Scintilla's `UniConversion`, compiled
+//! unchanged from `upstream/` against the stand-in `Document` in `standin/` (ADR 0013).
+//!
+//! A [`SearchDocument`] is one Scintilla document as the wrapper sees it: UTF-8 text, the
+//! wrapper's state (the last match, which decides whether a zero-length match may repeat,
+//! `BoostRegExSearch.cxx:296-330`, and which [`SearchDocument::format_all`] formats) and the
+//! watcher that edits notify. Keep one per buffer and report every edit through
+//! [`SearchDocument::replace`].
+//!
+//! The text is always valid UTF-8, as Tessera's buffers are. Upstream's `UTF8DocumentIterator`
+//! misreads invalid bytes: a 0xFE or 0xFF lead indexes past `m_firstByteMask`
+//! (`UTF8DocumentIterator.cxx:130-139`), and stepping back skips a stray trail byte that stepping
+//! forward counted as a character (`:113-115`), which can end a match before its start.
+//!
+//! This crate is the regex half of `Document::FindText` only. Normal and Extended searches, and
+//! the flags each Notepad++ operation adds (`FindReplaceDlg.cpp:3063-3087`, `:3540-3545`), belong
+//! to `npp_core::search`.
+
+use std::ffi::{CString, c_char, c_int};
+use std::ops::Range;
+
+#[repr(C)]
+struct Handle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn npp_regex_new(bytes: *const c_char, len: usize) -> *mut Handle;
+    fn npp_regex_free(handle: *mut Handle);
+    fn npp_regex_text(handle: *const Handle, len: *mut usize) -> *const c_char;
+    fn npp_regex_message(handle: *const Handle, len: *mut usize) -> *const c_char;
+    fn npp_regex_replace(
+        handle: *mut Handle,
+        position: isize,
+        delete_length: isize,
+        insertion: *const c_char,
+        insertion_length: usize,
+        source: c_int,
+    ) -> bool;
+    fn npp_regex_find(
+        handle: *mut Handle,
+        pattern: *const c_char,
+        min_pos: isize,
+        max_pos: isize,
+        flags: c_int,
+        length: *mut isize,
+    ) -> isize;
+    fn npp_regex_format(
+        handle: *mut Handle,
+        format: *const c_char,
+        out: *mut *const c_char,
+        out_length: *mut usize,
+    ) -> bool;
+}
+
+// Scintilla's SCFIND_* values (ScintillaTypes.h:287-295) and Notepad++'s additions
+// (scintilla/include/BoostRegexSearch.h:4-10).
+const SCFIND_WHOLEWORD: u32 = 0x2;
+const SCFIND_MATCHCASE: u32 = 0x4;
+const SCFIND_REGEXP: u32 = 0x0020_0000;
+const SCFIND_POSIX: u32 = 0x0040_0000;
+const SCFIND_REGEXP_DOTMATCHESNL: u32 = 0x1000_0000;
+const SCFIND_REGEXP_EMPTYMATCH_NOTAFTERMATCH: u32 = 0x2000_0000;
+const SCFIND_REGEXP_EMPTYMATCH_ALL: u32 = 0x4000_0000;
+const SCFIND_REGEXP_EMPTYMATCH_ALLOWATSTART: u32 = 0x8000_0000;
+const SCFIND_REGEXP_SKIPCRLFASONE: u32 = 0x0800_0000;
+
+/// Which zero-length matches the wrapper accepts (`SCFIND_REGEXP_EMPTYMATCH_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmptyMatch {
+    /// `EMPTYMATCH_NONE`: never.
+    #[default]
+    None,
+    /// `EMPTYMATCH_NOTAFTERMATCH`: not at the start of a search that continues the last match.
+    NotAfterMatch,
+    /// `EMPTYMATCH_ALL`: also there, unless the last match was itself empty.
+    All,
+}
+
+/// The search flags of a regex search, as Notepad++ sets them with `SCI_SETSEARCHFLAGS`.
+/// `SCFIND_REGEXP | SCFIND_POSIX` is always on (`Searching::buildSearchFlags`,
+/// `FindReplaceDlg.h:124-129`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindFlags {
+    /// `SCFIND_MATCHCASE`; off compiles the pattern with `icase`.
+    pub match_case: bool,
+    /// `SCFIND_WHOLEWORD`. Passed through as Notepad++ passes it; the wrapper ignores it
+    /// (`BoostRegexSearch::FindText`'s unnamed `word` parameter).
+    pub whole_word: bool,
+    /// `SCFIND_REGEXP_DOTMATCHESNL`; off searches with `match_not_dot_newline`.
+    pub dot_matches_newline: bool,
+    pub empty_match: EmptyMatch,
+    /// `SCFIND_REGEXP_EMPTYMATCH_ALLOWATSTART`.
+    pub allow_empty_at_start: bool,
+    /// `SCFIND_REGEXP_SKIPCRLFASONE`: after a rejected empty match, step over CR LF as one.
+    pub skip_crlf_as_one: bool,
+}
+
+impl FindFlags {
+    /// The `SCI_SETSEARCHFLAGS` word.
+    pub fn bits(self) -> u32 {
+        let mut bits = SCFIND_REGEXP | SCFIND_POSIX;
+        for (on, bit) in [
+            (self.match_case, SCFIND_MATCHCASE),
+            (self.whole_word, SCFIND_WHOLEWORD),
+            (self.dot_matches_newline, SCFIND_REGEXP_DOTMATCHESNL),
+            (
+                self.empty_match == EmptyMatch::NotAfterMatch,
+                SCFIND_REGEXP_EMPTYMATCH_NOTAFTERMATCH,
+            ),
+            (
+                self.empty_match == EmptyMatch::All,
+                SCFIND_REGEXP_EMPTYMATCH_ALL,
+            ),
+            (
+                self.allow_empty_at_start,
+                SCFIND_REGEXP_EMPTYMATCH_ALLOWATSTART,
+            ),
+            (self.skip_crlf_as_one, SCFIND_REGEXP_SKIPCRLFASONE),
+        ] {
+            if on {
+                bits |= bit;
+            }
+        }
+        bits
+    }
+}
+
+/// Who made an edit: the wrapper keeps continuing after a user edit that replaces the last match,
+/// never after an undo or redo (`BoostRegExSearch.cxx:150-167`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditSource {
+    User,
+    Undo,
+    Redo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The wrapper's −2 (`FIND_INVALID_REGULAR_EXPRESSION`): Boost's `regex_error` text, which
+    /// Notepad++ shows as the status tooltip.
+    InvalidRegex(String),
+    /// The wrapper's −3, or an exception the bridge caught: the search gave up (Boost's
+    /// complexity limit among them) with this text.
+    Search(String),
+    /// Boost's formatter threw, for example because no search has matched yet.
+    Format(String),
+    /// The pattern or replacement holds a NUL byte, which the wrapper's `const char *` cannot
+    /// carry.
+    Nul,
+    /// A position beyond the document, a range whose start is after its end, or an edit that
+    /// does not start and end on character boundaries.
+    OutOfBounds,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRegex(text) => write!(f, "invalid regular expression: {text}"),
+            Self::Search(text) => write!(f, "search failed: {text}"),
+            Self::Format(text) => write!(f, "replacement failed: {text}"),
+            Self::Nul => f.write_str("NUL byte in pattern or replacement"),
+            Self::OutOfBounds => f.write_str("position outside the document"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// One UTF-8 document with Notepad++'s regex searcher attached.
+pub struct SearchDocument {
+    handle: *mut Handle,
+}
+
+// SAFETY: the handle is owned by this value and only reached through it; mutation takes
+// `&mut self`. The one process global the wrapper writes, `g_exceptionMessage`, is guarded by the
+// bridge's lock (bridge/npp_regex.cpp), and Boost guards its own caches.
+unsafe impl Send for SearchDocument {}
+
+impl SearchDocument {
+    pub fn new(text: &str) -> Self {
+        // SAFETY: `text` is valid for `text.len()` bytes; the bridge copies it.
+        let handle = unsafe { npp_regex_new(text.as_ptr().cast(), text.len()) };
+        assert!(!handle.is_null(), "npp_regex: allocation failed");
+        Self { handle }
+    }
+
+    pub fn text(&self) -> &str {
+        let mut len = 0;
+        // SAFETY: the bytes are the document's own `std::string`, unchanged until the next
+        // `&mut self` call, which the borrow of `self` excludes. They are valid UTF-8: `new` and
+        // `replace` only ever put whole `&str` text in at character boundaries.
+        unsafe {
+            let data = npp_regex_text(self.handle, &mut len);
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(data.cast(), len))
+        }
+    }
+
+    /// Replaces `range` with `with`, as `SCI_REPLACETARGET` does (a delete, then an insert), and
+    /// notifies the wrapper's watcher. Both ends must be character boundaries.
+    pub fn replace(
+        &mut self,
+        range: Range<usize>,
+        with: &str,
+        source: EditSource,
+    ) -> Result<(), Error> {
+        let text = self.text();
+        if range.start > range.end
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return Err(Error::OutOfBounds);
+        }
+        let source = match source {
+            EditSource::User => 0,
+            EditSource::Undo => 1,
+            EditSource::Redo => 2,
+        };
+        // SAFETY: the range is inside the document (checked above, and a slice length fits
+        // `isize`); `with` is valid for `with.len()` bytes and copied during the call.
+        let done = unsafe {
+            npp_regex_replace(
+                self.handle,
+                range.start as isize,
+                (range.end - range.start) as isize,
+                with.as_ptr().cast(),
+                with.len(),
+                source,
+            )
+        };
+        assert!(done, "npp_regex: allocation failed");
+        Ok(())
+    }
+
+    /// `SCI_SEARCHINTARGET` over the target `from`..`to` with `pattern` and `flags`: forward when
+    /// `from <= to`, backward when `from > to`. The match is a byte range of the document.
+    ///
+    /// As in `Document::FindText` (`Document.cxx:2354-2355`), an empty pattern matches at `from`
+    /// without running the engine.
+    pub fn find(
+        &mut self,
+        pattern: &str,
+        from: usize,
+        to: usize,
+        flags: FindFlags,
+    ) -> Result<Option<Range<usize>>, Error> {
+        let len = self.text().len();
+        if from > len || to > len {
+            return Err(Error::OutOfBounds);
+        }
+        let pattern = CString::new(pattern).map_err(|_| Error::Nul)?;
+        let mut length = pattern.as_bytes().len() as isize;
+        // SAFETY: `pattern` is NUL-terminated and outlives the call; `length` is a valid out
+        // parameter; both positions are inside the document.
+        let position = unsafe {
+            npp_regex_find(
+                self.handle,
+                pattern.as_ptr(),
+                from as isize,
+                to as isize,
+                flags.bits() as c_int,
+                &mut length,
+            )
+        };
+        match position {
+            -1 => Ok(None),
+            -2 => Err(Error::InvalidRegex(self.message())),
+            p if p < 0 => Err(Error::Search(self.message())),
+            // The wrapper's range is `[pos(), pos() + length]` of two iterators; it cannot leave
+            // the document on valid UTF-8, but nothing past this point should trust that.
+            p if length < 0 || (p + length) as usize > len => Err(Error::Search(format!(
+                "the engine returned {p}+{length} in a document of {len} bytes"
+            ))),
+            p => Ok(Some(p as usize..(p + length) as usize)),
+        }
+    }
+
+    /// `SCI_REPLACETARGETRE`'s substitution: Boost's `match_results::format` with `format_all`
+    /// over the last match (`BoostRegExSearch.cxx:466-478`), as UTF-8 bytes. The wrapper
+    /// measures the result with `strlen`, so it ends at its first NUL.
+    pub fn format_all(&mut self, format: &str) -> Result<Vec<u8>, Error> {
+        let format = CString::new(format).map_err(|_| Error::Nul)?;
+        let mut out = std::ptr::null();
+        let mut out_length = 0;
+        // SAFETY: `format` is NUL-terminated and outlives the call; on success `out` points at
+        // `out_length` bytes owned by the handle, copied before the next call.
+        unsafe {
+            if npp_regex_format(self.handle, format.as_ptr(), &mut out, &mut out_length) {
+                Ok(std::slice::from_raw_parts(out.cast(), out_length).to_vec())
+            } else {
+                Err(Error::Format(self.message()))
+            }
+        }
+    }
+
+    fn message(&self) -> String {
+        let mut len = 0;
+        // SAFETY: the handle's own message string, copied before any other call.
+        let bytes = unsafe {
+            let data = npp_regex_message(self.handle, &mut len);
+            std::slice::from_raw_parts(data.cast::<u8>(), len)
+        };
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+impl Drop for SearchDocument {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `npp_regex_new` and is freed exactly once, here.
+        unsafe { npp_regex_free(self.handle) }
+    }
+}
