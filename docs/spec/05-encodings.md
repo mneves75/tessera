@@ -239,7 +239,8 @@ undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is dis
   Notepad++ opens and rewrites such files: bytes that are not UTF-8 after a UTF-8 BOM or past the
   first block pass through to Scintilla, malformed UTF-16 is dropped or turned into other bytes
   (`Utf8_16.cpp:716–764`), and a code page that cannot hold a byte gives its default character
-  (ENC-CP-1), which the next save writes (`Buffer.cpp:2296`). Tessera opens the file read-only
+  on load (ENC-CP-1, `Buffer.cpp:2292–2298`), which the next save writes (`1623–1638`). Tessera
+  opens the file read-only
   when Rust text cannot hold its bytes or when re-encoding the decoded text would not give back the
   same bytes (`npp_core::doc::Loaded::lossless`), shows the reason in the status bar, and refuses
   its save; it is never rewritten silently. Choosing a character set from the Encoding menu reloads
