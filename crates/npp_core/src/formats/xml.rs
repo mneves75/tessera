@@ -1,4 +1,5 @@
-//! The document tree Notepad++ keeps for `langs.xml` and `stylers.xml`, and its writer.
+//! The document tree Notepad++ keeps for `langs.xml` and `stylers.xml`, and its writer, also used
+//! to build `session.xml`, which Notepad++ writes as a new document (`Parameters.cpp:4861-4930`).
 //!
 //! Notepad++ v8.9.9 never writes these files from its model: it loads them with pugixml 1.16
 //! (`NppXml.h:20`, `:39-41`), patches the loaded tree (`Parameters.cpp:8847-8941`, `:8943-8981`)
@@ -163,6 +164,60 @@ impl Tree {
             children: Vec::new(),
         });
         self.nodes.len() - 1
+    }
+
+    /// A new document holding only `<?xml version="1.0" encoding="UTF-8"?>`
+    /// (`NppXml::createNewDeclaration`, `NppXml.h:221-225`).
+    pub(crate) fn with_declaration() -> Self {
+        let mut tree = Self {
+            nodes: Vec::new(),
+            top: Vec::new(),
+        };
+        let declaration = tree.push(Kind::Declaration(vec![
+            ("version".into(), "1.0".into()),
+            ("encoding".into(), "UTF-8".into()),
+        ]));
+        tree.top.push(declaration);
+        tree
+    }
+
+    /// `append_child(name)`: a new element after the last child of `parent`, or at the end of the
+    /// document when `parent` is `None`.
+    pub(crate) fn append_element(&mut self, parent: Option<usize>, name: &str) -> usize {
+        let element = self.push(Kind::Element {
+            name: name.to_owned(),
+            attributes: Vec::new(),
+        });
+        match parent {
+            Some(parent) => self.nodes[parent].children.push(element),
+            None => self.top.push(element),
+        }
+        element
+    }
+
+    /// The attributes of `element` in order; none for another kind of node.
+    pub(crate) fn attributes(&self, element: usize) -> &[(String, String)] {
+        match &self.nodes[element].kind {
+            Kind::Element { attributes, .. } => attributes,
+            _ => &[],
+        }
+    }
+
+    /// The child nodes of `element`, of every kind, in order.
+    pub(crate) fn children(&self, element: usize) -> &[usize] {
+        &self.nodes[element].children
+    }
+
+    /// `append_copy(node)`: a deep copy of `node` of `from` appended to `parent`, built without
+    /// recursion.
+    pub(crate) fn append_copy(&mut self, parent: usize, from: &Tree, node: usize) {
+        let mut pending = vec![(parent, node)];
+        while let Some((parent, node)) = pending.pop() {
+            let copy = self.push(from.nodes[node].kind.clone());
+            self.nodes[parent].children.push(copy);
+            // Reversed so that popping keeps document order.
+            pending.extend(from.nodes[node].children.iter().rev().map(|&c| (copy, c)));
+        }
     }
 
     /// The first top-level element called `name` (`NppXml::firstChildElement(doc, name)`,
@@ -726,40 +781,85 @@ fn escape(out: &mut String, value: &str, context: Context) {
     }
 }
 
-/// pugixml's `get_value_int` (`pugixml.cpp:4624-4709`): leading spaces, a sign, decimal or
-/// `0x` hexadecimal digits up to the first other character, saturating at the `int` range; no
-/// digits give 0.
-pub(crate) fn pugi_int(value: &str) -> i32 {
-    let bytes = value.as_bytes();
-    let mut i = 0;
-    while bytes
-        .get(i)
-        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-    {
-        i += 1;
-    }
-    let negative = bytes.get(i) == Some(&b'-');
-    if matches!(bytes.get(i), Some(b'-' | b'+')) {
-        i += 1;
-    }
-    let hex = bytes.get(i) == Some(&b'0') && bytes.get(i + 1).is_some_and(|b| b | b' ' == b'x');
-    let (radix, start) = if hex { (16, i + 2) } else { (10, i) };
-    let mut magnitude: u64 = 0;
-    for &b in &bytes[start.min(bytes.len())..] {
-        let Some(digit) = char::from(b).to_digit(radix) else {
-            break;
-        };
-        magnitude = (magnitude * u64::from(radix) + u64::from(digit)).min(1 << 33);
-    }
-    if negative {
-        if magnitude > 1 << 31 {
-            i32::MIN
-        } else {
-            (-(magnitude as i64)) as i32
-        }
+/// pugixml's `string_to_integer<U>` (`pugixml.cpp:4624-4704`) for an unsigned `U` of `bits`
+/// (32 or 64) bits, with `U` arithmetic wrapping as in C: leading spaces, a sign, decimal or `0x`
+/// hexadecimal digits up to the first other character, and overflow judged by the digit count.
+/// `min_magnitude` is `0 - minv`; the result is `U`'s bits.
+fn string_to_integer(value: &str, bits: u32, min_magnitude: u64, max: u64) -> u64 {
+    let mask = if bits == 64 {
+        u64::MAX
     } else {
-        magnitude.min(i32::MAX as u64) as i32
+        (1 << bits) - 1
+    };
+    let bytes = value.as_bytes();
+    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+    let mut i = 0;
+    while matches!(at(i), b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
     }
+    let negative = at(i) == b'-';
+    if matches!(at(i), b'+' | b'-') {
+        i += 1;
+    }
+    let mut result: u64 = 0;
+    let overflow = if at(i) == b'0' && at(i + 1) | b' ' == b'x' {
+        i += 2;
+        while at(i) == b'0' {
+            i += 1;
+        }
+        let start = i;
+        while let Some(digit) = char::from(at(i)).to_digit(16) {
+            result = result.wrapping_mul(16).wrapping_add(u64::from(digit)) & mask;
+            i += 1;
+        }
+        i - start > bits as usize / 4
+    } else {
+        while at(i) == b'0' {
+            i += 1;
+        }
+        let start = i;
+        while at(i).is_ascii_digit() {
+            result = result
+                .wrapping_mul(10)
+                .wrapping_add(u64::from(at(i) - b'0'))
+                & mask;
+            i += 1;
+        }
+        let digits = i - start;
+        let (max_digits, max_lead) = if bits == 64 { (20, b'1') } else { (10, b'4') };
+        let high_bit = result >> (bits - 1) != 0;
+        digits >= max_digits
+            && !(digits == max_digits
+                && (at(start) < max_lead || (at(start) == max_lead && high_bit)))
+    };
+    let min = min_magnitude.wrapping_neg() & mask;
+    if negative {
+        if overflow || result > min_magnitude {
+            min
+        } else {
+            result.wrapping_neg() & mask
+        }
+    } else if overflow || result > max {
+        max
+    } else {
+        result
+    }
+}
+
+/// pugixml's `get_value_int` (`pugixml.cpp:4706-4709`), saturating at the `int` range; no digits
+/// give 0.
+pub(crate) fn pugi_int(value: &str) -> i32 {
+    string_to_integer(value, 32, 1 << 31, i32::MAX as u64) as u32 as i32
+}
+
+/// pugixml's `get_value_llong` (`pugixml.cpp:4762-4765`).
+pub(crate) fn pugi_llong(value: &str) -> i64 {
+    string_to_integer(value, 64, 1 << 63, i64::MAX as u64) as i64
+}
+
+/// pugixml's `get_value_ullong` (`pugixml.cpp:4767-4770`): a negative value is 0, since `minv` is 0.
+pub(crate) fn pugi_ullong(value: &str) -> u64 {
+    string_to_integer(value, 64, 0, u64::MAX)
 }
 
 #[cfg(test)]
@@ -830,5 +930,27 @@ mod tests {
         assert_eq!(pugi_int("99999999999"), i32::MAX);
         assert_eq!(pugi_int("-99999999999"), i32::MIN);
         assert_eq!(pugi_int("-2147483648"), i32::MIN);
+        assert_eq!(pugi_int("2147483647"), i32::MAX);
+        assert_eq!(pugi_int("4294967297"), i32::MAX);
+        assert_eq!(pugi_int("0x80000000"), i32::MAX);
+        assert_eq!(pugi_int("-0x7fffffff"), -i32::MAX);
+    }
+
+    /// `get_value_llong` and `get_value_ullong`: the overflow rule counts digits after leading
+    /// zeros (`pugixml.cpp:4666-4690`).
+    #[test]
+    fn pugi_64_bit_values_match_pugixml() {
+        assert_eq!(pugi_llong("9223372036854775807"), i64::MAX);
+        assert_eq!(pugi_llong("9223372036854775808"), i64::MAX);
+        assert_eq!(pugi_llong("-9223372036854775808"), i64::MIN);
+        assert_eq!(pugi_llong("-9223372036854775809"), i64::MIN);
+        assert_eq!(pugi_llong("000000000000000000000012"), 12);
+        assert_eq!(pugi_llong("-1"), -1);
+        assert_eq!(pugi_ullong("18446744073709551615"), u64::MAX);
+        assert_eq!(pugi_ullong("18446744073709551616"), u64::MAX);
+        assert_eq!(pugi_ullong("99999999999999999999"), u64::MAX);
+        assert_eq!(pugi_ullong("0x1FFFFFFFFFFFFFFFF"), u64::MAX);
+        assert_eq!(pugi_ullong("-1"), 0);
+        assert_eq!(pugi_ullong(" +4294967296"), 1 << 32);
     }
 }

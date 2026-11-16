@@ -1,0 +1,752 @@
+//! Notepad++ v8.9.9's `session.xml` (chapter `docs/spec/02-formats/session.md`).
+//!
+//! The reader is `NppParameters::getSessionFromXmlTree` (`Parameters.cpp:3416-3755`) and the
+//! writer is the document `NppParameters::writeSession` builds (`Parameters.cpp:4830-4959`).
+//! Unlike `langs.xml` and `stylers.xml`, Notepad++ writes this file from its model into a new
+//! document every time. Tessera does the same, then carries over from the file it read the
+//! attributes and elements it does not know (SES-WRITE-2), matched by file name and line, never by
+//! position.
+//!
+//! The file procedures (backup, check, quarantine) stay with the caller; [`load`] and
+//! [`before_write`] decide them from the bytes on disk (SES-READ-1, SES-EX-2).
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::FormatError;
+use super::xml::{Tree, pugi_int, pugi_llong, pugi_ullong};
+
+/// `SESSION_BACKUP_EXT` (`Parameters.cpp:654`): `session.xml` is copied to this name before each
+/// write.
+pub const BACKUP_SUFFIX: &str = ".inCaseOfCorruption.bak";
+
+/// A written file that failed its check is moved to this name (`Parameters.cpp:4996`).
+pub const FAILED_SUFFIX: &str = ".fail2Load";
+
+/// `MapPosition::_maxPeekLenInKB` (`Parameters.h:102`), the default of `mapKByteInDoc`.
+const MAX_PEEK_LEN_IN_KB: i64 = 512;
+
+/// `Session` (`Parameters.h:159-171`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    /// 0 the main view, 1 the sub view.
+    pub active_view: usize,
+    pub main_view: View,
+    pub sub_view: View,
+    /// `<FileBrowser>`. The reader fills it when the element exists; the writer writes it only
+    /// when it is `Some` (`_includeFileBrowser`, the caller's choice, `NppIO.cpp:2937`).
+    pub file_browser: Option<FileBrowser>,
+}
+
+/// `<mainView>` or `<subView>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub active_index: usize,
+    pub files: Vec<FileEntry>,
+}
+
+/// `sessionFileInfo` (`Parameters.h:123-149`): one tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    /// The full path, or the untitled name (`new 1`).
+    pub file_name: String,
+    pub position: Position,
+    /// The Language menu's text, kept verbatim (LANG-SESSION-1).
+    pub lang: String,
+    /// A code page, -1 for none.
+    pub encoding: i32,
+    pub user_read_only: bool,
+    /// Tail -f mode. Never read; the writer stores `userReadOnly` as
+    /// `user_read_only && !monitoring` (`Parameters.cpp:4903`).
+    pub monitoring: bool,
+    /// The snapshot payload, empty when clean. Kept as written: the payload loader confines it
+    /// to the backup folder (`Parameters.cpp:3575-3617`).
+    pub backup_file_path: String,
+    pub original_modified: FileTime,
+    /// -1 none, 0 to 4 the tab colours 1 to 5; kept verbatim.
+    pub tab_colour: i32,
+    pub rtl: bool,
+    pub pinned: bool,
+    /// Written only when set (`Parameters.cpp:4912-4914`).
+    pub untitled_tab_renamed: bool,
+    pub map: MapPosition,
+    /// Bookmarked lines (`<Mark line>`).
+    pub marks: Vec<u64>,
+    /// Folded header lines (`<Fold line>`).
+    pub folds: Vec<u64>,
+}
+
+impl FileEntry {
+    /// An entry with `sessionFileInfo`'s defaults (`Parameters.h:134-148`).
+    pub fn new(file_name: impl Into<String>) -> Self {
+        Self {
+            file_name: file_name.into(),
+            position: Position::default(),
+            lang: String::new(),
+            encoding: -1,
+            user_read_only: false,
+            monitoring: false,
+            backup_file_path: String::new(),
+            original_modified: FileTime::default(),
+            tab_colour: -1,
+            rtl: false,
+            pinned: false,
+            untitled_tab_renamed: false,
+            map: MapPosition::default(),
+            marks: Vec::new(),
+            folds: Vec::new(),
+        }
+    }
+}
+
+/// `Position` (`Parameters.h:86-96`): the view's scroll and selection, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub first_visible_line: i64,
+    pub start_pos: i64,
+    pub end_pos: i64,
+    pub x_offset: i64,
+    pub sel_mode: i64,
+    pub scroll_width: i64,
+    pub offset: i64,
+    pub wrap_count: i64,
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self {
+            first_visible_line: 0,
+            start_pos: 0,
+            end_pos: 0,
+            x_offset: 0,
+            sel_mode: 0,
+            scroll_width: 1,
+            offset: 0,
+            wrap_count: 0,
+        }
+    }
+}
+
+/// `MapPosition` (`Parameters.h:99-120`): the Document Map, kept verbatim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapPosition {
+    pub first_visible_display_line: i64,
+    pub first_visible_doc_line: i64,
+    pub last_visible_doc_line: i64,
+    pub nb_line: i64,
+    pub higher_pos: i64,
+    pub width: i64,
+    pub height: i64,
+    pub wrap_indent_mode: i64,
+    pub kbyte_in_doc: i64,
+    pub is_wrap: bool,
+}
+
+impl Default for MapPosition {
+    fn default() -> Self {
+        Self {
+            first_visible_display_line: -1,
+            first_visible_doc_line: -1,
+            last_visible_doc_line: -1,
+            nb_line: -1,
+            higher_pos: -1,
+            width: -1,
+            height: -1,
+            wrap_indent_mode: -1,
+            kbyte_in_doc: MAX_PEEK_LEN_IN_KB,
+            is_wrap: false,
+        }
+    }
+}
+
+/// `<FileBrowser>`: the Folder as Workspace panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileBrowser {
+    pub selected_item: String,
+    pub roots: Vec<BrowserRoot>,
+}
+
+/// `FileBrowserRootsInfo` (`Parameters.h:151-157`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserRoot {
+    pub folder: String,
+    /// In file order. Upstream keeps an `unordered_set`, so its write order is unspecified;
+    /// Tessera keeps the order read.
+    pub expanded: Vec<String>,
+}
+
+/// A Windows `FILETIME`: 100 ns intervals since 1601-01-01 UTC, as its two stored halves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FileTime {
+    pub low: u32,
+    pub high: u32,
+}
+
+impl FileTime {
+    /// 1970-01-01 UTC (`EPOCH_DIFF`, `ScintillaComponent/Buffer.cpp:96`).
+    pub const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    pub fn from_ticks(ticks: u64) -> Self {
+        Self {
+            low: ticks as u32,
+            high: (ticks >> 32) as u32,
+        }
+    }
+
+    pub fn ticks(self) -> u64 {
+        u64::from(self.high) << 32 | u64::from(self.low)
+    }
+
+    /// The interval that holds `time`, rounded toward the past to 100 ns; `None` before
+    /// 1601-01-01 or past the last FILETIME.
+    pub fn from_system_time(time: SystemTime) -> Option<Self> {
+        let ticks = match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => u64::try_from(after.as_nanos() / 100)
+                .ok()?
+                .checked_add(Self::UNIX_EPOCH_TICKS)?,
+            Err(before) => {
+                let before = u64::try_from(before.duration().as_nanos().div_ceil(100)).ok()?;
+                Self::UNIX_EPOCH_TICKS.checked_sub(before)?
+            }
+        };
+        Some(Self::from_ticks(ticks))
+    }
+
+    /// The start of the interval; `None` only where `SystemTime` cannot hold it.
+    pub fn to_system_time(self) -> Option<SystemTime> {
+        let ticks = self.ticks();
+        let nanos = |ticks: u64| {
+            let nanos = u128::from(ticks) * 100;
+            Duration::new(
+                (nanos / 1_000_000_000) as u64,
+                (nanos % 1_000_000_000) as u32,
+            )
+        };
+        if ticks >= Self::UNIX_EPOCH_TICKS {
+            UNIX_EPOCH.checked_add(nanos(ticks - Self::UNIX_EPOCH_TICKS))
+        } else {
+            UNIX_EPOCH.checked_sub(nanos(Self::UNIX_EPOCH_TICKS - ticks))
+        }
+    }
+}
+
+/// A session and the file it was read from, whose unknown content [`SessionFile::to_bytes`]
+/// carries over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionFile {
+    pub session: Session,
+    tree: Option<Tree>,
+}
+
+impl From<Session> for SessionFile {
+    /// A session with no file behind it, as `writeSession` writes it.
+    fn from(session: Session) -> Self {
+        Self {
+            session,
+            tree: None,
+        }
+    }
+}
+
+impl SessionFile {
+    /// `NppXml::loadFile` then `getSessionFromXmlTree`. A file without `<NotepadPlus>` or without
+    /// its `<Session>` is refused, as upstream returns false (`Parameters.cpp:3421-3427`).
+    pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        let tree = Tree::parse(bytes)?;
+        let session = read(&tree)?;
+        Ok(Self {
+            session,
+            tree: Some(tree),
+        })
+    }
+
+    /// `writeSession`'s document (`Parameters.cpp:4863-4959`) saved by pugixml (`NppXml.h:47-48`),
+    /// with the unknown attributes and elements of the file it was read from (SES-WRITE-2).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        write(&self.session, self.tree.as_ref()).to_bytes()
+    }
+}
+
+/// Which file [`load`] read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Primary,
+    /// `session.xml.inCaseOfCorruption.bak`.
+    Backup,
+}
+
+/// A session [`load`] read, and from where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub file: SessionFile,
+    pub source: Source,
+}
+
+/// SES-READ-1 and SES-EX-2: the session on disk, from `session.xml` (`primary`) or, when that is
+/// absent or does not parse, from its corruption backup. `None` when neither exists.
+///
+/// Upstream also replaces the primary with the backup on disk (`Parameters.cpp:1845-1876`), which
+/// consumes the backup; Tessera only reads it, so the last readable copy survives a failure that
+/// follows. A backup that does not parse is an error, never a recovery.
+pub fn load(primary: Option<&[u8]>, backup: Option<&[u8]>) -> Result<Option<Loaded>, FormatError> {
+    let primary = match primary.map(SessionFile::parse) {
+        Some(Ok(file)) => {
+            return Ok(Some(Loaded {
+                file,
+                source: Source::Primary,
+            }));
+        }
+        Some(Err(error)) => Some(error),
+        None => None,
+    };
+    match (backup.map(SessionFile::parse), primary) {
+        (Some(Ok(file)), _) => Ok(Some(Loaded {
+            file,
+            source: Source::Backup,
+        })),
+        (_, Some(error)) | (Some(Err(error)), None) => Err(error),
+        (None, None) => Ok(None),
+    }
+}
+
+/// What SES-WRITE-1's step 1 does before a new session is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeforeWrite {
+    /// No primary and no readable backup: write without a backup.
+    Nothing,
+    /// Copy `session.xml` to the backup (`Parameters.cpp:4842-4858`).
+    BackUpPrimary,
+    /// The primary does not parse and the backup does: move the primary to `.fail2Load`, then
+    /// copy the backup over `session.xml`. The corrupt bytes never replace the good backup.
+    QuarantinePrimaryAndRestoreBackup,
+    /// No primary, a readable backup (a recovery stopped after its quarantine): copy the backup
+    /// to `session.xml` first, so a failed write can restore it.
+    RestoreBackup,
+    /// The primary does not parse and there is no readable backup: write without a backup.
+    OverwriteCorruptPrimary,
+}
+
+/// SES-EX-2's step 1, decided from the bytes on disk. Upstream copies whatever `session.xml`
+/// holds over the backup (`Parameters.cpp:4842-4858`), so a corrupt primary would replace the last
+/// readable session.
+pub fn before_write(primary: Option<&[u8]>, backup: Option<&[u8]>) -> BeforeWrite {
+    let backup_reads = backup.is_some_and(|bytes| SessionFile::parse(bytes).is_ok());
+    match primary.map(|bytes| SessionFile::parse(bytes).is_ok()) {
+        Some(true) => BeforeWrite::BackUpPrimary,
+        Some(false) if backup_reads => BeforeWrite::QuarantinePrimaryAndRestoreBackup,
+        Some(false) => BeforeWrite::OverwriteCorruptPrimary,
+        None if backup_reads => BeforeWrite::RestoreBackup,
+        None => BeforeWrite::Nothing,
+    }
+}
+
+/// `getBoolAttribute` (`Parameters.cpp:718-729`) with the default `false`: true only for `yes`.
+fn boolean(tree: &Tree, element: usize, name: &str) -> bool {
+    tree.attribute(element, name) == Some("yes")
+}
+
+fn int(tree: &Tree, element: usize, name: &str, default: i32) -> i32 {
+    tree.attribute(element, name).map_or(default, pugi_int)
+}
+
+/// `NppXml::int64Attribute` (`NppXml.h:193-195`).
+fn llong(tree: &Tree, element: usize, name: &str, default: i64) -> i64 {
+    tree.attribute(element, name).map_or(default, pugi_llong)
+}
+
+/// `NppXml::uint64Attribute` then `static_cast<DWORD>` (`Parameters.cpp:3619-3622`): the low
+/// 32 bits.
+fn dword(tree: &Tree, element: usize, name: &str) -> u32 {
+    tree.attribute(element, name).map_or(0, pugi_ullong) as u32
+}
+
+/// The lines of the `<Mark>` or `<Fold>` children: `int64Attribute(line, -1)`, kept when above
+/// -1 (`Parameters.cpp:3637-3655`).
+fn lines(tree: &Tree, file: usize, name: &str) -> Vec<u64> {
+    tree.children_named(file, name)
+        .filter_map(|child| u64::try_from(llong(tree, child, "line", -1)).ok())
+        .collect()
+}
+
+/// `getSessionFromXmlTree` (`Parameters.cpp:3416-3755`), without the network-path questions
+/// (SES-READ-1) and without the payload path's confinement, which the payload loader applies.
+fn read(tree: &Tree) -> Result<Session, FormatError> {
+    let root = tree
+        .root_element("NotepadPlus")
+        .ok_or(FormatError::WrongRoot)?;
+    let node = tree
+        .first_child_named(root, "Session")
+        .ok_or(FormatError::NoSession)?;
+    let mut session = Session::default();
+    if let Ok(view) = usize::try_from(int(tree, node, "activeView", -1)) {
+        session.active_view = view;
+    }
+    for (name, view) in [
+        ("mainView", &mut session.main_view),
+        ("subView", &mut session.sub_view),
+    ] {
+        let Some(element) = tree.first_child_named(node, name) else {
+            continue;
+        };
+        if let Ok(index) = usize::try_from(int(tree, element, "activeIndex", -1)) {
+            view.active_index = index;
+        }
+        for file in tree.children_named(element, "File") {
+            let Some(file_name) = tree.attribute(file, "filename") else {
+                continue;
+            };
+            let at = |name: &str, default: i64| llong(tree, file, name, default);
+            view.files.push(FileEntry {
+                file_name: file_name.to_owned(),
+                position: Position {
+                    first_visible_line: at("firstVisibleLine", 0),
+                    start_pos: at("startPos", 0),
+                    end_pos: at("endPos", 0),
+                    x_offset: at("xOffset", 0),
+                    sel_mode: at("selMode", 0),
+                    scroll_width: at("scrollWidth", 1),
+                    offset: at("offset", 0),
+                    wrap_count: at("wrapCount", 0),
+                },
+                lang: tree.attribute(file, "lang").unwrap_or("").to_owned(),
+                encoding: int(tree, file, "encoding", -1),
+                user_read_only: boolean(tree, file, "userReadOnly"),
+                monitoring: false,
+                backup_file_path: tree
+                    .attribute(file, "backupFilePath")
+                    .unwrap_or("")
+                    .to_owned(),
+                original_modified: FileTime {
+                    low: dword(tree, file, "originalFileLastModifTimestamp"),
+                    high: dword(tree, file, "originalFileLastModifTimestampHigh"),
+                },
+                tab_colour: int(tree, file, "tabColourId", -1),
+                rtl: boolean(tree, file, "RTL"),
+                pinned: boolean(tree, file, "tabPinned"),
+                untitled_tab_renamed: boolean(tree, file, "untitleTabRenamed"),
+                map: MapPosition {
+                    first_visible_display_line: at("mapFirstVisibleDisplayLine", -1),
+                    first_visible_doc_line: at("mapFirstVisibleDocLine", -1),
+                    last_visible_doc_line: at("mapLastVisibleDocLine", -1),
+                    nb_line: at("mapNbLine", -1),
+                    higher_pos: at("mapHigherPos", -1),
+                    width: at("mapWidth", -1),
+                    height: at("mapHeight", -1),
+                    wrap_indent_mode: at("mapWrapIndentMode", -1),
+                    kbyte_in_doc: at("mapKByteInDoc", MAX_PEEK_LEN_IN_KB),
+                    is_wrap: boolean(tree, file, "mapIsWrap"),
+                },
+                marks: lines(tree, file, "Mark"),
+                folds: lines(tree, file, "Fold"),
+            });
+        }
+    }
+    if let Some(element) = tree.first_child_named(node, "FileBrowser") {
+        let mut browser = FileBrowser {
+            selected_item: tree
+                .attribute(element, "latestSelectedItem")
+                .unwrap_or("")
+                .to_owned(),
+            roots: Vec::new(),
+        };
+        // `Parameters.cpp:3667-3749`: a root needs a folder name; an expanded path must be
+        // non-empty, start with the root and not repeat, all ignoring case.
+        for root in tree.children_named(element, "root") {
+            let folder = tree.attribute(root, "foldername").unwrap_or("");
+            if folder.is_empty() {
+                continue;
+            }
+            let lower_root = folder.to_lowercase();
+            let mut seen = std::collections::HashSet::new();
+            let expanded = tree
+                .children_named(root, "expanded")
+                .filter_map(|e| tree.attribute(e, "path"))
+                .filter(|path| {
+                    let lower = path.to_lowercase();
+                    !path.is_empty() && lower.starts_with(&lower_root) && seen.insert(lower)
+                })
+                .map(str::to_owned)
+                .collect();
+            browser.roots.push(BrowserRoot {
+                folder: folder.to_owned(),
+                expanded,
+            });
+        }
+        session.file_browser = Some(browser);
+    }
+    Ok(session)
+}
+
+/// The attributes `writeSession` writes on each element (`Parameters.cpp:4863-4959`); every
+/// other attribute is unknown and carried over.
+const SESSION_ATTRIBUTES: &[&str] = &["activeView"];
+const VIEW_ATTRIBUTES: &[&str] = &["activeIndex"];
+const FILE_ATTRIBUTES: &[&str] = &[
+    "firstVisibleLine",
+    "xOffset",
+    "scrollWidth",
+    "startPos",
+    "endPos",
+    "selMode",
+    "offset",
+    "wrapCount",
+    "lang",
+    "encoding",
+    "userReadOnly",
+    "filename",
+    "backupFilePath",
+    "originalFileLastModifTimestamp",
+    "originalFileLastModifTimestampHigh",
+    "tabColourId",
+    "RTL",
+    "tabPinned",
+    "untitleTabRenamed",
+    "mapFirstVisibleDisplayLine",
+    "mapFirstVisibleDocLine",
+    "mapLastVisibleDocLine",
+    "mapNbLine",
+    "mapHigherPos",
+    "mapWidth",
+    "mapHeight",
+    "mapKByteInDoc",
+    "mapWrapIndentMode",
+    "mapIsWrap",
+];
+const LINE_ATTRIBUTES: &[&str] = &["line"];
+const BROWSER_ATTRIBUTES: &[&str] = &["latestSelectedItem"];
+const ROOT_ATTRIBUTES: &[&str] = &["foldername"];
+const EXPANDED_ATTRIBUTES: &[&str] = &["path"];
+
+/// Appends to `new` the attributes of `old` not in `known`, in their order, then copies the
+/// child elements of `old` whose names are not in `known_children`.
+fn carry(
+    out: &mut Tree,
+    new: usize,
+    previous: &Tree,
+    old: Option<usize>,
+    known: &[&str],
+    known_children: &[&str],
+) {
+    let Some(old) = old else { return };
+    for (name, value) in previous.attributes(old) {
+        if !known.contains(&name.as_str()) && out.attribute(new, name).is_none() {
+            out.set_attribute(new, name, value);
+        }
+    }
+    for &child in previous.children(old) {
+        if let Some(name) = previous.element_name(child)
+            && !known_children.contains(&name)
+        {
+            out.append_copy(new, previous, child);
+        }
+    }
+}
+
+/// Old elements by a key, each handed out once, in file order.
+struct Pool<K>(HashMap<K, VecDeque<usize>>);
+
+impl<K: std::hash::Hash + Eq> Pool<K> {
+    fn new(items: impl Iterator<Item = (K, usize)>) -> Self {
+        let mut map: HashMap<K, VecDeque<usize>> = HashMap::new();
+        for (key, item) in items {
+            map.entry(key).or_default().push_back(item);
+        }
+        Self(map)
+    }
+
+    fn take(&mut self, key: &K) -> Option<usize> {
+        self.0.get_mut(key)?.pop_front()
+    }
+}
+
+/// `writeSession`'s document for `session`, carrying over what `previous` holds that this build
+/// does not know (SES-WRITE-2).
+fn write(session: &Session, previous: Option<&Tree>) -> Tree {
+    let empty = Tree::with_declaration();
+    let old = previous.unwrap_or(&empty);
+    let old_root = old.root_element("NotepadPlus");
+    let old_session = old_root.and_then(|r| old.first_child_named(r, "Session"));
+    let old_views = ["mainView", "subView"]
+        .map(|name| old_session.and_then(|s| old.first_child_named(s, name)));
+
+    // Each new entry takes the old entry of its file name in its own view, or else the one entry
+    // of that name left in the other view (a tab moved across). Never by position.
+    let mut pools = old_views.map(|view| {
+        Pool::new(view.into_iter().flat_map(|v| {
+            old.children_named(v, "File")
+                .filter_map(|f| old.attribute(f, "filename").map(|name| (name, f)))
+        }))
+    });
+    let views = [&session.main_view, &session.sub_view];
+    let mut matched: [Vec<Option<usize>>; 2] =
+        views.map(|view| view.files.iter().map(|_| None).collect());
+    for k in 0..2 {
+        for (n, entry) in views[k].files.iter().enumerate() {
+            matched[k][n] = pools[k].take(&entry.file_name.as_str());
+        }
+    }
+    for k in 0..2 {
+        for (n, entry) in views[k].files.iter().enumerate() {
+            let other = &mut pools[1 - k];
+            let key = entry.file_name.as_str();
+            if matched[k][n].is_none() && other.0.get(&key).is_some_and(|q| q.len() == 1) {
+                matched[k][n] = other.take(&key);
+            }
+        }
+    }
+
+    let mut out = Tree::with_declaration();
+    let root = out.append_element(None, "NotepadPlus");
+    let node = out.append_element(Some(root), "Session");
+    out.set_attribute(node, "activeView", &session.active_view.to_string());
+    for k in 0..2 {
+        let name = ["mainView", "subView"][k];
+        let view = out.append_element(Some(node), name);
+        out.set_attribute(view, "activeIndex", &views[k].active_index.to_string());
+        for (n, entry) in views[k].files.iter().enumerate() {
+            write_file(&mut out, view, entry, old, matched[k][n]);
+        }
+        carry(
+            &mut out,
+            view,
+            old,
+            old_views[k],
+            VIEW_ATTRIBUTES,
+            &["File"],
+        );
+    }
+    let old_browser = old_session.and_then(|s| old.first_child_named(s, "FileBrowser"));
+    if let Some(browser) = &session.file_browser {
+        let element = out.append_element(Some(node), "FileBrowser");
+        out.set_attribute(element, "latestSelectedItem", &browser.selected_item);
+        let mut roots = Pool::new(old_browser.into_iter().flat_map(|b| {
+            old.children_named(b, "root")
+                .filter_map(|r| old.attribute(r, "foldername").map(|name| (name, r)))
+        }));
+        for root in &browser.roots {
+            let child = out.append_element(Some(element), "root");
+            out.set_attribute(child, "foldername", &root.folder);
+            let old_root = roots.take(&root.folder.as_str());
+            let mut paths = Pool::new(old_root.into_iter().flat_map(|r| {
+                old.children_named(r, "expanded")
+                    .filter_map(|e| old.attribute(e, "path").map(|path| (path, e)))
+            }));
+            for path in &root.expanded {
+                let expanded = out.append_element(Some(child), "expanded");
+                out.set_attribute(expanded, "path", path);
+                let old_expanded = paths.take(&path.as_str());
+                carry(
+                    &mut out,
+                    expanded,
+                    old,
+                    old_expanded,
+                    EXPANDED_ATTRIBUTES,
+                    &[],
+                );
+            }
+            carry(
+                &mut out,
+                child,
+                old,
+                old_root,
+                ROOT_ATTRIBUTES,
+                &["expanded"],
+            );
+        }
+        carry(
+            &mut out,
+            element,
+            old,
+            old_browser,
+            BROWSER_ATTRIBUTES,
+            &["root"],
+        );
+    }
+    carry(
+        &mut out,
+        node,
+        old,
+        old_session,
+        SESSION_ATTRIBUTES,
+        &["mainView", "subView", "FileBrowser"],
+    );
+    carry(&mut out, root, old, old_root, &[], &["Session"]);
+    out
+}
+
+/// One `<File>` (`Parameters.cpp:4891-4938`), then what its old entry held that this build does
+/// not know: `<Mark>` and `<Fold>` content follows its line.
+fn write_file(out: &mut Tree, view: usize, entry: &FileEntry, old: &Tree, old_file: Option<usize>) {
+    let file = out.append_element(Some(view), "File");
+    let yes_no = |value: bool| if value { "yes" } else { "no" };
+    let p = &entry.position;
+    let m = &entry.map;
+    let mut attributes: Vec<(&str, String)> = vec![
+        ("firstVisibleLine", p.first_visible_line.to_string()),
+        ("xOffset", p.x_offset.to_string()),
+        ("scrollWidth", p.scroll_width.to_string()),
+        ("startPos", p.start_pos.to_string()),
+        ("endPos", p.end_pos.to_string()),
+        ("selMode", p.sel_mode.to_string()),
+        ("offset", p.offset.to_string()),
+        ("wrapCount", p.wrap_count.to_string()),
+        ("lang", entry.lang.clone()),
+        ("encoding", entry.encoding.to_string()),
+        (
+            "userReadOnly",
+            yes_no(entry.user_read_only && !entry.monitoring).into(),
+        ),
+        ("filename", entry.file_name.clone()),
+        ("backupFilePath", entry.backup_file_path.clone()),
+        (
+            "originalFileLastModifTimestamp",
+            entry.original_modified.low.to_string(),
+        ),
+        (
+            "originalFileLastModifTimestampHigh",
+            entry.original_modified.high.to_string(),
+        ),
+        ("tabColourId", entry.tab_colour.to_string()),
+        ("RTL", yes_no(entry.rtl).into()),
+        ("tabPinned", yes_no(entry.pinned).into()),
+    ];
+    if entry.untitled_tab_renamed {
+        attributes.push(("untitleTabRenamed", "yes".into()));
+    }
+    attributes.extend([
+        (
+            "mapFirstVisibleDisplayLine",
+            m.first_visible_display_line.to_string(),
+        ),
+        (
+            "mapFirstVisibleDocLine",
+            m.first_visible_doc_line.to_string(),
+        ),
+        ("mapLastVisibleDocLine", m.last_visible_doc_line.to_string()),
+        ("mapNbLine", m.nb_line.to_string()),
+        ("mapHigherPos", m.higher_pos.to_string()),
+        ("mapWidth", m.width.to_string()),
+        ("mapHeight", m.height.to_string()),
+        ("mapKByteInDoc", m.kbyte_in_doc.to_string()),
+        ("mapWrapIndentMode", m.wrap_indent_mode.to_string()),
+        ("mapIsWrap", yes_no(m.is_wrap).into()),
+    ]);
+    for (name, value) in &attributes {
+        out.set_attribute(file, name, value);
+    }
+    for (name, lines) in [("Mark", &entry.marks), ("Fold", &entry.folds)] {
+        let mut pool = Pool::new(old_file.into_iter().flat_map(|f| {
+            old.children_named(f, name).filter_map(|c| {
+                u64::try_from(llong(old, c, "line", -1))
+                    .ok()
+                    .map(|line| (line, c))
+            })
+        }));
+        for &line in lines {
+            let child = out.append_element(Some(file), name);
+            out.set_attribute(child, "line", &line.to_string());
+            carry(out, child, old, pool.take(&line), LINE_ATTRIBUTES, &[]);
+        }
+    }
+    carry(out, file, old, old_file, FILE_ATTRIBUTES, &["Mark", "Fold"]);
+}

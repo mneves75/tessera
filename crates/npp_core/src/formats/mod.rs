@@ -1,12 +1,15 @@
-//! Notepad++ v8.9.9's language and style files: `langs.xml` ([`langs`]), `stylers.xml` and the
-//! themes, which are styles files ([`stylers`]). Chapters `docs/spec/02-formats/langs.md` and
-//! `docs/spec/02-formats/stylers.md` own the rules.
+//! Notepad++ v8.9.9's XML files: `langs.xml` ([`langs`]), `stylers.xml` and the themes, which are
+//! styles files ([`stylers`]), and `session.xml` ([`session`]). Chapters
+//! `docs/spec/02-formats/langs.md`, `stylers.md` and `session.md` own the rules.
 //!
 //! Each file type has a model (what Notepad++ reads into `NppParameters`) and a file (the model
-//! plus the document tree it came from). Writing patches the tree from the model and saves it, as
-//! Notepad++ does, so comments, unknown attributes and elements the model does not hold survive.
+//! plus the document tree it came from). For `langs.xml` and `stylers.xml` writing patches the
+//! tree from the model and saves it, as Notepad++ does, so comments, unknown attributes and
+//! elements the model does not hold survive. `session.xml` is written new from the model, as
+//! Notepad++ does, with the unknown attributes and elements of the file it was read from.
 
 pub mod langs;
+pub mod session;
 pub mod stylers;
 mod xml;
 
@@ -30,6 +33,8 @@ pub enum FormatError {
     TooManyAttributes,
     /// There is no `<NotepadPlus>` root element (`NppXml::firstChildElement(doc, "NotepadPlus")`).
     WrongRoot,
+    /// `<NotepadPlus>` has no `<Session>` child (`Parameters.cpp:3425-3427`).
+    NoSession,
     /// A character reference names a surrogate or a value above U+10FFFF, which no Rust string
     /// holds; the byte offset of its `&` is attached (Tessera deviation: pugixml encodes the raw
     /// value, `pugixml.cpp:2595-2602`, `:1561-1602`).
@@ -51,6 +56,7 @@ impl fmt::Display for FormatError {
             Self::TooDeep => f.write_str("elements nest too deeply"),
             Self::TooManyAttributes => f.write_str("too many attributes"),
             Self::WrongRoot => f.write_str("no <NotepadPlus> root element"),
+            Self::NoSession => f.write_str("no <Session> in <NotepadPlus>"),
             Self::InvalidCharacterReference(at) => {
                 write!(
                     f,

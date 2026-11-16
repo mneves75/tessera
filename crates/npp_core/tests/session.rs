@@ -1,0 +1,600 @@
+//! `session.xml` (chapter `docs/spec/02-formats/session.md`): Notepad++ v8.9.9's reader
+//! (`Parameters.cpp:3416-3755`) and writer (`Parameters.cpp:4830-4959`), saved by pugixml
+//! (`NppXml.h:47-48`).
+//!
+//! No `session.xml` captured from Notepad++ exists in the repository. The expected bytes below are
+//! written by hand from `writeSession`'s attribute order and pugixml's layout: the declaration
+//! `createNewDeclaration` makes (`NppXml.h:221-225`) with no space before `?>`, a four-space
+//! indent, ` />` for an empty element and CR LF line ends (`pugixml.cpp:4360-4451`, `:7906-7932`).
+
+use std::time::{Duration, UNIX_EPOCH};
+
+use npp_core::formats::FormatError;
+use npp_core::formats::session::{
+    BACKUP_SUFFIX, BeforeWrite, BrowserRoot, FAILED_SUFFIX, FileBrowser, FileEntry, FileTime,
+    Session, SessionFile, Source, before_write, load,
+};
+
+/// LF text as the CR LF bytes pugixml's text mode writes.
+fn crlf(text: &str) -> Vec<u8> {
+    text.replace('\n', "\r\n").into_bytes()
+}
+
+fn parse(text: &str) -> SessionFile {
+    SessionFile::parse(text.as_bytes()).expect("a session")
+}
+
+fn written(file: &SessionFile) -> String {
+    String::from_utf8(file.to_bytes()).expect("UTF-8")
+}
+
+/// SES-01: two views with a clone of `a.cpp`, bookmarks, folds, a renamed untitled tab and the
+/// File Browser, as another program might leave it: unknown attributes first, `filename` out of
+/// order, two-space indent, a single-quoted declaration, LF line ends, and an unknown element
+/// between `<Mark>` and `<Fold>`.
+const SES_01_INPUT: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
+<NotepadPlus>
+  <Session futureSessionAttribute="kept" activeView="1">
+    <mainView activeIndex="1">
+      <File filename="C:\src\a.cpp" futureFileAttribute="kept" firstVisibleLine="0" xOffset="24" scrollWidth="1" startPos="10" endPos="12" selMode="0" offset="0" wrapCount="0" lang="C++" encoding="-1" userReadOnly="no" backupFilePath="" originalFileLastModifTimestamp="3721910272" originalFileLastModifTimestampHigh="31091668" tabColourId="-1" RTL="no" tabPinned="no" mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1" mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512" mapWrapIndentMode="-1" mapIsWrap="no">
+        <Mark line="12" />
+        <Extra><Deep a="b" /></Extra>
+        <Mark line="30" />
+        <Fold line="3" />
+      </File>
+      <File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="0" lang="Normal Text" encoding="-1" userReadOnly="no" filename="new 4" backupFilePath="C:\Users\u\AppData\Roaming\Notepad++\backup\new 4@2024-03-01_123456" originalFileLastModifTimestamp="0" originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no" untitleTabRenamed="yes" mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1" mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512" mapWrapIndentMode="-1" mapIsWrap="no">
+        <Mark line="2" />
+      </File>
+    </mainView>
+    <subView activeIndex="0">
+      <File firstVisibleLine="4" xOffset="0" scrollWidth="1" startPos="40" endPos="41" selMode="2" offset="0" wrapCount="3" lang="C++" encoding="1252" userReadOnly="yes" filename="C:\src\a.cpp" backupFilePath="" originalFileLastModifTimestamp="3721910272" originalFileLastModifTimestampHigh="31091668" tabColourId="2" RTL="yes" tabPinned="yes" mapFirstVisibleDisplayLine="7" mapFirstVisibleDocLine="7" mapLastVisibleDocLine="60" mapNbLine="54" mapHigherPos="900" mapWidth="120" mapHeight="480" mapKByteInDoc="64" mapWrapIndentMode="1" mapIsWrap="yes" />
+    </subView>
+    <FileBrowser latestSelectedItem="C:\src">
+      <root foldername="C:\src"><expanded path="C:\src\lib" /></root>
+    </FileBrowser>
+  </Session>
+</NotepadPlus>
+"#;
+
+/// What `writeSession` writes for SES-01, with the unknown attribute appended after the known ones
+/// and the unknown element after `<Mark>` and `<Fold>`.
+const SES_01_WRITTEN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<NotepadPlus>
+    <Session activeView="1" futureSessionAttribute="kept">
+        <mainView activeIndex="1">
+            <File firstVisibleLine="0" xOffset="24" scrollWidth="1" startPos="10" endPos="12" selMode="0" offset="0" wrapCount="0" lang="C++" encoding="-1" userReadOnly="no" filename="C:\src\a.cpp" backupFilePath="" originalFileLastModifTimestamp="3721910272" originalFileLastModifTimestampHigh="31091668" tabColourId="-1" RTL="no" tabPinned="no" mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1" mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512" mapWrapIndentMode="-1" mapIsWrap="no" futureFileAttribute="kept">
+                <Mark line="12" />
+                <Mark line="30" />
+                <Fold line="3" />
+                <Extra>
+                    <Deep a="b" />
+                </Extra>
+            </File>
+            <File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="0" lang="Normal Text" encoding="-1" userReadOnly="no" filename="new 4" backupFilePath="C:\Users\u\AppData\Roaming\Notepad++\backup\new 4@2024-03-01_123456" originalFileLastModifTimestamp="0" originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no" untitleTabRenamed="yes" mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1" mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512" mapWrapIndentMode="-1" mapIsWrap="no">
+                <Mark line="2" />
+            </File>
+        </mainView>
+        <subView activeIndex="0">
+            <File firstVisibleLine="4" xOffset="0" scrollWidth="1" startPos="40" endPos="41" selMode="2" offset="0" wrapCount="3" lang="C++" encoding="1252" userReadOnly="yes" filename="C:\src\a.cpp" backupFilePath="" originalFileLastModifTimestamp="3721910272" originalFileLastModifTimestampHigh="31091668" tabColourId="2" RTL="yes" tabPinned="yes" mapFirstVisibleDisplayLine="7" mapFirstVisibleDocLine="7" mapLastVisibleDocLine="60" mapNbLine="54" mapHigherPos="900" mapWidth="120" mapHeight="480" mapKByteInDoc="64" mapWrapIndentMode="1" mapIsWrap="yes" />
+        </subView>
+        <FileBrowser latestSelectedItem="C:\src">
+            <root foldername="C:\src">
+                <expanded path="C:\src\lib" />
+            </root>
+        </FileBrowser>
+    </Session>
+</NotepadPlus>
+"#;
+
+#[test]
+fn ses_01_round_trips_in_writer_order() {
+    let file = parse(SES_01_INPUT);
+    let session = &file.session;
+
+    // The reader's fields, from the attribute text.
+    assert_eq!(session.active_view, 1);
+    assert_eq!(session.main_view.active_index, 1);
+    assert_eq!(session.sub_view.active_index, 0);
+    assert_eq!(session.main_view.files.len(), 2);
+    assert_eq!(session.sub_view.files.len(), 1);
+    let a = &session.main_view.files[0];
+    assert_eq!(a.file_name, r"C:\src\a.cpp");
+    assert_eq!(a.lang, "C++");
+    assert_eq!(a.encoding, -1);
+    assert_eq!(
+        (
+            a.position.x_offset,
+            a.position.start_pos,
+            a.position.end_pos
+        ),
+        (24, 10, 12)
+    );
+    assert_eq!(a.position.scroll_width, 1);
+    assert_eq!(a.marks, [12, 30]);
+    assert_eq!(a.folds, [3]);
+    assert_eq!(
+        a.original_modified,
+        FileTime {
+            low: 3_721_910_272,
+            high: 31_091_668
+        }
+    );
+    assert_eq!(a.map.kbyte_in_doc, 512);
+    let untitled = &session.main_view.files[1];
+    assert_eq!(untitled.file_name, "new 4");
+    assert!(untitled.untitled_tab_renamed);
+    assert_eq!(untitled.marks, [2]);
+    // The payload path is kept as written; the payload loader confines it.
+    assert_eq!(
+        untitled.backup_file_path,
+        r"C:\Users\u\AppData\Roaming\Notepad++\backup\new 4@2024-03-01_123456"
+    );
+    let clone = &session.sub_view.files[0];
+    assert_eq!(clone.file_name, a.file_name);
+    assert!(clone.user_read_only && clone.rtl && clone.pinned);
+    assert_eq!((clone.encoding, clone.tab_colour), (1252, 2));
+    assert_eq!((clone.position.sel_mode, clone.position.wrap_count), (2, 3));
+    assert_eq!(
+        (
+            clone.map.first_visible_display_line,
+            clone.map.higher_pos,
+            clone.map.kbyte_in_doc,
+            clone.map.wrap_indent_mode,
+            clone.map.is_wrap
+        ),
+        (7, 900, 64, 1, true)
+    );
+    assert_eq!(
+        session.file_browser,
+        Some(FileBrowser {
+            selected_item: r"C:\src".into(),
+            roots: vec![BrowserRoot {
+                folder: r"C:\src".into(),
+                expanded: vec![r"C:\src\lib".into()],
+            }],
+        })
+    );
+
+    // Written in Notepad++'s order and layout, and a fixed point.
+    assert_eq!(
+        written(&file),
+        String::from_utf8(crlf(SES_01_WRITTEN)).expect("present")
+    );
+    let again = SessionFile::parse(&file.to_bytes()).expect("parses");
+    assert_eq!(again.session, file.session);
+    assert_eq!(again.to_bytes(), file.to_bytes());
+}
+
+/// `writeSession` on an empty `Session` (`Parameters.cpp:4863-4959`): both views, no File
+/// Browser, and `userReadOnly` written as `isUserReadOnly && !isMonitoring` (`:4903`).
+#[test]
+fn ses_01_writes_notepads_skeleton_and_defaults() {
+    assert_eq!(
+        SessionFile::from(Session::default()).to_bytes(),
+        crlf(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NotepadPlus>\n    <Session activeView=\"0\">\n        <mainView activeIndex=\"0\" />\n        <subView activeIndex=\"0\" />\n    </Session>\n</NotepadPlus>\n"
+        )
+    );
+    let mut tail = FileEntry::new("/var/log/x.log");
+    tail.user_read_only = true;
+    tail.monitoring = true;
+    let mut session = Session::default();
+    session.main_view.files.push(tail);
+    let text = written(&SessionFile::from(session));
+    assert!(text.contains(
+        r#"<File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="0" lang="" encoding="-1" userReadOnly="no" filename="/var/log/x.log" backupFilePath="" originalFileLastModifTimestamp="0" originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no" mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1" mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512" mapWrapIndentMode="-1" mapIsWrap="no" />"#
+    ));
+}
+
+/// Reader defaults and conversions (`Parameters.cpp:3513-3655`): absent attributes take
+/// `Position`'s and `MapPosition`'s defaults, booleans are `yes` only, integers are pugixml's,
+/// and Mark or Fold lines of -1 or less are dropped.
+#[test]
+fn ses_01_reader_defaults_and_conversions() {
+    let file = parse(
+        r#"<NotepadPlus><Session activeView="-3"><mainView activeIndex="x">
+        <File filename="f" RTL="YES" tabPinned="yes " userReadOnly="" encoding="0x4E4" tabColourId="7" startPos="  -5" mapKByteInDoc="">
+          <Mark line="-1" /><Mark line="0" /><Mark /><Fold line="abc" /><Fold line="9223372036854775808" />
+        </File><File lang="no name" /></mainView></Session></NotepadPlus>"#,
+    );
+    let session = &file.session;
+    assert_eq!(session.active_view, 0);
+    assert_eq!(session.main_view.active_index, 0);
+    assert_eq!(
+        session.main_view.files.len(),
+        1,
+        "a File without filename is skipped"
+    );
+    let f = &session.main_view.files[0];
+    assert!(!f.rtl && !f.pinned && !f.user_read_only);
+    assert_eq!((f.encoding, f.tab_colour), (1252, 7));
+    assert_eq!(f.position.start_pos, -5);
+    assert_eq!(f.position.scroll_width, 1);
+    assert_eq!(f.map.kbyte_in_doc, 0, "present but empty is 0");
+    assert_eq!(f.map.width, -1);
+    assert_eq!(f.lang, "");
+    assert_eq!(f.marks, [0]);
+    // "abc" reads as 0; the 64-bit overflow saturates at LLONG_MAX.
+    assert_eq!(f.folds, [0, i64::MAX as u64]);
+    assert_eq!(session.file_browser, None);
+}
+
+/// A minimal session whose files carry the given extra attribute text and children.
+fn session_xml(files: &[(&str, &str, &str)]) -> String {
+    let files: String = files
+        .iter()
+        .map(|(name, extra, children)| {
+            format!("<File filename=\"{name}\"{extra}>{children}</File>")
+        })
+        .collect();
+    format!(
+        "<NotepadPlus><Session activeView=\"0\"><mainView activeIndex=\"0\">{files}</mainView><subView activeIndex=\"0\" /></Session></NotepadPlus>"
+    )
+}
+
+/// SES-WRITE-2: unknown attributes and elements survive a rewrite, and follow their file, line,
+/// root or path, never their position.
+#[test]
+fn unknown_xml_survives() {
+    // Every level.
+    let file = parse(
+        r#"<NotepadPlus version="9"><Session activeView="0" s="1"><mainView activeIndex="0" v="2"><File filename="a"><Note x="y">text</Note></File><Tabs /></mainView><subView activeIndex="0" /><Plugin id="p"><Item /></Plugin><FileBrowser latestSelectedItem="" b="3"><root foldername="/r" r="4"><expanded path="/r/x" e="5" /><Meta /></root><Other /></FileBrowser></Session><Future /></NotepadPlus>"#,
+    );
+    let text = written(&file);
+    for kept in [
+        r#"<NotepadPlus version="9">"#,
+        r#"<Session activeView="0" s="1">"#,
+        r#"<mainView activeIndex="0" v="2">"#,
+        "<Note x=\"y\">text</Note>",
+        "<Tabs />",
+        "<Plugin id=\"p\">\r\n            <Item />\r\n        </Plugin>",
+        r#"<FileBrowser latestSelectedItem="" b="3">"#,
+        r#"<root foldername="/r" r="4">"#,
+        r#"<expanded path="/r/x" e="5" />"#,
+        "<Meta />",
+        "<Other />",
+        "<Future />",
+    ] {
+        assert!(text.contains(kept), "{kept} in\n{text}");
+    }
+    // Unknown elements come after all the known ones (`<FileBrowser>` included), in file order.
+    assert!(text.find("</FileBrowser>").expect("present") < text.find("<Plugin").expect("present"));
+    assert!(text.find("<Tabs />").expect("present") < text.find("</mainView>").expect("present"));
+
+    // A file replaced by another in its place does not inherit its content; one that stays does.
+    let mut file = parse(&session_xml(&[
+        ("A", " keepA=\"1\"", "<OfA />"),
+        ("B", " keepB=\"1\"", ""),
+    ]));
+    let b = file.session.main_view.files[1].clone();
+    file.session.main_view.files = vec![FileEntry::new("C"), b];
+    let text = written(&file);
+    assert!(!text.contains("keepA") && !text.contains("<OfA />"));
+    assert!(text.contains(r#"filename="B""#) && text.contains(r#"keepB="1""#));
+
+    // A file moved to the other view keeps its content.
+    let mut file = parse(&session_xml(&[("A", " keepA=\"1\"", ""), ("B", "", "")]));
+    let a = file.session.main_view.files.remove(0);
+    file.session.sub_view.files.push(a);
+    let text = written(&file);
+    let sub = &text[text.find("<subView").expect("present")..];
+    assert!(sub.contains(r#"keepA="1""#), "{text}");
+
+    // Mark and Fold content follows its line: removed with its line, kept through reordering.
+    let children = r#"<Mark line="10" note="A"><line future="A" /></Mark><Mark line="20" note="B" /><Fold line="10" foldNote="C" /><Fold line="20" foldNote="D" />"#;
+    let mut file = parse(&session_xml(&[("a", "", children)]));
+    file.session.main_view.files[0].marks = vec![20, 10];
+    file.session.main_view.files[0].folds = vec![20];
+    let text = written(&file);
+    let marks: Vec<&str> = text
+        .match_indices("<Mark ")
+        .map(|(at, _)| &text[at..])
+        .collect();
+    assert!(
+        marks[0].starts_with(r#"<Mark line="20" note="B" />"#),
+        "{text}"
+    );
+    assert!(
+        marks[1].starts_with("<Mark line=\"10\" note=\"A\">\r\n"),
+        "{text}"
+    );
+    assert!(text.contains(r#"<line future="A" />"#));
+    assert!(text.contains(r#"<Fold line="20" foldNote="D" />"#));
+    assert!(!text.contains("foldNote=\"C\""));
+
+    // A session built from nothing has nothing to carry.
+    let plain = SessionFile::from(file.session.clone());
+    assert!(!written(&plain).contains("note="));
+}
+
+/// SES-04 and SES-READ-1: a `session.xml` that does not parse is answered from its corruption
+/// backup (`Parameters.cpp:1836-1883`).
+#[test]
+fn ses_04_corrupt_primary_reads_backup() {
+    assert_eq!(BACKUP_SUFFIX, ".inCaseOfCorruption.bak");
+    assert_eq!(FAILED_SUFFIX, ".fail2Load");
+    let good = session_xml(&[("/tmp/good.txt", "", "")]);
+    let other = session_xml(&[("/tmp/primary.txt", "", "")]);
+    let corrupt: [(&[u8], FormatError); 4] = [
+        (b"not xml at all", FormatError::Xml(String::new())),
+        (b"<Something />", FormatError::WrongRoot),
+        (
+            b"<NotepadPlus><Nothing /></NotepadPlus>",
+            FormatError::NoSession,
+        ),
+        (b"<NotepadPlus><Session>", FormatError::Xml(String::new())),
+    ];
+    for (bytes, expected) in &corrupt {
+        let loaded = load(Some(bytes), Some(good.as_bytes()))
+            .expect("recovers")
+            .expect("a session");
+        assert_eq!(loaded.source, Source::Backup);
+        assert_eq!(
+            loaded.file.session.main_view.files[0].file_name,
+            "/tmp/good.txt"
+        );
+        // Without a readable backup the primary's own error comes back.
+        let error = load(Some(bytes), None).expect_err("no recovery");
+        let bad_backup = load(Some(bytes), Some(b"still not xml")).expect_err("no recovery");
+        for error in [error, bad_backup] {
+            match expected {
+                FormatError::Xml(_) => assert!(matches!(error, FormatError::Xml(_)), "{error}"),
+                expected => assert_eq!(&error, expected),
+            }
+        }
+        // Writing next never copies these bytes over the good backup.
+        assert_eq!(
+            before_write(Some(bytes), Some(good.as_bytes())),
+            BeforeWrite::QuarantinePrimaryAndRestoreBackup
+        );
+        assert_eq!(
+            before_write(Some(bytes), None),
+            BeforeWrite::OverwriteCorruptPrimary
+        );
+    }
+    // A readable primary wins over the backup, and is what step 1 backs up.
+    let loaded = load(Some(other.as_bytes()), Some(good.as_bytes()))
+        .expect("present")
+        .expect("present");
+    assert_eq!(loaded.source, Source::Primary);
+    assert_eq!(
+        loaded.file.session.main_view.files[0].file_name,
+        "/tmp/primary.txt"
+    );
+    assert_eq!(
+        before_write(Some(other.as_bytes()), Some(b"junk")),
+        BeforeWrite::BackUpPrimary
+    );
+    assert_eq!(load(None, None), Ok(None));
+    assert_eq!(before_write(None, None), BeforeWrite::Nothing);
+}
+
+/// SES-EX-2: a recovery interrupted after quarantining the corrupt primary leaves only the
+/// backup; a fresh reader still recovers it, and the next rewrite keeps its unknown XML.
+#[test]
+fn ses_ex_2_interrupted_recovery() {
+    // The last readable session, with content this build does not know, is the backup.
+    let backup = session_xml(&[("/tmp/a.txt", " future=\"kept\"", "<Extra keep=\"1\" />")]);
+    let primary: &[u8] = b"<NotepadPlus><Session>";
+    assert_eq!(
+        before_write(Some(primary), Some(backup.as_bytes())),
+        BeforeWrite::QuarantinePrimaryAndRestoreBackup
+    );
+
+    // Interrupted after the quarantine: no primary, the backup untouched.
+    let loaded = load(None, Some(backup.as_bytes()))
+        .expect("recovers")
+        .expect("a session");
+    assert_eq!(loaded.source, Source::Backup);
+    assert_eq!(
+        loaded.file.session.main_view.files[0].file_name,
+        "/tmp/a.txt"
+    );
+    assert_eq!(
+        before_write(None, Some(backup.as_bytes())),
+        BeforeWrite::RestoreBackup
+    );
+
+    // The next write starts from the recovered file.
+    let mut file = loaded.file;
+    file.session
+        .main_view
+        .files
+        .push(FileEntry::new("/tmp/b.txt"));
+    let text = written(&file);
+    assert!(text.contains(r#"filename="/tmp/a.txt""#) && text.contains(r#"future="kept""#));
+    assert!(text.contains(r#"<Extra keep="1" />"#));
+    assert!(text.contains(r#"filename="/tmp/b.txt""#));
+    assert_eq!(
+        SessionFile::parse(text.as_bytes())
+            .expect("present")
+            .session,
+        file.session
+    );
+
+    // A backup that does not parse is not a recovery, and is never restored.
+    assert!(load(None, Some(b"still not xml")).is_err());
+    assert_eq!(
+        before_write(None, Some(b"still not xml")),
+        BeforeWrite::Nothing
+    );
+}
+
+/// SES-05: FILETIME is 100 ns intervals since 1601-01-01 UTC; 1970 is `EPOCH_DIFF`
+/// (`ScintillaComponent/Buffer.cpp:96`). Expected ticks are `(unix seconds + 11644473600) * 10^7`.
+#[test]
+fn ses_05_filetime_boundaries() {
+    let at = |seconds: i64| {
+        if seconds >= 0 {
+            UNIX_EPOCH + Duration::from_secs(seconds as u64)
+        } else {
+            UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs())
+        }
+    };
+    let cases: [(i64, u64, u32, u32); 4] = [
+        (-11_644_473_600, 0, 0, 0),
+        (0, 116_444_736_000_000_000, 0xD53E_8000, 0x019D_B1DE),
+        (
+            2_147_483_648,
+            137_919_572_480_000_000,
+            0xD53E_8000,
+            0x01E9_FD1E,
+        ),
+        // 2100-01-01T00:00:00Z.
+        (
+            4_102_444_800,
+            157_469_184_000_000_000,
+            0x7764_0000,
+            0x022F_7163,
+        ),
+    ];
+    for (seconds, ticks, low, high) in cases {
+        let time = FileTime::from_system_time(at(seconds)).expect("in range");
+        assert_eq!((time.ticks(), time.low, time.high), (ticks, low, high));
+        assert_eq!(FileTime::from_ticks(ticks), time);
+        assert_eq!(time.to_system_time(), Some(at(seconds)));
+    }
+    assert_eq!(FileTime::UNIX_EPOCH_TICKS, 116_444_736_000_000_000);
+    // Before 1601 there is none; rounding is toward the past, to 100 ns.
+    assert_eq!(FileTime::from_system_time(at(-11_644_473_601)), None);
+    assert_eq!(
+        FileTime::from_system_time(at(-11_644_473_600) - Duration::from_nanos(1)),
+        None
+    );
+    let epoch = FileTime::UNIX_EPOCH_TICKS;
+    let near = |nanos: i64| {
+        let time = if nanos >= 0 {
+            UNIX_EPOCH + Duration::from_nanos(nanos as u64)
+        } else {
+            UNIX_EPOCH - Duration::from_nanos(nanos.unsigned_abs())
+        };
+        FileTime::from_system_time(time).expect("present").ticks()
+    };
+    assert_eq!(near(99), epoch);
+    assert_eq!(near(150), epoch + 1);
+    assert_eq!(near(-1), epoch - 1);
+    assert_eq!(near(-100), epoch - 1);
+    assert_eq!(near(-101), epoch - 2);
+    // The low half carries into the high half.
+    assert_eq!(
+        FileTime::from_ticks(0xFFFF_FFFF + 1),
+        FileTime { low: 0, high: 1 }
+    );
+    // The last FILETIME is still a time.
+    let last = FileTime::from_ticks(u64::MAX);
+    assert_eq!(
+        FileTime::from_system_time(last.to_system_time().expect("present")),
+        Some(last)
+    );
+
+    // The attributes: `uint64Attribute` then `static_cast<DWORD>` (`Parameters.cpp:3619-3622`).
+    let halves = |low: &str, high: &str| {
+        parse(&session_xml(&[(
+            "f",
+            &format!(
+                " originalFileLastModifTimestamp=\"{low}\" originalFileLastModifTimestampHigh=\"{high}\""
+            ),
+            "",
+        )]))
+        .session
+        .main_view
+        .files[0]
+            .original_modified
+    };
+    assert_eq!(
+        halves("4294967296", "4294967297"),
+        FileTime { low: 0, high: 1 }
+    );
+    assert_eq!(halves("-1", "-5"), FileTime { low: 0, high: 0 });
+    assert_eq!(
+        halves("99999999999999999999", "0x123456789"),
+        FileTime {
+            low: 0xFFFF_FFFF,
+            high: 0x2345_6789
+        }
+    );
+    // Both halves at their maximum survive a write and a read, unconverted.
+    let mut entry = FileEntry::new("f");
+    entry.original_modified = FileTime::from_ticks(u64::MAX);
+    let mut session = Session::default();
+    session.main_view.files.push(entry);
+    let text = written(&SessionFile::from(session));
+    assert!(text.contains(
+        r#"originalFileLastModifTimestamp="4294967295" originalFileLastModifTimestampHigh="4294967295""#
+    ));
+    assert_eq!(
+        parse(&text).session.main_view.files[0].original_modified,
+        FileTime::from_ticks(u64::MAX)
+    );
+}
+
+/// Arbitrary bytes, every truncation of a real session, and very large sessions end in a value
+/// or a typed error, never a panic, and quickly.
+#[test]
+fn garbage_and_huge_sessions_do_not_panic() {
+    // Pseudo-random bytes, and random bytes inside a session-shaped frame.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for round in 0..2_000 {
+        let len = (next() % 512) as usize;
+        let bytes: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        let _ = SessionFile::parse(&bytes);
+        let ascii: String = bytes
+            .iter()
+            .map(|b| char::from(b"<>/=\"' aFileMark"[(*b % 16) as usize]))
+            .collect();
+        for framed in [
+            format!("<NotepadPlus><Session>{ascii}</Session></NotepadPlus>"),
+            format!("<NotepadPlus>{ascii}</NotepadPlus>"),
+            format!("<{ascii}>"),
+        ] {
+            if let Ok(file) = SessionFile::parse(framed.as_bytes()) {
+                let again = SessionFile::parse(&file.to_bytes()).expect("its own output parses");
+                assert_eq!(again.session, file.session, "round {round}");
+            }
+        }
+    }
+    // Every prefix of a real session.
+    let full = crlf(SES_01_WRITTEN);
+    for end in 0..full.len() {
+        let _ = load(Some(&full[..end]), Some(&full[..end / 2]));
+    }
+
+    // 20,000 tabs (29 attributes each) parse and write back; 40,000 exceed the attribute bound.
+    let many = |count: usize| {
+        let mut session = Session::default();
+        session.main_view.files = (0..count)
+            .map(|i| FileEntry::new(format!("/f/{i}")))
+            .collect();
+        String::from_utf8(SessionFile::from(session).to_bytes()).expect("UTF-8")
+    };
+    let started = std::time::Instant::now();
+    let big = SessionFile::parse(many(20_000).as_bytes()).expect("parses");
+    assert_eq!(big.session.main_view.files.len(), 20_000);
+    assert_eq!(big.to_bytes(), many(20_000).into_bytes());
+    assert_eq!(
+        SessionFile::parse(many(40_000).as_bytes()).err(),
+        Some(FormatError::TooManyAttributes)
+    );
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+
+    // A 16 MB file name, nesting past the bound, a file past the size bound.
+    let long = "x".repeat(16 << 20);
+    let file = parse(&session_xml(&[(&long, "", "")]));
+    assert_eq!(file.session.main_view.files[0].file_name.len(), 16 << 20);
+    let deep = session_xml(&[("a", "", &"<n>".repeat(100))]);
+    assert_eq!(
+        SessionFile::parse(deep.as_bytes()).err(),
+        Some(FormatError::TooDeep)
+    );
+    let huge = vec![b' '; npp_core::formats::MAX_FILE_BYTES + 1];
+    assert!(matches!(
+        SessionFile::parse(&huge),
+        Err(FormatError::TooLarge(_))
+    ));
+}
