@@ -431,8 +431,10 @@ impl Documents {
             && tagged.len() % 2 == 0
         {
             let units: Vec<u16> = tagged
-                .chunks_exact(2)
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&unit| u16::from_le_bytes(unit))
                 .collect();
             (String::from_utf16_lossy(&units), true)
         } else {
