@@ -44,7 +44,7 @@ unsafe extern "C" {
         insertion: *const c_char,
         insertion_length: usize,
         source: c_int,
-    ) -> bool;
+    );
     fn npp_regex_find(
         handle: *mut Handle,
         pattern: *const c_char,
@@ -264,8 +264,8 @@ impl SearchDocument {
         // call, which the borrow of `self` excludes. They are valid UTF-8: `new` and `replace`
         // only ever put whole `&str` text in at character boundaries.
         unsafe {
+            // An allocation failure aborts inside the bridge (bridge/npp_regex.cpp, top).
             let data = npp_regex_text(self.handle, &mut len);
-            assert!(!data.is_null(), "npp_regex: allocation failed");
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(data.cast(), len))
         }
     }
@@ -323,7 +323,9 @@ impl SearchDocument {
         };
         // SAFETY: the range is inside the document (checked above, and a slice length fits
         // `isize`); `with` is valid for `with.len()` bytes and copied during the call.
-        let done = unsafe {
+        // An allocation failure aborts the process inside the bridge, never leaving a broken
+        // gap buffer behind (bridge/npp_regex.cpp, top).
+        unsafe {
             npp_regex_replace(
                 self.handle,
                 range.start as isize,
@@ -332,8 +334,7 @@ impl SearchDocument {
                 with.len(),
                 source,
             )
-        };
-        assert!(done, "npp_regex: allocation failed");
+        }
         Ok(())
     }
 

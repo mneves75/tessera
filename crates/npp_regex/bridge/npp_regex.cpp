@@ -3,10 +3,14 @@
 // Two halves:
 // - the stand-in Document's bodies (standin/Document.h). The positioning functions are Scintilla
 //   v5 code from Notepad++ v8.9.9's scintilla/src/Document.cxx, transliterated for a UTF-8-only
-//   document over one std::string (the DBCS and 8-bit branches are dropped: CodePage() is always
+//   document over Scintilla's gap buffer (the DBCS and 8-bit branches are dropped: CodePage() is always
 //   SC_CP_UTF8). Each body cites its source.
 // - the extern "C" entry points. Every one is noexcept and catches every C++ exception: the
 //   wrapper's FindText catches its own, but SubstituteByPosition, construction and editing do not.
+//   An exception while the gap buffer changes (npp_regex_replace, npp_regex_text) aborts the
+//   process instead: SplitVector::ReAllocate raises gapLength before reserve can throw
+//   (SplitVector.h:90-101), so the Document would trust gap room it does not have, and the next
+//   insert would write out of bounds. No caller may keep a Document in that state.
 //
 // Notepad++'s files are compiled unchanged; this file and standin/ are Tessera's.
 
@@ -281,14 +285,14 @@ void npp_regex_free(Handle *handle) noexcept {
 }
 
 // The text in one piece (moves the gap to the end; may allocate one byte of room).
+// Aborts if that room cannot be allocated (see the top of this file).
 const char *npp_regex_text(Handle *handle, size_t *len) noexcept {
 	try {
 		const char *data = handle->doc.BufferPointer();
 		*len = static_cast<size_t>(handle->doc.Length());
 		return data;
 	} catch (...) {
-		*len = 0;
-		return nullptr;
+		std::abort();
 	}
 }
 
@@ -310,17 +314,17 @@ const char *npp_regex_message(const Handle *handle, size_t *len) noexcept {
 	return handle->message.data();
 }
 
-// source: 0 user edit, 1 undo, 2 redo. Returns false only when the edit could not allocate.
-bool npp_regex_replace(Handle *handle, ptrdiff_t position, ptrdiff_t deleteLength, const char *insertion,
+// source: 0 user edit, 1 undo, 2 redo. Aborts if the edit cannot allocate (see the top of this
+// file).
+void npp_regex_replace(Handle *handle, ptrdiff_t position, ptrdiff_t deleteLength, const char *insertion,
 	size_t insertionLength, int source) noexcept {
 	const ModificationFlags flags = source == 1 ? ModificationFlags::Undo
 		: source == 2 ? ModificationFlags::Redo
 		: ModificationFlags::User;
 	try {
 		handle->doc.Replace(position, deleteLength, std::string_view(insertion, insertionLength), flags);
-		return true;
 	} catch (...) {
-		return false;
+		std::abort();
 	}
 }
 
