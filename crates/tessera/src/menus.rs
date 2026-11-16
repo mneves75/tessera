@@ -132,7 +132,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         }
         "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
-        "IDM_EDIT_RMV_TAB" => plain(Box::new(editor_actions::Outdent)),
         "IDM_EDIT_LINE_UP" => plain(Box::new(editor_actions::MoveLineUp)),
         "IDM_EDIT_LINE_DOWN" => plain(Box::new(editor_actions::MoveLineDown)),
         "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
@@ -647,12 +646,6 @@ mod tests {
     /// caret and `«…»` a selection. Each "after" is what the cited Notepad++ v8.9.9 code does.
     /// Indentation is Tessera's: 4 columns of spaces, as Notepad++ with "Replace by space".
     const TEXT_CASES: &[(&str, &str, &str)] = &[
-        // NppCommands.cpp:2063: a caret takes one tab width off its line; a multi-line selection
-        // takes SCI_BACKTAB (NppCommands.cpp:2074), which does so on every line.
-        ("IDM_EDIT_RMV_TAB", "        abˇc", "    abc"),
-        ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "abc\ndef"),
-        // An empty line has no indent to lose; a tab is one tab width of indent.
-        ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "abc\n\ndef"),
         // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN.
         ("IDM_EDIT_LINE_UP", "one\ntwˇo\nthree", "two\none\nthree"),
         ("IDM_EDIT_LINE_DOWN", "one\ntwˇo\nthree", "one\nthree\ntwo"),

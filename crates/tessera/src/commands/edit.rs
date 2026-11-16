@@ -22,6 +22,7 @@ use workspace::Workspace;
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_INS_TAB",
+    "IDM_EDIT_RMV_TAB",
     "IDM_EDIT_JOIN_LINES",
     "IDM_EDIT_DUP_LINE",
     "IDM_EDIT_BLANKLINEABOVECURRENT",
@@ -541,6 +542,7 @@ fn apply(
 fn text_change(name: &str, doc: &Doc) -> Option<Change> {
     match name {
         "IDM_EDIT_INS_TAB" => increase_indent(doc),
+        "IDM_EDIT_RMV_TAB" => decrease_indent(doc),
         "IDM_EDIT_JOIN_LINES" => join_lines(doc),
         "IDM_EDIT_DUP_LINE" => duplicate_line(doc),
         "IDM_EDIT_BLANKLINEABOVECURRENT" => blank_line(doc, true),
@@ -1572,6 +1574,148 @@ fn increase_indent(doc: &Doc) -> Option<Change> {
     })
 }
 
+/// `Document::GetColumn` (scintilla/src/Document.cxx:1831): the column of `pos`, a tab reaching
+/// the next tab stop and any other character taking one.
+fn column_at(doc: &Doc, pos: usize) -> usize {
+    let start = doc.start(doc.line_of(pos));
+    doc.text[start..pos].chars().fold(0, |column, c| {
+        if c == '\t' {
+            (column / doc.tab + 1) * doc.tab
+        } else {
+            column + 1
+        }
+    })
+}
+
+/// IDM_EDIT_RMV_TAB (NppCommands.cpp:2063): one caret or a one-line selection loses one tab width
+/// of indentation, plainly subtracted and floored at 0 (`setLineIndent`,
+/// ScintillaEditView.cpp:3482, the selection moving back with the text and set forward);
+/// otherwise `SCI_BACKTAB` (`Editor::Indent(false)`, scintilla/src/Editor.cxx:4233): a caret in
+/// its line's indentation dedents the line, one past it moves back to the previous tab stop, and
+/// a multi-line selection dedents every line (`Document::Indent`, Document.cxx:1917).
+fn decrease_indent(doc: &Doc) -> Option<Change> {
+    let tab = doc.tab;
+    // `SetLineIndentation`: the new indentation, or nothing when it is the same.
+    let set_indent = |line: usize, columns: usize| {
+        let (old, bytes) = indentation(doc.line(line), tab);
+        let start = doc.start(line);
+        (old != columns).then(|| (start..start + bytes, create_indentation(columns, doc)))
+    };
+    let (anchor, caret) = doc.main();
+    if doc.sels.len() == 1 && doc.line_of(anchor) == doc.line_of(caret) {
+        let line = doc.line_of(caret);
+        let (columns, bytes) = indentation(doc.line(line), tab);
+        let edit = set_indent(line, columns.saturating_sub(tab));
+        let before = doc.start(line) + bytes;
+        let after = edit
+            .as_ref()
+            .map_or(before, |(range, text)| range.start + text.len());
+        let back = |pos: usize| {
+            if pos >= before {
+                pos - (before - after)
+            } else if pos >= after {
+                after
+            } else {
+                pos
+            }
+        };
+        let (start, end) = doc.main_range();
+        return Some(Change {
+            sels: Some(vec![(back(start), back(end))]),
+            edits: edit.into_iter().collect(),
+        });
+    }
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut lines_done = std::collections::HashSet::new();
+    // Each selection's result in the old text's offsets: (anchor, caret), a caret `len` bytes
+    // after an edit's start, or a caret.
+    enum Result {
+        Range(usize, usize),
+        After(usize, usize),
+        Caret(usize),
+    }
+    let mut results = Vec::new();
+    for &(anchor, caret) in &doc.sels {
+        let (anchor_line, caret_line) = (doc.line_of(anchor), doc.line_of(caret));
+        if anchor_line == caret_line {
+            let (columns, bytes) = indentation(doc.line(caret_line), tab);
+            let column = column_at(doc, caret);
+            if column <= columns {
+                match set_indent(caret_line, columns.saturating_sub(tab)) {
+                    Some((range, text)) => {
+                        results.push(Result::After(range.start, text.len()));
+                        // Two carets in one line's indentation dedent it once here.
+                        if lines_done.insert(caret_line) {
+                            edits.push((range, text));
+                        }
+                    }
+                    None => results.push(Result::Caret(doc.start(caret_line) + bytes)),
+                }
+            } else {
+                let stop = ((column - 1) / tab) * tab;
+                let mut pos = caret;
+                while column_at(doc, pos) > stop {
+                    pos = doc.text[..pos]
+                        .char_indices()
+                        .next_back()
+                        .map_or(0, |(i, _)| i);
+                }
+                results.push(Result::Caret(pos));
+            }
+            continue;
+        }
+        let top = anchor_line.min(caret_line);
+        let mut bottom = anchor_line.max(caret_line);
+        if doc.start(bottom) == anchor || doc.start(bottom) == caret {
+            bottom -= 1;
+        }
+        for line in top..=bottom {
+            let (columns, _) = indentation(doc.line(line), tab);
+            if lines_done.insert(line)
+                && let Some(edit) = set_indent(line, columns.saturating_sub(tab))
+            {
+                edits.push(edit);
+            }
+        }
+        let start_of = |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
+        let (new_caret, new_anchor) = if anchor_line < caret_line {
+            let caret_to = if caret == doc.start(caret_line) {
+                caret_line
+            } else {
+                caret_line + 1
+            };
+            (start_of(caret_to), start_of(anchor_line))
+        } else {
+            let anchor_to = if anchor == doc.start(anchor_line) {
+                anchor_line
+            } else {
+                anchor_line + 1
+            };
+            (start_of(caret_line), start_of(anchor_to))
+        };
+        results.push(Result::Range(new_anchor, new_caret));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    let sels = results
+        .into_iter()
+        .map(|result| match result {
+            Result::Range(anchor, caret) => (map_pos(&edits, anchor), map_pos(&edits, caret)),
+            Result::After(start, len) => {
+                let at = map_pos(&edits, start) + len;
+                (at, at)
+            }
+            Result::Caret(pos) => {
+                let at = map_pos(&edits, pos);
+                (at, at)
+            }
+        })
+        .collect();
+    Some(Change {
+        edits,
+        sels: Some(sels),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use editor::{Editor, MultiBufferOffset};
@@ -1817,6 +1961,23 @@ mod tests {
         ("IDM_EDIT_DUP_LINE", "«twoˇ»\nx", "«twoˇ»\ntwo\nx"),
         // Two carets on one line copy it twice.
         ("IDM_EDIT_DUP_LINE", "aˇb ˇc", "aˇb ˇc\nab c\nab c"),
+        // NppCommands.cpp:2063: a caret's line loses one tab width of indentation, plainly
+        // subtracted (6 - 4 = 2), and the selection moves back with the text
+        // (setLineIndent, ScintillaEditView.cpp:3505).
+        ("IDM_EDIT_RMV_TAB", "      abˇc", "  abˇc"),
+        ("IDM_EDIT_RMV_TAB", "        abˇc", "    abˇc"),
+        ("IDM_EDIT_RMV_TAB", "  ˇ    abc", "  ˇabc"),
+        ("IDM_EDIT_RMV_TAB", "  aˇ", "aˇ"),
+        ("IDM_EDIT_RMV_TAB", "  «abˇ»", "«abˇ»"),
+        // A multi-line selection takes SCI_BACKTAB (Editor::Indent, Document::Indent): every
+        // line loses a tab width, an empty one has none to lose, a tab is a tab width.
+        ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "«abc\ndefˇ»"),
+        ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "«abc\n\ndefˇ»"),
+        ("IDM_EDIT_RMV_TAB", "«ˇ    a\n      b»", "«ˇa\n  b»"),
+        // Several carets: in the indentation the line dedents; past it the caret only moves back
+        // to the previous tab stop.
+        ("IDM_EDIT_RMV_TAB", "    ˇa\n  ˇb", "ˇa\nˇb"),
+        ("IDM_EDIT_RMV_TAB", "abcdeˇf\nxˇy", "abcdˇef\nˇxy"),
         // Several selections that are not a rectangle are not sorted (NppCommands.cpp:956).
         (
             "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
