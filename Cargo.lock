@@ -9859,6 +9859,7 @@ dependencies = [
  "menu",
  "node_runtime",
  "npp_core",
+ "objc2 0.6.3",
  "paths",
  "pi_rpc",
  "project",

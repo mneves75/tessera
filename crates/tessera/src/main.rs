@@ -3,6 +3,7 @@
 mod ai_panel;
 mod fs;
 mod menus;
+mod quit_event;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -113,6 +114,7 @@ fn main() -> anyhow::Result<()> {
         let client = Client::production(cx);
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
+        color_syntax(languages.clone(), cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
@@ -205,6 +207,17 @@ fn main() -> anyhow::Result<()> {
         load_keymap(cx);
         cx.set_menus(menus::app_menus());
 
+        // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
+        let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
+        quit_event::route_to(quit_tx);
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while quit_rx.next().await.is_some() {
+                cx.update(|cx| menus::quit(&menus::Quit, cx));
+            }
+        })
+        .detach();
+
         let mut opened_rx = opened_rx;
         let paths = with_queued_opens(paths, &mut opened_rx);
         let app_state_for_urls = app_state.clone();
@@ -227,6 +240,15 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Syntax colours come from the theme, which Zed's `zed` crate hands to the language registry
+/// and Tessera, which does not link it, hands here; kept in step when the theme changes.
+fn color_syntax(languages: Arc<LanguageRegistry>, cx: &mut gpui::App) {
+    use theme::ActiveTheme as _;
+    languages.set_theme(cx.theme().clone());
+    cx.observe_global::<theme::GlobalTheme>(move |cx| languages.set_theme(cx.theme().clone()))
+        .detach();
 }
 
 /// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
@@ -271,6 +293,7 @@ fn load_keymap(cx: &mut gpui::App) {
     }
     cx.bind_keys([
         KeyBinding::new("cmd-q", menus::Quit, None),
+        KeyBinding::new("cmd-alt-s", menus::SaveAllDocuments, Some("Workspace")),
         KeyBinding::new("cmd-h", menus::Hide, None),
         KeyBinding::new("alt-cmd-h", menus::HideOthers, None),
     ]);
@@ -574,5 +597,217 @@ mod tests {
                 );
             })
             .expect("window");
+    }
+
+    /// A file Tessera cannot read opens as Zed's error tab, which names the failure and has no text
+    /// to save over the file. Runs on Tessera's own file system, `TesseraFs` over `RealFs`.
+    #[gpui::test]
+    async fn an_unreadable_file_opens_as_an_error_tab(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        use workspace::{MultiWorkspace, invalid_item_view::InvalidItemView};
+
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let locked = folder.path().join("locked.txt");
+        std::fs::write(&locked, "secret").expect("write");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let app_state = real_app_state(cx);
+        cx.update(|cx| super::open_in_new_window(vec![locked.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let mut kinds = Vec::new();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            kinds = window
+                .read_with(cx, |multi, cx| {
+                    multi
+                        .workspace()
+                        .read(cx)
+                        .items(cx)
+                        .map(|item| {
+                            let error_tab = item.downcast::<InvalidItemView>().is_some();
+                            let editor = item.act_as::<editor::Editor>(cx).is_some();
+                            (error_tab, editor)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .expect("window");
+            if !kinds.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        assert_eq!(kinds, [(true, false)], "one error tab, no editor");
+    }
+
+    /// Tessera's app state on its own file system, `TesseraFs` over `RealFs`, with the
+    /// workspace, its menus and the trust store set up as `main` does.
+    fn real_app_state(cx: &mut gpui::TestAppContext) -> std::sync::Arc<workspace::AppState> {
+        use gpui::BorrowAppContext as _;
+        use std::sync::Arc;
+        use workspace::{AppState, Workspace};
+
+        isolate_zed_folders();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let test = AppState::test(cx);
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                let result = store.set_global_settings(TESSERA_SETTINGS, cx);
+                assert!(result.parse_error().is_none(), "Tessera's settings parse");
+            });
+            let real = ::fs::RealFs::new(None, cx.background_executor().clone());
+            let fs: Arc<dyn ::fs::Fs> = Arc::new(crate::fs::TesseraFs::new(real));
+            let app_state = Arc::new(AppState {
+                fs,
+                languages: test.languages.clone(),
+                client: test.client.clone(),
+                user_store: test.user_store.clone(),
+                workspace_store: test.workspace_store.clone(),
+                build_window_options: test.build_window_options,
+                node_runtime: test.node_runtime.clone(),
+                session: test.session.clone(),
+            });
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            super::trust_no_folder(cx);
+            cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
+                .detach();
+            app_state
+        })
+    }
+
+    /// Opens `a.txt` and `b.txt` from a temporary folder in a new window, types into both, then
+    /// replaces `b.txt` on disk with another file, so saving `b.txt` is refused (K1).
+    async fn two_edits_and_a_replaced_file(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+    ) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let (a, b) = (folder.path().join("a.txt"), folder.path().join("b.txt"));
+        std::fs::write(&a, "a\n").expect("write a");
+        std::fs::write(&b, "b\n").expect("write b");
+        cx.update(|cx| super::open_in_new_window(vec![a, b.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let mut editors = Vec::new();
+        for _ in 0..200 {
+            cx.run_until_parked();
+            editors = window
+                .read_with(cx, |multi, cx| {
+                    multi
+                        .workspace()
+                        .read(cx)
+                        .items(cx)
+                        .filter_map(|item| item.act_as::<editor::Editor>(cx))
+                        .collect::<Vec<_>>()
+                })
+                .expect("window");
+            if editors.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(editors.len(), 2, "both files open");
+        for editor in editors {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert("x", window, cx));
+                })
+                .expect("window");
+        }
+        let replacement = folder.path().join("b.new");
+        std::fs::write(&replacement, "other\n").expect("write replacement");
+        std::fs::rename(&replacement, &b).expect("replace b");
+        (folder, window)
+    }
+
+    /// Answers each prompt in turn: `Overwrite` for Zed's "changed on disk" question, `answer`
+    /// for any other question, and stops at "Failed to save", whose detail it returns.
+    fn failed_save_after(cx: &mut gpui::VisualTestContext, answer: &str) -> Option<String> {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if let Some((message, detail)) = cx.pending_prompt() {
+                if message == "Failed to save" {
+                    cx.simulate_prompt_answer("OK");
+                    return Some(detail);
+                }
+                let button =
+                    if message.contains("changed on disk") || detail.contains("changed on disk") {
+                        "Overwrite"
+                    } else {
+                        answer
+                    };
+                cx.simulate_prompt_answer(button);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+
+    /// Save All saves what it can and names the replaced file it refused, as Save does.
+    #[gpui::test]
+    async fn save_all_names_a_file_it_refused(cx: &mut gpui::TestAppContext) {
+        let (folder, window) = two_edits_and_a_replaced_file(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::menus::save_all(workspace, &crate::menus::SaveAllDocuments, window, cx)
+                });
+            })
+            .expect("window");
+        let named = failed_save_after(cx, "Cancel");
+        assert_eq!(
+            std::fs::read(folder.path().join("a.txt")).expect("a"),
+            b"xa\n"
+        );
+        assert_eq!(
+            std::fs::read(folder.path().join("b.txt")).expect("b"),
+            b"other\n"
+        );
+        let named = named.expect("a prompt names the refused save");
+        assert!(named.contains("b.txt"), "{named}");
+    }
+
+    /// Quit with Save chosen for a file that was replaced: the app stays and names the refusal.
+    #[gpui::test]
+    async fn quit_names_a_save_it_refused(cx: &mut gpui::TestAppContext) {
+        let (folder, window) = two_edits_and_a_replaced_file(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| crate::menus::quit(&crate::menus::Quit, cx));
+        let named = failed_save_after(cx, "Save all");
+        assert_eq!(
+            std::fs::read(folder.path().join("b.txt")).expect("b"),
+            b"other\n"
+        );
+        let named = named.expect("a prompt names the refused save");
+        assert!(named.contains("b.txt"), "{named}");
+    }
+
+    /// A language gets the theme's syntax colours (a Rust keyword has a highlight), so source is
+    /// coloured as in Zed.
+    #[gpui::test]
+    fn languages_get_the_themes_syntax_colours(cx: &mut gpui::TestAppContext) {
+        isolate_zed_folders();
+        let languages = std::sync::Arc::new(language::LanguageRegistry::test(cx.executor()));
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            super::color_syntax(languages.clone(), cx);
+        });
+        let rust = language::rust_lang();
+        languages.add(rust.clone());
+        let grammar = rust.grammar().expect("Rust has a grammar");
+        assert!(grammar.highlight_id_for_name("keyword").is_some());
     }
 }

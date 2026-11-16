@@ -35,7 +35,8 @@ still builds and tests.
 - Files opened from Finder when Tessera is not running open as tabs of its first window.
 - A folder's own `.zed/settings.json` is held back (Zed's worktree trust, nothing trusted), so
   it cannot turn language servers or whitespace rewriting back on.
-- Quit and window close ask about every unsaved document.
+- Quit and window close ask about every unsaved document, including Quit from the Dock and
+  AppleScript `quit`. Save All, and Save in the quit question, name a file they could not save.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
   Zed's git integration and edit predictions are off. Zed still reads an enclosing git
   repository locally ([ADR 0011](docs/adr/0011-rust-on-zed.md)).

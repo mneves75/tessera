@@ -20,6 +20,7 @@ urlencoding.workspace = true
 env_logger.workspace = true
 log.workspace = true
 npp_core.workspace = true
+objc2 = "0.6.3"
 pi_rpc.workspace = true
 safe_save.workspace = true
 serde_json.workspace = true
@@ -63,6 +64,7 @@ tempfile.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

@@ -3,11 +3,15 @@
 //! disabled (docs/specs/rust-zed/spec.md, R5).
 
 use editor::{Editor, actions as editor_actions};
-use gpui::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, TaskExt as _, Window, actions};
+use gpui::{
+    Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
+    actions,
+};
 use language::LineEnding;
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
+use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
-    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAll, SaveAs,
+    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent,
     SplitDirection, Workspace, pane::CloseActiveItem,
 };
 
@@ -26,6 +30,8 @@ actions!(
         Quit,
         /// Opens or focuses the AI panel.
         ToggleAiPanel,
+        /// Saves every unsaved document and names the first one that cannot be saved.
+        SaveAllDocuments,
     ]
 );
 
@@ -62,7 +68,7 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         "IDM_FILE_NEW" => plain(Box::new(NewFile)),
         "IDM_FILE_SAVE" => plain(Box::new(Save { save_intent: None })),
         "IDM_FILE_SAVEAS" => plain(Box::new(SaveAs)),
-        "IDM_FILE_SAVEALL" => plain(Box::new(SaveAll { save_intent: None })),
+        "IDM_FILE_SAVEALL" => plain(Box::new(SaveAllDocuments)),
         "IDM_FILE_CLOSE" => plain(Box::new(CloseActiveItem {
             save_intent: None,
             close_pinned: false,
@@ -240,6 +246,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, action: &NppCommand, window, cx| {
         run(workspace, action.id, window, cx);
     });
+    workspace.register_action(save_all);
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
         theme_settings::increase_buffer_font_size(cx);
     });
@@ -249,6 +256,48 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|_, _: &zed_actions::ResetBufferFontSize, _, cx| {
         theme_settings::reset_buffer_font_size(cx);
     });
+}
+
+/// Save All, as Notepad++'s: each unsaved document is saved in turn, and the first that cannot be
+/// (the K1 refusal of a replaced file, a full disk) is named in a prompt, as a single Save names
+/// it. Zed's own Save All only logs the failure.
+pub(crate) fn save_all(
+    workspace: &mut Workspace,
+    _: &SaveAllDocuments,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let unsaved: Vec<_> = workspace
+        .panes()
+        .iter()
+        .flat_map(|pane| {
+            let pane_entity = pane.clone();
+            pane.read(cx)
+                .items()
+                .filter(|item| item.is_dirty(cx))
+                .map(move |item| (pane_entity.clone(), item.boxed_clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    window
+        .spawn(cx, async move |cx| {
+            for (pane, item) in unsaved {
+                // A document shown in two panes is saved once.
+                if cx.update(|_, cx| item.is_dirty(cx))? {
+                    workspace::Pane::save_item(
+                        project.clone(),
+                        pane,
+                        &*item,
+                        SaveIntent::SaveAll,
+                        cx,
+                    )
+                    .await?;
+                }
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }
 
 fn run(
@@ -340,7 +389,10 @@ fn open_files(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Con
     .detach_and_log_err(cx);
 }
 
+/// Quits after asking about every unsaved document. If a document the user chose to save cannot be
+/// saved, the app stays open and the refusal is named, as Save names it.
 pub fn quit(_: &Quit, cx: &mut App) {
+    crate::fs::take_refused_save();
     cx.spawn(async move |cx| {
         let windows: Vec<_> = cx.update(|cx| {
             cx.windows()
@@ -350,6 +402,24 @@ pub fn quit(_: &Quit, cx: &mut App) {
         });
         if workspace::prepare_windows_to_quit(&windows, cx).await {
             cx.update(|cx| cx.quit());
+        } else if let Some(message) = crate::fs::take_refused_save() {
+            let front = cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+            });
+            if let Some(front) = front {
+                let answer = front.update(cx, |_, window, cx| {
+                    window.prompt(
+                        PromptLevel::Critical,
+                        "Failed to save",
+                        Some(&message),
+                        &["OK"],
+                        cx,
+                    )
+                })?;
+                answer.await.ok();
+            }
         }
         anyhow::Ok(())
     })

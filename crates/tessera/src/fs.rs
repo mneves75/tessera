@@ -8,7 +8,7 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -108,8 +108,25 @@ impl TesseraFs {
         let target = path.to_path_buf();
         smol::unblock(move || bindings.write(&target, &bytes))
             .await
-            .map_err(for_prompt)
+            .map_err(|refused| {
+                let error = for_prompt(refused);
+                *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(error.to_string());
+                error
+            })
     }
+}
+
+/// The last save Tessera refused. Zed's quit reports a refused save and a Cancel alike, so the quit
+/// reads this to name the refusal (`menus::quit`).
+static REFUSED_SAVE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Takes the last refused save's message, leaving none.
+pub fn take_refused_save() -> Option<String> {
+    REFUSED_SAVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
 }
 
 /// Zed shows a failed save as "Failed to save" over the error's text plus a period, so the writer's
