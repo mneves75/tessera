@@ -9,6 +9,9 @@
 //!
 //! The tree is a flat arena, and building, writing and dropping it never recurse, so nesting depth
 //! is bounded by memory, not by the stack.
+//!
+//! The writer and the value decoding follow pugixml 1.16, Copyright (c) 2006-2026 Arseny
+//! Kapoulkine, under the MIT License (`PowerEditor/src/pugixml/LICENSE.md` at Notepad++ v8.9.9).
 
 use super::FormatError;
 
