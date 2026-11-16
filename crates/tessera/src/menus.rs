@@ -191,6 +191,11 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn zed_performs(name: &str) -> bool {
+    zed_action(name).is_some()
+}
+
 /// Notepad++ languages that one of Zed's built-in grammars covers, by Zed's language name.
 fn zed_language(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -255,7 +260,10 @@ pub fn coverage(id: CommandId) -> Coverage {
 }
 
 fn tessera_handles(id: CommandId) -> bool {
-    id.name == "IDM_FILE_OPEN" || zed_language(id.name).is_some() || conversion(id.name).is_some()
+    crate::commands::handles(id.name)
+        || id.name == "IDM_FILE_OPEN"
+        || zed_language(id.name).is_some()
+        || conversion(id.name).is_some()
 }
 
 fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
@@ -382,6 +390,9 @@ fn run(
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
+    if crate::commands::run(id.name, workspace, window, cx) {
+        return;
+    }
     if id.name == "IDM_FILE_OPEN" {
         open_files(workspace, window, cx);
         return;

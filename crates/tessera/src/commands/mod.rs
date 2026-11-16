@@ -1,0 +1,75 @@
+//! Notepad++ commands Tessera performs in its own code, one module per menu
+//! (docs/specs/command-wave/spec.md). `menus.rs` routes an `IDM_*` name here when a module lists it.
+
+use gpui::{Context, Window};
+use workspace::Workspace;
+
+mod edit;
+mod file;
+mod help;
+mod search;
+mod view;
+mod window;
+
+type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>);
+
+const MODULES: &[(&[&str], Run)] = &[
+    (edit::COMMANDS, edit::run),
+    (file::COMMANDS, file::run),
+    (help::COMMANDS, help::run),
+    (search::COMMANDS, search::run),
+    (view::COMMANDS, view::run),
+    (window::COMMANDS, window::run),
+];
+
+pub(crate) fn handles(name: &str) -> bool {
+    MODULES.iter().any(|(names, _)| names.contains(&name))
+}
+
+/// Runs `name` when a module performs it; returns whether one did.
+pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    let Some((_, run)) = MODULES.iter().find(|(names, _)| names.contains(&name)) else {
+        return false;
+    };
+    run(name, workspace, window, cx);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use npp_core::menu::{MAIN_MENU, MenuEntry};
+
+    fn menu_names(entries: &'static [MenuEntry], names: &mut Vec<&'static str>) {
+        for entry in entries {
+            match entry {
+                MenuEntry::Popup(_, items) => menu_names(items, names),
+                MenuEntry::Item(_, id) => names.push(id.name),
+                MenuEntry::Separator => {}
+            }
+        }
+    }
+
+    /// Every name a module lists is a menu command, listed by one module only, and not one a Zed
+    /// action already performs.
+    #[test]
+    fn each_command_is_a_menu_command_owned_by_one_module() {
+        let mut menu = Vec::new();
+        menu_names(MAIN_MENU, &mut menu);
+        let mut seen = std::collections::HashSet::new();
+        for (names, _) in super::MODULES {
+            for name in *names {
+                assert!(menu.contains(name), "{name} is not in the menu");
+                assert!(seen.insert(*name), "{name} is listed twice");
+                assert!(
+                    !crate::menus::zed_performs(name),
+                    "{name} is a Zed action's"
+                );
+            }
+        }
+    }
+}

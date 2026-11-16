@@ -1,6 +1,7 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
 mod ai_panel;
+mod commands;
 mod fs;
 mod menus;
 mod quit_event;
