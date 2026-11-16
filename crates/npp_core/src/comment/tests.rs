@@ -264,6 +264,8 @@ fn stream_uncomment_fixtures() {
             "a»b",
         ),
         (HTML, "x <!-- a»b --> y", "x a»b y"),
+        // A letter outside ASCII is a word character, so "*/" right after it starts a word.
+        (C, "/* x»é*/", "x»é"),
         // No stream symbols: the line uncomment.
         (PYTHON, "# a»b", "a»b"),
     ];
