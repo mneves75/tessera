@@ -336,39 +336,39 @@ fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) 
 }
 
 /// Plan, "Detection bypass, NUL, binary": bytes that start with a UTF-8 BOM skip Zed's binary and
-/// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`),
-/// and the buffer keeps `has_bom`, so its save arrives BOM-tagged at `Fs::write`, not `Fs::save`.
+/// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`).
+/// Saves no longer pass `Fs` (ADR 0017), so the BOM matters only on the way in.
 #[gpui::test]
-async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
+async fn bom_prefixed_text_bypasses_detection(cx: &mut TestAppContext) {
     let (app_state, recorder) = recorded_app_state(cx);
     let (_folder, dir) = canonical_folder();
     // A PNG signature as UTF-8 (U+0089 "PNG" CR LF SUB LF) first, then NUL, ESC and a non-ASCII
     // letter that a chardetng re-decode would change.
     let text = "\u{89}PNG\r\n\x1a\ncaf\u{e9}\0\x1b[0m\nend";
-    let tagged = [BOM, text.as_bytes()].concat();
+    let prefixed = [BOM, text.as_bytes()].concat();
 
-    // Control: the same bytes untagged are refused as binary, so the fixture trips the gate the tag
-    // bypasses. (With the PNG signature mid-text instead, Zed misread them as UTF-16LE.)
-    let untagged = dir.join("untagged.txt");
-    std::fs::write(&untagged, text).expect("write");
+    // Control: the same bytes without the BOM are refused as binary, so the fixture trips the gate
+    // the BOM bypasses. (With the PNG signature mid-text instead, Zed misread them as UTF-16LE.)
+    let bare = dir.join("bare.txt");
+    std::fs::write(&bare, text).expect("write");
     let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
     let project =
         workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
     let refused = project
-        .update(cx, |project, cx| project.open_local_buffer(&untagged, cx))
+        .update(cx, |project, cx| project.open_local_buffer(&bare, cx))
         .await
-        .expect_err("untagged bytes are refused");
+        .expect_err("bytes without the BOM are refused");
     assert!(
         format!("{refused:#}").contains("Binary files are not supported"),
         "{refused:#}"
     );
 
-    let path = dir.join("tagged.txt");
-    std::fs::write(&path, &tagged).expect("write");
+    let path = dir.join("prefixed.txt");
+    std::fs::write(&path, &prefixed).expect("write");
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&path, cx))
         .await
-        .expect("tagged bytes open as text");
+        .expect("BOM-prefixed bytes open as text");
     buffer.read_with(cx, |buffer, _| {
         assert_eq!(buffer.text(), "\u{89}PNG\n\x1a\ncaf\u{e9}\0\x1b[0m\nend");
         assert_eq!(buffer.line_ending(), LineEnding::Windows);
@@ -379,11 +379,11 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
         recorder
             .calls()
             .iter()
-            .any(|call| call.door == "open_sync" && call.path == path && call.bytes == tagged),
+            .any(|call| call.door == "open_sync" && call.path == path && call.bytes == prefixed),
         "the open read through open_sync"
     );
 
-    // Reload: other tagged bytes on disk come in through `load_bytes`, undetected.
+    // Reload: other BOM-prefixed bytes on disk come in through `load_bytes`, undetected.
     let reloaded = "second\n\0\x1b\u{89}PNG\u{e9}";
     std::fs::write(&path, [BOM, reloaded.as_bytes()].concat()).expect("rewrite");
     let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
@@ -402,30 +402,6 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
             .any(|call| call.door == "load_bytes" && call.path == path),
         "the reload read through load_bytes"
     );
-
-    // Save: the buffer's text, BOM-tagged, at `Fs::write`; no untagged `Fs::save`.
-    buffer.update(cx, |buffer, cx| {
-        buffer.edit([(buffer.len()..buffer.len(), "!")], None, cx);
-    });
-    project
-        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-        .await
-        .expect("saved");
-    let saves: Vec<_> = recorder
-        .calls()
-        .into_iter()
-        .filter(|call| call.path == path && matches!(call.door, "save" | "write"))
-        .collect();
-    let expected = [BOM, b"second\n\0\x1b\xC2\x89PNG\xC3\xA9!"].concat();
-    assert_eq!(
-        saves,
-        [Call {
-            door: "write",
-            path: path.clone(),
-            bytes: expected.clone(),
-        }]
-    );
-    assert_eq!(std::fs::read(&path).expect("read back"), expected);
 }
 
 /// Plan, "Conversions dirty": dirty is structural, so replacing one non-break character with
@@ -518,7 +494,7 @@ struct Asked {
 /// symlinked path, not its target: a claim must be keyed by the path the callback returned.
 #[gpui::test]
 async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
-    let (app_state, recorder) = recorded_app_state(cx);
+    let (app_state, _) = recorded_app_state(cx);
     let (_folder, dir) = canonical_folder();
     std::fs::create_dir(dir.join("real")).expect("folder");
     std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).expect("symlink");
@@ -630,27 +606,15 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
             .abs_path(cx)
     });
     // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both with the path
-    // the callback returned. Tessera tags an untitled buffer (`has_bom`, `documents.rs`), so both
-    // reach `Fs::write` BOM-tagged, as an opened document's saves do; this plain `RealFs` writes the
-    // tag as it is.
-    let written: Vec<_> = recorder
-        .calls()
-        .into_iter()
-        .filter(|call| matches!(call.door, "save" | "write"))
-        .collect();
-    let once = Call {
-        door: "write",
-        path: chosen.clone(),
-        bytes: b"\xEF\xBB\xBFsaved text".to_vec(),
-    };
-    assert_eq!(written, [once.clone(), once]);
+    // the callback returned. Saves no longer pass `Fs` (ADR 0017); this raw app state has no
+    // Tessera writer, so upstream's `write_file` writes them.
     assert_eq!(
         file_path, chosen,
         "the buffer's file keeps the symlinked path"
     );
     assert_eq!(
         std::fs::read(dir.join("real").join("saved.txt")).expect("on disk"),
-        b"\xEF\xBB\xBFsaved text"
+        b"saved text"
     );
 }
 

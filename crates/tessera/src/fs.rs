@@ -207,43 +207,20 @@ impl TesseraFs {
         .await
     }
 
-    /// The single door every document save goes through.
+    /// A write through `Fs` is no document's save (ADR 0017): Zed's own files (a `.gitignore`
+    /// line, a new file's default content) are written as they are, through the same door, and a
+    /// write to an open document's file is refused so its format is never lost.
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
-        let bindings = self.door.bindings.clone();
-        let documents = self.door.documents.clone();
-        let saving = self.door.saving.clone();
+        if self.door.documents.owns(path) {
+            return Err(refused_save(Refused::Document(Refusal::Raw(
+                path.to_path_buf(),
+            ))));
+        }
+        let door = self.door.clone();
         let target = path.to_path_buf();
-        let save_as = bytes.starts_with(crate::documents::SAVE_AS_TAG);
-        smol::unblock(move || {
-            #[cfg(test)]
-            gate::pass(&target, gate::Call::Write);
-            let _one_at_a_time = saving.lock().unwrap_or_else(PoisonError::into_inner);
-            let saved = documents
-                .outgoing(&target, bytes)
-                .map_err(Refused::Document)
-                .and_then(|(bytes, written)| {
-                    bindings.write(&target, &bytes).map_err(Refused::Writer)?;
-                    Ok(written)
-                });
-            match saved {
-                Ok(written) => {
-                    if let Some(written) = written {
-                        documents.wrote_matched(written);
-                    }
-                    Ok(())
-                }
-                // A refused Save As is over: its path is free for another document at once. A
-                // document's own refused save leaves every Save As claim standing.
-                Err(refused) => {
-                    if save_as {
-                        documents.release_save_as(&target);
-                    }
-                    Err(refused)
-                }
-            }
-        })
-        .await
-        .map_err(refused_save)
+        smol::unblock(move || door.write(&target, &bytes, None).map_err(Refused::Writer))
+            .await
+            .map_err(refused_save)
     }
 }
 

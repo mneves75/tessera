@@ -3,9 +3,8 @@
 //! reloads, Encoding menu commands, undo and redo, opening a Save As's file elsewhere, and doors
 //! held so reads and writes land out of order.
 //!
-//! After every step it checks that no file holds bytes in a format no eligible document showed
-//! (a document's own save is its path's documents', a Save As's is its claimants') and that no
-//! typed text is lost; once nothing runs, that every clean document's file is its text in the
+//! After every step it checks that no file holds bytes in a format its writer never showed and
+//! that no typed text is lost; once nothing runs, that every clean document's file is its text in the
 //! format its status bar shows and that no editor is left locked.
 //!
 //! `TESSERA_INTERLEAVE_SEEDS=<n>` runs n seeds instead of the default; `TESSERA_INTERLEAVE_SEED=<s>`
@@ -26,7 +25,7 @@ use npp_core::doc::{self, Format};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use super::{
-    BOM, Documents, SAVE_AS_TAG, abs_path, encoding_name, eol_name,
+    Documents, abs_path, encoding_name, eol_name,
     tests::{encoding_label, eol_label, menu, open, registry, run_until, window},
 };
 use crate::{fs::gate, seams::Recorder};
@@ -67,12 +66,11 @@ impl Rng {
 }
 
 /// What the registry has shown, at every check and buffer event: each document's formats, and
-/// which documents had or claimed each path.
+/// which documents had each path.
 #[derive(Default)]
 struct Observed {
     formats: HashMap<EntityId, Vec<Format>>,
     owners: HashMap<PathBuf, HashSet<EntityId>>,
-    claimants: HashMap<PathBuf, HashSet<EntityId>>,
 }
 
 impl Observed {
@@ -81,9 +79,6 @@ impl Observed {
         for (&id, document) in &state.documents {
             if let Some(path) = &document.path {
                 self.owners.entry(path.clone()).or_default().insert(id);
-            }
-            if let Some(path) = &document.save_as {
-                self.claimants.entry(path.clone()).or_default().insert(id);
             }
             if let Some(format) = document
                 .snapshots
@@ -98,24 +93,6 @@ impl Observed {
         }
     }
 
-    /// Whether the documents a write was for could have written `disk` from its text.
-    fn explains(&self, path: &Path, bytes: &[u8], disk: &[u8]) -> bool {
-        let none = HashSet::new();
-        let owners = self.owners.get(path).unwrap_or(&none);
-        let claimants = self.claimants.get(path).unwrap_or(&none);
-        let Some((text, save_as)) = tagged_text(bytes) else {
-            return owners.is_empty() && claimants.is_empty() && bytes == disk;
-        };
-        // A tagged write reaches the tagged buffer's own file when its path has no claim
-        // (ENC-SAVEAS-1), so a Save As tag may be an owner's too; which document made each write
-        // is checked per write instead (`Run::check`).
-        let eligible: HashSet<&EntityId> = match save_as {
-            true => claimants.iter().chain(owners).collect(),
-            false => owners.iter().collect(),
-        };
-        eligible.iter().any(|id| self.fits(**id, &text, disk))
-    }
-
     /// Whether `disk` is `text` in a format document `id` showed.
     fn fits(&self, id: EntityId, text: &str, disk: &[u8]) -> bool {
         self.formats.get(&id).is_some_and(|formats| {
@@ -124,26 +101,6 @@ impl Observed {
                 .any(|format| doc::encode(text, format).is_ok_and(|encoded| encoded == disk))
         })
     }
-}
-
-/// A tagged write's text, and whether the tag is a Save As's (`Documents::outgoing`).
-fn tagged_text(bytes: &[u8]) -> Option<(String, bool)> {
-    let (text, save_as) = if let Some(rest) = bytes.strip_prefix(BOM) {
-        (String::from_utf8_lossy(rest).into_owned(), false)
-    } else if let Some(rest) = bytes.strip_prefix(SAVE_AS_TAG)
-        && rest.len() % 2 == 0
-    {
-        let units: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&unit| u16::from_le_bytes(unit))
-            .collect();
-        (String::from_utf16_lossy(&units), true)
-    } else {
-        return None;
-    };
-    Some((text.replace("\r\n", "\n"), save_as))
 }
 
 /// A task's end: None while it runs, then whether it succeeded.
@@ -235,8 +192,8 @@ struct Run<'a> {
     /// Which document's step made each recorded write, where only one could have.
     attributed: HashMap<usize, EntityId>,
     landed_checked: usize,
-    /// Claims made without a panel, as a Save As whose write never comes; ended once quiet.
-    direct: Vec<(EntityId, PathBuf)>,
+    /// The paths each document's Save As panel chose, written or not: the races the steps seek.
+    chosen: HashMap<EntityId, HashSet<PathBuf>>,
     log: Log,
     dir: PathBuf,
     fresh: usize,
@@ -383,16 +340,14 @@ impl Run<'_> {
                     .map(|landed| format!("{:?} {:02X?}", landed.writer, landed.bytes))
                     .collect();
                 let owners = observed.owners.get(path).cloned().unwrap_or_default();
-                let claimants = observed.claimants.get(path).cloned().unwrap_or_default();
                 let formats: Vec<String> = owners
                     .iter()
-                    .chain(&claimants)
                     .map(|id| format!("{id:?}: {:?}", observed.formats.get(id)))
                     .collect();
                 drop(observed);
                 self.fail(format!(
                     "step {step}: {} holds {disk:02X?}, which no write's eligible document \
-                     wrote.\n  writes: {writes:#?}\n  owners {owners:?} claimants {claimants:?}\n  \
+                     wrote.\n  writes: {writes:#?}\n  owners {owners:?}\n  \
                      formats: {formats:#?}",
                     path.display()
                 ));
@@ -466,16 +421,16 @@ impl Run<'_> {
         }
     }
 
-    /// Paths another Save As may also choose: those other documents claim, and files of the run
-    /// no document has open (a fresh one not yet written, or one left by a Save As).
+    /// Paths another Save As may also choose: those other documents' panels chose, and files of
+    /// the run no document has open (a fresh one not yet written, or one left by a Save As).
     fn shared_targets(&self, id: EntityId) -> Vec<PathBuf> {
-        let state = self.documents.lock();
-        let mut targets: Vec<PathBuf> = state
-            .documents
+        let mut targets: Vec<PathBuf> = self
+            .chosen
             .iter()
             .filter(|(other, _)| **other != id)
-            .filter_map(|(_, document)| document.save_as.clone())
+            .flat_map(|(_, paths)| paths.iter().cloned())
             .collect();
+        let state = self.documents.lock();
         let owned: HashSet<PathBuf> = state
             .documents
             .values()
@@ -507,29 +462,21 @@ impl Run<'_> {
     ) -> Option<(EntityId, Vec<PathBuf>)> {
         self.release_due(step);
         let ids: Vec<EntityId> = self.order.clone();
-        // Half the time a document in a race: one carrying the Save As tag, or one whose file
-        // another document claims.
+        // Half the time a document in a race: one whose panel chose a path, or one whose file
+        // another document's panel chose.
         let contending: Vec<EntityId> = {
+            let chosen: HashSet<&PathBuf> = self.chosen.values().flatten().collect();
             let state = self.documents.lock();
-            let claimed: HashSet<PathBuf> = state
-                .documents
-                .values()
-                .filter_map(|document| document.save_as.clone())
-                .collect();
             ids.iter()
                 .copied()
                 .filter(|id| {
-                    state.documents.get(id).is_some_and(|document| {
-                        state
-                            .tagged
-                            .as_ref()
-                            .is_some_and(|(holder, _)| holder == id)
-                            || document.save_as.is_some()
-                            || document
+                    self.chosen.contains_key(id)
+                        || state.documents.get(id).is_some_and(|document| {
+                            document
                                 .path
                                 .as_ref()
-                                .is_some_and(|path| claimed.contains(path))
-                    })
+                                .is_some_and(|path| chosen.contains(path))
+                        })
                 })
                 .collect()
         };
@@ -597,25 +544,13 @@ impl Run<'_> {
                 let chosen = target.clone();
                 cx.simulate_new_path_selection(move |_| Some(chosen));
                 cx.run_until_parked();
-                // The panel claims the path for this document; refused, it claims nothing.
-                let claimed = {
-                    let state = self.documents.lock();
-                    state.documents.get(&id).is_some_and(|document| {
-                        document.save_as.as_deref() == Some(target.as_path())
-                            || document.path.as_deref() == Some(target.as_path())
-                    })
-                };
-                if claimed {
-                    self.observed
-                        .lock()
-                        .expect("observed")
-                        .claimants
-                        .entry(target.clone())
-                        .or_default()
-                        .insert(id);
+                // A file another tab has open is refused at the panel; otherwise the save runs.
+                let refused = cx.has_pending_prompt();
+                if !refused {
+                    self.chosen.entry(id).or_default().insert(target.clone());
                     writes.push(target);
                 }
-                self.note(format!("    claimed {claimed}"));
+                self.note(format!("    refused {refused}"));
             }
             11 => {
                 let typed: HashSet<String> = self.docs[&id].typed.iter().cloned().collect();
@@ -691,17 +626,12 @@ impl Run<'_> {
                 if candidates.is_empty() {
                     return None;
                 }
-                // Most often a file a pending Save As claims.
+                // Most often a file a Save As panel chose.
                 let claimed: Vec<(PathBuf, usize)> = {
-                    let state = self.documents.lock();
+                    let chosen: HashSet<&PathBuf> = self.chosen.values().flatten().collect();
                     candidates
                         .iter()
-                        .filter(|(path, _)| {
-                            state
-                                .documents
-                                .values()
-                                .any(|document| document.save_as.as_ref() == Some(path))
-                        })
+                        .filter(|(path, _)| chosen.contains(path))
                         .cloned()
                         .collect()
                 };
@@ -726,32 +656,63 @@ impl Run<'_> {
                 return None;
             }
             19..=20 => {
-                // A Save As whose panel claimed `path` and whose write has not come yet.
+                // A Save As that never writes: its panel cancelled, or its save dropped while a
+                // door holds its write (`pane.rs:2475-2530` exits without writing either way).
+                let cancel = rng.chance(50);
                 let shared = self.shared_targets(id);
                 let path = match rng.chance(60) && !shared.is_empty() {
                     true => shared[rng.below(shared.len())].clone(),
                     false => self.fresh_path(),
                 };
-                let claimed = cx.update(|cx| {
-                    let claimed = self.documents.claim_save_as(id, path.clone()).is_ok();
-                    self.documents.retag(&buffer, cx);
-                    claimed
-                });
+                if cancel {
+                    self.note(format!("{step}: Save As {who}, panel cancelled"));
+                    let index = self.activate(id, cx)?;
+                    cx.dispatch_action(self.windows[index].handle.into(), workspace::SaveAs);
+                    cx.run_until_parked();
+                    if cx.did_prompt_for_new_path() {
+                        cx.simulate_new_path_selection(|_| None);
+                    }
+                    return None;
+                }
                 self.note(format!(
-                    "{step}: {who} claims {} without a write: {claimed}",
+                    "{step}: Save As {who} onto {}, dropped",
                     name(&path)
                 ));
-                if claimed {
-                    self.observed
-                        .lock()
-                        .expect("observed")
-                        .claimants
-                        .entry(path.clone())
-                        .or_default()
-                        .insert(id);
-                    self.direct.push((id, path));
+                let project = self.project_of(id, cx);
+                let door = gate::hold_writes(&path);
+                let slot: Arc<Mutex<Option<Task<anyhow::Result<()>>>>> = Arc::default();
+                let started = slot.clone();
+                let target = path.clone();
+                cx.update(|cx| {
+                    cx.spawn(async move |cx| {
+                        let (worktree, relative) = project
+                            .update(cx, |project, cx| {
+                                project.find_or_create_worktree(&target, true, cx)
+                            })
+                            .await?;
+                        let project_path = project::ProjectPath {
+                            worktree_id: worktree.read_with(cx, |worktree, _| worktree.id()),
+                            path: relative,
+                        };
+                        let save = project.update(cx, |project, cx| {
+                            project.save_buffer_as(buffer, project_path, cx)
+                        });
+                        *started.lock().expect("slot") = Some(save);
+                        anyhow::Ok(())
+                    })
+                    .detach()
+                });
+                // The writer takes the save when it starts; a refused one never reaches the door.
+                for _ in 0..100 {
+                    cx.run_until_parked();
+                    if door.reached() >= 1 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-                return None;
+                drop(slot.lock().expect("slot").take());
+                door.open();
+                return Some((id, vec![path]));
             }
             _ => {
                 // Doors stack: the newest takes new arrivals, so writes can be let through in
@@ -789,24 +750,6 @@ impl Run<'_> {
         for (_, door, _) in self.held.drain(..) {
             door.open();
         }
-        // A claim no write ends is ended as a cancelled panel would; `release_save_as` would end
-        // other documents' claims on the path too.
-        for (id, path) in std::mem::take(&mut self.direct) {
-            let ended = {
-                let mut state = self.documents.lock();
-                state.documents.get_mut(&id).is_some_and(|document| {
-                    let mine = document.save_as.as_deref() == Some(path.as_path());
-                    if mine {
-                        document.save_as = None;
-                    }
-                    mine
-                })
-            };
-            if ended && let Some(doc) = self.docs.get(&id) {
-                let buffer = doc.buffer.clone();
-                cx.update(|cx| self.documents.retag(&buffer, cx));
-            }
-        }
         for _ in 0..200 {
             self.settle(2, cx);
             let running = self.tasks.iter().any(|done| !finished(done));
@@ -837,7 +780,7 @@ impl Run<'_> {
         let ids: Vec<EntityId> = self.order.clone();
         for id in ids {
             let buffer = self.docs[&id].buffer.clone();
-            let (path, read_only, claim, sharing) = {
+            let (path, read_only, sharing) = {
                 let state = self.documents.lock();
                 let Some(document) = state.documents.get(&id) else {
                     continue;
@@ -847,12 +790,7 @@ impl Run<'_> {
                     .iter()
                     .filter(|(other, them)| **other != id && them.path == document.path)
                     .count();
-                (
-                    document.path.clone(),
-                    document.read_only.clone(),
-                    document.save_as.clone(),
-                    sharing,
-                )
+                (document.path.clone(), document.read_only.clone(), sharing)
             };
             // 4: an editor is locked only by the document's own read-only reason.
             if read_only.is_none() {
@@ -868,9 +806,6 @@ impl Run<'_> {
                         self.fail(format!("document {id:?} has an editor left read-only"));
                     }
                 }
-            }
-            if claim.is_some() {
-                self.fail(format!("document {id:?} still claims {claim:?}"));
             }
             // 1: a clean document, the only one of its file, is its text in its shown format.
             let Some(path) = path else {
@@ -978,10 +913,10 @@ async fn open_window(
 /// Invariants (after every step, or once nothing runs):
 /// 1. once quiet, a clean document that alone has its file holds there its text in the format
 ///    its status bar shows;
-/// 2. a file's bytes are some write's text in a format a document that write was for showed: an
-///    own save's (UTF-8 BOM tag) are its path's documents', a Save As's (UTF-16LE tag) its claims';
+/// 2. a file's bytes are some write's text in a format its writer showed, or a raw `Fs` write to
+///    a file no document had open;
 /// 3. typed text stays in the buffer unless undo or File > Reload took it, or a save wrote it;
-/// 4. once quiet, no editor is left read-only, no document reinterpreting or claiming a path.
+/// 4. once quiet, no editor is left read-only and no document is reinterpreting.
 ///
 /// Not covered: EOL conversions, untitled documents, splits, closing tabs, quit, and lossy
 /// code-page saves beyond answering Notepad++'s prompt.
@@ -1044,7 +979,7 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             held: Vec::new(),
             attributed: HashMap::new(),
             landed_checked: 0,
-            direct: Vec::new(),
+            chosen: HashMap::new(),
             log: Log {
                 seed,
                 lines: Vec::new(),
@@ -1097,7 +1032,7 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
 }
 
 /// UTF-16LE with a BOM: "twin\n" in A's format in the tests below.
-fn tagged_twin() -> Vec<u8> {
+fn utf16_twin() -> Vec<u8> {
     let mut bytes = b"\xFF\xFE".to_vec();
     bytes.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
     bytes
@@ -1382,7 +1317,7 @@ async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut Te
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
     let p = dir.join("p.txt");
-    std::fs::write(dir.join("a.txt"), tagged_twin()).expect("write");
+    std::fs::write(dir.join("a.txt"), utf16_twin()).expect("write");
     std::fs::write(&p, b"twin\n").expect("write");
     let a = open(&project, &dir.join("a.txt"), cx).await;
     // A's Save As chose P, which no tab has open yet; its write waits.
@@ -1409,7 +1344,7 @@ async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut Te
     run_until(cx, |_| finished(&a_save_as));
     assert_eq!(
         std::fs::read(&p).ok(),
-        Some(tagged_twin()),
+        Some(utf16_twin()),
         "A's Save As in A's format"
     );
 }
@@ -1421,7 +1356,7 @@ async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
-    std::fs::write(dir.join("a.txt"), tagged_twin()).expect("write");
+    std::fs::write(dir.join("a.txt"), utf16_twin()).expect("write");
     std::fs::write(dir.join("c.txt"), b"twin\n").expect("write");
     let a = open(&project, &dir.join("a.txt"), cx).await;
     let c = open(&project, &dir.join("c.txt"), cx).await;
@@ -1436,7 +1371,7 @@ async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
     run_until(cx, |_| finished(&a_write));
     assert_eq!(
         std::fs::read(&target).ok(),
-        Some(tagged_twin()),
+        Some(utf16_twin()),
         "in A's format"
     );
     second.open();
@@ -1460,7 +1395,7 @@ async fn convert_after_discarding_reload_is_unsaved(cx: &mut TestAppContext) {
         .canonicalize()
         .expect("canonical")
         .join("a.txt");
-    std::fs::write(&path, tagged_twin()).expect("write");
+    std::fs::write(&path, utf16_twin()).expect("write");
     let (window, workspace, buffer) = super::tests::window_with(path.clone(), cx).await;
     let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
     buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "t1x")], None, cx));
@@ -1493,7 +1428,7 @@ async fn convert_after_reload_and_typing_is_unsaved(cx: &mut TestAppContext) {
         .canonicalize()
         .expect("canonical")
         .join("a.txt");
-    std::fs::write(&path, tagged_twin()).expect("write");
+    std::fs::write(&path, utf16_twin()).expect("write");
     let (window, workspace, buffer) = super::tests::window_with(path.clone(), cx).await;
     let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
     buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "t1x")], None, cx));
