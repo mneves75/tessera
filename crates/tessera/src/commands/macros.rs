@@ -256,9 +256,12 @@ fn play_model(
                 .map_or(name, |(_, plain)| plain);
             let change =
                 model::apply(plain, &text, selections, options).map_err(anyhow::Error::msg)?;
-            // Cancel, LineDelete and Copy leave lastXChosen alone (`S/Editor.cxx:4061-4069`,
-            // 4147-4149, 6321-6323).
-            let keeps = matches!(name, "SCI_CANCEL" | "SCI_LINEDELETE" | "SCI_COPY");
+            // Cancel, LineDelete, Copy and SelectAll leave lastXChosen alone
+            // (`S/Editor.cxx:4061-4069`, 4147-4149, 6321-6323, 6955-6957).
+            let keeps = matches!(
+                name,
+                "SCI_CANCEL" | "SCI_LINEDELETE" | "SCI_COPY" | "SCI_SELECTALL"
+            );
             (change, remembered.filter(|_| keeps))
         };
         // Zed absorbs an empty caret touching a selected range and merges overlaps
@@ -2124,6 +2127,22 @@ mod tests {
             cx,
         );
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "hellxo\nhello");
+        // SelectAll keeps it too (:2449-2453, 6955-6957): in "abcdef\nab\nabcdef" from 5, Down
+        // stops at 9, Select All puts the caret at 0, and Down uses column 5, the end of "ab"
+        // (9), where a reset would give column 0 (7).
+        editor.update_in(cx, |e, window, cx| {
+            e.set_text("abcdef\nab\nabcdef", window, cx)
+        });
+        select(&editor, 5, 5, cx);
+        play(
+            vec![
+                sci("SCI_LINEDOWN"),
+                sci("SCI_SELECTALL"),
+                sci("SCI_LINEDOWN"),
+            ],
+            cx,
+        );
+        assert_eq!(selection(&editor, cx), (9, 9), "SELECTALL");
     }
 
     /// The messages that call SetLastXChosen reset it even when they change nothing: DelWordOrLine

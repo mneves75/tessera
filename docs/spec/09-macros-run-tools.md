@@ -81,7 +81,8 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
       line. A message that calls `SetLastXChosen` resets it to the main caret's column even
       when it changes nothing: every modelled move and deletion, word deletes (:3923),
       `REPLACESEL` (:6485-6491), `NEWLINE` (:3365) and `PASTE` (:6361-6365). `CANCEL`,
-      `LINEDELETE` and `COPY` keep it (:4061-4069, 4147-4149, 6321-6323). Any other step, a
+      `LINEDELETE`, `COPY` and `SELECTALL` keep it (:4061-4069, 4147-4149, 6321-6323,
+      6955-6957). Any other step, a
       type-2 command included, resets it only when it changes the text or the selections,
       which Tessera checks before the next vertical move; Notepad++'s commands were not read
       one by one for this. At a macro's first vertical move it is the main caret's column, not
