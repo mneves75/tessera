@@ -152,30 +152,7 @@ fn main() -> anyhow::Result<()> {
         encoding_selector::init(cx);
         line_ending_selector::init(cx);
 
-        // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
-        // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
-        // for this; Tessera does not link it.
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        // Closing a window asks about its unsaved documents (Zed does this in its `zed` crate).
-        cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
-            let Some(window) = window else { return };
-            let multi_workspace = cx.entity().downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                multi_workspace
-                    .update(cx, |multi_workspace, cx| {
-                        multi_workspace.close_window(&workspace::CloseWindow, window, cx);
-                        false
-                    })
-                    .unwrap_or(true)
-            });
-        })
-        .detach();
+        close_windows(cx);
 
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
@@ -280,6 +257,32 @@ fn add_search_bars(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Closing a window asks about its unsaved documents (Zed does this in its `zed` crate), and
+/// closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
+/// docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed` for this;
+/// Tessera does not link it.
+fn close_windows(cx: &mut gpui::App) {
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+    cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
+        let Some(window) = window else { return };
+        let multi_workspace = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            multi_workspace
+                .update(cx, |multi_workspace, cx| {
+                    multi_workspace.close_window(&workspace::CloseWindow, window, cx);
+                    false
+                })
+                .unwrap_or(true)
+        });
+    })
+    .detach();
+}
+
 /// A window is never left without a document, as in Notepad++ (`Notepad_plus::removeBufferFromView`,
 /// Notepad_plus.cpp:4972-4992; VIEW-CLOSE-1 rules 4 and 6): no pane shows Zed's welcome page
 /// (pane.rs:4668); the window's last document, when it is a clean untitled one, is put back, as
@@ -303,7 +306,18 @@ fn never_empty(cx: &mut gpui::App) {
             {
                 return;
             }
-            if item.project_path(cx).is_none() && !item.is_dirty(cx) {
+            // Rule 4 holds for an untitled buffer only (`isUntitled`, Notepad_plus.cpp:4977):
+            // Tessera's own untitled editor, not every item with no path (Zed's tab for a file
+            // that cannot be opened has none and is never dirty).
+            let untitled = item.downcast::<Editor>().is_some_and(|editor| {
+                editor
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .is_some_and(|buffer| buffer.read(cx).file().is_none())
+            });
+            if untitled && !item.is_dirty(cx) {
                 let item = item.boxed_clone();
                 pane.update(cx, |pane, cx| {
                     pane.add_item(item, true, true, None, window, cx)
@@ -844,6 +858,43 @@ mod tests {
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
     }
 
+    /// Only Tessera's own untitled document stays when closed (rule 4 needs an untitled buffer,
+    /// Notepad_plus.cpp:4972-4980). Zed's tab for a file that cannot be opened has no path and is
+    /// never dirty either, yet it closes, and a new untitled document takes its place (rule 6).
+    #[gpui::test]
+    async fn closing_an_only_error_tab_leaves_a_new_untitled_tab(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let locked = folder.path().join("locked.txt");
+        std::fs::write(&locked, "secret").expect("write");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let (window, welcome_pages) = launch(vec![locked.clone()], cx).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let kinds = |cx: &mut gpui::VisualTestContext| {
+            window
+                .read_with(cx, |multi, cx| {
+                    multi
+                        .workspace()
+                        .read(cx)
+                        .items(cx)
+                        .map(|item| {
+                            let error = item
+                                .downcast::<workspace::invalid_item_view::InvalidItemView>()
+                                .is_some();
+                            (error, item.act_as::<editor::Editor>(cx).is_some())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .expect("window")
+        };
+        assert_eq!(kinds(cx), [(true, false)], "the error tab");
+        close_active_tab(cx);
+        cx.run_until_parked();
+        assert_eq!(kinds(cx), [(false, true)], "a new untitled editor");
+        assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
     /// A window from Zed's New Window (cmd-shift-n in Zed's keymap) has one untitled tab and never
     /// draws the welcome page, not even on its first frame.
     #[gpui::test]
@@ -909,6 +960,7 @@ mod tests {
             workspace::init(app_state.clone(), cx);
             AppState::set_global(app_state.clone(), cx);
             super::trust_no_folder(cx);
+            super::close_windows(cx);
             super::never_empty(cx);
             cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
                 .detach();
