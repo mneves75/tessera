@@ -1,0 +1,17 @@
+{
+  "id": "SRCH-EXT-03",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:175-177, :225-255",
+  "why": "\\o with 3 octal digits, not range-checked",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "\\o101\\o777",
+      "units": [
+        65,
+        511
+      ]
+    }
+  ]
+}

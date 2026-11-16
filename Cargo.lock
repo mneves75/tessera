@@ -5897,6 +5897,8 @@ dependencies = [
 name = "npp_core"
 version = "0.3.0"
 dependencies = [
+ "npp_regex",
+ "serde_json",
  "uchardet",
 ]
 

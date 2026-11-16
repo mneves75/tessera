@@ -1,0 +1,272 @@
+//! SRCH fixtures (docs/spec/04-search.md, "Fixtures"): each `expected.json` under
+//! `fixtures/search/<id>/` states its provenance and citation and the values Notepad++ gives.
+
+use std::ops::Range;
+use std::path::Path;
+
+use npp_core::search::{Direction, Mode, Options, Searcher, Status, convert_extended};
+use serde_json::Value;
+
+/// The fixtures the M3 tickets deliver; a missing or extra one fails the replay.
+const EXPECTED_IDS: &[&str] = &[
+    "SRCH-EMPTY-01",
+    "SRCH-EMPTY-02",
+    "SRCH-EMPTY-03",
+    "SRCH-EMPTY-04",
+    "SRCH-EMPTY-05",
+    "SRCH-EMPTY-06",
+    "SRCH-EMPTY-07",
+    "SRCH-EMPTY-08",
+    "SRCH-EXT-01",
+    "SRCH-EXT-02",
+    "SRCH-EXT-03",
+    "SRCH-EXT-04",
+    "SRCH-EXT-05",
+    "SRCH-EXT-06",
+    "SRCH-EXT-07",
+    "SRCH-EXT-08",
+    "SRCH-EXT-09",
+    "SRCH-EXT-10",
+    "SRCH-EXT-11",
+    "SRCH-EXT-12",
+    "SRCH-NUL-01",
+    "SRCH-NUL-02",
+    "SRCH-NUL-03",
+    "SRCH-SMP-01",
+    "SRCH-SMP-02",
+    "SRCH-SMP-03",
+    "SRCH-SMP-04",
+    "SRCH-WORD-01",
+    "SRCH-WORD-02",
+];
+
+#[test]
+fn srch_fixtures_replay() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search");
+    let mut ids: Vec<String> = std::fs::read_dir(&root)
+        .expect("fixtures/search")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    ids.sort();
+    assert_eq!(ids, EXPECTED_IDS, "the fixture set");
+    let mut failures = Vec::new();
+    for id in &ids {
+        let path = root.join(id).join("expected.json");
+        let text = std::fs::read_to_string(&path).expect("expected.json");
+        let fixture: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(fixture["id"], id.as_str(), "{id}: id");
+        let provenance = fixture["provenance"].as_str().unwrap_or_default();
+        assert!(
+            matches!(provenance, "source-derived" | "local-reference" | "oracle"),
+            "{id}: provenance {provenance:?}"
+        );
+        assert!(
+            !fixture["citation"].as_str().unwrap_or_default().is_empty(),
+            "{id}: citation"
+        );
+        let checks = fixture["checks"].as_array().expect("checks");
+        assert!(!checks.is_empty(), "{id}: no checks");
+        for (index, check) in checks.iter().enumerate() {
+            if let Err(message) = run_check(check) {
+                failures.push(format!("{id} check {index}: {message}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+fn run_check(check: &Value) -> Result<(), String> {
+    match check["kind"].as_str() {
+        Some("extended") => {
+            let query: Vec<u16> = str_of(check, "query").encode_utf16().collect();
+            let units: Vec<u16> = check["units"]
+                .as_array()
+                .expect("units")
+                .iter()
+                .map(|unit| unit.as_u64().expect("unit") as u16)
+                .collect();
+            let got = convert_extended(&query);
+            (got == units)
+                .then_some(())
+                .ok_or(format!("units {got:?}, expected {units:?}"))
+        }
+        Some("find_next") => {
+            let mut searcher = Searcher::new(str_of(check, "text"));
+            let options = options(&check["options"]);
+            let mut selection = range(&check["selection"]);
+            for (index, step) in check["steps"].as_array().expect("steps").iter().enumerate() {
+                let found = searcher
+                    .find_next(str_of(check, "query"), &options, selection.clone())
+                    .map_err(|error| format!("step {index}: {error}"))?;
+                let got = found.as_ref().map(|found| {
+                    (
+                        found.target.clone(),
+                        found.selection.clone(),
+                        status(found.status),
+                    )
+                });
+                let expected = (!step.is_null()).then(|| {
+                    (
+                        range(&step["target"]),
+                        range(&step["selection"]),
+                        str_of(step, "status"),
+                    )
+                });
+                if got != expected {
+                    return Err(format!("step {index}: got {got:?}, expected {expected:?}"));
+                }
+                if let Some(found) = found {
+                    selection = found.selection;
+                }
+            }
+            Ok(())
+        }
+        Some("count") => {
+            let mut searcher = Searcher::new(str_of(check, "text"));
+            let got = searcher
+                .count(
+                    str_of(check, "query"),
+                    &options(&check["options"]),
+                    range(&check["selection"]),
+                )
+                .map_err(|error| error.to_string())?;
+            let expected = check["count"].as_u64().expect("count") as usize;
+            (got == expected)
+                .then_some(())
+                .ok_or(format!("count {got}, expected {expected}"))
+        }
+        other => Err(format!("unknown check kind {other:?}")),
+    }
+}
+
+fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("{key} is not a string"))
+}
+
+fn range(value: &Value) -> Range<usize> {
+    let pair = value.as_array().expect("[start, end]");
+    pair[0].as_u64().expect("start") as usize..pair[1].as_u64().expect("end") as usize
+}
+
+fn status(status: Status) -> &'static str {
+    match status {
+        Status::Found => "found",
+        Status::EndReached => "end_reached",
+        Status::TopReached => "top_reached",
+    }
+}
+
+fn options(value: &Value) -> Options {
+    let flag = |key: &str| value[key].as_bool().unwrap_or(false);
+    Options {
+        mode: match value["mode"].as_str().unwrap_or("normal") {
+            "normal" => Mode::Normal,
+            "extended" => Mode::Extended,
+            "regex" => Mode::Regex,
+            other => panic!("mode {other:?}"),
+        },
+        match_case: flag("match_case"),
+        whole_word: flag("whole_word"),
+        wrap: flag("wrap"),
+        direction: match value["direction"].as_str().unwrap_or("down") {
+            "down" => Direction::Down,
+            "up" => Direction::Up,
+            other => panic!("direction {other:?}"),
+        },
+        dot_matches_newline: flag("dot_matches_newline"),
+        in_selection: flag("in_selection"),
+    }
+}
+
+fn find_one(text: &str, query: &str, options: &Options) -> Option<Range<usize>> {
+    let len = text.len() as isize;
+    Searcher::new(text)
+        .find(
+            query,
+            0,
+            len,
+            options,
+            npp_core::search::Operation::FindNext,
+        )
+        .expect("plain search")
+}
+
+#[test]
+fn find_previous_ends_before_the_caret() {
+    // Up starts at selection end - 1 (FindReplaceDlg.cpp:3029-3033) and FindText's limit is the
+    // larger end (Document.cxx:2379-2384), so a match must end before the caret: from a caret at
+    // the end, the "ab" touching it is skipped and the wrap search reports the top reached.
+    for match_case in [false, true] {
+        let options = Options {
+            direction: Direction::Up,
+            wrap: true,
+            match_case,
+            ..Options::default()
+        };
+        let mut searcher = Searcher::new("ab ab");
+        let mut selection = 5..5;
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let found = searcher
+                .find_next("ab", &options, selection.clone())
+                .expect("plain")
+                .expect("a match");
+            got.push((found.selection.clone(), found.status));
+            selection = found.selection;
+        }
+        assert_eq!(
+            got,
+            vec![
+                (0..2, Status::Found),
+                (3..5, Status::TopReached),
+                (0..2, Status::Found),
+            ],
+            "match case {match_case}"
+        );
+    }
+}
+
+#[test]
+fn case_folding_follows_scintilla() {
+    // CaseFolderUnicode::Fold (CaseFolder.cxx:54-60) folds the query; each document character is
+    // folded alone and the match length is the document's (Document.cxx:2436-2490). Folds from
+    // CaseConvert.cxx: ß and U+1E9E to "ss", U+212A to "k", U+0130 to "i" U+0307.
+    let options = Options::default();
+    assert_eq!(find_one("Straße", "SS", &options), Some(4..6));
+    assert_eq!(find_one("Strasse", "ß", &options), Some(4..6));
+    assert_eq!(find_one("\u{212A}m", "k", &options), Some(0..3));
+    assert_eq!(find_one("\u{130}", "i", &options), None);
+    assert_eq!(find_one("\u{130}", "i\u{307}", &options), Some(0..2));
+    assert_eq!(find_one("ÉCOLE", "école", &options), Some(0..6));
+    let exact = Options {
+        match_case: true,
+        ..Options::default()
+    };
+    assert_eq!(find_one("ÉCOLE", "école", &exact), None);
+}
+
+#[test]
+fn invalid_regex_is_an_error() {
+    // −2 from the wrapper (BoostRegExSearch.cxx:349-354) is FIND_INVALID_REGULAR_EXPRESSION.
+    let options = Options {
+        mode: Mode::Regex,
+        ..Options::default()
+    };
+    let mut searcher = Searcher::new("ab");
+    assert!(matches!(
+        searcher.find_next("(", &options, 0..0),
+        Err(npp_core::search::Error::InvalidRegex(_))
+    ));
+    assert!(matches!(
+        searcher.count("(", &options, 0..0),
+        Err(npp_core::search::Error::InvalidRegex(_))
+    ));
+}

@@ -66,7 +66,8 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   - `replace(range, &str, EditSource)` applies an edit and notifies the watcher.
 
   The flags each Notepad++ operation adds (`FindReplaceDlg.cpp:3063–3087`, `:3540–3545`) stay in
-  `npp_core::search`, and so do Normal and Extended search.
+  `npp_core::search`, and so do Normal and Extended search. `npp_core` depends on `npp_regex`
+  for that (M3 ticket 2): `npp_core` stays free of Zed, and `npp_regex` depends only on `cc`.
 - **Errors.** The wrapper returns −2 for `regex_error`, which includes Boost's complexity limit
   (`perl_matcher_non_recursive.hpp:206`, `pattern_except.hpp:93–98`), so a catastrophic pattern
   reads "Invalid Regular Expression" with Boost's complexity text. It returns −3 for other

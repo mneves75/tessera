@@ -1,0 +1,60 @@
+{
+  "id": "SRCH-NUL-03",
+  "rule": "SRCH-EXT-NUL",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2901-2909; PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:277-286; scintilla/src/Document.cxx:833-863",
+  "why": "é\\0 is sent as é alone (n=2, s=2). \\0é is sent as NUL + the first byte of é (n=2, s=0, Tessera's whole conversion): the match ends inside é and the selection end moves past it",
+  "checks": [
+    {
+      "kind": "find_next",
+      "text": "éb",
+      "query": "é\\0",
+      "options": {
+        "mode": "extended"
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            0,
+            2
+          ],
+          "selection": [
+            0,
+            2
+          ],
+          "status": "found"
+        }
+      ]
+    },
+    {
+      "kind": "find_next",
+      "text": "\u0000é",
+      "query": "\\0é",
+      "options": {
+        "mode": "extended",
+        "match_case": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "steps": [
+        {
+          "target": [
+            0,
+            2
+          ],
+          "selection": [
+            0,
+            3
+          ],
+          "status": "found"
+        }
+      ]
+    }
+  ]
+}

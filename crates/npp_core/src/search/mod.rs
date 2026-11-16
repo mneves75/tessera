@@ -1,0 +1,361 @@
+//! Notepad++'s search over the Notepad++ view (the text with each line break's real bytes):
+//! `Searching::convertExtendedToString`, Scintilla's `Document::FindText`, and the
+//! `FindReplaceDlg` functions that drive them (`processFindNext`, `processAll`, `processRange`).
+//! The regex path is Notepad++'s own Boost wrapper through `npp_regex` (ADR 0013). Rules and
+//! fixtures: `docs/spec/04-search.md`.
+//!
+//! The wrapper is stateful (its empty-match rules read the last match, and a replacement formats
+//! it), so a [`Searcher`] holds one search document per buffer and must hear every edit.
+
+mod extended;
+mod plain;
+#[rustfmt::skip]
+mod tables;
+
+use std::fmt;
+use std::ops::Range;
+
+use npp_regex::{EditSource, EmptyMatch, FindFlags, SearchDocument};
+
+pub use extended::convert_extended;
+use plain::Find;
+
+/// The Find dialog's search mode (`FindReplaceDlg.h:79`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Normal,
+    Extended,
+    Regex,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Direction {
+    #[default]
+    Down,
+    Up,
+}
+
+/// The `FindOption` fields the search reads (`FindReplaceDlg.h:85-111`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub mode: Mode,
+    pub match_case: bool,
+    /// Ignored by the regex engine (`BoostRegExSearch.cxx:280`); the dialog clears it for Regex.
+    pub whole_word: bool,
+    pub wrap: bool,
+    pub direction: Direction,
+    pub dot_matches_newline: bool,
+    pub in_selection: bool,
+}
+
+/// Which of Notepad++'s searches runs: each adds its own regex flags (`FindReplaceDlg.cpp:3063-3077`,
+/// `:3540-3545`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// Find Next and Find Previous: `EMPTYMATCH_ALL | SKIPCRLFASONE`.
+    FindNext,
+    /// Replace's search for the next match: `EMPTYMATCH_NOTAFTERMATCH | SKIPCRLFASONE`.
+    ReplaceNext,
+    /// Replace's check of the current match: `EMPTYMATCH_ALL | ALLOWATSTART | SKIPCRLFASONE`.
+    ReplaceCheck,
+    /// Replace All, Count, Mark All, Find All: `EMPTYMATCH_NOTAFTERMATCH | SKIPCRLFASONE`.
+    All,
+}
+
+/// How Find Next found its match (`FindStatus`, `FindReplaceDlg.h:57`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Found,
+    /// Wrapped from the end: "Find: Reached document end, first occurrence from the top found."
+    EndReached,
+    /// Wrapped from the start: "Find:  Reached document beginning, first occurrence from the
+    /// bottom found."
+    TopReached,
+}
+
+/// A Find Next result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The target Scintilla reports. A Normal or Extended match may end inside a character or
+    /// past the text (SRCH-EXT-NUL); nothing may slice the text with it.
+    pub target: Range<usize>,
+    /// The selection Notepad++ makes of it, anchor at the start and caret at the end, each moved
+    /// out of a character and out of a CR LF pair (`displaySectionCentered`, `:277-290`).
+    pub selection: Range<usize>,
+    pub status: Status,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `FIND_INVALID_REGULAR_EXPRESSION` (−2), with Boost's message.
+    InvalidRegex(String),
+    /// Any other failure of the regex engine.
+    Search(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidRegex(message) => write!(f, "invalid regular expression: {message}"),
+            Error::Search(message) => write!(f, "search failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<npp_regex::Error> for Error {
+    fn from(error: npp_regex::Error) -> Self {
+        match error {
+            npp_regex::Error::InvalidRegex(message) => Error::InvalidRegex(message),
+            other => Error::Search(other.to_string()),
+        }
+    }
+}
+
+/// The query as `searchInTarget` hands it to Scintilla (`ScintillaEditView.cpp:2901-2909`).
+enum Query {
+    /// Normal and Extended: UTF-8 bytes, `max(n, s)` long, where `n` is the query's UTF-16
+    /// length and `s` the UTF-8 length up to its first NUL. Tessera converts the whole query
+    /// (`wchar2char` reads leftover buffer bytes on Windows: an exception, SRCH-EXT-NUL).
+    Bytes(Vec<u8>),
+    /// Regex: Boost reads the pattern as a C string (`BoostRegExSearch.cxx:281`).
+    Regex(String),
+}
+
+impl Query {
+    /// The query of `text` in `mode`, or `None` when it is empty (`processFindNext` returns
+    /// false, `processRange` 0).
+    fn new(text: &str, mode: Mode) -> Option<Query> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        if mode == Mode::Extended {
+            units = convert_extended(&units);
+        }
+        // WideCharToMultiByte without WC_ERR_INVALID_CHARS writes U+FFFD for a lone surrogate.
+        let utf8 = String::from_utf16_lossy(&units);
+        if mode == Mode::Regex {
+            let pattern = utf8.split('\0').next().unwrap_or_default();
+            return Some(Query::Regex(pattern.to_owned()));
+        }
+        let mut bytes = utf8.into_bytes();
+        let before_nul = bytes
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(bytes.len());
+        bytes.truncate(units.len().max(before_nul));
+        Some(Query::Bytes(bytes))
+    }
+}
+
+/// One buffer's search state: the view text inside Notepad++'s regex wrapper.
+pub struct Searcher {
+    doc: SearchDocument,
+}
+
+impl Searcher {
+    pub fn new(view: &str) -> Self {
+        Searcher {
+            doc: SearchDocument::new(view),
+        }
+    }
+
+    /// The view text being searched.
+    pub fn text(&self) -> &str {
+        self.doc.text()
+    }
+
+    /// Applies an edit of the view, telling the regex wrapper as Scintilla would (its
+    /// continuation rule watches edits).
+    pub fn edit(
+        &mut self,
+        range: Range<usize>,
+        with: &str,
+        source: EditSource,
+    ) -> Result<(), npp_regex::Error> {
+        self.doc.replace(range, with, source)
+    }
+
+    /// `SCI_SEARCHINTARGET` over `from`..`to` (backward when `from > to`) with `query` typed in
+    /// `options.mode`, as `operation` searches. `None` for no match or an empty query.
+    pub fn find(
+        &mut self,
+        query: &str,
+        from: isize,
+        to: isize,
+        options: &Options,
+        operation: Operation,
+    ) -> Result<Option<Range<usize>>, Error> {
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(None);
+        };
+        self.search_in_target(&query, from, to, options, flags(options, operation))
+    }
+
+    /// `processFindNext` (`FindReplaceDlg.cpp:2972-3179`) from `selection`: down from its end,
+    /// or up from its end − 1, with one more search over the whole document when wrapping.
+    pub fn find_next(
+        &mut self,
+        query: &str,
+        options: &Options,
+        selection: Range<usize>,
+    ) -> Result<Option<Found>, Error> {
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(None);
+        };
+        let len = self.text().len() as isize;
+        let (start, end) = match options.direction {
+            Direction::Down => (selection.end as isize, len),
+            Direction::Up => (selection.end as isize - 1, 0),
+        };
+        let mut flags = flags(options, Operation::FindNext);
+        // SRCH-CRLF-1 (:3080-3087): never a zero-length match inside a line break.
+        let view = self.view();
+        if view.at(start - 1) == b'\r' && view.at(start) == b'\n' {
+            flags.empty_match = EmptyMatch::None;
+        }
+        let mut status = Status::Found;
+        let mut target = self.search_in_target(&query, start, end, options, flags)?;
+        if target.is_none() && options.wrap {
+            let (start, end) = match options.direction {
+                Direction::Down => {
+                    status = Status::EndReached;
+                    (0, len)
+                }
+                Direction::Up => {
+                    status = Status::TopReached;
+                    (len, 0)
+                }
+            };
+            target = self.search_in_target(&query, start, end, options, flags)?;
+        }
+        Ok(target.map(|target| {
+            let view = self.view();
+            let snap = |position: usize| {
+                let position = position as isize;
+                if position <= 0 {
+                    return position.max(0) as usize;
+                }
+                let before = view.move_outside_char(position - 1, -1, true);
+                view.move_outside_char(before + 1, 1, true) as usize
+            };
+            Found {
+                selection: snap(target.start)..snap(target.end),
+                target,
+                status,
+            }
+        }))
+    }
+
+    /// Count (`processAll(ProcessCountAll)`, `:3341-3462`, then `processRange`): the number of
+    /// matches in the range Notepad++ picks from `selection` and `options`.
+    pub fn count(
+        &mut self,
+        query: &str,
+        options: &Options,
+        selection: Range<usize>,
+    ) -> Result<usize, Error> {
+        let len = self.text().len();
+        let range = if options.in_selection {
+            selection
+        } else if options.wrap {
+            0..len
+        } else {
+            match options.direction {
+                Direction::Up => 0..selection.end,
+                Direction::Down => selection.start..len,
+            }
+        };
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(0);
+        };
+        self.process_range(&query, options, range, |_, _| Ok(0))
+    }
+
+    /// `processRange`'s loop (`:3593-3830`) over `range`: `process` handles each match and
+    /// returns how much it changed the length of the text (the replace delta). An empty range
+    /// processes nothing; a match ending past the range end is not processed and ends the loop,
+    /// and so does a match ending exactly at it. The next search starts at the match end plus
+    /// the delta, and the range end moves by the delta.
+    fn process_range(
+        &mut self,
+        query: &Query,
+        options: &Options,
+        range: Range<usize>,
+        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
+    ) -> Result<usize, Error> {
+        let flags = flags(options, Operation::All);
+        let (mut start, mut end) = (range.start as isize, range.end as isize);
+        let mut processed = 0;
+        if start == end {
+            return Ok(0);
+        }
+        while let Some(found) = self.search_in_target(query, start, end, options, flags)? {
+            let found_end = found.end as isize;
+            if found_end > end {
+                break;
+            }
+            let delta = process(self, found)?;
+            processed += 1;
+            if found_end == end {
+                break;
+            }
+            start = found_end + delta;
+            end += delta;
+        }
+        Ok(processed)
+    }
+
+    fn view(&self) -> Find<'_> {
+        Find {
+            text: self.doc.text().as_bytes(),
+            search: &[],
+            match_case: true,
+            whole_word: false,
+        }
+    }
+
+    fn search_in_target(
+        &mut self,
+        query: &Query,
+        from: isize,
+        to: isize,
+        options: &Options,
+        flags: FindFlags,
+    ) -> Result<Option<Range<usize>>, Error> {
+        match query {
+            Query::Regex(pattern) => Ok(self.doc.find(pattern, from, to, flags)?),
+            Query::Bytes(search) => {
+                let find = Find {
+                    text: self.doc.text().as_bytes(),
+                    search,
+                    match_case: options.match_case,
+                    whole_word: options.whole_word,
+                };
+                Ok(find
+                    .run(from, to)
+                    .map(|(position, length)| position as usize..(position + length) as usize))
+            }
+        }
+    }
+}
+
+/// `Searching::buildSearchFlags` (`FindReplaceDlg.h:124-129`) plus the operation's own flags.
+fn flags(options: &Options, operation: Operation) -> FindFlags {
+    let (empty_match, allow_empty_at_start) = match operation {
+        Operation::FindNext => (EmptyMatch::All, false),
+        Operation::ReplaceNext | Operation::All => (EmptyMatch::NotAfterMatch, false),
+        Operation::ReplaceCheck => (EmptyMatch::All, true),
+    };
+    FindFlags {
+        match_case: options.match_case,
+        whole_word: options.whole_word,
+        dot_matches_newline: options.dot_matches_newline,
+        empty_match,
+        allow_empty_at_start,
+        skip_crlf_as_one: true,
+    }
+}
