@@ -548,6 +548,7 @@ fn apply(
                 .buffer()
                 .update(cx, |buffer, cx| buffer.edit(edits, None, cx));
             if let Some(sels) = change.sels {
+                let sels = merge_overlapping(sels);
                 editor.change_selections(Default::default(), window, cx, |s| {
                     s.select_ranges(
                         sels.into_iter().map(|(anchor, caret)| {
@@ -559,6 +560,46 @@ fn apply(
         });
         buffer.update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
     });
+}
+
+/// Selections in creation order, with those that overlap merged as Zed would merge them
+/// (`should_merge`, selections_collection.rs:1398), but each merged range taking the place of its
+/// latest member, so a range holding the main selection stays main (Scintilla keeps `mainRange`
+/// through `Editor::Indent`, Editor.cxx:4259, Selection.cxx:449); Zed itself keeps the earlier
+/// range's id (:888). The merged range keeps the direction of its latest member.
+fn merge_overlapping(sels: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    // (start, end, reversed, place in creation order), by position.
+    let mut ranges: Vec<(usize, usize, bool, usize)> = sels
+        .into_iter()
+        .enumerate()
+        .map(|(place, (anchor, caret))| {
+            (anchor.min(caret), anchor.max(caret), caret < anchor, place)
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.0);
+    let mut merged: Vec<(usize, usize, bool, usize)> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let Some(last) = merged.last_mut() else {
+            merged.push(range);
+            continue;
+        };
+        let (a_start, a_end, b_start, b_end) = (last.0, last.1, range.0, range.1);
+        let cursor_at_boundary = (a_start == a_end && (a_start == b_start || a_end == b_end))
+            || (b_start == b_end && (b_start == a_start || b_end == a_end));
+        if b_start < a_end || a_start == b_start || cursor_at_boundary {
+            last.1 = a_end.max(b_end);
+            if range.3 > last.3 {
+                (last.2, last.3) = (range.2, range.3);
+            }
+        } else {
+            merged.push(range);
+        }
+    }
+    merged.sort_by_key(|range| range.3);
+    merged
+        .into_iter()
+        .map(|(start, end, reversed, _)| if reversed { (end, start) } else { (start, end) })
+        .collect()
 }
 
 fn text_change(name: &str, doc: &Doc) -> Option<Change> {
@@ -2787,6 +2828,24 @@ mod tests {
             let result = after_ranges(idm, text, ranges, &workspace, &editor, cx);
             assert_eq!(result, (after.to_string(), newest), "{idm} on {text:?}");
         }
+    }
+
+    /// Two selections that a command makes overlap become one, and when one of them is the main
+    /// selection the merged range stays main (Editor.cxx:4259, Selection.cxx:449); Zed would keep
+    /// the earlier range's id (selections_collection.rs:880, 888).
+    #[gpui::test]
+    async fn overlapping_selections_merge_into_the_main_one(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let result = after_ranges(
+            "IDM_EDIT_RMV_TAB",
+            "aa\nbbbb\ncc\ndddd\nee",
+            &[1..4, 17..17, 6..9],
+            &workspace,
+            &editor,
+            cx,
+        );
+        assert_eq!(result, ("«aa\nbbbb\ncc\nˇ»dddd\nˇee".to_string(), 0..11));
     }
 
     #[gpui::test]
