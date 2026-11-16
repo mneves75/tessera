@@ -292,6 +292,10 @@ async fn dispatch_after_a_tab_switch_misses_the_new_editor(cx: &mut TestAppConte
 /// as one step, as Notepad++ wraps a playback in one undo action per document
 /// (`NppCommands.cpp:83-153`); without the wrapper, one Undo reverts only the last step.
 /// Fallback if it fails: replay each step inside `Editor::transact` as one edit.
+///
+/// Test buffers group nothing (`text/src/text.rs:225-230`), so this shows the wrapper only.
+/// Isolation from typing just before and after under the real 300 ms grouping is
+/// `playback::tests::playback_undo_stands_alone_with_real_grouping`.
 #[gpui::test]
 async fn playback_is_one_undo_per_document(cx: &mut TestAppContext) {
     let (window, _workspace, editor) = editor_window(cx).await;

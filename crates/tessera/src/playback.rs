@@ -12,8 +12,12 @@
 //!   (`workspace/src/workspace.rs:8299-8306`), so a Close right after it asks about unsaved edits
 //!   (`save_then_close_does_not_prompt`). Playback runs `save_active_item` and
 //!   `close_active_item` and waits for each task.
-//! - **One undo step per document.** Each document's transaction opens at its first step and
-//!   closes when the macro ends (`NppCommands.cpp:104-123`, 128-150).
+//! - **One undo step per document, isolated.** Each document's transaction opens at its first
+//!   step and closes when the macro ends (`NppCommands.cpp:104-123`, 128-150), and both
+//!   boundaries are finalized so Zed's 300 ms grouping (`text/src/text.rs:225-230`, 288-295) joins
+//!   neither the typing before the macro nor the typing right after it: Scintilla's
+//!   `BeginUndoAction` and `EndUndoAction` both stop the previous action coalescing
+//!   (`scintilla/src/UndoHistory.cxx:335-352` in the Notepad++ tree).
 
 use std::time::Instant;
 
@@ -46,6 +50,9 @@ pub(crate) async fn play(
         for editor in &touched {
             editor.update(cx, |editor, cx| {
                 editor.end_transaction_at(Instant::now(), cx);
+                editor
+                    .buffer()
+                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
             });
         }
     })?;
@@ -80,6 +87,9 @@ async fn run(
                         }
                         if !touched.contains(&editor) {
                             editor.update(cx, |editor, cx| {
+                                editor
+                                    .buffer()
+                                    .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
                                 editor.start_transaction_at(Instant::now(), window, cx);
                             });
                             touched.push(editor.clone());
@@ -137,8 +147,8 @@ mod tests {
     use std::time::Duration;
 
     use editor::Editor;
-    use editor::actions::HandleInput;
-    use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+    use editor::actions::{HandleInput, Newline, Undo};
+    use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle};
     use workspace::{MultiWorkspace, NewFile, Workspace};
 
     use super::{Step, play};
@@ -276,5 +286,46 @@ mod tests {
         let open = workspace.read_with(cx, |workspace, cx| workspace.items(cx).count());
         assert_eq!(open, 0, "the document closed");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "xa\n");
+    }
+
+    /// With Zed's real 300 ms grouping on, typing just before a macro, the macro, and typing just
+    /// after it are three undo steps: the macro is one, and joins neither neighbour.
+    #[gpui::test]
+    async fn playback_undo_stands_alone_with_real_grouping(cx: &mut TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.set_group_interval(Duration::from_millis(300), cx)
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        let typed = |text: &str, cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.handle_input(text, window, cx);
+            });
+        };
+        typed("a", cx);
+        run(
+            vec![Step::Editor(Box::new(Newline)), input("b")],
+            &workspace,
+            cx,
+        )
+        .expect("plays");
+        typed("c", cx);
+        assert_eq!(text(&editor, cx), "a\nbc");
+        let undo = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.undo(&Undo, window, cx);
+                editor.text(cx)
+            })
+        };
+        assert_eq!(
+            undo(cx),
+            "a\nb",
+            "the typing after the macro is its own step"
+        );
+        assert_eq!(undo(cx), "a", "the macro is one step");
+        assert_eq!(undo(cx), "", "the typing before the macro is its own step");
     }
 }
