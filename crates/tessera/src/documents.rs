@@ -405,22 +405,16 @@ impl Documents {
         bytes: Vec<u8>,
     ) -> Result<(Vec<u8>, Option<Written>), Refusal> {
         let mut state = self.lock();
-        let saving_as = state
-            .documents
-            .values()
-            .any(|document| document.save_as.as_deref() == Some(path));
-        let mut claims = state
+        // The documents of `path` first: a Save As claim never outranks a file's own document.
+        let mut claims: Vec<_> = state
             .documents
             .iter_mut()
             .filter(|(_, document)| {
-                let claimed = if saving_as {
-                    &document.save_as
-                } else {
-                    &document.path
-                };
-                claimed.as_deref() == Some(path)
+                document.path.as_deref() == Some(path) || document.save_as.as_deref() == Some(path)
             })
-            .peekable();
+            .collect();
+        claims.sort_by_key(|(_, document)| document.path.as_deref() != Some(path));
+        let mut claims = claims.into_iter().peekable();
         let Some(tagged) = bytes.strip_prefix(BOM) else {
             return match claims.peek() {
                 Some(_) => Err(Refusal::Untagged(path.to_path_buf())),
@@ -562,6 +556,12 @@ impl Documents {
             (None, true) => Some(Capability::ReadWrite),
             (None, false) => None,
         };
+        // A document now has this file: a Save As still claiming it ended before writing.
+        for (&id, document) in state.documents.iter_mut() {
+            if id != buffer.entity_id() && document.save_as.as_deref() == Some(path.as_path()) {
+                document.save_as = None;
+            }
+        }
         state.documents.insert(
             buffer.entity_id(),
             Document {
@@ -1381,35 +1381,22 @@ pub fn register(workspace: &mut Workspace) {
                 && let Err(other) = documents.claim_save_as(buffer.entity_id(), chosen.clone())
             {
                 // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
-                let shown = cx.update(|window, cx| {
-                    let shown = window.prompt(
+                let said = cx.update(|window, cx| {
+                    window.prompt(
                         PromptLevel::Critical,
                         "The file is already opened.",
                         None,
                         &["OK"],
                         cx,
-                    );
-                    workspace
-                        .update(cx, |workspace, cx| {
-                            let item = workspace.items_of_type::<Editor>(cx).find(|editor| {
-                                editor
-                                    .read(cx)
-                                    .buffer()
-                                    .read(cx)
-                                    .as_singleton()
-                                    .is_some_and(|buffer| buffer.entity_id() == other)
-                            });
-                            if let Some(item) = item {
-                                workspace.activate_item(&item, true, true, window, cx);
-                            }
-                        })
-                        .ok();
-                    shown
+                    )
                 });
                 answer.send(None).ok();
-                if let Ok(shown) = shown {
-                    shown.await.ok();
+                if let Ok(said) = said {
+                    said.await.ok();
                 }
+                // The window borrowed by this task is released here, so any window can be shown.
+                let app: &mut gpui::AsyncApp = cx;
+                app.update(|cx| show_document(other, cx));
                 return;
             }
             answer.send(path.map(|path| vec![path])).ok();
@@ -1433,6 +1420,45 @@ pub fn register(workspace: &mut Workspace) {
         .detach();
         answered
     }));
+}
+
+/// Brings forward the window and tab of a document, in whichever window has it
+/// (`NppIO.cpp:2085`, `switchToFile`).
+fn show_document(document: EntityId, cx: &mut App) {
+    for handle in cx.windows() {
+        let Some(handle) = handle.downcast::<workspace::MultiWorkspace>() else {
+            continue;
+        };
+        let shown = handle.update(cx, |multi, window, cx| {
+            let workspaces: Vec<_> = multi.workspaces().cloned().collect();
+            for workspace in workspaces {
+                let item = workspace
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .find(|editor| {
+                        let editor = editor.read(cx);
+                        editor.mode().is_full()
+                            && editor
+                                .buffer()
+                                .read(cx)
+                                .as_singleton()
+                                .is_some_and(|buffer| buffer.entity_id() == document)
+                    });
+                if let Some(item) = item {
+                    multi.activate(workspace.clone(), None, window, cx);
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.activate_item(&item, true, true, window, cx);
+                    });
+                    window.activate_window();
+                    return true;
+                }
+            }
+            false
+        });
+        if shown.unwrap_or(false) {
+            return;
+        }
+    }
 }
 
 fn global(cx: &App) -> Option<Arc<Documents>> {
@@ -2533,6 +2559,98 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), b"xa\n");
+    }
+
+    /// The tab that has the file may be in another window: Notepad++ switches to it
+    /// (`NppIO.cpp:2079-2087`), so that window comes forward with the tab shown.
+    #[gpui::test]
+    async fn save_as_onto_a_file_open_in_another_window_shows_it(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        std::fs::write(dir.join("p.txt"), "p\n").expect("write");
+        std::fs::write(dir.join("q.txt"), "q\n").expect("write");
+        std::fs::write(dir.join("a.txt"), "a\n").expect("write");
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(crate::add_search_bars);
+        let mut windows = Vec::new();
+        for paths in [
+            vec![dir.join("p.txt"), dir.join("q.txt")],
+            vec![dir.join("a.txt")],
+        ] {
+            let items = paths.len();
+            cx.update(|cx| crate::open_in_new_window(paths, app_state.clone(), cx))
+                .await
+                .expect("window");
+            let window = cx
+                .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+                .expect("a workspace window");
+            let workspace = window
+                .read_with(cx, |multi, _| multi.workspace().clone())
+                .expect("window");
+            run_until(cx, |cx| {
+                workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == items)
+            });
+            windows.push((window, workspace));
+        }
+        let (owner_window, owner) = windows[0].clone();
+        let (saving_window, _) = windows[1].clone();
+        // The owner window shows q.txt, not p.txt.
+        let q = tab_named("q.txt", &owner, cx);
+        owner_window
+            .update(cx, |_, window, cx| {
+                let pane = owner.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| pane.activate_item(q, true, true, window, cx));
+            })
+            .expect("window");
+        saving_window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        cx.dispatch_action(saving_window.into(), workspace::SaveAs);
+        cx.run_until_parked();
+        let chosen = dir.join("p.txt");
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "Save As says the file is open");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        let active = cx.update(|cx| cx.active_window());
+        assert_eq!(
+            active,
+            Some(owner_window.into()),
+            "the owner's window comes forward"
+        );
+        let shown = buffer_of(&active_editor(&owner, cx), cx);
+        let name = shown.read_with(cx, |buffer, cx| {
+            buffer.file().map(|file| file.file_name(cx).to_string())
+        });
+        assert_eq!(name.as_deref(), Some("p.txt"));
+        assert_eq!(std::fs::read(dir.join("p.txt")).expect("read"), b"p\n");
+    }
+
+    /// A Save As claim never outranks a document's own file. A's claim on P stands for a Save As
+    /// Zed ended before any byte reached Tessera, which Tessera cannot see; B then opens P and
+    /// saves it, with other text and with A's very text, in B's own format each time.
+    #[gpui::test]
+    async fn stale_claim_never_outranks_the_file_s_document(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("a.txt"), &utf16).expect("write");
+        let target = dir.join("p.txt");
+        let a = open(&project, &dir.join("a.txt"), cx).await;
+        registry(cx)
+            .claim_save_as(a.entity_id(), target.clone())
+            .expect("P is free");
+        std::fs::write(&target, "twin\n").expect("write");
+        let b = open(&project, &target, cx).await;
+        save(&project, &b, cx).await;
+        assert_eq!(std::fs::read(&target).expect("read"), b"twin\n");
+        edit(&b, 0, "b ", cx);
+        save(&project, &b, cx).await;
+        assert_eq!(std::fs::read(&target).expect("read"), b"b twin\n");
+        assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
     }
 
     /// A Save As that ends without writing leaves no claim behind: cancelled in the panel or

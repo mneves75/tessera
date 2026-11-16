@@ -252,9 +252,15 @@ every editor of the document read-only from the command until its reload ends. T
 - A Save As that ends without writing frees its path at once: a refused save drops the claim, and
   a new claim drops any older one (the path panel is modal, so it belongs to a Save As Zed ended
   before writing).
+- A claim never outranks a file's own document: a save to a path tries the document that has it
+  first, and opening the file drops any claim on it. Tessera sees a Save As end only at its own
+  save door, so a Save As Zed ends earlier is caught by these two rules. The error shows the tab
+  that has the file in whichever window holds it (`NppIO.cpp:2085`).
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
   `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
-  `ended_save_as_releases_its_path`.
+  `ended_save_as_releases_its_path`,
+  `stale_claim_never_outranks_the_file_s_document`,
+  `save_as_onto_a_file_open_in_another_window_shows_it`.
 
 ## Documented exceptions (M1)
 
