@@ -644,6 +644,9 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
 /// tab needs no re-set, but Tessera must still re-set the title to the file name on
 /// `FileHandleChanged`, or every reader of `title()` (a later Save As's suggested name among them)
 /// keeps "new 1".
+///
+/// Since ticket 6 Tessera does that re-set (`documents::init`), and this probe, which runs with it,
+/// checks that all three name the file after Save As.
 #[gpui::test]
 async fn set_title_names_the_tab(cx: &mut TestAppContext) {
     let (app_state, _) = recorded_app_state(cx);

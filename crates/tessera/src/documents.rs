@@ -31,7 +31,7 @@ use rope::Rope;
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
-use workspace::{StatusItemView, Workspace, item::ItemHandle};
+use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -536,9 +536,6 @@ impl Documents {
         }
         let snapshot = buffer.read(cx).text_snapshot();
         let mut state = self.lock();
-        if state.documents.contains_key(&buffer.entity_id()) {
-            return;
-        }
         state.documents.insert(
             buffer.entity_id(),
             Document {
@@ -566,8 +563,8 @@ impl Documents {
     }
 
     /// "new N" for an untitled document an editor shows; the number is taken on first call.
-    fn untitled_title(&self, buffer: &Entity<Buffer>, cx: &mut App) -> Option<String> {
-        self.register_untitled(buffer, cx);
+    /// Only the project's buffers are documents: a search field's buffer is not.
+    fn untitled_title(&self, buffer: &Entity<Buffer>) -> Option<String> {
         let mut state = self.lock();
         let used: Vec<usize> = state
             .documents
@@ -665,17 +662,29 @@ impl Documents {
         apply_marker(buffer, marker, cx);
     }
 
-    /// Sets the document's mode and code page and makes the change unsaved, outside undo, as
-    /// Notepad++'s `setDirty(true)` does (`NppCommands.cpp:3087-3095`, `3236-3241`). With `empty_undo`
-    /// undo is emptied too (`SCI_EMPTYUNDOBUFFER`, `3245-3250`).
+    /// Sets the document's mode and code page, outside undo, as `change` says.
     fn set_format(
         &self,
         buffer: &Entity<Buffer>,
         mode: UniMode,
         code_page: Option<CodePage>,
-        empty_undo: bool,
+        change: Change,
         cx: &mut App,
     ) {
+        if change == Change::Quiet {
+            let mut state = self.lock();
+            if let Some(format) = state
+                .documents
+                .get_mut(&buffer.entity_id())
+                .and_then(|document| document.format.as_mut())
+            {
+                format.mode = mode;
+                format.code_page = code_page;
+            }
+            drop(state);
+            buffer.update(cx, |_, cx| cx.notify());
+            return;
+        }
         let snapshot = buffer.read(cx).text_snapshot();
         let history_empty = buffer.read(cx).peek_undo_stack().is_none();
         let mut state = self.lock();
@@ -707,7 +716,7 @@ impl Documents {
             // the buffer stays clean (ENC-EX-8).
             None => buffer.update(cx, |_, cx| cx.notify()),
         }
-        if empty_undo {
+        if change == Change::UnsavedEmptyingUndo {
             forget_history(buffer, cx);
         }
     }
@@ -759,6 +768,18 @@ impl Documents {
         let document = state.documents.get(&buffer)?;
         document.format_at(document.snapshots.back()?)
     }
+}
+
+/// How a format command changes the document besides its format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Nothing else: an untitled document taking a code page (`NppCommands.cpp:3186-3198`).
+    Quiet,
+    /// The change is unsaved, as `setDirty(true)` makes it (`NppCommands.cpp:3087-3095`,
+    /// `3236-3241`).
+    Unsaved,
+    /// Unsaved, and undo emptied (`SCI_EMPTYUNDOBUFFER`, `NppCommands.cpp:3245-3250`).
+    UnsavedEmptyingUndo,
 }
 
 /// A character to replace with itself (the marker transaction) that no undo can hide: one of the
@@ -920,10 +941,13 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
     cx.set_global(GlobalDocuments(documents.clone()));
     let titles = documents.clone();
     cx.observe_new(move |editor: &mut Editor, _, cx: &mut Context<Editor>| {
+        if !editor.mode().is_full() {
+            return;
+        }
         let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
             return;
         };
-        let Some(title) = titles.untitled_title(&buffer, cx) else {
+        let Some(title) = titles.untitled_title(&buffer) else {
             return;
         };
         editor
@@ -1024,16 +1048,18 @@ pub fn run_encoding(
     let Some((format, read_only)) = documents.current(&buffer, cx) else {
         return;
     };
-    let options = match command {
+    let (options, untitled_format) = match command {
         EncodingCommand::ConvertTo(mode) => {
             if read_only {
                 return;
             }
             match format.code_page {
                 // `3236-3241`: dirty, code page cleared, undo kept.
-                Some(_) => documents.set_format(&buffer, mode, None, false, cx),
+                Some(_) => documents.set_format(&buffer, mode, None, Change::Unsaved, cx),
                 // `3243-3250`: Encode in, then `SCI_EMPTYUNDOBUFFER`.
-                None if format.mode != mode => documents.set_format(&buffer, mode, None, true, cx),
+                None if format.mode != mode => {
+                    documents.set_format(&buffer, mode, None, Change::UnsavedEmptyingUndo, cx)
+                }
                 None => {}
             }
             return;
@@ -1041,22 +1067,29 @@ pub fn run_encoding(
         // `3091-3098`: no code page, so the mode changes and nothing is read again.
         EncodingCommand::EncodeIn(mode) if format.code_page.is_none() => {
             if !read_only && format.mode != mode {
-                documents.set_format(&buffer, mode, None, false, cx);
+                documents.set_format(&buffer, mode, None, Change::Unsaved, cx);
             }
             return;
         }
         // `3076-3085`: the code page is cleared and the file read again with uchardet off.
-        EncodingCommand::EncodeIn(_) => LoadOptions {
-            autodetect: false,
-            ..load_options(Encoding::Undecided)
-        },
-        // `3186-3198`.
-        EncodingCommand::CharacterSet(page) => LoadOptions {
-            autodetect: false,
-            ..load_options(Encoding::CodePage(page))
-        },
+        EncodingCommand::EncodeIn(mode) => (
+            LoadOptions {
+                autodetect: false,
+                ..load_options(Encoding::Undecided)
+            },
+            (mode, None),
+        ),
+        // `3186-3198`; an untitled document has no file to read and keeps the code page.
+        EncodingCommand::CharacterSet(page) => (
+            LoadOptions {
+                autodetect: false,
+                ..load_options(Encoding::CodePage(page))
+            },
+            (UniMode::Utf8NoBom, Some(page)),
+        ),
     };
     let project = workspace.project().clone();
+    let workspace = cx.weak_entity();
     window
         .spawn(cx, async move |cx| {
             let ask = async |cx: &mut gpui::AsyncWindowContext, title: &str| {
@@ -1075,9 +1108,18 @@ pub fn run_encoding(
                 if !ask(cx, "Save Current Modification").await? {
                     return Ok(());
                 }
-                project
-                    .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-                    .await?;
+                if cx.update(|_, cx| buffer.read(cx).file().is_some())? {
+                    project
+                        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                        .await?;
+                } else {
+                    // `fileSave` (`NppCommands.cpp:3169-3172`) is Save As for an untitled document.
+                    workspace
+                        .update_in(cx, |workspace, window, cx| {
+                            workspace.save_active_item(SaveIntent::SaveAs, window, cx)
+                        })?
+                        .await?;
+                }
                 cx.update(|_, cx| forget_history(&buffer, cx))?;
             }
             if cx.update(|_, cx| buffer.read(cx).peek_undo_stack().is_some())?
@@ -1087,6 +1129,13 @@ pub fn run_encoding(
             }
             // Reloading a dirty buffer would replace its edits (`3190`).
             if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                return Ok(());
+            }
+            if cx.update(|_, cx| buffer.read(cx).file().is_none())? {
+                let (mode, code_page) = untitled_format;
+                cx.update(|_, cx| {
+                    documents.set_format(&buffer, mode, code_page, Change::Quiet, cx)
+                })?;
                 return Ok(());
             }
             let id = buffer.entity_id();
@@ -1201,7 +1250,7 @@ fn ask_before_lossy_save(
             match answer {
                 0 => documents.confirm_lossy(&buffer, cx),
                 // *Convert to UTF-8* from a code page (`NppCommands.cpp:3236-3241`).
-                1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, false, cx),
+                1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, Change::Unsaved, cx),
                 _ => return,
             }
             window.dispatch_action(save.boxed_clone(), cx);
@@ -2062,6 +2111,8 @@ mod tests {
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
         let items = paths.len().max(1);
         let app_state = crate::tests::real_app_state(cx);
+        // As in the app: each pane's search bar holds editors that are not documents.
+        cx.update(crate::add_search_bars);
         cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
             .await
             .expect("window");
@@ -2213,6 +2264,13 @@ mod tests {
         let (window, workspace) = window_on(Vec::new(), cx).await;
         let first = editor_at(0, &workspace, cx);
         assert_eq!(tab_text(&first, cx), "new 1");
+        // A single-line field (a search query, Go to Line) is not a document and takes no number.
+        let _field = window
+            .update(cx, |_, window, cx| {
+                cx.new(|cx| Editor::single_line(window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
         let buffer = buffer_of(&first, cx);
         assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
         assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
@@ -2230,6 +2288,26 @@ mod tests {
 
         new_file(window, &workspace, cx);
         assert_eq!(tab_text(&active_editor(&workspace, cx), cx), "new 1");
+    }
+
+    /// Encoding > Character sets on an untitled document keeps the code page: there is no file to
+    /// read again (`NppCommands.cpp:3186-3198`), and Save As writes in it.
+    #[gpui::test]
+    async fn character_set_on_untitled_keeps_code_page(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let saved = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("cyrillic.txt");
+        let (window, workspace) = window_on(Vec::new(), cx).await;
+        let buffer = buffer_of(&editor_at(0, &workspace, cx), cx);
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("Windows-1251"));
+        buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
+        edit(&buffer, 0, "АБВ\n", cx);
+        save_as(0, &saved, window, &workspace, cx);
+        assert_eq!(std::fs::read(&saved).expect("read"), b"\xC0\xC1\xC2\n");
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.

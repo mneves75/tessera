@@ -124,6 +124,8 @@ and run beside ticket 1; tickets 5–9 wait for it.
   `Fs::save` without the BOM tag, so "a tagged write without a claim is refused" does not cover
   it: Save As is identified by the path claimed in the callback, and an unclaimed untagged
   `Fs::save` of a document is refused. Symlinked paths reach `Fs::save` unresolved.
+  Ticket 6: Tessera now tags untitled buffers too (`has_bom`), so every Save As arrives at
+  `Fs::write` tagged and is written by the document that claimed its path; the probe records that.
 - `set_title_names_the_tab`: refuted in part. The tab shows the file name after Save As without a
   re-set; `title()` and the suggested file name keep "new 1", so the re-set on
   `FileHandleChanged` stays, for `title()` readers.
