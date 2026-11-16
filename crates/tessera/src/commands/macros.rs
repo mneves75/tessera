@@ -251,8 +251,9 @@ fn play_model(
                 .map_or(name, |(_, plain)| plain);
             let change =
                 model::apply(plain, &text, selections, options).map_err(anyhow::Error::msg)?;
-            // Cancel and LineDelete leave lastXChosen alone (`S/Editor.cxx:4061-4069`, 4144-4146).
-            let keeps = matches!(name, "SCI_CANCEL" | "SCI_LINEDELETE");
+            // Cancel, LineDelete and Copy leave lastXChosen alone (`S/Editor.cxx:4061-4069`,
+            // 4147-4149, 6321-6323).
+            let keeps = matches!(name, "SCI_CANCEL" | "SCI_LINEDELETE" | "SCI_COPY");
             (change, remembered.filter(|_| keeps))
         };
         // Zed absorbs an empty caret touching a selected range and merges overlaps
@@ -2059,6 +2060,17 @@ mod tests {
                 ],
                 "hello\nab\nhellxo",
             ),
+            // Copy keeps it (:6321-6323): the second extend reaches column 4 (4,13), and "x"
+            // replaces "lo\nab\nhell".
+            (
+                vec![
+                    sci("SCI_LINEDOWNEXTEND"),
+                    sci("SCI_COPY"),
+                    sci("SCI_LINEDOWNEXTEND"),
+                    typed("x"),
+                ],
+                "hellxo",
+            ),
         ] {
             editor.update_in(cx, |e, window, cx| {
                 e.set_text("hello\nab\nhello", window, cx)
@@ -2067,6 +2079,23 @@ mod tests {
             play(steps, cx);
             assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), expected);
         }
+        // LineDelete keeps it too (:4147-4149). From column 4 of the last line, Up stops at the
+        // end of "ab" (8); deleting that line leaves the caret at the start of the last line (6),
+        // and Up returns to column 4 of the first (4), where a reset goal would give 0.
+        editor.update_in(cx, |e, window, cx| {
+            e.set_text("hello\nab\nhello", window, cx)
+        });
+        select(&editor, 13, 13, cx);
+        play(
+            vec![
+                sci("SCI_LINEUP"),
+                sci("SCI_LINEDELETE"),
+                sci("SCI_LINEUP"),
+                typed("x"),
+            ],
+            cx,
+        );
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "hellxo\nhello");
     }
 
     /// Every caret moves; a rectangle drops to its main row and moves as a stream
@@ -2165,7 +2194,7 @@ mod tests {
     }
 
     /// Scintilla moves over visible lines and skips folded ones (MovePositionSoVisible,
-    /// `S/Editor.cxx:922-943`); the model counts document lines, so a fold refuses the macro.
+    /// `S/Editor.cxx:917-935`); the model counts document lines, so a fold refuses the macro.
     #[gpui::test]
     async fn folded_lines_refuse_vertical_moves(cx: &mut TestAppContext) {
         let (window, _, editor) = window("ab\ncd\nef", cx).await;

@@ -79,9 +79,9 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     a position by `FindPositionFromX`'s midpoint rule (PositionCache.cxx:289-304).
     - lastXChosen is remembered across consecutive vertical moves, past the end of a shorter
       line. Any edit, selection change or other modelled move resets it to the main caret's
-      column, as `SetLastXChosen` does; `CANCEL` and `LINEDELETE` keep it (:4061-4069,
-      4144-4146). At a macro's first vertical move it is the main caret's column, not a goal
-      left by moves the user made before playing.
+      column, as `SetLastXChosen` does; `CANCEL`, `LINEDELETE` and `COPY` keep it
+      (:4061-4069, 4147-4149, 6321-6323). At a macro's first vertical move it is the main
+      caret's column, not a goal left by moves the user made before playing.
     - Every caret moves; only the main one uses the remembered column (:3456). A rectangle
       drops to its main range and moves as a stream (:3452-3454); only `…RECTEXTEND` would
       extend it. LINEUP on the first line goes to 0 (:3398-3405) and LINEDOWN on the last to
