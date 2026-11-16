@@ -158,7 +158,8 @@ const CHARACTER: &str = "Zed steps over a grapheme cluster, Scintilla over one c
 const VERTICAL: &str = "with a selection Zed moves from its edge, Scintilla from the caret; \
                         on the first line Zed goes to column 0";
 const PARAGRAPH: &str = "paragraph ends: Scintilla's blank-line rule against Zed's";
-const WORD: &str = "word characters: Scintilla's wordChars against Zed's classifier";
+const WORD: &str = "Scintilla's wordChars against Zed's classifier; Scintilla stops at a line end, \
+                    Zed goes on over the next word";
 const SUBWORD: &str = "sub-word boundaries";
 const WRAP: &str = "the same without soft wrap; with it, the two renderers wrap at other points";
 const PAGE: &str = "past the last line Zed keeps the column, Scintilla goes to the end; \

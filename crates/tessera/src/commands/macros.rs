@@ -127,6 +127,10 @@ fn editor_action(name: &str) -> Option<Box<dyn Action>> {
         "SCI_LINEENDWRAPEXTEND" => {
             a::SelectToEndOfLine::build(serde_json::json!({ "stop_at_soft_wraps": true })).ok()?
         }
+        "SCI_WORDLEFT" => Box::new(a::MoveToPreviousWordStart),
+        "SCI_WORDLEFTEXTEND" => Box::new(a::SelectToPreviousWordStart),
+        "SCI_WORDRIGHTEND" => Box::new(a::MoveToNextWordEnd),
+        "SCI_WORDRIGHTENDEXTEND" => Box::new(a::SelectToNextWordEnd),
         "SCI_DOCUMENTSTART" => Box::new(a::MoveToBeginning),
         "SCI_DOCUMENTEND" => Box::new(a::MoveToEnd),
         // Cosmetic, and only from a file: playing them changes nothing Tessera shows.
@@ -1101,10 +1105,6 @@ mod tests {
                 "SCI_DELWORDLEFT",
                 "SCI_DELWORDRIGHTEND",
                 "SCI_TAB",
-                "SCI_WORDLEFT",
-                "SCI_WORDLEFTEXTEND",
-                "SCI_WORDRIGHTEND",
-                "SCI_WORDRIGHTENDEXTEND",
             ]
         );
     }
@@ -1388,5 +1388,66 @@ mod tests {
         );
         assert_eq!(first.read_with(cx, |e, cx| e.text(cx)), "xone");
         assert_eq!(second.read_with(cx, |e, cx| e.text(cx)), "");
+    }
+
+    const WORDS: &str = "foo bar.baz  q";
+    const LINE_BREAK: &str = "ab\ncd";
+    const LINE_END: &str = "at a line end Scintilla stops past it, Zed goes on over the next word";
+
+    /// WORDLEFT is `NextWordStart(caret, -1)`: back over spaces, then over one character class;
+    /// WORDRIGHTEND is `NextWordEnd(caret, 1)`: forward over spaces, then over one class
+    /// (`S/Document.cxx:2150-2231`). The classes are word (letters, digits, `_`), punctuation,
+    /// space, and line end, a class of its own (`S/CharClassify.cxx`). Both move from the caret
+    /// (`S/Editor.cxx:3653-3664`) and drop the selection unless extending.
+    #[gpui::test]
+    async fn word_moves_match_scintilla(cx: &mut TestAppContext) {
+        let row = |steps, text, before, after| Fixture {
+            steps,
+            text,
+            before,
+            notepad: (after, text),
+            tessera: (after, text),
+            difference: "",
+        };
+        check(
+            &[
+                row(&["SCI_WORDLEFT"], WORDS, (14, 14), (13, 13)),
+                row(&["SCI_WORDLEFT"], WORDS, (13, 13), (8, 8)),
+                row(&["SCI_WORDLEFT"], WORDS, (8, 8), (7, 7)),
+                row(&["SCI_WORDLEFT"], WORDS, (7, 7), (4, 4)),
+                row(&["SCI_WORDLEFT"], WORDS, (4, 4), (0, 0)),
+                row(&["SCI_WORDLEFT"], WORDS, (2, 2), (0, 0)),
+                row(&["SCI_WORDLEFT"], WORDS, (1, 6), (4, 4)),
+                Fixture {
+                    steps: &["SCI_WORDLEFT"],
+                    text: LINE_BREAK,
+                    before: (3, 3),
+                    notepad: ((2, 2), LINE_BREAK),
+                    tessera: ((0, 0), LINE_BREAK),
+                    difference: LINE_END,
+                },
+                row(&["SCI_WORDLEFT"], LINE_BREAK, (2, 2), (0, 0)),
+                row(&["SCI_WORDLEFTEXTEND"], WORDS, (6, 6), (6, 4)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (0, 0), (3, 3)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (1, 1), (3, 3)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (3, 3), (7, 7)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (7, 7), (8, 8)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (8, 8), (11, 11)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (11, 11), (14, 14)),
+                row(&["SCI_WORDRIGHTEND"], WORDS, (6, 1), (3, 3)),
+                row(&["SCI_WORDRIGHTEND"], LINE_BREAK, (1, 1), (2, 2)),
+                Fixture {
+                    steps: &["SCI_WORDRIGHTEND"],
+                    text: LINE_BREAK,
+                    before: (2, 2),
+                    notepad: ((3, 3), LINE_BREAK),
+                    tessera: ((5, 5), LINE_BREAK),
+                    difference: LINE_END,
+                },
+                row(&["SCI_WORDRIGHTENDEXTEND"], WORDS, (4, 4), (4, 7)),
+            ],
+            cx,
+        )
+        .await;
     }
 }

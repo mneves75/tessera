@@ -148,9 +148,13 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
       points, which is not measured. `VCHOME` itself is exact: both toggle between the first
       non-blank and the line start (`Document.cxx:581-591`), from the caret (test
       `line_edges_match_scintilla`).
+    - `WORDLEFT` and `WORDRIGHTEND`, with their `EXTEND`s, are `NextWordStart(caret, -1)` and
+      `NextWordEnd(caret, 1)` (`scintilla/src/Document.cxx:2150-2231`), from the caret. They
+      match Zed's word moves over words, punctuation and runs of spaces. The difference moves
+      the caret only: Scintilla's line end is a class of its own, so a move stops just past it,
+      where Zed goes on over the next word (test `word_moves_match_scintilla`).
 - **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
   these have no mapping yet, because each is approx and waits for its fixture:
-  - word moves, with their `EXTEND`s;
   - word deletions;
   - Tab, Backtab and Cancel.
 
