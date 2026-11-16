@@ -308,6 +308,14 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
 `MISC/Common/Sorters.h`, locale order in `MISC/Common/SortLocale.cpp`); pure half in
 `crates/npp_core/src/sort.rs`.
 
+- Several selections sort only as a rectangular or thin selection (`NppCommands.cpp:956-970`);
+  any other set is refused. Zed keeps no block mode after a column selection
+  (`Z/editor/src/editor.rs:4219-4260`), so Tessera recognises one by its shape: one selection on
+  each of consecutive lines, none crossing a line end, all from one column except an empty one at
+  the end of a line too short to reach it. Carets on consecutive lines at one column are a thin
+  selection. The key columns are the first column and the farthest end, in UTF-16 units (Notepad++
+  uses byte offsets there, which agree for ASCII); afterwards the selections stay where the edit
+  leaves them (1059).
 - Keys compare as UTF-16 code units (`std::wstring`). A rectangular or thin selection sorts by the
   columns it covers: a line shorter than the first column has an empty key, and equal first and
   last columns take the rest of the line (`getSortKey`, `Sorters.h:36-60`).

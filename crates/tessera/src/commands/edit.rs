@@ -1309,15 +1309,18 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Option<Change> {
         "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => (SortKind::Length, true),
         _ => return None,
     };
-    // Several selections that are not a rectangle are refused (NppCommands.cpp:956); Zed has no
-    // rectangular mode, so several selections are refused.
-    if doc.sels.len() > 1 {
-        return None;
-    }
-    let (first, last, selected) = sort_scope(doc)?;
+    // Several selections sort only as a rectangle or thin selection, by its columns, and leave
+    // the selections where the edit puts them (NppCommands.cpp:956-970, 1059).
+    let (first, last, selected, columns) = if doc.sels.len() > 1 {
+        let (first, last, columns) = rectangle(doc)?;
+        (first, last, false, columns)
+    } else {
+        let (first, last, selected) = sort_scope(doc)?;
+        (first, last, selected, Columns::default())
+    };
     let edit = rewrite_lines(doc, first, last, |lines| {
         // Only the decimal sorters can fail, and none of these is one.
-        if let Ok(order) = sort_order(lines, kind, descending, Columns::default()) {
+        if let Ok(order) = sort_order(lines, kind, descending, columns) {
             let sorted: Vec<&str> = order.into_iter().map(|index| lines[index]).collect();
             *lines = sorted;
         }
@@ -1328,6 +1331,47 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Option<Change> {
         edits: vec![edit],
         sels: sels.map(|sel| vec![sel]),
     })
+}
+
+/// Several selections read as Notepad++'s rectangular or thin selection: its lines and the key
+/// columns (NppCommands.cpp:959-970). Zed's column selection (`Z/editor/src/editor.rs:4219-4260`)
+/// leaves one selection per line and nothing that marks them as a block, so a block is
+/// recognised by its shape: one selection on each of consecutive lines, none crossing a line end,
+/// all starting at one column except on lines too short to reach it, where Zed leaves an empty
+/// selection at the line's end. Carets on consecutive lines at one column therefore read as a
+/// thin selection, as Zed's own column drag makes them. Zed has no virtual space, so the
+/// rectangle's corners are its first column and the farthest selection end. Columns count UTF-16
+/// units of the line, as the sorters index `std::wstring` (Notepad++ passes byte offsets there,
+/// which agree for ASCII).
+fn rectangle(doc: &Doc) -> Option<(usize, usize, npp_core::sort::Columns)> {
+    let mut sels: Vec<(usize, usize)> = doc
+        .sels
+        .iter()
+        .map(|&(anchor, caret)| (anchor.min(caret), anchor.max(caret)))
+        .collect();
+    sels.sort_unstable();
+    let first = doc.line_of(sels.first()?.0);
+    let column = |pos: usize| {
+        doc.text[doc.start(doc.line_of(pos))..pos]
+            .encode_utf16()
+            .count()
+    };
+    for (i, &(start, end)) in sels.iter().enumerate() {
+        let line = doc.line_of(start);
+        if line != first + i || doc.line_of(end) != line {
+            return None;
+        }
+    }
+    let from = sels.iter().map(|&(start, _)| column(start)).max()?;
+    let to = sels.iter().map(|&(_, end)| column(end)).max()?;
+    let block = sels.iter().all(|&(start, end)| {
+        column(start) == from || (start == end && end == doc.end(doc.line_of(end)))
+    });
+    block.then_some((
+        first,
+        first + sels.len() - 1,
+        npp_core::sort::Columns { from, to },
+    ))
 }
 
 /// Random numbers for Sort Randomly's seed and ranDOm CasE: xorshift64 seeded from the standard library's
@@ -2291,11 +2335,31 @@ mod tests {
         ("IDM_EDIT_LINE_DOWN", "one\ntwˇo", "one\ntwˇo"),
         // Several selections are not rectangular: only the main one's lines move.
         ("IDM_EDIT_LINE_UP", "a\nbˇ\ncˇ", "a\n«ˇc\n»b"),
-        // Several selections that are not a rectangle are not sorted (NppCommands.cpp:956).
+        // Several selections that are not a rectangle are not sorted (NppCommands.cpp:956): here
+        // the carets skip a line.
         (
             "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
-            "ˇb\nˇa",
-            "ˇb\nˇa",
+            "ˇb\nx\nˇa",
+            "ˇb\nx\nˇa",
+        ),
+        // A rectangle sorts its lines by the text between its columns (NppCommands.cpp:959-970,
+        // getSortKey): by "3", "1", "2", where the whole lines are already in order.
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "a«3ˇ»\nb«1ˇ»\nc«2ˇ»",
+            "b1\nc2\na3",
+        ),
+        // A thin selection (equal columns) keys on the rest of each line.
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING",
+            "aˇ1x\nbˇ3x\ncˇ2x",
+            "b3x\nc2x\na1x",
+        ),
+        // A line too short for the rectangle has an empty key and sorts first.
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "ab«2ˇ»\naˇ\ncd«1ˇ»",
+            "a\ncd1\nab2",
         ),
     ];
 
