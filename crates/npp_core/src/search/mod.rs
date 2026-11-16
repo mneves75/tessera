@@ -173,6 +173,65 @@ impl Query {
     }
 }
 
+/// Replacements made one after another on the live text, as edits of the text before the
+/// first: ascending and disjoint. A match can start before the previous one ends (`\K` in a
+/// lookbehind, `basic_regex_parser.hpp:828-836`), so an edit that meets earlier ones merges
+/// with them.
+#[derive(Default)]
+struct Composed {
+    edits: Vec<(Range<usize>, String)>,
+    /// The change in length all `edits` make.
+    shift: isize,
+}
+
+impl Composed {
+    /// Records replacing `live` of `current` (the text before this replacement) by `with`.
+    fn push(&mut self, live: Range<usize>, with: &str, current: &str) {
+        // Walk back over the edits whose live span ends at or after `live.start`:
+        // (index, live start, live end, shift before it).
+        let mut walked = Vec::new();
+        let mut after = self.shift;
+        for (index, (old, text)) in self.edits.iter().enumerate().rev() {
+            let before = after - (text.len() as isize - old.len() as isize);
+            let start = (old.start as isize + before) as usize;
+            let end = start + text.len();
+            if end < live.start {
+                break;
+            }
+            walked.push((index, start, end, before));
+            after = before;
+        }
+        let meeting: Vec<_> = walked
+            .iter()
+            .filter(|&&(_, start, _, _)| start <= live.end)
+            .collect();
+        match (meeting.last(), meeting.first()) {
+            (Some(&&(low, low_start, _, _)), Some(&&(high, _, high_end, _))) => {
+                let start = live.start.min(low_start);
+                let end = live.end.max(high_end);
+                let old = self.edits[low].0.start - (low_start - start)
+                    ..self.edits[high].0.end + (end - high_end);
+                let mut text = String::with_capacity(end - start + with.len());
+                text.push_str(&current[start..live.start]);
+                text.push_str(with);
+                text.push_str(&current[live.end..end]);
+                self.edits.splice(low..=high, [(old, text)]);
+            }
+            _ => {
+                let (index, before) = walked
+                    .last()
+                    .map_or((self.edits.len(), self.shift), |&(index, _, _, before)| {
+                        (index, before)
+                    });
+                let start = (live.start as isize - before) as usize;
+                self.edits
+                    .insert(index, (start..start + live.len(), with.to_owned()));
+            }
+        }
+        self.shift += with.len() as isize - live.len() as isize;
+    }
+}
+
 /// One buffer's search state: the view text inside Notepad++'s regex wrapper.
 pub struct Searcher {
     doc: SearchDocument,
@@ -332,8 +391,7 @@ impl Searcher {
             .unwrap_or_default()
             .to_owned();
         let regex = options.mode == Mode::Regex;
-        let mut edits = Vec::new();
-        let mut shift: isize = 0;
+        let mut edits = Composed::default();
         let (count, stopped) =
             self.process_range(&query, options, range.clone(), |searcher, found| {
                 let text = if regex {
@@ -341,18 +399,16 @@ impl Searcher {
                 } else {
                     replacement.clone()
                 };
+                let current = searcher.text();
+                if !current.is_char_boundary(found.start) || !current.is_char_boundary(found.end) {
+                    return Err(Error::SplitsCharacter(found));
+                }
+                edits.push(found.clone(), &text, current);
                 searcher
                     .doc
                     .replace(found.clone(), &text, EditSource::User)
-                    .map_err(|error| match error {
-                        npp_regex::Error::OutOfBounds => Error::SplitsCharacter(found.clone()),
-                        other => other.into(),
-                    })?;
-                let start = (found.start as isize - shift) as usize;
-                edits.push((start..start + found.len(), text.clone()));
-                let delta = text.len() as isize - found.len() as isize;
-                shift += delta;
-                Ok(delta)
+                    .map_err(Error::from)?;
+                Ok(text.len() as isize - found.len() as isize)
             });
         if count == 0
             && let Some(error) = stopped
@@ -365,7 +421,7 @@ impl Searcher {
         });
         Ok(ReplaceAll {
             count,
-            edits,
+            edits: edits.edits,
             selection,
             stopped,
         })

@@ -17,6 +17,7 @@ const EXPECTED_IDS: &[&str] = &[
     "SRCH-ALL-06",
     "SRCH-ALL-07",
     "SRCH-ALL-08",
+    "SRCH-ALL-09",
     "SRCH-EMPTY-01",
     "SRCH-EMPTY-02",
     "SRCH-EMPTY-03",
@@ -408,12 +409,18 @@ fn random_searches_never_panic() {
         let _ = searcher.count(&query, &options, selection.clone());
         let with = WITH[(next() % WITH.len() as u64) as usize];
         if let Ok(done) = searcher.replace_all(&query, with, &options, selection) {
+            // The edits, applied to the old text, give the searcher's text.
+            let mut edited = String::new();
             let mut at = 0;
-            for (range, _) in &done.edits {
+            for (range, with) in &done.edits {
                 assert!(at <= range.start && range.start <= range.end, "{context}");
                 assert!(range.end <= text.len(), "{context}");
+                edited.push_str(&text[at..range.start]);
+                edited.push_str(with);
                 at = range.end;
             }
+            edited.push_str(&text[at..]);
+            assert_eq!(edited, searcher.text(), "{context} with {with:?}");
         }
     }
 }
