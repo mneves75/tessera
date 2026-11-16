@@ -22,7 +22,7 @@ use fs::{
     CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
     RealFs, RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
 };
-use futures::{AsyncRead, Stream};
+use futures::{AsyncRead, AsyncReadExt as _, Stream};
 use git::repository::GitRepository;
 use gpui::{App, Entity, Task};
 use language::{Buffer, DiskState};
@@ -119,7 +119,7 @@ impl Door {
         gate::pass(path, gate::Call::Write);
         let _one_at_a_time = self.lock();
         match ticket {
-            None if self.documents.owns(path) => {
+            None if self.documents.owns(path).is_some() => {
                 return Err(Refused::Document(Refusal::Raw(path.to_path_buf())));
             }
             // A Save As decided while the file was free, after another document took it.
@@ -155,6 +155,16 @@ impl Door {
     }
 
     /// The one-at-a-time lock between the disk and the registry.
+    /// Runs `change`, a move, copy or removal, unless one of `paths` is or holds an open
+    /// document's file. The check and the change share the lock a document's open read takes.
+    fn unless_open<T>(&self, paths: &[PathBuf], change: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _one_at_a_time = self.lock();
+        if let Some(open) = paths.iter().find_map(|path| self.documents.owns(path)) {
+            return Err(for_prompt(Refusal::InUse(open)));
+        }
+        change()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.saving.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -241,6 +251,21 @@ impl TesseraFs {
     /// A write through `Fs` is no document's save (ADR 0018): Zed's own files (a `.gitignore`
     /// line, a new file's default content) are written as they are, through the same door, and a
     /// write to an open document's file is refused so its format is never lost.
+    /// Zed's `change` on its own file system, run through `Door::unless_open`.
+    async fn unless_open<T, F>(
+        &self,
+        paths: Vec<PathBuf>,
+        change: impl FnOnce(Arc<RealFs>) -> F + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T>>,
+    {
+        let door = self.door.clone();
+        let inner = self.inner.clone();
+        smol::unblock(move || door.unless_open(&paths, || smol::block_on(change(inner)))).await
+    }
+
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
         let door = self.door.clone();
         let target = path.to_path_buf();
@@ -362,10 +387,18 @@ impl Fs for TesseraFs {
     }
 
     async fn create_dir(&self, path: &Path) -> Result<()> {
-        self.inner.create_dir(path).await
+        let folder = path.to_path_buf();
+        self.unless_open(vec![folder.clone()], move |fs| async move {
+            fs.create_dir(&folder).await
+        })
+        .await
     }
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
-        self.inner.create_symlink(path, target).await
+        let link = path.to_path_buf();
+        self.unless_open(vec![link.clone()], move |fs| async move {
+            fs.create_symlink(&link, target).await
+        })
+        .await
     }
     /// Zed's meaning (`fs/src/fs.rs:771-784`): `overwrite` empties the file, otherwise an existing
     /// file is kept (`ignore_if_exists`) or is an error. The empty file goes through the door, so
@@ -385,31 +418,58 @@ impl Fs for TesseraFs {
     async fn create_file_with(
         &self,
         path: &Path,
-        content: Pin<&mut (dyn AsyncRead + Send)>,
+        mut content: Pin<&mut (dyn AsyncRead + Send)>,
     ) -> Result<()> {
-        self.inner.create_file_with(path, content).await
+        let mut bytes = Vec::new();
+        content.read_to_end(&mut bytes).await?;
+        self.save_bytes(path, bytes).await
     }
     async fn extract_tar_file(
         &self,
         path: &Path,
         content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
     ) -> Result<()> {
+        // The archive borrows its reader, so it unpacks here, after a folder holding an open
+        // document is refused.
+        if let Some(open) = self.door.documents.owns(path) {
+            return Err(for_prompt(Refusal::InUse(open)));
+        }
         self.inner.extract_tar_file(path, content).await
     }
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
-        self.inner.copy_file(source, target, options).await
+        let (source, target) = (source.to_path_buf(), target.to_path_buf());
+        self.unless_open(vec![target.clone()], move |fs| async move {
+            fs.copy_file(&source, &target, options).await
+        })
+        .await
     }
     async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
-        self.inner.rename(source, target, options).await
+        let (source, target) = (source.to_path_buf(), target.to_path_buf());
+        self.unless_open(vec![source.clone(), target.clone()], move |fs| async move {
+            fs.rename(&source, &target, options).await
+        })
+        .await
     }
     async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
-        self.inner.remove_dir(path, options).await
+        let folder = path.to_path_buf();
+        self.unless_open(vec![folder.clone()], move |fs| async move {
+            fs.remove_dir(&folder, options).await
+        })
+        .await
     }
     async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
-        self.inner.trash(path, options).await
+        let path = path.to_path_buf();
+        self.unless_open(vec![path.clone()], move |fs| async move {
+            fs.trash(&path, options).await
+        })
+        .await
     }
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
-        self.inner.remove_file(path, options).await
+        let file = path.to_path_buf();
+        self.unless_open(vec![file.clone()], move |fs| async move {
+            fs.remove_file(&file, options).await
+        })
+        .await
     }
     async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
         self.inner.open_handle(path).await
@@ -418,7 +478,7 @@ impl Fs for TesseraFs {
         self.inner.load(path).await
     }
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
-        self.inner.atomic_write(path, text).await
+        self.save_bytes(&path, text.into_bytes()).await
     }
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         self.inner.canonicalize(path).await

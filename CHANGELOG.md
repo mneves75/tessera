@@ -13,6 +13,9 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
   (cancelled, or into a folder Zed could not open) could block every later Save As onto that
   file. Each save now carries its own document's text and format from the moment it starts
   ([ADR 0018](docs/adr/0018-vendored-project-save-identity.md)).
+- Zed could overwrite, move, copy over or delete an open document's file outside its save
+  (creating a file with content, writing settings, renaming, trashing a folder). Those calls now
+  write through the save door or are refused while the file is open.
 
 ### Changed
 

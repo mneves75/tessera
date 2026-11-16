@@ -266,6 +266,8 @@ pub enum Refusal {
     Lossy(PathBuf, String),
     /// Save As chose a file another tab has open (`NppIO.cpp:2048-2088`).
     Open(PathBuf),
+    /// A move, copy or removal through `Fs` would have changed an open document's file.
+    InUse(PathBuf),
 }
 
 /// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
@@ -342,6 +344,11 @@ impl std::fmt::Display for Refusal {
             Refusal::Open(path) => write!(
                 f,
                 "“{}” is already open in another tab. It was not saved",
+                path.display()
+            ),
+            Refusal::InUse(path) => write!(
+                f,
+                "“{}” is open in a tab. It was left as it is",
                 path.display()
             ),
             Refusal::Unencodable(path, reason) => write!(
@@ -560,17 +567,29 @@ impl Documents {
         })
     }
 
-    /// Whether an open document has `path` as its file, under any spelling, or a read of it is
-    /// waiting for its buffer: the open door reads and records under the write lock, so a raw
-    /// write checked under that lock lands before the read or not at all.
-    pub fn owns(&self, path: &Path) -> bool {
+    /// The open document's file that `path` is, under any spelling, or that lies inside the
+    /// folder `path`; a file whose read is waiting for its buffer counts as open. The open door
+    /// reads and records under the write lock, so a change checked under that lock lands before
+    /// the read or not at all.
+    pub fn owns(&self, path: &Path) -> Option<PathBuf> {
         let same = same_file(path);
+        let folder = safe_save::resolved(path).filter(|folder| folder.is_dir());
+        let held = |file: &Path| {
+            same(file)
+                || folder.as_deref().is_some_and(|folder| {
+                    safe_save::resolved(file).is_some_and(|file| file.starts_with(folder))
+                })
+        };
         let state = self.lock();
-        state
+        let documents = state
             .documents
             .values()
-            .any(|document| document.path.as_deref().is_some_and(&same))
-            || state.reads.iter().any(|read| same(&read.path))
+            .filter_map(|document| document.path.as_deref());
+        let reads = state.reads.iter().map(|read| read.path.as_path());
+        documents
+            .chain(reads)
+            .find(|file| held(file))
+            .map(Path::to_path_buf)
     }
 
     /// Another document that has `path` open, compared as files, not spellings.
@@ -2184,6 +2203,83 @@ mod tests {
             .await
             .expect("created");
         assert_eq!(std::fs::read(&new).expect("read"), b"");
+    }
+
+    /// Every other `Fs` call that writes, moves or removes files leaves an open document's file
+    /// as it is: content goes through the door (refused there), and a rename, removal or trash
+    /// that would touch it, or a folder holding it, is refused. Other files behave as in Zed.
+    #[gpui::test]
+    async fn fs_calls_never_touch_an_open_document(cx: &mut TestAppContext) {
+        let (app_state, _window, project) = window(cx).await;
+        let (folder, path) = copy("p.txt", b"theirs\r\n");
+        let _document = open(&project, &path, cx).await;
+        let dir = folder.path().canonicalize().expect("canonical");
+        let fs = app_state.fs.clone();
+        let kept = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            assert_eq!(std::fs::read(&path).expect("read"), b"theirs\r\n");
+        };
+        let in_use = |result: anyhow::Result<()>| {
+            let refused = result.expect_err("refused");
+            assert!(format!("{refused:#}").contains("p.txt"), "{refused:#}");
+        };
+
+        let content: &[u8] = b"plain";
+        in_use(fs.create_file_with(&path, std::pin::pin!(content)).await);
+        kept(cx);
+        let other = dir.join("other.txt");
+        std::fs::write(&other, b"o").expect("write");
+        let move_over = fs::RenameOptions {
+            overwrite: true,
+            ..Default::default()
+        };
+        in_use(fs.rename(&other, &path, move_over).await);
+        kept(cx);
+        in_use(fs.rename(&path, &dir.join("moved.txt"), move_over).await);
+        kept(cx);
+        in_use(
+            fs.copy_file(
+                &other,
+                &path,
+                fs::CopyOptions {
+                    overwrite: true,
+                    ignore_if_exists: false,
+                },
+            )
+            .await,
+        );
+        kept(cx);
+        in_use(fs.atomic_write(path.clone(), "plain".into()).await);
+        kept(cx);
+        in_use(fs.remove_file(&path, Default::default()).await);
+        kept(cx);
+        let tree = fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        };
+        in_use(fs.remove_dir(&dir, tree).await);
+        kept(cx);
+        in_use(fs.trash(&path, Default::default()).await.map(|_| ()));
+        kept(cx);
+
+        // Files no document has open still behave as in Zed.
+        let content: &[u8] = b"made";
+        let made = dir.join("made.txt");
+        fs.create_file_with(&made, std::pin::pin!(content))
+            .await
+            .expect("created");
+        assert_eq!(std::fs::read(&made).expect("read"), b"made");
+        fs.rename(&made, &dir.join("renamed.txt"), Default::default())
+            .await
+            .expect("renamed");
+        assert_eq!(
+            std::fs::read(dir.join("renamed.txt")).expect("read"),
+            b"made"
+        );
+        fs.remove_file(&dir.join("renamed.txt"), Default::default())
+            .await
+            .expect("removed");
+        assert!(!dir.join("renamed.txt").exists());
     }
 
     /// A raw `Fs` write is refused on an open document's file under any spelling, compared as
