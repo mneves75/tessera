@@ -236,6 +236,17 @@ fn size_and_depth_limits() {
     };
     assert!(parse(nest(MAX_DEPTH).as_bytes()).is_some());
     assert!(parse(nest(MAX_DEPTH + 1).as_bytes()).is_none());
+    // A self-closing element counts at its own depth.
+    let nest_empty = |depth: usize| {
+        let n = depth - 4;
+        wrap(&format!(
+            "<KeyWord name=\"b\">{}<x/>{}</KeyWord>",
+            "<x>".repeat(n),
+            "</x>".repeat(n)
+        ))
+    };
+    assert!(parse(nest_empty(MAX_DEPTH).as_bytes()).is_some());
+    assert!(parse(nest_empty(MAX_DEPTH + 1).as_bytes()).is_none());
     // Known gap (EDIT-AC-1): files pugixml reads and roxmltree refuses.
     for inner in [r#"<KeyWord name="&nbsp;" />"#, r#"<KeyWord name="a&b" />"#] {
         assert!(parse(wrap(inner).as_bytes()).is_none(), "{inner}");
@@ -244,9 +255,12 @@ fn size_and_depth_limits() {
     assert!(parse(format!("<!DOCTYPE x [<!ENTITY e \"v\">]>{}", wrap("")).as_bytes()).is_none());
     // Comments, CDATA, processing instructions and quoted ">" do not nest.
     assert_eq!(
-        nesting(r#"<a x="<b>" y='>'><!-- <c> --><![CDATA[<d>]]><?pi <e>?><f/></a>"#),
+        nesting(r#"<a x="<b>" y='>'><!-- <c> --><![CDATA[<d>]]><?pi <e>?></a>"#),
         Some(1)
     );
+    assert_eq!(nesting("<a><f/></a>"), Some(2));
+    assert_eq!(nesting("<f />"), Some(1));
+    assert_eq!(nesting("<a><b x='/'/></a>"), Some(2));
     assert_eq!(nesting("<a><!-- open"), None);
     // Far deeper fails fast and without exhausting the stack.
     let started = Instant::now();

@@ -668,6 +668,15 @@ fn bad_input() {
     };
     assert!(read(nest(MAX_DEPTH).as_bytes(), 0).is_some());
     assert_eq!(read(nest(MAX_DEPTH + 1).as_bytes(), 0), None);
+    let nest_empty = |depth: usize| {
+        format!(
+            "<NotepadPlus>{}<a/>{}</NotepadPlus>",
+            "<a>".repeat(depth - 2),
+            "</a>".repeat(depth - 2)
+        )
+    };
+    assert!(read(nest_empty(MAX_DEPTH).as_bytes(), 0).is_some());
+    assert_eq!(read(nest_empty(MAX_DEPTH + 1).as_bytes(), 0), None);
     assert_eq!(read(nest(200_000).as_bytes(), 0), None);
 }
 

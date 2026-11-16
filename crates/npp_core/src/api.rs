@@ -231,9 +231,12 @@ pub(crate) fn nesting(text: &str) -> Option<usize> {
             }
             if closing {
                 depth = depth.saturating_sub(1);
-            } else if bytes[j - 1] != b'/' {
-                depth += 1;
-                deepest = deepest.max(depth);
+            } else {
+                // A self-closing element is as deep as an open one; it just does not stay open.
+                deepest = deepest.max(depth + 1);
+                if bytes[j - 1] != b'/' {
+                    depth += 1;
+                }
             }
             i = j + 1;
         }
