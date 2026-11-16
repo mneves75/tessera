@@ -364,6 +364,17 @@ mod tests {
 
     use super::TESSERA_SETTINGS;
 
+    /// Points Zed's folders at one temporary folder for this test process, before anything reads
+    /// them: Zed creates its telemetry log as it starts, and the user's own Zed folders are never
+    /// written (spec R1). Every test that starts Zed code calls this first.
+    fn isolate_zed_folders() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let folder = tempfile::tempdir().expect("temporary folder").keep();
+            paths::set_custom_data_dir(&folder.to_string_lossy());
+        });
+    }
+
     /// Every key Tessera sets survives a round trip through Zed's own settings type. Serde ignores
     /// a key it does not know, so a misspelled one would otherwise vanish without an error.
     #[test]
@@ -422,8 +433,7 @@ mod tests {
     /// (vendor/zed/paths, docs/spec/portability-ledger.csv).
     #[test]
     fn zed_logs_stay_in_tesseras_data_folder() {
-        let folder = tempfile::tempdir().expect("temporary folder");
-        paths::set_custom_data_dir(&folder.path().to_string_lossy());
+        isolate_zed_folders();
         let log = client::telemetry::Telemetry::log_file_path();
         assert!(
             log.starts_with(paths::data_dir()),
@@ -453,6 +463,7 @@ mod tests {
     /// Search > Find opens Zed's in-document search bar, and a split pane has one too (spec R2).
     #[gpui::test]
     async fn find_opens_a_search_bar_in_every_pane(cx: &mut gpui::TestAppContext) {
+        isolate_zed_folders();
         use gpui::VisualTestContext;
         use search::BufferSearchBar;
         use workspace::{MultiWorkspace, NewFile, SplitDirection};
@@ -511,6 +522,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use workspace::MultiWorkspace;
+        isolate_zed_folders();
 
         let app_state = cx.update(|cx| {
             let app_state = workspace::AppState::test(cx);
