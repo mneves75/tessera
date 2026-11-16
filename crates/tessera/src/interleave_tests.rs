@@ -130,6 +130,8 @@ type Requests = Arc<Mutex<HashMap<usize, EntityId>>>;
 /// Wraps the installed writer so the test learns, from the buffer Zed hands it, which document
 /// each save is for. Saves start on the main thread, and only a save that is not refused takes a
 /// number, so a call that took one took exactly the number before it ran.
+// The hook's type is not `Send` (Zed calls it on the main thread), so neither is a wrapper of it.
+#[allow(clippy::arc_with_non_send_sync)]
 fn record_requests(documents: Arc<Documents>, cx: &mut TestAppContext) -> Requests {
     use project::buffer_store::BufferWriter;
     let requests: Requests = Arc::default();
