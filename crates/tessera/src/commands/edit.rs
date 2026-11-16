@@ -44,6 +44,12 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_SENTENCECASE_BLEND",
     "IDM_EDIT_RANDOMCASE",
     "IDM_EDIT_REDACT_SELECTION",
+    "IDM_EDIT_MULTISELECTALLMATCHCASE",
+    "IDM_EDIT_MULTISELECTALLWHOLEWORD",
+    "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
+    "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+    "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
 ];
 
 pub(crate) fn run(
@@ -239,8 +245,123 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_SENTENCECASE_FORCE" => convert_case(doc, Case::SentenceForce),
         "IDM_EDIT_SENTENCECASE_BLEND" => convert_case(doc, Case::SentenceBlend),
         "IDM_EDIT_RANDOMCASE" => convert_case(doc, Case::Random),
+        "IDM_EDIT_MULTISELECTALLMATCHCASE" => multi_select(doc, true, false, true),
+        "IDM_EDIT_MULTISELECTALLWHOLEWORD" => multi_select(doc, false, true, true),
+        "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD" => multi_select(doc, true, true, true),
+        "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => multi_select(doc, true, false, false),
+        "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
+        "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
         _ => sort(name, doc),
     }
+}
+
+/// Scintilla's character classes (`CharClassify`): blanks and EOLs, word characters
+/// (alphanumerics, `_` and every non-ASCII character), punctuation.
+fn char_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' || !c.is_ascii() {
+        1
+    } else {
+        2
+    }
+}
+
+/// The word around `pos` (`Document::ExtendWordSelect` with only word characters).
+fn word_at(text: &str, pos: usize) -> (usize, usize) {
+    let is_word = |c: char| char_class(c) == 1;
+    let start = text[..pos]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_word(c))
+        .last()
+        .map_or(pos, |(i, _)| i);
+    let end = text[pos..]
+        .char_indices()
+        .find(|&(_, c)| !is_word(c))
+        .map_or(text.len(), |(i, _)| pos + i);
+    (start, end)
+}
+
+/// `Document::IsWordAt` (scintilla/src/Document.cxx): a class change at both ends.
+fn is_word_at(text: &str, start: usize, end: usize) -> bool {
+    let after = |pos: usize| text[pos..].chars().next().map(char_class);
+    let before = |pos: usize| text[..pos].chars().next_back().map(char_class);
+    let word_start = match (after(start), before(start)) {
+        (Some(at), Some(prev)) => at != 0 && at != prev,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let word_end = match (before(end), after(end)) {
+        (Some(prev), Some(at)) => prev != 0 && at != prev,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    word_start && word_end
+}
+
+/// `Document::FindText` for a plain string: the first match in `from..to`, its byte range.
+fn find_text(
+    text: &str,
+    needle: &str,
+    from: usize,
+    to: usize,
+    match_case: bool,
+    whole_word: bool,
+) -> Option<(usize, usize)> {
+    let same = |a: char, b: char| a == b || !match_case && lower(a) == lower(b);
+    text[from..to].char_indices().find_map(|(i, _)| {
+        let start = from + i;
+        let mut hay = text[start..to].char_indices();
+        let mut len = 0;
+        for n in needle.chars() {
+            let (at, c) = hay.next()?;
+            if !same(c, n) {
+                return None;
+            }
+            len = at + c.len_utf8();
+        }
+        let end = start + len;
+        (!whole_word || is_word_at(text, start, end)).then_some((start, end))
+    })
+}
+
+/// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2329, 2353):
+/// `SCI_MULTIPLESELECTADDEACH` / `ADDNEXT` (`Editor::MultipleSelectAdd`,
+/// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags. A caret
+/// selects its word first; Add Each then goes on, Add Next stops there.
+fn multi_select(doc: &Doc, match_case: bool, whole_word: bool, each: bool) -> Option<Change> {
+    let (mut start, mut end) = doc.main_range();
+    let mut sels = doc.sels.clone();
+    if start == end {
+        (start, end) = word_at(&doc.text, doc.main().1);
+        if !each || start == end {
+            return Some(Change {
+                edits: Vec::new(),
+                sels: Some(vec![(start, end)]),
+            });
+        }
+        sels = vec![(start, end)];
+    }
+    let needle = &doc.text[start..end];
+    for (from, to) in [(end, doc.text.len()), (0, start)] {
+        let mut from = from;
+        while let Some((at, found)) = find_text(&doc.text, needle, from, to, match_case, whole_word)
+        {
+            sels.push((at, found));
+            if !each {
+                return Some(Change {
+                    edits: Vec::new(),
+                    sels: Some(sels),
+                });
+            }
+            from = found;
+        }
+    }
+    Some(Change {
+        edits: Vec::new(),
+        sels: Some(sels),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1296,6 +1417,54 @@ mod tests {
         assert_eq!(after.to_lowercase(), before);
         assert!(after.chars().any(|c| c.is_uppercase()), "{after}");
         assert_eq!(undo(&editor, cx), before);
+    }
+
+    /// Multi-select with search flags (NppCommands.cpp:2329, 2353; Editor::MultipleSelectAdd).
+    const MULTI_SELECT_CASES: &[(&str, &str, &str)] = &[
+        // Add Each: a caret takes its word, then every match after it, then before it.
+        (
+            "IDM_EDIT_MULTISELECTALLMATCHCASE",
+            "ˇfoo Foo foo food",
+            "«fooˇ» Foo «fooˇ» «fooˇ»d",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTALLWHOLEWORD",
+            "ˇfoo Foo foo food",
+            "«fooˇ» «Fooˇ» «fooˇ» food",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD",
+            "food Foo «fooˇ» foo",
+            "food Foo «fooˇ» «fooˇ»",
+        ),
+        // Add Next: one more match, searching on from the main selection and wrapping.
+        (
+            "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
+            "«fooˇ» Foo foo",
+            "«fooˇ» Foo «fooˇ»",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
+            "foˇo bar foo",
+            "«fooˇ» bar foo",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«fooˇ» food Foo",
+            "«fooˇ» food «Fooˇ»",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
+            "foo Foo food «fooˇ»",
+            "«fooˇ» Foo food «fooˇ»",
+        ),
+    ];
+
+    #[gpui::test]
+    async fn multi_select_with_flags_selects_as_notepad_plus_plus_does(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        check(MULTI_SELECT_CASES, cx).await;
     }
 
     #[gpui::test]
