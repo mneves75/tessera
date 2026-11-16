@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 58, SMALL 98, MILESTONE 272 (M1 56, M2 10, M3 42, M4 95, M5 50, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
 
 
 ## ZED
@@ -85,14 +85,10 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit › Line Operations | Join Lines | `IDM_EDIT_JOIN_LINES` | SMALL | `editor::JoinLines` | NppCommands.cpp:2135 | Moved from ZED (C1a): SCI_LINESJOIN (scintilla/src/Editor.cxx:1778) keeps the next line's indentation and adds no space after one; Zed drops the indentation and a comment prefix, so joining indented lines differs |
 | Edit › Line Operations | Insert Blank Line Above Current | `IDM_EDIT_BLANKLINEABOVECURRENT` | SMALL | `editor::NewlineAbove` | NppCommands.cpp:1084 | Moved from ZED (C1a): in a file with a grammar Zed indents the new line and puts the caret after the indent; Notepad++ inserts a bare EOL with the caret at column 0 |
 | Edit › Line Operations | Insert Blank Line Below Current | `IDM_EDIT_BLANKLINEBELOWCURRENT` | SMALL | `editor::NewlineBelow` | NppCommands.cpp:1090 | Moved from ZED (C1a): same as Insert Blank Line Above Current |
-| Edit › Comment/Uncomment | Toggle Single Line Comment | `IDM_EDIT_BLOCK_COMMENT` | SMALL | `editor::ToggleComments { advance_downwards: false, ignore_indent: false, comment_empty_lines: false }` (Notepad++ skips empty lines) | NppCommands.cpp:2201 | Moved from ZED (C1a): Zed comments or uncomments all lines together, Notepad++ toggles each line |
-| Edit › Comment/Uncomment | Block Comment | `IDM_EDIT_STREAM_COMMENT` | SMALL | `editor::ToggleBlockComments` | NppCommands.cpp:2213 | Moved from ZED (C1a): with a caret only Notepad++ wraps the line from its indent to its end (Notepad_plus.cpp:5902), Zed inserts an empty `/*  */` at the caret; Zed also removes an existing comment instead of nesting |
 | File | Open in Default Viewer | `IDM_FILE_OPEN_DEFAULT_VIEWER` | SMALL | `cx.open_with_system(path)` on the active buffer's abs path (`OpenWithSystem` is handled only by project_panel, not linked) | NppCommands.cpp:297 | — |
 | File | Reload from Disk | `IDM_FILE_RELOAD` | SMALL | if the buffer is dirty, ask first (Notepad++ `doReload(buf, isDirty)`), then dispatch `editor::ReloadFile` | NppCommands.cpp:362 | `ReloadFile` alone never asks |
 | File | Save a Copy As... | `IDM_FILE_SAVECOPYAS` | SMALL | `prompt_for_new_path`, then write the buffer's text and encoding through the same `safe_save` path as Save; buffer path and dirty state untouched | NppCommands.cpp:453 | — |
 | File | Move to Recycle Bin | `IDM_FILE_DELETE` | SMALL | confirm, `Fs::trash(path)`, then close the item (windows-mapping: Recycle Bin → Trash) | NppCommands.cpp:399 | Trash instead of Recycle Bin |
-| Edit | Begin/End Select | `IDM_EDIT_BEGINENDSELECT` | SMALL | per-editor anchor in Tessera: first call stores the caret, second selects anchor..caret; menu item checked while started | NppCommands.cpp:925 | — |
-| Edit | Begin/End Select in Column Mode | `IDM_EDIT_BEGINENDSELECT_COLUMNMODE` | SMALL | as above, second call adds one selection per row between the two columns | NppCommands.cpp:926 | — |
 | Edit › Insert | Date Time (short) | `IDM_EDIT_INSERT_DATETIME_SHORT` | SMALL | insert `NSDateFormatter` short date + short time at each caret | NppCommands.cpp:168 | macOS locale formats instead of Windows `GetDateFormatEx` |
 | Edit › Insert | Date Time (long) | `IDM_EDIT_INSERT_DATETIME_LONG` | SMALL | as above with long date style | NppCommands.cpp:169 | macOS locale formats |
 | Edit › Copy to Clipboard | Copy Current Dir. Path | `IDM_EDIT_CURRENTDIRTOCLIP` | SMALL | write `abs_path.parent()` to the clipboard | NppCommands.cpp:1511 | — |
@@ -105,7 +101,6 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit › Convert Case to | ranDOm CasE | `IDM_EDIT_RANDOMCASE` | SMALL | per letter random upper/lower over each selection | NppCommands.cpp:2197 | — |
 | Edit › Line Operations | Remove Duplicate Lines | `IDM_EDIT_REMOVE_ANY_DUP_LINES` | SMALL | if no selection, select all; refuse a one-line selection; then `Editor::unique_lines_case_sensitive` | NppCommands.cpp:2098 | Zed alone acts on the caret's line only |
 | Edit › Line Operations | Remove Consecutive Duplicate Lines | `IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES` | SMALL | same scope rule; drop a line equal to the previous one, one transaction | NppCommands.cpp:2092 | — |
-| Edit › Line Operations | Split Lines | `IDM_EDIT_SPLIT_LINES` | SMALL | split the selected lines at word boundaries before the edge column (`preferred_line_length`); `editor::Rewrap` also joins lines and is not used | NppCommands.cpp:2104 | — |
 | Edit › Line Operations | Remove Empty Lines | `IDM_EDIT_REMOVEEMPTYLINES` | SMALL | whole doc or selected lines: delete lines of length 0, one transaction | NppCommands.cpp:2157 | — |
 | Edit › Line Operations | Remove Empty Lines (Containing Blank characters) | `IDM_EDIT_REMOVEEMPTYLINESWITHBLANK` | SMALL | same, lines of only spaces/tabs too | NppCommands.cpp:2163 | — |
 | Edit › Line Operations | Reverse Line Order | `IDM_EDIT_SORTLINES_REVERSE_ORDER` | SMALL | scope rule (no selection = whole doc), then `Editor::reverse_lines` | NppCommands.cpp:946 | — |
@@ -116,9 +111,6 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit › Line Operations | Sort Lines Lexicographically Descending | `IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING` | SMALL | scope rule; Tessera's own line edit: `sort` then `reverse` of the selected rows (Zed's manipulate_* helpers are private) | NppCommands.cpp:937 | — |
 | Edit › Line Operations | Sort Lines Lex. Descending Ignoring Case | `IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING` | SMALL | same helper, case-insensitive key | NppCommands.cpp:939 | — |
 | Edit › Line Operations | Sort Lines By Length Descending | `IDM_EDIT_SORTLINES_LENGTH_DESCENDING` | SMALL | same helper, length key descending | NppCommands.cpp:949 | — |
-| Edit › Comment/Uncomment | Single Line Comment | `IDM_EDIT_BLOCK_COMMENT_SET` | SMALL | dispatch `ToggleComments` only when some selected line lacks the language's line-comment prefix | NppCommands.cpp:2205 | — |
-| Edit › Comment/Uncomment | Single Line Uncomment | `IDM_EDIT_BLOCK_UNCOMMENT` | SMALL | dispatch `ToggleComments` only when every non-blank selected line has the prefix | NppCommands.cpp:2209 | — |
-| Edit › Comment/Uncomment | Block Uncomment | `IDM_EDIT_STREAM_UNCOMMENT` | SMALL | dispatch `ToggleBlockComments` only when the selection is inside block-comment delimiters | NppCommands.cpp:2217 | — |
 | Edit › Blank Operations | Trim Trailing Space | `IDM_EDIT_TRIMTRAILING` | SMALL | whole doc or selected lines: delete trailing spaces/tabs, one transaction (Zed's trim is a save-time setting, not an action) | NppCommands.cpp:2221 | — |
 | Edit › Blank Operations | Trim Leading Space | `IDM_EDIT_TRIMLINEHEAD` | SMALL | same helper, leading blanks | NppCommands.cpp:2231 | — |
 | Edit › Blank Operations | Trim Leading and Trailing Space | `IDM_EDIT_TRIM_BOTH` | SMALL | same helper, both ends | NppCommands.cpp:2241 | — |
@@ -138,7 +130,6 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit › Multi-select Next | Match Case Only | `IDM_EDIT_MULTISELECTNEXTMATCHCASE` | SMALL | set options, then `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2353 | — |
 | Edit › Multi-select Next | Match Whole Word Only | `IDM_EDIT_MULTISELECTNEXTWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2354 | — |
 | Edit › Multi-select Next | Match Case & Whole Word | `IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2355 | — |
-| Edit | Column Mode... | `IDM_EDIT_COLUMNMODETIP` | SMALL | info prompt with Notepad++'s column-mode text (⌥-drag on macOS) | NppCommands.cpp:1917 | — |
 | Edit › Read-Only in Tessera | Read-Only for All Documents | `IDM_EDIT_SETREADONLYFORALLDOCS` | SMALL | set every open buffer's capability to `Read` | NppCommands.cpp:2289 | — |
 | Edit › Read-Only in Tessera | Clear Read-Only for All Documents | `IDM_EDIT_CLEARREADONLYFORALLDOCS` | SMALL | set every `Read` buffer back to `ReadWrite` | NppCommands.cpp:2295 | — |
 | Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | SMALL | dispatch `buffer_search::UseSelectionForFind`, then `search::SelectNextMatch` | NppCommands.cpp:1636 | — |
@@ -391,6 +382,11 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Language | User-Defined | `IDM_LANG_USER` | MILESTONE M4 | the dynamic UDL language list | NppCommands.cpp:4008 | — |
 | Settings | Style Configurator... | `IDM_LANGSTYLE_CONFIG_DLG` | MILESTONE M4 | Style Configurator (`stylers.xml`) | NppCommands.cpp:3898 | — |
 | Settings › Import | Import style theme(s)... | `IDM_SETTING_IMPORTSTYLETHEMES` | MILESTONE M4 | theme import into `themes/` | NppCommands.cpp:3449 | — |
+| Edit › Comment/Uncomment | Toggle Single Line Comment | `IDM_EDIT_BLOCK_COMMENT` | MILESTONE M4 | Moved from SMALL (C1b): doBlockComment (Notepad_plus.cpp:5529, ~300 lines) toggles each line with the language's `commentLine` from `langs.xml`, falling back to `commentStart`/`commentEnd`; Tessera reads no `langs.xml` before M4, and Zed's language comment prefixes differ | NppCommands.cpp:2201 | — |
+| Edit › Comment/Uncomment | Block Comment | `IDM_EDIT_STREAM_COMMENT` | MILESTONE M4 | Moved from SMALL (C1b): doStreamComment (Notepad_plus.cpp:5836) wraps with `langs.xml`'s `commentStart`/`commentEnd` (M4) | NppCommands.cpp:2213 | — |
+| Edit › Comment/Uncomment | Single Line Comment | `IDM_EDIT_BLOCK_COMMENT_SET` | MILESTONE M4 | Moved from SMALL (C1b): doBlockComment(cm_comment) prefixes every non-empty line, even one already commented, with `langs.xml`'s `commentLine` (M4) | NppCommands.cpp:2205 | — |
+| Edit › Comment/Uncomment | Single Line Uncomment | `IDM_EDIT_BLOCK_UNCOMMENT` | MILESTONE M4 | Moved from SMALL (C1b): doBlockComment(cm_uncomment), or undoStreamComment when the language has no line comment; both read `langs.xml` comment symbols (M4) | NppCommands.cpp:2209 | — |
+| Edit › Comment/Uncomment | Block Uncomment | `IDM_EDIT_STREAM_UNCOMMENT` | MILESTONE M4 | Moved from SMALL (C1b): undoStreamComment (Notepad_plus.cpp:9008) searches for `langs.xml`'s stream delimiters (M4) | NppCommands.cpp:2217 | — |
 | File | Print... | `IDM_FILE_PRINT` | MILESTONE M5 | NSPrintOperation over the styled text (no dedicated milestone; M5 owns full coverage) | NppCommands.cpp:469 | — |
 | File | Print Now | `IDM_FILE_PRINTNOW` | MILESTONE M5 | as Print, without the dialog | NppCommands.cpp:465 | — |
 | Edit › Line Operations | Sort Lines In Locale Order Ascending | `IDM_EDIT_SORTLINES_LOCALE_ASCENDING` | MILESTONE M5 | ICU collation per windows-mapping.md (`SortLocale.cpp`) | NppCommands.cpp:1069 | — |
@@ -438,6 +434,9 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Macro | Run a Macro Multiple Times... | `IDM_MACRO_RUNMULTIMACRODLG` | MILESTONE M5 | run macro N times dialog | NppCommands.cpp:1483 | — |
 | Run | Run... | `IDM_EXECUTE` | MILESTONE M5 | Run dialog (`/bin/zsh -c`, variables per windows-mapping.md) | NppCommands.cpp:2948 | — |
 | Run | Validate shortcuts.xml | `IDM_EXECUTE_VALIDATE_SHORTCUTSXML` | MILESTONE M5 | HMAC validate flow with the Keychain key | NppCommands.cpp:2958 | — |
+| Edit | Begin/End Select | `IDM_EDIT_BEGINENDSELECT` | MILESTONE M5 | Moved from SMALL (C1b): while started Notepad++ checks the item and disables its column-mode sibling (NppCommands.cpp:929); `menus.rs` builds every item unchecked and enabled, so the menu state needs menus.rs work | NppCommands.cpp:925 | — |
+| Edit | Begin/End Select in Column Mode | `IDM_EDIT_BEGINENDSELECT_COLUMNMODE` | MILESTONE M5 | Moved from SMALL (C1b): as Begin/End Select, plus a rectangular selection (SC_SEL_RECTANGLE) Zed's editor has no mode for | NppCommands.cpp:926 | — |
+| Edit | Column Mode... | `IDM_EDIT_COLUMNMODETIP` | MILESTONE M5 | Moved from SMALL (C1b): its text teaches Alt-drag, Alt+Shift+arrows and Begin/End Select in Column Mode; Tessera's equivalents come with M5's key bindings and Begin/End Select | NppCommands.cpp:1917 | — |
 | File › Open Containing Folder | Folder as Workspace | `IDM_FILE_CONTAININGFOLDERASWORKSPACE` | MILESTONE M6 | Folder as Workspace panel rooted at the file's folder | NppCommands.cpp:273 | — |
 | File | Open Folder as Workspace... | `IDM_FILE_OPENFOLDERASWORKSPACE` | MILESTONE M6 | Folder as Workspace panel | NppCommands.cpp:325 | — |
 | Edit | Character Panel | `IDM_EDIT_CHAR_PANEL` | MILESTONE M6 | Character Panel | NppCommands.cpp:1096 | — |
@@ -454,6 +453,7 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit › On Selection | Change Search Engine... | `IDM_EDIT_CHANGESEARCHENGINE` | MILESTONE M7 | Preferences > Search Engine | NppCommands.cpp:888 | — |
 | Settings | Preferences... | `IDM_SETTING_PREFERENCE` | MILESTONE M7 | Preferences dialog | NppCommands.cpp:3509 | — |
 | Settings | Edit Popup ContextMenu | `IDM_SETTING_EDITCONTEXTMENU` | MILESTONE M7 | open `contextMenu.xml` from the settings folder | NppCommands.cpp:3521 | — |
+| Edit › Line Operations | Split Lines | `IDM_EDIT_SPLIT_LINES` | MILESTONE M7 | Moved from SMALL (C1b): SCI_LINESSPLIT at the vertical edge column (Preferences > Margins/Border/Edge, `config.xml`), or at the window's pixel width when no edge is set, Notepad++'s default (EDGE_NONE); Tessera has no edge setting | NppCommands.cpp:2104 | — |
 | Settings › Import | Import plugin(s)... | `IDM_SETTING_IMPORTPLUGIN` | MILESTONE M8 | plugin import | NppCommands.cpp:3429 | — |
 | Plugins | Open Plugins Folder... | `IDM_SETTING_OPENPLUGINSDIR` | MILESTONE M8 | plugins folder | NppCommands.cpp:3488 | — |
 
