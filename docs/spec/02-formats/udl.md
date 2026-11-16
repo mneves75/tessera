@@ -180,9 +180,21 @@ LexUser) is a later part of ticket 8.
 
   `format_save_file_text` opens the file with `"w"` (`pugixml.cpp:7950–7964`), Windows text mode,
   so every line ends in CRLF (`writer_layout_and_escapes`).
-- UDL-WRITE-4. `UdlFile::new()` is the document `writeDefaultUDL` starts when
-  `userDefineLang.xml` did not load: an `<?xml version="1.0" encoding="UTF-8"?>` declaration and an
-  empty root (`:4625–4630`).
+- UDL-WRITE-4. The declaration depends on the save path. `saveFileUDL` passes
+  `format_no_declaration` (`NppXml.h:107–125`), so pugixml never adds one; only a declaration node
+  already in the document is written (`pugixml.cpp:7921–7929`). Tested by
+  `declaration_by_save_path`.
+  - **New document.** Export (`exportUDLToFile`, `Parameters.cpp:4437–4452`) and a
+    `userDefineLang.xml` that did not load (`writeDefaultUDL`, `:4625–4630`) build a new
+    document with `createNewDeclaration` (`:4447`, `:4628`; `NppXml.h:221–225`). It starts
+    `<?xml version="1.0" encoding="UTF-8"?>`. `UdlFile::new()` is that document; an export is
+    `UdlFile::new()` with the one language.
+  - **Loaded file.** A file Notepad++ loaded is rewritten in its own document (`:4634–4647`,
+    `:4690–4704`). It was loaded with `parse_declaration` (`NppXml.h:101–105`), so it keeps its
+    declaration with every pseudo-attribute as written. A file loaded without one is saved
+    without one, as UTF-8, which pugixml reads by default; no mismatch is possible.
+  - **Loaded declaration naming another encoding.** Only this case is rewritten to UTF-8 (the
+    deviation in UDL-WRITE-2).
 - UDL-WRITE-5. Round trip means model equality: the shipped files read, write and read back to an
   equal model, and a second write is byte-identical to the first (`shipped_udls_round_trip`).
   Byte equality with Notepad++'s own output needs a Windows oracle. Because both models come

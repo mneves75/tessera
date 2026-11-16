@@ -823,3 +823,41 @@ fn shipped_light_udl_matches_independent_model() {
         .collect();
     assert_eq!(styles, STYLES);
 }
+
+#[test]
+fn declaration_by_save_path() {
+    let lang = || one(&lang_xml(r#"name="L""#, ""));
+    // Export and a new userDefineLang.xml start from createNewDeclaration (Parameters.cpp:4447,
+    // :4628; NppXml.h:221-225): version 1.0, UTF-8, before the root.
+    let exported = write(&UdlFile {
+        langs: vec![lang()],
+        ..UdlFile::new()
+    });
+    assert!(exported.starts_with(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<NotepadPlus>\r\n    <UserLang name=\"L\" ext=\"\" udlVersion=\"2.1\">\r\n"
+    ));
+
+    // A loaded file keeps the declaration it was loaded with (parse_declaration,
+    // NppXml.h:101-105; saveFileUDL adds none, :107-125): none stays none.
+    let bare = read(lang_xml(r#"name="L""#, "").as_bytes(), 0).expect("no declaration");
+    assert_eq!(bare.kept, Vec::new());
+    assert!(write(&bare).starts_with("<NotepadPlus>\r\n    <UserLang name=\"L\""));
+
+    // A UTF-8 declaration is kept as loaded, every pseudo-attribute and its case.
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?>{}",
+        lang_xml(r#"name="L""#, "")
+    );
+    let loaded = read(xml.as_bytes(), 0).expect("utf-8 declaration");
+    assert!(write(&loaded).starts_with(
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\r\n<NotepadPlus>\r\n"
+    ));
+
+    // Only a loaded declaration naming another encoding is rewritten (UDL-WRITE-2).
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>{}",
+        lang_xml(r#"name="L""#, "")
+    );
+    let loaded = read(xml.as_bytes(), 0).expect("utf-16 declaration over utf-8 bytes");
+    assert!(write(&loaded).starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"));
+}
