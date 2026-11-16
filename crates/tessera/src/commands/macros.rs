@@ -1154,13 +1154,13 @@ mod tests {
     }
 
     const LINES: &str = "abcd\nx\nabcd";
-    const FIRST_LINE: &str = "up on the first line: Zed goes to its start, Scintilla stays";
     const PAST_THE_END: &str =
         "a page past the last line: Zed keeps the column on it, Scintilla goes to the end";
 
     /// LINEUP/DOWN and their EXTENDs move from the caret, not the selection's edge, keep the goal
-    /// x (`S/Editor.cxx:3420-3466`, 3372-3417), and clamp: above the first line to line 0 at that
-    /// x, below the last to the document's end (`S/EditView.cxx:729-737`). PAGEUP/DOWN move by a
+    /// x (`S/Editor.cxx:3420-3466`, 3372-3417), and clamp below the last line to the document's
+    /// end (`S/EditView.cxx:729-737`). Above the first line the clamped position is still on that
+    /// line, so `PositionUpOrDown` seeks back to 0 (`S/Editor.cxx:3398-3405`). PAGEUP/DOWN move by a
     /// page from the caret with the same clamp (`S/Editor.cxx:3142-3182`); these documents are
     /// shorter than a page.
     #[gpui::test]
@@ -1170,14 +1170,14 @@ mod tests {
                 Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEDOWN", "SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((10, 10), LINES), tessera: ((10, 10), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (9, 9), notepad: ((11, 11), LINES), tessera: ((11, 11), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (2, 2), notepad: ((2, 2), LINES), tessera: ((0, 0), LINES), difference: FIRST_LINE },
+                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (2, 2), notepad: ((0, 0), LINES), tessera: ((0, 0), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (10, 10), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (1, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (10, 8), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (7, 9), notepad: ((6, 6), LINES), tessera: ((5, 5), LINES), difference: "with a selection Zed moves up from its start, Scintilla from the caret" },
                 Fixture { steps: &["SCI_LINEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 6), LINES), tessera: ((1, 6), LINES), difference: "" },
                 Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (10, 10), notepad: ((10, 6), LINES), tessera: ((10, 6), LINES), difference: "" },
-                Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (3, 3), notepad: ((3, 3), LINES), tessera: ((3, 0), LINES), difference: FIRST_LINE },
+                Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (3, 3), notepad: ((3, 0), LINES), tessera: ((3, 0), LINES), difference: "" },
                 Fixture { steps: &["SCI_PAGEDOWN"], text: LINES, before: (1, 1), notepad: ((11, 11), LINES), tessera: ((8, 8), LINES), difference: PAST_THE_END },
                 Fixture { steps: &["SCI_PAGEUP"], text: LINES, before: (9, 9), notepad: ((2, 2), LINES), tessera: ((2, 2), LINES), difference: "" },
                 Fixture { steps: &["SCI_PAGEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 11), LINES), tessera: ((1, 8), LINES), difference: PAST_THE_END },
@@ -1485,14 +1485,7 @@ mod tests {
                     FROM_CARET,
                 ),
                 row(&["SCI_DELLINERIGHT"], (6, 6), (6, 6), "foo ba", (6, 6), ""),
-                row(
-                    &["SCI_DELLINERIGHT"],
-                    (1, 6),
-                    (1, 6),
-                    "foo ba",
-                    (6, 6),
-                    FROM_CARET,
-                ),
+                row(&["SCI_DELLINERIGHT"], (1, 6), (6, 6), "foo ba", (6, 6), ""),
                 row(&["SCI_DELLINERIGHT"], (6, 1), (1, 1), "f", (1, 1), ""),
             ],
             cx,

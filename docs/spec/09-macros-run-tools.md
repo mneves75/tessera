@@ -169,11 +169,11 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
       Scintilla leaves it at 0 (`scintilla/src/Editor.cxx:2449-2451`, 679), so a following move
       or extend starts from the other end (`exact_rows_match_scintilla`).
     - `LINEUP`, `LINEDOWN`, `PAGEUP`, `PAGEDOWN` and their `EXTEND`s move from the caret, keep
-      the goal x, and clamp above the first line to line 0 and below the last to the document's
-      end (`scintilla/src/Editor.cxx:3420-3466`, 3372-3417, 3142-3182; `EditView.cxx:729-737`).
-      The differences move the caret only:
+      the goal x, and clamp below the last line to the document's end
+      (`scintilla/src/Editor.cxx:3420-3466`, 3372-3417, 3142-3182; `EditView.cxx:729-737`). Above
+      the first line the clamped position stays on that line, so `PositionUpOrDown` seeks back to
+      0 (3398-3405), as Zed does. The differences move the caret only:
       - with a selection, Zed moves up from its start, where Scintilla moves from the caret;
-      - on the first line, Up goes to column 0 in Zed and stays put in Scintilla;
       - past the last line, a page keeps the column in Zed and reaches the document's end in
         Scintilla.
 
