@@ -25,6 +25,8 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_RMV_TAB",
     "IDM_EDIT_JOIN_LINES",
     "IDM_EDIT_DUP_LINE",
+    "IDM_EDIT_LINE_UP",
+    "IDM_EDIT_LINE_DOWN",
     "IDM_EDIT_BLANKLINEABOVECURRENT",
     "IDM_EDIT_BLANKLINEBELOWCURRENT",
     "IDM_EDIT_REMOVE_ANY_DUP_LINES",
@@ -545,6 +547,8 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_RMV_TAB" => decrease_indent(doc),
         "IDM_EDIT_JOIN_LINES" => join_lines(doc),
         "IDM_EDIT_DUP_LINE" => duplicate_line(doc),
+        "IDM_EDIT_LINE_UP" => move_lines(doc, false),
+        "IDM_EDIT_LINE_DOWN" => move_lines(doc, true),
         "IDM_EDIT_BLANKLINEABOVECURRENT" => blank_line(doc, true),
         "IDM_EDIT_BLANKLINEBELOWCURRENT" => blank_line(doc, false),
         "IDM_EDIT_REMOVE_ANY_DUP_LINES" => remove_any_duplicates(doc),
@@ -1406,6 +1410,93 @@ fn duplicate_line(doc: &Doc) -> Option<Change> {
     })
 }
 
+/// `old` turned into `new` as one edit: the bytes between their common prefix and suffix.
+fn one_edit(old: &str, new: &str) -> (Range<usize>, String) {
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let most = old.len().min(new.len()) - prefix;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(most)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) {
+        suffix -= 1;
+    }
+    (
+        prefix..old.len() - suffix,
+        new[prefix..new.len() - suffix].to_string(),
+    )
+}
+
+/// IDM_EDIT_LINE_UP and IDM_EDIT_LINE_DOWN (NppCommands.cpp:2149, 2153): `SCI_MOVESELECTEDLINESUP`
+/// and `DOWN`, `Editor::MoveSelectedLines` (scintilla/src/Editor.cxx:1044) ported step by step on
+/// the main selection. The moved lines end selected with the caret at their start
+/// (`SetSelection(currentPos_, anchor_)`, Editor.cxx:679, 1112); other selections go.
+fn move_lines(doc: &Doc, down: bool) -> Option<Change> {
+    let mut text = doc.text.clone();
+    let lines_total = |t: &str| t.matches('\n').count() + 1;
+    let line_start = |t: &str, line: usize| {
+        std::iter::once(0)
+            .chain(t.match_indices('\n').map(|(i, _)| i + 1))
+            .nth(line)
+            .unwrap_or(t.len())
+    };
+    let line_of = |t: &str, pos: usize| t[..pos].matches('\n').count();
+    let (start, end) = doc.main_range();
+    let sel_start = line_start(&text, line_of(&text, start));
+    let mut sel_end = end;
+    let mut end_line = line_of(&text, sel_end);
+    let mut append_eol = false;
+    if sel_end > line_start(&text, end_line) || sel_start == sel_end {
+        sel_end = line_start(&text, end_line + 1);
+        append_eol = sel_end == text.len() && line_of(&text, sel_end) == end_line;
+        end_line = line_of(&text, sel_end);
+    }
+    let len = text.len();
+    let end_line_empty = line_start(&text, end_line) == len;
+    if (sel_start == 0 && !down)
+        || (sel_end == len && down && !end_line_empty)
+        || (sel_start == sel_end && !(!down && end_line_empty && sel_end == len))
+    {
+        return None;
+    }
+    // Moving down onto the last line: the EOL before it goes first.
+    if down && sel_end == line_start(&text, lines_total(&text) - 1) {
+        text.remove(sel_end - 1);
+        sel_end -= 1;
+    }
+    let selected = text[sel_start..sel_end].to_string();
+    let current = line_of(&text, sel_start);
+    // With `appendEol` the EOL before the lines goes with them.
+    let cut = if append_eol { sel_start - 1 } else { sel_start };
+    text.replace_range(cut..sel_end, "");
+    // Going up, `sel_start` is a line start after the first line, so `current` is at least 1.
+    let target = if down { current + 1 } else { current - 1 };
+    if target >= lines_total(&text) {
+        text.push('\n');
+    }
+    let at = line_start(&text, target.min(lines_total(&text)));
+    text.insert_str(at, &selected);
+    let mut moved = selected.len();
+    if append_eol {
+        text.insert(at + moved, '\n');
+        moved += 1;
+    }
+    Some(Change {
+        edits: vec![one_edit(&doc.text, &text)],
+        sels: Some(vec![(at + moved, at)]),
+    })
+}
+
 /// `insertNewLineAboveCurrentLine` and `insertNewLineBelowCurrentLine`
 /// (ScintillaEditView.cpp:4453, 4472): an EOL above or below the caret's line, and a lone caret at
 /// the start of the new line.
@@ -1978,6 +2069,28 @@ mod tests {
         // to the previous tab stop.
         ("IDM_EDIT_RMV_TAB", "    ˇa\n  ˇb", "ˇa\nˇb"),
         ("IDM_EDIT_RMV_TAB", "abcdeˇf\nxˇy", "abcdˇef\nˇxy"),
+        // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN (Editor::MoveSelectedLines,
+        // Editor.cxx:1044): the main selection's lines move and end selected, the caret at their
+        // start (SetSelection takes the caret first, Editor.cxx:679 and 1112).
+        ("IDM_EDIT_LINE_UP", "one\ntwˇo\nthree", "«ˇtwo\n»one\nthree"),
+        (
+            "IDM_EDIT_LINE_DOWN",
+            "one\ntwˇo\nthree",
+            "one\nthree\n«ˇtwo»",
+        ),
+        (
+            "IDM_EDIT_LINE_DOWN",
+            "«one\ntwˇ»o\nthree",
+            "three\n«ˇone\ntwo»",
+        ),
+        // The last line, without an EOL, takes one when it moves up (appendEol).
+        ("IDM_EDIT_LINE_UP", "one\ntwˇo", "«ˇtwo\n»one"),
+        ("IDM_EDIT_LINE_UP", "one\nˇ", "«ˇ\n»one"),
+        // Nowhere to go: the first line up, the last line down.
+        ("IDM_EDIT_LINE_UP", "onˇe\ntwo", "onˇe\ntwo"),
+        ("IDM_EDIT_LINE_DOWN", "one\ntwˇo", "one\ntwˇo"),
+        // Several selections are not rectangular: only the main one's lines move.
+        ("IDM_EDIT_LINE_UP", "a\nbˇ\ncˇ", "a\n«ˇc\n»b"),
         // Several selections that are not a rectangle are not sorted (NppCommands.cpp:956).
         (
             "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",

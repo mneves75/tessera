@@ -132,8 +132,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         }
         "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
-        "IDM_EDIT_LINE_UP" => plain(Box::new(editor_actions::MoveLineUp)),
-        "IDM_EDIT_LINE_DOWN" => plain(Box::new(editor_actions::MoveLineDown)),
         "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
         "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
         "IDM_EDIT_MULTISELECTALL" => plain(Box::new(editor_actions::SelectAllMatches)),
@@ -642,45 +640,7 @@ mod tests {
         (window, workspace, editor)
     }
 
-    /// The ZED rows whose effect is text, as (IDM, text before, Notepad++'s text after). `ˇ` is the
-    /// caret and `«…»` a selection. Each "after" is what the cited Notepad++ v8.9.9 code does.
-    /// Indentation is Tessera's: 4 columns of spaces, as Notepad++ with "Replace by space".
-    const TEXT_CASES: &[(&str, &str, &str)] = &[
-        // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN.
-        ("IDM_EDIT_LINE_UP", "one\ntwˇo\nthree", "two\none\nthree"),
-        ("IDM_EDIT_LINE_DOWN", "one\ntwˇo\nthree", "one\nthree\ntwo"),
-        (
-            "IDM_EDIT_LINE_DOWN",
-            "«one\ntwˇ»o\nthree",
-            "three\none\ntwo",
-        ),
-    ];
-
-    /// Each text command, sent as the menu sends it, edits the text as Notepad++ does.
-    #[gpui::test]
-    async fn text_commands_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
-        let (window, _, editor) = window_with_an_editor(cx).await;
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        for (idm, before, after) in TEXT_CASES {
-            let (action, _) = zed_action(idm).unwrap_or_else(|| panic!("{idm} has no action"));
-            let (text, ranges) = util::test::marked_text_ranges(before, true);
-            editor.update_in(cx, |editor, window, cx| {
-                editor.set_text(text, window, cx);
-                editor.change_selections(Default::default(), window, cx, |s| {
-                    s.select_ranges(ranges.into_iter().map(|range| {
-                        editor::MultiBufferOffset(range.start)..editor::MultiBufferOffset(range.end)
-                    }))
-                });
-                window.focus(&editor.focus_handle(cx), cx);
-            });
-            cx.update(|window, cx| window.dispatch_action(action, cx));
-            cx.run_until_parked();
-            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
-            assert_eq!(text, *after, "{idm} on {before:?}");
-        }
-    }
-
-    /// Every other command a Zed action performs has a handler in a workspace window with an
+    /// Every command a Zed action performs has a handler in a workspace window with an
     /// editor focused, so its menu item is enabled and does something. Only checked, never sent:
     /// Reveal in Finder would open Finder.
     #[gpui::test]
@@ -718,7 +678,6 @@ mod tests {
             let unhandled: Vec<_> = commands
                 .iter()
                 .map(|(_, _, id)| id.name)
-                .filter(|name| !TEXT_CASES.iter().any(|(idm, _, _)| idm == name))
                 .filter(|name| !OUTSIDE_THE_WORKSPACE.contains(name))
                 .filter_map(|name| zed_action(name).map(|(action, _)| (name, action)))
                 .filter(|(_, action)| !window.is_action_available(&**action, cx))
