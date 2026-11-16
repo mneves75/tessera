@@ -138,10 +138,10 @@ pub(crate) fn run(
             crate::menus::refresh(cx);
             change
         }
-        name if name.starts_with("IDM_EDIT_SORTLINES_DECIMAL") => match sort(name, &doc, 0) {
-            Ok(change) => change,
-            Err(line) => {
-                // NppCommands.cpp:1044-1055: the line, one-based in the document; nothing changes.
+        name if name.starts_with("IDM_EDIT_SORTLINES_DECIMAL") => {
+            let (change, failed) = sort(name, &doc, 0);
+            if let Some(line) = failed {
+                // NppCommands.cpp:1044-1055: the line, one-based in the document; the text stays.
                 let detail = format!("Unable to perform numeric sorting due to line {line}.");
                 let answer = window.prompt(
                     gpui::PromptLevel::Info,
@@ -151,9 +151,9 @@ pub(crate) fn run(
                     cx,
                 );
                 cx.background_executor().spawn(answer).detach();
-                return;
             }
-        },
+            change
+        }
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
@@ -827,7 +827,7 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
         "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
         // Notepad++ seeds Sort Randomly with the time (Sorters.h:651); Tessera with random bits.
-        _ => sort(name, doc, random_bits()()).ok().flatten(),
+        _ => sort(name, doc, random_bits()()).0,
     }
 }
 
@@ -1478,8 +1478,8 @@ fn rewrite_lines(
 /// NppCommands.cpp:936–1064: the sorts that need no number parsing or collation, through
 /// `npp_core::sort` (docs/spec/03-editing.md, EDIT-SORT-1). `seed` drives Sort Randomly.
 /// Sort Lines; a decimal sort that cannot read a key gives the line it stopped at, one-based in
-/// the document (`NppCommands.cpp:1044-1055`), and changes nothing.
-fn sort(name: &str, doc: &Doc, seed: u64) -> Result<Option<Change>, usize> {
+/// the document (`NppCommands.cpp:1044-1055`), and leaves the text as it was.
+fn sort(name: &str, doc: &Doc, seed: u64) -> (Option<Change>, Option<usize>) {
     use npp_core::sort::{Columns, SortKind, sort_order};
     let (kind, descending) = match name {
         "IDM_EDIT_SORTLINES_REVERSE_ORDER" => (SortKind::Reverse, false),
@@ -1500,7 +1500,7 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Result<Option<Change>, usize> {
         "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING" => (SortKind::DecimalComma, true),
         "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING" => (SortKind::DecimalDot, false),
         "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING" => (SortKind::DecimalDot, true),
-        _ => return Ok(None),
+        _ => return (None, None),
     };
     // Several selections sort only as a rectangle or thin selection, by its columns, and leave
     // the selections where the edit puts them (NppCommands.cpp:956-970, 1059).
@@ -1510,7 +1510,7 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Result<Option<Change>, usize> {
         sort_scope(doc).map(|(first, last, selected)| (first, last, selected, Columns::default()))
     };
     let Some((first, last, selected, columns)) = scope else {
-        return Ok(None);
+        return (None, None);
     };
     let mut failed = None;
     let edit = rewrite_lines(doc, first, last, |lines| {
@@ -1523,18 +1523,12 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Result<Option<Change>, usize> {
             Err(npp_core::sort::NotANumber(index)) => failed = Some(first + index + 1),
         }
     });
-    if let Some(line) = failed {
-        return Err(line);
-    }
-    let Some(edit) = edit else {
-        return Ok(None);
-    };
-    // A sort keeps the line count; Notepad++ reselects the sorted lines (NppCommands.cpp:1056).
-    let sels = selected.then(|| (doc.start(first), doc.end(last)));
-    Ok(Some(Change {
-        edits: vec![edit],
-        sels: sels.map(|sel| vec![sel]),
-    }))
+    let edits: Vec<_> = edit.filter(|_| failed.is_none()).into_iter().collect();
+    // A sort keeps the line count; Notepad++ reselects the whole lines after any sort of one
+    // selection, also one that failed or changed nothing (NppCommands.cpp:1059-1065).
+    let sels = selected.then(|| vec![(doc.start(first), doc.end(last))]);
+    let change = (!edits.is_empty() || sels.is_some()).then_some(Change { edits, sels });
+    (change, failed)
 }
 
 /// Several selections read as Notepad++'s rectangular or thin selection: its lines and the key
@@ -3284,6 +3278,25 @@ pub(super) mod tests {
         assert_eq!(message, "Sorting Error");
         assert_eq!(detail, "Unable to perform numeric sorting due to line 4.");
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "x\n2\n1\n-");
+    }
+
+    /// After a sort that fails, or that leaves the lines as they were, Notepad++ still selects
+    /// the whole lines (NppCommands.cpp:1059-1065).
+    #[gpui::test]
+    async fn a_sort_reselects_whole_lines_after_an_error_or_no_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "1«2\n-\n3ˇ»4", cx);
+        send("IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING", &workspace, cx);
+        cx.run_until_parked();
+        assert!(cx.pending_prompt().is_some(), "the sorting error");
+        cx.simulate_prompt_answer("OK");
+        assert_eq!(marked(&editor, cx), "«12\n-\n34ˇ»");
+        set_marked(&editor, "1«2\n34\n5ˇ»", cx);
+        send("IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING", &workspace, cx);
+        assert_eq!(marked(&editor, cx), "«12\n34\n5ˇ»");
     }
 
     #[gpui::test]
