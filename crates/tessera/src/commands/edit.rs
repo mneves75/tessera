@@ -6,9 +6,11 @@
 //! one transaction, so one Undo reverts it as Notepad++'s `SCI_BEGINUNDOACTION` group does.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use editor::{Editor, MultiBufferOffset};
-use gpui::{Context, Entity, Window};
+use gpui::{ClipboardItem, Context, Entity, PromptLevel, Window};
+use language::Capability;
 use language::language_settings::LanguageSettings;
 use workspace::Workspace;
 
@@ -50,6 +52,13 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
     "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
+    "IDM_EDIT_CURRENTDIRTOCLIP",
+    "IDM_EDIT_COPY_ALL_NAMES",
+    "IDM_EDIT_COPY_ALL_PATHS",
+    "IDM_EDIT_SETREADONLYFORALLDOCS",
+    "IDM_EDIT_CLEARREADONLYFORALLDOCS",
+    "IDM_EDIT_SEARCHONINTERNET",
+    "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER",
 ];
 
 pub(crate) fn run(
@@ -58,20 +67,199 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    match name {
+        "IDM_EDIT_COPY_ALL_NAMES" => return copy_all_names(workspace, false, cx),
+        "IDM_EDIT_COPY_ALL_PATHS" => return copy_all_names(workspace, true, cx),
+        "IDM_EDIT_SETREADONLYFORALLDOCS" => return set_read_only_for_all(workspace, true, cx),
+        "IDM_EDIT_CLEARREADONLYFORALLDOCS" => return set_read_only_for_all(workspace, false, cx),
+        _ => {}
+    }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
         return;
     };
+    let path = editor
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|buffer| {
+            let file = buffer.read(cx).file()?.as_local()?;
+            Some(file.abs_path(cx))
+        });
+    if name == "IDM_EDIT_CURRENTDIRTOCLIP" {
+        // NppCommands.cpp:1511: the full path without its file name; an untitled tab has none.
+        if let Some(dir) = path.as_deref().and_then(Path::parent) {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
+        return;
+    }
     let Some(doc) = Doc::read(&editor, cx) else {
         return;
     };
-    let change = if name == "IDM_EDIT_REDACT_SELECTION" {
-        redact(&doc, window.modifiers().shift)
-    } else {
-        text_change(name, &doc)
+    let change = match name {
+        "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
+        "IDM_EDIT_SEARCHONINTERNET" => return search_on_internet(&doc, cx),
+        "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER" => {
+            return reveal_selected_path(&doc, path.as_deref(), window, cx);
+        }
+        _ => text_change(name, &doc),
     };
     if let Some(change) = change {
         apply(&editor, change, window, cx);
     }
+}
+
+/// IDM_EDIT_COPY_ALL_NAMES and IDM_EDIT_COPY_ALL_PATHS (NppCommands.cpp:1532, `buf2Clipboard` in
+/// MISC/Common/Common.cpp:1061): every open document once, in tab order, its file name or full
+/// path (an untitled tab's name for both), each followed by CRLF.
+fn copy_all_names(workspace: &Workspace, full_path: bool, cx: &mut Context<Workspace>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut text = String::new();
+    for pane in workspace.panes() {
+        for item in pane.read(cx).items() {
+            let Some(editor) = item.act_as::<Editor>(cx) else {
+                continue;
+            };
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                continue;
+            };
+            if !seen.insert(buffer.entity_id()) {
+                continue;
+            }
+            let path = buffer
+                .read(cx)
+                .file()
+                .and_then(|file| file.as_local())
+                .map(|file| file.abs_path(cx));
+            let name = match &path {
+                Some(path) if full_path => path.to_string_lossy().into_owned(),
+                Some(path) => path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                None => item.tab_content_text(0, cx).to_string(),
+            };
+            text.push_str(&name);
+            if !text.is_empty() && !text.ends_with("\r\n") {
+                text.push_str("\r\n");
+            }
+        }
+    }
+    if !text.is_empty() {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
+/// IDM_EDIT_SETREADONLYFORALLDOCS and IDM_EDIT_CLEARREADONLYFORALLDOCS (NppCommands.cpp:2289,
+/// `changeReadOnlyUserModeForAllOpenedTabs`, Notepad_plus.cpp:9558): every open document's user
+/// read-only flag, Zed's `Capability::Read` (what Toggle Read-Only sets). A file the system makes
+/// read-only (`Capability::ReadOnly`) is left as it is.
+fn set_read_only_for_all(workspace: &Workspace, read_only: bool, cx: &mut Context<Workspace>) {
+    let buffers: Vec<_> = workspace
+        .panes()
+        .iter()
+        .flat_map(|pane| pane.read(cx).items().cloned().collect::<Vec<_>>())
+        .filter_map(|item| item.act_as::<Editor>(cx))
+        .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+        .collect();
+    let (from, to) = if read_only {
+        (Capability::ReadWrite, Capability::Read)
+    } else {
+        (Capability::Read, Capability::ReadWrite)
+    };
+    for buffer in buffers {
+        buffer.update(cx, |buffer, cx| {
+            if buffer.capability() == from {
+                buffer.set_capability(to, cx);
+            }
+        });
+    }
+}
+
+/// `NPPM_GETCURRENTWORD` (NppBigSwitch.cpp:1108): the selected text, or the word at the caret.
+fn current_word(doc: &Doc) -> &str {
+    let (mut start, mut end) = doc.main_range();
+    if start == end {
+        (start, end) = word_at(&doc.text, doc.main().1);
+    }
+    &doc.text[start..end]
+}
+
+/// IDM_EDIT_SEARCHONINTERNET (NppCommands.cpp:845): the current word in Notepad++'s default
+/// engine (Google, Parameters.h:878), on the user's click. One selection only.
+fn search_on_internet(doc: &Doc, cx: &mut Context<Workspace>) {
+    if doc.sels.len() != 1 {
+        return;
+    }
+    let word = urlencoding::encode(current_word(doc));
+    cx.open_url(&format!("https://www.google.com/search?q={word}"));
+}
+
+/// `NPPM_GETFILENAMEATCURSOR` (NppBigSwitch.cpp:1150): the current word; when it holds no slash,
+/// the run around the caret between Notepad++'s file-name delimiters.
+fn file_name_at_cursor(doc: &Doc) -> String {
+    let word = current_word(doc);
+    if word.contains(['/', '\\']) {
+        return word.to_string();
+    }
+    let caret = doc.main().1;
+    let line_number = doc.line_of(caret);
+    let line: Vec<char> = doc.line(line_number).chars().collect();
+    let at = |i: usize| line.get(i).copied().unwrap_or('\0');
+    let column = doc.text[doc.start(line_number)..caret].chars().count();
+    let mut start = column;
+    while start > 0 && !" \t[(\"<>".contains(at(start)) {
+        start -= 1;
+    }
+    if " \t[(\"<>".contains(at(start)) && at(start) != '\0' {
+        start += 1;
+    }
+    let mut end = column;
+    while end < line.len() && !" \t:()[]<>\"".contains(at(end)) {
+        end += 1;
+    }
+    line.get(start..end.max(start))
+        .map_or_else(String::new, |chars| chars.iter().collect())
+}
+
+/// IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER (NppCommands.cpp:761): the file name at the cursor,
+/// taken relative to the document's folder when it does not exist as it is, shown in Finder
+/// (windows-mapping: Explorer is Finder). A path that does not exist is said so.
+fn reveal_selected_path(
+    doc: &Doc,
+    document: Option<&Path>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if doc.sels.len() != 1 {
+        return;
+    }
+    match selected_path(doc, document) {
+        Some(target) => cx.reveal_path(&target),
+        None => {
+            let _ = window.prompt(
+                PromptLevel::Info,
+                "The path you're trying to open doesn't exist.",
+                None,
+                &["OK"],
+                cx,
+            );
+        }
+    }
+}
+
+/// The existing path Open Containing Folder shows, normalized, or none.
+fn selected_path(doc: &Doc, document: Option<&Path>) -> Option<PathBuf> {
+    let name = file_name_at_cursor(doc);
+    if name.is_empty() {
+        return None;
+    }
+    let mut target = PathBuf::from(&name);
+    if !target.exists() {
+        target = document.and_then(Path::parent)?.join(&name);
+    }
+    target.exists().then(|| target.components().collect())
 }
 
 /// The active document as a text command sees it.
@@ -1465,6 +1653,142 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         check(MULTI_SELECT_CASES, cx).await;
+    }
+
+    /// A temporary folder holding a.txt and b.txt, both opened after the untitled editor;
+    /// b.txt is active. The folder path is canonical, as the opened paths are.
+    async fn two_files(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(name), "text\n").expect("write");
+            let open = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(root.join(name), Default::default(), window, cx)
+            });
+            open.await.expect("open");
+        }
+        cx.run_until_parked();
+        (folder, root)
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// The Copy to Clipboard rows (NppCommands.cpp:1511, 1532; buf2Clipboard): every document's
+    /// name or path once, each followed by CRLF; an untitled tab gives its name (Zed's
+    /// "untitled" until M1's "new N").
+    #[gpui::test]
+    async fn copy_to_clipboard_copies_names_and_paths(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, _) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let (_folder, root) = two_files(&workspace, cx).await;
+        send("IDM_EDIT_CURRENTDIRTOCLIP", &workspace, cx);
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some(root.to_str().expect("utf-8"))
+        );
+        send("IDM_EDIT_COPY_ALL_NAMES", &workspace, cx);
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("untitled\r\na.txt\r\nb.txt\r\n")
+        );
+        send("IDM_EDIT_COPY_ALL_PATHS", &workspace, cx);
+        let paths = format!(
+            "untitled\r\n{}\r\n{}\r\n",
+            root.join("a.txt").display(),
+            root.join("b.txt").display()
+        );
+        assert_eq!(clipboard(cx), Some(paths));
+    }
+
+    /// Read-Only for All Documents sets every open document read-only, so text commands no
+    /// longer edit it; Clear Read-Only for All Documents lifts it (Notepad_plus.cpp:9558).
+    #[gpui::test]
+    async fn read_only_for_all_documents_sets_and_clears(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, untitled) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let (_folder, _) = two_files(&workspace, cx).await;
+        let read_only = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .items(cx)
+                    .filter_map(|item| item.act_as::<Editor>(cx))
+                    .map(|editor| editor.read(cx).read_only(cx))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(read_only(cx), [false, false, false]);
+        send("IDM_EDIT_SETREADONLYFORALLDOCS", &workspace, cx);
+        assert_eq!(read_only(cx), [true, true, true]);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&untitled, true, true, window, cx)
+        });
+        untitled.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        send("IDM_EDIT_BLANKLINEBELOWCURRENT", &workspace, cx);
+        assert_eq!(untitled.read_with(cx, |editor, cx| editor.text(cx)), "");
+        send("IDM_EDIT_CLEARREADONLYFORALLDOCS", &workspace, cx);
+        assert_eq!(read_only(cx), [false, false, false]);
+    }
+
+    /// Search on Internet opens Google with the current word (NppCommands.cpp:845).
+    #[gpui::test]
+    async fn search_on_internet_opens_the_current_word(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "hello woˇrld", cx);
+        send("IDM_EDIT_SEARCHONINTERNET", &workspace, cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://www.google.com/search?q=world")
+        );
+        set_marked(&editor, "«hello worldˇ»", cx);
+        send("IDM_EDIT_SEARCHONINTERNET", &workspace, cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://www.google.com/search?q=hello%20world")
+        );
+    }
+
+    /// Open Containing Folder in Finder takes the file name at the caret, relative to the
+    /// document's folder when needed, and says so when it does not exist (NppCommands.cpp:761).
+    #[gpui::test]
+    async fn open_containing_folder_finds_the_path_or_says_so(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, _) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let (_folder, root) = two_files(&workspace, cx).await;
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("b.txt");
+        let absolute = root.join("a.txt");
+        let document = root.join("b.txt");
+        // gpui's test platform cannot reveal a path, so the path is checked before it would be.
+        for (text, expected) in [
+            ("see (a.tˇxt) here".to_string(), Some(absolute.clone())),
+            (
+                format!("open {}ˇ", absolute.display()),
+                Some(absolute.clone()),
+            ),
+            ("see missˇing.txt".to_string(), None),
+        ] {
+            let (unmarked, ranges) = util::test::marked_text_ranges(&text, true);
+            let caret = ranges[0].start;
+            let doc = super::Doc::new(unmarked, vec![(caret, caret)], 0, 4);
+            assert_eq!(
+                super::selected_path(&doc, Some(&document)),
+                expected,
+                "{text}"
+            );
+        }
+        set_marked(&editor, "see missˇing.txt", cx);
+        send("IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER", &workspace, cx);
+        assert!(cx.has_pending_prompt(), "a missing path is said so");
+        cx.simulate_prompt_answer("OK");
     }
 
     #[gpui::test]
