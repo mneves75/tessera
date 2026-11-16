@@ -401,6 +401,10 @@ struct Doc {
     sels: Vec<(usize, usize)>,
     /// The main selection (Zed's newest), the one `SCI_GETSELECTIONSTART` reads.
     main: usize,
+    /// `sels`' indices in creation order (Zed's ids, allocated in order,
+    /// selections_collection.rs:683), the order Scintilla keeps them in (Selection.cxx:490);
+    /// the main one is last.
+    order: Vec<usize>,
     /// The start offset of each line.
     starts: Vec<usize>,
     /// Zed's tab width for the buffer, Notepad++'s `SCI_GETTABWIDTH`.
@@ -410,23 +414,20 @@ struct Doc {
 }
 
 /// A command's edits, in the document's offsets, and the selections afterwards, in the new text's
-/// offsets, when Notepad++ sets them. The last selection becomes the main one (Zed's newest: each
-/// selected range gets a fresh id in order, selections_collection.rs:948, 301); a command that
-/// moves several puts the main one last with [`main_last`].
+/// offsets, when Notepad++ sets them, in creation order: Zed gives each a fresh id in that order
+/// (selections_collection.rs:948), so the next command sees the same order, and the last becomes
+/// the main one (the newest, :301). A command that keeps several lists them with
+/// [`in_creation_order`].
 #[derive(Default)]
 struct Change {
     edits: Vec<(Range<usize>, String)>,
     sels: Option<Vec<(usize, usize)>>,
 }
 
-/// `sels` with the one at `main` moved last, so it stays the main selection as Scintilla keeps
-/// `mainRange` (Selection.cxx:449).
-fn main_last(mut sels: Vec<(usize, usize)>, main: usize) -> Vec<(usize, usize)> {
-    if main < sels.len() {
-        let kept = sels.remove(main);
-        sels.push(kept);
-    }
-    sels
+/// `sels`, one per selection of `doc` in document order, listed in creation order, so each
+/// keeps its place and the main one stays last (Scintilla keeps `mainRange`, Selection.cxx:449).
+fn in_creation_order(sels: &[(usize, usize)], doc: &Doc) -> Vec<(usize, usize)> {
+    doc.order.iter().map(|&i| sels[i]).collect()
 }
 
 impl Doc {
@@ -434,10 +435,13 @@ impl Doc {
         let starts = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
+        let mut order: Vec<usize> = (0..sels.len()).filter(|&i| i != main).collect();
+        order.extend((main < sels.len()).then_some(main));
         Self {
             text,
             sels,
             main,
+            order,
             starts,
             tab: tab.max(1),
             hard_tabs: false,
@@ -465,6 +469,8 @@ impl Doc {
                 })
                 .collect();
             let mut doc = Self::new(text, sels, main, settings.tab_size.get() as usize);
+            doc.order = (0..all.len()).collect();
+            doc.order.sort_by_key(|&i| all[i].id);
             doc.hard_tabs = settings.hard_tabs;
             Some(doc)
         })
@@ -670,7 +676,7 @@ fn find_text(
 /// selects its word first; Add Each then goes on, Add Next stops there.
 fn multi_select(doc: &Doc, match_case: bool, whole_word: bool, each: bool) -> Option<Change> {
     let (mut start, mut end) = doc.main_range();
-    let mut sels = doc.sels.clone();
+    let mut sels = in_creation_order(&doc.sels, doc);
     if start == end {
         (start, end) = word_at(&doc.text, doc.main().1);
         if !each || start == end {
@@ -855,7 +861,7 @@ fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
     if edits.is_empty() {
         return None;
     }
-    let sels = doc
+    let sels: Vec<_> = doc
         .sels
         .iter()
         .map(|&(anchor, caret)| {
@@ -874,7 +880,7 @@ fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
         .collect();
     Some(Change {
         edits,
-        sels: Some(main_last(sels, doc.main)),
+        sels: Some(in_creation_order(&sels, doc)),
     })
 }
 
@@ -1492,14 +1498,14 @@ fn move_for_insert(sel: (usize, usize), at: usize, len: usize) -> (usize, usize)
 }
 
 /// IDM_EDIT_DUP_LINE (NppCommands.cpp:2088): `SCI_LINEDUPLICATE`, `Editor::Duplicate(true)`
-/// (scintilla/src/Editor.cxx:3284). Selection by selection, the caret's line is copied after its
+/// (scintilla/src/Editor.cxx:3284). Selection by selection in creation order, the caret's line is copied after its
 /// end, behind an EOL; the selections move as Scintilla moves them.
 fn duplicate_line(doc: &Doc) -> Option<Change> {
     let mut text = doc.text.clone();
     let mut sels = doc.sels.clone();
     // Each copy as (start, length) in the current text, and its offset in the document.
     let mut copies: Vec<(usize, usize, usize)> = Vec::new();
-    for r in 0..sels.len() {
+    for &r in &doc.order {
         let caret = sels[r].1;
         let start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
         let end = text[caret..].find('\n').map_or(text.len(), |i| caret + i);
@@ -1533,7 +1539,7 @@ fn duplicate_line(doc: &Doc) -> Option<Change> {
     }
     Some(Change {
         edits,
-        sels: Some(main_last(sels, doc.main)),
+        sels: Some(in_creation_order(&sels, doc)),
     })
 }
 
@@ -1809,7 +1815,7 @@ impl Doc {
 }
 
 /// `SCI_TAB` and `SCI_BACKTAB`: `Editor::Indent` (scintilla/src/Editor.cxx:4197) ported loop for
-/// loop, each selection in turn on the document the earlier ones left (so two carets in one line's
+/// loop, each selection in turn (creation order) on the document the earlier ones left (so two carets in one line's
 /// indentation indent it twice). On one line, Tab replaces the selection and indents the line from
 /// its indentation or inserts spaces to the next tab stop; Backtab dedents the line from its
 /// indentation or moves the caret back to the previous tab stop. Several lines take
@@ -1819,7 +1825,7 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
     let step = doc.tab;
     let mut live = Doc::new(doc.text.clone(), doc.sels.clone(), doc.main, doc.tab);
     live.hard_tabs = doc.hard_tabs;
-    for r in 0..live.sels.len() {
+    for &r in &doc.order {
         let (anchor, caret) = live.sels[r];
         let (anchor_line, caret_line) = (live.line_of(anchor), live.line_of(caret));
         if anchor_line == caret_line {
@@ -1907,7 +1913,7 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
         .collect();
     Change {
         edits,
-        sels: Some(main_last(live.sels, doc.main)),
+        sels: Some(in_creation_order(&live.sels, doc)),
     }
 }
 
@@ -2719,6 +2725,68 @@ mod tests {
             main.start.0..main.end.0
         });
         assert_eq!(main, 0..2, "UPPERCASE keeps the main selection");
+    }
+
+    /// Runs `idm` on `text` with `ranges` selected in that creation order (the last is Zed's
+    /// newest, the main one); the text with every selection marked, and the newest range.
+    fn after_ranges(
+        idm: &str,
+        text: &str,
+        ranges: &[std::ops::Range<usize>],
+        workspace: &Entity<Workspace>,
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (String, std::ops::Range<usize>) {
+        set_marked(editor, &format!("ˇ{text}"), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges(
+                    ranges
+                        .iter()
+                        .map(|r| MultiBufferOffset(r.start)..MultiBufferOffset(r.end)),
+                )
+            });
+        });
+        send(idm, workspace, cx);
+        let newest = editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let newest = editor
+                .selections
+                .newest::<MultiBufferOffset>(&snapshot)
+                .range();
+            newest.start.0..newest.end.0
+        });
+        (marked(editor, cx), newest)
+    }
+
+    /// Scintilla appends selections in creation order (Selection.cxx:490) and takes them in that
+    /// order (Editor.cxx:4205), each on the text the earlier ones left: carets made at 2, then
+    /// at 1, indent from 2 first.
+    #[gpui::test]
+    async fn selections_are_taken_in_creation_order(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (idm, text, ranges, after, newest) in [
+            (
+                "IDM_EDIT_INS_TAB",
+                "abc",
+                &[2..2, 1..1][..],
+                "a   ˇb  ˇc",
+                4..4,
+            ),
+            // The caret past the indentation goes back to its tab stop (8), which the later
+            // dedent then deletes under it (Selection.cxx:68), so it ends at the line start.
+            (
+                "IDM_EDIT_RMV_TAB",
+                "        abc",
+                &[11..11, 2..2][..],
+                "ˇ    ˇabc",
+                4..4,
+            ),
+        ] {
+            let result = after_ranges(idm, text, ranges, &workspace, &editor, cx);
+            assert_eq!(result, (after.to_string(), newest), "{idm} on {text:?}");
+        }
     }
 
     #[gpui::test]
