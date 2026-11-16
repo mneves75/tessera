@@ -10,18 +10,21 @@ use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
-use gpui::{AppContext as _, BorrowAppContext as _, KeyBinding, PromptLevel, WindowHandle};
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, KeyBinding, PromptLevel, Window, WindowHandle,
+};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
 use settings::{KeymapFile, KeymapFileLoadResult, SettingsStore};
 use workspace::{
-    AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Workspace, WorkspaceStore,
+    AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Pane, Workspace, WorkspaceStore,
 };
 
 /// Tessera's defaults on top of Zed's. Nothing reaches the network unless the user asks (spec R7;
-/// the local side effects Zed keeps are in ADR 0011). A quit always asks about unsaved documents,
+/// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
+/// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
 /// because Tessera does not restore Zed's sessions. The status bar always shows the line ending and
 /// the encoding, as Notepad++'s does (spec R4).
 const TESSERA_SETTINGS: &str = r#"{
@@ -35,6 +38,8 @@ const TESSERA_SETTINGS: &str = r#"{
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
   "format_on_save": "off",
+  "remove_trailing_whitespace_on_save": false,
+  "ensure_final_newline_on_save": false,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
   "on_last_window_closed": "quit_app",
@@ -135,13 +140,7 @@ fn main() -> anyhow::Result<()> {
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
         search::init(cx);
-        cx.set_global(workspace::PaneSearchBarCallbacks {
-            setup_search_bar: |languages, toolbar, window, cx| {
-                let search_bar = cx.new(|cx| search::BufferSearchBar::new(languages, window, cx));
-                toolbar.update(cx, |toolbar, cx| toolbar.add_item(search_bar, window, cx));
-            },
-            wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
-        });
+        add_search_bars(cx);
         go_to_line::init(cx);
         language_selector::init(cx);
         encoding_selector::init(cx);
@@ -205,10 +204,11 @@ fn main() -> anyhow::Result<()> {
         load_keymap(cx);
         cx.set_menus(menus::app_menus());
 
+        let mut opened_rx = opened_rx;
+        let paths = with_queued_opens(paths, &mut opened_rx);
         let app_state_for_urls = app_state.clone();
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
-            let mut opened_rx = opened_rx;
             while let Some(paths) = opened_rx.next().await {
                 let app_state = app_state_for_urls.clone();
                 cx.update(|cx| open_in_front_window(paths, app_state, cx));
@@ -235,6 +235,32 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
+/// Search > Find and Replace open (spec R2, R5). Zed adds it in its `zed` crate, which Tessera
+/// does not link.
+fn add_search_bars(cx: &mut gpui::App) {
+    fn add(workspace: &Workspace, pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::App) {
+        let languages = workspace.project().read(cx).languages().clone();
+        pane.update(cx, |pane, cx| {
+            pane.toolbar().update(cx, |toolbar, cx| {
+                let bar = cx.new(|cx| search::BufferSearchBar::new(Some(languages), window, cx));
+                toolbar.add_item(bar, window, cx);
+            });
+        });
+    }
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        let Some(window) = window else { return };
+        add(workspace, &workspace.active_pane().clone(), window, cx);
+        cx.subscribe_in(&cx.entity(), window, |workspace, _, event, window, cx| {
+            if let workspace::Event::PaneAdded(pane) = event {
+                add(workspace, pane, window, cx);
+            }
+        })
+        .detach();
+    })
+    .detach();
+}
+
 /// Zed's macOS keymap, with Tessera's own app commands bound after it so they take precedence.
 fn load_keymap(cx: &mut gpui::App) {
     let keymap = util::asset_str::<settings::SettingsAssets>(settings::DEFAULT_KEYMAP_PATH);
@@ -254,6 +280,18 @@ fn load_keymap(cx: &mut gpui::App) {
         KeyBinding::new("cmd-h", menus::Hide, None),
         KeyBinding::new("alt-cmd-h", menus::HideOthers, None),
     ]);
+}
+
+/// A Finder "Open With" that starts the app delivers its files before the first window exists:
+/// they join the command line's, so the launch opens them instead of an empty document (R1).
+fn with_queued_opens(
+    mut paths: Vec<PathBuf>,
+    queue: &mut futures::channel::mpsc::UnboundedReceiver<Vec<PathBuf>>,
+) -> Vec<PathBuf> {
+    while let Ok(more) = queue.try_recv() {
+        paths.extend(more);
+    }
+    paths
 }
 
 /// Files opened from Finder go into the front window as tabs, as in Notepad++.
@@ -290,6 +328,8 @@ fn open_in_front_window(paths: Vec<PathBuf>, app_state: Arc<AppState>, cx: &mut 
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use settings::{EncodingDisplayOptions, SettingsContent};
 
     use super::TESSERA_SETTINGS;
@@ -336,6 +376,17 @@ mod tests {
         );
     }
 
+    /// Notepad++ saves the bytes it holds: no trailing whitespace is trimmed and no final newline
+    /// is added on save (spec R4). Zed does both by default.
+    #[test]
+    fn saving_keeps_trailing_whitespace_and_a_missing_final_newline() {
+        let content: SettingsContent =
+            serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
+        let defaults = content.project.all_languages.defaults;
+        assert_eq!(defaults.remove_trailing_whitespace_on_save, Some(false));
+        assert_eq!(defaults.ensure_final_newline_on_save, Some(false));
+    }
+
     /// Zed's telemetry log is created at every launch, telemetry on or off; it must land in
     /// Tessera's folder, not truncate Zed's own `~/Library/Logs/Zed/telemetry.log`
     /// (vendor/zed/paths, docs/spec/portability-ledger.csv).
@@ -349,5 +400,77 @@ mod tests {
             "{log:?} is outside {:?}",
             paths::data_dir()
         );
+    }
+
+    #[test]
+    fn files_finder_sent_before_launch_are_opened_at_launch() {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        tx.unbounded_send(vec![PathBuf::from("/f/b.txt")])
+            .expect("queued");
+        tx.unbounded_send(vec![PathBuf::from("/f/c.txt")])
+            .expect("queued");
+        let paths = super::with_queued_opens(vec![PathBuf::from("/f/a.txt")], &mut rx);
+        assert_eq!(
+            paths,
+            ["/f/a.txt", "/f/b.txt", "/f/c.txt"].map(PathBuf::from)
+        );
+        // Later requests still reach the running app.
+        tx.unbounded_send(vec![PathBuf::from("/f/d.txt")])
+            .expect("queued");
+        assert_eq!(rx.try_recv().ok(), Some(vec![PathBuf::from("/f/d.txt")]));
+    }
+
+    /// Search > Find opens Zed's in-document search bar, and a split pane has one too (spec R2).
+    #[gpui::test]
+    async fn find_opens_a_search_bar_in_every_pane(cx: &mut gpui::TestAppContext) {
+        use gpui::VisualTestContext;
+        use search::BufferSearchBar;
+        use workspace::{MultiWorkspace, NewFile, SplitDirection};
+
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            search::init(cx);
+            super::add_search_bars(cx);
+        });
+        let fs = ::fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            editor::Editor::new_file(workspace, &NewFile, window, cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(zed_actions::buffer_search::Deploy::find());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let bar = workspace
+                .active_pane()
+                .read(cx)
+                .toolbar()
+                .read(cx)
+                .item_of_type::<BufferSearchBar>()
+                .expect("the first pane has a search bar");
+            assert!(!bar.read(cx).is_dismissed(), "Find opened the search bar");
+            workspace.split_pane(
+                workspace.active_pane().clone(),
+                SplitDirection::Right,
+                window,
+                cx,
+            );
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.panes().len(), 2);
+            for pane in workspace.panes() {
+                let toolbar = pane.read(cx).toolbar().read(cx);
+                assert!(toolbar.item_of_type::<BufferSearchBar>().is_some());
+            }
+        });
     }
 }

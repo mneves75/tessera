@@ -31,6 +31,8 @@ still builds and tests.
 
 - Saving goes through the `safe_save` crate, the Rust port of 0.2.x's save writer: a private
   staging folder and an atomic swap, never a write in place, bound to the file that was opened.
+  A save writes the document as it is: no trailing whitespace trimmed, no final newline added.
+- Files opened from Finder when Tessera is not running open as tabs of its first window.
 - Quit and window close ask about every unsaved document.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
   Zed's git integration and edit predictions are off. Zed still reads an enclosing git
