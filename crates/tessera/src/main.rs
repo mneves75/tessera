@@ -41,6 +41,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "prettier": { "allowed": false },
   "format_on_save": "off",
   "remove_trailing_whitespace_on_save": false,
+  "show_whitespaces": "none",
   "ensure_final_newline_on_save": false,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
@@ -438,6 +439,18 @@ mod tests {
         assert_eq!(
             status_bar.active_encoding_button,
             Some(EncodingDisplayOptions::Enabled)
+        );
+    }
+
+    /// Whitespace is hidden until View > Show Symbol > Show Space and Tab, as in Notepad++
+    /// (ScintillaEditView.h:420, SCWS_INVISIBLE by default). Zed shows it in selections.
+    #[test]
+    fn whitespace_is_hidden_by_default() {
+        let content: SettingsContent =
+            serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
+        assert_eq!(
+            content.project.all_languages.defaults.show_whitespaces,
+            Some(settings::ShowWhitespaceSetting::None)
         );
     }
 

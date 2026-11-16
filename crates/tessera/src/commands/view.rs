@@ -194,7 +194,7 @@ mod tests {
                     .show_whitespaces
             })
         };
-        assert_eq!(shown(cx), ShowWhitespaceSetting::Selection);
+        assert_eq!(shown(cx), ShowWhitespaceSetting::None);
         run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
         assert_eq!(shown(cx), ShowWhitespaceSetting::All);
         // Off is SCWS_INVISIBLE (ScintillaEditView.h:420): no whitespace shown, even selected.
