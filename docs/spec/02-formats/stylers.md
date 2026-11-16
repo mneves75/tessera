@@ -79,6 +79,50 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
   default, so the override does nothing until `config.xml` is read (M7).
 
+### The view's styles (`npp_core::view_style`, M4 ticket 3)
+
+What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s style steps. The
+list of languages whose styles a setup applies comes from the lexer setup (STYLE-LEX-2).
+
+- STYLE-VIEW-1. Start from Scintilla's style, black on white with no face or size of its own
+  (`scintilla/src/Style.h:48–49`). Apply the first widget with `styleID` 32 to `STYLE_DEFAULT`
+  with `colorStyle` forced to 3 (`ScintillaEditView.cpp:1752–1757`), then `SCI_STYLECLEARALL`
+  (`:1759`; `ViewStyle::ClearStyles`, `ViewStyle.cxx:467–479`). That copies style 32 to every
+  other style, sets style 33's background to `Platform::Chrome()` (`E0E0E0`,
+  `cocoa/PlatCocoa.mm:2288–2290`) and gives style 38 grey `808080` on white. A styles file with
+  no styles leaves exactly this.
+- STYLE-VIEW-2. `setSpecialStyle` (`:863–894`) sets only what a style names:
+  - the foreground if `colorStyle` has bit 1, and the background if it has bit 2;
+  - the face when it is not empty;
+  - bold, italic and underline from `fontStyle` unless it is −1;
+  - the size when it is above 0.
+
+  A colour that is applied is sent as its `COLORREF`, and Scintilla keeps the low 24 bits
+  (`ColourRGBA::FromIpRGB`, `Geometry.h:222–225`). So an absent or non-hex colour (`0xFFFFFFFF`)
+  that is applied paints white.
+- STYLE-VIEW-3. `makeStyle` (`:1587–1602`) applies every style of the language's `<LexerType>`
+  (`getLexerStylerByName`), once per language the setup names and in that order. A later
+  language overwrites an earlier one's style of the same ID. No `<LexerType>` applies nothing.
+- STYLE-VIEW-4. Then the widgets found by ID (`StyleArray::findByID`, `Parameters.h:392–397`, the
+  first of that ID): 37, 34 and 35 through `setStyle`, then 33 through `setSpecialStyle`
+  (`:2153–2172`). They override the lexer's styles of those IDs; no other ID is touched.
+- STYLE-VIEW-5. `L_ASCII` (`:1888–1922`) applies an extra style to `STYLE_DEFAULT` and clears
+  again before the widgets:
+  - The face is *Lucida Console* at 10, with the colours and `colorStyle` of the `nfo` lexer's
+    `DEFAULT`.
+  - When that `DEFAULT` names a face, its face and, unless −1, its size and font style replace
+    them.
+  - With no `nfo` lexer the colours are unset and still applied: white on white.
+- STYLE-VIEW-6 (Tessera deviations). A `styleID` outside 0–255 changes nothing; Scintilla would
+  grow its table (`ViewStyle.cxx:457–461`) for a style no lexer byte selects. Each view starts
+  from STYLE-VIEW-1's state, where Scintilla keeps whatever the previous language left in the
+  `STYLE_DEFAULT` fields the new Default Style does not name. With the shipped files Default
+  Style names every field, so the two agree.
+- STYLE-VIEW-7. The overlay for a style carries its foreground, bold, italic and underline, and
+  its background only where it differs from style 32's (plan decision, 2026-11-16). Faces and
+  sizes are not painted per style (Kept for round-trip, M4 plan).
+- STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
+
 ## Global styles
 
 `performGlobalStyles` (`ScintillaEditView.cpp:3173–3381`) maps widget styles by name:

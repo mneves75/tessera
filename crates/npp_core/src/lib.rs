@@ -12,3 +12,4 @@ pub mod comment;
 pub mod doc;
 pub mod formats;
 pub mod udl;
+pub mod view_style;
