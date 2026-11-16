@@ -112,7 +112,11 @@ fn random_edit(rng: &mut Rng, doc: &mut Document) -> usize {
         token_soup(rng, count)
     };
     doc.edit(start..end, insertion.as_bytes()).expect("edit");
-    assert!(doc.end_styled() <= start, "the mark moves back to the edit");
+    // Scintilla skips an empty deletion and an empty insertion (Document.cxx:1473-1477,
+    // 1519-1522), so an edit that changes nothing leaves the mark where it was.
+    if end > start || !insertion.is_empty() {
+        assert!(doc.end_styled() <= start, "the mark moves back to the edit");
+    }
     start
 }
 

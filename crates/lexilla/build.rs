@@ -1,9 +1,9 @@
 //! Compiles Notepad++'s Lexilla 5.5.5 (`upstream/lexilla`, byte-identical to
 //! `archive/swift/Sources/NppEngine/lexilla`, itself identical to Notepad++ v8.9.9's `lexilla/`)
 //! as-is: `lexlib` and the lexer files that hold a lexer Notepad++ creates (the others, and
-//! Lexilla's catalogue `src/Lexilla.cxx`, are not vendored), with upstream's
-//! `test/TestDocument.cxx` as the `IDocument` and Tessera's `src/bridge.cxx`, which holds the
-//! catalogue, as the only C ABI Rust sees. `test/examples` is test data, never compiled.
+//! Lexilla's catalogue `src/Lexilla.cxx`, are not vendored). Tessera's own `src/document.cxx` is
+//! the `IDocument`, a port of Scintilla's, and `src/bridge.cxx`, which holds the catalogue, the
+//! only C ABI Rust sees. `test/examples` is test data, never compiled.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +21,13 @@ fn main() {
     let lexilla = Path::new("upstream/lexilla");
     println!("cargo:rerun-if-changed=upstream");
     println!("cargo:rerun-if-changed=compat");
-    println!("cargo:rerun-if-changed=src/bridge.cxx");
+    for file in ["src/bridge.cxx", "src/document.cxx", "src/document.h"] {
+        println!("cargo:rerun-if-changed={file}");
+    }
 
     let mut sources = cxx_files(&lexilla.join("lexlib"));
     sources.extend(cxx_files(&lexilla.join("lexers")));
-    sources.push(lexilla.join("test/TestDocument.cxx"));
+    sources.push(PathBuf::from("src/document.cxx"));
     sources.push(PathBuf::from("src/bridge.cxx"));
 
     cc::Build::new()
@@ -35,7 +37,6 @@ fn main() {
         .include("upstream/scintilla/include")
         .include(lexilla.join("include"))
         .include(lexilla.join("lexlib"))
-        .include(lexilla.join("test"))
         // `<windows.h>` for LexUser.cxx: the archived shim that supplies `_itoa` and nothing else.
         .include("compat")
         // Upstream's release builds define NDEBUG (scintilla/win32/Scintilla.vcxproj:149). An

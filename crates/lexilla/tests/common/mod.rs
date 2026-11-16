@@ -215,3 +215,27 @@ pub fn set_up_udl(doc: &mut Document) {
     doc.set_keywords(7, "if else while return def class")
         .expect("UDL keywords");
 }
+
+/// Line starts computed from the text alone: after every LF, and after every CR not followed by
+/// an LF (CellBuffer's line ends, CellBuffer.cxx:906-927).
+pub fn scanned_line_starts(text: &[u8]) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (i, &byte) in text.iter().enumerate() {
+        if byte == b'\n' || (byte == b'\r' && text.get(i + 1) != Some(&b'\n')) {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
+/// The document's line starts, which its edits maintain, against a scan of its text.
+pub fn assert_lines_match_text(doc: &Document) {
+    let kept: Vec<usize> = (0..doc.line_count())
+        .map(|line| doc.line_start(line).expect("line start"))
+        .collect();
+    assert_eq!(
+        kept,
+        scanned_line_starts(doc.text()),
+        "line starts after edits"
+    );
+}

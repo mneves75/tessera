@@ -5,7 +5,9 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{NOTEPAD_PLUS_PLUS_LEXERS, Rng, example, set_up_udl, token_soup};
+use common::{
+    NOTEPAD_PLUS_PLUS_LEXERS, Rng, assert_lines_match_text, example, set_up_udl, token_soup,
+};
 use lexilla::{Document, Error, lexer_names};
 
 /// The catalogue is exactly the lexers Notepad++ creates. Others in Lexilla are refused: `magik`
@@ -78,8 +80,8 @@ fn objc_folds_a_comment_with_no_keyword_lists() {
     assert_eq!(doc.styles(0..1).expect("styles"), [1], "SCE_C_COMMENT");
 }
 
-/// Folders read and write the line after the last one; Scintilla answers those calls
-/// (PerLine.cxx:256-273, 319-334) where upstream's TestDocument would throw.
+/// Folders read and write the line after the last one; the document answers those calls as
+/// Scintilla does (PerLine.cxx:255-274, 319-334).
 #[test]
 fn short_texts_lex_and_fold_in_every_lexer() {
     let texts: [&[u8]; 8] = [
@@ -131,28 +133,25 @@ fn lex_ranges_stop_at_line_boundaries() {
     assert_eq!(doc.end_styled(), doc.len());
 }
 
-/// Deleting the end of the text restyles the character before it (Document.cxx:1501-1504), so
-/// the last token gets the style a whole lex gives it.
+/// Deleting the end of the text restyles from the character before it (Document.cxx:1501-1504).
+/// When that leaves the mark on the empty last line, the rule restyles the line before, whose
+/// fold level depended on the lines deleted: `if a:` is a fold header only while a body follows.
 #[test]
-fn deleting_the_end_restyles_the_last_character() {
+fn deleting_the_end_restyles_the_line_before() {
     let lexed = |text: &[u8]| {
-        let mut doc = Document::new("cpp", text).expect("lexer");
-        doc.set_keywords(0, "if").expect("keywords");
+        let mut doc = Document::new("python", text).expect("lexer");
+        doc.set_property("fold", "1").expect("property");
         doc.style_to(doc.len()).expect("lex");
         doc
     };
-    let mut doc = lexed(b"a\nif x");
-    let before = doc.styles(2..4).expect("styles");
-    doc.edit(4..6, b"").expect("edit");
-    assert_eq!(doc.end_styled(), 3);
+    let mut doc = lexed(b"if a:\n  b");
+    let before = doc.fold_level(0).expect("level");
+    doc.edit(6..9, b"").expect("edit");
+    assert_eq!(doc.end_styled(), 5);
     doc.style_to(doc.len()).expect("restyle");
-    let whole = lexed(b"a\nif").styles(0..4).expect("styles");
-    assert_ne!(
-        whole[2..4],
-        before,
-        "the test needs a token whose style changes"
-    );
-    assert_eq!(doc.styles(0..4).expect("styles"), whole);
+    let whole = lexed(b"if a:\n").fold_level(0).expect("level");
+    assert_ne!(whole, before, "the test needs a level that changes");
+    assert_eq!(doc.fold_level(0).expect("level"), whole);
 }
 
 #[test]
@@ -219,11 +218,19 @@ fn random_bytes_never_crash_any_lexer() {
                 }
                 let start = rng.below(doc.len() + 1);
                 let end = (start + rng.below(16)).min(doc.len());
+                // Every other byte a CR or an LF, so edits split and join CR LF pairs.
                 let insertion: Vec<u8> = (0..rng.below(16))
-                    .map(|_| rng.next().to_le_bytes()[0])
+                    .map(|_| match rng.below(4) {
+                        0 => b'\r',
+                        1 => b'\n',
+                        _ => rng.next().to_le_bytes()[0],
+                    })
                     .collect();
-                outcome = doc
-                    .edit(start..end, &insertion)
+                outcome = doc.edit(start..end, &insertion);
+                if outcome.is_ok() {
+                    assert_lines_match_text(&doc);
+                }
+                outcome = outcome
                     .and_then(|()| doc.style_to(rng.below(doc.len() + 1)))
                     .and_then(|()| doc.style_to(doc.len()));
             }

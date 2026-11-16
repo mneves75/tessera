@@ -1,10 +1,10 @@
 //! Notepad++'s Lexilla 5.5.5 (`upstream/lexilla`, the copy Notepad++ v8.9.9 ships, with its own
 //! `LexUser` and `LexSearchResult`), compiled unchanged, behind a safe API.
 //!
-//! A [`Document`] is one Lexilla lexer bound to one text, held in upstream's test
-//! `IDocument` (`test/TestDocument.cxx`) extended with edits (`src/bridge.cxx`). It keeps a style
-//! byte per text byte, a state and a fold level per line, and Scintilla's end-styled mark, so
-//! restyling after an edit starts where Scintilla's would.
+//! A [`Document`] is one Lexilla lexer bound to one text, held in Tessera's port of what a lexer
+//! sees of a Scintilla document (`src/document.cxx`): a style byte per text byte, Scintilla's
+//! lines (LF, CR and CR LF end one), a state and a fold level per line that move with their lines
+//! on edits, and the end-styled mark, so restyling after an edit starts where Scintilla's would.
 //!
 //! This crate answers only what Lexilla answers. Which lexer, keywords and properties a Notepad++
 //! language uses, and what a style looks like, belong to `npp_core`.
@@ -73,7 +73,11 @@ unsafe extern "C" {
     fn tl_end_styled(handle: *const Handle) -> SciPosition;
     fn tl_length(handle: *const Handle) -> SciPosition;
     fn tl_text(handle: *mut Handle) -> *const c_char;
-    fn tl_max_line(handle: *const Handle) -> SciPosition;
+    fn tl_lines(handle: *const Handle) -> SciPosition;
+    #[cfg(test)]
+    fn tl_set_line_state(handle: *mut Handle, line: SciPosition, state: c_int) -> c_int;
+    #[cfg(test)]
+    fn tl_set_level(handle: *mut Handle, line: SciPosition, level: c_int) -> c_int;
     fn tl_styles(
         handle: *const Handle,
         start: SciPosition,
@@ -216,8 +220,8 @@ pub fn lexer_names() -> Vec<&'static str> {
 /// One Lexilla lexer bound to one text, with a style byte per text byte.
 ///
 /// The text is bytes, as in a Scintilla document. The document reports code page 65001, so lexers
-/// read UTF-8; invalid UTF-8 is lexed as upstream's `TestDocument` reads it (byte by byte, with
-/// a lead byte cut off by the end of the text reported as [`Error::Lexilla`]).
+/// read UTF-8; an invalid sequence reads as its lead byte alone, as in Scintilla
+/// (`Document::GetCharacterAndWidth`, Document.cxx:1085-1118).
 pub struct Document {
     handle: NonNull<Handle>,
     /// LexUser's cache key ([`USER_KEYS`]) for a `user` document. LexUser shares process-wide
@@ -254,7 +258,7 @@ impl Document {
         let name = c_string(lexer)?;
         let mut handle: *mut Handle = std::ptr::null_mut();
         // SAFETY: `name` is NUL-terminated; `text` is valid for `text.len()` bytes and copied by
-        // `TestDocument::Set` during the call; `handle` is a valid out-pointer.
+        // the document during the call; `handle` is a valid out-pointer.
         let status =
             unsafe { tl_new(name.as_ptr(), text.as_ptr().cast(), text.len(), &mut handle) };
         if status == 2 {
@@ -296,10 +300,12 @@ impl Document {
         unsafe { std::slice::from_raw_parts(tl_text(self.raw()).cast::<u8>(), self.len()) }
     }
 
-    /// Scintilla's end-styled mark: every byte before it holds its current style.
+    /// Scintilla's end-styled mark: every byte before it holds its current style. Scintilla moves
+    /// the mark by whatever length a lexer styles (Document.cxx:2620-2650); here it is at most
+    /// the end of the text.
     pub fn end_styled(&self) -> usize {
         // SAFETY: the handle is live for `self`'s lifetime.
-        unsci(unsafe { tl_end_styled(self.raw()) })
+        unsci(unsafe { tl_end_styled(self.raw()) }).min(self.len())
     }
 
     fn invalidate(&mut self, position: SciPosition) {
@@ -439,7 +445,7 @@ impl Document {
             USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner)
         });
         // SAFETY: `0 <= start <= end <= len` was checked above, which is the range
-        // `TestDocument` and `ILexer5::Lex` accept.
+        // the document and `ILexer5::Lex` accept.
         check(unsafe { tl_colourise(self.raw(), sci(range.start), sci(range.end)) })
     }
 
@@ -467,7 +473,8 @@ impl Document {
     /// kept, the ones after it move with the text, and the end-styled mark moves back to
     /// `range.start` (Scintilla's `Document::ModifiedAt`, Document.cxx:1446-1449), or one
     /// character before it when the deletion reaches the end of the text (Document.cxx:1501-1504).
-    /// The cost is one copy of the text. Callers editing UTF-8 keep the range on character boundaries.
+    /// It is Scintilla's delete then insert, lines and per-line data moving as CellBuffer and
+    /// PerLine move them. The cost is linear in the text. Callers editing UTF-8 keep the range on character boundaries.
     pub fn edit(&mut self, range: Range<usize>, insertion: &[u8]) -> Result<(), Error> {
         self.check_range(&range)?;
         // SAFETY: the range is inside the text; `insertion` is valid for its length and copied
@@ -499,11 +506,12 @@ impl Document {
         Ok(styles)
     }
 
-    /// Lines in the text: one more than its line feeds, unless it ends in one
-    /// (`TestDocument::Set`, `MaxLine`).
+    /// Lines in the text: one more than its line ends (LF, CR not followed by LF, CR LF), as
+    /// Scintilla counts them (`Document::LinesTotal`); a text ending in a line end has an empty
+    /// last line.
     pub fn line_count(&self) -> usize {
         // SAFETY: the handle is live for `self`'s lifetime.
-        unsci(unsafe { tl_max_line(self.raw()) }) + 1
+        unsci(unsafe { tl_lines(self.raw()) })
     }
 
     fn check_line(&self, line: usize) -> Result<(), Error> {
@@ -546,6 +554,21 @@ impl Document {
         // SAFETY: `line` is a line of the document; `state` is a valid out-pointer.
         check(unsafe { tl_line_state(self.raw(), sci(line), &mut state) })?;
         Ok(state)
+    }
+
+    /// `IDocument::SetLineState` and `SetLevel` as a lexer calls them, for tests of how edits
+    /// move per-line data.
+    #[cfg(test)]
+    fn set_line_data(&mut self, line: usize, state: Option<i32>, level: Option<i32>) {
+        // SAFETY: the handle is live; the document bounds-checks `line` as Scintilla does.
+        unsafe {
+            if let Some(state) = state {
+                check(tl_set_line_state(self.raw(), sci(line), state)).expect("state");
+            }
+            if let Some(level) = level {
+                check(tl_set_level(self.raw(), sci(line), level)).expect("level");
+            }
+        }
     }
 }
 
@@ -606,5 +629,81 @@ mod tests {
             "# opens a comment"
         );
         assert_ne!(second.styles(2..3).expect("styles"), [2], "// does not");
+    }
+
+    const BASE: i32 = 0x400; // SC_FOLDLEVELBASE
+    const HEADER: i32 = 0x2000; // SC_FOLDLEVELHEADERFLAG
+
+    /// Line states and levels on every line, a lexer's view after a whole lex.
+    fn with_line_data(text: &[u8], states: &[i32], levels: &[i32]) -> Document {
+        let mut doc = Document::new("null", text).expect("lexer");
+        for (line, &state) in states.iter().enumerate() {
+            doc.set_line_data(line, Some(state), None);
+        }
+        for (line, &level) in levels.iter().enumerate() {
+            doc.set_line_data(line, None, Some(level));
+        }
+        doc
+    }
+
+    fn states(doc: &Document) -> Vec<i32> {
+        (0..doc.line_count())
+            .map(|line| doc.line_state(line).expect("state"))
+            .collect()
+    }
+
+    fn levels(doc: &Document) -> Vec<i32> {
+        (0..doc.line_count())
+            .map(|line| doc.fold_level(line).expect("level"))
+            .collect()
+    }
+
+    /// Lines inserted inside a line copy the state of the line they are inserted at
+    /// (LineState::InsertLines, PerLine.cxx:305-311): "x\ny\n" after "b" inserts line 2 with
+    /// line 2's state (CellBuffer.cxx:934-937), then line 3 with line 3's, by then a copy.
+    #[test]
+    fn lines_inserted_mid_line_copy_the_state_after_them() {
+        let mut doc = with_line_data(b"a\nb\nc\n", &[10, 11, 12, 13], &[]);
+        doc.edit(3..3, b"x\ny\n").expect("edit");
+        assert_eq!(doc.text(), b"a\nbx\ny\n\nc\n");
+        assert_eq!(states(&doc), [10, 11, 12, 12, 12, 13]);
+    }
+
+    /// A line inserted at a line start takes its data from the line before (LineVector::
+    /// InsertLine's line--, CellBuffer.cxx:208-211).
+    #[test]
+    fn a_line_inserted_at_a_line_start_copies_the_line_before() {
+        let mut doc = with_line_data(b"a\nb\nc\n", &[10, 11, 12, 13], &[]);
+        doc.edit(2..2, b"x\n").expect("edit");
+        assert_eq!(states(&doc), [10, 11, 11, 12, 13]);
+    }
+
+    /// A removed line's header flag moves to the line before (LineLevels::RemoveLine,
+    /// PerLine.cxx:235-246), and the line after keeps its own level.
+    #[test]
+    fn a_removed_line_gives_its_header_flag_to_the_line_before() {
+        let mut doc = with_line_data(b"a\nb\nc\n", &[], &[BASE, BASE, BASE | HEADER, BASE + 1]);
+        doc.edit(3..4, b"").expect("edit");
+        assert_eq!(doc.text(), b"a\nbc\n");
+        assert_eq!(levels(&doc), [BASE, BASE | HEADER, BASE + 1]);
+    }
+
+    /// Removing the line before the last leaves that line without a header flag
+    /// (PerLine.cxx:241-242).
+    #[test]
+    fn the_last_line_loses_its_header_flag() {
+        let mut doc = with_line_data(b"a\nb\n", &[], &[BASE, BASE | HEADER, BASE]);
+        doc.edit(3..4, b"").expect("edit");
+        assert_eq!(levels(&doc), [BASE, BASE]);
+    }
+
+    /// Never-set data reads as Scintilla's defaults and edits create none.
+    #[test]
+    fn unset_line_data_stays_default() {
+        let mut doc = Document::new("null", b"a\nb\n").expect("lexer");
+        doc.edit(1..1, b"\n\r\n").expect("edit");
+        doc.edit(0..2, b"").expect("edit");
+        assert_eq!(levels(&doc), vec![BASE; doc.line_count()]);
+        assert_eq!(states(&doc), vec![0; doc.line_count()]);
     }
 }
