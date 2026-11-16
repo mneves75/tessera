@@ -88,11 +88,25 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_PASTE_AS_RTF",
 ];
 
+/// Performs `name`. Each is done when it returns, but a numeric sort that fails waits for its
+/// prompt's answer.
 pub(crate) fn run(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
+) -> super::Done {
+    let mut answered = None;
+    perform(name, workspace, window, cx, &mut answered);
+    answered.unwrap_or_else(super::done)
+}
+
+fn perform(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    answered: &mut Option<super::Done>,
 ) {
     match name {
         "IDM_EDIT_COPY_ALL_NAMES" => return copy_all_names(workspace, false, cx),
@@ -150,7 +164,10 @@ pub(crate) fn run(
                     &["OK"],
                     cx,
                 );
-                cx.background_executor().spawn(answer).detach();
+                *answered = Some(cx.background_executor().spawn(async move {
+                    answer.await.ok();
+                    Ok(())
+                }));
             }
             change
         }
@@ -2357,10 +2374,11 @@ pub(super) mod tests {
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
     ) {
-        let performed = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.update_in(cx, |workspace, window, cx| {
             crate::commands::run(idm, workspace, window, cx)
+                .unwrap_or_else(|| panic!("{idm} is not performed"))
+                .detach()
         });
-        assert!(performed, "{idm} is not performed");
         cx.run_until_parked();
     }
 

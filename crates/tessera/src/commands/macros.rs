@@ -45,10 +45,20 @@ pub(crate) fn recorded(cx: &App) -> Vec<Step> {
         .map(|recorder| recorder.steps.clone())
         .unwrap_or_default()
 }
+/// Performs `name`; every command here is done when it returns.
+pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    perform(name, workspace, window, cx);
+    super::done()
+}
 
 /// The three commands are one case: each stops a recording, or clears the macro and starts one
 /// (`NppCommands.cpp:1444-1474`).
-pub(crate) fn run(
+fn perform(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,
@@ -172,26 +182,7 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                 Play::Editor(Box::new(editor::actions::HandleInput(text.clone())))
             }
             Step::Command(value) => match command_id(*value) {
-                Some(id) if id.name == "IDM_FILE_SAVE" => Play::Save,
-                Some(id) if id.name == "IDM_FILE_CLOSE" => Play::Close,
-                Some(id) if id.name == "IDM_FILE_NEW" => Play::New,
-                // Each closes documents in a detached task, so the steps after it could edit a
-                // document that is about to close.
-                Some(id) if id.name.starts_with("IDM_FILE_CLOSEALL") => {
-                    return Err(format!(
-                        "{} closes documents asynchronously, which playback cannot wait for yet",
-                        id.name
-                    ));
-                }
-                // A Zed-performed command runs its action here, at once: through the funnel it
-                // would be dispatched after the steps that follow it.
-                Some(id) => match crate::menus::zed_action(id.name) {
-                    Some((action, _)) if action.name().starts_with("editor::") => {
-                        Play::Editor(action)
-                    }
-                    Some((action, _)) => Play::Workspace(action),
-                    None => Play::Workspace(Box::new(crate::menus::NppCommand { id })),
-                },
+                Some(id) => command_step(id)?,
                 None => return Err(format!("command {value} is not a Notepad++ command")),
             },
             Step::Message { message, .. } | Step::Text { message, .. } => {
@@ -221,6 +212,146 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
         });
     }
     Ok(out)
+}
+
+/// Zed-performed recordable commands whose action has done its effect when it returns: editor
+/// actions on the active view and pane actions, each handler read at the pinned tag (for example
+/// `pane.rs` `activate_item`, `workspace.rs:6075-6124` without a clone, `editor/src/selection.rs`
+/// `find_next_match`, `editor/src/items.rs:924-936`).
+const IMMEDIATE: &[&str] = &[
+    "IDM_EDIT_UNDO",
+    "IDM_EDIT_REDO",
+    "IDM_EDIT_DELETE",
+    "IDM_EDIT_SELECTALL",
+    "IDM_EDIT_TOGGLEREADONLY",
+    "IDM_EDIT_FULLPATHTOCLIP",
+    "IDM_EDIT_FILENAMETOCLIP",
+    "IDM_EDIT_MULTISELECTNEXT",
+    "IDM_EDIT_MULTISELECTUNDO",
+    "IDM_EDIT_MULTISELECTSSKIP",
+    "IDM_SEARCH_VOLATILE_FINDNEXT",
+    "IDM_SEARCH_VOLATILE_FINDPREV",
+    "IDM_SEARCH_GOTOMATCHINGBRACE",
+    "IDM_SEARCH_SELECTMATCHINGBRACES",
+    "IDM_SEARCH_TOGGLE_BOOKMARK",
+    "IDM_SEARCH_NEXT_BOOKMARK",
+    "IDM_SEARCH_PREV_BOOKMARK",
+    "IDM_VIEW_WRAP",
+    "IDM_VIEW_FOLD_CURRENT",
+    "IDM_VIEW_UNFOLD_CURRENT",
+    "IDM_VIEW_FOLDALL",
+    "IDM_VIEW_UNFOLDALL",
+    "IDM_VIEW_FOLD_1",
+    "IDM_VIEW_FOLD_2",
+    "IDM_VIEW_FOLD_3",
+    "IDM_VIEW_FOLD_4",
+    "IDM_VIEW_FOLD_5",
+    "IDM_VIEW_FOLD_6",
+    "IDM_VIEW_FOLD_7",
+    "IDM_VIEW_FOLD_8",
+    "IDM_VIEW_GOTO_ANOTHER_VIEW",
+    "IDM_VIEW_TAB1",
+    "IDM_VIEW_TAB2",
+    "IDM_VIEW_TAB3",
+    "IDM_VIEW_TAB4",
+    "IDM_VIEW_TAB5",
+    "IDM_VIEW_TAB6",
+    "IDM_VIEW_TAB7",
+    "IDM_VIEW_TAB8",
+    "IDM_VIEW_TAB9",
+    "IDM_VIEW_TAB_NEXT",
+    "IDM_VIEW_TAB_PREV",
+    "IDM_VIEW_TAB_MOVEFORWARD",
+    "IDM_VIEW_TAB_MOVEBACKWARD",
+];
+
+/// Zed-performed recordable commands that leave work in a task Zed does not return, and why.
+/// Playback refuses a macro holding one.
+const DETACHED: &[(&str, &str)] = &[
+    ("IDM_FILE_CLOSEALL", CLOSES_IN_A_TASK),
+    ("IDM_FILE_CLOSEALL_BUT_CURRENT", CLOSES_IN_A_TASK),
+    ("IDM_FILE_CLOSEALL_BUT_PINNED", CLOSES_IN_A_TASK),
+    ("IDM_FILE_CLOSEALL_TOLEFT", CLOSES_IN_A_TASK),
+    ("IDM_FILE_CLOSEALL_TORIGHT", CLOSES_IN_A_TASK),
+    ("IDM_FILE_CLOSEALL_UNCHANGED", CLOSES_IN_A_TASK),
+    ("IDM_SEARCH_FINDNEXT", SEARCHES_IN_A_TASK),
+    ("IDM_SEARCH_FINDPREV", SEARCHES_IN_A_TASK),
+];
+const CLOSES_IN_A_TASK: &str =
+    "closes documents in a task Zed does not return, so playback cannot wait for it";
+const SEARCHES_IN_A_TASK: &str = "Zed's search bar updates its matches in a task it does not return, so playback cannot wait \
+     for it";
+
+/// A recorded command as a playback step, or why the macro is refused. Each step's effect is
+/// done before the next step runs: a command Zed performs is immediate, awaited through a Zed
+/// call that returns its task, or refused; a command Tessera performs returns its completion
+/// (`commands::Done`).
+fn command_step(id: CommandId) -> Result<crate::playback::Step, String> {
+    use crate::playback::Step as Play;
+    Ok(match id.name {
+        "IDM_FILE_SAVE" => Play::save(),
+        "IDM_FILE_CLOSE" => Play::close(),
+        "IDM_FILE_NEW" => Play::new_document(),
+        "IDM_FILE_SAVEALL" => Play::Command(Box::new(crate::menus::saving_all)),
+        "IDM_VIEW_CLONE_TO_ANOTHER_VIEW" => Play::Command(Box::new(clone_to_other_view)),
+        name if let Some((_, reason)) = DETACHED.iter().find(|(n, _)| *n == name) => {
+            return Err(format!("{name} {reason}"));
+        }
+        name if IMMEDIATE.contains(&name) => {
+            let (action, _) = crate::menus::zed_action(name)
+                .ok_or_else(|| format!("{name}: no Zed action performs it"))?;
+            if action.name().starts_with("editor::") {
+                Play::Editor(action)
+            } else {
+                Play::Workspace(action)
+            }
+        }
+        name if !crate::menus::zed_performs(name) && crate::menus::performs_own(name) => {
+            Play::Command(Box::new(move |workspace, window, cx| {
+                crate::menus::perform_own(workspace, id, window, cx)
+            }))
+        }
+        name if crate::menus::zed_performs(name) => {
+            return Err(format!("{name}: playback does not know when it is done"));
+        }
+        name => return Err(format!("{name}: Tessera does not perform it yet")),
+    })
+}
+
+/// View › Clone to Other View, as Zed's `MoveItemToPaneInDirection` with `clone` does
+/// (`workspace/src/workspace.rs:6075-6124`), done once the clone is in the other view: Zed's own
+/// handler adds it in a detached task (12597-12620).
+fn clone_to_other_view(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let source = workspace.active_pane().clone();
+    let Some(item) = source.read(cx).active_item() else {
+        return super::done();
+    };
+    if !item.can_split(cx) {
+        return super::done();
+    }
+    let Some(destination) = workspace.find_pane_in_direction(workspace::SplitDirection::Right, cx)
+    else {
+        let split = workspace.split_and_clone(source, workspace::SplitDirection::Right, window, cx);
+        return cx.spawn(async move |_, _| {
+            split.await;
+            Ok(())
+        });
+    };
+    let clone = item.clone_on_split(workspace.database_id(), window, cx);
+    let destination = destination.downgrade();
+    cx.spawn_in(window, async move |_, cx| {
+        let Some(clone) = clone.await else {
+            return Ok(());
+        };
+        destination.update_in(cx, |pane, window, cx| {
+            let at = pane.items_len();
+            pane.add_item(clone, true, true, Some(at), window, cx)
+        })
+    })
 }
 
 fn command_id(value: u32) -> Option<CommandId> {
@@ -1628,5 +1759,185 @@ mod tests {
         cx.dispatch_action(editor::actions::Undo);
         cx.run_until_parked();
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "ab cd");
+    }
+
+    /// A window on one real file holding `text`, its editor active and focused.
+    async fn file_window(
+        text: &str,
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Editor>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().join("a.txt");
+        std::fs::write(&path, text).expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut editor = None;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            editor = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx));
+            if editor.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let editor = editor.expect("the file's editor");
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+        (folder, path, window, workspace, editor)
+    }
+
+    /// Clone to Other View, Next Tab, then text (Codex m5i): the clone is made in a task
+    /// (`workspace/src/workspace.rs:12597-12620`), and playback waits for it, so Next Tab runs in
+    /// the other view, whose one tab is the clone, and the text goes to the cloned document.
+    #[gpui::test]
+    async fn clone_then_next_tab_then_text_stays_in_the_clone(cx: &mut TestAppContext) {
+        let (window, workspace, first) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_FILE_NEW", cx);
+        let second = workspace
+            .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
+            .expect("the new editor");
+        perform("IDM_VIEW_TAB_PREV", cx);
+        let active = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx));
+        assert_eq!(active, Some(first.clone()), "the first document is active");
+        play(
+            vec![
+                Step::Command(command("IDM_VIEW_CLONE_TO_ANOTHER_VIEW").value),
+                Step::Command(command("IDM_VIEW_TAB_NEXT").value),
+                typed("x"),
+            ],
+            cx,
+        );
+        let panes = workspace.read_with(cx, |w, _| w.panes().len());
+        assert_eq!(panes, 2, "the clone opened a second view");
+        let active = workspace
+            .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
+            .expect("an active editor");
+        assert_ne!(active, first, "the clone's view is active");
+        assert_eq!(second.read_with(cx, |e, cx| e.text(cx)), "");
+        assert_eq!(first.read_with(cx, |e, cx| e.text(cx)), "xone");
+    }
+
+    /// Reload of an edited document asks first (NppIO.cpp:588), and playback waits for the
+    /// answer and the reload: the text after it goes into the reloaded document.
+    #[gpui::test]
+    async fn dirty_reload_then_text_keeps_the_text(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _workspace, editor) = file_window("disk", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_input("e");
+        assert!(
+            editor.read_with(cx, |e, cx| e.buffer().read(cx).is_dirty(cx)),
+            "the document is edited"
+        );
+        play(
+            vec![Step::Command(command("IDM_FILE_RELOAD").value), typed("x")],
+            cx,
+        );
+        assert!(cx.has_pending_prompt(), "Reload asks");
+        assert_eq!(
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            "edisk",
+            "nothing ran yet"
+        );
+        cx.simulate_prompt_answer("Yes");
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = editor.read_with(cx, |e, cx| e.text(cx));
+        assert_eq!(
+            text.replace('x', ""),
+            "disk",
+            "the edit is gone and the text kept: {text}"
+        );
+        // One Undo reverts the text after the reload, which Notepad++'s reload left as the only
+        // undo step: it loads the file with undo collection off and empties the undo buffer
+        // (`ScintillaComponent/Buffer.cpp:1088`, 2118, 2217).
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "disk");
+    }
+
+    /// Save All, then text (Codex m5i): playback waits for the saves, so the file holds the
+    /// document as it was at Save All, and the text after it is an unsaved edit.
+    #[gpui::test]
+    async fn save_all_then_text_saves_only_what_came_before(cx: &mut TestAppContext) {
+        let (_folder, path, window, _workspace, editor) = file_window("disk", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_input("e");
+        play(
+            vec![Step::Command(command("IDM_FILE_SAVEALL").value), typed("x")],
+            cx,
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "edisk");
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "exdisk");
+        assert!(editor.read_with(cx, |e, cx| e.buffer().read(cx).is_dirty(cx)));
+    }
+
+    /// The completion contract (MACRO-PLAY-1): every recordable command is classified. A Zed
+    /// action is immediate (`IMMEDIATE`), awaited through a Zed call that returns its task, or
+    /// refused (`DETACHED`); none is left to a default. Tessera's own commands return their
+    /// completion. The refused list is pinned here.
+    #[test]
+    fn every_recordable_command_is_awaited_or_refused() {
+        let mut detached = Vec::new();
+        let mut unperformed = 0;
+        for id in npp_core::shortcuts::RECORDABLE_COMMANDS {
+            let Err(reason) = super::command_step(*id) else {
+                continue;
+            };
+            assert!(
+                !reason.contains("does not know when it is done"),
+                "{reason}: a Zed-performed command with no class"
+            );
+            if reason.contains("does not perform it yet") {
+                assert!(!crate::menus::zed_performs(id.name));
+                assert!(!crate::menus::performs_own(id.name));
+                unperformed += 1;
+            } else {
+                detached.push(id.name);
+            }
+        }
+        assert_eq!(
+            detached,
+            [
+                "IDM_FILE_CLOSEALL",
+                "IDM_FILE_CLOSEALL_BUT_CURRENT",
+                "IDM_FILE_CLOSEALL_BUT_PINNED",
+                "IDM_FILE_CLOSEALL_TOLEFT",
+                "IDM_FILE_CLOSEALL_TORIGHT",
+                "IDM_FILE_CLOSEALL_UNCHANGED",
+                "IDM_SEARCH_FINDNEXT",
+                "IDM_SEARCH_FINDPREV",
+            ]
+        );
+        assert_eq!(unperformed, 55, "commands Tessera does not perform yet");
+        for name in super::IMMEDIATE {
+            assert!(crate::menus::zed_performs(name), "{name}");
+            assert!(
+                npp_core::shortcuts::RECORDABLE_COMMANDS
+                    .iter()
+                    .any(|id| id.name == *name),
+                "{name} is not recordable"
+            );
+        }
     }
 }

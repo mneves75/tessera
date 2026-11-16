@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use editor::Editor;
-use gpui::{App, ClipboardItem, Context, Entity, TaskExt as _, Window};
+use gpui::{App, ClipboardItem, Context, Entity, Window};
 use language::{Buffer, Point};
 use project::Project;
 use search::{BufferSearchBar, SearchOptions};
@@ -34,20 +34,21 @@ pub(crate) fn run(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> super::Done {
     match name {
         "IDM_SEARCH_SETANDFINDNEXT" => select_and_find(Direction::Next, workspace, window, cx),
         "IDM_SEARCH_SETANDFINDPREV" => select_and_find(Direction::Prev, workspace, window, cx),
         _ => {
             let project = workspace.project().clone();
             let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
-                return;
+                return super::done();
             };
             let editable = !editor.read(cx).read_only(cx);
             let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
-                return;
+                return super::done();
             };
             bookmark_command(name, &project, &buffer, editable, cx);
+            super::done()
         }
     }
 }
@@ -55,13 +56,14 @@ pub(crate) fn run(
 /// NppCommands.cpp:1636: the selection, or the word at the caret (`setSearchText`,
 /// FindReplaceDlg.cpp:5701), becomes the search text, and the next or previous match is
 /// selected with the current Find options as a Normal search (no regular expression). The search
-/// bar takes the text but stays as it is, as Notepad++'s Find dialog stays hidden.
+/// bar takes the text but stays as it is, as Notepad++'s Find dialog stays hidden. Done once the
+/// match is selected.
 fn select_and_find(
     direction: Direction,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> super::Done {
     let Some(bar) = workspace
         .active_pane()
         .read(cx)
@@ -69,7 +71,7 @@ fn select_and_find(
         .read(cx)
         .item_of_type::<BufferSearchBar>()
     else {
-        return;
+        return super::done();
     };
     let searched = bar.update(cx, |bar, cx| {
         let text = bar.query_suggestion(Some(SeedQuerySetting::Always), window, cx)?;
@@ -84,16 +86,16 @@ fn select_and_find(
         }
         Some(bar.search(&text, Some(options), true, window, cx))
     });
-    let Some(searched) = searched else { return };
+    let Some(searched) = searched else {
+        return super::done();
+    };
     let bar = bar.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            searched.await?;
-            bar.update_in(cx, |bar, window, cx| {
-                bar.select_match(direction, 1, window, cx)
-            })
+    window.spawn(cx, async move |cx| {
+        searched.await?;
+        bar.update_in(cx, |bar, window, cx| {
+            bar.select_match(direction, 1, window, cx)
         })
-        .detach_and_log_err(cx);
+    })
 }
 
 /// The bookmarked rows of `buffer`, from Zed's bookmark store.

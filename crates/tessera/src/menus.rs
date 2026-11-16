@@ -9,7 +9,7 @@ use gpui::{
 };
 use language::LineEnding;
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
-use workspace::notifications::DetachAndPromptErr as _;
+use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{
     CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent,
     SplitDirection, Workspace, pane, pane::CloseActiveItem,
@@ -307,7 +307,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
     }
 }
 
-#[cfg(test)]
 pub(crate) fn zed_performs(name: &str) -> bool {
     zed_action(name).is_some()
 }
@@ -513,6 +512,15 @@ pub(crate) fn save_all(
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
+    saving_all(workspace, window, cx).detach();
+}
+
+/// [`save_all`]'s work: done once every document is tried and the refusals' prompt is answered.
+pub(crate) fn saving_all(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) -> crate::commands::Done {
     let project = workspace.project().clone();
     let unsaved: Vec<_> = workspace
         .panes()
@@ -526,33 +534,36 @@ pub(crate) fn save_all(
                 .collect::<Vec<_>>()
         })
         .collect();
-    window
-        .spawn(cx, async move |cx| {
-            // Every document is tried, as Notepad++ saves every tab in turn (NppIO.cpp:1972-1988);
-            // a refusal never stops the documents after it.
-            let mut refused = Vec::new();
-            for (pane, item) in unsaved {
-                // A document shown in two panes is saved once.
-                if cx.update(|_, cx| item.is_dirty(cx))?
-                    && let Err(error) = workspace::Pane::save_item(
-                        project.clone(),
-                        pane,
-                        &*item,
-                        SaveIntent::SaveAll,
-                        cx,
-                    )
-                    .await
-                {
-                    refused.push(format!("{error:#}"));
-                }
+    let saved = window.spawn(cx, async move |cx| {
+        // Every document is tried, as Notepad++ saves every tab in turn (NppIO.cpp:1972-1988);
+        // a refusal never stops the documents after it.
+        let mut refused = Vec::new();
+        for (pane, item) in unsaved {
+            // A document shown in two panes is saved once.
+            if cx.update(|_, cx| item.is_dirty(cx))?
+                && let Err(error) = workspace::Pane::save_item(
+                    project.clone(),
+                    pane,
+                    &*item,
+                    SaveIntent::SaveAll,
+                    cx,
+                )
+                .await
+            {
+                refused.push(format!("{error:#}"));
             }
-            if refused.is_empty() {
-                anyhow::Ok(())
-            } else {
-                Err(anyhow::anyhow!(refused.join("\n\n")))
-            }
-        })
-        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+        }
+        if refused.is_empty() {
+            anyhow::Ok(())
+        } else {
+            Err(anyhow::anyhow!(refused.join("\n\n")))
+        }
+    });
+    let prompted = saved.prompt_err("Failed to save", window, cx, |_, _, _| None);
+    cx.spawn(async move |_, _| {
+        prompted.await;
+        Ok(())
+    })
 }
 
 /// `Notepad_plus::activateDoc` (Notepad_plus.cpp:4424-4439): the active pane's tab at `pos`, when
@@ -578,57 +589,69 @@ fn run(
     cx: &mut gpui::Context<Workspace>,
 ) {
     let record = crate::commands::before_command(id, workspace, window, cx);
-    perform(workspace, id, window, cx);
+    // A Zed-performed command goes to the focused element, as its own key would send it, so
+    // Paste in the search bar pastes there.
+    if let Some((action, _)) = zed_action(id.name) {
+        window.dispatch_action(action, cx);
+    } else {
+        perform_own(workspace, id, window, cx).detach_and_notify_err(
+            workspace.weak_handle(),
+            window,
+            cx,
+        );
+    }
     if record {
         crate::commands::after_command(id, cx);
     }
 }
 
-fn perform(
+/// Whether Tessera's own code performs `name` (no Zed action does).
+pub(crate) fn performs_own(name: &str) -> bool {
+    crate::commands::handles(name)
+        || matches!(name, "IDM_WINDOW_MRU_FIRST" | "IDM_FILE_OPEN")
+        || zed_language(name).is_some()
+        || conversion(name).is_some()
+}
+
+/// Performs a command Tessera's own code performs ([`performs_own`]); the task resolves when its
+/// effect is done (`commands::Done`).
+pub(crate) fn perform_own(
     workspace: &mut Workspace,
     id: CommandId,
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
-) {
-    // A Zed-performed command goes to the focused element, as its own key would send it, so
-    // Paste in the search bar pastes there.
-    if let Some((action, _)) = zed_action(id.name) {
-        window.dispatch_action(action, cx);
-        return;
-    }
-    if crate::commands::run(id.name, workspace, window, cx) {
-        return;
+) -> crate::commands::Done {
+    if let Some(done) = crate::commands::run(id.name, workspace, window, cx) {
+        return done;
     }
     if id.name == "IDM_WINDOW_MRU_FIRST" {
         activate_document(workspace, 0, window, cx);
-        return;
+        return crate::commands::done();
     }
     if id.name == "IDM_FILE_OPEN" {
         open_files(workspace, window, cx);
-        return;
+        return crate::commands::done();
     }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
-        return;
+        return crate::commands::done();
     };
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
-        return;
+        return crate::commands::done();
     };
     if let Some(name) = zed_language(id.name) {
         let languages = workspace.app_state().languages.clone();
         let project = workspace.project().clone();
         let lookup = languages.language_for_name(name);
-        cx.spawn(async move |_, cx| {
+        return cx.spawn(async move |_, cx| {
             let language = lookup.await?;
             project.update(cx, |project, cx| {
                 project.set_language_for_buffer(&buffer, language, cx)
             });
             anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-        return;
+        });
     }
     let Some(conversion) = conversion(id.name) else {
-        return;
+        return crate::commands::done();
     };
     // As Zed's own line-ending selector does: set it, then save. Notepad++ makes the change an
     // unsaved edit instead; that difference is M1's (docs/spec/15-roadmap.md).
@@ -639,12 +662,12 @@ fn perform(
             buffer.set_has_bom(bom);
         }
     });
-    if buffer.read(cx).file().is_some() {
-        workspace
-            .project()
-            .update(cx, |project, cx| project.save_buffer(buffer, cx))
-            .detach_and_log_err(cx);
+    if buffer.read(cx).file().is_none() {
+        return crate::commands::done();
     }
+    workspace
+        .project()
+        .update(cx, |project, cx| project.save_buffer(buffer, cx))
 }
 
 /// File > Open: the chosen files open as tabs in this window, as in Notepad++.

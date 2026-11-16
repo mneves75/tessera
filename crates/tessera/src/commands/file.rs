@@ -3,13 +3,13 @@
 
 use std::path::PathBuf;
 
-use editor::{Editor, actions::ReloadFile};
+use editor::Editor;
 use fs::RemoveOptions;
-use gpui::{Entity, PromptLevel, TaskExt as _, Window};
+use gpui::{Entity, PromptLevel, Window};
 use language::Buffer;
 use project::DirectoryLister;
 use workspace::notifications::DetachAndPromptErr as _;
-use workspace::{SaveIntent, Workspace};
+use workspace::{Item as _, SaveIntent, Workspace};
 
 type Context<'a> = gpui::Context<'a, Workspace>;
 
@@ -23,8 +23,16 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_FILE_DELETE",
 ];
 
-pub(crate) fn run(name: &str, workspace: &mut Workspace, window: &mut Window, cx: &mut Context) {
+pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context,
+) -> super::Done {
     match name {
+        "IDM_FILE_RELOAD" => return reload(workspace, window, cx),
+        "IDM_FILE_SAVECOPYAS" => return save_a_copy_as(workspace, window, cx),
+        "IDM_FILE_DELETE" => return move_to_trash(workspace, window, cx),
         "IDM_FILE_OPEN_DEFAULT_VIEWER" => {
             if let Some(path) = default_viewer_target(workspace, cx) {
                 cx.open_with_system(&path);
@@ -33,11 +41,9 @@ pub(crate) fn run(name: &str, workspace: &mut Workspace, window: &mut Window, cx
         "IDM_FILE_OPEN_CMD" | "IDM_FILE_OPEN_POWERSHELL" => {
             super::run::open_terminal(workspace, cx, &super::run::System)
         }
-        "IDM_FILE_RELOAD" => reload(workspace, window, cx),
-        "IDM_FILE_SAVECOPYAS" => save_a_copy_as(workspace, window, cx),
-        "IDM_FILE_DELETE" => move_to_trash(workspace, window, cx),
         _ => {}
     }
+    super::done()
 }
 
 /// The active editor, its buffer and the file it was read from, when that file exists on disk.
@@ -65,14 +71,14 @@ fn default_viewer_target(workspace: &Workspace, cx: &gpui::App) -> Option<PathBu
 }
 
 /// NppCommands.cpp:362 (`fileReload`, NppIO.cpp:2427; `doReload`, NppIO.cpp:588): a document with
-/// unsaved edits asks first, and only Yes reloads.
-fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) {
+/// unsaved edits asks first, and only Yes reloads. Done once the file is read again.
+fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
     let Some((editor, buffer, _)) = existing_file(workspace, cx) else {
-        return;
+        return super::done();
     };
+    let project = workspace.project().clone();
     if !buffer.read(cx).is_dirty() {
-        editor.update(cx, |editor, cx| editor.reload_file(&ReloadFile, window, cx));
-        return;
+        return editor.update(cx, |editor, cx| editor.reload(project, window, cx));
     }
     let answer = window.prompt(
         PromptLevel::Warning,
@@ -82,16 +88,14 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) {
         cx,
     );
     let editor = editor.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            if answer.await? == 0 {
-                editor.update_in(cx, |editor, window, cx| {
-                    editor.reload_file(&ReloadFile, window, cx)
-                })?;
-            }
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+    window.spawn(cx, async move |cx| {
+        if answer.await? == 0 {
+            editor
+                .update_in(cx, |editor, window, cx| editor.reload(project, window, cx))?
+                .await?;
+        }
+        anyhow::Ok(())
+    })
 }
 
 /// NppCommands.cpp:453 (`fileSaveAs(BUFFER_INVALID, true)`, NppIO.cpp:1994): the document's text,
@@ -99,12 +103,12 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) {
 /// project's file system (Tessera's `safe_save`, by Zed's own `Worktree::write_file`). The
 /// document keeps its path and its unsaved state. A path open in another tab is refused, and that
 /// tab is shown, as Notepad++ does (NppIO.cpp:2076).
-fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) {
+fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
-        return;
+        return super::done();
     };
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
-        return;
+        return super::done();
     };
     let project = workspace.project().clone();
     let lister = DirectoryLister::Local(project.clone(), project.read(cx).fs().clone());
@@ -113,7 +117,7 @@ fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         .file()
         .map(|file| file.file_name(cx).to_string());
     let chosen = workspace.prompt_for_new_path(lister, suggested, window, cx);
-    cx.spawn_in(window, async move |workspace, cx| {
+    let saved = cx.spawn_in(window, async move |workspace, cx| {
         let Some(path) = chosen.await.ok().flatten().into_iter().flatten().next() else {
             return anyhow::Ok(());
         };
@@ -178,16 +182,20 @@ fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         }
         written?;
         Ok(())
+    });
+    let prompted = saved.prompt_err("Failed to save a copy", window, cx, |_, _, _| None);
+    cx.spawn(async move |_, _| {
+        prompted.await;
+        Ok(())
     })
-    .detach_and_prompt_err("Failed to save a copy", window, cx, |_, _, _| None);
 }
 
 /// NppCommands.cpp:399 (`fileDelete`, NppIO.cpp:2346): asks (`doDeleteOrNot`,
 /// Notepad_plus.cpp:2681), moves the file to the Trash (windows-mapping: Recycle Bin), then closes
 /// its tabs in every pane without asking to save them (`doClose`).
-fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) {
+fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
     let Some((_, buffer, path)) = existing_file(workspace, cx) else {
-        return;
+        return super::done();
     };
     let fs = workspace.project().read(cx).fs().clone();
     let question = format!(
@@ -212,7 +220,8 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
             failed.await.ok();
             return Ok(());
         }
-        workspace.update_in(cx, |workspace, window, cx| {
+        let closing = workspace.update_in(cx, |workspace, window, cx| {
+            let mut closing = Vec::new();
             for pane in workspace.panes().to_vec() {
                 let items: Vec<_> = pane
                     .read(cx)
@@ -225,15 +234,18 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                     .map(|item| item.item_id())
                     .collect();
                 for item in items {
-                    pane.update(cx, |pane, cx| {
+                    closing.push(pane.update(cx, |pane, cx| {
                         pane.close_item_by_id(item, SaveIntent::Skip, window, cx)
-                    })
-                    .detach_and_log_err(cx);
+                    }));
                 }
             }
-        })
+            closing
+        })?;
+        for closed in closing {
+            closed.await?;
+        }
+        Ok(())
     })
-    .detach_and_log_err(cx);
 }
 
 #[cfg(test)]
@@ -312,10 +324,9 @@ pub(super) mod tests {
         window
             .update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
-                    assert!(
-                        crate::commands::run(name, workspace, window, cx),
-                        "{name} is not performed"
-                    );
+                    crate::commands::run(name, workspace, window, cx)
+                        .unwrap_or_else(|| panic!("{name} is not performed"))
+                        .detach();
                 })
             })
             .expect("window");

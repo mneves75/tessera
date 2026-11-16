@@ -75,6 +75,27 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
       custom list (`config.xml`) is not read yet.
 
     Tests `word_deletes_match_scintilla` and `word_delete_acts_at_every_caret`.
+- **Type-2 steps play only when playback can tell they are done.** Notepad++ sends each command
+  to its window procedure, which returns once the command is done, its dialogs answered
+  (`shortcut.cpp:1062-1065`), so the next step sees the command's effect. Every recordable
+  command is classified (`commands::macros::command_step`; pinned by
+  `every_recordable_command_is_awaited_or_refused`):
+  - Tessera's own commands return a task that resolves when the effect is done, prompts
+    answered included (`commands::Done`): Reload waits for its question and the reload
+    (`dirty_reload_then_text_keeps_the_text`), Set and Find for the match.
+  - Save, Close, New, Save All and Clone to Other View run through calls that return their
+    tasks. The menu's Save All (`menus::save_all`) and Zed's Clone action
+    (`workspace/src/workspace.rs:12597-12620`) detach theirs, so the steps after them would save
+    later edits or act on the old view (`clone_then_next_tab_then_text_stays_in_the_clone`,
+    `save_all_then_text_saves_only_what_came_before`).
+  - The other Zed actions are immediate: their handlers finish before they return
+    (`commands::macros::IMMEDIATE`).
+  - Refused, and named in the refusal: Close All and the other `IDM_FILE_CLOSEALL*` commands,
+    which close documents in a task Zed does not return; Find Next and Find Previous, whose
+    search bar updates its matches in a task it does not return; and the 55 recordable commands
+    Tessera does not perform yet. Awaiting Close All was considered and not taken: Zed's close
+    of many items runs in its pane's detached task, and refusing it keeps the steps after it
+    from editing a document that is closing (`open_and_close_all_refuse_the_macro`).
 - Type-3 steps are kept and written back; until the Find dialog's saved commands exist (M3), a
   macro with one is refused by name.
 
@@ -199,10 +220,7 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
 - **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
   only the `none` messages above stay refused: Tab and Backtab. A recording
   holding one is refused whole. The list is pinned by
-  `unplayable_recorded_messages_are_listed`. A recorded Close All, Close All But Current and the
-  other `IDM_FILE_CLOSEALL*` commands are refused too: they close documents in a detached task
-  playback cannot await, so the steps after them could edit a document that is closing
-  (`open_and_close_all_refuse_the_macro`).
+  `unplayable_recorded_messages_are_listed`. Recorded commands are refused as MACRO-STEP-1 lists.
 - A refused macro shows a prompt that names the step and the reason; no step runs.
 - **Undo and Redo in a macro.** Notepad++ records them as type-2 steps (`NppCommands.cpp:4432-4433`)
   and plays them inside the macro's undo group. There, Scintilla's Undo reverts what the group

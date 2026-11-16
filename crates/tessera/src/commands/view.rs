@@ -34,8 +34,18 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_VIEW_UNFOLD_7",
     "IDM_VIEW_UNFOLD_8",
 ];
-
+/// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    perform(name, workspace, window, cx);
+    super::done()
+}
+
+fn perform(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,

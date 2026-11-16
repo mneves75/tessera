@@ -41,8 +41,18 @@ struct Tab {
     length: usize,
     modified: SystemTime,
 }
-
+/// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    perform(name, workspace, window, cx);
+    super::done()
+}
+
+fn perform(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,

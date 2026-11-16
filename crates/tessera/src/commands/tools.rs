@@ -13,8 +13,18 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD",
     "IDM_TOOL_SHA512_GENERATEINTOCLIPBOARD",
 ];
-
+/// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    perform(name, workspace, window, cx);
+    super::done()
+}
+
+fn perform(
     name: &str,
     workspace: &mut Workspace,
     _window: &mut Window,

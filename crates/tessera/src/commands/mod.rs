@@ -17,7 +17,17 @@ mod tools;
 mod view;
 mod window;
 
-type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>);
+/// A command's completion. For a recordable command the task resolves when its effect is done,
+/// prompts answered included, and macro playback waits for it (MACRO-STEP-1); the menu path
+/// detaches it.
+pub(crate) type Done = gpui::Task<anyhow::Result<()>>;
+
+/// The completion of a command done when it returns.
+pub(crate) fn done() -> Done {
+    gpui::Task::ready(Ok(()))
+}
+
+type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;
 
 const MODULES: &[(&[&str], Run)] = &[
     (edit::COMMANDS, edit::run),
@@ -63,18 +73,15 @@ pub(crate) fn handles(name: &str) -> bool {
     MODULES.iter().any(|(names, _)| names.contains(&name))
 }
 
-/// Runs `name` when a module performs it; returns whether one did.
+/// Runs `name` when a module performs it, returning its completion.
 pub(crate) fn run(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> bool {
-    let Some((_, run)) = MODULES.iter().find(|(names, _)| names.contains(&name)) else {
-        return false;
-    };
-    run(name, workspace, window, cx);
-    true
+) -> Option<Done> {
+    let (_, run) = MODULES.iter().find(|(names, _)| names.contains(&name))?;
+    Some(run(name, workspace, window, cx))
 }
 
 #[cfg(test)]

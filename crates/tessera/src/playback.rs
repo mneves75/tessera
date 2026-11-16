@@ -8,10 +8,10 @@
 //!   (`gpui/src/window.rs:637-644`), so after a step that may change the active editor a frame is
 //!   drawn first; without it the step is dropped (`seams.rs`,
 //!   `dispatch_after_a_tab_switch_misses_the_new_editor`).
-//! - **File commands are awaited.** The `Save` action detaches its task
-//!   (`workspace/src/workspace.rs:8299-8306`), so a Close right after it asks about unsaved edits
-//!   (`save_then_close_does_not_prompt`). Playback runs `save_active_item` and
-//!   `close_active_item` and waits for each task.
+//! - **Commands are awaited.** A command step returns a task that resolves when its effect is
+//!   done, and the steps after it wait for it. Zed's actions detach theirs: the `Save` action's
+//!   (`workspace/src/workspace.rs:8299-8306`) would let a Close right after it ask about unsaved
+//!   edits (`save_then_close_does_not_prompt`).
 //! - **One undo step per document, isolated.** Each document's transaction opens at its first
 //!   step and closes when the macro ends (`NppCommands.cpp:104-123`, 128-150), and both
 //!   boundaries are finalized so Zed's 300 ms grouping (`text/src/text.rs:225-230`, 288-295) joins
@@ -23,11 +23,18 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use editor::{Editor, MultiBuffer};
-use gpui::{Action, App, AsyncWindowContext, Entity, EntityId, Focusable as _, WeakEntity, Window};
+use gpui::{
+    Action, App, AsyncWindowContext, Context, Entity, EntityId, Focusable as _, Task, WeakEntity,
+    Window,
+};
 use workspace::{SaveIntent, Workspace, pane::CloseActiveItem};
 
 /// An edit Tessera performs on a pane editor with its own model.
 pub(crate) type ModelEdit = dyn Fn(&Entity<Editor>, &mut Window, &mut App) -> Result<()>;
+
+/// A command run on the workspace; its task resolves when the command's effect is done.
+pub(crate) type Command =
+    dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Task<Result<()>>;
 
 pub(crate) enum Step {
     /// An editor action, run on the active pane editor.
@@ -40,13 +47,45 @@ pub(crate) enum Step {
     Model(Box<ModelEdit>),
     /// A pane or workspace action that takes effect at once, such as Next Tab.
     Workspace(Box<dyn Action>),
-    /// File › Save of the active document, awaited.
-    Save,
-    /// File › Close of the active document, awaited.
-    Close,
-    /// File › New, awaited: Zed adds the new editor asynchronously
-    /// (`editor/src/editor.rs:3017-3035`).
-    New,
+    /// A command whose task resolves when its effect is done, prompts answered included; the
+    /// steps after it wait for it.
+    Command(Box<Command>),
+}
+
+impl Step {
+    /// File › Save of the active document.
+    pub(crate) fn save() -> Self {
+        Step::Command(Box::new(|workspace, window, cx| {
+            workspace.save_active_item(SaveIntent::Save, window, cx)
+        }))
+    }
+
+    /// File › Close of the active document.
+    pub(crate) fn close() -> Self {
+        Step::Command(Box::new(|workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_active_item(
+                    &CloseActiveItem {
+                        save_intent: None,
+                        close_pinned: false,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        }))
+    }
+
+    /// File › New: Zed adds the new editor asynchronously (`editor/src/editor.rs:3017-3035`).
+    pub(crate) fn new_document() -> Self {
+        Step::Command(Box::new(|workspace, window, cx| {
+            let created = Editor::new_in_workspace(workspace, window, cx);
+            cx.spawn(async move |_, _| {
+                created.await?;
+                Ok(())
+            })
+        }))
+    }
 }
 
 /// Runs `steps` in order. On an error the steps after it are skipped; the documents' undo steps
@@ -222,7 +261,7 @@ async fn run(
                         return Ok(true);
                     }
                     // `next_if` let only the kinds above through.
-                    Step::Save | Step::Close | Step::New => {}
+                    Step::Command(_) => {}
                 }
             }
             Ok(false)
@@ -230,44 +269,17 @@ async fn run(
         if yielded {
             continue;
         }
-        let task = match steps.next() {
+        match steps.next() {
             None => return Ok(()),
-            Some(Step::Save) => cx.update(|window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.save_active_item(SaveIntent::Save, window, cx)
-                })
-            })??,
-            Some(Step::Close) => cx.update(|window, cx| -> Result<_> {
-                let pane =
-                    workspace.read_with(cx, |workspace, _| workspace.active_pane().clone())?;
-                Ok(pane.update(cx, |pane, cx| {
-                    pane.close_active_item(
-                        &CloseActiveItem {
-                            save_intent: None,
-                            close_pinned: false,
-                        },
-                        window,
-                        cx,
-                    )
-                }))
-            })??,
-            Some(Step::New) => {
-                let task = cx.update(|window, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        Editor::new_in_workspace(workspace, window, cx)
-                    })
-                })??;
-                task.await?;
+            Some(Step::Command(command)) => {
+                let done = workspace
+                    .update_in(cx, |workspace, window, cx| command(workspace, window, cx))?;
+                done.await?;
                 drawn_for = None;
-                continue;
             }
             // The loop above ran every editor and workspace step.
-            Some(Step::Editor(_) | Step::FromCaret(_) | Step::Model(_) | Step::Workspace(_)) => {
-                continue;
-            }
-        };
-        task.await?;
-        drawn_for = None;
+            Some(_) => {}
+        }
     }
 }
 
@@ -412,7 +424,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        run(vec![input("x"), Step::Save, Step::Close], &workspace, cx).expect("plays");
+        run(
+            vec![input("x"), Step::save(), Step::close()],
+            &workspace,
+            cx,
+        )
+        .expect("plays");
         assert_eq!(cx.pending_prompt(), None, "no question about saving");
         let open = workspace.read_with(cx, |workspace, cx| workspace.items(cx).count());
         assert_eq!(open, 0, "the document closed");
@@ -541,7 +558,7 @@ mod tests {
         let weak = workspace.downgrade();
         let task = cx.update(|window, cx| {
             window.spawn(cx, async move |cx| {
-                play(vec![input("a"), Step::Save], weak, cx).await
+                play(vec![input("a"), Step::save()], weak, cx).await
             })
         });
         cx.run_until_parked();

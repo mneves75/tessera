@@ -38,8 +38,18 @@ fn url(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// Performs `name`; every command here is done when it returns.
+pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    perform(name, workspace, window, cx);
+    super::done()
+}
 
-pub(crate) fn run(name: &str, _: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+fn perform(name: &str, _: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     match name {
         // NppCommands.cpp:3735-3742: the Debug Info dialog (Notepad_plus.rc:1425-1434).
         "IDM_DEBUGINFO" => debug_info(window, cx),
@@ -122,7 +132,9 @@ mod tests {
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         let send = |name: &str, cx: &mut gpui::VisualTestContext| {
             workspace.update_in(cx, |workspace, window, cx| {
-                assert!(crate::commands::run(name, workspace, window, cx), "{name}");
+                crate::commands::run(name, workspace, window, cx)
+                    .expect(name)
+                    .detach();
             });
             cx.run_until_parked();
         };
@@ -170,7 +182,9 @@ mod tests {
             window
                 .update(cx, |_, window, cx| {
                     workspace.update(cx, |workspace, cx| {
-                        assert!(crate::commands::run(name, workspace, window, cx));
+                        crate::commands::run(name, workspace, window, cx)
+                            .expect(name)
+                            .detach();
                     })
                 })
                 .expect("window");
