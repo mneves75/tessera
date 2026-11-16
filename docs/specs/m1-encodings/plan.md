@@ -1,0 +1,111 @@
+# M1 plan: encodings and line endings
+
+Written by the planner seat (Fable 5.2) on 2026-11-16, read-only against Zed v1.28.1 (`e8bc16a`).
+Verdict: **experiment first** — ticket 1 runs the four seams this design reads but has not run,
+before anything depends on them. Normative behavior: [05-encodings.md](../../spec/05-encodings.md).
+
+## Objective and acceptance
+
+Notepad++ parity for load, save, reload and conversions. Done when the 16 E2 fixtures (tracked
+under `crates/npp_core/tests/fixtures/e2/`) save byte-exact through Zed's real loader, each of the
+46 code pages round-trips, malformed and 200 MB input pass, `./init.sh --app` is green, and each
+flow is checked live.
+
+## Spine
+
+Zed's rope stays UTF-8 with LF only (`text/src/text.rs:1947` normalizes every edit, so no loader
+patch can keep a CR). Notepad++'s identity of a document (UniMode, code page, EOL mode, per-break
+exceptions) lives in a Tessera registry per buffer. `npp_core` owns the pure
+`bytes -> (text, format)` and `(text, format) -> bytes`; `TesseraFs` calls them at its doors.
+Zed's `buffer.encoding` is always UTF-8.
+
+Zed citations are under `~/.cargo/git/checkouts/zed-a70e2ad075855582/e8bc16a/crates/<crate>/src/`.
+
+## Decisions
+
+Every chosen approach vendors 0 lines of Zed; its upgrade risk is a seam moving at a weekly bump,
+caught by ticket 1's probes, which stay as bump canaries.
+
+| Gap | Chosen | Strongest rejected |
+|---|---|---|
+| Detection bypass, NUL, binary | `open_sync` returns `EF BB BF` + the decoded UTF-8. `for_bom` (`file_content.rs:46`) skips the binary and UTF-16 gate (`worktree.rs:7284-7288`), the ESC bail (`7371`) and chardetng; reload passes the same gate (`buffer.rs:1711`). `has_bom` stays true, so saves arrive BOM-tagged through `fs.write` (`worktree.rs:1881`); a tagged write without a claim is refused. Two transient copies per save. NUL shows as a control picture (`invisibles.rs:51`). | Vendored `file_content` (1,072 lines): streaming saves, but saves lose the tag, so an unclaimed save cannot be refused. Fallback. |
+| CR-only, lone CR, mixed | EOL mode = first break (ENC-EOL-1). Breaks that differ from the majority ending are held as anchors. The registry keeps the last 8 text snapshots; a save matches its text to one or is refused, never guessed. CRLF added by Zed (`.editorconfig`, `buffer_store.rs:1924-1943`) is collapsed first. | `LineEnding::Mac` in vendored `text`: matched in 18 crates; text + language + worktree + project is 175,327 lines, with no per-line state gained. |
+| Code pages | Own tables. encoding_rs has no DOS pages, 28591 or 28599 (WHATWG folds them into 1252/1254), and writes unmappables as `&#N;` (`encoding_rs lib.rs:452`), not best fit plus default (ENC-CP-1). | encoding_rs where it overlaps: two engines, two behaviors. |
+| Save identity | Load binds path to document. Save As: `use_system_path_prompts` off; Tessera's new-path and open-path callbacks (`workspace.rs:3439`, `3481`, `3528-3534`) show the native panel and claim the chosen path for the item `pane.rs:2478` just activated. | Vendored `project` (123,819 lines) passing the buffer at `buffer_store.rs:402`. |
+| Conversions dirty | Dirty is structural (`text.rs:2841-2856`); `set_line_ending`/`set_encoding` never dirty. A marker transaction replaces one non-break character with itself. EOL conversions follow undo and redo; encoding conversions forget the transaction and empty undo (ENC-MENU-1). ENC-EX-6: an empty or all-break document cannot be dirtied; explicit Save still writes (`pane.rs:2309`). | Vendored `language` (28,571 lines) with a flag in `is_dirty`. Fallback if ticket 1 fails. |
+| "new N" | Lowest free number (`Buffer.cpp:1747`), pure. `MultiBuffer::set_title` (`multi_buffer.rs:2257`) outranks the file name (`2199`) and cannot be cleared, so Tessera re-sets it on `FileHandleChanged`. | A fake `language::File`: `can_save` would skip Save As. |
+| Read-only | `Buffer::set_capability` (`buffer.rs:1645`); unwritable files already open read-only (`buffer_store.rs:706`). | Editor-level `set_read_only`: per view, not per document. |
+
+Rules that follow:
+
+- **Read doors.** `open_sync` serves only text reads (`worktree.rs:7278`, `project_search.rs:838`)
+  and always decodes. `load_bytes` also serves images (`worktree.rs:1673`, `image_store.rs:203`):
+  it decodes only a path with a live claim, with that code page (ENC-RELOAD-1).
+- **Adoption.** `Reloaded` is emitted on both branches (`buffer.rs:1756`, `1767`), so a format is
+  adopted only when the buffer text equals the decoded text.
+- **Zed's selectors go.** `encoding_selector` and `line_ending_selector` are removed from
+  `crates/tessera/src/main.rs`; Tessera's status items replace them.
+
+## Sourcing (no new third-party crate)
+
+- **uchardet**: Notepad++'s copy from `archive/swift/Sources/NppCore/upstream/uchardet`, compiled
+  by `cc` (1.4.3, already locked) in a new `crates/uchardet`. Needs ADR 0014 (ADR 0011 admits C++
+  only by ADR). Rejected: a Rust port (~6,900 lines to re-verify); `chardetng` (locked, different
+  answers).
+- **Tables**: `tools/gen_codepages.py [--check]`, ported from
+  `archive/swift/tools/gen-codepages.swift` with the same pinned sources and SHA-256s, emitting one
+  binary table for `include_bytes!`.
+- **Utf8_16, EncodingMapper, WcharMbcs, IsTextUnicode**: Rust ports in `npp_core`, with the
+  archived tests ported.
+
+## Tickets
+
+`T` = `rustup run 1.98.1 cargo test`. Each named test fails before its change. Tickets 2–4 are pure
+and run beside ticket 1; tickets 5–9 wait for it.
+
+1. **Seam probes** (`crates/tessera/src/seams.rs`, kept as bump canaries); a failing probe selects
+   its fallback before ticket 5. `T -p tessera seams`: `bom_tagged_text_bypasses_detection` (NUL,
+   ESC, a PNG header; open and reload), `noop_replace_dirties_undo_cleans`,
+   `path_prompts_reach_tessera`, `set_title_names_the_tab`.
+2. **Unicode modes and EOL model** (`crates/npp_core/src/doc.rs`, fixtures
+   `crates/npp_core/tests/fixtures/e2/`): `e2_unicode_fixtures_round_trip`,
+   `majority_ending_bounds_exceptions`.
+3. **Code pages** (`crates/npp_core/src/codepage/`, generator): `every_code_page_round_trips`,
+   `tables_match_archive`, `unknown_code_page_is_an_error`; `python3 -I tools/gen_codepages.py --check`.
+4. **Detection** (`crates/uchardet`, ADR 0014, ledger rows): `uchardet_matches_archive_corpus`,
+   `load_order_follows_enc_load_1` (default code page injected, never this Mac's locale),
+   `e2_all_16_round_trip`, the ENC-EX-1 and ENC-EX-5 fixtures, `random_bytes_round_trip_without_panic`.
+5. **Wire load, save, reload, status bar** (`fs.rs`, new `documents.rs`, `main.rs`):
+   `e2_fixtures_byte_exact_through_project`, `mixed_file_keeps_untouched_endings_after_edit`,
+   `save_racing_an_edit_matches_or_refuses`, `reload_keeps_code_page`,
+   `unclaimed_tagged_write_is_refused`, `image_bytes_are_not_transcoded`,
+   `editorconfig_crlf_changes_no_byte`.
+6. **Save As and "new N"**: `save_as_keeps_format_between_identical_twins`,
+   `untitled_reuses_lowest_free_number` (npp_core), `tab_shows_file_name_after_save_as`.
+7. **EOL conversion**: `to_mac_saves_cr_and_dirties`, `undo_restores_ending_and_clean`; replaces
+   `mac_cr_conversion_stays_missing_until_m1`; coverage regenerated.
+8. **Encoding menu** (ENC-MENU-1, 46 character sets, MAC-SAVE-1):
+   `convert_dirties_and_empties_undo`, `character_set_reloads_with_code_page`, `lossy_save_warns`.
+9. **Read-only**: `toggle_blocks_edits_and_restores`, `unwritable_file_opens_read_only`.
+10. **Scale and exit**: a 200 MB fixture byte-exact with peak memory recorded, the fuzz target
+    ported from `archive/swift/tools/fuzz`, `./init.sh --app`, a live pass per flow.
+
+## Red-team (six months on)
+
+1. **A weekly bump moves a seam** (Zed reworks `file_content` or save routing): every document
+   misdetected or every save refused. Experiment: run ticket 1's probes against `v1.29.1-pre`.
+2. **Registry and buffer drift** (a save flow skipping the prompt callback, edits racing a save of
+   a mixed file): a spurious "Failed to save" — the refusal is what prevents silent normalization.
+   Experiment: random edit/undo/save interleavings against a pure model in ticket 5.
+3. **Tables exact against themselves, wrong against Notepad++** (first real cp932 or best-fit
+   save): silent byte changes. Experiment: a Windows oracle dump; none exists, so ENC-CP-1 rows
+   stay reported unverified.
+
+## Decisions taken (main session, 2026-11-16)
+
+- Undoable conversions: chapter 05 wins. Only EOL conversion is undoable; Convert to an encoding
+  empties undo (ENC-MENU-1). The roadmap's M1 line is corrected to say so.
+- Fixture 09 (`61 00 62 0A`): assert bytes only; the ported statistics test decides its mode.
+- No Windows oracle: M1 exits with those ENC-CP-1 rows reported unverified.
+- ENC-EX-6 accepted and documented in chapter 05.
+- Save memory at 200 MB: measured in ticket 10; the `file_content` fallback only on evidence.
