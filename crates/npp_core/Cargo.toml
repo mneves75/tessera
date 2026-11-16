@@ -14,4 +14,5 @@ npp_regex = { path = "../npp_regex" }
 uchardet = { path = "../uchardet" }
 
 [dev-dependencies]
+libc.workspace = true
 serde_json.workspace = true
