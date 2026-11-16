@@ -67,7 +67,7 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   number is the Scintilla keyword-set number, and only the slots a language's wrapper names are
   sent. The C family, Objective-C, Tcl, TypeScript, JSON and the HTML/XML/PHP/ASP family use their
   own functions (`:971–1507`), which send slots to different set numbers and add embedded
-  languages; the extract keeps them as written.
+  languages; `npp_core::lexer_setup` ports each of them as written.
 - STYLE-LEX-4. The words sent for a set are the style's own keywords, a space, then the
   language's list for that slot (`concatToBuildKeywordList`, `:3614–3621`).
 - STYLE-LEX-5. Substyles: `SCI_ALLOCATESUBSTYLES` on the base style, then one
@@ -75,17 +75,35 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   `:1508–1522`).
 - STYLE-LEX-6. The generic path ends by setting the lexer properties `fold=1`, `fold.compact=0`
   and `fold.comment=1` (`:1582–1584`); language wrappers add their own.
+- STYLE-LEX-7. The setup, per language (`npp_core::lexer_setup::define_doc_type`, M4 ticket 2), is
+  the ordered list of what `defineDocType` sends: styles, `SCI_STYLECLEARALL`, the lexer name,
+  keyword sets, properties, substyle sets, `SCI_STYLESETEOLFILLED`, `SCI_STYLESETVISIBLE` and
+  `SCI_SETWORDCHARS`, from the switch at `:1837–2150`. Specifics:
+  - `L_ASCII` (`:1888–1922`) creates no lexer; `L_TEXT`, `searchResult` and every type without a
+    case create `null` (`:2143–2149`; the search panel sets its own, `ScintillaEditView.h:1107–1116`).
+  - `getWordList` (`Parameters.h:1445–1450`) is null only for a language `langs.xml` lacks; the
+    C family's doxygen set 2 is `getWordList(L_CPP, type2)`, sent only when not null, except by
+    `setObjCLexer`, which sends it anyway (`:1437–1470`).
+  - ASP's keywords are VB's list (`setEmbeddedAspLexer`, `:1081–1094`); `json5` uses `json`'s styles
+    and lists (`setJsonLexer`, `:1045–1064`).
+  - `sql.backslash.escapes` and the `SCI_STYLESETVISIBLE` value use Notepad++'s defaults
+    (`_backSlashIsEscapeCharacterForSql` and `_ccUniEolShow`, both true) until `config.xml` is read
+    (M7).
+  - Indicators, the fold margin, the isCJK code page, tab settings and indentation guides are not
+    part of it.
+
+  Checked against goldens recorded from the archived extract for the 96 languages with the light
+  model, the dark theme and the model with every keyword class given its own keywords (ADR 0017,
+  `lexer_setup_matches_extract_goldens`). `L_USER` is not among them: `setUserLexer`
+  (`:1096–1208`) is M4 ticket 8.
 - STYLE-OVR-1. `setStyle` (`:896–969`) applies the *Global override* widget over every style
   according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
   default, so the override does nothing until `config.xml` is read (M7).
 
 ### The view's styles (`npp_core::view_style`, M4 ticket 3)
 
-What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s style steps. The
-lexer setup (STYLE-LEX-2) drives a `Definition` in upstream order:
-- `new`;
-- the language's `makeStyle` and `setStyle` calls;
-- `finish`.
+What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s style steps:
+`ViewStyles::from_calls` replays the setup's `Style` and `ClearAll` calls (STYLE-LEX-7) in order.
 
 - STYLE-VIEW-1. Start from Scintilla's style, black on white with no face or size of its own
   (`scintilla/src/Style.h:48–49`). Apply the first widget with `styleID` 32 to `STYLE_DEFAULT`
@@ -108,7 +126,7 @@ lexer setup (STYLE-LEX-2) drives a `Definition` in upstream order:
   language overwrites an earlier one's style of the same ID. No `<LexerType>` applies nothing.
   Two setters also call `setStyle` with styles they build:
   - `setJsLexer` without a `javascript.js` lexer applies the `javascript` styles under C++ IDs
-    (`:1335–1351`, `SCE_HJ_DEFAULT` 41 to `SCE_C_DEFAULT` 11 and ten more) before its own
+    (`:1335–1351`, `SCE_HJ_DEFAULT` 41 to `SCE_C_DEFAULT` 0 and ten more) before its own
     `makeStyle` (`:1356`);
   - `setUserLexer` applies a UDL's styles (`:1196–1207`).
 

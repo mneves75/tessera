@@ -1,6 +1,7 @@
 use super::*;
-use crate::formats::langs::LangType;
+use crate::formats::langs::{LangType, Langs};
 use crate::formats::stylers::{Stylers, StylersFile};
+use crate::lexer_setup::{Call, define_doc_type};
 
 const BLACK: [u8; 3] = [0, 0, 0];
 const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
@@ -22,19 +23,9 @@ fn file(words: &str, widgets: &str) -> Stylers {
 const DEFAULT: &str = "<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" \
                        bgColor=\"445566\" fontName=\"Courier New\" fontStyle=\"1\" fontSize=\"10\" />";
 
-/// The generic path: `makeStyle` for each of `made`.
-fn define(stylers: &Stylers, made: &[LangType]) -> ViewStyles {
-    let mut definition = Definition::new(stylers);
-    for &lang in made {
-        definition.make_style(stylers, lang);
-    }
-    definition.finish(stylers)
-}
-
-fn define_nfo(stylers: &Stylers) -> ViewStyles {
-    let mut definition = Definition::new(stylers);
-    definition.nfo(stylers);
-    definition.finish(stylers)
+/// `defineDocType(lang)` with no `langs.xml`.
+fn define(stylers: &Stylers, lang: LangType) -> ViewStyles {
+    ViewStyles::from_calls(&define_doc_type(lang, &Langs::default(), stylers))
 }
 
 fn fixture(name: &str) -> Stylers {
@@ -53,7 +44,7 @@ fn fixture(name: &str) -> Stylers {
 // constants, so a wrong constant fails here.
 #[test]
 fn blank_file_leaves_scintilla_defaults() {
-    let view = define(&Stylers::default(), &[LangType::Cpp]);
+    let view = define(&Stylers::default(), LangType::Cpp);
     for id in 0..=255u8 {
         let style = view.style(id);
         let (fg, bg) = match id {
@@ -75,7 +66,7 @@ fn blank_file_leaves_scintilla_defaults() {
 #[test]
 fn default_style_is_copied_to_every_style() {
     let forced = DEFAULT.replace("fontSize=", "colorStyle=\"0\" fontSize=");
-    let view = define(&file("", &forced), &[LangType::Cpp]);
+    let view = define(&file("", &forced), LangType::Cpp);
     let expected = ViewStyle {
         fg: [0x11, 0x22, 0x33],
         bg: [0x44, 0x55, 0x66],
@@ -107,7 +98,7 @@ fn a_style_sets_only_what_it_names() {
         <WordsStyle name=\"E\" styleID=\"5\" fontStyle=\"6\" fontName=\"\" fontSize=\"\" />\
         <WordsStyle name=\"F\" styleID=\"6\" fontStyle=\"0\" fontName=\"Menlo\" fontSize=\"14\" />\
         <WordsStyle name=\"G\" styleID=\"7\" fontSize=\"-3\" colorStyle=\"0\" />";
-    let view = define(&file(words, DEFAULT), &[LangType::Cpp]);
+    let view = define(&file(words, DEFAULT), LangType::Cpp);
     let (dfg, dbg) = ([0x11, 0x22, 0x33], [0x44, 0x55, 0x66]);
     let (red, green) = ([0xFF, 0, 0], [0, 0xFF, 0]);
     let colours = |id: u8| (view.style(id).fg, view.style(id).bg);
@@ -136,7 +127,7 @@ fn an_unset_colour_that_is_applied_is_white() {
         <WordsStyle name=\"A\" styleID=\"1\" />\
         <WordsStyle name=\"B\" styleID=\"2\" fgColor=\"GGGGGG\" bgColor=\"\" />\
         <WordsStyle name=\"C\" styleID=\"3\" fgColor=\"7F102030\" />";
-    let view = define(&file(words, DEFAULT), &[LangType::Cpp]);
+    let view = define(&file(words, DEFAULT), LangType::Cpp);
     assert_eq!((view.style(1).fg, view.style(1).bg), (WHITE, WHITE));
     // "GGGGGG" is −1 (not set, white); "" is 0 (black).
     assert_eq!((view.style(2).fg, view.style(2).bg), (WHITE, BLACK));
@@ -144,10 +135,11 @@ fn an_unset_colour_that_is_applied_is_white() {
     assert_eq!(view.style(3).fg, [0x10, 0x20, 0x30]);
 }
 
-// STYLE-VIEW-3: makeStyle (:1587-1602) applies the styles of each language the setup names, in
-// order; a language with no <LexerType> applies nothing (STYLE-LEX-2).
+// STYLE-VIEW-3: the styles apply in the order of the calls, a later one replacing an earlier one
+// of the same ID; a language with no <LexerType> applies nothing (STYLE-LEX-2). HTML's setup
+// applies html's styles, then the embedded JavaScript's (setXmlLexer, :985-991).
 #[test]
-fn languages_apply_in_order_and_a_missing_one_applies_nothing() {
+fn styles_apply_in_order_and_a_missing_lexer_applies_nothing() {
     let xml = format!(
         "<NotepadPlus><LexerStyles>\
          <LexerType name=\"html\" desc=\"HTML\" ext=\"\">\
@@ -160,19 +152,28 @@ fn languages_apply_in_order_and_a_missing_one_applies_nothing() {
          </LexerStyles><GlobalStyles>{DEFAULT}</GlobalStyles></NotepadPlus>"
     );
     let stylers = stylers(&xml);
-    let view = define(&stylers, &[LangType::Html, LangType::JsEmbedded]);
+    let view = define(&stylers, LangType::Html);
     assert_eq!(view.style(1).fg, [0, 0, 0xFF]);
     assert_eq!(view.style(40).fg, [0, 0xFF, 0]);
-    let reversed = define(&stylers, &[LangType::JsEmbedded, LangType::Html]);
+    let shared = |lexer: &str| {
+        Call::Style(
+            stylers
+                .lexer(lexer)
+                .and_then(|l| l.style("SHARED"))
+                .expect("SHARED")
+                .clone(),
+        )
+    };
+    let reversed = ViewStyles::from_calls(&[shared("javascript"), shared("html")]);
     assert_eq!(reversed.style(40).fg, [0, 0, 0xFF]);
-    let python = define(&stylers, &[LangType::Python]);
-    assert_eq!(python, define(&stylers, &[]));
+    let python = define(&stylers, LangType::Python);
+    assert_eq!(python, define(&stylers, LangType::Text));
     assert_eq!(python.style(1).fg, [0x11, 0x22, 0x33]);
 }
 
-// STYLE-VIEW-3: a setup may apply a style it built, as setJsLexer's fallback applies the embedded
-// JavaScript styles under C++ IDs (ScintillaEditView.cpp:1335-1351, SCE_HJ_DEFAULT 41 to
-// SCE_C_DEFAULT 11) before its own makeStyle (:1356).
+// STYLE-VIEW-3: a style a setup built applies under its own ID, as setJsLexer's fallback applies
+// the embedded JavaScript styles under C++ IDs (ScintillaEditView.cpp:1335-1351, SCE_HJ_DEFAULT 41
+// to SCE_C_DEFAULT 0).
 #[test]
 fn a_built_style_applies_under_its_own_id() {
     let xml = format!(
@@ -189,9 +190,9 @@ fn a_built_style_applies_under_its_own_id() {
         .expect("the lexer has DEFAULT")
         .clone();
     remapped.id = 11;
-    let mut definition = Definition::new(&stylers);
-    definition.set_style(&remapped);
-    let view = definition.finish(&stylers);
+    let mut calls = define_doc_type(LangType::Text, &Langs::default(), &stylers);
+    calls.push(Call::Style(remapped));
+    let view = ViewStyles::from_calls(&calls);
     assert_eq!(view.style(11).fg, [0, 0, 0xFF]);
     assert_eq!(view.style(41).fg, [0x11, 0x22, 0x33]);
 }
@@ -214,7 +215,7 @@ fn widgets_by_id_come_after_the_language() {
          <WidgetStyle name=\"Indent guideline style\" styleID=\"37\" fgColor=\"C0C0C0\" />\
          <WidgetStyle name=\"Line number margin\" styleID=\"33\" fgColor=\"808080\" bgColor=\"E4E4E4\" />"
     );
-    let view = define(&file(words, &widgets), &[LangType::Cpp]);
+    let view = define(&file(words, &widgets), LangType::Cpp);
     // The first widget of an ID wins over the lexer's style of that ID.
     assert_eq!(view.style(34).fg, [0xFF, 0, 0]);
     assert_eq!(view.style(35).fg, [0x80, 0, 0]);
@@ -241,10 +242,13 @@ fn nfo_takes_its_default_from_the_nfo_lexer() {
     };
     // A DEFAULT with no face: Lucida Console at 10, its colours, and the bold of Default Style
     // kept because the font style is not set.
-    let view = define_nfo(&nfo(
-        "<WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"AABBCC\" bgColor=\"010203\" fontName=\"\" \
+    let view = define(
+        &nfo(
+            "<WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"AABBCC\" bgColor=\"010203\" fontName=\"\" \
          fontStyle=\"2\" fontSize=\"20\" />",
-    ));
+        ),
+        LangType::Ascii,
+    );
     for id in [0u8, 32, 100] {
         let style = view.style(id);
         assert_eq!(
@@ -259,10 +263,13 @@ fn nfo_takes_its_default_from_the_nfo_lexer() {
         assert_eq!((style.bold, style.italic), (true, false), "{id}");
     }
     // A DEFAULT with a face brings its size and font style, and its colorStyle.
-    let view = define_nfo(&nfo(
-        "<WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"AABBCC\" bgColor=\"010203\" \
+    let view = define(
+        &nfo(
+            "<WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"AABBCC\" bgColor=\"010203\" \
          colorStyle=\"1\" fontName=\"Monaco\" fontStyle=\"2\" fontSize=\"20\" />",
-    ));
+        ),
+        LangType::Ascii,
+    );
     let style = view.style(7);
     assert_eq!(
         (style.fg, style.bg),
@@ -274,7 +281,7 @@ fn nfo_takes_its_default_from_the_nfo_lexer() {
     );
     assert_eq!((style.bold, style.italic), (false, true));
     // No nfo lexer: the style is all unset colours, sent anyway: white on white.
-    let view = define_nfo(&file("", DEFAULT));
+    let view = define(&file("", DEFAULT), LangType::Ascii);
     assert_eq!((view.style(3).fg, view.style(3).bg), (WHITE, WHITE));
     assert_eq!(view.style(3).font.as_deref(), Some("Lucida Console"));
 }
@@ -287,8 +294,8 @@ fn ids_outside_a_byte_change_nothing() {
         <WordsStyle name=\"A\" styleID=\"256\" fgColor=\"FF0000\" />\
         <WordsStyle name=\"B\" styleID=\"-2\" fgColor=\"FF0000\" />\
         <WordsStyle name=\"C\" styleID=\"2147483647\" fgColor=\"FF0000\" />";
-    let with = define(&file(words, DEFAULT), &[LangType::Cpp]);
-    let without = define(&file("", DEFAULT), &[LangType::Cpp]);
+    let with = define(&file(words, DEFAULT), LangType::Cpp);
+    let without = define(&file("", DEFAULT), LangType::Cpp);
     assert_eq!(with, without);
 }
 
@@ -299,7 +306,7 @@ fn highlight_has_a_background_only_where_it_differs() {
     let words = "\
         <WordsStyle name=\"A\" styleID=\"1\" fgColor=\"FF0000\" bgColor=\"445566\" fontStyle=\"5\" />\
         <WordsStyle name=\"B\" styleID=\"2\" fgColor=\"FF0000\" bgColor=\"FFFF00\" />";
-    let view = define(&file(words, DEFAULT), &[LangType::Cpp]);
+    let view = define(&file(words, DEFAULT), LangType::Cpp);
     assert_eq!(
         view.highlight(1),
         Highlight {
@@ -329,7 +336,7 @@ fn runs_join_equal_neighbours() {
 // from themes/DarkModeDefault.xml:1985-1996.
 #[test]
 fn shipped_cpp_light_and_dark() {
-    let light = define(&fixture("stylers.model.xml"), &[LangType::Cpp]);
+    let light = define(&fixture("stylers.model.xml"), LangType::Cpp);
     let word = light.style(5);
     assert_eq!((word.fg, word.bg, word.bold), ([0, 0, 0xFF], WHITE, true));
     assert_eq!(light.style(4).fg, [0xFF, 0x80, 0]);
@@ -342,7 +349,7 @@ fn shipped_cpp_light_and_dark() {
     assert_eq!(light.style(33).bg, [0xE4, 0xE4, 0xE4]);
     assert_eq!(light.highlight(5).bg, None);
 
-    let dark = define(&fixture("themes/DarkModeDefault.xml"), &[LangType::Cpp]);
+    let dark = define(&fixture("themes/DarkModeDefault.xml"), LangType::Cpp);
     let word = dark.style(5);
     assert_eq!(
         (word.fg, word.bg, word.bold),

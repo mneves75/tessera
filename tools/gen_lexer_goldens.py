@@ -60,8 +60,8 @@ OWN_TAG = re.compile(rb"<WordsStyle\b[^>]*>")
 
 def own_keywords(styles: bytes) -> bytes:
     """Gives every <WordsStyle> that has a keywordClass attribute and no text the keywords
-    `own_<n>`, n counting such styles from 0 in file order. Self-closing and empty elements only;
-    the shipped files have no WordsStyle text."""
+    `own_<n>`, n counting such styles from 0 in file order. Self-closing and empty elements only:
+    a style that ships keywords (html's USER ATTRIBUTES1) keeps them."""
     out = bytearray()
     at = 0
     n = 0
