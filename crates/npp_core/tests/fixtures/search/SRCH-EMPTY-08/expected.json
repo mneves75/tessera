@@ -3,7 +3,7 @@
   "rule": "flags table",
   "provenance": "source-derived",
   "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3341-3420, :3593-3830; boostregex/BoostRegExSearch.cxx:290-330, :378-396, :444-450; boostregex/boost/regex/v5/perl_matcher_common.hpp:405-434, :451-484",
-  "why": "$, \\b and (?=x) under Count",
+  "why": "$, \\b and (?=x) under Count, $ and \\b under Replace All",
   "checks": [
     {
       "kind": "count",
@@ -60,6 +60,40 @@
         0
       ],
       "count": 2
+    },
+    {
+      "kind": "replace_all",
+      "text": "ab\ncd",
+      "query": "$",
+      "replacement": ";",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "ab;\ncd;",
+      "count": 2,
+      "selection_after": null
+    },
+    {
+      "kind": "replace_all",
+      "text": "ab cd",
+      "query": "\\b",
+      "replacement": "|",
+      "options": {
+        "mode": "regex",
+        "wrap": true
+      },
+      "selection": [
+        0,
+        0
+      ],
+      "result": "|ab| |cd|",
+      "count": 4,
+      "selection_after": null
     }
   ]
 }

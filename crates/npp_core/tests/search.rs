@@ -9,6 +9,13 @@ use serde_json::Value;
 
 /// The fixtures the M3 tickets deliver; a missing or extra one fails the replay.
 const EXPECTED_IDS: &[&str] = &[
+    "SRCH-ALL-01",
+    "SRCH-ALL-02",
+    "SRCH-ALL-03",
+    "SRCH-ALL-04",
+    "SRCH-ALL-06",
+    "SRCH-ALL-07",
+    "SRCH-ALL-08",
     "SRCH-EMPTY-01",
     "SRCH-EMPTY-02",
     "SRCH-EMPTY-03",
@@ -32,6 +39,8 @@ const EXPECTED_IDS: &[&str] = &[
     "SRCH-NUL-01",
     "SRCH-NUL-02",
     "SRCH-NUL-03",
+    "SRCH-NUL-04",
+    "SRCH-REPL-06",
     "SRCH-SMP-01",
     "SRCH-SMP-02",
     "SRCH-SMP-03",
@@ -140,6 +149,44 @@ fn run_check(check: &Value) -> Result<(), String> {
             (got == expected)
                 .then_some(())
                 .ok_or(format!("count {got}, expected {expected}"))
+        }
+        Some("replace_all") => {
+            let text = str_of(check, "text");
+            let mut searcher = Searcher::new(text);
+            let done = searcher
+                .replace_all(
+                    str_of(check, "query"),
+                    str_of(check, "replacement"),
+                    &options(&check["options"]),
+                    range(&check["selection"]),
+                )
+                .map_err(|error| error.to_string())?;
+            let result = str_of(check, "result");
+            let count = check["count"].as_u64().expect("count") as usize;
+            let after =
+                (!check["selection_after"].is_null()).then(|| range(&check["selection_after"]));
+            // The edits, applied to the text before Replace All, give the same result.
+            let mut edited = String::new();
+            let mut at = 0;
+            for (range, with) in &done.edits {
+                if range.start < at || range.end > text.len() || range.start > range.end {
+                    return Err(format!("edits out of order: {:?}", done.edits));
+                }
+                edited.push_str(&text[at..range.start]);
+                edited.push_str(with);
+                at = range.end;
+            }
+            edited.push_str(&text[at..]);
+            let got = (
+                searcher.text(),
+                done.count,
+                done.selection.clone(),
+                edited.as_str(),
+            );
+            let expected = (result, count, after, result);
+            (got == expected)
+                .then_some(())
+                .ok_or(format!("got {got:?}, expected {expected:?}"))
         }
         other => Err(format!("unknown check kind {other:?}")),
     }

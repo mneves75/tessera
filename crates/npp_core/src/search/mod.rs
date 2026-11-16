@@ -86,12 +86,28 @@ pub struct Found {
     pub status: Status,
 }
 
+/// Replace All's result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceAll {
+    /// The occurrences replaced (`nbProcessed`).
+    pub count: usize,
+    /// Each replacement as an edit of the view before Replace All ran, ascending and disjoint:
+    /// what `doc::View::apply` takes. The searcher's own text already has them.
+    pub edits: Vec<(Range<usize>, String)>,
+    /// With In selection and at least one replacement, the selection Notepad++ sets: from the
+    /// range start to its end moved by the change in length (`:3445-3451`).
+    pub selection: Option<Range<usize>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// `FIND_INVALID_REGULAR_EXPRESSION` (−2), with Boost's message.
     InvalidRegex(String),
     /// Any other failure of the regex engine.
     Search(String),
+    /// A Normal or Extended match ends inside a character (a NUL query, SRCH-EXT-NUL).
+    /// Notepad++ replaces those bytes and leaves invalid UTF-8; Tessera refuses (an exception).
+    SplitsCharacter(Range<usize>),
 }
 
 impl fmt::Display for Error {
@@ -99,6 +115,9 @@ impl fmt::Display for Error {
         match self {
             Error::InvalidRegex(message) => write!(f, "invalid regular expression: {message}"),
             Error::Search(message) => write!(f, "search failed: {message}"),
+            Error::SplitsCharacter(range) => {
+                write!(f, "the match {range:?} ends inside a character")
+            }
         }
     }
 }
@@ -258,8 +277,84 @@ impl Searcher {
         options: &Options,
         selection: Range<usize>,
     ) -> Result<usize, Error> {
+        let range = self.process_all_range(options, selection);
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(0);
+        };
+        self.process_range(&query, options, range, |_, _| Ok(0))
+    }
+
+    /// Replace All (`processAll(ProcessReplaceAll)` and `processRange`, `:3341-3462`,
+    /// `:3704-3714`) with `replacement` typed in `options.mode`: Normal literally, Extended
+    /// converted first, Regex through Boost's `format_all` of each match. Each replacement is
+    /// applied here before the next search, as Scintilla does, so lookbehinds see replaced text
+    /// and the wrapper's continuation rule hears each edit. A replacement ends at its first NUL
+    /// (`SCI_REPLACETARGET` and `SCI_REPLACETARGETRE` get length −1, `ScintillaEditView.cpp:2944-2969`).
+    pub fn replace_all(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &Options,
+        selection: Range<usize>,
+    ) -> Result<ReplaceAll, Error> {
+        let range = self.process_all_range(options, selection);
+        let old_len = self.text().len();
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(ReplaceAll {
+                count: 0,
+                edits: Vec::new(),
+                selection: None,
+            });
+        };
+        let mut units: Vec<u16> = replacement.encode_utf16().collect();
+        if options.mode == Mode::Extended {
+            units = convert_extended(&units);
+        }
+        let replacement = String::from_utf16_lossy(&units);
+        let replacement = replacement
+            .split('\0')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let regex = options.mode == Mode::Regex;
+        let mut edits = Vec::new();
+        let mut shift: isize = 0;
+        let count = self.process_range(&query, options, range.clone(), |searcher, found| {
+            let text = if regex {
+                searcher.doc.format_all(&replacement)?
+            } else {
+                replacement.clone()
+            };
+            searcher
+                .doc
+                .replace(found.clone(), &text, EditSource::User)
+                .map_err(|error| match error {
+                    npp_regex::Error::OutOfBounds => Error::SplitsCharacter(found.clone()),
+                    other => other.into(),
+                })?;
+            let start = (found.start as isize - shift) as usize;
+            edits.push((start..start + found.len(), text.clone()));
+            let delta = text.len() as isize - found.len() as isize;
+            shift += delta;
+            Ok(delta)
+        })?;
+        let selection = (options.in_selection && count > 0).then(|| {
+            let end = range.end as isize + self.text().len() as isize - old_len as isize;
+            range.start..end as usize
+        });
+        Ok(ReplaceAll {
+            count,
+            edits,
+            selection,
+        })
+    }
+
+    /// The range `processAll` picks (`:3378-3410`): from the selection start down to the end, or
+    /// from 0 up to the selection end; the whole document with Wrap around; the selection with
+    /// In selection (for Count, Replace All and Mark All alike once `isEntire` is false).
+    fn process_all_range(&self, options: &Options, selection: Range<usize>) -> Range<usize> {
         let len = self.text().len();
-        let range = if options.in_selection {
+        if options.in_selection {
             selection
         } else if options.wrap {
             0..len
@@ -268,11 +363,7 @@ impl Searcher {
                 Direction::Up => 0..selection.end,
                 Direction::Down => selection.start..len,
             }
-        };
-        let Some(query) = Query::new(query, options.mode) else {
-            return Ok(0);
-        };
-        self.process_range(&query, options, range, |_, _| Ok(0))
+        }
     }
 
     /// `processRange`'s loop (`:3593-3830`) over `range`: `process` handles each match and
