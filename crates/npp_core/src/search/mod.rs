@@ -264,12 +264,18 @@ impl Composed {
 const GROWING_STALLS: usize = 1_000_000;
 
 /// A run of stalls in `process_range`: the states seen, keyed by the search range, the match
-/// and a hash of the text from the run's lowest match start to the search start.
+/// and a hash of the text from the run's lowest match start to the search start (its region).
+/// The hash only filters: a match is confirmed on the bytes, rebuilt from the region the run
+/// started with and each step's cut and added text.
 struct Stall {
     low: usize,
     /// `Σ text[i]·B^(i − low)` over `low..start`, mod `P`.
     hash: u64,
-    seen: std::collections::HashSet<(isize, isize, Range<usize>, u64)>,
+    seen: std::collections::HashMap<(isize, isize, Range<usize>, u64), Vec<usize>>,
+    /// The region when the run started, and each step since: where it cut the region (from
+    /// `low`) and what it added there.
+    origin: String,
+    steps: Vec<(usize, String)>,
     growing: usize,
 }
 
@@ -305,12 +311,46 @@ impl Stall {
     }
 
     fn new(text: Parts<'_>, low: usize, start: usize, growing: usize) -> Self {
+        let mut origin = String::new();
+        text.push_to(low..start, &mut origin);
         Stall {
             low,
             hash: Self::sum(text, low, low..start),
             seen: Default::default(),
+            origin,
+            steps: Vec::new(),
             growing,
         }
+    }
+
+    /// Whether the search `range` finding `found`, over the region `text[low..start]`, is a
+    /// state this run was in; records it if not.
+    fn seen_before(
+        &mut self,
+        range: (isize, isize),
+        found: Range<usize>,
+        text: Parts<'_>,
+        start: usize,
+    ) -> bool {
+        let states = self
+            .seen
+            .entry((range.0, range.1, found, self.hash))
+            .or_default();
+        let repeated = !states.is_empty() && {
+            let mut current = String::new();
+            text.push_to(self.low..start, &mut current);
+            states.iter().any(|&step| {
+                // The region at `step`: the run's first region with each step replayed.
+                let mut region = self.origin.clone();
+                for (cut, added) in &self.steps[..step] {
+                    region.truncate(*cut);
+                    region.push_str(added);
+                }
+                region == current
+            })
+        };
+        states.push(self.steps.len());
+        repeated
     }
 
     /// Takes `text[from..start]` (about to be replaced) out of the hash.
@@ -319,9 +359,12 @@ impl Stall {
         self.hash = (self.hash + Self::P - gone) % Self::P;
     }
 
-    /// Puts the replacement `text[from..next]` into the hash.
+    /// Puts the replacement `text[from..next]` into the hash and the steps.
     fn add(&mut self, text: Parts<'_>, from: usize, next: usize) {
         self.hash = (self.hash + Self::sum(text, self.low, from..next)) % Self::P;
+        let mut added = String::new();
+        text.push_to(from..next, &mut added);
+        self.steps.push((from - self.low, added));
     }
 }
 
@@ -597,7 +640,7 @@ impl Searcher {
                         stall.insert(Stall::new(text, found.start, start as usize, growing))
                     }
                 };
-                if !run.seen.insert((start, end, found.clone(), run.hash)) {
+                if run.seen_before((start, end), found.clone(), text, start as usize) {
                     break;
                 }
                 run.remove(text, found.start, start as usize);
@@ -683,7 +726,7 @@ fn flags(options: &Options, operation: Operation) -> FindFlags {
 
 #[cfg(test)]
 mod tests {
-    use super::Composed;
+    use super::{Composed, Stall};
     use std::time::{Duration, Instant};
 
     const N: usize = 1_000_000;
@@ -739,6 +782,29 @@ mod tests {
         );
         assert_eq!(composed.edits, vec![(0..N + 1, live.clone())]);
         assert_eq!(live, format!("{}a", "b".repeat(N)));
+    }
+
+    #[test]
+    fn a_hash_match_is_confirmed_on_the_bytes() {
+        // Region "a" recorded; then region "b" with the same range, match and (forged) hash:
+        // different text, so not a repeat. The same bytes again are one.
+        let mut run = Stall::new("a".into(), 0, 1, 0);
+        assert!(!run.seen_before((1, 2), 0..1, "a".into(), 1));
+        run.remove("a".into(), 0, 1);
+        run.add("b".into(), 0, 1);
+        let real = run.hash;
+        run.hash = Stall::sum("a".into(), 0, 0..1);
+        assert!(
+            !run.seen_before((1, 2), 0..1, "b".into(), 1),
+            "a forged hash match"
+        );
+        run.hash = real;
+        run.remove("b".into(), 0, 1);
+        run.add("a".into(), 0, 1);
+        assert!(
+            run.seen_before((1, 2), 0..1, "a".into(), 1),
+            "the same bytes"
+        );
     }
 
     #[test]
