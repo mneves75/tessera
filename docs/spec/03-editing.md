@@ -313,20 +313,22 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   last columns take the rest of the line (`getSortKey`, `Sorters.h:36-60`).
 - **Lexicographic** compares code units; **ignoring case** is `_wcsicmp` in the C locale (Notepad++
   never calls `setlocale`), so only `A-Z` fold, to lowercase, and `_` sorts before letters
-  (`Sorters.h:68-145`).
+  (`Sorters.h:74-154`).
 - **As integers**: digit runs compare as numbers of any length, a `-` before a digit makes them
   negative, positive beats negative, digits beat letters, and at equal value more leading zeros
-  sort first (`Sorters.h:147-420`).
+  sort first (`Sorters.h:156-500`).
 - **As decimals** (comma or dot): the key is cut at the first character outside
   `" \t\r\n0123456789,-"` (comma, then `,` becomes `.`) or `" \t\r\n0123456789.-"` (dot) and read by
   `_wcstod_l` in en-US; keys left with only whitespace keep their order and go first ascending,
   last descending; a key that does not parse, or overflows, stops the sort with "Unable to perform
-  numeric sorting due to line N" and changes nothing (`Sorters.h:426-578`, `Common.cpp:899-932`,
+  numeric sorting due to line N" and changes nothing (`Sorters.h:505-633`, `Common.cpp:899-932`,
   `NppCommands.cpp:1044-1055`).
-- **By length**, **reverse** and **randomly**: `Sorters.h:580-701`.
+- **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
+  a shuffle of the lines from one seed: Notepad++'s sequence is the C++ library's.
 - **In locale order**: Windows `LCMapStringEx` sort keys with ignore-case and digits-as-numbers on,
-  stable (`SortLocale.cpp:24-37`, 200-211). Tessera uses Unicode collation for the user's locale
-  with the same flags (ignore case: secondary strength; digits as numbers: numeric ordering).
+  stable (`SortLocale.cpp:28-317`; `LCMapStringEx` at 203-205, `stable_sort` at 210-212; defaults
+  `SortLocale.h:34-37`). Tessera uses Unicode collation for the user's locale with the same flags
+  (ignore case: secondary strength; digits as numbers: numeric ordering).
   Unverified until a Windows fixture exists.
 - Without columns Notepad++'s `std::sort` may reorder equal keys; Tessera always sorts stably,
   one of the orders `std::sort` may give.

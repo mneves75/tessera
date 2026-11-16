@@ -14,25 +14,29 @@ use icu_collator::{CollatorBorrowed, CollatorPreferences};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKind {
-    /// `LexicographicSorter`, `Sorters.h:68-111`.
+    /// `LexicographicSorter`, `Sorters.h:74-113`.
     Lexicographic,
-    /// `LexicographicCaseInsensitiveSorter`, `Sorters.h:113-145`: `_wcsicmp` in the C locale
+    /// `LexicographicCaseInsensitiveSorter`, `Sorters.h:116-154`: `_wcsicmp` in the C locale
     /// (Notepad++ never calls `setlocale`), which lowercases `A-Z` only.
     LexicographicIgnoreCase,
-    /// `IntegerSorter`, `Sorters.h:147-420`: digit runs compare as numbers of any length.
+    /// `IntegerSorter`, `Sorters.h:156-500`: digit runs compare as numbers of any length.
     Integer,
-    /// `DecimalCommaSorter`, `Sorters.h:547-562`.
+    /// `DecimalCommaSorter`, `Sorters.h:603-617`.
     DecimalComma,
-    /// `DecimalDotSorter`, `Sorters.h:564-578`.
+    /// `DecimalDotSorter`, `Sorters.h:620-633`.
     DecimalDot,
-    /// `LineLengthSorter`, `Sorters.h:653-701`.
+    /// `LineLengthSorter`, `Sorters.h:660-701`.
     Length,
-    /// `ReverseSorter`, `Sorters.h:580-588`: ignores direction and columns.
+    /// `ReverseSorter`, `Sorters.h:635-643`: ignores direction and columns.
     Reverse,
+    /// `RandomSorter`, `Sorters.h:645-657`: a shuffle from `seed`, ignoring direction and
+    /// columns. Notepad++ seeds `std::default_random_engine` with `time(NULL)`; its sequence is
+    /// the C++ library's, so Tessera only keeps the contract: one seed, one order.
+    Random { seed: u64 },
 }
 
 /// The column range of a rectangular or thin selection (`NppCommands.cpp:950-985`), in UTF-16
-/// code units. `to == 0` means the whole line (`Sorters.h:63-65`).
+/// code units. `to == 0` means the whole line (`Sorters.h:61-64`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Columns {
     pub from: usize,
@@ -59,13 +63,14 @@ fn sort_key(line: &[u16], columns: Columns) -> &[u16] {
     }
 }
 
-/// Sorts `lines` as Notepad++'s sorter of `kind` does. Only the decimal sorters can fail.
-pub fn sort_lines(
-    lines: &mut Vec<String>,
+/// The order Notepad++'s sorter of `kind` puts `lines` in: `order[i]` is the index of the line
+/// that goes `i`th. Only the decimal sorters can fail.
+pub fn sort_order(
+    lines: &[&str],
     kind: SortKind,
     descending: bool,
     columns: Columns,
-) -> Result<(), NotANumber> {
+) -> Result<Vec<usize>, NotANumber> {
     let units: Vec<Vec<u16>> = lines.iter().map(|l| l.encode_utf16().collect()).collect();
     let keys: Vec<&[u16]> = units.iter().map(|u| sort_key(u, columns)).collect();
     let mut order: Vec<usize> = (0..lines.len()).collect();
@@ -89,13 +94,20 @@ pub fn sort_lines(
         SortKind::DecimalComma | SortKind::DecimalDot => {
             order = decimal_order(&keys, kind == SortKind::DecimalComma, descending)?;
         }
+        SortKind::Random { seed } => shuffle(&mut order, seed),
     }
-    let mut taken: Vec<Option<String>> = std::mem::take(lines).into_iter().map(Some).collect();
-    *lines = order
-        .into_iter()
-        .filter_map(|index| taken[index].take())
-        .collect();
-    Ok(())
+    Ok(order)
+}
+
+/// Fisher-Yates over xorshift64, which needs a non-zero state.
+fn shuffle(order: &mut [usize], seed: u64) {
+    let mut state = seed | 1;
+    for i in (1..order.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        order.swap(i, (state % (i as u64 + 1)) as usize);
+    }
 }
 
 fn ascii_lowercase_cmp(a: &[u16], b: &[u16]) -> Ordering {
@@ -121,7 +133,7 @@ fn signum(ordering: Ordering) -> i64 {
     }
 }
 
-/// `IntegerSorter`'s comparison, `Sorters.h:160-296`, step for step: a negative result means `a`
+/// `IntegerSorter`'s comparison, `Sorters.h:161-327`, step for step: a negative result means `a`
 /// sorts first.
 fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
     let mut result: i64 = 0;
@@ -216,7 +228,7 @@ fn integer_compare(a: &[u16], b: &[u16]) -> i64 {
     result
 }
 
-/// `NumericSorter<double>::sort`, `Sorters.h:440-511`: lines whose prepared key is only
+/// `NumericSorter<double>::sort`, `Sorters.h:524-582`: lines whose prepared key is only
 /// whitespace keep their order and go first ascending, last descending.
 fn decimal_order(keys: &[&[u16]], comma: bool, descending: bool) -> Result<Vec<usize>, NotANumber> {
     let mut empties = Vec::new();
@@ -302,7 +314,7 @@ fn wcstod(prepared: &[u16]) -> Option<f64> {
     Some(value)
 }
 
-/// `SortLocale`'s options (`SortLocale.h:33-37`); Notepad++ v8.9.9 never changes the defaults.
+/// `SortLocale`'s options (`SortLocale.h:34-37`); Notepad++ v8.9.9 never changes the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocaleOptions {
     pub case_sensitive: bool,
@@ -322,7 +334,7 @@ impl Default for LocaleOptions {
     }
 }
 
-/// Sort Lines in Locale Order (`SortLocale.cpp:24-317`): the stable order of `keys` under the
+/// Sort Lines in Locale Order (`SortLocale.cpp:28-317`): the stable order of `keys` under the
 /// user's locale. Notepad++ asks Windows for `LCMapStringEx` sort keys; Tessera maps its flags
 /// onto Unicode collation (ignore case: secondary strength; ignore diacritics: primary; digits
 /// as numbers: numeric ordering; ignore symbols: shifted). Unverified against Windows: the two
@@ -370,15 +382,22 @@ pub fn locale_order(
 mod tests {
     use super::*;
 
-    fn sorted(lines: &[&str], kind: SortKind, descending: bool, columns: Columns) -> Vec<String> {
-        let mut lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-        sort_lines(&mut lines, kind, descending, columns).expect("sorts");
-        lines
+    fn sorted<'a>(
+        lines: &[&'a str],
+        kind: SortKind,
+        descending: bool,
+        columns: Columns,
+    ) -> Vec<&'a str> {
+        sort_order(lines, kind, descending, columns)
+            .expect("sorts")
+            .into_iter()
+            .map(|i| lines[i])
+            .collect()
     }
 
     const WHOLE: Columns = Columns { from: 0, to: 0 };
 
-    /// Expectations walk `Sorters.h:160-296` by hand: digits sort before letters (`'3' - 'a'`);
+    /// Expectations walk `Sorters.h:161-327` by hand: digits sort before letters (`'3' - 'a'`);
     /// a `-` before a digit makes a negative number, and positive beats negative; longer digit
     /// runs are larger whatever their length; at equal value more leading zeros sort first
     /// (`bZeroNum - aZeroNum`); an empty line sorts first.
@@ -469,17 +488,14 @@ mod tests {
             ["0.5", "1,5", "2"]
         );
         // "abc" keeps nothing, so it is empty, not an error; "-" alone does not parse.
-        let mut lines: Vec<String> = ["1", "abc", "-"].map(String::from).to_vec();
         assert_eq!(
-            sort_lines(&mut lines, SortKind::DecimalDot, false, WHOLE),
+            sort_order(&["1", "abc", "-"], SortKind::DecimalDot, false, WHOLE),
             Err(NotANumber(2))
         );
-        assert_eq!(lines, ["1", "abc", "-"], "a failed sort leaves the lines");
         // Overflow is ERANGE.
         let huge = format!("1{}", "0".repeat(400));
-        let mut lines = vec!["1".to_string(), huge];
         assert_eq!(
-            sort_lines(&mut lines, SortKind::DecimalDot, false, WHOLE),
+            sort_order(&["1", &huge], SortKind::DecimalDot, false, WHOLE),
             Err(NotANumber(1))
         );
         // Equal values keep their order (stable_sort); columns pick the key.
@@ -527,6 +543,27 @@ mod tests {
         assert_eq!(
             sorted(&["😀", "é", "z"], SortKind::Lexicographic, false, WHOLE),
             ["z", "é", "😀"]
+        );
+    }
+
+    /// `RandomSorter`'s contract: a permutation of the lines, the same for the same seed.
+    #[test]
+    fn random_order_is_a_seeded_permutation() {
+        let lines: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let order =
+            |seed| sort_order(&lines, SortKind::Random { seed }, false, WHOLE).expect("sorts");
+        let first = order(7);
+        assert_eq!(first, order(7), "one seed, one order");
+        assert_ne!(first, order(8), "another seed, another order");
+        assert_ne!(first, (0..20).collect::<Vec<_>>(), "the lines moved");
+        let mut seen = first.clone();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..20).collect::<Vec<_>>(), "every line once");
+        assert!(
+            sort_order(&[], SortKind::Random { seed: 7 }, false, WHOLE)
+                .expect("sorts")
+                .is_empty()
         );
     }
 

@@ -641,7 +641,8 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => multi_select(doc, true, false, false),
         "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
         "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
-        _ => sort(name, doc),
+        // Notepad++ seeds Sort Randomly with the time (Sorters.h:651); Tessera with random bits.
+        _ => sort(name, doc, random_bits()()),
     }
 }
 
@@ -1289,35 +1290,38 @@ fn rewrite_lines(
     (joined != text).then_some((start..end, joined))
 }
 
-/// NppCommands.cpp:936–1064: the sorts that need no number parsing or collation.
-fn sort(name: &str, doc: &Doc) -> Option<Change> {
-    let utf16 = |line: &str| line.encode_utf16().collect::<Vec<_>>();
-    // `_wcsicmp` compares lowercased UTF-16 units.
-    let folded = |line: &str| line.to_lowercase().encode_utf16().collect::<Vec<_>>();
-    let length = |line: &str| line.encode_utf16().count();
-    use std::cmp::Reverse;
-    let f = |lines: &mut Vec<&str>| match name {
-        "IDM_EDIT_SORTLINES_REVERSE_ORDER" => lines.reverse(),
-        "IDM_EDIT_SORTLINES_RANDOMLY" => shuffle(lines),
-        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING" => lines.sort_by_key(|line| utf16(line)),
-        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING" => {
-            lines.sort_by_key(|line| Reverse(utf16(line)))
+/// NppCommands.cpp:936–1064: the sorts that need no number parsing or collation, through
+/// `npp_core::sort` (docs/spec/03-editing.md, EDIT-SORT-1). `seed` drives Sort Randomly.
+fn sort(name: &str, doc: &Doc, seed: u64) -> Option<Change> {
+    use npp_core::sort::{Columns, SortKind, sort_order};
+    let (kind, descending) = match name {
+        "IDM_EDIT_SORTLINES_REVERSE_ORDER" => (SortKind::Reverse, false),
+        "IDM_EDIT_SORTLINES_RANDOMLY" => (SortKind::Random { seed }, false),
+        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING" => (SortKind::Lexicographic, false),
+        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING" => (SortKind::Lexicographic, true),
+        "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING" => {
+            (SortKind::LexicographicIgnoreCase, false)
         }
-        "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING" => lines.sort_by_key(|line| folded(line)),
         "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING" => {
-            lines.sort_by_key(|line| Reverse(folded(line)))
+            (SortKind::LexicographicIgnoreCase, true)
         }
-        "IDM_EDIT_SORTLINES_LENGTH_ASCENDING" => lines.sort_by_key(|line| length(line)),
-        "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => lines.sort_by_key(|line| Reverse(length(line))),
-        _ => {}
+        "IDM_EDIT_SORTLINES_LENGTH_ASCENDING" => (SortKind::Length, false),
+        "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => (SortKind::Length, true),
+        _ => return None,
     };
     // Several selections that are not a rectangle are refused (NppCommands.cpp:956); Zed has no
     // rectangular mode, so several selections are refused.
-    if !name.starts_with("IDM_EDIT_SORTLINES_") || doc.sels.len() > 1 {
+    if doc.sels.len() > 1 {
         return None;
     }
     let (first, last, selected) = sort_scope(doc)?;
-    let edit = rewrite_lines(doc, first, last, f)?;
+    let edit = rewrite_lines(doc, first, last, |lines| {
+        // Only the decimal sorters can fail, and none of these is one.
+        if let Ok(order) = sort_order(lines, kind, descending, Columns::default()) {
+            let sorted: Vec<&str> = order.into_iter().map(|index| lines[index]).collect();
+            *lines = sorted;
+        }
+    })?;
     // A sort keeps the line count; Notepad++ reselects the sorted lines (NppCommands.cpp:1056).
     let sels = selected.then(|| (doc.start(first), doc.end(last)));
     Some(Change {
@@ -1326,15 +1330,7 @@ fn sort(name: &str, doc: &Doc) -> Option<Change> {
     })
 }
 
-/// `RandomSorter` (Sorters.h:645) with a seed from the standard library's random hasher keys.
-fn shuffle(lines: &mut [&str]) {
-    let mut bits = random_bits();
-    for i in (1..lines.len()).rev() {
-        lines.swap(i, (bits() % (i as u64 + 1)) as usize);
-    }
-}
-
-/// Random numbers for shuffling and ranDOm CasE: xorshift64 seeded from the standard library's
+/// Random numbers for Sort Randomly's seed and ranDOm CasE: xorshift64 seeded from the standard library's
 /// random hasher keys (no dependency is added for them).
 fn random_bits() -> impl FnMut() -> u64 {
     use std::hash::{BuildHasher, Hasher};
@@ -2136,6 +2132,13 @@ mod tests {
             "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
             "aˇ\nB\nc",
             "c\nB\na",
+        ),
+        // `_wcsicmp` in the C locale folds A-Z only: É (U+00C9) stays before é (U+00E9), so
+        // "Éb" sorts first although "éa" < "éb" once both are lowercased.
+        (
+            "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
+            "éaˇ\nÉb",
+            "Éb\néa",
         ),
         (
             "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
