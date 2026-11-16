@@ -1,0 +1,3 @@
+# Notepad++ v8.9.9's langs.model.xml, stylers.model.xml and installer/themes, vendored
+# byte-identical (SHA256SUMS): CR LF, LF and trailing blanks are kept as shipped.
+*.xml -text -whitespace
