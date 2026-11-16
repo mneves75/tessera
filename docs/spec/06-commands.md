@@ -65,9 +65,10 @@ applied through CMD-MAC-1 (plan, open question 3; the owner decides after readin
 2. **Key.** The virtual key becomes a logical key by its US-layout name, the one Notepad++'s
    Shortcut Mapper shows (`namedKeyArray`, `shortcut.cpp:35-221`): letters, digits, F1–F24, the
    navigation keys, the US punctuation keys (`VK_OEM_1` is `;`, `VK_OEM_2` is `/`, and so on),
-   and the numeric keypad. A key with no macOS counterpart (Insert, `VK_OEM_8`, `VK_OEM_102`, the
-   reserved and OEM-specific codes) has no chord: the shortcut is kept in the file and reported as
-   unbound.
+   and the numeric keypad. Insert maps to Zed's `insert` key, which a PC keyboard on macOS sends
+   as `NSHelpFunctionKey` (`Z/gpui_macos/src/events.rs:384-385`), so Ctrl+Insert is ⌘Insert. A key
+   with no macOS counterpart (`VK_OEM_8`, `VK_OEM_102`, the reserved and OEM-specific codes) has no
+   chord: the shortcut is kept in the file and reported as unbound.
 3. **Collision rule.** The chord moves to its **⌃ form** when either holds:
    - it is a chord macOS or the app menu reserves (CMD-MAC-2);
    - it holds ⌥ without ⌘ on a character key (letter, digit, punctuation, Space) and the active
