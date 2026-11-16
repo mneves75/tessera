@@ -310,15 +310,32 @@ fn replacement() {
         Ok("\u{1F600}")
     );
     assert_eq!(doc.format_all("\\x{D83D}").as_deref(), Ok("\u{1F400}"));
+    // What Boost puts literally is not refused: an escaped backslash makes `x{1F600}` plain text
+    // (regex_format.hpp:222-224); no digits, or digits not closed by `}`, put `x` and go on
+    // (:540-555). The value is cast to int (:69-71), so 0x100000041 is `A`. A `$+{` name ends at
+    // the first `}` (:344-356), which leaves the second one literal.
+    for (format, expected) in [
+        ("\\\\x{1F600}", "\\x{1F600}"),
+        ("\\x{0x41}", "x{0x41}"),
+        ("\\x{ 41}", "x{ 41}"),
+        ("\\x{-1}", "x{-1}"),
+        ("\\x{}", "x{}"),
+        ("\\x{100000041}", "A"),
+        ("$+{\\x{1F600}}", "}"),
+    ] {
+        assert_eq!(
+            doc.format_all(format).as_deref(),
+            Ok(expected),
+            "{format:?}"
+        );
+    }
+    assert!(doc.format_all("\\x{100000000000000000000}").is_ok());
     for refused in [
         "\\x{1F600}\\x{1F600}",
         "\\x{10000}",
-        "\\x{0x41}",
-        "\\x{ 41}",
-        "\\x{-1}",
-        "\\x{}",
-        "\\x{100000000000000000000}",
-        "\\\\x{1F600}",
+        "\\x{10001F600}",
+        "(?1\\x{1F600})",
+        "\\c\\\\x{1F600}",
     ] {
         assert!(
             matches!(doc.format_all(refused), Err(Error::Format(_))),

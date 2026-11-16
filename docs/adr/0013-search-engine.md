@@ -1,3 +1,15 @@
+  - `format_all` refuses a replacement that Boost would turn into a unit above FFFF. Boost puts
+    a `\x{…}` value as one `wchar_t` (`regex_format.hpp:536–558`), which is 32 bits on macOS.
+    Scintilla's `UTF8Length` counts 3 bytes for a unit above FFFF, but `UTF8AppendCharacter`
+    writes 4 (`UniConversion.cxx:66–103`), so `wcharToUtf8`'s buffer would overflow. Windows cuts
+    the value to 16 bits instead, so this is a recorded divergence. The check scans the
+    replacement as `basic_regex_formatter::format_all` does: an escape consumes the next
+    character, so `\\x{1F600}` is literal text (`:222–224`); `$+{…}` names end at the first `}`
+    (`:344–356`); the digits are read by `trivial_format_traits` (`:69–71`, the default for
+    `match_results::format`, `:1080`) through `global_toi`, which gives −1 on overflow and is
+    cast to `int`. A negative or unclosed value is put as literal `x` (`:540–555`). The check
+    cannot sit on the formatted string, because `SubstituteByPosition` formats and converts in
+    one expression of a vendored file (`BoostRegExSearch.cxx:476`).
 # ADR 0013 — Regex engine for Notepad++ search
 
 Status: accepted, 2026-11-16 (M3, ticket 1 of [the M3 plan](../specs/m3-search/plan.md)). Proposed

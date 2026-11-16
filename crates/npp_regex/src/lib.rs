@@ -282,14 +282,12 @@ impl SearchDocument {
     /// over the last match (`BoostRegExSearch.cxx:466-478`). The wrapper measures the result with
     /// `strlen`, so it ends at its first NUL.
     ///
-    /// Refused here, never formatted: a `\x{…}` escape whose braces hold anything but hex digits
-    /// worth at most FFFF. Boost puts the value as one `wchar_t` (`regex_format.hpp:536-558`),
+    /// Refused here, never formatted: a `\x{…}` escape that Boost would put as a unit above FFFF
+    /// (see `wide_hex_escape`). Boost puts the value as one `wchar_t` (`regex_format.hpp:536-558`),
     /// which is 32 bits on macOS, and Scintilla's `UTF8Length` counts 3 bytes for a unit above
     /// FFFF where `UTF8AppendCharacter` writes 4 (`UniConversion.cxx:66-103`): `wcharToUtf8`'s
-    /// buffer would overflow. On Windows the value is cut to 16 bits instead. Boost reads the
-    /// digits with an `istream` (`cpp_regex_traits.hpp:894-914`, which also takes a sign, blanks
-    /// and `0x`) and casts the result to `int`, so anything that is not plain hex is refused too,
-    /// even after an escaped backslash.
+    /// buffer would overflow. On Windows the value is cut to 16 bits instead. The check cannot sit
+    /// on the formatted string: `SubstituteByPosition` formats and converts in one call.
     ///
     /// After any edit the last match is stale (its iterators hold old positions) and formatting
     /// fails until a search matches again.
@@ -330,18 +328,62 @@ impl SearchDocument {
     }
 }
 
-/// The first `\x{…}` escape in `format` that is not 1+ hex digits worth at most FFFF, with
-/// everything up to its closing brace (or the end).
+/// The first `\x{…}` escape that Boost's `format_all` would put as a unit above FFFF, as written
+/// in `format`. The scan follows `basic_regex_formatter` (`regex_format.hpp`): a backslash starts
+/// an escape (`:222-224`) that consumes the next character, `\c` one more (`:574-582`), and
+/// `\x{` reads hex digits with `trivial_format_traits` (`:69-71`, the default for
+/// `match_results::format`, `:1080`): `global_toi` over `global_value`
+/// (`regex_traits_defaults.hpp:897-935`), -1 on overflow, cast to `int`. A value that is negative
+/// or not closed by `}` is put literally (`:540-555`). `$+{…}` names are skipped (`:344-356`).
+/// Escapes inside other `${…}` forms are scanned too, which can only refuse more, never less.
 fn wide_hex_escape(format: &str) -> Option<&str> {
-    format.match_indices("\\x{").find_map(|(start, _)| {
-        let rest = &format[start + 3..];
-        let digits = rest.split('}').next().unwrap_or(rest);
-        let fits = !digits.is_empty()
-            && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && u64::from_str_radix(digits, 16).is_ok_and(|value| value <= 0xFFFF);
-        let end = (start + 3 + digits.len() + 1).min(format.len());
-        (!fits).then(|| &format[start..end])
-    })
+    let bytes = format.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'$' if bytes.get(i + 1) == Some(&b'+') && bytes.get(i + 2) == Some(&b'{') => {
+                match bytes[i + 3..].iter().position(|&byte| byte == b'}') {
+                    Some(close) => i += 3 + close + 1,
+                    None => i += 1,
+                }
+            }
+            b'\\' => match bytes.get(i + 1) {
+                None => return None,
+                Some(b'x') if bytes.get(i + 2) == Some(&b'{') => {
+                    let digits = bytes[i + 3..]
+                        .iter()
+                        .take_while(|byte| byte.is_ascii_hexdigit())
+                        .count();
+                    // global_toi: -1 once the value passes intmax_t's max / 16.
+                    let mut value: i64 = 0;
+                    let mut overflow = digits == 0;
+                    for &byte in &bytes[i + 3..i + 3 + digits] {
+                        let digit = i64::from((byte as char).to_digit(16).unwrap_or(0));
+                        value = value * 16 + digit;
+                        if value > i64::MAX / 16 {
+                            overflow = true;
+                            break;
+                        }
+                    }
+                    let unit = value as i32;
+                    let closed = bytes.get(i + 3 + digits) == Some(&b'}');
+                    if overflow || unit < 0 {
+                        i += 3;
+                    } else if !closed {
+                        i += 2;
+                    } else if unit > 0xFFFF {
+                        return Some(&format[i..i + 3 + digits + 1]);
+                    } else {
+                        i += 3 + digits + 1;
+                    }
+                }
+                Some(b'c') => i += 3,
+                Some(_) => i += 2,
+            },
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 impl Drop for SearchDocument {
