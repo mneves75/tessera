@@ -82,7 +82,8 @@ and command-line arguments; all of them go through VIEW-OPEN-1.
 2. A dirty buffer asks *Save file "<name>"?* Yes / No / Cancel; Cancel aborts; Yes saves (a failed
    or cancelled save aborts the close).
 3. In snapshot mode the close deletes the buffer's snapshot payload, unless it is a clone.
-4. The only tab of a view cannot be closed when it is a clean untitled `new N`.
+4. The only tab of a view cannot be closed when it is a clean untitled `new N`
+   (`Notepad_plus.cpp:4972–4980`; `doClose` gets `false` there and removes nothing, `NppIO.cpp:918`).
 5. Closing the active tab activates, by default (`_styleMRU = true`, `Parameters.h:782`), the most
    recently used other tab of that view; with MRU off, the tab now at the same index, or the
    previous one when the closed tab was last.

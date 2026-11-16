@@ -280,20 +280,32 @@ fn add_search_bars(cx: &mut gpui::App) {
     .detach();
 }
 
-/// A window is never left without a document, as in Notepad++: no pane shows Zed's welcome page
-/// (pane.rs:4668), and closing the window's last document opens a new untitled one in its place
-/// (`Notepad_plus::removeBufferFromView`, Notepad_plus.cpp:4984-4992). Closing the window removes
-/// no item, so it opens nothing.
+/// A window is never left without a document, as in Notepad++ (`Notepad_plus::removeBufferFromView`,
+/// Notepad_plus.cpp:4972-4992; VIEW-CLOSE-1 rules 4 and 6): no pane shows Zed's welcome page
+/// (pane.rs:4668); the window's last document, when it is a clean untitled one, is put back, as
+/// Notepad++ refuses that close; any other last document gets a new untitled one in its place.
+/// Zed offers no way to refuse a clean item's close (`Pane::close_items`), so the same item is
+/// added back, whichever path closed it. Closing the window removes no item, so it opens nothing.
 fn never_empty(cx: &mut gpui::App) {
     fn watch(pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
         pane.update(cx, |pane, _| pane.set_should_display_welcome_page(false));
-        cx.subscribe_in(pane, window, |workspace, _, event, window, cx| {
-            if let workspace::pane::Event::RemovedItem { .. } = event
-                && workspace
-                    .panes()
-                    .iter()
-                    .all(|pane| pane.read(cx).items_len() == 0)
+        cx.subscribe_in(pane, window, |workspace, pane, event, window, cx| {
+            let workspace::pane::Event::RemovedItem { item } = event else {
+                return;
+            };
+            if !workspace
+                .panes()
+                .iter()
+                .all(|pane| pane.read(cx).items_len() == 0)
             {
+                return;
+            }
+            if item.project_path(cx).is_none() && !item.is_dirty(cx) {
+                let item = item.boxed_clone();
+                pane.update(cx, |pane, cx| {
+                    pane.add_item(item, true, true, None, window, cx)
+                });
+            } else {
                 Editor::new_file(workspace, &NewFile, window, cx);
             }
         })
@@ -792,17 +804,28 @@ mod tests {
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
     }
 
-    /// Closing the only, clean untitled tab still leaves one untitled tab and no welcome page.
-    /// Notepad++ refuses that close outright (Notepad_plus.cpp:4972-4980, VIEW-CLOSE-1 rule 4);
-    /// Tessera replaces the document with a new empty one.
+    /// The only tab of a view cannot be closed when it is a clean untitled document
+    /// (`Notepad_plus::removeBufferFromView`, Notepad_plus.cpp:4972-4980; VIEW-CLOSE-1 rule 4):
+    /// the same document stays, whether File > Close or the tab's close button asks.
     #[gpui::test]
-    async fn closing_the_only_untitled_tab_leaves_an_untitled_tab(cx: &mut gpui::TestAppContext) {
+    async fn closing_the_only_clean_untitled_tab_does_nothing(cx: &mut gpui::TestAppContext) {
         let (window, welcome_pages) = launch(Vec::new(), cx).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let before = tabs(window, cx);
+        assert_eq!(before.len(), 1);
         close_active_tab(cx);
-        let after = tabs(window, cx);
-        assert_eq!(after.len(), 1, "one tab");
-        assert!(after[0].1, "untitled");
+        assert_eq!(tabs(window, cx), before, "Close keeps the document");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let item = before[0].0.entity_id();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_item_by_id(item, workspace::SaveIntent::Close, window, cx)
+                    .detach()
+            })
+        });
+        assert_eq!(tabs(window, cx), before, "the close button keeps it");
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
     }
 
