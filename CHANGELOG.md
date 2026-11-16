@@ -18,7 +18,7 @@ milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) an
   every line sort but Locale order (lexicographic with and without case, as integers, as decimals
   with a comma or a dot, by length, reverse, random), with Notepad++'s "Sorting Error" when a
   decimal key cannot be read, Increase and Decrease Line Indent, Blank Operations, every case
-  conversion including Proper, Sentence and ranDOm case, Redact Selection, Insert Date Time,
+  conversion including Proper, Sentence and ranDOm case, Redact Selection, Insert Date Time (short and long),
   copying the file's path, name or folder, Multi-select All and Next, Paste HTML/RTF content.
 - Search: Select and Find Next/Previous and the bookmark line commands (cut, copy, paste,
   remove and invert bookmarked lines).
