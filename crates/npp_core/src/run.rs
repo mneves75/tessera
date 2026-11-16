@@ -273,9 +273,13 @@ pub fn expand_env(src: &str, dest_len: usize, lookup: impl Fn(&str) -> Option<St
 }
 
 /// The program and arguments `ShellExecute` receives (`RunDlg.cpp:219-235`): split, then
-/// `%NAME%`, then `$(NAME)`, each into the buffer Notepad++ gives it.
+/// `%NAME%`, then `$(NAME)`, each into the buffer Notepad++ gives it. The program's quotes are the
+/// line's grouping syntax (`extractArgs`, 61-62), which `ShellExecute` takes off the file it
+/// opens; they are removed after the split and before any substitution, so a quote a value
+/// brings stays in the name. The 260-unit cuts then count the program without its quotes.
 pub fn expand_command(line: &str, env: impl Fn(&str) -> Option<String>, values: &Values) -> Split {
     let Split { program, arguments } = extract_args(line);
+    let program: String = program.chars().filter(|&c| c != '"').collect();
     let program = expand_env(&program, MAX_PATH, &env);
     let arguments = expand_env(&arguments, 2 * MAX_PATH, &env);
     Split {
@@ -360,7 +364,7 @@ pub enum Launch {
 /// Classifies the expanded program ([`expand_command`]); `document` tells whether a path is an
 /// existing document, not a program (ADR 0018: "an existing document path is opened").
 pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
-    let target: String = program.chars().filter(|&c| c != '"').collect();
+    let target = program.to_string();
     // A scheme of two or more characters, so a drive letter (`C:\x.exe`) is not a URL.
     let url = target.split_once(':').is_some_and(|(scheme, _)| {
         let mut chars = scheme.chars();
@@ -648,6 +652,36 @@ mod tests {
         );
     }
 
+    /// Only the quotes the command line wrote are command syntax: a quote that a substitution
+    /// produced is part of the name, so the executable `/tmp/a"b` is not run as `/tmp/ab`.
+    #[test]
+    fn value_quotes_stay_in_the_program() {
+        let v = Values {
+            path: "/tmp/a\"b".into(),
+            ..values()
+        };
+        let none = |_: &str| None;
+        let run = |line: &str, env: &dyn Fn(&str) -> Option<String>| {
+            let Split { program, .. } = expand_command(line, env, &v);
+            launch(&program, |_| false)
+        };
+        assert_eq!(
+            run("$(FULL_CURRENT_PATH) x", &none),
+            Launch::Run("/tmp/a\"b".into())
+        );
+        let quote = |name: &str| (name == "Q").then(|| "c\"d".to_string());
+        assert_eq!(run("/bin/%Q%", &quote), Launch::Run("/bin/c\"d".into()));
+        // The line's own quotes still group the program and go.
+        assert_eq!(
+            run("\"/Apps/My Tool\" $(FILE_NAME)", &none),
+            Launch::Run("/Apps/My Tool".into())
+        );
+        assert_eq!(
+            run("\"$(CURRENT_DIRECTORY)/my tool\"", &none),
+            Launch::Run("/tmp/my tool".into())
+        );
+    }
+
     #[test]
     fn launch_opens_urls_and_paths_and_refuses_windows_programs() {
         let exists = |path: &str| path == "/Applications/Tessera.app" || path == "/tmp/a b.txt";
@@ -663,7 +697,7 @@ mod tests {
             open("/Applications/Tessera.app")
         );
         assert_eq!(launch("mailto:a@b.c", exists), open("mailto:a@b.c"));
-        assert_eq!(launch("\"/tmp/a b.txt\"", exists), open("/tmp/a b.txt"));
+        assert_eq!(launch("/tmp/a b.txt", exists), open("/tmp/a b.txt"));
         // A URL is opened even when it names an .exe.
         assert_eq!(
             launch("https://x.org/setup.exe", exists),
@@ -672,7 +706,7 @@ mod tests {
         assert_eq!(launch("cmd", exists), windows("cmd"));
         assert_eq!(launch("PowerShell.EXE", exists), windows("PowerShell.EXE"));
         assert_eq!(
-            launch("\"C:\\Tools\\x.exe\"", exists),
+            launch("C:\\Tools\\x.exe", exists),
             windows("C:\\Tools\\x.exe")
         );
         assert_eq!(launch("C:\\run.bat", exists), windows("C:\\run.bat"));
@@ -683,7 +717,7 @@ mod tests {
         );
         assert_eq!(launch("1a:b", exists), Launch::Run("1a:b".into()));
         assert_eq!(
-            launch("\"/Apps/My Tool\"", exists),
+            launch("/Apps/My Tool", exists),
             Launch::Run("/Apps/My Tool".into())
         );
     }

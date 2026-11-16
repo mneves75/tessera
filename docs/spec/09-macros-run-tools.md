@@ -133,7 +133,11 @@ Tessera (ADR 0018):
 
 - Steps 1 and 3 as above. Step 2 expands `%NAME%` from Tessera's environment, so a Windows command
   that uses `%USERPROFILE%` fails visibly rather than silently.
-- The expanded program, with its double quotes removed, is classified in this order
+- The program's double quotes are the line's grouping syntax, which `ShellExecute` takes off the
+  file it opens; Tessera removes them right after the split, before steps 2 and 3, so a quote a
+  value brings stays in the name (`/tmp/a"b` runs as itself; test
+  `value_quotes_stay_in_the_program`). Deviation: the 259-unit cut then counts the program
+  without its quotes. The expanded program is classified in this order
   (`npp_core::run::launch`, test `launch_opens_urls_and_paths_and_refuses_windows_programs`): a
   URL (`scheme:` with a scheme of two or more letters, digits, `+`, `-`, `.`, starting with a
   letter, so `C:\x.exe` is not one) is opened; a Windows-only program (below) is refused; an
@@ -142,7 +146,7 @@ Tessera (ADR 0018):
   included. Opening uses `NSWorkspace` (`open`), never runs, and passes no arguments. Tests
   `url_opens_not_executes`, `system_documents_are_not_programs`.
 - Anything else runs with no shell, as `ShellExecute` does (238): the program and arguments are
-  expanded as text in Notepad++'s order (steps 1-3), the program, its quotes removed, is started
+  expanded as text in Notepad++'s order (steps 1-3), the program, its syntax quotes removed, is started
   directly (`std::process::Command`, a bare name looked up in `PATH`), and the arguments become
   its argv as a Windows program's C runtime would split them (`npp_core::run::split_args`, from
   Microsoft's "Parsing C command-line arguments", learn.microsoft.com, read 2026-11-16): spaces
