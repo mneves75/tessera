@@ -195,7 +195,7 @@ pub fn parse(bytes: &[u8]) -> Option<Api> {
 
 /// The deepest element nesting of `text`, skipping comments, CDATA, processing instructions,
 /// declarations and quoted attribute values. `None` when one of them is left open.
-fn nesting(text: &str) -> Option<usize> {
+pub(crate) fn nesting(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let (mut depth, mut deepest, mut i) = (0_usize, 0_usize, 0);
     let skip_to = |from: usize, end: &[u8]| -> Option<usize> {
@@ -242,7 +242,7 @@ fn nesting(text: &str) -> Option<usize> {
 }
 
 /// pugixml's `first_child_element(name)`.
-fn child<'a, 'input>(
+pub(crate) fn child<'a, 'input>(
     node: roxmltree::Node<'a, 'input>,
     name: &str,
 ) -> Option<roxmltree::Node<'a, 'input>> {
@@ -253,7 +253,7 @@ fn child<'a, 'input>(
 /// pugixml's `guess_buffer_encoding` (`pugixml.cpp:2064-2117`): a UTF-32 or UTF-16 BOM or the
 /// zero bytes around an opening `<`, else a declared ISO-8859-1 or Latin1, else UTF-8. A BOM is
 /// dropped. Invalid sequences become U+FFFD, where pugixml passes the bytes on.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let utf16 = |be: bool| {
         let units = bytes.as_chunks::<2>().0.iter().map(|&c| {
             if be {
