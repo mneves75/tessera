@@ -3,10 +3,12 @@
 //! commands from the funnel (`menus.rs`), base-layer editor keys from the keystroke observer, and
 //! typed text from the pane editors' `InputHandled`.
 
+use std::collections::HashMap;
+
 use editor::{Editor, EditorEvent, MultiBufferOffset};
 use gpui::{
-    Action, App, Context, Entity, EntityInputHandler as _, Focusable as _, Global, TaskExt as _,
-    Window,
+    Action, App, Context, Entity, EntityId, EntityInputHandler as _, Focusable as _, Global,
+    Subscription, TaskExt as _, Window,
 };
 use npp_core::macros::{SCI_REPLACESEL, Step, record_command, record_message};
 use npp_core::menu::CommandId;
@@ -455,31 +457,43 @@ pub(crate) fn init(cx: &mut App) {
         }
     })
     .detach();
-    // Each editor a pane takes is subscribed once, when the workspace adds it.
+    // Each editor a pane holds is subscribed once. A tab moved to another pane is added again
+    // (`workspace/src/workspace.rs:6288-6292`), and its subscription goes when no pane holds it.
     cx.observe_new(|_: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
+        let mut editors = HashMap::<EntityId, Subscription>::default();
         cx.subscribe_in(
             &cx.entity(),
             window,
-            |_, _, event: &workspace::Event, window, cx| {
-                let workspace::Event::ItemAdded { item } = event else {
-                    return;
-                };
-                let Some(editor) = item.act_as::<Editor>(cx) else {
-                    return;
-                };
-                cx.subscribe_in(
-                    &editor,
-                    window,
-                    |_, editor, event: &EditorEvent, window, cx| {
-                        if let EditorEvent::InputHandled { text, .. } = event
-                            && recording(cx)
-                        {
-                            record_input(editor.clone(), text.to_string(), window, cx);
-                        }
-                    },
-                )
-                .detach();
+            move |workspace, _, event: &workspace::Event, window, cx| match event {
+                workspace::Event::ItemAdded { item } => {
+                    let Some(editor) = item.act_as::<Editor>(cx) else {
+                        return;
+                    };
+                    editors.entry(item.item_id()).or_insert_with(|| {
+                        cx.subscribe_in(
+                            &editor,
+                            window,
+                            |_, editor, event: &EditorEvent, window, cx| {
+                                if let EditorEvent::InputHandled { text, .. } = event
+                                    && recording(cx)
+                                {
+                                    record_input(editor.clone(), text.to_string(), window, cx);
+                                }
+                            },
+                        )
+                    });
+                }
+                workspace::Event::ItemRemoved { item_id } => {
+                    let held = workspace
+                        .panes()
+                        .iter()
+                        .any(|pane| pane.read(cx).items().any(|item| item.item_id() == *item_id));
+                    if !held {
+                        editors.remove(item_id);
+                    }
+                }
+                _ => {}
             },
         )
         .detach();
@@ -1175,5 +1189,29 @@ mod tests {
             let refused = super::playable(&[Step::Command(command(name).value), typed("x")]);
             assert!(refused.is_err(), "{name}");
         }
+    }
+
+    /// A tab moved to another pane is added again (`workspace/src/workspace.rs:6288-6292`); its
+    /// typing is still recorded once.
+    #[gpui::test]
+    async fn a_moved_tab_records_each_character_once(cx: &mut TestAppContext) {
+        let (window, workspace, _first) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_FILE_NEW", cx);
+        cx.run_until_parked();
+        let second = workspace
+            .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
+            .expect("the new editor");
+        // Move to Other View, through `workspace::move_item` (`workspace.rs:6075-6120`).
+        perform("IDM_VIEW_GOTO_ANOTHER_VIEW", cx);
+        cx.run_until_parked();
+        assert_eq!(workspace.read_with(cx, |w, _| w.panes().len()), 2);
+        let focused = cx.update(|window, cx| second.focus_handle(cx).is_focused(window));
+        assert!(focused);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.simulate_input("a");
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        assert_eq!(second.read_with(cx, |e, cx| e.text(cx)), "a");
+        assert_eq!(cx.update(|_, cx| recorded(cx)), [typed("a")]);
     }
 }
