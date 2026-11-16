@@ -127,6 +127,7 @@ fn editor_action(name: &str) -> Option<Box<dyn Action>> {
         "SCI_LINEENDWRAPEXTEND" => {
             a::SelectToEndOfLine::build(serde_json::json!({ "stop_at_soft_wraps": true })).ok()?
         }
+        "SCI_CANCEL" => Box::new(a::Cancel),
         "SCI_WORDLEFT" => Box::new(a::MoveToPreviousWordStart),
         "SCI_WORDLEFTEXTEND" => Box::new(a::SelectToPreviousWordStart),
         "SCI_WORDRIGHTEND" => Box::new(a::MoveToNextWordEnd),
@@ -1107,7 +1108,6 @@ mod tests {
             refused,
             [
                 "SCI_BACKTAB",
-                "SCI_CANCEL",
                 "SCI_DELWORDLEFT",
                 "SCI_DELWORDRIGHTEND",
                 "SCI_TAB",
@@ -1496,6 +1496,34 @@ mod tests {
                     FROM_CARET,
                 ),
                 row(&["SCI_DELLINERIGHT"], (6, 1), (1, 1), "f", (1, 1), ""),
+            ],
+            cx,
+        )
+        .await;
+    }
+
+    /// CANCEL drops additional selections and keeps the main one (`S/Editor.cxx:4061-4069`);
+    /// Zed's Cancel also collapses that one to its caret.
+    #[gpui::test]
+    async fn cancel_matches_scintilla(cx: &mut TestAppContext) {
+        check(
+            &[
+                Fixture {
+                    steps: &["SCI_CANCEL"],
+                    text: "abcd",
+                    before: (1, 3),
+                    notepad: ((1, 3), "abcd"),
+                    tessera: ((3, 3), "abcd"),
+                    difference: "Zed collapses the selection to its caret; Scintilla keeps it",
+                },
+                Fixture {
+                    steps: &["SCI_CANCEL"],
+                    text: "abcd",
+                    before: (2, 2),
+                    notepad: ((2, 2), "abcd"),
+                    tessera: ((2, 2), "abcd"),
+                    difference: "",
+                },
             ],
             cx,
         )

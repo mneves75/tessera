@@ -253,14 +253,15 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_LINEENDRECTEXTEND"
         | "SCI_PAGEUPRECTEXTEND"
         | "SCI_PAGEDOWNRECTEXTEND" => Approx(RECTANGLE),
-        "SCI_TAB" | "SCI_BACKTAB" => {
-            Approx("Zed's tab follows its indent settings; Scintilla's tabIndents rules")
-        }
+        "SCI_TAB" | "SCI_BACKTAB" => None(
+            "Zed's Tab and Backtab change other text than Scintilla's Indent: inside leading \
+             blanks, over a one-line selection, and past the indentation",
+        ),
         "SCI_UPPERCASE" | "SCI_LOWERCASE" => {
             Approx("Unicode case rules against Scintilla's per-encoding mapping")
         }
         "SCI_SEARCHANCHOR" | "SCI_SEARCHNEXT" | "SCI_SEARCHPREV" => Approx(SEARCH),
-        "SCI_CANCEL" => Approx("Zed's Cancel also closes popups"),
+        "SCI_CANCEL" => Approx("Zed collapses the selection to its caret; Scintilla keeps it"),
         "SCI_EDITTOGGLEOVERTYPE" => None("Zed has no overtype mode"),
         "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => {
             Approx("with a selection Scintilla keeps its anchor; Zed collapses it to the caret")

@@ -47,6 +47,20 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     "foo bar.bazq"; with anchor 1 and caret 6, Notepad++ leaves "foo r.baz  q", Tessera
     "fr.baz  q". Tessera records them from Option+Backspace and Option+Delete, so such a
     recording is refused.
+  - `TAB` and `BACKTAB`: Scintilla's `Editor::Indent` (`scintilla/src/Editor.cxx:4197-4272`)
+    and Zed's Tab and Backtab agree over several lines, but on one line they change other text.
+    Measured with Zed's `hard_tabs` off and a tab size of 4, standing for `useTabs` off and
+    `tabInChars` 4:
+    - Tab at column 1 of "  ab": Notepad++ indents to "    ab"; Zed moves the caret and leaves
+      "  ab".
+    - Tab over "bc" in "abcd": Notepad++ replaces it, giving "a   d"; Zed indents the line,
+      giving "    abcd".
+    - Backtab at the end of "    ab": Notepad++ moves the caret back to column 4; Zed removes the
+      indentation, giving "ab".
+
+    Tessera records them from Tab and Shift+Tab, so such a recording is refused. Notepad++'s
+    multi-line branch is already modelled for Edit > Indent (`commands::edit::indent_each`). A
+    model of the one-line branch would make both exact.
 - Type-3 steps are kept and written back; until the Find dialog's saved commands exist (M3), a
   macro with one is refused by name.
 
@@ -165,11 +179,12 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
       the selection (`scintilla/src/Editor.cxx:3897-3906`). Zed's deletes take the selection, so
       playback collapses it to the caret first and the same text goes. The difference: Scintilla
       keeps the anchor, Tessera leaves an empty selection (test `line_deletes_match_scintilla`).
+    - `CANCEL` drops additional selections (`scintilla/src/Editor.cxx:4061-4069`). The
+      difference: Zed also collapses the main selection to its caret (test
+      `cancel_matches_scintilla`).
 - **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
-  these have no mapping yet, because each is approx and waits for its fixture:
-  - Tab, Backtab and Cancel.
-
-  A recording holding one, or a word deletion (above), is refused whole. The list is pinned by
+  only the `none` messages above stay refused: the word deletions, Tab and Backtab. A recording
+  holding one is refused whole. The list is pinned by
   `unplayable_recorded_messages_are_listed`. A recorded Close All, Close All But Current and the
   other `IDM_FILE_CLOSEALL*` commands are refused too: they close documents in a detached task
   playback cannot await, so the steps after them could edit a document that is closing

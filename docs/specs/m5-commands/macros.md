@@ -91,14 +91,14 @@ row gets a fixture test before it ships.
 | `LINEDELETE` | `DeleteLine` | exact | — |
 | `DELLINELEFT/RIGHT` | `DeleteToBeginningOfLine`, `DeleteToEndOfLine`, after collapsing the selection to the caret | approx | Scintilla keeps the anchor |
 | `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` | — | none | Zed's word deletion takes the selection and stops inside a run of spaces: other text goes |
-| `TAB`, `BACKTAB` | `Tab`, `Backtab` | approx | Zed's tab follows its indent settings and selections; Scintilla's `tabIndents` rules are to verify |
+| `TAB`, `BACKTAB` | — | none | on one line Zed changes other text than Scintilla's `Indent` (inside leading blanks, over a selection, past the indentation) |
 | `LINEDUPLICATE`, `SELECTIONDUPLICATE`, `MOVESELECTEDLINESUP/DOWN`, `LINETRANSPOSE` | `DuplicateLineDown`, `DuplicateSelection`, `MoveLineUp/Down`, Tessera swap of two lines | exact | — |
 | `UPPERCASE`, `LOWERCASE` | `ConvertToUpperCase/LowerCase` | approx | Unicode case rules differ from Scintilla's per-encoding mapping |
 | `CUT`, `COPY`, `PASTE`, `COPYALLOWLINE` | `Cut`, `Copy`, `Paste` (Zed copies the line on an empty selection) | exact | — |
 | `LINECUT`, `LINECOPY` | Tessera: the caret's line, EOL included, to the clipboard | exact | — |
 | `SCROLLTOSTART/END`, `LINESCROLLUP/DOWN`, `VERTICALCENTRECARET` | Tessera scroll, `ScrollCursorCenter` | exact | they move the view, not the text |
 | `SEARCHANCHOR`, `SEARCHNEXT`, `SEARCHPREV` | Tessera: a search from the anchor with Scintilla's flags | approx | regex flavor (Boost vs Zed's) |
-| `CANCEL` | `Cancel` | approx | Zed's also closes popups |
+| `CANCEL` | `Cancel` | approx | Zed also collapses the main selection to its caret |
 | `EDITTOGGLEOVERTYPE` | — | none | Zed has no overtype |
 | `SETCARETLINEBACKALPHA`, `SETVIRTUALSPACEOPTIONS` | ignored | exact | cosmetic, and from files only |
 
