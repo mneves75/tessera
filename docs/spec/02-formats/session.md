@@ -89,7 +89,8 @@ same recovery files appear.
   and the app was not started with `-nosession` (`Parameters.h:870`). Period:
   `snapshotBackupTiming`, default 7000 ms (`Parameters.h:873`).
 - Only the active buffer is written, when it is dirty and changed since its last snapshot; the
-  moments and rules are in [03-editing.md](../03-editing.md) VIEW-SNAP-1. The first write names the
+  moments and rules are in [03-editing.md](../03-editing.md) VIEW-SNAP-1. Tessera writes every
+  such buffer (SES-EX-3). The first write names the
   payload `<settings>/backup/<file name>@<YYYY-MM-DD_HHMMSS local time>` (`Buffer.cpp:1309–1340`),
   stores that path in the buffer and rewrites `session.xml`; later writes reuse it.
 - Payload bytes are the document written with the buffer's UniMode, except that `uniUTF8_NoBOM`
@@ -129,6 +130,25 @@ This deliberately extends fallback to an absent primary with a readable backup. 
 files and their schema are unchanged. The fixture injects a failure between quarantining a corrupt
 primary and restoring a good backup, constructs a fresh reader, and checks both recovery and the
 next rewrite's unknown XML.
+
+## SES-EX-3 — Every dirty document is snapshotted, not only the active one
+
+The pinned upstream snapshots only the current buffer (`FileManager::backupCurrentBuffer`,
+`ScintillaComponent/Buffer.cpp:1287–1289`, called before a tab or view switch at
+`Notepad_plus.cpp:5068` and `:5269`, by the timer and at quit). An edit to another buffer waits
+for that buffer's next activation, so a crash before it loses the edit. Zed edits documents that
+are not active as a matter of course: project-wide Replace All edits every matching buffer, tab or
+no tab (`ProjectSearchView::replace_all`, `search/src/project_search.rs:1442`), and Tessera does not
+track which of Zed's paths do so.
+At each snapshot moment Tessera therefore writes the payload of every dirty document changed since
+its last payload, with SES-SNAP-1's naming (and SES-EX-1's collision rule), bytes and
+`session.xml` rewrite, and deletes the payload of every document clean again. Payloads are written
+by `safe_save` in `backup/`, the folder at 0700 and each payload at 0600.
+
+This is a data-safety adaptation: a crash must not lose edits made in a tab the user did not
+activate. The schema is unchanged; a session written this way reads in Notepad++ as one with more
+payloads. Tests (plan ticket 4): `read_only_document_with_edits_is_snapshotted`,
+`backup_is_0700_files_0600`; the fixture is VIEW-09 with edits in two tabs, both restored.
 
 ## Fixtures to capture (M2)
 
