@@ -88,8 +88,12 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
 
 1. **Split** (`extractArgs`, 46-94): the program is everything up to the first space outside double
    quotes (quotes kept); the arguments are the rest, with leading spaces and trailing spaces
-   removed. Before the split, a command line longer than `MAX_PATH` (260) characters is cut to its
-   first 259 (`cmdEntierLen`, 53-56), so the program and the arguments share that limit.
+   removed. A command line longer than `MAX_PATH` (260) characters gets `cmdEntierLen = 259`
+   (53-56), and the scan and the copy use it differently: the program is scanned only over indexes
+   0–258 (`i < cmdEntierLen`; no space there makes the whole 259 the program and leaves no
+   arguments), but the argument copy runs through index 259 (`i <= len2`, 74-79), the line's 260th
+   character, into a 260-character buffer (`args[MAX_PATH]`, 212-219). So `x` + space + 259 × `a`
+   runs `x` with 258 `a`s. A line of 260 or fewer is not cut.
 2. **Environment** (`ExpandEnvironmentStrings`, 220-230): `%NAME%` is replaced by Windows
    environment values.
 3. **Variables** (`expandNppEnvironmentStrs`, 124-200): `$(NAME)` for the eleven names of
