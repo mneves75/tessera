@@ -282,6 +282,7 @@ const SUPPORT: &str = "support.apple.com/en-us/102650";
 const HIG: &str = "developer.apple.com/design/human-interface-guidelines/keyboards";
 const SPACES: &str = "support.apple.com/guide/mac-help/mh14112/mac";
 const INPUT: &str = "support.apple.com/guide/mac-help/mchlp1406/mac";
+const ACCESSIBILITY: &str = "support.apple.com/guide/mac-help/mchlp2975/mac";
 
 /// Each row: ⌃, ⌥, ⇧, ⌘, key, what owns it, source.
 pub static RESERVED: &[(Chord, &str, &str)] = &[
@@ -469,6 +470,11 @@ pub static RESERVED: &[(Chord, &str, &str)] = &[
         Chord::new(false, false, false, true, MacKey::F(5)),
         "VoiceOver",
         HIG,
+    ),
+    (
+        Chord::new(false, true, false, true, MacKey::F(5)),
+        "Accessibility Shortcuts",
+        ACCESSIBILITY,
     ),
     (
         Chord::new(false, false, false, false, MacKey::F(11)),
@@ -738,6 +744,11 @@ mod tests {
         assert_eq!(
             moved(combo(false, false, false, 0x7A)),
             ("⌃F11".into(), MoveReason::Reserved)
+        );
+        // An imported Ctrl+Alt+F5 would be ⌥⌘F5, the Accessibility Shortcuts panel: it takes ⌃.
+        assert_eq!(
+            moved(combo(true, true, false, 0x74)),
+            ("⌃⌥F5".into(), MoveReason::Reserved)
         );
         // Alt+Shift+S, the shipped macro: ⌥⇧S types Í on ABC, so it gains ⌃.
         assert_eq!(

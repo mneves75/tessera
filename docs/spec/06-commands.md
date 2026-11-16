@@ -112,6 +112,7 @@ app-menu item every Mac app has, so binding it would remove that item's key. The
 | ⌃F1–⌃F7, ⌃⇧F4, ⌃⇧F6, ⌘F5 | keyboard focus, VoiceOver | HIG Keyboards, "F1"–"F7" |
 | F11 | show desktop | HIG Keyboards, "F11" |
 | ⌃Space, ⌃⌥Space | previous and next input source | Apple, Use input sources (support.apple.com/guide/mac-help/mchlp1406/mac) |
+| ⌥⌘F5 | Accessibility Shortcuts panel | Apple, Accessibility shortcuts (support.apple.com/guide/mac-help/mchlp2975/mac) |
 
 Standard shortcuts that mean the same thing in Notepad++ (⌘S, ⌘N, ⌘F, ⌘Z) are not reserved; they
 are the point of the Ctrl→⌘ rule. ⌃Tab and ⌃⇧Tab are not reserved either: the HIG lists them as
