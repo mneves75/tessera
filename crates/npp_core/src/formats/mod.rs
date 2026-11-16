@@ -26,6 +26,8 @@ pub enum FormatError {
     Xml(String),
     /// Elements nest deeper than the reader parses (64 levels; the shipped files nest four).
     TooDeep,
+    /// An element has more attributes than the reader parses, or the file has more in all.
+    TooManyAttributes,
     /// There is no `<NotepadPlus>` root element (`NppXml::firstChildElement(doc, "NotepadPlus")`).
     WrongRoot,
 }
@@ -37,6 +39,7 @@ impl fmt::Display for FormatError {
             Self::NotUtf8 => f.write_str("file is not UTF-8"),
             Self::Xml(message) => write!(f, "malformed XML: {message}"),
             Self::TooDeep => f.write_str("elements nest too deeply"),
+            Self::TooManyAttributes => f.write_str("too many attributes"),
             Self::WrongRoot => f.write_str("no <NotepadPlus> root element"),
         }
     }

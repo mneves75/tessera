@@ -994,6 +994,38 @@ fn many_same_named_styles_save_in_linear_time() {
     assert!(elapsed.as_secs() < 30, "took {elapsed:?}");
 }
 
+/// roxmltree checks each attribute against every earlier one of its element (`src/parse.rs`,
+/// `process_attributes`): attributes are bounded per element and in all before parsing.
+#[test]
+fn attribute_counts_are_bounded_before_parsing() {
+    let element = |count: usize| {
+        let attributes: String = (0..count).map(|i| format!(" a{i}=\"v\"")).collect();
+        format!("<NotepadPlus{attributes}/>")
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(
+        StylersFile::parse(element(20_000).as_bytes()).err(),
+        Some(FormatError::TooManyAttributes)
+    );
+    assert!(started.elapsed().as_secs() < 2, "refused before parsing");
+    assert_eq!(
+        StylersFile::parse(element(257).as_bytes()).err(),
+        Some(FormatError::TooManyAttributes)
+    );
+    assert!(StylersFile::parse(element(256).as_bytes()).is_ok());
+    // `>` and quotes inside values do not end the count early or late.
+    assert!(StylersFile::parse(b"<NotepadPlus a='>\"' b=\"'>\"/>").is_ok());
+    // In all: 4,000 elements of 255 attributes pass the per-element bound, not the total one.
+    let many = format!(
+        "<NotepadPlus>{}</NotepadPlus>",
+        element(255).replace("NotepadPlus", "x").repeat(4_000)
+    );
+    assert_eq!(
+        StylersFile::parse(many.as_bytes()).err(),
+        Some(FormatError::TooManyAttributes)
+    );
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

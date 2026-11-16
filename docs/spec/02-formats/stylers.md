@@ -137,7 +137,9 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   style of a name with the n-th element of that name; with unique names the two agree. Widget
   styles keep upstream's lookup (the reader keeps only the first of a name).
 - STYLE-READ-4 (Tessera deviations, bounds). A file over 64 MiB, nesting deeper than 64 elements
-  (roxmltree's parser recurses), with more than a million nodes, not UTF-8, with a DTD or an
+  (roxmltree's parser recurses), with more than 256 attributes on one element or a million in
+  all (roxmltree compares each attribute with the element's earlier ones; the shipped files have
+  at most 8 and 13,327), with more than a million nodes, not UTF-8, with a DTD or an
   undeclared entity, or with more than one root element is a typed error where pugixml would
   read it. CDATA reads as text and is written back escaped. These apply to `langs.xml` too.
 

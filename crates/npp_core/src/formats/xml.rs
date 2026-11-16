@@ -21,6 +21,13 @@ const INDENT: &str = "    ";
 /// files nest four levels (Tessera deviation: pugixml's parser does not recurse).
 pub(crate) const MAX_DEPTH: usize = 64;
 
+/// Attributes roxmltree may parse on one element: it compares each with every earlier one of the
+/// element, so 100,000 cost about 5e9 comparisons. The shipped files have at most eight.
+pub(crate) const MAX_ELEMENT_ATTRIBUTES: usize = 256;
+
+/// Attributes in the whole file; the largest shipped file has 13,327.
+pub(crate) const MAX_ATTRIBUTES: usize = 1_000_000;
+
 /// Nodes roxmltree may build before giving up. The shipped files have about 4,000; a file with
 /// a million is not one Notepad++ wrote, and refusing it bounds memory (Tessera deviation:
 /// pugixml has no limit).
@@ -66,9 +73,7 @@ impl Tree {
             return Err(FormatError::TooLarge(bytes.len()));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
-        if nesting_exceeds(text.as_bytes(), MAX_DEPTH) {
-            return Err(FormatError::TooDeep);
-        }
+        prescan(text.as_bytes())?;
         let options = roxmltree::ParsingOptions {
             allow_dtd: false,
             nodes_limit: NODES_LIMIT,
@@ -321,11 +326,13 @@ impl Tree {
     }
 }
 
-/// Whether start tags nest deeper than `limit`, counted in one pass with no recursion. It is an
-/// upper bound on roxmltree's recursion: every start tag roxmltree descends into is counted here
-/// (comments, processing instructions, CDATA and declarations are skipped; a `>` inside a quoted
-/// attribute value does not end a tag).
-fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
+/// The bounds roxmltree needs, checked in one pass with no recursion: nesting depth
+/// ([`MAX_DEPTH`]) and attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], [`MAX_ATTRIBUTES`]). Each count
+/// is an upper bound on what roxmltree would build: every start tag it descends into and every
+/// quoted value it reads is counted here (comments, processing instructions, CDATA and
+/// declarations are skipped; a `>` inside a quoted attribute value does not end a tag).
+fn prescan(text: &[u8]) -> Result<(), FormatError> {
+    let mut total_attributes = 0usize;
     let skip_to = |from: usize, end: &[u8]| {
         text[from..]
             .windows(end.len())
@@ -352,9 +359,13 @@ fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
             // A start tag: find its `>` outside quotes.
             let mut j = i + 1;
             let mut quote = None;
+            let mut attributes = 0usize;
             while j < text.len() {
                 match (quote, text[j]) {
-                    (None, b'"' | b'\'') => quote = Some(text[j]),
+                    (None, b'"' | b'\'') => {
+                        quote = Some(text[j]);
+                        attributes += 1;
+                    }
                     (Some(q), b) if b == q => quote = None,
                     (None, b'>') => break,
                     _ => {}
@@ -362,12 +373,16 @@ fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
                 j += 1;
             }
             if j >= text.len() {
-                return false;
+                return Ok(());
+            }
+            total_attributes += attributes;
+            if attributes > MAX_ELEMENT_ATTRIBUTES || total_attributes > MAX_ATTRIBUTES {
+                return Err(FormatError::TooManyAttributes);
             }
             if text[j - 1] != b'/' {
                 depth += 1;
-                if depth > limit {
-                    return true;
+                if depth > MAX_DEPTH {
+                    return Err(FormatError::TooDeep);
                 }
             }
             i = j + 1;
@@ -376,7 +391,7 @@ fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
             break;
         }
     }
-    false
+    Ok(())
 }
 
 /// The qualified name and the attributes of the start tag at `at`, as written: pugixml keeps
