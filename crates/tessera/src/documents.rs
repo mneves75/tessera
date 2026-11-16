@@ -2289,9 +2289,9 @@ mod tests {
         run_until(cx, |cx| {
             buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
         });
-        let format = registry(cx).format(buffer.entity_id()).expect("format");
-        let expected = doc::encode("\u{100}café\n", &format).expect("encodable");
-        assert_ne!(expected, original);
+        // `WideCharToMultiByte` with flags 0 writes U+0100's best fit, A
+        // (`archive/swift/tools/codepages/sources/WindowsBestFit/bestfit1252.txt:496`).
+        let expected: &[u8] = b"Acaf\xE9\n";
         assert_eq!(std::fs::read(&path).expect("read"), expected);
 
         edit(&buffer, 0, "\u{101}", cx);
