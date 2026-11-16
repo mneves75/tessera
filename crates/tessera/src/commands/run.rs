@@ -1,7 +1,8 @@
 //! Run commands as child processes (docs/spec/09-macros-run-tools.md, RUN-EXEC-1; ADR 0018).
 //! `npp_core::run` decides what a command line means; this module reads the variables from the
-//! active editor and carries the command out through a [`Host`], so tests record launches and no
-//! test starts a process or opens a page.
+//! active editor and carries the command out through a [`Host`]. No shell is involved: the
+//! program gets its arguments as an argv, so a value can move argument boundaries, as in
+//! Notepad++, but never runs anything.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,11 +17,11 @@ use workspace::Workspace;
 /// How much of a child's stdout and stderr, together, reaches Tessera's log (ADR 0018).
 pub(crate) const LOG_CAP: usize = 1 << 20;
 
-/// A Run command the shell carries out: `/bin/zsh -f -c <script>` with `env` added.
+/// A Run command's process: `program` with `args` as its argv, in `cwd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Child {
-    pub script: String,
-    pub env: Vec<(String, String)>,
+    pub program: String,
+    pub args: Vec<String>,
     pub cwd: PathBuf,
 }
 
@@ -75,7 +76,8 @@ pub(crate) fn run_line(
     let mut values = super::edit::run_values(workspace, cx);
     values.app_path = host.app_path();
     let env = |name: &str| host.env(name);
-    let program = rules::expand_command(line, env, &values).program;
+    // Expanded as text in Notepad++'s order: split, `%NAME%`, then `$(NAME)` (RunDlg.cpp:219-233).
+    let rules::Split { program, arguments } = rules::expand_command(line, env, &values);
     // The active document's folder, else the home folder (ADR 0018); a relative program is
     // looked for there.
     let cwd = Path::new(&values.path)
@@ -97,12 +99,11 @@ pub(crate) fn run_line(
             log::warn!("Run: {program} is a Windows program and was not run");
             Outcome::WindowsOnly(program)
         }
-        Launch::Shell => {
-            let rules::Script { text, env } = rules::shell_script(line, env, &values);
+        Launch::Run(program) => {
             host.spawn(
                 Child {
-                    script: text,
-                    env,
+                    program,
+                    args: rules::split_args(&arguments),
                     cwd,
                 },
                 cx,
@@ -112,17 +113,15 @@ pub(crate) fn run_line(
     }
 }
 
-/// The process for `child`: no start files (`-f`), the login shell's `PATH` when known, stdin
-/// from `/dev/null`, stdout and stderr piped to the log. Rust opens its own descriptors
-/// close-on-exec, so the child inherits only these three.
+/// The process for `child`, started directly with `execvp` semantics and no shell: a bare program
+/// name is looked up in the login shell's `PATH` when known. stdin is `/dev/null`, stdout and
+/// stderr are piped to the log; Rust opens its own descriptors close-on-exec, so the child
+/// inherits only these three.
 fn command(child: &Child, path: Option<&str>) -> Command {
-    let mut command = Command::new("/bin/zsh");
+    let mut command = Command::new(&child.program);
     command
-        .arg("-f")
-        .arg("-c")
-        .arg(&child.script)
+        .args(&child.args)
         .current_dir(&child.cwd)
-        .envs(child.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -155,6 +154,16 @@ fn forward_capped(
             }
         }
     }
+}
+
+/// `open -a Terminal <dir>`, the folder one argv element.
+fn terminal_command(dir: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    command
+        .args(["-a", "Terminal"])
+        .arg(dir)
+        .stdin(Stdio::null());
+    command
 }
 
 /// The real host: this process's environment, `NSWorkspace` through GPUI, and `zsh`.
@@ -209,7 +218,7 @@ impl Host for System {
                 let mut process = match command(&child, path.as_deref()).spawn() {
                     Ok(process) => process,
                     Err(error) => {
-                        log::error!("Run: starting {:?}: {error}", child.script);
+                        log::error!("Run: starting {:?}: {error}", child.program);
                         return;
                     }
                 };
@@ -237,11 +246,7 @@ impl Host for System {
     }
 
     fn terminal(&self, dir: &Path, _: &App) {
-        let opened = Command::new("/usr/bin/open")
-            .args(["-a", "Terminal"])
-            .arg(dir)
-            .stdin(Stdio::null())
-            .spawn();
+        let opened = terminal_command(dir).spawn();
         match opened {
             Ok(mut process) => {
                 std::thread::spawn(move || process.wait());
@@ -293,7 +298,8 @@ mod tests {
         }
     }
 
-    const HOSTILE: &str = "a;touch pwned $(id) `id` \"q'.txt";
+    /// The payload Codex found: inside `$(( ))`, zsh runs a subscript's command substitution.
+    const HOSTILE: &str = "path[$(printf INJECTED >&2)0] a;b `id` \"q\" 'x'.txt";
 
     /// A window on `HOSTILE` holding "one\r\n\tword two\r\n", the caret after "w".
     async fn setup(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Workspace>) {
@@ -318,52 +324,102 @@ mod tests {
         workspace.update(cx, |workspace, cx| run_line(line, workspace, cx, host))
     }
 
+    /// A program that writes its working folder and argv to `<itself>.out`, NUL-separated.
+    fn dumper(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("dump");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" > \"$0.out\"\nfor a do printf '%s\\0' \"$a\" >> \"$0.out\"; done\n",
+        )
+        .expect("write the dumper");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    /// Starts `child` in `cwd` through `System`'s process builder and returns what the dumper
+    /// saw: its working folder, then its argv.
+    fn dumped(mut child: Child, cwd: &Path, dumper: &Path) -> (String, Vec<String>) {
+        child.cwd = cwd.into();
+        let output = command(&child, None).output().expect("the dumper runs");
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            output.stderr.is_empty(),
+            "the child wrote {:?}",
+            output.stderr
+        );
+        let text = std::fs::read_to_string(dumper.with_extension("out")).expect("dump");
+        let mut parts: Vec<String> = text.split('\0').map(str::to_string).collect();
+        parts.pop();
+        let cwd = parts.remove(0);
+        (cwd, parts)
+    }
+
     #[gpui::test]
-    async fn hostile_file_name_runs_nothing_extra(cx: &mut TestAppContext) {
+    async fn values_reach_the_program_as_literal_argv(cx: &mut TestAppContext) {
         let (mut cx, workspace) = setup(cx).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dump = dumper(dir.path());
         let host = Recorder::default();
-        let line = "wc -c \"$(FULL_CURRENT_PATH)\" $(FILE_NAME) $(CURRENT_LINE):$(CURRENT_COLUMN) $(CURRENT_WORD) %HOME% $(CURRENT_LINESTR)";
-        assert_eq!(run(&mut cx, &workspace, line, &host), Outcome::Ran);
-        assert!(host.opened.borrow().is_empty());
+        let line = format!(
+            "{} $(( $(FILE_NAME) )) \"$(FILE_NAME)\" $(CURRENT_LINESTR) %HOME% $(CURRENT_WORD)",
+            dump.display()
+        );
+        assert_eq!(run(&mut cx, &workspace, &line, &host), Outcome::Ran);
         let child = host.spawned.borrow()[0].clone();
-        let path = format!("/root/{HOSTILE}");
+        assert_eq!(child.program, dump.to_string_lossy());
+        // Split as the Microsoft C runtime splits: the value's spaces separate, its quotes group.
+        let expected = [
+            "$((",
+            "path[$(printf",
+            "INJECTED",
+            ">&2)0]",
+            "a;b",
+            "`id`",
+            "q",
+            "'x'.txt",
+            "))",
+            "path[$(printf INJECTED >&2)0] a;b `id` q 'x'.txt",
+            "word",
+            "two\r\n",
+            "/Users/me",
+            "word",
+        ];
+        assert_eq!(child.args, expected);
+        let (cwd, argv) = dumped(child, dir.path(), &dump);
+        // Exactly these bytes reached the program, and nothing ran: no stderr, no extra output.
+        assert_eq!(argv, expected);
         assert_eq!(
-            child.script,
-            "wc -c \"\"${NPP_FULL_CURRENT_PATH}\"\" \"${NPP_FILE_NAME}\" \
-             \"${NPP_CURRENT_LINE}\":\"${NPP_CURRENT_COLUMN}\" \"${NPP_CURRENT_WORD}\" \"${HOME}\" \"${NPP_CURRENT_LINESTR}\""
+            Path::new(&cwd),
+            dir.path().canonicalize().expect("canonical")
         );
-        let env = |name: &str| {
-            child
-                .env
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, v)| v.as_str())
-        };
-        assert_eq!(env("NPP_FULL_CURRENT_PATH"), Some(path.as_str()));
-        assert_eq!(env("NPP_FILE_NAME"), Some(HOSTILE));
-        // Line 1 from 0; the tab counts to the next stop (4), then "w".
-        assert_eq!(env("NPP_CURRENT_LINE"), Some("1"));
-        assert_eq!(env("NPP_CURRENT_COLUMN"), Some("5"));
-        assert_eq!(env("NPP_CURRENT_WORD"), Some("word"));
-        // The line keeps the document's CR LF.
-        assert_eq!(env("NPP_CURRENT_LINESTR"), Some("\tword two\r\n"));
-        assert!(!child.script.contains("pwned"));
-        assert_eq!(child.cwd, PathBuf::from("/root"));
-        // The process: exactly /bin/zsh -f -c <script>, the values in its environment.
-        let process = command(&child, Some("/usr/bin:/bin"));
-        assert_eq!(process.get_program(), "/bin/zsh");
-        let args: Vec<&OsStr> = process.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                OsStr::new("-f"),
-                OsStr::new("-c"),
-                OsStr::new(&child.script)
-            ]
-        );
-        let envs: Vec<_> = process.get_envs().collect();
-        assert!(envs.contains(&(OsStr::new("NPP_FILE_NAME"), Some(OsStr::new(HOSTILE)))));
-        assert!(envs.contains(&(OsStr::new("PATH"), Some(OsStr::new("/usr/bin:/bin")))));
+    }
+
+    #[gpui::test]
+    async fn quoted_program_path_runs_with_its_arguments(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tools = dir.path().join("my tools");
+        std::fs::create_dir(&tools).expect("mkdir");
+        let dump = dumper(&tools);
+        let host = Recorder::default();
+        let line = format!("\"{}\" one \"two three\" $(FILE_NAME)", dump.display());
+        assert_eq!(run(&mut cx, &workspace, &line, &host), Outcome::Ran);
+        let child = host.spawned.borrow()[0].clone();
+        assert_eq!(child.program, dump.to_string_lossy());
+        let (_, argv) = dumped(child, dir.path(), &dump);
+        let expected = [
+            "one",
+            "two three",
+            "path[$(printf",
+            "INJECTED",
+            ">&2)0]",
+            "a;b",
+            "`id`",
+            "q",
+            "'x'.txt",
+        ];
+        assert_eq!(argv, expected);
     }
 
     #[gpui::test]
@@ -392,7 +448,16 @@ mod tests {
                 "/root/notes.txt"
             ]
         );
-        assert_eq!(host.spawned.borrow().len(), 1);
+        let child = host.spawned.borrow()[0].clone();
+        assert_eq!(child.program, "/usr/bin/wc");
+        assert_eq!(
+            child.args,
+            [
+                "-l".to_string(), // The value's own quotes close and reopen the user's: as Notepad++, a value can move
+                // argument boundaries.
+                "/root/path[$(printf INJECTED >&2)0] a;b `id` q 'x'.txt".to_string()
+            ]
+        );
     }
 
     #[gpui::test]
@@ -410,18 +475,13 @@ mod tests {
                 .to_string()
         });
         let host = Recorder::default();
-        let line = "echo $(FILE_NAME) $(CURRENT_DIRECTORY)";
+        let line = "echo [$(FILE_NAME)] [$(CURRENT_DIRECTORY)]";
         assert_eq!(run(&mut cx, &workspace, line, &host), Outcome::Ran);
         let child = host.spawned.borrow()[0].clone();
-        let env = |name: &str| {
-            child
-                .env
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, v)| v.clone())
-        };
-        assert_eq!(env("NPP_FILE_NAME"), Some(title));
-        assert_eq!(env("NPP_CURRENT_DIRECTORY").as_deref(), Some(""));
+        assert_eq!(
+            child.args,
+            npp_core::run::split_args(&format!("[{title}] []"))
+        );
         assert_eq!(child.cwd, PathBuf::from("/Users/me"));
     }
 
@@ -438,6 +498,19 @@ mod tests {
         let home = PathBuf::from("/Users/me");
         assert_eq!(*host.terminals.borrow(), [PathBuf::from("/root"), home]);
         assert!(host.spawned.borrow().is_empty());
+    }
+
+    /// The folder is one argv element of `open`; Terminal is not launched.
+    #[test]
+    fn hostile_folder_reaches_terminal_as_one_argument() {
+        let dir = Path::new("/tmp/x;$(id) `id` \"q\"\nz");
+        let command = terminal_command(dir);
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [OsStr::new("-a"), OsStr::new("Terminal"), dir.as_os_str()]
+        );
     }
 
     /// Reads metadata only: a folder and a plain file are documents, an executable is not.

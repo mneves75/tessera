@@ -141,38 +141,44 @@ Tessera (ADR 0018):
   looked for from the child's working folder, is opened; anything else runs, an existing program
   included. Opening uses `NSWorkspace` (`open`), never runs, and passes no arguments. Tests
   `url_opens_not_executes`, `system_documents_are_not_programs`.
-- Anything else runs as `/bin/zsh -f -c <script>`, where the script is the command line with each
-  variable replaced by `"${NPP_<NAME>}"` and the value passed in the child's environment, so a file
-  name or `CURRENT_WORD` holding `;`, `$( )` or quotes is data, never shell text. A defined
-  `%NAME%` whose name is a shell identifier becomes `"${NAME}"` the same way; any other stays as
-  written. Inside the user's double quotes the replacement reads `""${…}""`; checked by hand on
-  2026-11-16, `/bin/zsh -f -c` keeps it, and the bare `"${…}"`, as one word with no globbing for a
-  value of `a b *`. Inside single quotes it is not expanded. Deviations: an environment value is not scanned for
-  `$(NAME)`, and the 259 and 2567 cuts apply to what Tessera opens and shows, not to a script's
-  values, each of which keeps its own cut. Tests `shell_script_passes_values_as_environment`
-  (`npp_core::run`), `hostile_file_name_runs_nothing_extra`; `variables_expand_as_rundlg` checks
-  the values.
+- Anything else runs with no shell, as `ShellExecute` does (238): the program and arguments are
+  expanded as text in Notepad++'s order (steps 1-3), the program, its quotes removed, is started
+  directly (`std::process::Command`, a bare name looked up in `PATH`), and the arguments become
+  its argv as a Windows program's C runtime would split them (`npp_core::run::split_args`, from
+  Microsoft's "Parsing C command-line arguments", learn.microsoft.com, read 2026-11-16): spaces
+  and tabs separate, double quotes group and are removed, `""` inside quotes is a quote,
+  backslashes are literal except before a quote. A value can move argument boundaries, as in
+  Notepad++ (a file name with a space becomes two arguments unless the line quotes it, and a
+  value's own quotes close and reopen the line's), but nothing in it is ever executed: `$(( ))`,
+  backticks, `$()`, `;` and newlines reach the program as text. Tests
+  `arguments_split_as_the_msvc_runtime` (`npp_core::run`),
+  `values_reach_the_program_as_literal_argv` and `quoted_program_path_runs_with_its_arguments`,
+  which start a dumper script written to a temporary folder and read back its argv and working
+  folder; `variables_expand_as_rundlg` checks the values. This replaces a `/bin/zsh -f -c` design
+  whose environment-variable transport an arithmetic subscript defeated (Codex review m5d, P1).
 - `NPP_DIRECTORY` and `NPP_FULL_FILE_PATH` are the app bundle's folder and `Tessera.app`. Open
   question (ticket 9): the shipped "Open selected file path in new instance" command
   (`NppConstants.h:447-449`) is an existing path with arguments, so by the order above it opens
   Tessera without the file. Passing the arguments needs New Instance's rules, which are M2's.
 - The app half is `crates/tessera/src/commands/run.rs`: `run_line` reads the variables from the
   active editor (the document's line ending kept, an untitled tab's name as its path; tests
-  `hostile_file_name_runs_nothing_extra`, `untitled_tab_runs_at_home`) and goes
-  through a `Host`, so tests record opens and launches. The child is `/bin/zsh -f -c <script>`
+  `values_reach_the_program_as_literal_argv`, `untitled_tab_runs_at_home`) and goes
+  through a `Host`, so tests record opens and launches. The child is the program and its argv,
   with the login shell's `PATH`, the document's folder (else home) as working folder, stdin from
   `/dev/null`, and stdout and stderr together logged up to 1 MiB, then read and dropped so the
   child never blocks (test `run_log_stops_at_one_mib`). Tessera reaps it on a thread and does not
   wait. The login shell's `PATH` is read again for each command (up to `LOGIN_SHELL_LIMIT`,
-  10 s). The real `System` host is not exercised by any test beyond its metadata check, and was not
-  run by hand. Deviation: an empty selection reads the word at the caret but does not select it, as
+  10 s). The tests start processes through `System`'s process builder (`command`) but not through
+  `System::spawn`, whose login-shell read and log threads were not run by a test or by hand. Deviation: an empty selection reads the word at the caret but does not select it, as
   `expandWordSelection` does. Nothing calls `run_line` yet: the Run dialog and the saved commands
   of `shortcuts.xml` (ticket 4) are its callers.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
   Terminal at the folder instead (`NppCommands.cpp:241-272` run `%COMSPEC%` or PowerShell with
-  `$(CURRENT_DIRECTORY)` as the working folder), or the home folder for an untitled tab. Test
-  `terminal_opens_at_the_document_folder`.
+  `$(CURRENT_DIRECTORY)` as the working folder), or the home folder for an untitled tab, with
+  `/usr/bin/open -a Terminal <folder>`, the folder one argv element. Tests
+  `terminal_opens_at_the_document_folder`, `hostile_folder_reaches_terminal_as_one_argument`
+  (asserts the argv; Terminal is not launched).
 - Trust is checked first for saved commands (SHORT-TRUST-1). A command typed in the Run dialog is
   not checked: OK reads the box into a `MAX_PATH` buffer, so at most 259 units, and runs it
   (`RunDlg.cpp:394-411`).

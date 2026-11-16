@@ -47,7 +47,7 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
 | Keymap | `clear_key_bindings` (`app.rs:2738`), then three layers: Tessera's base (pickers, search bar, native editing; no chords), Notepad++ defaults (`N/Parameters.cpp:103`, 369 rows) through Ctrl→⌘, then `shortcuts.xml`. File bindings use `KeyBinding::load` (`Z/gpui/src/keymap/binding.rs:51`). `set_menus` follows every change. | Overlay on Zed's defaults: hidden bindings, and ⌘K waits on chords. |
 | Collisions | A chord macOS reserves (⌘Q, ⌘H, ⌘M, ⌘Tab) or that types a character (⌥C) moves to its ⌃ form at run time. The file keeps the Windows keys. | Bind anyway: Quit is lost, or ç. |
 | Trust | HMAC-SHA256 (`N/MISC/hmac/hmac.h:24`) over the bytes parsed, once. Key behind a `KeyStore` trait (Keychain; `cx.write_credentials`, `app.rs:1907`). Gate as `N/NppCommands.cpp:4330-4375`. | HMAC in Zed's database: `config.xml` would not round-trip. |
-| Run | `extractArgs` (`RunDlg.cpp:46`); a URL or document opens, anything else runs under `/bin/zsh -f -c`. Variables travel as environment values, never as script text. | Textual expansion: injection through a file name or `CURRENT_WORD`. |
+| Run | `extractArgs` (`RunDlg.cpp:46`); a URL or document opens, anything else starts directly with an argv, no shell: variables expand as text, as Notepad++'s do, and the arguments split by the Microsoft C runtime's rules (revised 2026-11-16 after Codex m5d). | `/bin/zsh -f -c` with values in the environment: an arithmetic subscript in `$(( ))` executes a value. |
 | Libraries | `md-5`, `sha1`, `sha2`, `hmac`, `icu_collator`: already locked. | Ports of `N/MISC/sha*`. |
 | Limit: `shortcuts.xml` ≤ 16 MiB | The file is read whole, hashed and parsed into a tree before the menus exist; a file of a few hundred shortcuts and macros is kilobytes, so 16 MiB is far past real use and still bounds the memory and launch time a corrupt or hostile file can take (SHORT-PARSE-1). | No limit, as Notepad++: one bad file can stall launch. |
 | Limit: a macro ≤ 100,000 steps | Playback dispatches every step synchronously on the main thread inside one undo group; recorded macros run to hundreds of steps, and this bounds the freeze and the undo entry. | No limit: a pasted or generated macro freezes the window. |
@@ -84,7 +84,7 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
    `search_bar_typing_not_recorded`, `unmapped_step_refuses_macro`, `run_to_eof_stops_as_notepad`
    (`N/NppBigSwitch.cpp:1759-1790`), `saved_macro_round_trips`.
 9. **Run** (4 rows, plus cmd and PowerShell → Terminal). Tests: `variables_expand_as_rundlg`,
-   `hostile_file_name_runs_nothing_extra`, `url_opens_not_executes`.
+   `values_reach_the_program_as_literal_argv` (was `hostile_file_name_runs_nothing_extra`), `url_opens_not_executes`.
    Results (2026-11-16): pure half in `npp_core::run` (extractArgs, `%NAME%`, the eleven `$(NAME)`,
    launch); app half in `commands/run.rs` behind a `Host`; cmd and PowerShell open Terminal. Open:
    nothing calls `run_line` until the Run dialog and ticket 4 exist; the shipped New Instance

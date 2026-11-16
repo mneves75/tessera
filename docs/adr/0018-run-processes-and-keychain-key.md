@@ -18,20 +18,22 @@ secret, and splicing a file name into shell text is an injection on a Unix shell
 **Child processes.** A Run command is split as `extractArgs` does (`RunDlg.cpp:46`) and then:
 
 - a URL (`scheme:` …) or an existing document path is opened with `NSWorkspace`, never executed;
-- anything else runs as `/bin/zsh -f -c <script>`: `-f` skips the user's `.zshenv` and other start
-  files, so a Run command behaves the same in every account; `PATH` is the login shell's, captured
-  as ADR 0012 does for pi, and the working folder is the active document's folder, else the home
-  folder;
-- every `$(NAME)` in the script is replaced by `"${NPP_NAME}"` and its value is passed in the
-  child's environment. The shell receives values as data, so a file named `a;rm -rf ~` or a
-  selection holding `$(…)` runs nothing extra;
+- anything else runs with no shell: `$(NAME)` and `%NAME%` are expanded as text in Notepad++'s
+  order, the program is started directly, and the arguments are its argv, split by the Microsoft
+  C runtime's rules a Windows program applies to what `ShellExecute` hands it. No shell parses
+  anything, so a value can move argument boundaries, as in Notepad++, but cannot execute;
+  `PATH` is the login shell's, captured as ADR 0012 does for pi, and the working folder is the
+  active document's folder, else the home folder. (Revised 2026-11-16: the first design ran
+  `/bin/zsh -f -c` with values in the environment, and `$(( ))` arithmetic subscripts executed
+  a value; Codex review m5d.)
 - the child inherits no open file descriptors beyond stdin (`/dev/null`), stdout and stderr (a
   pipe to Tessera's log, capped at 1 MiB); Tessera does not wait for it, and quitting Tessera does
   not kill it, as with `ShellExecute`;
 - Windows-only programs (`cmd`, `powershell`, `*.exe`, `*.bat`) are reported and not run.
 
-Every launch goes through one `Spawner` trait so tests inject a recorder; no test starts a real
-process.
+Every launch goes through one `Host` trait so tests inject a recorder. The Run tests that check
+argv start only a dumper script they write to a temporary folder, through the real process
+builder; no test starts Terminal or any other program.
 
 **Keychain key.** Tessera's HMAC key is 32 random bytes from the system's secure generator, created
 on first use and stored as one generic Keychain item through GPUI's credential API

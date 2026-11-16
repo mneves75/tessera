@@ -286,47 +286,63 @@ pub fn expand_command(line: &str, env: impl Fn(&str) -> Option<String>, values: 
     }
 }
 
-/// A command line as a `zsh` script whose values travel in the environment (ADR 0018).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Script {
-    pub text: String,
-    /// `NPP_<NAME>` and its value, for each variable the script reads.
-    pub env: Vec<(String, String)>,
-}
-
-/// Each `$(NAME)` becomes `"${NPP_NAME}"`, and each defined `%NAME%` whose name is a shell
-/// identifier becomes `"${NAME}"`, so no value is ever script text.
-pub fn shell_script(line: &str, env: impl Fn(&str) -> Option<String>, values: &Values) -> Script {
-    let identifier = |name: &str| {
-        let mut chars = name.chars();
-        chars
-            .next()
-            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-            && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
-    };
-    let mut read: Vec<Var> = Vec::new();
-    let mut render = |part: &str| {
-        let part = expand_env(part, usize::MAX, |name| {
-            (identifier(name) && env(name).is_some()).then(|| format!("\"${{{name}}}\""))
-        });
-        expand_vars(&part, usize::MAX, |var| {
-            if !read.contains(&var) {
-                read.push(var);
+/// The arguments as the program Notepad++ starts would read them. `ShellExecute` passes the
+/// arguments as one string (`RunDlg.cpp:238`) and a Windows program splits it with the Microsoft
+/// C runtime's rules ("Parsing C command-line arguments", learn.microsoft.com, read 2026-11-16):
+/// spaces and tabs separate, double quotes group and are removed, `""` inside quotes is a quote,
+/// and backslashes are literal except before a quote. No shell reads the text, so a value can
+/// change where arguments split but can never run anything.
+pub fn split_args(arguments: &str) -> Vec<String> {
+    let chars: Vec<char> = arguments.chars().collect();
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut quoted = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !quoted && (c == ' ' || c == '\t') {
+            if started {
+                args.push(std::mem::take(&mut current));
+                started = false;
             }
-            format!("\"${{NPP_{}}}\"", var.name())
-        })
-    };
-    let Split { program, arguments } = extract_args(line);
-    let mut text = render(&program);
-    if !arguments.is_empty() {
-        text.push(' ');
-        text.push_str(&render(&arguments));
+            i += 1;
+            continue;
+        }
+        started = true;
+        if c == '\\' {
+            let run = chars[i..].iter().take_while(|&&c| c == '\\').count();
+            i += run;
+            if chars.get(i) == Some(&'"') {
+                // A pair of backslashes gives one; an odd one left escapes the quote.
+                current.extend(std::iter::repeat_n('\\', run / 2));
+                if run % 2 == 1 {
+                    current.push('"');
+                    i += 1;
+                }
+            } else {
+                current.extend(std::iter::repeat_n('\\', run));
+            }
+            continue;
+        }
+        if c == '"' {
+            if quoted && chars.get(i + 1) == Some(&'"') {
+                // A pair of quotes inside quotes is one literal quote.
+                current.push('"');
+                i += 2;
+            } else {
+                quoted = !quoted;
+                i += 1;
+            }
+            continue;
+        }
+        current.push(c);
+        i += 1;
     }
-    let env = read
-        .into_iter()
-        .map(|var| (format!("NPP_{}", var.name()), values.get(var)))
-        .collect();
-    Script { text, env }
+    if started {
+        args.push(current);
+    }
+    args
 }
 
 /// How Tessera carries out a Run command where Notepad++ calls `ShellExecute(…, "open", …)`
@@ -337,8 +353,8 @@ pub enum Launch {
     Open(String),
     /// A program only Windows has: reported, not run.
     WindowsOnly(String),
-    /// Anything else: the whole line runs as a [`shell_script`].
-    Shell,
+    /// Anything else: this program runs with [`split_args`] of the arguments as its argv.
+    Run(String),
 }
 
 /// Classifies the expanded program ([`expand_command`]); `document` tells whether a path is an
@@ -371,7 +387,7 @@ pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
     if document(&target) {
         return Launch::Open(target);
     }
-    Launch::Shell
+    Launch::Run(target)
 }
 
 #[cfg(test)]
@@ -611,26 +627,24 @@ mod tests {
     }
 
     #[test]
-    fn shell_script_passes_values_as_environment() {
-        let hostile = "/tmp/a;touch pwned $(id) `id` \"q'.txt";
-        let values = Values {
-            path: hostile.into(),
-            word: "$(FILE_NAME)".into(),
-            ..values()
-        };
-        let line =
-            "wc -l \"$(FULL_CURRENT_PATH)\" $(CURRENT_WORD) %HOME% %My Var% $(FULL_CURRENT_PATH)";
-        let script = shell_script(line, env, &values);
+    fn arguments_split_as_the_msvc_runtime() {
+        let split = |line: &str| split_args(line);
+        // Microsoft's own table.
+        assert_eq!(split(r#""a b c" d e"#), ["a b c", "d", "e"]);
+        assert_eq!(split(r#""ab\"c" "\\" d"#), [r#"ab"c"#, "\\", "d"]);
+        assert_eq!(split(r#"a\\\b d"e f"g h"#), [r"a\\\b", "de fg", "h"]);
+        assert_eq!(split(r#"a\\\"b c d"#), [r#"a\"b"#, "c", "d"]);
+        assert_eq!(split(r#"a\\\\"b c" d e"#), [r"a\\b c", "d", "e"]);
+        assert_eq!(split(r#"a"b"" c d"#), [r#"ab" c d"#]);
+        // Tabs separate too, runs of blanks give no empty argument, an unclosed quote ends the line.
+        assert_eq!(split(" a\t\tb  "), ["a", "b"]);
+        assert_eq!(split(r#"x "y z"#), ["x", "y z"]);
+        assert_eq!(split(r#""""#), [""]);
+        assert!(split("").is_empty());
+        // Shell syntax is plain text.
         assert_eq!(
-            script.text,
-            "wc -l \"\"${NPP_FULL_CURRENT_PATH}\"\" \"${NPP_CURRENT_WORD}\" \"${HOME}\" %My Var% \"${NPP_FULL_CURRENT_PATH}\""
-        );
-        assert_eq!(
-            script.env,
-            [
-                ("NPP_FULL_CURRENT_PATH".to_string(), hostile.to_string()),
-                ("NPP_CURRENT_WORD".to_string(), "$(FILE_NAME)".to_string()),
-            ]
+            split("$((1+1)) `id` $(id) a;b 'q'"),
+            ["$((1+1))", "`id`", "$(id)", "a;b", "'q'"]
         );
     }
 
@@ -662,8 +676,15 @@ mod tests {
             windows("C:\\Tools\\x.exe")
         );
         assert_eq!(launch("C:\\run.bat", exists), windows("C:\\run.bat"));
-        assert_eq!(launch("wc", exists), Launch::Shell);
-        assert_eq!(launch("/tmp/missing.txt", exists), Launch::Shell);
-        assert_eq!(launch("1a:b", exists), Launch::Shell);
+        assert_eq!(launch("wc", exists), Launch::Run("wc".into()));
+        assert_eq!(
+            launch("/tmp/missing.txt", exists),
+            Launch::Run("/tmp/missing.txt".into())
+        );
+        assert_eq!(launch("1a:b", exists), Launch::Run("1a:b".into()));
+        assert_eq!(
+            launch("\"/Apps/My Tool\"", exists),
+            Launch::Run("/Apps/My Tool".into())
+        );
     }
 }
