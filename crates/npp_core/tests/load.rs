@@ -4,7 +4,7 @@
 
 use npp_core::codepage::{BLOCK_SIZE, CodePage};
 use npp_core::doc::{
-    DecodeError, Encoding, Eol, Format, LoadOptions, UniMode, encode, encoding_from_name, load,
+    DecodeError, Encoding, Eol, LoadOptions, Loaded, UniMode, encode, encoding_from_name, load,
 };
 
 fn page(number: u32) -> CodePage {
@@ -24,7 +24,7 @@ fn shipped(default: u32) -> LoadOptions {
     options(Encoding::Undecided, true, default)
 }
 
-fn loaded(bytes: &[u8], options: &LoadOptions) -> (String, Format) {
+fn loaded(bytes: &[u8], options: &LoadOptions) -> Loaded {
     load(bytes, options)
         .unwrap_or_else(|error| panic!("{:x?}: {error}", &bytes[..bytes.len().min(16)]))
 }
@@ -288,7 +288,7 @@ fn load_order_follows_enc_load_1() {
     for (column, default) in [1252u32, 932].into_iter().enumerate() {
         for case in &cases {
             let label = format!("{} (default {default})", case.name);
-            let (text, format) =
+            let Loaded { text, format, .. } =
                 loaded(&case.bytes, &options(case.preset, case.autodetect, default));
             let expected = match case.text {
                 Some(texts) => texts[column].to_owned(),
@@ -352,8 +352,13 @@ fn e2_all_16_round_trip() {
     assert_eq!(names.len(), 16, "{names:?}");
     for name in &names {
         let bytes = fixture(name);
-        let (text, format) = loaded(&bytes, &shipped(1252));
+        let Loaded {
+            text,
+            format,
+            lossless,
+        } = loaded(&bytes, &shipped(1252));
         assert!(!text.contains('\r'), "{name}");
+        assert!(lossless, "{name}");
         assert_eq!(
             encode(&text, &format).expect(name),
             bytes,
@@ -371,8 +376,14 @@ fn enc_eof_01_converts_the_dangling_byte_once() {
         options(Encoding::CodePage(page(932)), false, 1252),
         options(Encoding::Undecided, false, 932),
     ] {
-        let (text, format) = loaded(&bytes, &options);
+        let Loaded {
+            text,
+            format,
+            lossless,
+        } = loaded(&bytes, &options);
         assert_eq!(text, "ab\u{30FB}", "{options:?}");
+        // U+30FB saves as 81 45 in 932, not as the dangling 82: the load reports it.
+        assert!(!lossless, "{options:?}");
         assert_eq!(format.code_page, Some(page(932)), "{options:?}");
     }
 }
@@ -388,10 +399,15 @@ fn enc_ex5_utf8_cut_by_block_one_loads_as_utf8() {
     for default in [1252, 932] {
         for autodetect in [true, false] {
             let options = options(Encoding::Undecided, autodetect, default);
-            let (text, format) = loaded(&bytes, &options);
+            let Loaded {
+                text,
+                format,
+                lossless,
+            } = loaded(&bytes, &options);
             assert_eq!(text.as_bytes(), &bytes[..], "{options:?}");
             assert_eq!(format.mode, UniMode::Utf8NoBom, "{options:?}");
             assert_eq!(format.code_page, None, "{options:?}");
+            assert!(lossless, "{options:?}");
             assert_eq!(
                 encode(&text, &format).expect("encodes"),
                 bytes,
@@ -404,9 +420,14 @@ fn enc_ex5_utf8_cut_by_block_one_loads_as_utf8() {
     for kept in 1..=3 {
         let mut bytes = vec![b'a'; BLOCK_SIZE - kept];
         bytes.extend_from_slice("😀b".as_bytes());
-        let (text, format) = loaded(&bytes, &options(Encoding::Undecided, false, 932));
+        let Loaded {
+            text,
+            format,
+            lossless,
+        } = loaded(&bytes, &options(Encoding::Undecided, false, 932));
         assert_eq!(text.as_bytes(), &bytes[..], "{kept}");
         assert_eq!(format.code_page, None, "{kept}");
+        assert!(lossless, "{kept}");
     }
 }
 
@@ -416,14 +437,14 @@ fn enc_ex5_is_only_the_cut_sequence() {
     let mut bytes = vec![0xFF];
     bytes.extend(std::iter::repeat_n(b'a', 131_074));
     bytes.extend_from_slice(&[0xF0, 0x9F, 0x98, 0x80, 0x0A]);
-    let (_, format) = loaded(&bytes, &options(Encoding::Undecided, false, 1252));
+    let Loaded { format, .. } = loaded(&bytes, &options(Encoding::Undecided, false, 1252));
     assert_eq!(format.code_page, Some(page(1252)));
 
     // A file that ends inside block one: the cut is the end of the file, not of a block, and
     // upstream's verdict stands.
     let mut bytes = vec![b'a'; 100];
     bytes.extend_from_slice(&[0xF0, 0x9F]);
-    let (_, format) = loaded(&bytes, &options(Encoding::Undecided, false, 1252));
+    let Loaded { format, .. } = loaded(&bytes, &options(Encoding::Undecided, false, 1252));
     assert_eq!(format.code_page, Some(page(1252)));
 
     // Bytes after block one that are not UTF-8 cannot be held as text (ENC-EX-7).
@@ -435,4 +456,82 @@ fn enc_ex5_is_only_the_cut_sequence() {
             offset: BLOCK_SIZE + 3
         })
     );
+}
+
+#[test]
+fn random_bytes_round_trip_without_panic() {
+    // xorshift64 with a fixed seed: the same inputs on every run. Shapes: uniform bytes, ASCII
+    // with line breaks and high bytes, UTF-16 LE-looking units, and each BOM before random bytes.
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let boms: [&[u8]; 3] = [&[0xEF, 0xBB, 0xBF], &[0xFF, 0xFE], &[0xFE, 0xFF]];
+    let (mut loads, mut lossy) = (0, 0);
+    for round in 0..3_000 {
+        let len = (next() % 400) as usize;
+        let mut bytes = Vec::with_capacity(len + 3);
+        match round % 4 {
+            0 => bytes.extend((0..len).map(|_| next().to_le_bytes()[0])),
+            1 => bytes.extend((0..len).map(|_| {
+                let roll = next();
+                match roll % 16 {
+                    0 => b'\r',
+                    1 => b'\n',
+                    2 => roll.to_le_bytes()[1] | 0x80,
+                    _ => b' ' + (roll.to_le_bytes()[1] % 95),
+                }
+            })),
+            2 => {
+                for _ in 0..len / 2 {
+                    let roll = next().to_le_bytes();
+                    let low = if roll[1] % 8 == 0 {
+                        b'\n'
+                    } else {
+                        b'a' + roll[0] % 26
+                    };
+                    bytes.extend_from_slice(&[low, if roll[2] % 16 == 0 { roll[3] } else { 0 }]);
+                }
+            }
+            _ => {
+                bytes.extend_from_slice(boms[(next() % 3) as usize]);
+                bytes.extend((0..len).map(|_| next().to_le_bytes()[0]));
+            }
+        }
+        if let Ok(Loaded {
+            text,
+            format,
+            lossless,
+        }) = load(&bytes, &shipped(1252))
+        {
+            loads += 1;
+            // The flag is never wrong in either direction.
+            let exact = encode(&text, &format).is_ok_and(|written| written == bytes);
+            assert_eq!(lossless, exact, "{format:?} {bytes:02x?}");
+            lossy += usize::from(!lossless);
+        }
+    }
+    assert!(loads > 1_000, "{loads}");
+    assert!(lossy > 0, "the lossy branch was exercised: {lossy}");
+}
+
+#[test]
+fn gb18030_detected_as_936_is_reported_lossy() {
+    // 8A 33 C9 38 is a GB18030 four-byte sequence; uchardet says "gb18030", EncodingMapper maps it
+    // to 936 (EncodingMapper.cpp:65), which has no four-byte sequences: 8A and C9 lead pairs whose
+    // trails 33 and 38 are invalid, so each becomes the default `?` (ENC-CP-1) and the bytes
+    // cannot come back. Notepad++ picks 936 all the same; load only reports it.
+    let bytes = [0x8A, 0x33, 0xC9, 0x38];
+    assert_eq!(uchardet::detect(&bytes).as_deref(), Some("gb18030"));
+    let Loaded {
+        text,
+        format,
+        lossless,
+    } = loaded(&bytes, &shipped(1252));
+    assert_eq!(format.code_page, Some(page(936)));
+    assert_eq!(text, "?3?8");
+    assert!(!lossless);
 }

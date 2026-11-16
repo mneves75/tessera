@@ -596,7 +596,31 @@ fn cut_utf8_tail(block: &[u8]) -> usize {
 ///
 /// ENC-EX-5: when the file continues past block one and block one is UTF-8 up to a sequence its
 /// end cuts, that sequence is left out of uchardet's input and of the UTF-8 check.
-pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<(String, Format), DecodeError> {
+///
+/// Notepad++ loads lossy conversions too (an invalid byte becomes the code page's default
+/// character, ENC-CP-1); [`Loaded::lossless`] says whether saving the unedited text would write
+/// the same bytes, so the caller can keep such a file from being rewritten (data safety, as
+/// ENC-EX-7). It never changes the encoding chosen.
+pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<Loaded, DecodeError> {
+    let (text, format) = decide(bytes, options)?;
+    let lossless = encode(&text, &format).is_ok_and(|written| written == bytes);
+    Ok(Loaded {
+        text,
+        format,
+        lossless,
+    })
+}
+
+/// What [`load`] read: LF-only text, the format that writes it back, and whether that writes the
+/// input bytes exactly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    pub text: String,
+    pub format: Format,
+    pub lossless: bool,
+}
+
+fn decide(bytes: &[u8], options: &LoadOptions) -> Result<(String, Format), DecodeError> {
     let block = &bytes[..bytes.len().min(BLOCK_SIZE)];
     // Step 1, and an empty file, which is read before any detection (`Buffer.cpp:2244`).
     if block.is_empty() || bom_mode(block) != UniMode::Uni8Bit {
