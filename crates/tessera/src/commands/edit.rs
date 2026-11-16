@@ -1381,10 +1381,14 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> Option<Change> {
 /// recognised by its shape: one selection on each of consecutive lines, none crossing a line end,
 /// all starting at one column except on lines too short to reach it, where Zed leaves an empty
 /// selection at the line's end. Carets on consecutive lines at one column therefore read as a
-/// thin selection, as Zed's own column drag makes them. Zed has no virtual space, so the
-/// rectangle's corners are its first column and the farthest selection end. Columns count UTF-16
-/// units of the line, as the sorters index `std::wstring` (Notepad++ passes byte offsets there,
-/// which agree for ASCII).
+/// thin selection, as Zed's own column drag makes them. The shape is checked in display columns
+/// (a tab to its next stop, `SCI_GETCOLUMN`), since Zed's column drag follows the screen. The key
+/// columns are Notepad++'s: the offsets of the rectangle's anchor and caret within their lines,
+/// plus their virtual space (NppCommands.cpp:966-969). Zed has no virtual space and no anchor
+/// mark, so the anchor is the top selection's start and the caret the bottom one's end, and a
+/// corner on a short line gets the display columns it lacks as virtual space. Offsets count
+/// UTF-16 units, as the sorters index `std::wstring` (Notepad++ passes byte offsets there, which
+/// agree for ASCII).
 fn rectangle(doc: &Doc) -> Option<(usize, usize, npp_core::sort::Columns)> {
     let mut sels: Vec<(usize, usize)> = doc
         .sels
@@ -1393,26 +1397,30 @@ fn rectangle(doc: &Doc) -> Option<(usize, usize, npp_core::sort::Columns)> {
         .collect();
     sels.sort_unstable();
     let first = doc.line_of(sels.first()?.0);
-    let column = |pos: usize| {
-        doc.text[doc.start(doc.line_of(pos))..pos]
-            .encode_utf16()
-            .count()
-    };
+    let before = |pos: usize| &doc.text[doc.start(doc.line_of(pos))..pos];
+    let units = |pos: usize| before(pos).encode_utf16().count();
+    let display = |pos: usize| npp_core::run::column(before(pos), doc.tab);
     for (i, &(start, end)) in sels.iter().enumerate() {
         let line = doc.line_of(start);
         if line != first + i || doc.line_of(end) != line {
             return None;
         }
     }
-    let from = sels.iter().map(|&(start, _)| column(start)).max()?;
-    let to = sels.iter().map(|&(_, end)| column(end)).max()?;
+    let left = sels.iter().map(|&(start, _)| display(start)).max()?;
+    let right = sels.iter().map(|&(_, end)| display(end)).max()?;
     let block = sels.iter().all(|&(start, end)| {
-        column(start) == from || (start == end && end == doc.end(doc.line_of(end)))
+        display(start) == left || (start == end && end == doc.end(doc.line_of(end)))
     });
+    let (top, bottom) = (sels.first()?.0, sels.last()?.1);
+    let anchor = units(top) + left.saturating_sub(display(top));
+    let caret = units(bottom) + right.saturating_sub(display(bottom));
     block.then_some((
         first,
         first + sels.len() - 1,
-        npp_core::sort::Columns { from, to },
+        npp_core::sort::Columns {
+            from: anchor.min(caret),
+            to: anchor.max(caret),
+        },
     ))
 }
 
@@ -2402,6 +2410,21 @@ mod tests {
             "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
             "ab«2ˇ»\naˇ\ncd«1ˇ»",
             "a\ncd1\nab2",
+        ),
+        // A rectangle across a tab: display column 4 is after the tab on one line and after four
+        // spaces on the other, so it is one block (tab width 4). Notepad++ keys on the offsets of
+        // the rectangle's anchor and caret (NppCommands.cpp:966-969), here 1 and 5, so the keys
+        // are "b" and "   a".
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "\t«bˇ»\n    «aˇ»",
+            "    a\n\tb",
+        ),
+        // A short last line: its corner gets the missing columns as virtual space.
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING",
+            "ab«1ˇ»\ncd«2ˇ»\naˇ",
+            "cd2\nab1\na",
         ),
     ];
 
