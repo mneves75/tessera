@@ -360,13 +360,14 @@ fn reveal_selected_path(
     match selected_path(doc, document) {
         Some(target) => cx.reveal_path(&target),
         None => {
-            let _ = window.prompt(
+            let answer = window.prompt(
                 PromptLevel::Info,
                 "The path you're trying to open doesn't exist.",
                 None,
                 &["OK"],
                 cx,
             );
+            cx.spawn(async move |_, _| answer.await.ok()).detach();
         }
     }
 }
@@ -1095,29 +1096,25 @@ fn sort(name: &str, doc: &Doc) -> Option<Change> {
     // `_wcsicmp` compares lowercased UTF-16 units.
     let folded = |line: &str| line.to_lowercase().encode_utf16().collect::<Vec<_>>();
     let length = |line: &str| line.encode_utf16().count();
-    let f: Box<dyn FnOnce(&mut Vec<&str>)> = match name {
-        "IDM_EDIT_SORTLINES_REVERSE_ORDER" => Box::new(|lines| lines.reverse()),
-        "IDM_EDIT_SORTLINES_RANDOMLY" => Box::new(|lines| shuffle(lines)),
-        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING" => {
-            Box::new(move |lines| lines.sort_by_key(|line| utf16(line)))
-        }
+    use std::cmp::Reverse;
+    let f = |lines: &mut Vec<&str>| match name {
+        "IDM_EDIT_SORTLINES_REVERSE_ORDER" => lines.reverse(),
+        "IDM_EDIT_SORTLINES_RANDOMLY" => shuffle(lines),
+        "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING" => lines.sort_by_key(|line| utf16(line)),
         "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING" => {
-            Box::new(move |lines| lines.sort_by_key(|line| std::cmp::Reverse(utf16(line))))
+            lines.sort_by_key(|line| Reverse(utf16(line)))
         }
-        "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING" => {
-            Box::new(move |lines| lines.sort_by_key(|line| folded(line)))
-        }
+        "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING" => lines.sort_by_key(|line| folded(line)),
         "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING" => {
-            Box::new(move |lines| lines.sort_by_key(|line| std::cmp::Reverse(folded(line))))
+            lines.sort_by_key(|line| Reverse(folded(line)))
         }
-        "IDM_EDIT_SORTLINES_LENGTH_ASCENDING" => {
-            Box::new(move |lines| lines.sort_by_key(|line| length(line)))
-        }
-        "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => {
-            Box::new(move |lines| lines.sort_by_key(|line| std::cmp::Reverse(length(line))))
-        }
-        _ => return None,
+        "IDM_EDIT_SORTLINES_LENGTH_ASCENDING" => lines.sort_by_key(|line| length(line)),
+        "IDM_EDIT_SORTLINES_LENGTH_DESCENDING" => lines.sort_by_key(|line| Reverse(length(line))),
+        _ => {}
     };
+    if !COMMANDS.contains(&name) || !name.starts_with("IDM_EDIT_SORTLINES_") {
+        return None;
+    }
     let (first, last, selected) = sort_scope(doc)?;
     let edit = rewrite_lines(doc, first, last, f)?;
     // A sort keeps the line count; Notepad++ reselects the sorted lines (NppCommands.cpp:1056).
