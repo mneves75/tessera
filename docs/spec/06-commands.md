@@ -1,0 +1,145 @@
+# 06 — Commands and shortcuts (M5)
+
+Sources at tag `v8.9.9`, paths under `PowerEditor/src/`. Every rule is unverified until its fixture
+exists ([14-conformance.md](14-conformance.md)). The file format is
+[02-formats/shortcuts.md](02-formats/shortcuts.md); the plan behind these rules is
+[docs/specs/m5-commands/plan.md](../specs/m5-commands/plan.md).
+
+## The command funnel (CMD-FUNNEL-1)
+
+Notepad++ performs every command through one switch, `Notepad_plus::command(int id)`
+(`NppCommands.cpp:158`), reached by `WM_COMMAND` from the menu, the accelerator table, the toolbar,
+macro playback (`shortcut.cpp:1062-1065`) and plugins. After performing it, the same function
+appends the id to the macro being recorded when the id is recordable (CMD-REC-1).
+
+Tessera: every menu item and every command shortcut dispatches one action carrying the id,
+`NppCommand { id }`. Its handler, in order: (1) checks trust for macro and Run ids (SHORT-TRUST-1),
+(2) performs the command, (3) records it (CMD-REC-1). Three ranges are dispatched by range, as
+Notepad++ does after its named cases (`NppCommands.cpp:4330-4416`):
+
+| Range | Meaning | Source |
+|---|---|---|
+| `ID_MACRO` 20000 … `ID_MACRO_LIMIT` | saved macros, by position in `shortcuts.xml` | `resource.h:433`, `NppCommands.cpp:4381-4387` |
+| `ID_USER_CMD` 21000 … `ID_USER_CMD_LIMIT` | Run commands, by position | `resource.h:445`, `NppCommands.cpp:4388-4396` |
+| `IDM_WINDOW_MRU_FIRST` … `IDM_WINDOW_MRU_LIMIT` | Window menu's open documents | `NppCommands.cpp:4408-4411` |
+
+Plugin ranges (`ID_PLUGINS_CMD`, the dynamic range) have no performer (no Windows plugins,
+[00-overview.md](00-overview.md)); their ids stay valid in `shortcuts.xml`.
+
+## Recordable commands (CMD-REC-1)
+
+While recording, a performed command is appended as a type-2 step (`recordedMacroStep(id)`) when its
+id is one of the 194 that `NppCommands.cpp:4418-4644` lists: 191 recorded directly (4421-4612) and
+the three Insert Date Time commands (4626-4641), which first remove the two Scintilla steps their own
+insertion recorded. Cut, Copy, Paste, Move Line Up and Move Line Down are not recorded as commands
+(4615-4621): the Scintilla messages they send are recorded instead. Tessera records Cut, Copy and
+Paste as `SCI_CUT`/`SCI_COPY`/`SCI_PASTE` steps for the same reason. The set is generated
+(`npp_core::shortcuts::RECORDABLE_COMMANDS`, test `recordable_ids_match_nppcommands`).
+
+## Default shortcuts (CMD-KEY-1)
+
+The defaults are `winKeyDefs` and `scintKeyDefs` (SHORT-DEF-1, SHORT-DEF-2), generated into
+`npp_core::shortcuts`. Notepad++'s accelerator table is built from the menu shortcuts, then
+macros, Run commands and plugin commands, in that order (`Accelerator::updateShortcuts`,
+`WinControls/shortcut/shortcut.cpp:709-784`); no validation is applied to it (731). Scintilla keys
+are bound to each editor after `SCI_CLEARALLCMDKEYS`, last row first so the top of the list wins
+(`ScintillaAccelerator::updateKeys`, `shortcut.cpp:1122-1149`).
+
+Tessera's keymap (plan, Decisions › Keymap): Zed's defaults are cleared, then three layers are
+loaded: Tessera's base (pickers, the search bar, native text editing; no multi-key chords), the
+Notepad++ defaults through CMD-MAC-1, then the user's `shortcuts.xml` through CMD-MAC-1. The menus
+show the resulting keys.
+
+**Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line
+start and so on, the Windows conventions. On macOS the same motions are ⌥← and ⌘←. Tessera keeps
+macOS-native navigation from its base layer; a `ScintillaKeys` entry the user's file changes is
+applied through CMD-MAC-1 (plan, open question 3; the owner decides after reading
+[collisions.md](../specs/m5-commands/collisions.md)).
+
+## From a Windows key to a macOS chord (CMD-MAC-1)
+
+`npp_core::keys` (`crates/npp_core/src/keys.rs`). A Notepad++ key is a `KeyCombo`
+(Ctrl, Alt, Shift, virtual key; `WinControls/shortcut/shortcut.h:61-66`).
+
+1. **Modifiers.** Ctrl → ⌘, Alt → ⌥, Shift → ⇧. ⌃ is never produced by this step.
+2. **Key.** The virtual key becomes a logical key by its US-layout name, the one Notepad++'s
+   Shortcut Mapper shows (`namedKeyArray`, `shortcut.cpp:35-221`): letters, digits, F1–F24, the
+   navigation keys, the US punctuation keys (`VK_OEM_1` is `;`, `VK_OEM_2` is `/`, and so on),
+   and the numeric keypad. A key with no macOS counterpart (Insert, `VK_OEM_8`, `VK_OEM_102`, the
+   reserved and OEM-specific codes) has no chord: the shortcut is kept in the file and reported as
+   unbound.
+3. **Collision rule.** The chord moves to its **⌃ form** when either holds:
+   - it is a chord macOS or the app menu reserves (CMD-MAC-2);
+   - it holds ⌥ without ⌘ on a character key (letter, digit, punctuation, Space) and the active
+     keyboard layout types a character with ⌥ there. Every Apple Latin layout does (⌥C types ç on
+     ABC and Brazilian), and on macOS a binding beats ⌥ text input
+     (`gpui_macos/src/events.rs:142` at Zed v1.28.1), so binding it would make the character
+     impossible to type.
+
+   The ⌃ form replaces ⌘ by ⌃ when the chord has ⌘ (⌘Q → ⌃Q), and otherwise adds ⌃ (⌥C → ⌃⌥C,
+   F11 → ⌃F11). A ⌃ chord never types a character.
+4. **Unbindable.** When the ⌃ form is itself reserved (⌃↑ is Mission Control), the shortcut is not
+   bound, and is reported.
+5. **Reporting.** Each moved or unbound shortcut is listed with its Windows and macOS keys: at
+   start-up in the log, in the Shortcut Mapper as a marked row, and for the defaults in the
+   generated [collisions.md](../specs/m5-commands/collisions.md). Two Windows keys that end on the
+   same macOS chord are a conflict (CMD-CONFLICT-1) on the macOS side; the first one in Notepad++'s
+   accelerator order is bound.
+6. **The file keeps Windows keys.** `shortcuts.xml` stores the virtual key and Notepad++'s three
+   modifiers only; ⌃ is never written (plan, open question 4), and a Tessera edit in the Shortcut
+   Mapper is stored in Notepad++'s terms ([windows-mapping.md](windows-mapping.md)).
+
+Tests: `ctrl_maps_to_cmd`, `reserved_chords_move_and_are_reported`.
+
+## Reserved chords (CMD-MAC-2)
+
+A chord is reserved when the system takes it before the app sees it, or when it is the standard
+app-menu item every Mac app has, so binding it would remove that item's key. The table is
+`keys::RESERVED`, one source per row:
+
+| Chord | Owner | Source |
+|---|---|---|
+| ⌘Q, ⌘H, ⌥⌘H, ⌘M, ⌥⌘M | app menu: Quit, Hide, Hide Others, Minimize | Apple, Mac keyboard shortcuts (support.apple.com/en-us/102650), "Cut, copy, paste, and other common shortcuts" |
+| ⌘Tab, ⇧⌘Tab, ⌘\`, ⇧⌘\` | app and window switching | same page; HIG Keyboards (developer.apple.com/design/human-interface-guidelines/keyboards), "Tab", "Grave accent" |
+| ⌘Space, ⌥⌘Space, ⌃⌘Space | Spotlight, Character Viewer | support.apple.com/en-us/102650; HIG Keyboards, "Space" |
+| ⌥⌘Esc | Force Quit | same |
+| ⇧⌘3, ⇧⌘4, ⇧⌘5, ⌃⇧⌘3, ⌃⇧⌘4 | screenshots | same |
+| ⌃⌘Q, ⇧⌘Q, ⌥⇧⌘Q | lock screen, log out | support.apple.com/en-us/102650, "Sleep, log out, and shut down shortcuts" |
+| ⌥⌘D | show or hide the Dock | support.apple.com/en-us/102650, "Finder and system shortcuts"; HIG Keyboards, "D" |
+| ⌃⌘F | full screen | support.apple.com/en-us/102650 |
+| ⌃↑, ⌃↓ | Mission Control, App Exposé | support.apple.com/en-us/102650, "Mission Control" |
+| ⌃←, ⌃→ | move between spaces | Apple, Work in multiple spaces (support.apple.com/guide/mac-help/mh14112/mac) |
+| ⌃F1–⌃F7, ⌃⇧F4, ⌃⇧F6, ⌘F5 | keyboard focus, VoiceOver | HIG Keyboards, "F1"–"F7" |
+| F11 | show desktop | HIG Keyboards, "F11" |
+
+Standard shortcuts that mean the same thing in Notepad++ (⌘S, ⌘N, ⌘F, ⌘Z) are not reserved; they
+are the point of the Ctrl→⌘ rule.
+
+## Conflicts (CMD-CONFLICT-1)
+
+As the Shortcut Mapper finds them (`ShortcutMapper::findKeyConflicts`,
+`WinControls/Grid/ShortcutMapper.cpp:1422-1615`, equality `isConflict`, `ShortcutMapper.h:103-109`):
+
+- Two keys conflict when Ctrl, Alt, Shift and the virtual key are all equal.
+- A key of 0 never conflicts (1425-1426); an entry without a key is skipped (`isEnabled`,
+  `shortcut.h:139-141`; for a Scintilla command its first combo, `shortcut.cpp:416-419`).
+- The search covers the five tabs in order: Main menu, Macros, Run commands, Plugin commands,
+  Scintilla commands (`getTabString`, `ShortcutMapper.cpp:85-108`), and every combo of a Scintilla
+  command.
+- The entry being tested is skipped only in its own tab, by index (1443-1444): the same index in
+  another tab is another entry.
+- The report lists each conflict as `<tab>  |  <1-based index>   <name>  ( <keys> )`, a `*` after
+  the index for a Scintilla command's second or later combo (1601-1604), entries separated by a
+  line break; keys are written `Ctrl+Alt+Shift+<key>` (`Shortcut::toString`,
+  `shortcut.cpp:294-311`). The grid marks each conflicting row (`fillOutBabyGrid`, 389-390).
+
+Tessera reports the same set in the same form, on Notepad++'s keys; it then adds the macOS-side
+conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
+
+## Edge cases
+
+- An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.
+- A key that Notepad++'s `Shortcut::isValid` rejects (a letter without Ctrl or Alt;
+  `shortcut.h:128-138`): the file can still hold it, Notepad++ binds it anyway (731), and so does
+  Tessera; the Shortcut Mapper refuses to create one.
+- A huge or malformed file: SHORT-PARSE-1.

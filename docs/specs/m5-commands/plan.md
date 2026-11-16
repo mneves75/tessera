@@ -60,7 +60,7 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
    `observer_sees_pane_editor_motion_only`, `typed_text_arrives_as_input_handled`,
    `dispatch_reaches_unfocused_editor`, `playback_is_one_undo_per_document`,
    `save_then_close_does_not_prompt`, `eol_inlays_do_not_take_the_caret`.
-2. **Chapters:** `docs/spec/02-formats/shortcuts.md`, `06-commands.md`, `09-macros-run-tools.md`; ADR 0015
+2. **Chapters:** `docs/spec/02-formats/shortcuts.md`, `06-commands.md`, `09-macros-run-tools.md`; ADR 0018 (0014–0017 are taken on other branches)
    for child processes and the Keychain item; ledger rows.
 3. **Tables:** `tools/gen_shortcuts.py --check` writes `crates/npp_core/src/shortcut_table.rs`. Tests:
    `defaults_match_parameters_cpp`, `recordable_ids_match_nppcommands`.

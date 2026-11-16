@@ -1,0 +1,137 @@
+# 09 — Macros, Run commands and hashing tools (M5)
+
+Sources at tag `v8.9.9`, paths under `PowerEditor/src/`. Every rule is unverified until its fixture
+exists ([14-conformance.md](14-conformance.md)). Storage is
+[02-formats/shortcuts.md](02-formats/shortcuts.md) (SHORT-MACRO-1, SHORT-RUN-1, SHORT-TRUST-1);
+command dispatch is [06-commands.md](06-commands.md). Child processes and the Keychain key are
+[ADR 0018](../adr/0018-run-processes-and-keychain-key.md).
+
+## Macro steps (MACRO-STEP-1)
+
+A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `message`, `wParam`,
+`lParam`, `sParam`, and a type:
+
+| Type | Meaning | Playback |
+|---|---|---|
+| 0 `mtUseLParameter` | Scintilla message with a numeric `lParam` | sent to the editor if macroable |
+| 1 `mtUseSParameter` | Scintilla message with the text `sParam` | sent to the editor if macroable |
+| 2 `mtMenuCommand` | a Notepad++ command, id in `wParam` | `WM_COMMAND` to the window (`shortcut.cpp:1062-1065`) |
+| 3 `mtSavedSnR` | a saved Find/Replace action | `FindReplaceDlg::execSavedCommand` (`NppCommands.cpp:120-123`) |
+
+- Macroable Scintilla messages are those of `recordedMacroStep::isMacroable`
+  (`shortcut.cpp:925-1057`): the six text messages need type 1, the rest need type 0. Any other
+  message, or the right message with the wrong type, is skipped at playback (1069-1070).
+- After a text-changing message, playback sends `SCN_CHARADDED` with the first byte of `sParam`
+  (1092-1106), so auto-indent and auto-completion react as when typing.
+- Tessera maps each macroable message to an editor operation through one generated table
+  (plan, Decisions › Editor steps). A macro holding a step with no mapping is refused whole, by
+  name, before any step runs (deviation: Notepad++ skips only an unmacroable step). Type-3 steps
+  are kept and written back; until the Find dialog's saved commands exist (M3), a macro with one
+  is refused by name.
+
+## Recording (MACRO-REC-1)
+
+- Start, Stop and Toggle recording (`IDM_MACRO_STARTRECORDINGMACRO`,
+  `IDM_MACRO_STOPRECORDINGMACRO`, `IDC_EDIT_TOGGLEMACRORECORDING`, `NppCommands.cpp:1444-1474`):
+  start clears the current macro and starts Scintilla recording in both views; stop ends it.
+- Steps come from Scintilla's `SCN_MACRORECORD` (`NppNotification.cpp:527-…`), which first turns a
+  one-character `SCI_REPLACESEL` of `\n` or `\r` into `SCI_NEWLINE`, and from recordable commands
+  (CMD-REC-1).
+- Typing in the Find, Replace or incremental search fields is not a document edit and is not
+  recorded; Find Next from them records a type-3 step.
+- Tessera records from the editors of the panes only (plan, Decisions › Editor steps); text typed in
+  any other field never becomes a step. Test `search_bar_typing_not_recorded`.
+
+## Playback (MACRO-PLAY-1)
+
+`Notepad_plus::macroPlayback` (`NppCommands.cpp:83-153`):
+
+1. Before each step, if the active document changed since the previous step and has not been seen
+   in this playback, an undo group opens on it (100-115).
+2. Steps run in order; a step that switches documents (a type-2 New, Next Tab, Close) makes the
+   following steps act on the new active document.
+3. At the end each document still open closes its undo group, so one Undo per document reverts the
+   whole macro (126-149). A document the macro closed is skipped.
+
+Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple Times
+(1483-1498) do nothing while recording. Tessera plays a step synchronously on the active editor
+(plan, Decisions › Playback). Test `playback_is_one_undo_per_document`.
+
+## Run a Macro Multiple Times (MACRO-MULTI-1)
+
+`WM_MACRODLGRUNMACRO` (`NppBigSwitch.cpp:1683-1800`): trust is checked first (SHORT-TRUST-1). With a
+count, the macro runs that many times inside one set of undo groups. "Run until the end of file"
+(1769-1799) stops when, after a run, the caret line did not move and no line was removed; when
+the caret moved past the last line or above the first; or, from the third run, when the caret's
+direction changed while the line count did not shrink. The line count is updated only when it
+shrinks, so the loop always ends. Test `run_to_eof_stops_as_notepad`.
+
+## Saving a macro (MACRO-SAVE-1)
+
+Save Current Recorded Macro (`IDM_MACRO_SAVECURRENTMACRO`, `NppCommands.cpp:1500-1509`;
+`Notepad_plus::addCurrentMacro`, `Notepad_plus.cpp:5952-5991`) asks for a name and a key, appends
+the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators and marks
+`shortcuts.xml` for writing (SHORT-WRITE-1). Test `saved_macro_round_trips`.
+
+## Run commands (RUN-EXEC-1)
+
+`Command::run` (`WinControls/StaticDialog/RunDlg/RunDlg.cpp:207-260`):
+
+1. **Split** (`extractArgs`, 46-94): the program is everything up to the first space outside double
+   quotes (quotes kept); the arguments are the rest, with leading spaces and trailing spaces
+   removed. Each part is cut at `MAX_PATH` (260) characters.
+2. **Environment** (`ExpandEnvironmentStrings`, 220-230): `%NAME%` is replaced by Windows
+   environment values.
+3. **Variables** (`expandNppEnvironmentStrs`, 124-200): `$(NAME)` for the eleven names of
+   `RunDlg.h:27-37` is replaced; an unknown name or a `$(` without `)` is kept literally. Each value
+   is cut at `CURRENTWORD_MAXLENGTH` (2048, `RunDlg.h:25`).
+
+   | Variable | Value |
+   |---|---|
+   | `FULL_CURRENT_PATH`, `CURRENT_DIRECTORY`, `FILE_NAME`, `NAME_PART`, `EXT_PART` | the active document's path parts |
+   | `CURRENT_WORD` | the selection, or the word at the caret when nothing is selected (`getSelectedTextToWChar(expand = true)`, `NppBigSwitch.cpp:1120-1124`) |
+   | `CURRENT_LINE`, `CURRENT_COLUMN` | 1-based line, and column, as decimal |
+   | `CURRENT_LINESTR` | the text of the caret's line (`NppBigSwitch.cpp:1125-1128`) |
+   | `NPP_DIRECTORY`, `NPP_FULL_FILE_PATH` | Notepad++'s own folder and executable |
+
+4. **Launch**: `ShellExecute(hWnd, "open", program, arguments, cwd, SW_SHOW)` (238): a URL opens
+   in the browser, a document in its application, a program runs. A return value ≤ 32 shows an
+   error with the command and arguments (244-257).
+
+Tessera (ADR 0018):
+
+- Steps 1 and 3 as above. Step 2 expands `%NAME%` from Tessera's environment, so a Windows command
+  that uses `%USERPROFILE%` fails visibly rather than silently.
+- A program that is a URL (`scheme:` with a scheme of letters, digits, `+`, `-`, `.`) or an
+  existing document path is opened with `NSWorkspace` (`open`), never run. Test
+  `url_opens_not_executes`.
+- Anything else runs as `/bin/zsh -f -c <script>`, where the script is the command line with each
+  variable replaced by `"${NPP_<NAME>}"` and the value passed in the child's environment, so a file
+  name or `CURRENT_WORD` holding `;`, `$( )` or quotes is data, never shell text. Test
+  `hostile_file_name_runs_nothing_extra`; `variables_expand_as_rundlg` checks the values.
+- `NPP_DIRECTORY` and `NPP_FULL_FILE_PATH` are the app bundle's folder and `Tessera.app`, so the
+  shipped "Open selected file path in new instance" command (`NppConstants.h:447-449`) opens the
+  file in Tessera.
+- `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
+  ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
+  Terminal at the folder instead.
+- Trust is checked first for saved commands (SHORT-TRUST-1); a command typed in the Run dialog runs
+  without the check, as in Notepad++.
+
+## Hashing tools (HASH-1)
+
+Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
+`MISC/md5/md5Dlgs.cpp`):
+
+- **Generate…** (text): the digest of the text typed in the dialog, as UTF-8 bytes, lowercase hex
+  (`HashFromTextDlg::generateHash`, `md5Dlgs.cpp:359-420`); with "each line" on, one digest per
+  line (`generateHashPerLine`, 422-…).
+- **Generate from files…**: one line per chosen file, `<hex>  <file name>` ending in CR LF, over the file's bytes; the chosen paths are listed beside it
+  (`md5Dlgs.cpp:128-190`). Tessera streams the file rather than loading it whole. Test
+  `file_hash_streams`.
+- **Generate from selection into clipboard**: only with a single selection, not empty; the digest
+  is of the selection's document bytes up to its first NUL (`strlen` on `SCI_GETSELTEXT`,
+  `NppCommands.cpp:3598-3620` for MD5, 3677-3730 for SHA). Test
+  `selection_hash_uses_document_bytes_and_stops_at_nul`.
+- Digests use the locked `md-5`, `sha1`, `sha2` crates (plan, Decisions › Libraries), checked
+  against the published vectors (`digests_match_vectors`).

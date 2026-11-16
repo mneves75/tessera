@@ -2,3 +2,11 @@ upstream_path,tessera_path,class,reason,milestone
 PowerEditor/src/Notepad_plus.rc,crates/npp_core/src/menu_table.rs,generated,"IDR_M30_MENU labels, order and nesting (tools/gen_menu.py)",M0
 PowerEditor/src/menuCmdID.h,crates/npp_core/src/menu_table.rs,generated,IDM_* names and values (tools/gen_menu.py),M0
 zed:crates/paths/src/paths.rs@v1.28.1,vendor/zed/paths/src/paths.rs,patched,"logs_dir() follows the custom data folder on macOS too; unpatched, every launch truncates Zed's own ~/Library/Logs/Zed/telemetry.log (client::telemetry). temp_dir() is left: its only linked use is RealFs's fallback for a path without a parent folder",M0
+PowerEditor/src/Parameters.cpp,crates/npp_core/src/shortcut_table.rs,generated,"winKeyDefs (369 default shortcuts) and scintKeyDefs (Scintilla default keys), source order kept (tools/gen_shortcuts.py)",M5
+PowerEditor/src/NppCommands.cpp,crates/npp_core/src/shortcut_table.rs,generated,"the 194 command ids Notepad_plus::command records into a macro, lines 4418-4644 (tools/gen_shortcuts.py)",M5
+PowerEditor/src/resource.h,crates/npp_core/src/shortcut_table.rs,generated,"IDC_* values of the default shortcuts (tools/gen_shortcuts.py)",M5
+PowerEditor/src/keys.h,crates/npp_core/src/shortcut_table.rs,generated,"VK_0-9 and VK_A-Z values; the other VK_* values are Microsoft's documented Virtual-Key Codes, embedded in tools/gen_shortcuts.py",M5
+scintilla/include/Scintilla.h,crates/npp_core/src/shortcut_table.rs,generated,"SCI_* message values of the Scintilla default keys (tools/gen_shortcuts.py)",M5
+PowerEditor/src/MISC/Common/NppConstants.h,crates/npp_core/src/shortcut_table.rs,generated,"keys of the macros and Run commands in SHORTCUT_XML_CONTENT, the shipped shortcuts.xml (tools/gen_shortcuts.py)",M5
+PowerEditor/src/WinControls/shortcut/shortcut.cpp,crates/npp_core/src/keys.rs,ported,"namedKeyArray key names and Shortcut::toString; KeyCombo from shortcut.h",M5
+PowerEditor/src/WinControls/Grid/ShortcutMapper.cpp,crates/npp_core/src/keys.rs,ported,"findKeyConflicts and isConflict (ShortcutMapper.h:103): conflict search and its report",M5

@@ -1,0 +1,63 @@
+# ADR 0018 — Run commands as child processes, and the `shortcuts.xml` key in the Keychain
+
+Status: proposed, 2026-11-16 (M5 plan, Decisions › Run and Trust). Numbered 0018 because 0014–0017
+are taken or reserved on other branches.
+
+## Context
+
+Notepad++ runs a Run command with `ShellExecute(…, "open", …)`
+(`WinControls/StaticDialog/RunDlg/RunDlg.cpp:238`): one call that opens a URL in the browser, a
+document in its application, or starts a program, after splicing `$(VARIABLE)` values into the
+command text (`expandNppEnvironmentStrs`, 124-200). It guards saved macros and Run commands with an
+HMAC-SHA256 of `shortcuts.xml` keyed by the Windows `MachineGuid` (`MISC/hmac/hmac.h:11-58`,
+`NppCommands.cpp:4330-4375`). macOS has neither `ShellExecute` nor a machine GUID meant as a
+secret, and splicing a file name into shell text is an injection on a Unix shell.
+
+## Decision
+
+**Child processes.** A Run command is split as `extractArgs` does (`RunDlg.cpp:46`) and then:
+
+- a URL (`scheme:` …) or an existing document path is opened with `NSWorkspace`, never executed;
+- anything else runs as `/bin/zsh -f -c <script>`: `-f` skips the user's `.zshenv` and other start
+  files, so a Run command behaves the same in every account; `PATH` is the login shell's, captured
+  as ADR 0012 does for pi, and the working folder is the active document's folder, else the home
+  folder;
+- every `$(NAME)` in the script is replaced by `"${NPP_NAME}"` and its value is passed in the
+  child's environment. The shell receives values as data, so a file named `a;rm -rf ~` or a
+  selection holding `$(…)` runs nothing extra;
+- the child inherits no open file descriptors beyond stdin (`/dev/null`), stdout and stderr (a
+  pipe to Tessera's log, capped at 1 MiB); Tessera does not wait for it, and quitting Tessera does
+  not kill it, as with `ShellExecute`;
+- Windows-only programs (`cmd`, `powershell`, `*.exe`, `*.bat`) are reported and not run.
+
+Every launch goes through one `Spawner` trait so tests inject a recorder; no test starts a real
+process.
+
+**Keychain key.** Tessera's HMAC key is 32 random bytes from the system's secure generator, created
+on first use and stored as one generic Keychain item through GPUI's credential API
+(`cx.write_credentials`, `gpui/src/app.rs:1907`), named for Tessera and its settings folder, so two
+settings folders (`-settingsDir`) have two keys. The HMAC itself is computed as Notepad++ computes
+it (HMAC-SHA256, lowercase hex, `hmac` and `sha2` crates) and stored where Notepad++ stores it,
+`config.xml` `shortcutsXmlHMAC`, so `config.xml` keeps its layout. Reading the key never prompts at
+launch: it is read on the first macro or Run command. A missing or unreadable key counts as an
+untrusted file (the user validates again), never as trusted. The store is a `KeyStore` trait so
+tests never touch the login Keychain.
+
+## Alternatives rejected
+
+- **Textual expansion into `/bin/sh -c`**, as Notepad++ splices text: injection through a file name
+  or `CURRENT_WORD`.
+- **`open` for everything**: cannot run a script or pass arguments to a program.
+- **Key derived from the hardware UUID** (`IOPlatformUUID`): not secret, readable by any process, so
+  any program could forge a valid HMAC; Notepad++'s `MachineGuid` has the same weakness.
+- **HMAC in Zed's SQLite database**: `config.xml` would no longer carry the value Notepad++ reads, and
+  an imported folder would lose it.
+
+## Consequences
+
+- Two new local side effects, added to the list in ADR 0011: a Run command starts a process when the
+  user chooses it, and the first macro or Run command creates or reads one Keychain item.
+- A `config.xml` copied from Windows carries an HMAC Tessera cannot verify: its macros and Run
+  commands stay blocked until the user validates `shortcuts.xml` (windows-mapping.md).
+- Under App Sandbox (ADR 0010) a Run command could not start arbitrary programs; Tessera is not
+  sandboxed today, and this ADR is revisited if that changes.
