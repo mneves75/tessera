@@ -168,10 +168,11 @@ const SEARCH: &str = "regular expressions: Boost's flavor against Zed's";
 pub fn fidelity(name: &str) -> Option<Fidelity> {
     use Fidelity::*;
     Some(match name {
-        "SCI_REPLACESEL" | "SCI_ADDTEXT" | "SCI_INSERTTEXT" | "SCI_APPENDTEXT" | "SCI_FORMFEED"
-        | "SCI_CLEARALL" | "SCI_GOTOLINE" | "SCI_GOTOPOS" | "SCI_SELECTALL" | "SCI_NEWLINE" => {
-            Exact
+        "SCI_REPLACESEL" => {
+            Approx("Zed's bracket rule wraps a selection in the pair; Scintilla replaces it")
         }
+        "SCI_ADDTEXT" | "SCI_INSERTTEXT" | "SCI_APPENDTEXT" | "SCI_FORMFEED" | "SCI_CLEARALL"
+        | "SCI_GOTOLINE" | "SCI_GOTOPOS" | "SCI_SELECTALL" | "SCI_NEWLINE" => Exact,
         "SCI_HOME"
         | "SCI_HOMEEXTEND"
         | "SCI_LINEEND"
@@ -489,10 +490,10 @@ mod tests {
 
     #[test]
     fn the_verdict_follows_is_macroable() {
-        assert_eq!(
+        assert!(matches!(
             verdict(&text(SCI_REPLACESEL, "a")),
-            Verdict::Play(Fidelity::Exact)
-        );
+            Verdict::Play(Fidelity::Approx(_))
+        ));
         // The right message with the wrong type is not macroable (shortcut.cpp:930-935).
         let numeric_replacesel = Step::Message {
             message: SCI_REPLACESEL,

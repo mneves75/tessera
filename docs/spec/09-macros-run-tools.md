@@ -96,6 +96,25 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
 (1483-1498) do nothing while recording. Tessera plays a step synchronously on the active editor
 (plan, Decisions › Playback). Test `playback_is_one_undo_per_document`.
 
+- Playback is greyed while recording or with no macro (`Notepad_plus.cpp:2842`). Test
+  `playback_does_nothing_while_recording`.
+- Tessera maps the messages its recordings need (`commands/macros.rs`, `editor_action`), and
+  refuses any other by name (test `unmapped_step_refuses_macro`):
+  - exact: `NEWLINE`, `DELETEBACK`, `CLEAR`, `CUT`, `COPY`, `COPYALLOWLINE`, `PASTE`, `LINEDELETE`,
+    `SELECTALL`, `HOME`, `LINEEND`, `DOCUMENTSTART`, `DOCUMENTEND`, and type-2 commands, which go
+    through the funnel. Save and Close are awaited.
+  - approx, each with a fixture beside Notepad++'s expected result:
+    - `CHARLEFT`, `CHARRIGHT` and their `EXTEND`s follow `Editor::SelectionMove`
+      (`scintilla/src/Editor.cxx:3708-3751`). The difference: Zed steps over a grapheme cluster
+      where Scintilla steps over one character, so "e" + U+0301 is one step in Tessera and two in
+      Notepad++ (`char_moves_match_scintilla`).
+    - `SCI_REPLACESEL` plays as typed input, as Notepad++ follows a text step with `SCN_CHARADDED`
+      (`shortcut.cpp:1092-1106`). The difference: Zed's bracket rule wraps a selection in the pair,
+      so "(" over "x" gives "(x)" where Scintilla gives "(" (`typed_text_matches_replacesel`).
+- A refused macro shows a prompt that names the step and the reason; no step runs.
+- A recording played back on its starting text gives the recorded result
+  (`playback_replays_the_recording`).
+
 ## Run a Macro Multiple Times (MACRO-MULTI-1)
 
 `WM_MACRODLGRUNMACRO` (`NppBigSwitch.cpp:1683-1800`): trust is checked first (SHORT-TRUST-1). With a

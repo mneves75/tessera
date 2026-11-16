@@ -65,6 +65,8 @@ pub struct MenuState {
     pub always_on_top: bool,
     /// A macro is being recorded.
     pub recording: bool,
+    /// The current macro has steps.
+    pub has_macro: bool,
 }
 
 impl MenuState {
@@ -74,6 +76,7 @@ impl MenuState {
         match name {
             "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
             "IDM_MACRO_STOPRECORDINGMACRO" => !self.recording,
+            "IDM_MACRO_PLAYBACKRECORDEDMACRO" => self.recording || !self.has_macro,
             _ => false,
         }
     }
@@ -99,6 +102,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         missing_browsers: Vec::new(),
         always_on_top: false,
         recording: false,
+        has_macro: false,
     }
 }
 
@@ -129,6 +133,7 @@ pub fn refresh(cx: &mut App) {
                 state.always_on_top = active
                     .is_some_and(|window| crate::commands::always_on_top(window.window_id(), cx));
                 state.recording = crate::commands::recording(cx);
+                state.has_macro = crate::commands::has_macro(cx);
                 state
             })
             .unwrap_or_default();
@@ -749,12 +754,13 @@ mod tests {
                 .count()
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
-        // The state greys one performed command out: Stop Recording, while not recording.
-        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 1);
+        // The state greys two performed commands out: Stop Recording and Playback, while not
+        // recording and with no macro.
+        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 2);
         // Window's "Recent Window" item becomes the open documents, none in an empty state.
         assert_eq!(
             named("tessera::NppCommand"),
-            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 1
+            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 2
         );
     }
 
@@ -777,10 +783,6 @@ mod tests {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
             ("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", "M5 ticket 7 (trust)"),
-            (
-                "IDM_MACRO_PLAYBACKRECORDEDMACRO",
-                "M5 ticket 8 (playback, step 3)",
-            ),
             (
                 "IDM_MACRO_SAVECURRENTMACRO",
                 "M5 ticket 8: saving waits on shortcuts.xml writing (M4)",
@@ -1311,8 +1313,9 @@ mod tests {
         assert_eq!(action("Firefox"), Some("tessera::NppCommand"));
     }
 
-    /// Start Recording is greyed while recording and Stop Recording while not
-    /// (`Notepad_plus.cpp:2838-2846`), through the unhandled action as a missing command is.
+    /// Start Recording is greyed while recording and Stop Recording while not, and Playback while
+    /// recording or with no macro (`Notepad_plus.cpp:2838-2846`), through the unhandled action as
+    /// a missing command is.
     #[test]
     fn start_and_stop_recording_grey_each_other_out() {
         fn actions(state: &MenuState) -> Vec<(String, &'static str)> {
@@ -1357,6 +1360,19 @@ mod tests {
             action(&recording, "Stop Recording"),
             Some("tessera::NppCommand")
         );
+        // Playback needs a macro and no recording (Notepad_plus.cpp:2842).
+        let recorded = MenuState {
+            has_macro: true,
+            ..Default::default()
+        };
+        assert_eq!(action(&idle, "Playback"), Some("tessera::NppMissing"));
+        assert_eq!(action(&recorded, "Playback"), Some("tessera::NppCommand"));
+        let both = MenuState {
+            has_macro: true,
+            recording: true,
+            ..Default::default()
+        };
+        assert_eq!(action(&both, "Playback"), Some("tessera::NppMissing"));
     }
 
     /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).

@@ -4,7 +4,10 @@
 //! typed text from the pane editors' `InputHandled`.
 
 use editor::{Editor, EditorEvent, MultiBufferOffset};
-use gpui::{Action, App, Context, Entity, EntityInputHandler as _, Focusable as _, Global, Window};
+use gpui::{
+    Action, App, Context, Entity, EntityInputHandler as _, Focusable as _, Global, TaskExt as _,
+    Window,
+};
 use npp_core::macros::{SCI_REPLACESEL, Step, record_command, record_message};
 use npp_core::menu::CommandId;
 use workspace::{MultiWorkspace, Workspace};
@@ -13,6 +16,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_MACRO_STARTRECORDINGMACRO",
     "IDM_MACRO_STOPRECORDINGMACRO",
     "IDC_EDIT_TOGGLEMACRORECORDING",
+    "IDM_MACRO_PLAYBACKRECORDEDMACRO",
 ];
 
 /// Notepad++'s `_recordingMacro` and `_macro`: one current macro for the app.
@@ -30,7 +34,6 @@ pub(crate) fn recording(cx: &App) -> bool {
 }
 
 /// The current macro's steps.
-#[cfg(test)]
 pub(crate) fn recorded(cx: &App) -> Vec<Step> {
     cx.try_global::<Recorder>()
         .map(|recorder| recorder.steps.clone())
@@ -39,7 +42,16 @@ pub(crate) fn recorded(cx: &App) -> Vec<Step> {
 
 /// The three commands are one case: each stops a recording, or clears the macro and starts one
 /// (`NppCommands.cpp:1444-1474`).
-pub(crate) fn run(_: &str, _: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+pub(crate) fn run(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if name == "IDM_MACRO_PLAYBACKRECORDEDMACRO" {
+        play(workspace, window, cx);
+        return;
+    }
     let recorder = cx.default_global::<Recorder>();
     if recorder.recording {
         recorder.recording = false;
@@ -48,6 +60,132 @@ pub(crate) fn run(_: &str, _: &mut Workspace, _: &mut Window, cx: &mut Context<W
         recorder.recording = true;
     }
     crate::menus::refresh(cx);
+}
+
+/// The Zed action that plays a macroable message, for the rows Tessera maps. An approx row is
+/// mapped only with a fixture test that pins its difference (MACRO-STEP-1): CHARLEFT/RIGHT and
+/// their EXTENDs (`char_moves_match_scintilla`), and SCI_REPLACESEL
+/// (`typed_text_matches_replacesel`). Every other row refuses the macro until it is mapped.
+fn editor_action(name: &str) -> Option<Box<dyn Action>> {
+    use editor::actions as a;
+    Some(match name {
+        "SCI_NEWLINE" => Box::new(a::Newline),
+        "SCI_CHARLEFT" => Box::new(a::MoveLeft),
+        "SCI_CHARRIGHT" => Box::new(a::MoveRight),
+        "SCI_CHARLEFTEXTEND" => Box::new(a::SelectLeft),
+        "SCI_CHARRIGHTEXTEND" => Box::new(a::SelectRight),
+        "SCI_DELETEBACK" => Box::new(a::Backspace),
+        "SCI_CLEAR" => Box::new(a::Delete),
+        "SCI_CUT" => Box::new(a::Cut),
+        "SCI_COPY" | "SCI_COPYALLOWLINE" => Box::new(a::Copy),
+        "SCI_PASTE" => Box::new(a::Paste),
+        "SCI_LINEDELETE" => Box::new(a::DeleteLine),
+        "SCI_SELECTALL" => Box::new(a::SelectAll),
+        "SCI_HOME" => Box::new(a::MoveToBeginningOfLine {
+            stop_at_soft_wraps: false,
+            stop_at_indent: false,
+        }),
+        "SCI_LINEEND" => Box::new(a::MoveToEndOfLine {
+            stop_at_soft_wraps: false,
+        }),
+        "SCI_DOCUMENTSTART" => Box::new(a::MoveToBeginning),
+        "SCI_DOCUMENTEND" => Box::new(a::MoveToEnd),
+        // Cosmetic, and only from a file: playing them changes nothing Tessera shows.
+        _ => return None,
+    })
+}
+
+fn message_name(message: u32) -> &'static str {
+    npp_core::macros::MACROABLE_NUMERIC
+        .iter()
+        .chain(npp_core::macros::MACROABLE_TEXT)
+        .find(|m| m.value == message)
+        .map_or("an unknown message", |m| m.name)
+}
+
+/// The playback steps of `steps`, or why the macro is refused, naming the step. Steps
+/// `isMacroable` rejects are skipped, as Notepad++ skips them (`shortcut.cpp:1069-1070`).
+pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, String> {
+    use crate::playback::Step as Play;
+    use npp_core::macros::{Verdict, verdict};
+    let mut out = Vec::new();
+    for step in steps {
+        match verdict(step) {
+            Verdict::Skip => continue,
+            Verdict::Refuse(reason) => {
+                let name = match step {
+                    Step::Message { message, .. } | Step::Text { message, .. } => {
+                        message_name(*message)
+                    }
+                    _ => "a Find/Replace step",
+                };
+                return Err(format!("{name}: {reason}"));
+            }
+            Verdict::Play(_) => {}
+        }
+        out.push(match step {
+            Step::Text { message, text, .. } if *message == SCI_REPLACESEL => {
+                Play::Editor(Box::new(editor::actions::HandleInput(text.clone())))
+            }
+            Step::Command(value) => match command_id(*value) {
+                Some(id) if id.name == "IDM_FILE_SAVE" => Play::Save,
+                Some(id) if id.name == "IDM_FILE_CLOSE" => Play::Close,
+                Some(id) => Play::Workspace(Box::new(crate::menus::NppCommand { id })),
+                None => return Err(format!("command {value} is not a Notepad++ command")),
+            },
+            Step::Message { message, .. } | Step::Text { message, .. } => {
+                let name = message_name(*message);
+                match name {
+                    "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => continue,
+                    _ => match editor_action(name) {
+                        Some(action) => Play::Editor(action),
+                        None => return Err(format!("{name}: not mapped yet")),
+                    },
+                }
+            }
+            Step::SavedSearch { .. } => unreachable!("refused above"),
+        });
+    }
+    Ok(out)
+}
+
+fn command_id(value: u32) -> Option<CommandId> {
+    npp_core::shortcuts::RECORDABLE_COMMANDS
+        .iter()
+        .copied()
+        .find(|id| id.value == value)
+}
+
+/// Playback: nothing while recording (`NppCommands.cpp:1476-1481`). A refused macro says why,
+/// and no step runs.
+fn play(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if recording(cx) {
+        return;
+    }
+    match playable(&recorded(cx)) {
+        Err(reason) => {
+            let detail = format!("This macro cannot be played. {reason}.");
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                "Playback",
+                Some(&detail),
+                &["OK"],
+                cx,
+            );
+            cx.background_executor().spawn(answer).detach();
+        }
+        Ok(steps) => cx
+            .spawn_in(window, async move |workspace, cx| {
+                crate::playback::play(steps, workspace, cx).await
+            })
+            .detach_and_log_err(cx),
+    }
+}
+
+/// Replaces the current macro, for tests.
+#[cfg(test)]
+pub(crate) fn set_macro(steps: Vec<Step>, cx: &mut App) {
+    cx.default_global::<Recorder>().steps = steps;
 }
 
 fn record(cx: &mut App, f: impl FnOnce(&mut Vec<Step>)) {
@@ -474,5 +612,192 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "é");
         assert_eq!(cx.update(|_, cx| recorded(cx)), [typed("é")]);
+    }
+
+    /// The editor's newest selection as (anchor, caret) byte offsets.
+    fn selection(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (usize, usize) {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let s = editor
+                .selections
+                .newest::<editor::MultiBufferOffset>(&snapshot);
+            let (start, end) = (s.start.0, s.end.0);
+            if s.reversed {
+                (end, start)
+            } else {
+                (start, end)
+            }
+        })
+    }
+
+    fn select(editor: &Entity<Editor>, anchor: usize, caret: usize, cx: &mut VisualTestContext) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    editor::MultiBufferOffset(anchor)..editor::MultiBufferOffset(caret)
+                ])
+            });
+        });
+    }
+
+    /// Plays `steps` as the current macro through Macro > Playback.
+    fn play(steps: Vec<Step>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| super::set_macro(steps, cx));
+        perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The approx rows CHARLEFT, CHARRIGHT and their EXTENDs, against Scintilla's
+    /// `Editor::SelectionMove` (`S/Editor.cxx:3708-3751`): with a selection, CharLeft goes to its
+    /// start and CharRight to its end; an empty one moves one character; an EXTEND moves the caret
+    /// and keeps the anchor. The difference: Zed moves over a grapheme cluster, Scintilla over one
+    /// character, so after "e" + U+0301 Notepad++'s caret stops between the two (byte 1).
+    #[gpui::test]
+    async fn char_moves_match_scintilla(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("abc", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        // (message, anchor, caret before) -> Notepad++'s (anchor, caret) after.
+        for (message, before, notepad) in [
+            ("SCI_CHARLEFT", (1, 2), (1, 1)),
+            ("SCI_CHARRIGHT", (1, 2), (2, 2)),
+            ("SCI_CHARLEFT", (2, 1), (1, 1)),
+            ("SCI_CHARRIGHT", (1, 1), (2, 2)),
+            ("SCI_CHARLEFT", (1, 1), (0, 0)),
+            ("SCI_CHARRIGHTEXTEND", (1, 2), (1, 3)),
+            ("SCI_CHARLEFTEXTEND", (1, 2), (1, 1)),
+            ("SCI_CHARLEFTEXTEND", (2, 2), (2, 1)),
+        ] {
+            select(&editor, before.0, before.1, cx);
+            play(vec![sci(message)], cx);
+            assert_eq!(selection(&editor, cx), notepad, "{message} from {before:?}");
+        }
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("e\u{301}x", window, cx)
+        });
+        select(&editor, 0, 0, cx);
+        play(vec![sci("SCI_CHARRIGHT")], cx);
+        let (notepad, tessera) = ((1, 1), selection(&editor, cx));
+        assert_eq!(tessera, (3, 3), "Tessera steps over the whole cluster");
+        assert_ne!(tessera, notepad);
+    }
+
+    /// The approx row SCI_REPLACESEL: Scintilla replaces the selection with the text, so "(" over
+    /// "x" in "axc" gives "a(c". Tessera plays it as typed input, as Notepad++ follows a text step
+    /// with SCN_CHARADDED so its own auto-completion reacts (`shortcut.cpp:1092-1106`). The
+    /// difference: Zed's bracket rule wraps a selection in the pair, giving "a(x)c". Plain text
+    /// over a selection is the same in both.
+    #[gpui::test]
+    async fn typed_text_matches_replacesel(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("abc", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        select(&editor, 1, 2, cx);
+        play(vec![typed("x")], cx);
+        assert_eq!(
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            "axc",
+            "plain text is exact"
+        );
+        select(&editor, 1, 2, cx);
+        play(vec![typed("(")], cx);
+        let (notepad, tessera) = ("a(c", editor.read_with(cx, |e, cx| e.text(cx)));
+        assert_eq!(
+            tessera, "a(x)c",
+            "Zed wraps the selection in the bracket pair"
+        );
+        assert_ne!(tessera, notepad);
+    }
+
+    /// A macro holding a step Tessera cannot play is refused whole, before any step runs
+    /// (MACRO-STEP-1's deviation); a step `isMacroable` rejects is skipped, as Notepad++ skips it.
+    #[gpui::test]
+    async fn unmapped_step_refuses_macro(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for refused in [
+            sci("SCI_EDITTOGGLEOVERTYPE"),
+            sci("SCI_GOTOLINE"),
+            Step::SavedSearch {
+                message: 1700,
+                wparam: 0,
+                lparam: 0,
+                text: String::new(),
+            },
+        ] {
+            assert!(
+                super::playable(&[typed("x"), refused.clone()]).is_err(),
+                "{refused:?}"
+            );
+            play(vec![typed("x"), refused], cx);
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "one");
+            cx.simulate_prompt_answer("OK");
+        }
+        play(vec![typed("x"), sci("SCI_LINEINDENT"), typed("y")], cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xyone");
+    }
+
+    /// A recording, played back on the text it was recorded from, gives the same text.
+    #[gpui::test]
+    async fn playback_replays_the_recording(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.simulate_input("ab");
+        cx.simulate_keystrokes("enter shift-right");
+        cx.simulate_keystrokes(&key("IDM_EDIT_CUT"));
+        cx.simulate_keystrokes("right backspace");
+        cx.simulate_input("z");
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        let recorded_text = editor.read_with(cx, |e, cx| e.text(cx));
+        assert_eq!(recorded_text, "ab\nze");
+        editor.update_in(cx, |editor, window, cx| editor.set_text("one", window, cx));
+        select(&editor, 0, 0, cx);
+        play(cx.update(|_, cx| recorded(cx)), cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), recorded_text);
+    }
+
+    /// One Undo reverts a whole multi-step macro (`NppCommands.cpp:83-153`): typed text, Enter,
+    /// motions, a deletion and a menu command.
+    #[gpui::test]
+    async fn playback_is_one_undo_per_document(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.simulate_input("ab");
+        cx.simulate_keystrokes("enter backspace enter");
+        cx.simulate_input("cd");
+        cx.simulate_keystrokes("shift-left");
+        perform("IDM_EDIT_UPPERCASE", cx);
+        perform("IDM_MACRO_STOPRECORDINGMACRO", cx);
+        let macro_ = cx.update(|_, cx| recorded(cx));
+        assert!(macro_.len() >= 7, "{macro_:?}");
+        let after_recording = editor.read_with(cx, |e, cx| e.text(cx));
+        editor.update_in(cx, |editor, window, cx| editor.set_text("two", window, cx));
+        select(&editor, 0, 0, cx);
+        // Typing just before playback stays its own undo step.
+        cx.simulate_input("q");
+        play(macro_, cx);
+        // The macro plays at the caret, after the "q".
+        assert_eq!(
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            format!("q{}two", after_recording.trim_end_matches("one"))
+        );
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "qtwo");
+    }
+
+    /// Playback does nothing while recording (`NppCommands.cpp:1476-1481`), and is greyed then.
+    #[gpui::test]
+    async fn playback_does_nothing_while_recording(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.update(|_, cx| super::set_macro(vec![typed("x")], cx));
+        perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "one");
     }
 }

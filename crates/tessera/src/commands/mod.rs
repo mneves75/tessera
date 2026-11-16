@@ -45,6 +45,11 @@ pub(crate) fn recording(cx: &gpui::App) -> bool {
     macros::recording(cx)
 }
 
+/// Whether the current macro has steps (Playback is greyed without).
+pub(crate) fn has_macro(cx: &gpui::App) -> bool {
+    !macros::recorded(cx).is_empty()
+}
+
 /// The View Current File in commands whose browser Launch Services cannot find.
 pub(crate) fn missing_browsers() -> Vec<&'static str> {
     use run::Host as _;

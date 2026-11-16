@@ -75,7 +75,8 @@ row gets a fixture test before it ships.
 
 | Scintilla messages | Zed / Tessera | Class | Difference |
 |---|---|---|---|
-| `REPLACESEL`, `ADDTEXT`, `INSERTTEXT`, `APPENDTEXT`, `FORMFEED`, `CLEARALL`, `GOTOLINE`, `GOTOPOS`, `SELECTALL`, `NEWLINE` (with the document's EOL) | buffer edits and `change_selections` in Tessera, `SelectAll`, `Newline` | exact | — |
+| `REPLACESEL` | `HandleInput` | approx | Zed's bracket rule wraps a selection in the pair (`typed_text_matches_replacesel`) |
+| `ADDTEXT`, `INSERTTEXT`, `APPENDTEXT`, `FORMFEED`, `CLEARALL`, `GOTOLINE`, `GOTOPOS`, `SELECTALL`, `NEWLINE` (with the document's EOL) | buffer edits and `change_selections` in Tessera, `SelectAll`, `Newline` | exact | — |
 | `CHARLEFT/RIGHT`, `LINEUP/DOWN`, `…EXTEND` | `MoveLeft/Right/Up/Down`, `SelectLeft/…` | approx | with a selection, Zed collapses to its edge; Scintilla's rule and the goal column after an Up/Down are to verify |
 | `HOME`, `LINEEND`, `DOCUMENTSTART/END`, their `EXTEND`s | `MoveToBeginningOfLine{stop_at_indent:false}`, `MoveToEndOfLine`, `MoveToBeginning/End`, `Select…` | exact | — |
 | `VCHOME` and its variants | `MoveToBeginningOfLine{stop_at_indent:true}` | approx | Scintilla toggles indent/column 0 by its own rule |
