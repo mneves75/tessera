@@ -78,6 +78,26 @@ pub fn selection_digest(algorithm: Algorithm, selections: &[&[u8]]) -> Option<St
     Some(digest(algorithm, &selection[..end]))
 }
 
+/// "Generate…" with "each line" on (`HashFromTextDlg::generateHashPerLine`, `md5Dlgs.cpp:422-510`):
+/// `std::getline` splits the dialog's text on LF, a CR ending a line is dropped, and each line's
+/// UTF-8 bytes give one digest and a CR LF. An empty line, or one that was only CR, gives a bare
+/// CR LF rather than the digest of nothing (436-451). Empty text gives an empty result.
+pub fn per_line_digests(algorithm: Algorithm, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let mut result = String::new();
+    for line in body.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if !line.is_empty() {
+            result.push_str(&digest(algorithm, line.as_bytes()));
+        }
+        result.push_str("\r\n");
+    }
+    result
+}
+
 /// "Generate from files": the digest of everything `reader` yields, read in 64 KiB chunks so a
 /// large file is never held whole (Notepad++ reads MD5 files 1 KiB at a time,
 /// `MISC/md5/md5.h:344-367`, and SHA files whole, `md5Dlgs.cpp:173`).
@@ -176,6 +196,22 @@ mod tests {
         assert_eq!(selection_digest(Algorithm::Sha512, &[b""]), None);
         assert_eq!(selection_digest(Algorithm::Sha512, &[]), None);
         assert_eq!(selection_digest(Algorithm::Md5, &[b"a", b"b"]), None);
+    }
+
+    /// `md5Dlgs.cpp:436-451` by hand: getline yields "a", "", "b" for "a\n\nb", and the empty
+    /// line is a blank CR LF row. A trailing LF adds no line; a CR-only line is blank too.
+    #[test]
+    fn per_line_hash_leaves_empty_lines_blank() {
+        let md5 = |s: &str| digest(Algorithm::Md5, s.as_bytes());
+        let expected = format!("{}\r\n\r\n{}\r\n", md5("a"), md5("b"));
+        assert_eq!(per_line_digests(Algorithm::Md5, "a\n\nb"), expected);
+        assert_eq!(per_line_digests(Algorithm::Md5, "a\r\n\r\nb\n"), expected);
+        assert_eq!(per_line_digests(Algorithm::Md5, "\n"), "\r\n");
+        assert_eq!(per_line_digests(Algorithm::Md5, ""), "");
+        assert_eq!(
+            per_line_digests(Algorithm::Sha1, "é"),
+            format!("{}\r\n", digest(Algorithm::Sha1, "é".as_bytes()))
+        );
     }
 
     /// A reader that hands out at most 7 bytes per call, a million `a`s in all.

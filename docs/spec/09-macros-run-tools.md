@@ -134,8 +134,10 @@ Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
 `MISC/md5/md5Dlgs.cpp`):
 
 - **Generate…** (text): the digest of the text typed in the dialog, as UTF-8 bytes, lowercase hex
-  (`HashFromTextDlg::generateHash`, `md5Dlgs.cpp:359-420`); with "each line" on, one digest per
-  line (`generateHashPerLine`, 422-644).
+  (`HashFromTextDlg::generateHash`, `md5Dlgs.cpp:359-420`); with "each line" on, one digest and
+  CR LF per line, split on LF with a trailing CR dropped, and an empty line (or a CR-only one)
+  gives a bare CR LF, not the digest of nothing (`generateHashPerLine`, 422-510, empties at
+  436-451). Test `per_line_hash_leaves_empty_lines_blank`.
 - **Generate from files…**: one line per chosen file, `<hex>  <file name>` ending in CR LF, over the file's bytes; the chosen paths are listed beside it
   (`md5Dlgs.cpp:128-190`). Tessera streams the file rather than loading it whole. Test
   `file_hash_streams`.
