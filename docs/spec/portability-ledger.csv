@@ -2,3 +2,5 @@ upstream_path,tessera_path,class,reason,milestone
 PowerEditor/src/Notepad_plus.rc,crates/npp_core/src/menu_table.rs,generated,"IDR_M30_MENU labels, order and nesting (tools/gen_menu.py)",M0
 PowerEditor/src/menuCmdID.h,crates/npp_core/src/menu_table.rs,generated,IDM_* names and values (tools/gen_menu.py),M0
 zed:crates/paths/src/paths.rs@v1.28.1,vendor/zed/paths/src/paths.rs,patched,"logs_dir() follows the custom data folder on macOS too; unpatched, every launch truncates Zed's own ~/Library/Logs/Zed/telemetry.log (client::telemetry). temp_dir() is left: its only linked use is RealFs's fallback for a path without a parent folder",M0
+PowerEditor/src/uchardet/*,crates/uchardet/upstream/*,unchanged,"compiled as-is by cc (ADR 0014); *.tab and README.TXT are not build inputs; SHA256SUMS pins every file",M1
+PowerEditor/src/ScintillaComponent/Buffer.cpp,crates/uchardet/src/lib.rs,rewritten,"the uchardet calls of FileManager::detectCodepage (Buffer.cpp:1934-1945) as uchardet::detect; the TIS-620 rule and the EncodingMapper lookup stay in npp_core (ENC-LOAD-1)",M1
