@@ -50,6 +50,14 @@ loaded: Tessera's base (pickers, the search bar, native text editing; no multi-k
 Notepad++ defaults through CMD-MAC-1, then the user's `shortcuts.xml` through CMD-MAC-1. The menus
 show the resulting keys.
 
+The default layer is `npp_core::keys::default_bindings`: `winKeyDefs` in accelerator order through
+CMD-MAC-1 with the ⌥ rule of `OptionLayout::TypesCharacters`, the class every Apple Latin layout
+falls in (no layout detection); a chord two rows reach goes to the first. Each chord is written as
+GPUI keystroke text (`Chord::keystroke`). GPUI reports a keypad key as its character
+(`gpui_macos/src/events.rs:360-420`), so a keypad chord (Ctrl+Numpad+, zoom) binds the main key that
+types the same character. Tests `default_bindings_give_a_chord_to_its_first_row`,
+`chords_read_as_gpui_keystrokes`.
+
 **Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line
 start and so on, the Windows conventions. On macOS the same motions are ⌥← and ⌘←. Tessera keeps
 macOS-native navigation from its base layer; a `ScintillaKeys` entry the user's file changes is

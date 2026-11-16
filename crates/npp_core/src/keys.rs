@@ -641,6 +641,59 @@ pub fn conflict_report(tabs: &[Vec<Entry>; 5], conflicts: &[Conflict]) -> String
         .join("\r\n")
 }
 
+impl Chord {
+    /// The chord as GPUI's keystroke text (`gpui::Keystroke::parse`): `ctrl-alt-shift-cmd-` and
+    /// the key's name as `gpui_macos/src/events.rs:360-420` reports it.
+    pub fn keystroke(self) -> String {
+        let mut text = String::new();
+        for (on, name) in [
+            (self.control, "ctrl-"),
+            (self.option, "alt-"),
+            (self.shift, "shift-"),
+            (self.command, "cmd-"),
+        ] {
+            if on {
+                text.push_str(name);
+            }
+        }
+        match self.key {
+            // GPUI cannot tell a keypad key from the main key with the same character.
+            MacKey::Char(c) | MacKey::Keypad(c) => text.push(c.to_ascii_lowercase()),
+            MacKey::F(n) => text.push_str(&format!("f{n}")),
+            key => text.push_str(match key {
+                MacKey::Space => "space",
+                MacKey::Tab => "tab",
+                MacKey::Return => "enter",
+                MacKey::Escape => "escape",
+                MacKey::Delete => "backspace",
+                MacKey::ForwardDelete => "delete",
+                MacKey::Insert => "insert",
+                MacKey::Home => "home",
+                MacKey::End => "end",
+                MacKey::PageUp => "pageup",
+                MacKey::PageDown => "pagedown",
+                MacKey::Left => "left",
+                MacKey::Up => "up",
+                MacKey::Right => "right",
+                _ => "down",
+            }),
+        }
+        text
+    }
+}
+
+/// Notepad++'s menu defaults (`DEFAULT_SHORTCUTS`) as macOS chords, in accelerator order
+/// (`Accelerator::updateShortcuts`, `shortcut.cpp:709-784`). A chord two rows reach goes to the
+/// first one (CMD-MAC-1, step 5); a row with no chord is left out, as `map` reports it.
+pub fn default_bindings(layout: OptionLayout) -> Vec<(crate::menu::CommandId, Chord)> {
+    let mut seen = std::collections::HashSet::new();
+    crate::shortcuts::DEFAULT_SHORTCUTS
+        .iter()
+        .filter_map(|row| Some((row.command, map(row.key, layout).bound()?)))
+        .filter(|(_, chord)| seen.insert(*chord))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,5 +1149,85 @@ mod tests {
             current == text,
             "docs/specs/m5-commands/collisions.md is stale; rerun with TESSERA_UPDATE_COLLISIONS=1"
         );
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn chords_read_as_gpui_keystrokes() {
+        let chord = |control, option, shift, command, key| Chord {
+            control,
+            option,
+            shift,
+            command,
+            key,
+        };
+        assert_eq!(
+            chord(false, false, true, true, MacKey::Char('S')).keystroke(),
+            "shift-cmd-s"
+        );
+        assert_eq!(
+            chord(true, true, false, false, MacKey::Char('C')).keystroke(),
+            "ctrl-alt-c"
+        );
+        assert_eq!(
+            chord(false, false, false, true, MacKey::Char('-')).keystroke(),
+            "cmd--"
+        );
+        assert_eq!(
+            chord(false, false, false, true, MacKey::Keypad('+')).keystroke(),
+            "cmd-+"
+        );
+        assert_eq!(
+            chord(false, false, true, false, MacKey::ForwardDelete).keystroke(),
+            "shift-delete"
+        );
+        assert_eq!(
+            chord(false, false, true, false, MacKey::Insert).keystroke(),
+            "shift-insert"
+        );
+        assert_eq!(
+            chord(false, false, false, true, MacKey::Delete).keystroke(),
+            "cmd-backspace"
+        );
+        assert_eq!(
+            chord(false, false, false, false, MacKey::F(3)).keystroke(),
+            "f3"
+        );
+    }
+
+    #[test]
+    fn default_bindings_give_a_chord_to_its_first_row() {
+        let bindings = default_bindings(OptionLayout::TypesCharacters);
+        let find = |name: &str| {
+            bindings
+                .iter()
+                .filter(|(id, _)| id.name == name)
+                .map(|(_, chord)| chord.keystroke())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find("IDM_FILE_SAVE"), ["cmd-s"]);
+        assert_eq!(find("IDM_FILE_SAVEALL"), ["shift-cmd-s"]);
+        assert_eq!(find("IDM_SEARCH_FINDNEXT"), ["f3"]);
+        // ⌘Q is reserved, so Ctrl+Q (comment toggle) moves to ⌃Q.
+        assert_eq!(find("IDM_EDIT_BLOCK_COMMENT"), ["ctrl-q"]);
+        let mut chords: Vec<_> = bindings.iter().map(|(_, chord)| *chord).collect();
+        let count = chords.len();
+        chords.sort_by_key(|chord| chord.keystroke());
+        chords.dedup();
+        assert_eq!(chords.len(), count, "a chord is bound twice");
+        // Every bound row of the table, minus those a reserved or shared chord left out.
+        let bound = crate::shortcuts::DEFAULT_SHORTCUTS
+            .iter()
+            .filter(|row| {
+                map(row.key, OptionLayout::TypesCharacters)
+                    .bound()
+                    .is_some()
+            })
+            .count();
+        assert!(count > 100 && count <= bound, "{count} of {bound}");
     }
 }
