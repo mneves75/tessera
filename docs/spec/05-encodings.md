@@ -235,6 +235,15 @@ undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is dis
   given to uchardet, when the file continues. Any other invalid byte is judged as upstream does.
   Fixture ENC-EX5-01/02: 131,075 `a` + `F0 9F 98 80 0A` under defaults 1252 and 932 loads as UTF-8
   and saves byte-identical.
+- ENC-EX-7 — a file Tessera cannot write back as it read it opens read-only (data safety).
+  Notepad++ opens and rewrites such files: bytes that are not UTF-8 after a UTF-8 BOM or past the
+  first block pass through to Scintilla, malformed UTF-16 is dropped or turned into other bytes
+  (`Utf8_16.cpp:716–764`), and a code page that cannot hold a byte gives its default character
+  (ENC-CP-1), which the next save writes (`Buffer.cpp:2296`). Tessera opens the file read-only
+  when Rust text cannot hold its bytes or when re-encoding the decoded text would not give back the
+  same bytes (`npp_core::doc::Loaded::lossless`), shows the reason in the status bar, and refuses
+  its save; it is never rewritten silently. Choosing a character set from the Encoding menu reloads
+  it in that code page (ENC-RELOAD-1). Test: `lossy_and_undecodable_files_open_read_only`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
