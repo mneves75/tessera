@@ -503,6 +503,134 @@ fn move_carets(name: &str, text: &str, selections: Selections) -> Result<Change,
     Ok(doc.finish())
 }
 
+/// The messages [`vertical`] performs; each needs a view without word wrap or folds.
+pub const VERTICAL: &[&str] = &[
+    "SCI_LINEUP",
+    "SCI_LINEUPEXTEND",
+    "SCI_LINEDOWN",
+    "SCI_LINEDOWNEXTEND",
+    "SCI_PAGEUP",
+    "SCI_PAGEUPEXTEND",
+    "SCI_PAGEDOWN",
+    "SCI_PAGEDOWNEXTEND",
+];
+
+/// CursorUpOrDown (Editor.cxx:3420-3466, PositionUpOrDown :3372-3417) and PageMove
+/// (:3142-3182) on a view without wrap or folds, so display lines are document lines. Scintilla's
+/// pixel x is the display column of a monospace font: tabs reach the next tab stop and East
+/// Asian wide characters take two columns (`unicode-width`). `goal` is lastXChosen, `None` when
+/// the last message reset it to the main caret's x (SetLastXChosen, :949-952). Returns the change
+/// and lastXChosen after it, which these messages never reset. `lines_on_screen` is the view's
+/// whole visible rows (LinesOnScreen, :317-322). The scroll position is not modelled.
+pub fn vertical(
+    name: &str,
+    text: &str,
+    selections: Selections,
+    tab_width: usize,
+    goal: Option<usize>,
+    lines_on_screen: usize,
+) -> Result<(Change, usize), &'static str> {
+    if tab_width == 0 {
+        return Err("zero tab width");
+    }
+    if !VERTICAL.contains(&name) {
+        return Err("not a modelled vertical movement");
+    }
+    let base = name.strip_suffix("EXTEND").unwrap_or(name);
+    let extends = base != name;
+    let down = base.ends_with("DOWN");
+    let mut doc = Document::new(text, selections)?;
+    let main = doc.change.selections.main;
+    let goal = goal.unwrap_or_else(|| x(&doc, doc.change.selections.ranges[main].1, tab_width));
+    let last_line = doc.line(text.len());
+    if base.starts_with("SCI_LINE") {
+        let sels = &mut doc.change.selections;
+        if sels.rectangle {
+            // :3452-3454: a rectangle keeps only its main range, then moves as a stream.
+            *sels = Selections {
+                ranges: vec![sels.ranges[main]],
+                main: 0,
+                rectangle: false,
+            };
+        }
+        for r in 0..doc.change.selections.ranges.len() {
+            let (anchor, caret) = doc.change.selections.ranges[r];
+            let lastx = if r == doc.change.selections.main {
+                goal
+            } else {
+                x(&doc, caret, tab_width)
+            };
+            let line = doc.line(caret);
+            let at = if down {
+                if line == last_line {
+                    text.len()
+                } else {
+                    at_x(&doc, line + 1, lastx, tab_width)
+                }
+            } else if line == 0 {
+                // The clamped position is on the caret's own line, so :3398-3405 seeks to 0.
+                0
+            } else {
+                at_x(&doc, line - 1, lastx, tab_width)
+            };
+            doc.change.selections.ranges[r] = (if extends { anchor } else { at }, at);
+        }
+    } else {
+        let scroll = lines_on_screen.saturating_sub(1).max(1);
+        let line = doc.line(doc.change.selections.ranges[main].1);
+        let at = if !down {
+            at_x(&doc, line.saturating_sub(scroll), goal, tab_width)
+        } else if line + scroll > last_line {
+            text.len()
+        } else {
+            at_x(&doc, line + scroll, goal, tab_width)
+        };
+        let sels = &mut doc.change.selections;
+        if extends {
+            sels.ranges[main].1 = at;
+            sels.rectangle = false;
+        } else {
+            *sels = Selections {
+                ranges: vec![(at, at)],
+                main: 0,
+                rectangle: false,
+            };
+        }
+    }
+    Ok((doc.finish(), goal))
+}
+
+/// The display column of `pos` on its line.
+fn x(doc: &Document, pos: usize, tab_width: usize) -> usize {
+    doc.text[doc.start(pos)..pos]
+        .chars()
+        .fold(0, |col, ch| col + width(ch, col, tab_width))
+}
+
+fn width(ch: char, col: usize, tab_width: usize) -> usize {
+    if ch == '\t' {
+        tab_width - col % tab_width
+    } else {
+        unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1)
+    }
+}
+
+/// LineLayout::FindPositionFromX (PositionCache.cxx:289-304) without charPosition: the first
+/// position on `line` whose following character's midpoint lies beyond `goal`, else the
+/// line's end.
+fn at_x(doc: &Document, line: usize, goal: usize, tab_width: usize) -> usize {
+    let start = doc.line_start(line);
+    let mut col = 0;
+    for (offset, ch) in doc.text[start..doc.end(start)].char_indices() {
+        let w = width(ch, col, tab_width);
+        if 2 * goal < 2 * col + w {
+            return start + offset;
+        }
+        col += w;
+    }
+    doc.end(start)
+}
+
 fn vc_home(doc: &Document, caret: usize) -> usize {
     let first = doc.indent_end(doc.line(caret));
     if caret == first {
@@ -1044,5 +1172,227 @@ mod tests {
             )
             .is_err_and(|reason| reason.contains("geometry"))
         );
+    }
+
+    fn moved(
+        name: &str,
+        text: &str,
+        ranges: &[(usize, usize)],
+        main: usize,
+        rectangle: bool,
+        goal: Option<usize>,
+        lines_on_screen: usize,
+    ) -> (Selections, usize) {
+        let (change, goal) = vertical(
+            name,
+            text,
+            selections(ranges, main, rectangle),
+            4,
+            goal,
+            lines_on_screen,
+        )
+        .expect("vertical model");
+        assert!(change.edits.is_empty(), "{name} edits nothing");
+        (change.selections, goal)
+    }
+
+    fn caret(name: &str, text: &str, at: usize, goal: Option<usize>) -> (usize, usize) {
+        let (sels, goal) = moved(name, text, &[(at, at)], 0, false, goal, 10);
+        assert_eq!(sels.ranges.len(), 1);
+        assert_eq!(
+            sels.ranges[0].0, sels.ranges[0].1,
+            "{name} leaves an empty caret"
+        );
+        (sels.ranges[0].1, goal)
+    }
+
+    // "a\tb\nabcdef", tab width 4: the tab spans x 1..4, its midpoint 2.5. FindPositionFromX
+    // (PositionCache.cxx:289-304) returns the first position whose following character's
+    // midpoint is beyond x. From column 2 (offset 6): x=2 < 2.5, so before the tab (1).
+    // From column 3 (offset 7): 3 >= 2.5, so after the tab (2); 3 < "b"'s 4.5 stops there.
+    // Down from after the tab (x 4) lands on column 4 (offset 8); after "b" (x 5), offset 9.
+    #[test]
+    fn a_tab_spans_its_tab_stop() {
+        let text = "a\tb\nabcdef";
+        assert_eq!(caret("SCI_LINEUP", text, 6, None), (1, 2));
+        assert_eq!(caret("SCI_LINEUP", text, 7, None), (2, 3));
+        assert_eq!(caret("SCI_LINEDOWN", text, 2, None), (8, 4));
+        assert_eq!(caret("SCI_LINEDOWN", text, 3, None), (9, 5));
+    }
+
+    // "ab\n一二\nabcd": each ideograph is 3 bytes and 2 columns, line 1 is bytes 3..9 and line
+    // 2 starts at 10. From column 1 (offset 1), x=1 is 一's midpoint, not below it, so Down
+    // goes after 一 (6). The goal stays 1, so a second Down lands on column 1 of line 2 (11),
+    // not on the column 2 the caret showed. From column 3 of line 2 (13), Up: x=3 is 二's
+    // midpoint, so it goes past 二 to the line's end (9).
+    #[test]
+    fn a_wide_character_counts_two_columns() {
+        let text = "ab\n一二\nabcd";
+        assert_eq!(caret("SCI_LINEDOWN", text, 1, None), (6, 1));
+        assert_eq!(caret("SCI_LINEDOWN", text, 6, Some(1)), (11, 1));
+        assert_eq!(caret("SCI_LINEUP", text, 13, None), (9, 3));
+        assert_eq!(
+            caret("SCI_LINEUP", text, 6, None),
+            (2, 2),
+            "x after 一 is 2, past \"ab\""
+        );
+    }
+
+    // "abcdef\nab\nabcdef": lines start at 0, 7, 10. Down from column 5 (5) stops at the
+    // short line's end (9) and remembers 5, so the next Down reaches column 5 again (15).
+    // Without the goal, as after a horizontal move, the caret's own column 2 gives 12.
+    #[test]
+    fn the_column_is_remembered_past_a_shorter_line() {
+        let text = "abcdef\nab\nabcdef";
+        let (at, goal) = caret("SCI_LINEDOWN", text, 5, None);
+        assert_eq!((at, goal), (9, 5));
+        assert_eq!(caret("SCI_LINEDOWN", text, at, Some(goal)), (15, 5));
+        assert_eq!(caret("SCI_LINEDOWN", text, at, None), (12, 2));
+        assert_eq!(caret("SCI_LINEUP", text, 15, Some(5)), (9, 5));
+    }
+
+    // Editor.cxx:3398-3405: Up from line 0 clamps to line 0 (EditView.cxx:729-730), on the
+    // same y, so the loop seeks back to 0; the goal (3) survives, and Down returns to column 3
+    // of "abcdef\nabcdef" (10). Down from the last line is past LinesTotal, so the document's
+    // length (EditView.cxx:735-737), 13.
+    #[test]
+    fn the_first_and_last_lines() {
+        let text = "abcdef\nabcdef";
+        assert_eq!(caret("SCI_LINEUP", text, 3, None), (0, 3));
+        assert_eq!(caret("SCI_LINEDOWN", text, 0, Some(3)), (10, 3));
+        assert_eq!(caret("SCI_LINEDOWN", text, 10, None), (13, 3));
+        assert_eq!(caret("SCI_LINEUP", "", 0, None), (0, 0));
+        assert_eq!(caret("SCI_LINEDOWN", "", 0, None), (0, 0));
+    }
+
+    // CursorUpOrDown's stream branch (:3460-3462) keeps each anchor for an EXTEND and moves
+    // the caret: from (1,3) Down-extend is (1,10); from (12,10) Up-extend is (12,3).
+    #[test]
+    fn extend_keeps_the_anchor() {
+        let text = "abcdef\nabcdef";
+        let one =
+            |name, range: (usize, usize)| moved(name, text, &[range], 0, false, None, 10).0.ranges;
+        assert_eq!(one("SCI_LINEDOWNEXTEND", (1, 3)), [(1, 10)]);
+        assert_eq!(one("SCI_LINEUPEXTEND", (12, 10)), [(12, 3)]);
+        assert_eq!(one("SCI_LINEDOWNEXTEND", (10, 10)), [(10, 13)]);
+        assert_eq!(
+            one("SCI_LINEDOWN", (1, 3)),
+            [(10, 10)],
+            "from the caret, not an edge"
+        );
+    }
+
+    // :3456: only the main range uses lastXChosen; the others pass -1 and use their own x.
+    // In "abcdef\nab\nabcdef", carets at 1 and 5: Down gives 8 and 9. With main on 5, its
+    // goal 5 brings the next Down to 15; with main on 1, the other caret, now at 9, has x 2
+    // and reaches 12.
+    #[test]
+    fn every_caret_moves_and_only_the_main_one_remembers() {
+        let text = "abcdef\nab\nabcdef";
+        let (first, goal) = moved("SCI_LINEDOWN", text, &[(1, 1), (5, 5)], 1, false, None, 10);
+        assert_eq!((first.ranges.clone(), goal), (vec![(8, 8), (9, 9)], 5));
+        let (second, _) = moved(
+            "SCI_LINEDOWN",
+            text,
+            &first.ranges,
+            1,
+            false,
+            Some(goal),
+            10,
+        );
+        assert_eq!(second.ranges, [(11, 11), (15, 15)]);
+        let (first, goal) = moved("SCI_LINEDOWN", text, &[(1, 1), (5, 5)], 0, false, None, 10);
+        assert_eq!((first.ranges.clone(), goal), (vec![(8, 8), (9, 9)], 1));
+        let (second, _) = moved(
+            "SCI_LINEDOWN",
+            text,
+            &first.ranges,
+            0,
+            false,
+            Some(goal),
+            10,
+        );
+        assert_eq!(second.ranges, [(11, 11), (12, 12)]);
+    }
+
+    // A rectangle is not extended by LINEUP/DOWN or their EXTENDs: CursorUpOrDown drops the
+    // additional ranges of a rectangle (:3452-3454) and moves the main one as a stream. Only
+    // the RECTEXTEND forms (:3433-3444) keep a rectangle. In "abc\nabc\nabc" the rows (1,2)
+    // and (5,6), main on the second: Down is (10,10), Down-extend (5,10). The same ranges as
+    // stream carets both move.
+    #[test]
+    fn a_rectangle_collapses_to_its_main_range() {
+        let text = "abc\nabc\nabc";
+        let rows = [(1, 2), (5, 6)];
+        assert_eq!(
+            moved("SCI_LINEDOWN", text, &rows, 1, true, None, 10).0,
+            selections(&[(10, 10)], 0, false)
+        );
+        assert_eq!(
+            moved("SCI_LINEDOWNEXTEND", text, &rows, 1, true, None, 10).0,
+            selections(&[(5, 10)], 0, false)
+        );
+        assert_eq!(
+            moved("SCI_LINEDOWN", text, &rows, 1, false, None, 10).0,
+            selections(&[(6, 6), (10, 10)], 1, false)
+        );
+    }
+
+    // PageMove (:3142-3182) moves the main caret by LinesToScroll (:324-329), the screen's
+    // whole lines less one and at least one, at lastXChosen, with no seek-back: above line 0
+    // it clamps to line 0 (EditView.cxx:729-730), past the last line to the length. Ten lines
+    // "l0".."l9" start at 3k; 4 lines on screen scroll 3. From (4,4), line 1 column 1: Down to
+    // line 4 (13); Up from 13 to 4; Up from 4 to line 0 column 1 (1); Down from line 7 is past
+    // line 9, so 29.
+    #[test]
+    fn a_page_is_the_screen_less_one_line() {
+        let text = (0..10)
+            .map(|k| format!("l{k}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let page = |name, at, lines| {
+            let (sels, goal) = moved(name, &text, &[(at, at)], 0, false, None, lines);
+            (sels.ranges, goal)
+        };
+        assert_eq!(page("SCI_PAGEDOWN", 4, 4), (vec![(13, 13)], 1));
+        assert_eq!(page("SCI_PAGEUP", 13, 4), (vec![(4, 4)], 1));
+        assert_eq!(page("SCI_PAGEUP", 4, 4), (vec![(1, 1)], 1));
+        assert_eq!(page("SCI_PAGEDOWN", 22, 4), (vec![(29, 29)], 1));
+        assert_eq!(page("SCI_PAGEDOWNEXTEND", 4, 4), (vec![(4, 13)], 1));
+        // One or no whole line on screen still scrolls one (:326-327).
+        assert_eq!(page("SCI_PAGEDOWN", 4, 1), (vec![(7, 7)], 1));
+        assert_eq!(page("SCI_PAGEDOWN", 4, 0), (vec![(7, 7)], 1));
+        // The goal, not the caret's column, picks the x (:3169-3171).
+        let (sels, goal) = moved("SCI_PAGEDOWN", &text, &[(3, 3)], 0, false, Some(1), 4);
+        assert_eq!((sels.ranges, goal), (vec![(13, 13)], 1));
+    }
+
+    // PageMove ends in one MovePositionTo (:882-907). Plain: SetEmptySelection (:709-716)
+    // clears every range. EXTEND: selType becomes stream, and SetSelection (:684-699) moves
+    // the main caret only, keeping the other ranges, a rectangle's rows too, as streams.
+    #[test]
+    fn a_page_moves_the_main_caret_only() {
+        let text = (0..10)
+            .map(|k| format!("l{k}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for rectangle in [false, true] {
+            let rows = [(1, 1), (4, 4)];
+            assert_eq!(
+                moved("SCI_PAGEDOWN", &text, &rows, 1, rectangle, None, 4).0,
+                selections(&[(13, 13)], 0, false)
+            );
+            assert_eq!(
+                moved("SCI_PAGEDOWNEXTEND", &text, &rows, 1, rectangle, None, 4).0,
+                selections(&[(1, 1), (4, 13)], 1, false)
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_rejects_what_it_does_not_model() {
+        let sels = selections(&[(0, 0)], 0, false);
+        assert!(vertical("SCI_LINEUPRECTEXTEND", "a", sels.clone(), 4, None, 10).is_err());
+        assert!(vertical("SCI_LINEUP", "a", sels, 0, None, 10).is_err());
     }
 }

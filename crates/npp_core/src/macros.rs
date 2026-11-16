@@ -157,6 +157,25 @@ pub enum Fidelity {
 }
 
 const GEOMETRY: &str = "Scintilla's view geometry (pixel goal x, display lines, folds or rectangle virtual space) is unavailable to the text model; a following delete could change different text";
+const COLUMNS: &str = "Scintilla's pixel x is Tessera's display column, tabs to their stop and East Asian wide characters as two, where Scintilla measures the font; refused while word wrap is on or lines are folded";
+const PAGE: &str = "the page is the view's whole rows less one, as Scintilla's, with x the display column; the scroll position is not modelled; refused while word wrap is on or lines are folded";
+
+/// The wrap forms of Home and End, each the plain form on a view without wrap
+/// (`S/Editor.cxx:3594-3632`: the display line is the document line).
+pub const UNWRAPPED: &[(&str, &str)] = &[
+    ("SCI_HOMEWRAP", "SCI_HOME"),
+    ("SCI_HOMEWRAPEXTEND", "SCI_HOMEEXTEND"),
+    ("SCI_VCHOMEWRAP", "SCI_VCHOME"),
+    ("SCI_VCHOMEWRAPEXTEND", "SCI_VCHOMEEXTEND"),
+    ("SCI_LINEENDWRAP", "SCI_LINEEND"),
+    ("SCI_LINEENDWRAPEXTEND", "SCI_LINEENDEXTEND"),
+];
+
+/// Whether `name` plays only on a view with neither word wrap nor folds.
+pub fn needs_unwrapped_view(name: &str) -> bool {
+    model::VERTICAL.contains(&name) || UNWRAPPED.iter().any(|(wrap, _)| *wrap == name)
+}
+
 const SEARCH: &str = "regular expressions: Boost's flavor against Zed's";
 
 /// The fidelity of a message `isMacroable` accepts, or `None` for any other message.
@@ -190,7 +209,9 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         // Cosmetic, and only from a macro file: Scintilla never records them.
         "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => Exact,
         "SCI_CHARLEFT" | "SCI_CHARLEFTEXTEND" | "SCI_CHARRIGHT" | "SCI_CHARRIGHTEXTEND" => Exact,
-        "SCI_LINEUP" | "SCI_LINEUPEXTEND" | "SCI_LINEDOWN" | "SCI_LINEDOWNEXTEND" => None(GEOMETRY),
+        "SCI_LINEUP" | "SCI_LINEUPEXTEND" | "SCI_LINEDOWN" | "SCI_LINEDOWNEXTEND" => {
+            Approx(COLUMNS)
+        }
         "SCI_PARAUP" | "SCI_PARAUPEXTEND" | "SCI_PARADOWN" | "SCI_PARADOWNEXTEND" => None(GEOMETRY),
         // The same toggle between the first non-blank and the line start in both.
         "SCI_VCHOME" | "SCI_VCHOMEEXTEND" => Exact,
@@ -198,14 +219,15 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_HOMEDISPLAYEXTEND"
         | "SCI_LINEENDDISPLAY"
         | "SCI_LINEENDDISPLAYEXTEND"
-        | "SCI_HOMEWRAP"
+        | "SCI_VCHOMEDISPLAY"
+        | "SCI_VCHOMEDISPLAYEXTEND" => None(GEOMETRY),
+        // Their plain forms on an unwrapped view, and refused on a wrapped one (`UNWRAPPED`).
+        "SCI_HOMEWRAP"
         | "SCI_HOMEWRAPEXTEND"
         | "SCI_LINEENDWRAP"
         | "SCI_LINEENDWRAPEXTEND"
-        | "SCI_VCHOMEDISPLAY"
-        | "SCI_VCHOMEDISPLAYEXTEND"
         | "SCI_VCHOMEWRAP"
-        | "SCI_VCHOMEWRAPEXTEND" => None(GEOMETRY),
+        | "SCI_VCHOMEWRAPEXTEND" => Exact,
         "SCI_WORDLEFT"
         | "SCI_WORDLEFTEXTEND"
         | "SCI_WORDRIGHT"
@@ -218,11 +240,8 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_WORDPARTLEFTEXTEND"
         | "SCI_WORDPARTRIGHT"
         | "SCI_WORDPARTRIGHTEXTEND" => Exact,
-        "SCI_PAGEUP"
-        | "SCI_PAGEUPEXTEND"
-        | "SCI_PAGEDOWN"
-        | "SCI_PAGEDOWNEXTEND"
-        | "SCI_STUTTEREDPAGEUP"
+        "SCI_PAGEUP" | "SCI_PAGEUPEXTEND" | "SCI_PAGEDOWN" | "SCI_PAGEDOWNEXTEND" => Approx(PAGE),
+        "SCI_STUTTEREDPAGEUP"
         | "SCI_STUTTEREDPAGEUPEXTEND"
         | "SCI_STUTTEREDPAGEDOWN"
         | "SCI_STUTTEREDPAGEDOWNEXTEND" => None(GEOMETRY),
@@ -510,5 +529,42 @@ mod tests {
             verdict(&Step::Command(42016)),
             Verdict::Play(Fidelity::Exact)
         );
+    }
+
+    /// LINEUP/DOWN, PAGEUP/DOWN and their EXTENDs play on the column model, and the wrap forms of
+    /// Home and End play as their plain forms; all of them only on an unwrapped view. The
+    /// RECTEXTEND forms, stuttered pages, paragraphs and display-line moves stay refused.
+    #[test]
+    fn vertical_moves_play_on_an_unwrapped_view() {
+        let play = |name: &str| {
+            verdict(&Step::Message {
+                message: value(name).expect(name),
+                wparam: 0,
+                lparam: 0,
+            })
+        };
+        for name in model::VERTICAL {
+            assert!(
+                matches!(play(name), Verdict::Play(Fidelity::Approx(_))),
+                "{name}"
+            );
+            assert!(needs_unwrapped_view(name), "{name}");
+        }
+        for (name, plain) in UNWRAPPED {
+            assert_eq!(play(name), Verdict::Play(Fidelity::Exact), "{name}");
+            assert!(model::MOVES.contains(plain), "{plain}");
+            assert!(needs_unwrapped_view(name), "{name}");
+        }
+        for name in [
+            "SCI_LINEUPRECTEXTEND",
+            "SCI_PAGEDOWNRECTEXTEND",
+            "SCI_STUTTEREDPAGEUP",
+            "SCI_PARADOWN",
+            "SCI_HOMEDISPLAY",
+            "SCI_LINEENDDISPLAYEXTEND",
+        ] {
+            assert!(matches!(play(name), Verdict::Refuse(_)), "{name}");
+        }
+        assert!(!needs_unwrapped_view("SCI_LINEEND"));
     }
 }
