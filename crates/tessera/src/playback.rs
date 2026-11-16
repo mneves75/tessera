@@ -117,7 +117,9 @@ impl Drop for UndoSteps {
             return;
         }
         let open = std::mem::take(&mut self.open);
-        // Fails only when the app is gone, and its documents with it.
+        // Never panics: the update fails, with nothing to close, when the app is released, busy
+        // (`try_borrow_mut`) or quitting, or when the window is gone and its workspace's
+        // documents with it (`gpui/src/app/async_context.rs:88-98`).
         let _ = self.cx.update(|_, cx| {
             for (_, opener) in open {
                 end(&opener, cx);
@@ -524,6 +526,32 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(text(&editor, cx), "a");
         // Undo asserts that no transaction is open (`text/src/text.rs:374`).
+        cx.dispatch_action(Undo);
+        cx.run_until_parked();
+        assert_eq!(text(&editor, cx), "");
+    }
+
+    /// Playback dropped while it waits, here on Save's path prompt for an untitled document:
+    /// the guard closes the transaction it opened, so Undo finds none open
+    /// (`text/src/text.rs:374`) and reverts the macro's edit.
+    #[gpui::test]
+    async fn a_dropped_playback_closes_the_undo_step(cx: &mut TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let weak = workspace.downgrade();
+        let task = cx.update(|window, cx| {
+            window.spawn(cx, async move |cx| {
+                play(vec![input("a"), Step::Save], weak, cx).await
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&editor, cx), "a");
+        assert!(
+            cx.has_pending_prompt() || cx.did_prompt_for_new_path(),
+            "Save is waiting"
+        );
+        drop(task);
+        cx.run_until_parked();
         cx.dispatch_action(Undo);
         cx.run_until_parked();
         assert_eq!(text(&editor, cx), "");

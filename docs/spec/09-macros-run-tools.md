@@ -215,7 +215,8 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
   (`editor/src/editor.rs:1904`), and Zed counts open transactions per buffer
   (`text/src/text.rs:244`). Playback opens one per buffer, through the view that first touches it,
   and Undo closes that one. A guard closes every open transaction when playback ends, by an error
-  or an unwind too (`clones_share_one_undo_step`, `an_error_mid_macro_closes_the_undo_step`). A
+  or an unwind too (`clones_share_one_undo_step`, `an_error_mid_macro_closes_the_undo_step`,
+  `a_dropped_playback_closes_the_undo_step`). A
   pane or tab step ends its batch: focus, and with it the active pane, moves only when the
   update's effects flush.
 - A recording played back on its starting text gives the recorded result
