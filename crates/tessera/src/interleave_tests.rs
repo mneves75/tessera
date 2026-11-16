@@ -1005,7 +1005,13 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             let count = std::env::var("TESSERA_INTERLEAVE_SEEDS")
                 .ok()
                 .map_or(DEFAULT_SEEDS, |count| count.parse().expect("a seed count"));
-            (0..count).map(|index| splitmix(index ^ 0x5EED)).collect()
+            // The first seed's index, to run a failing seed after the seeds before it.
+            let from: u64 = std::env::var("TESSERA_INTERLEAVE_FROM")
+                .ok()
+                .map_or(0, |from| from.parse().expect("a seed index"));
+            (from..from + count)
+                .map(|index| splitmix(index ^ 0x5EED))
+                .collect()
         }
     };
     let mut utf16 = vec![0xFF, 0xFE];
@@ -1252,5 +1258,56 @@ async fn convert_after_reload_and_typing_is_unsaved(cx: &mut TestAppContext) {
     assert!(
         buffer.read_with(cx, |b, _| b.is_dirty()),
         "the file is still UTF-16 LE BOM, so the conversion is unsaved"
+    );
+}
+
+/// Found by `random_interleavings_keep_formats_and_text` (seed 0x6e8e2f9b3fe24713, index 68, after
+/// its predecessors): D (UTF-8 with BOM) Saves As onto n1, whose write waits at the door, then
+/// Saves As onto n2. The second claim replaces the first, n2's write lands, and D takes n2, which
+/// frees the tag slot; n1's held write then reaches a path nothing holds with no slot, so its
+/// UTF-16LE tag bytes are written as they are. Expected: refused, or in D's format.
+#[gpui::test]
+#[ignore = "defect at 363a8ce: a second Save As orphans the first's held write, written verbatim"]
+async fn second_save_as_orphans_a_held_write(cx: &mut TestAppContext) {
+    let (app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    std::fs::write(dir.join("d.txt"), b"\xEF\xBB\xBFtwin\n").expect("write");
+    let d = open(&project, &dir.join("d.txt"), cx).await;
+    let documents = registry(cx);
+    let (n1, n2) = (dir.join("n1.txt"), dir.join("n2.txt"));
+    let write = |path: &Path, cx: &mut TestAppContext| {
+        let fs = app_state.fs.clone();
+        let path = path.to_path_buf();
+        cx.executor()
+            .spawn(async move { fs.write(&path, &tagged_twin()).await })
+    };
+    // D's Save As onto n1: claimed, and Zed's write waits at the door.
+    documents
+        .claim_save_as(d.entity_id(), n1.clone())
+        .expect("n1 is free");
+    cx.update(|cx| documents.retag(&d, cx));
+    let door = gate::hold(&n1);
+    let first = write(&n1, cx);
+    run_until(cx, |_| door.reached() >= 1);
+    // D's second Save As, onto n2: the slot is D's own, so the claim is taken.
+    let second_claim = documents.claim_save_as(d.entity_id(), n2.clone());
+    cx.update(|cx| documents.retag(&d, cx));
+    if second_claim.is_ok() {
+        write(&n2, cx).await.expect("n2 is D's claim");
+        assert_eq!(std::fs::read(&n2).expect("read"), b"\xEF\xBB\xBFtwin\n");
+        // Zed gives D's buffer n2 (`buffer_store.rs:443`), as `file_changed` records it.
+        if let Some(document) = documents.lock().documents.get_mut(&d.entity_id()) {
+            document.save_as = None;
+            document.path = Some(n2.clone());
+        }
+        cx.update(|cx| documents.retag(&d, cx));
+    }
+    door.open();
+    let landed = first.await;
+    let disk = std::fs::read(&n1).ok();
+    assert!(
+        disk.is_none() || disk.as_deref() == Some(b"\xEF\xBB\xBFtwin\n".as_slice()),
+        "n1 holds {disk:02X?}, the tag's UTF-16LE, not D's UTF-8 with BOM ({landed:?})"
     );
 }
