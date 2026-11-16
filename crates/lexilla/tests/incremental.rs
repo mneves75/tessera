@@ -221,9 +221,9 @@ fn incremental_equals_full_relex() {
 /// restarts XML and PHP processing-instruction states as default (LexHTML.cxx:1263-1275), backs
 /// up over earlier lines (:1249-1262), writes a line's state after looking ahead (:1465) and
 /// keeps per-line state in the lexer object (`interpolatingAtEol`, :1468) that nothing shifts
-/// when lines move. The other 2 are the line before the restart keeping a state its look-ahead
-/// took from the edited line, which Scintilla keeps too
-/// (`hypertext_restart_differences_come_from_the_line_before` in src/lib.rs). Counts measured with
+/// when lines move. In the other 2, a line end LexHTML skips inside a PHP string leaves its line
+/// states one line early, so the line before the restart holds the edited line's state
+/// (`hypertext_restart_differences_come_from_a_skipped_line_end` in src/lib.rs). Counts measured with
 /// Scintilla's line model (CR, LF and CR LF lines, per-line data moved as PerLine moves it).
 #[test]
 #[ignore = "LexCPP and LexHTML restarts are not exact on adversarial input"]

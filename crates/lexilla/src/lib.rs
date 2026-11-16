@@ -745,12 +745,15 @@ mod tests {
     /// The two rounds of `incremental_equals_full_relex_cpp_and_html` where LexHTML's restart
     /// differs from a restart without edits (seed 0x2545f4914f6cdd1d, rounds 25 and 51; inputs in
     /// tests/fixtures). A fresh document given the edited document's styles, line states and
-    /// levels restyles exactly as it does, so no lexer-object state is involved; the one
+    /// levels restyles exactly as it does, so no lexer-object state is involved. The one
     /// difference before the restart is the line state of the line before it, whose text the edit
-    /// left alone: LexHTML writes a line's state after looking past its end (LexHTML.cxx:1465),
-    /// so that state depends on the edited line, and Scintilla keeps it as stale.
+    /// left alone. Each text holds a backslash before a line end inside a PHP string, and LexHTML
+    /// skips that line end (`i++`, LexHTML.cxx:2569, 2596) past the `lineCurrent++` that counts
+    /// lines (:1474), so every later line state is written one line early (:1465): the line before
+    /// the restart holds the edited line's state, as it would in Scintilla. With that backslash
+    /// replaced, the same edit restyles as a whole lex does.
     #[test]
-    fn hypertext_restart_differences_come_from_the_line_before() {
+    fn hypertext_restart_differences_come_from_a_skipped_line_end() {
         let set_up = |doc: &mut Document| {
             doc.set_keywords(0, "html head body script style div p a b")
                 .expect("keywords");
@@ -778,7 +781,8 @@ mod tests {
                 .split_whitespace()
                 .map(|n| n.parse().expect("number"))
                 .collect();
-            let mut doc = lexed(&read("before"));
+            let before = read("before");
+            let mut doc = lexed(&before);
             doc.edit(range[0]..range[1], &read("insert")).expect("edit");
             let restart_line = doc.line_of(doc.end_styled()).expect("line");
             let restart = doc.line_start(restart_line).expect("line start");
@@ -819,6 +823,25 @@ mod tests {
             whole.colourise(restart..whole.len()).expect("restart");
             assert_eq!(whole.styles(0..whole.len()).expect("styles"), whole_styles);
             assert_ne!(incremental, whole_styles, "round {round} still differs");
+
+            // SCE_HPHP_HSTRING and SCE_HPHP_SIMPLESTRING.
+            let lexed_before = lexed(&before);
+            let in_php_string: Vec<usize> = (0..before.len() - 1)
+                .filter(|&i| before[i] == b'\\' && before[i + 1] == b'\n')
+                .filter(|&i| [119, 120].contains(&lexed_before.styles(i..i + 1).expect("style")[0]))
+                .collect();
+            assert_eq!(in_php_string.len(), 1, "round {round}");
+            let mut plain = before.clone();
+            plain[in_php_string[0]] = b'x';
+            let mut doc = lexed(&plain);
+            doc.edit(range[0]..range[1], &read("insert")).expect("edit");
+            doc.style_to(doc.len()).expect("restyle");
+            let whole = lexed(doc.text());
+            assert_eq!(
+                doc.styles(0..doc.len()).expect("styles"),
+                whole.styles(0..whole.len()).expect("styles"),
+                "round {round} without the skipped line end"
+            );
         }
     }
 }
