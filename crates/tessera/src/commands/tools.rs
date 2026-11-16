@@ -53,18 +53,23 @@ fn selection_bytes(
         let unicode = encoding == encoding_rs::UTF_8
             || encoding == encoding_rs::UTF_16LE
             || encoding == encoding_rs::UTF_16BE;
-        let text = buffer.text();
+        // Zed keeps LF; Scintilla holds the document's own line ending (NppCommands.cpp:3610).
+        let line_ending = buffer.line_ending().as_str();
+        let buffer = buffer.snapshot();
         let snapshot = editor.display_snapshot(cx);
         let selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
         Some(
             selections
                 .iter()
                 .map(|selection| {
-                    let part = &text[selection.start.0..selection.end.0];
+                    let part: String = buffer
+                        .text_for_range(selection.start.0..selection.end.0)
+                        .collect::<String>()
+                        .replace('\n', line_ending);
                     if unicode {
-                        part.as_bytes().to_vec()
+                        part.into_bytes()
                     } else {
-                        encoding.encode(part).0.into_owned()
+                        encoding.encode(&part).0.into_owned()
                     }
                 })
                 .collect(),
@@ -112,6 +117,27 @@ mod tests {
         assert!(
             clipboard(cx).is_some_and(|text| text.starts_with("ba7816bf")),
             "an empty selection copies nothing"
+        );
+    }
+
+    /// A CRLF document hashes the CR LF Scintilla holds (NppCommands.cpp:3610), not the LF Zed
+    /// keeps after normalizing (`Z/worktree/src/worktree.rs:7400`).
+    #[gpui::test]
+    async fn selection_digest_keeps_the_documents_line_endings(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "«a\nbˇ»", cx);
+        editor.update(cx, |editor: &mut Editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+            buffer.update(cx, |buffer, cx| {
+                buffer.set_line_ending(text::LineEnding::Windows, cx)
+            });
+        });
+        send("IDM_TOOL_MD5_GENERATEINTOCLIPBOARD", &workspace, cx);
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("65d5f03c46e62e3f2babbe712d2ce464"),
+            "md5 of a CR LF b"
         );
     }
 

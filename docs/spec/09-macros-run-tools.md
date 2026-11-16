@@ -217,7 +217,9 @@ Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
   `selection_hash_uses_document_bytes_and_stops_at_nul`. The bytes are Scintilla's: UTF-8 for a
   Unicode document (Notepad++ edits UTF-16 files as UTF-8), else the buffer's code page through
   Zed's encoder (`commands/tools.rs`; tests `selection_digest_goes_to_the_clipboard`,
-  `selection_digest_uses_the_documents_bytes`). Once M1's registry lands, its code pages replace
+  `selection_digest_uses_the_documents_bytes`), with the document's own line ending, which Zed
+  normalizes to LF on load (`Z/worktree/src/worktree.rs:7400`; test
+  `selection_digest_keeps_the_documents_line_endings`). Once M1's registry lands, its code pages replace
   Zed's encoder there.
 - Digests use the locked `md-5`, `sha1`, `sha2` crates (plan, Decisions › Libraries), checked
   against the published vectors (`digests_match_vectors`).
