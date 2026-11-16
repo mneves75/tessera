@@ -140,3 +140,12 @@ and run beside ticket 1; tickets 5–9 wait for it.
   documented exception (ENC-EX-7, data safety) in chapter 05.
 - `doc.rs` keeps the Utf8_16 notice and credits Wine's statistics test (LGPL 2.1+), each with a
   portability-ledger row.
+
+## Ticket 4 decision (main session, 2026-11-16)
+
+Notepad++'s order can pick a code page that cannot hold the bytes (uchardet says gb18030, mapped to
+936, `EncodingMapper.cpp:65`; or an ISO-8859 page with unassigned bytes), and Notepad++ then
+rewrites them on save (`Buffer.cpp:2296`). `load` keeps Notepad++'s choice and reports whether
+the decode is lossless (re-encoding gives back the input bytes). Ticket 5 opens a lossy document
+read-only with its reason, as ENC-EX-7 does; the user can pick a character set from the Encoding
+menu to reload it (ENC-RELOAD-1).
