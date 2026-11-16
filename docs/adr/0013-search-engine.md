@@ -79,6 +79,11 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   - `SubstituteByPosition` frees its last buffer before formatting (`:467–471`). An exception
     after an earlier success would leave that pointer to be freed again. Only an allocation
     failure can throw then, and the bridge aborts, as a failed Rust allocation does.
+  - Boost's `match_results` keeps iterators at the byte positions of the text it matched. After
+    an edit they point into other characters: a trail byte decoded as a lead indexes past
+    `m_firstByteMask` (`UTF8DocumentIterator.cxx:92`, `:130–140`, `:178`). Any `replace` marks
+    the last match stale, and `format_all` fails until a search matches again. The continuation
+    state the watcher keeps is unchanged (found in review, 2026-11-16).
   - `format_all` refuses a `\x{…}` escape unless its braces hold hex digits worth at most FFFF.
     Boost puts the value as one `wchar_t` (`regex_format.hpp:536–558`), which is 32 bits on
     macOS. Scintilla's `UTF8Length` counts 3 bytes for a unit above FFFF, but `UTF8AppendCharacter`

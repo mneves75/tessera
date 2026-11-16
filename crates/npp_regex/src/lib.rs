@@ -291,6 +291,9 @@ impl SearchDocument {
     /// and `0x`) and casts the result to `int`, so anything that is not plain hex is refused too,
     /// even after an escaped backslash.
     ///
+    /// After any edit the last match is stale (its iterators hold old positions) and formatting
+    /// fails until a search matches again.
+    ///
     /// With every unit at most FFFF the result is UTF-8: `UTF8FromUTF16` reads any surrogate as
     /// the lead of a pair with the unit after it (`UniConversion.cxx:117-131`).
     pub fn format_all(&mut self, format: &str) -> Result<String, Error> {

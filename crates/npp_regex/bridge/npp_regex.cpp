@@ -242,6 +242,11 @@ struct Handle {
 	std::string output;
 	// Whether SubstituteByPosition has returned a buffer, see npp_regex_format.
 	bool substituted = false;
+	// Whether the document changed since the last successful search. Boost's match_results keeps
+	// iterators at byte positions of the text it matched; after an edit they point into other
+	// characters, and UTF8DocumentIterator decodes from there (a trail byte read as a lead indexes
+	// past m_firstByteMask, UTF8DocumentIterator.cxx:130-139). Formatting waits for a new match.
+	bool matchStale = false;
 };
 
 void keepMessage(Handle *handle, const char *what) noexcept {
@@ -289,6 +294,7 @@ bool npp_regex_replace(Handle *handle, ptrdiff_t position, ptrdiff_t deleteLengt
 		: source == 2 ? ModificationFlags::Redo
 		: ModificationFlags::User;
 	try {
+		handle->matchStale = true;
 		handle->doc.Replace(position, deleteLength, std::string_view(insertion, insertionLength), flags);
 		return true;
 	} catch (...) {
@@ -303,6 +309,8 @@ ptrdiff_t npp_regex_find(Handle *handle, const char *pattern, ptrdiff_t minPos, 
 	try {
 		const std::lock_guard<std::mutex> lock(g_findLock);
 		const ptrdiff_t position = handle->doc.FindText(minPos, maxPos, pattern, static_cast<FindOption>(flags), length);
+		if (position >= 0)
+			handle->matchStale = false;
 		if (position < -1)
 			keepMessage(handle, g_exceptionMessage.c_str());
 		return position;
@@ -324,6 +332,10 @@ ptrdiff_t npp_regex_find(Handle *handle, const char *pattern, ptrdiff_t minPos, 
 // and src/lib.rs refuses the wide \x{...} escapes before they get here), and that aborts, as a
 // failed Rust allocation does.
 bool npp_regex_format(Handle *handle, const char *format, const char **out, size_t *outLength) noexcept {
+	if (handle->matchStale) {
+		keepMessage(handle, "The document changed after the last match");
+		return false;
+	}
 	const bool hadBuffer = handle->substituted;
 	try {
 		Sci::Position length = 0;

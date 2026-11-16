@@ -214,6 +214,21 @@ fn edit_notifies_the_watcher() {
         doc.replace(1..2, "", EditSource::User),
         Err(Error::OutOfBounds)
     );
+
+    // After an edit the last match's iterators point at old byte positions (here byte 1 becomes
+    // the trail byte of ÿ), so formatting refuses until a search matches again.
+    let mut doc = SearchDocument::new("ab");
+    assert_eq!(doc.find("ab", 0, 2, FindFlags::default()), Ok(Some(0..2)));
+    doc.replace(0..1, "\u{ff}", EditSource::User)
+        .expect("in range");
+    assert!(matches!(doc.format_all("$&"), Err(Error::Format(_))));
+    assert_eq!(doc.find("z", 0, 3, FindFlags::default()), Ok(None));
+    assert!(matches!(doc.format_all("$&"), Err(Error::Format(_))));
+    assert_eq!(
+        doc.find("\u{ff}b", 0, 3, FindFlags::default()),
+        Ok(Some(0..3))
+    );
+    assert_eq!(doc.format_all("[$&]").as_deref(), Ok("[\u{ff}b]"));
 }
 
 #[test]
@@ -397,12 +412,30 @@ fn random_patterns_and_inputs_never_panic() {
             allow_empty_at_start: bits & 32 != 0,
             skip_crlf_as_one: bits & 64 != 0,
         };
-        for _ in 0..2 {
+        let (mut from, mut to) = (from, to);
+        for _ in 0..3 {
+            let len = doc.text().len();
+            from = from.min(len);
+            to = to.min(len);
             if let Ok(Some(found)) = doc.find(&pattern, from, to, flags) {
                 assert!(
-                    found.start <= found.end && found.end <= text.len(),
+                    found.start <= found.end && found.end <= len,
                     "{pattern:?} on {text:?} from {from} to {to} with {flags:?}: {found:?}"
                 );
+            }
+            // An edit between the search and the replacement (the stale-match rule).
+            if next() % 2 == 0 {
+                let edges: Vec<usize> = doc
+                    .text()
+                    .char_indices()
+                    .map(|(at, _)| at)
+                    .chain([len])
+                    .collect();
+                let a = edges[(next() % edges.len() as u64) as usize];
+                let b = edges[(next() % edges.len() as u64) as usize];
+                let insert = CHARS[(next() % CHARS.len() as u64) as usize];
+                doc.replace(a.min(b)..a.max(b), insert, EditSource::User)
+                    .expect("boundaries");
             }
             let format: String = (0..next() % 4)
                 .map(|_| TOKENS[(next() % TOKENS.len() as u64) as usize])
