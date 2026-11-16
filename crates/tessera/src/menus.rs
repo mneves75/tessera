@@ -132,7 +132,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         }
         "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
-        "IDM_EDIT_INS_TAB" => plain(Box::new(editor_actions::Indent)),
         "IDM_EDIT_RMV_TAB" => plain(Box::new(editor_actions::Outdent)),
         "IDM_EDIT_UPPERCASE" => plain(Box::new(editor_actions::ConvertToUpperCase)),
         "IDM_EDIT_LOWERCASE" => plain(Box::new(editor_actions::ConvertToLowerCase)),
@@ -641,17 +640,12 @@ mod tests {
     /// caret and `«…»` a selection. Each "after" is what the cited Notepad++ v8.9.9 code does.
     /// Indentation is Tessera's: 4 columns of spaces, as Notepad++ with "Replace by space".
     const TEXT_CASES: &[(&str, &str, &str)] = &[
-        // NppCommands.cpp:2062: a caret indents its line by one tab width.
-        ("IDM_EDIT_INS_TAB", "abˇc\ndef", "    abc\ndef"),
-        // NppCommands.cpp:2074: a multi-line selection takes SCI_TAB, which indents every line.
-        (
-            "IDM_EDIT_INS_TAB",
-            "«abc\ndefˇ»\nghi",
-            "    abc\n    def\nghi",
-        ),
-        // NppCommands.cpp:2063: one tab width less.
+        // NppCommands.cpp:2063: a caret takes one tab width off its line; a multi-line selection
+        // takes SCI_BACKTAB (NppCommands.cpp:2074), which does so on every line.
         ("IDM_EDIT_RMV_TAB", "        abˇc", "    abc"),
         ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "abc\ndef"),
+        // An empty line has no indent to lose; a tab is one tab width of indent.
+        ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "abc\n\ndef"),
         // NppCommands.cpp:2169, 2173: the selection only (convertSelectedTextTo).
         ("IDM_EDIT_UPPERCASE", "«helloˇ» world", "HELLO world"),
         ("IDM_EDIT_LOWERCASE", "«HELLOˇ» World", "hello World"),

@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 59, SMALL 106, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
 
 
 ## ZED
@@ -26,12 +26,11 @@ Counts: ZED 59, SMALL 106, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | File › Close Multiple Documents | Close All Unchanged | `IDM_FILE_CLOSEALL_UNCHANGED` | ZED | `pane::CloseCleanItems { close_pinned: true }` | NppCommands.cpp:436 | — |
 | Edit › Copy to Clipboard | Copy Current Full File path | `IDM_EDIT_FULLPATHTOCLIP` | ZED | `workspace::CopyPath` (handled by Editor::copy_path) | NppCommands.cpp:1510 | untitled tab: Zed copies nothing, Notepad++ copies the tab name |
 | Edit › Copy to Clipboard | Copy Current Filename | `IDM_EDIT_FILENAMETOCLIP` | ZED | `editor::CopyFileName` | NppCommands.cpp:1512 | untitled tab: Zed copies nothing, Notepad++ copies the tab name |
-| Edit › Indent | Increase Line Indent | `IDM_EDIT_INS_TAB` | ZED | `editor::Indent` | NppCommands.cpp:2062 | Tessera's settings indent with 4 spaces, as Notepad++ with "Replace by space"; Notepad++'s default inserts a tab (a `hard_tabs` settings gap, not this command's); Zed rounds to the next tab stop, Notepad++ adds one tab width |
-| Edit › Indent | Decrease Line Indent | `IDM_EDIT_RMV_TAB` | ZED | `editor::Outdent` | NppCommands.cpp:2063 | same settings gap as Increase Line Indent |
+| Edit › Indent | Decrease Line Indent | `IDM_EDIT_RMV_TAB` | ZED | `editor::Outdent` | NppCommands.cpp:2063 | Tessera's settings indent with 4 spaces, as Notepad++ with "Replace by space"; Notepad++'s default indents with a tab (a `hard_tabs` settings gap, not this command's) |
 | Edit › Convert Case to | UPPERCASE | `IDM_EDIT_UPPERCASE` | ZED | `editor::ConvertToUpperCase` | NppCommands.cpp:2169 | with no selection Zed converts the word at the caret, Notepad++ does nothing; Zed may change length (ß→SS) |
 | Edit › Convert Case to | lowercase | `IDM_EDIT_LOWERCASE` | ZED | `editor::ConvertToLowerCase` | NppCommands.cpp:2173 | same no-selection difference |
 | Edit › Convert Case to | iNVERT cASE | `IDM_EDIT_INVERTCASE` | ZED | `editor::ConvertToOppositeCase` | NppCommands.cpp:2193 | no-selection word expansion; non-letters pass through on both sides |
-| Edit › Line Operations | Duplicate Current Line | `IDM_EDIT_DUP_LINE` | ZED | `editor::DuplicateLineDown` | NppCommands.cpp:2088 | — |
+| Edit › Line Operations | Duplicate Current Line | `IDM_EDIT_DUP_LINE` | ZED | `editor::DuplicateLineDown` | NppCommands.cpp:2088 | with a multi-line selection Zed duplicates every spanned line, SCI_LINEDUPLICATE only the caret's (scintilla/src/Editor.cxx:3297) |
 | Edit › Line Operations | Move Up Current Line | `IDM_EDIT_LINE_UP` | ZED | `editor::MoveLineUp` | NppCommands.cpp:2149 | — |
 | Edit › Line Operations | Move Down Current Line | `IDM_EDIT_LINE_DOWN` | ZED | `editor::MoveLineDown` | NppCommands.cpp:2153 | — |
 | Edit › Auto-Completion | Word Completion | `IDM_EDIT_AUTOCOMPLETE_CURRENTFILE` | ZED | `editor::ShowWordCompletions` | NppCommands.cpp:3878 | Zed's word list and fuzzy ranking differ from Notepad++'s prefix list |
@@ -82,6 +81,7 @@ Counts: ZED 59, SMALL 106, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 
 | Menu | Command | IDM | Class | Zed action or how | Notepad++ source (NppCommands.cpp:line) | Difference |
 |---|---|---|---|---|---|---|
+| Edit › Indent | Increase Line Indent | `IDM_EDIT_INS_TAB` | SMALL | `editor::Indent` | NppCommands.cpp:2062 | Moved from ZED (C1a): a multi-line selection takes SCI_TAB, whose Document::Indent (scintilla/src/Document.cxx:1913) skips empty lines; Zed indents them, writing trailing spaces into the file. Also: Tessera's settings indent with spaces, Notepad++'s default with a tab (`hard_tabs`) |
 | Edit › Line Operations | Join Lines | `IDM_EDIT_JOIN_LINES` | SMALL | `editor::JoinLines` | NppCommands.cpp:2135 | Moved from ZED (C1a): SCI_LINESJOIN (scintilla/src/Editor.cxx:1778) keeps the next line's indentation and adds no space after one; Zed drops the indentation and a comment prefix, so joining indented lines differs |
 | Edit › Line Operations | Insert Blank Line Above Current | `IDM_EDIT_BLANKLINEABOVECURRENT` | SMALL | `editor::NewlineAbove` | NppCommands.cpp:1084 | Moved from ZED (C1a): in a file with a grammar Zed indents the new line and puts the caret after the indent; Notepad++ inserts a bare EOL with the caret at column 0 |
 | Edit › Line Operations | Insert Blank Line Below Current | `IDM_EDIT_BLANKLINEBELOWCURRENT` | SMALL | `editor::NewlineBelow` | NppCommands.cpp:1090 | Moved from ZED (C1a): same as Insert Blank Line Above Current |
