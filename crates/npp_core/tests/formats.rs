@@ -969,6 +969,31 @@ fn huge_inputs_are_bounded() {
     assert!(StylersFile::parse(wide.as_bytes()).is_ok());
 }
 
+/// 100,000 styles of one name, and 100,000 widgets of distinct names, read and save in linear
+/// time: a quadratic lookup is about 5e9 comparisons and blows the bound by minutes.
+#[test]
+fn many_same_named_styles_save_in_linear_time() {
+    let count = 100_000;
+    let styles = "<WordsStyle name=\"S\" styleID=\"1\" fgColor=\"112233\"/>".repeat(count);
+    let widgets: String = (0..count)
+        .map(|i| format!("<WidgetStyle name=\"w{i}\" styleID=\"0\"/>"))
+        .collect();
+    let xml = format!(
+        "<NotepadPlus><LexerStyles><LexerType name=\"c\">{styles}</LexerType></LexerStyles><GlobalStyles>{widgets}</GlobalStyles></NotepadPlus>"
+    );
+    let started = std::time::Instant::now();
+    let file = parse_stylers(&xml);
+    assert_eq!(file.stylers.lexers[0].styles.len(), count);
+    assert_eq!(file.stylers.widgets.len(), count);
+    let written = file.to_bytes();
+    assert_eq!(
+        StylersFile::parse(&written).expect("written").stylers,
+        file.stylers
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 30, "took {elapsed:?}");
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

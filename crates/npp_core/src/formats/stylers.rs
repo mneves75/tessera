@@ -1,6 +1,7 @@
 //! `stylers.xml` and the themes (chapter `docs/spec/02-formats/stylers.md`).
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use super::FormatError;
 use super::langs::keyword_class;
@@ -264,15 +265,19 @@ impl StylersFile {
                 });
             }
             if let Some(globals) = tree.first_child_named(root, "GlobalStyles") {
+                // The names already read, for `findByName` (`:5312-5314`) in constant time.
+                let mut names: HashSet<String> = HashSet::new();
                 for node in tree.children_named(globals, "WidgetStyle") {
                     if let Some(name) = tree.attribute(node, "name")
-                        && stylers.widget(name).is_some()
+                        && names.contains(name)
                     {
                         continue;
                     }
                     let id = tree.int_attribute(node, "styleID", -1);
                     if id != -1 {
-                        stylers.widgets.push(Style::read(&tree, node, id));
+                        let style = Style::read(&tree, node, id);
+                        names.insert(style.name.clone());
+                        stylers.widgets.push(style);
                     }
                 }
             }
@@ -293,52 +298,69 @@ impl StylersFile {
     /// only the first of a name, so nothing is lost.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut tree = self.tree.clone();
-        if let Some(root) = tree.root_element("NotepadPlus") {
-            if let Some(lexers) = tree.first_child_named(root, "LexerStyles") {
-                let nodes: Vec<usize> = tree.children_named(lexers, "LexerType").collect();
-                let mut seen: Vec<String> = Vec::new();
-                for node in nodes {
-                    let name = tree.attribute(node, "name").unwrap_or("").to_owned();
-                    if name.is_empty() {
-                        continue;
-                    }
-                    let n = seen.iter().filter(|s| **s == name).count();
-                    seen.push(name.clone());
-                    let Some(lexer) = self.stylers.lexers.iter().filter(|l| l.name == name).nth(n)
-                    else {
-                        continue;
-                    };
-                    tree.set_attribute(node, "ext", &lexer.user_ext);
-                    let styles: Vec<usize> = tree.children_named(node, "WordsStyle").collect();
-                    let mut seen_styles: Vec<String> = Vec::new();
-                    for style_node in styles {
-                        // Only the elements the reader kept count (STYLE-READ-2).
-                        if tree.int_attribute(style_node, "styleID", -1) == -1 {
-                            continue;
-                        }
-                        let style_name =
-                            tree.attribute(style_node, "name").unwrap_or("").to_owned();
-                        let n = seen_styles.iter().filter(|s| **s == style_name).count();
-                        seen_styles.push(style_name.clone());
-                        if let Some(style) =
-                            lexer.styles.iter().filter(|s| s.name == style_name).nth(n)
-                        {
-                            style.write(&mut tree, style_node);
-                        }
-                    }
+        let Some(root) = tree.root_element("NotepadPlus") else {
+            return tree.to_bytes();
+        };
+        if let Some(lexers) = tree.first_child_named(root, "LexerStyles") {
+            let mut by_name = Occurrences::new(self.stylers.lexers.iter().map(|l| (&*l.name, l)));
+            let nodes: Vec<usize> = tree.children_named(lexers, "LexerType").collect();
+            for node in nodes {
+                let name = tree.attribute(node, "name").unwrap_or("");
+                if name.is_empty() {
+                    continue;
                 }
-            }
-            if let Some(globals) = tree.first_child_named(root, "GlobalStyles") {
-                let nodes: Vec<usize> = tree.children_named(globals, "WidgetStyle").collect();
-                for node in nodes {
-                    let name = tree.attribute(node, "name").unwrap_or("");
-                    if let Some(style) = self.stylers.widget(name) {
-                        style.write(&mut tree, node);
+                let Some(lexer) = by_name.next(name) else {
+                    continue;
+                };
+                tree.set_attribute(node, "ext", &lexer.user_ext);
+                let mut styles = Occurrences::new(lexer.styles.iter().map(|s| (&*s.name, s)));
+                let style_nodes: Vec<usize> = tree.children_named(node, "WordsStyle").collect();
+                for style_node in style_nodes {
+                    // Only the elements the reader kept count (STYLE-READ-2).
+                    if tree.int_attribute(style_node, "styleID", -1) == -1 {
+                        continue;
+                    }
+                    let style_name = tree.attribute(style_node, "name").unwrap_or("");
+                    if let Some(style) = styles.next(style_name) {
+                        style.write(&mut tree, style_node);
                     }
                 }
             }
         }
+        if let Some(globals) = tree.first_child_named(root, "GlobalStyles") {
+            let mut first: HashMap<&str, &Style> = HashMap::new();
+            for style in &self.stylers.widgets {
+                first.entry(&style.name).or_insert(style);
+            }
+            let nodes: Vec<usize> = tree.children_named(globals, "WidgetStyle").collect();
+            for node in nodes {
+                let name = tree.attribute(node, "name").unwrap_or("");
+                if let Some(style) = first.get(name) {
+                    style.write(&mut tree, node);
+                }
+            }
+        }
         tree.to_bytes()
+    }
+}
+
+/// The items of each name in order, handed out one per element of that name: the n-th element
+/// called `x` gets the n-th item called `x` (STYLE-WRITE-3), in constant time per element.
+struct Occurrences<'a, T> {
+    items: HashMap<&'a str, std::collections::VecDeque<&'a T>>,
+}
+
+impl<'a, T> Occurrences<'a, T> {
+    fn new(items: impl Iterator<Item = (&'a str, &'a T)>) -> Self {
+        let mut map: HashMap<&'a str, std::collections::VecDeque<&'a T>> = HashMap::new();
+        for (name, item) in items {
+            map.entry(name).or_default().push_back(item);
+        }
+        Occurrences { items: map }
+    }
+
+    fn next(&mut self, name: &str) -> Option<&'a T> {
+        self.items.get_mut(name)?.pop_front()
     }
 }
 
