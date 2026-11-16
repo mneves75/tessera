@@ -10,6 +10,7 @@
 pub mod chars_in_range;
 mod extended;
 pub mod filters;
+pub mod finder;
 mod plain;
 #[rustfmt::skip]
 mod tables;

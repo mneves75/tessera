@@ -318,6 +318,46 @@ before the new attributes are read.
 `replaceStopsWithoutFindingNext` and `confirmReplaceInAllOpenDocs` also have checkboxes on the
 Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the setting directly.
 
+## SRCH-FINDER-1 — Search results text
+
+`npp_core::search::finder` writes one search's block as `Finder` does; the panel puts each new
+block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every line ends CR LF.
+
+- Search header (`addSearchLine`, `:5761-5781`, then `addSearchResultInfo`, `:5809-5885`,
+  inserted before its CR LF): `Search "<typed text without CR and LF>" (<n> hit|hits in <f>
+  file|files of <k> searched) [<mode>]`, with `selection|selections` when the search ran on a
+  selection. Mode is `Normal`, `Extended` or `RegEx` (`RegEx.` with ". matches newline"), then
+  `: Case`, `: Word` or `: Case/Word`. Line Filter Mode appends ` - Line Filter Mode: only display
+  the filtered results`. The three counts are grouped by the locale (`commafyInt`, see
+  SRCH-MAC-1); `f` counts documents with at least one hit, and `file` is singular only for 1.
+- File title (`addFileNameTitle`, `:5783-5797`, `addFileHitCount`, `:5799-5807`): two spaces,
+  the full path (or the untitled name), ` (1 hit)` or ` (<n> hits)` with no grouping. A document
+  without hits gets no title. Hits count matches, not lines.
+- Found line (`processRange`, `:3602-3649`, `foundLine`, `:5887-5966`): tab, `Line `, the line
+  number right-aligned to the document's line count (`nbDigitsFromNbLines`,
+  `MISC/Common/Common.cpp:1549-1569`), `: `, the line's text without its line end. Lines are cut
+  by Scintilla's default line ends (CR LF, CR, LF).
+- Long lines: the line is read up to 2044 bytes (`:3623-3627`); a result line of 2048 bytes or
+  more is cut at 2041, backed off to a character start, and ends ` ...` (`:5949-5959`).
+- Segments (the lexer's `SearchResultMarkingLine`): the hit's byte ends are converted to UTF-16
+  only when both fall in the part read (`Common.cpp:502`), moved past the prefix, and converted
+  back to UTF-8 only when both are below the result line's UTF-16 length (`Common.cpp:581`);
+  otherwise they keep their earlier units. A hit across the line end therefore paints through
+  the CR LF, and one past the read part keeps byte offsets that point past the cut text.
+- One entry per found line (`showOnlyOneEntryPerFoundLine`, default on, `Parameters.h:744`): a
+  further hit on the same line adds its segment to that line's entry, unless the line was cut
+  and the segment ends at or past 2048, which writes the line again (`:5934-5943`).
+- Styles (`ColouriseSearchResultLine`, `lexilla/lexers/LexSearchResult.cxx`): a line starting
+  with a space is a file title, with a tab a found line, else the search header. A found line is
+  default up to its first digit, line number up to `:`, then each segment that starts inside the
+  line is a hit (to the line's end if it ends past it), the rest default.
+- Unverified until a Windows oracle runs: how `MultiByteToWideChar` replaces a character the
+  2044-byte read splits (it only changes the UTF-16 length a guard compares with; the cut text
+  never shows it). Open point for the Tessera half: for an ANSI document Notepad++ reads 2044
+  code-page bytes, while Tessera's view holds UTF-8.
+- Fixture: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
+  (source-derived).
+
 ## SRCH-FIF-1 — Find in Files filters and folder walk
 
 `npp_core::search::filters` is the pure half; Tessera's walker supplies the listing.

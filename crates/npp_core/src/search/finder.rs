@@ -1,0 +1,344 @@
+//! The search results panel's text (SRCH-FINDER-1): one search's block as Notepad++ v8.9.9's
+//! `Finder` writes it (`ScintillaComponent/FindReplaceDlg.cpp:5735-5966`, the Find All branch
+//! of `processRange`, `:3602-3649`), with the segments its `searchResult` lexer paints
+//! (`lexilla/lexers/LexSearchResult.cxx`). Each new search's block goes in front of the
+//! panel's earlier text (`beginNewFilesSearch` puts the caret at 0, `:6106-6124`).
+
+use std::ops::Range;
+
+use super::{Mode, Options};
+
+/// `SC_SEARCHRESULT_LINEBUFFERMAXLENGTH` (`scintilla/include/Scintilla.h:1358`).
+const LINE_BUFFER: usize = 2048;
+
+/// What the block's header says about the search.
+#[derive(Clone, Copy, Debug)]
+pub struct Summary<'a> {
+    /// The text typed in Find what, as typed.
+    pub query: &'a str,
+    pub options: &'a Options,
+    /// The search ran on a selection, not on whole documents.
+    pub selection: bool,
+    /// Find in these search results with Line Filter Mode.
+    pub line_filter: bool,
+    /// How many documents (or selections) were searched.
+    pub searched: usize,
+    /// The locale's digit group separator for the header's counts, "" for none.
+    pub grouping: &'a str,
+}
+
+/// One searched document: its name as the title shows it, its view text, and its hits in view
+/// byte offsets, in document order.
+#[derive(Clone, Copy, Debug)]
+pub struct FileHits<'a> {
+    pub name: &'a str,
+    pub view: &'a str,
+    pub hits: &'a [Range<usize>],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Search,
+    File,
+    /// A found line, with its 1-based line number.
+    Hit(usize),
+}
+
+/// One line of the block, in order: the lexer's marking for that line (`SearchResultMarkingLine`,
+/// segments in the line's UTF-8 bytes, which may run past the line) and the hits it opens
+/// (`FoundInfo`, view byte ranges).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub kind: Kind,
+    pub segments: Vec<(usize, usize)>,
+    pub hits: Vec<Range<usize>>,
+}
+
+/// The `searchResult` lexer's styles (`SCE_SEARCHRESULT_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    Default,
+    SearchHeader,
+    FileHeader,
+    LineNumber,
+    Hit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub text: String,
+    pub lines: Vec<Line>,
+}
+
+/// The block one search writes. Documents without hits get no title and are not counted as
+/// found. With `one_entry_per_line` (`showOnlyOneEntryPerFoundLine`, on by default,
+/// `Parameters.h:744`), a further hit on the same line adds a segment to that line's entry.
+pub fn finder_block(summary: &Summary, files: &[FileHits], one_entry_per_line: bool) -> Block {
+    let mut lines = vec![Line::header(Kind::Search)];
+    let mut body = String::new();
+    let (mut count, mut found_files) = (0, 0);
+    for file in files.iter().filter(|file| !file.hits.is_empty()) {
+        body.push_str(&format!(
+            "  {} {}\r\n",
+            file.name,
+            hits_string(file.hits.len())
+        ));
+        lines.push(Line::header(Kind::File));
+        add_file(&mut body, &mut lines, file, one_entry_per_line);
+        count += file.hits.len();
+        found_files += 1;
+    }
+    let name: String = summary
+        .query
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    let text = format!(
+        "Search \"{name}\" {}\r\n{body}",
+        search_info(summary, count, found_files)
+    );
+    Block { text, lines }
+}
+
+impl Line {
+    fn header(kind: Kind) -> Self {
+        Line {
+            kind,
+            segments: Vec::new(),
+            hits: Vec::new(),
+        }
+    }
+}
+
+/// `getHitsString` (`:5735-5759`): no digit grouping.
+fn hits_string(count: usize) -> String {
+    if count == 1 {
+        "(1 hit)".into()
+    } else {
+        format!("({count} hits)")
+    }
+}
+
+/// `addSearchResultInfo` (`:5809-5885`).
+fn search_info(summary: &Summary, count: usize, found: usize) -> String {
+    let group = |n: usize| commafy(n, summary.grouping);
+    let hits = if count == 1 { "hit" } else { "hits" };
+    let scope = if summary.selection {
+        "selection"
+    } else {
+        "file"
+    };
+    let plural = if found == 1 { "" } else { "s" };
+    let options = summary.options;
+    let mut mode = String::from(match options.mode {
+        Mode::Normal => "Normal",
+        Mode::Extended => "Extended",
+        Mode::Regex => "RegEx",
+    });
+    if options.mode == Mode::Regex && options.dot_matches_newline {
+        mode.push('.');
+    }
+    let flags: Vec<&str> = [(options.match_case, "Case"), (options.whole_word, "Word")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    if !flags.is_empty() {
+        mode.push_str(": ");
+        mode.push_str(&flags.join("/"));
+    }
+    let mut info = format!(
+        "({} {hits} in {} {scope}{plural} of {} searched) [{mode}]",
+        group(count),
+        group(found),
+        group(summary.searched)
+    );
+    if summary.line_filter {
+        info.push_str(" - Line Filter Mode: only display the filtered results");
+    }
+    info
+}
+
+/// `commafyInt` (`MISC/Common/Common.cpp:72-78`) with the locale's separator, groups of three.
+fn commafy(n: usize, separator: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push_str(separator);
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// Each line's start and the end of its text before the line end, as Scintilla's default line
+/// ends (CR LF, CR, LF) cut the view.
+fn line_spans(view: &str) -> Vec<(usize, usize)> {
+    let bytes = view.as_bytes();
+    let mut spans = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
+                spans.push((start, i));
+                i += 2;
+                start = i;
+            }
+            b'\r' | b'\n' => {
+                spans.push((start, i));
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    spans.push((start, bytes.len()));
+    spans
+}
+
+/// `nbDigitsFromNbLines` (`MISC/Common/Common.cpp:1549-1569`): 1 to 7 digits, then one per
+/// further power of ten.
+fn digits(lines: usize) -> usize {
+    lines.max(1).to_string().len()
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn add_file(body: &mut String, lines: &mut Vec<Line>, file: &FileHits, one_entry_per_line: bool) {
+    let spans = line_spans(file.view);
+    let bytes = file.view.as_bytes();
+    let mut previous = None;
+    for hit in file.hits {
+        let index = spans.partition_point(|&(start, _)| start <= hit.start) - 1;
+        let (start, end) = spans[index];
+        let number = index + 1;
+
+        // The read (`:3614-3632`, `ScintillaEditView::getGenericText`, `:2754-2778`): at most
+        // 2044 bytes, the hit's ends converted to UTF-16 only when both fall in what was read
+        // (`Common.cpp:502-510`).
+        let mut read = end - start;
+        if read > LINE_BUFFER - 3 {
+            read = LINE_BUFFER - 4;
+        }
+        let part = &bytes[start..start + read];
+        let (mut first, mut second) = (hit.start - start, hit.end - start);
+        let wide = String::from_utf8_lossy(part);
+        if read > 0 && first < read && second <= read {
+            let wide_len = utf16_len(&wide);
+            first = utf16_len(&String::from_utf8_lossy(&part[..first]));
+            second = utf16_len(&String::from_utf8_lossy(&part[..second]));
+            if first >= wide_len || second > wide_len {
+                (first, second) = (0, 0);
+            }
+        }
+
+        // `foundLine` (`:5887-5966`): the prefix, then back to UTF-8 (`Common.cpp:554-600`).
+        let pad = digits(spans.len()) - digits(number);
+        let prefix = format!("\tLine {}{number}: ", " ".repeat(pad));
+        let line = format!("{prefix}{wide}\r\n");
+        first += utf16_len(&prefix);
+        second += utf16_len(&prefix);
+        let units: Vec<u16> = line.encode_utf16().collect();
+        if first < units.len() && second < units.len() {
+            first = String::from_utf16_lossy(&units[..first]).len();
+            second = String::from_utf16_lossy(&units[..second]).len();
+            if first >= line.len() || second > line.len() {
+                (first, second) = (0, 0);
+            }
+        }
+
+        let repeated = one_entry_per_line && previous == Some(number);
+        previous = Some(number);
+        if repeated && (line.len() < LINE_BUFFER || second < LINE_BUFFER) {
+            let last = lines.last_mut().expect("a hit line came before");
+            last.segments.push((first, second));
+            last.hits.push(hit.clone());
+            continue;
+        }
+        if line.len() >= LINE_BUFFER {
+            let mut cut = LINE_BUFFER - " ...\r\n".len() - 1;
+            while cut > 0 && !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            body.push_str(&line[..cut]);
+            body.push_str(" ...\r\n");
+        } else {
+            body.push_str(&line);
+        }
+        lines.push(Line {
+            kind: Kind::Hit(number),
+            segments: vec![(first, second)],
+            hits: vec![hit.clone()],
+        });
+    }
+}
+
+impl Block {
+    /// The lexer's styles over `text`, as contiguous runs covering every byte
+    /// (`ColouriseSearchResultLine`): a line starting with a space is a file title, with a tab
+    /// a found line, anything else the search header. A found line is default up to its first
+    /// digit, a line number up to its ':', then each segment [first, second) a hit where it
+    /// starts inside the line (running to the line's end if it ends past it), the rest default.
+    pub fn styles(&self) -> Vec<(Range<usize>, Style)> {
+        let mut runs: Vec<(Range<usize>, Style)> = Vec::new();
+        let text = self.text.as_str();
+        let mut push = |range: Range<usize>, style: Style| {
+            if range.is_empty() {
+                return;
+            }
+            match runs.last_mut() {
+                // Runs merge within a line, never across one.
+                Some((last, last_style))
+                    if *last_style == style
+                        && last.end == range.start
+                        && !text[..range.start].ends_with('\n') =>
+                {
+                    last.end = range.end;
+                }
+                _ => runs.push((range, style)),
+            }
+        };
+        let mut at = 0;
+        for (line, marking) in self.text.split_inclusive('\n').zip(&self.lines) {
+            let bytes = line.as_bytes();
+            let end = line.len();
+            match bytes[0] {
+                b' ' => push(at..at + end, Style::FileHeader),
+                b'\t' => {
+                    // `ColourTo(pos, style)` paints from the segment's start through `pos`, and
+                    // does nothing for a `pos` before it.
+                    let mut from = 0;
+                    let mut colour = |to: usize, style: Style, from: &mut usize| {
+                        let to = to.min(end);
+                        if to > *from {
+                            push(at + *from..at + to, style);
+                            *from = to;
+                        }
+                    };
+                    let number = bytes.iter().position(u8::is_ascii_digit).unwrap_or(end);
+                    colour(number, Style::Default, &mut from);
+                    let colon =
+                        number + bytes[number..].iter().position(|&b| b == b':').unwrap_or(0);
+                    colour(colon, Style::LineNumber, &mut from);
+                    let mut rest = Style::Default;
+                    for &(first, second) in &marking.segments {
+                        if first <= end {
+                            colour(first, Style::Default, &mut from);
+                            if second <= end {
+                                colour(second, Style::Hit, &mut from);
+                            } else {
+                                rest = Style::Hit;
+                            }
+                        }
+                    }
+                    colour(end, rest, &mut from);
+                }
+                _ => push(at..at + end, Style::SearchHeader),
+            }
+            at += end;
+        }
+        runs
+    }
+}
