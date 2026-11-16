@@ -450,6 +450,31 @@ fn carried_xml_keeps_its_namespaces() {
     }
 }
 
+/// SES-WRITE-2's caller duty: a rebuilt session keeps its unknown content when it is assigned to
+/// the file that was read, origins copied over; `SessionFile::from` starts with no file.
+#[test]
+fn a_rebuilt_session_carries_only_through_its_file() {
+    let file = parse(&session_xml(&[("a", r#" future="kept""#, "<Future />")]));
+    let mut rebuilt = Session::default();
+    let mut entry = FileEntry::new("a");
+    entry.origin = file.session.main_view.files[0].origin;
+    rebuilt.main_view.files.push(entry);
+
+    let mut kept = file.clone();
+    kept.session = rebuilt.clone();
+    let text = written(&kept);
+    assert!(
+        text.contains(r#" future="kept""#) && text.contains("<Future />"),
+        "{text}"
+    );
+
+    let text = written(&SessionFile::from(rebuilt));
+    assert!(
+        !text.contains("future") && !text.contains("Future"),
+        "{text}"
+    );
+}
+
 /// A declaration the writer adds for moved content goes to the nearest element it emits that
 /// all of that content shares, so 1,024 tabs moved out of the view that declared their prefix
 /// need one declaration, not 1,024 (the reader takes at most 1,024, STYLE-READ-4). It does not

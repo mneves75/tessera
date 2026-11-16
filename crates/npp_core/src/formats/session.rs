@@ -269,7 +269,12 @@ impl FileTime {
 }
 
 /// A session and the file it was read from, whose unknown content [`SessionFile::to_bytes`]
-/// carries over.
+/// carries over (SES-WRITE-2).
+///
+/// To save a session rebuilt from the workspace, assign it to the `session` of the file that was
+/// read (`file.session = rebuilt`), with each entry's and root's `origin` copied from the one it
+/// came from: the file keeps what the origins point into. [`SessionFile::from`] starts with no
+/// file, so every unknown attribute and element is dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionFile {
     pub session: Session,
@@ -279,7 +284,8 @@ pub struct SessionFile {
 }
 
 impl From<Session> for SessionFile {
-    /// A session with no file behind it, as `writeSession` writes it.
+    /// A session with no file behind it, as `writeSession` writes it: origins point nowhere and
+    /// nothing is carried over.
     fn from(session: Session) -> Self {
         Self {
             session,
