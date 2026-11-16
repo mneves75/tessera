@@ -30,8 +30,8 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | File | Move to Recycle Bin | `IDM_FILE_DELETE` | 41016 | Tessera |
 | File | Load Session... | `IDM_FILE_LOADSESSION` | 41012 | missing: M2 |
 | File | Save Session... | `IDM_FILE_SAVESESSION` | 41013 | missing: M2 |
-| File | Print... | `IDM_FILE_PRINT` | 41010 | missing: M5 ticket 13 |
-| File | Print Now | `IDM_FILE_PRINTNOW` | 1001 | missing: M5 ticket 13 |
+| File | Print... | `IDM_FILE_PRINT` | 41010 | missing: M5 ticket 13: printing styled text through NSPrintOperation is a ticket of its own |
+| File | Print Now | `IDM_FILE_PRINTNOW` | 1001 | missing: M5 ticket 13: printing styled text through NSPrintOperation is a ticket of its own |
 | File | Exit | `IDM_FILE_EXIT` | 41011 | Zed |
 | Edit | Undo | `IDM_EDIT_UNDO` | 42003 | Zed |
 | Edit | Redo | `IDM_EDIT_REDO` | 42004 | Zed |
@@ -97,7 +97,7 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | Edit › Auto-Completion | Function Parameters Hint | `IDM_EDIT_FUNCCALLTIP` | 50002 | missing: M4 |
 | Edit › Auto-Completion | Function Parameters Previous Hint | `IDM_EDIT_FUNCCALLTIP_PREVIOUS` | 50010 | missing: M4 |
 | Edit › Auto-Completion | Function Parameters Next Hint | `IDM_EDIT_FUNCCALLTIP_NEXT` | 50011 | missing: M4 |
-| Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | 50006 | missing: M5 ticket 13 |
+| Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | 50006 | missing: M5 ticket 13: needs a path completion provider |
 | Edit › EOL Conversion | Windows (CR LF) | `IDM_FORMAT_TODOS` | 45001 | Tessera |
 | Edit › EOL Conversion | Unix (LF) | `IDM_FORMAT_TOUNIX` | 45002 | Tessera |
 | Edit › EOL Conversion | Macintosh (CR) | `IDM_FORMAT_TOMAC` | 45003 | missing: M1 |
@@ -205,17 +205,17 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | Search | Find characters in range... | `IDM_SEARCH_FINDCHARINRANGE` | 43052 | missing: M3 |
 | View | Always on Top | `IDM_VIEW_ALWAYSONTOP` | 44034 | Tessera |
 | View | Toggle Full Screen Mode | `IDM_VIEW_FULLSCREENTOGGLE` | 44032 | Tessera |
-| View | Post-It | `IDM_VIEW_POSTIT` | 44009 | missing: M5 ticket 13 |
-| View | Distraction Free Mode | `IDM_VIEW_DISTRACTIONFREE` | 44011 | missing: M5 ticket 13 |
+| View | Post-It | `IDM_VIEW_POSTIT` | 44009 | missing: M5 ticket 13: needs a borderless window and Notepad++'s floating restore button (Notepad_plus.cpp:6298) |
+| View | Distraction Free Mode | `IDM_VIEW_DISTRACTIONFREE` | 44011 | missing: M5 ticket 13: full screen with Post-It, which it waits on (Notepad_plus.cpp:6412) |
 | View › View Current File in | Firefox | `IDM_VIEW_IN_FIREFOX` | 44100 | Tessera |
 | View › View Current File in | Chrome | `IDM_VIEW_IN_CHROME` | 44101 | Tessera |
 | View › View Current File in | Edge | `IDM_VIEW_IN_EDGE` | 44102 | Tessera |
 | View › View Current File in | IE | `IDM_VIEW_IN_IE` | 44103 | missing: Windows: Internet Explorer does not exist on macOS |
 | View › Show Symbol | Show Space and Tab | `IDM_VIEW_TAB_SPACE` | 44025 | Tessera |
-| View › Show Symbol | Show End of Line | `IDM_VIEW_EOL` | 44026 | missing: M5 ticket 14 |
+| View › Show Symbol | Show End of Line | `IDM_VIEW_EOL` | 44026 | missing: M5 ticket 14: each break's own ending needs M1's document registry |
 | View › Show Symbol | Show Non-Printing Characters | `IDM_VIEW_NPC` | 44130 | missing: Zed always draws invisibles its own way (vendoring `editor`) |
 | View › Show Symbol | Show Control Characters & Unicode EOL | `IDM_VIEW_NPC_CCUNIEOL` | 44131 | missing: Zed always draws invisibles its own way (vendoring `editor`) |
-| View › Show Symbol | Show All Characters | `IDM_VIEW_ALL_CHARACTERS` | 44019 | missing: M5 ticket 14 |
+| View › Show Symbol | Show All Characters | `IDM_VIEW_ALL_CHARACTERS` | 44019 | missing: M5 ticket 14: shows EOL marks, which wait on M1's document registry |
 | View › Show Symbol | Show Indent Guide | `IDM_VIEW_INDENT_GUIDE` | 44020 | Zed |
 | View › Show Symbol | Show Wrap Symbol | `IDM_VIEW_WRAP_SYMBOL` | 44041 | missing: Zed draws no wrap symbol (vendoring `editor`) |
 | View › Zoom | Zoom In (Ctrl+Mouse Wheel Up) | `IDM_VIEW_ZOOMIN` | 44023 | Zed |
@@ -272,7 +272,7 @@ Performed: 214 of 480 commands (77 by a Zed action, 137 by Tessera). The others 
 | View › Unfold Level | 6 | `IDM_VIEW_UNFOLD_6` | 44066 | Tessera |
 | View › Unfold Level | 7 | `IDM_VIEW_UNFOLD_7` | 44067 | Tessera |
 | View › Unfold Level | 8 | `IDM_VIEW_UNFOLD_8` | 44068 | Tessera |
-| View | Summary... | `IDM_VIEW_SUMMARY` | 44049 | missing: M5 ticket 13 |
+| View | Summary... | `IDM_VIEW_SUMMARY` | 44049 | missing: M5 ticket 13: its byte counts need M1's document registry |
 | View › Project Panels | Project Panel 1 | `IDM_VIEW_PROJECT_PANEL_1` | 44081 | missing: M6 |
 | View › Project Panels | Project Panel 2 | `IDM_VIEW_PROJECT_PANEL_2` | 44082 | missing: M6 |
 | View › Project Panels | Project Panel 3 | `IDM_VIEW_PROJECT_PANEL_3` | 44083 | missing: M6 |

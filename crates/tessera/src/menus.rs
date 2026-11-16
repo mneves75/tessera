@@ -759,13 +759,34 @@ mod tests {
             ("IDM_TOOL_", "M5 ticket 11 (hashing)"),
             ("IDM_EDIT_SORTLINES_", "M5 ticket 12 (sorts)"),
             ("IDM_EDIT_COLUMNMODE", "M5 ticket 12 (Column Editor)"),
-            ("IDM_VIEW_POSTIT", "M5 ticket 13"),
-            ("IDM_VIEW_DISTRACTIONFREE", "M5 ticket 13"),
-            ("IDM_VIEW_SUMMARY", "M5 ticket 13"),
-            ("IDM_EDIT_AUTOCOMPLETE_PATH", "M5 ticket 13"),
-            ("IDM_FILE_PRINT", "M5 ticket 13"),
-            ("IDM_VIEW_EOL", "M5 ticket 14"),
-            ("IDM_VIEW_ALL_CHARACTERS", "M5 ticket 14"),
+            (
+                "IDM_VIEW_POSTIT",
+                "M5 ticket 13: needs a borderless window and Notepad++'s floating restore button (Notepad_plus.cpp:6298)",
+            ),
+            (
+                "IDM_VIEW_DISTRACTIONFREE",
+                "M5 ticket 13: full screen with Post-It, which it waits on (Notepad_plus.cpp:6412)",
+            ),
+            (
+                "IDM_VIEW_SUMMARY",
+                "M5 ticket 13: its byte counts need M1's document registry",
+            ),
+            (
+                "IDM_EDIT_AUTOCOMPLETE_PATH",
+                "M5 ticket 13: needs a path completion provider",
+            ),
+            (
+                "IDM_FILE_PRINT",
+                "M5 ticket 13: printing styled text through NSPrintOperation is a ticket of its own",
+            ),
+            (
+                "IDM_VIEW_EOL",
+                "M5 ticket 14: each break's own ending needs M1's document registry",
+            ),
+            (
+                "IDM_VIEW_ALL_CHARACTERS",
+                "M5 ticket 14: shows EOL marks, which wait on M1's document registry",
+            ),
             // Plan, Findings 1: the 13 rows left without vendoring a Zed crate.
             (
                 "IDM_VIEW_TAB_COLOUR_",
