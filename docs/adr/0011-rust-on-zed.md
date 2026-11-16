@@ -22,6 +22,10 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   editor, search and the selectors), the way Zed's own `component_preview` example builds a
   workspace outside `zed`. Panes, tabs, splits, the status bar and the editor are Zed's; the menu
   bar, the Notepad++ commands, status bar items, panels and the AI panel are Tessera's.
+  What the `zed` crate would have set up, Tessera sets up itself: each pane's search bar, and
+  Zed's worktree trust store with nothing trusted, so a folder's own `.zed/settings.json` waits
+  instead of overriding Tessera's settings. Files open as invisible single-file worktrees, which
+  need no trust; `.editorconfig` is not trust-gated in Zed and still applies.
 - **Local only by default.** The app's HTTP client is `BlockedHttpClient`. Tessera's default
   settings turn off telemetry, language servers, formatters (Prettier), git integration and edit
   predictions; the binary answers Zed's `--printenv` re-invocation as Zed's does. AI goes to pi in a

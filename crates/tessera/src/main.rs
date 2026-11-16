@@ -117,6 +117,7 @@ fn main() -> anyhow::Result<()> {
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
         project::Project::init(&client, cx);
+        trust_no_folder(cx);
         client::init(&client, cx);
 
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -216,14 +217,7 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
-        let opening = if paths.is_empty() {
-            workspace::open_new(OpenOptions::default(), app_state, cx, |workspace, window, cx| {
-                Editor::new_file(workspace, &NewFile, window, cx)
-            })
-        } else {
-            let open = workspace::open_paths(&paths, app_state, OpenOptions::default(), cx);
-            cx.background_spawn(async move { open.await.map(|_| ()) })
-        };
+        let opening = open_in_new_window(paths, app_state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = opening.await {
                 log::error!("open failed: {error:#}");
@@ -307,7 +301,7 @@ fn open_in_front_window(paths: Vec<PathBuf>, app_state: Arc<AppState>, cx: &mut 
                     .open_paths(
                         paths,
                         OpenOptions {
-                            visible: Some(OpenVisible::None),
+                            visible: Some(OpenVisible::OnlyDirectories),
                             ..Default::default()
                         },
                         None,
@@ -322,8 +316,44 @@ fn open_in_front_window(paths: Vec<PathBuf>, app_state: Arc<AppState>, cx: &mut 
             log::error!("open from Finder: {error:#}");
         }
     } else {
-        workspace::open_paths(&paths, app_state, OpenOptions::default(), cx).detach();
+        open_in_new_window(paths, app_state, cx).detach();
     }
+}
+
+/// A new window with the given files as tabs, or one empty document when there are none. Files
+/// open as invisible single-file worktrees, as File > Open does; a folder stays visible, so Zed's
+/// trust check holds back its own settings (see `trust_no_folder`). Zed's `open_paths` would
+/// make every path visible, and a visible file brings Zed's trust prompt.
+fn open_in_new_window(
+    paths: Vec<PathBuf>,
+    app_state: Arc<AppState>,
+    cx: &mut gpui::App,
+) -> gpui::Task<anyhow::Result<()>> {
+    workspace::open_new(
+        OpenOptions::default(),
+        app_state,
+        cx,
+        move |workspace, window, cx| {
+            if paths.is_empty() {
+                Editor::new_file(workspace, &NewFile, window, cx);
+            } else {
+                let options = OpenOptions {
+                    visible: Some(OpenVisible::OnlyDirectories),
+                    ..Default::default()
+                };
+                workspace
+                    .open_paths(paths, options, None, window, cx)
+                    .detach();
+            }
+        },
+    )
+}
+
+/// No folder is trusted: a folder's own `.zed/settings.json` and the language servers it names
+/// wait, so they cannot turn back on what Tessera's settings turn off (spec R4, R7). Zed creates
+/// this store in its `zed` crate, which Tessera does not link; without it Zed trusts every folder.
+fn trust_no_folder(cx: &mut gpui::App) {
+    project::trusted_worktrees::init(Default::default(), cx);
 }
 
 #[cfg(test)]
@@ -472,5 +502,65 @@ mod tests {
                 assert!(toolbar.item_of_type::<BufferSearchBar>().is_some());
             }
         });
+    }
+
+    /// A launch opens a file as a tab without Zed's trust prompt, and a folder's own settings
+    /// wait for trust instead of overriding Tessera's (spec R1, R4, R7).
+    #[gpui::test]
+    async fn launch_opens_files_as_tabs_and_holds_back_a_folders_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use workspace::MultiWorkspace;
+
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            super::trust_no_folder(cx);
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/f", serde_json::json!({ "a.txt": "alpha  \n" }))
+            .await;
+        fs.insert_tree(
+            "/dir",
+            serde_json::json!({
+                ".zed": { "settings.json": r#"{ "remove_trailing_whitespace_on_save": true }"# },
+                "b.txt": "beta",
+            }),
+        )
+        .await;
+        let paths = vec![PathBuf::from("/f/a.txt"), PathBuf::from("/dir")];
+        cx.update(|cx| super::open_in_new_window(paths, app_state.clone(), cx))
+            .await
+            .expect("opened");
+        cx.run_until_parked();
+
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        window
+            .read_with(cx, |multi, cx| {
+                let workspace = multi.workspace().read(cx);
+                assert_eq!(workspace.items(cx).count(), 1, "a.txt is the one tab");
+                let store = cx.global::<settings::SettingsStore>();
+                let mut seen = Vec::new();
+                for worktree in workspace.project().read(cx).worktrees(cx) {
+                    let worktree = worktree.read(cx);
+                    let path = worktree.abs_path().to_path_buf();
+                    let visible = worktree.is_visible();
+                    let local = store.local_settings(worktree.id()).count();
+                    seen.push((path, visible, local));
+                }
+                seen.sort();
+                assert_eq!(
+                    seen,
+                    [
+                        (PathBuf::from("/dir"), true, 0),
+                        (PathBuf::from("/f/a.txt"), false, 0),
+                    ]
+                );
+            })
+            .expect("window");
     }
 }

@@ -33,6 +33,8 @@ still builds and tests.
   staging folder and an atomic swap, never a write in place, bound to the file that was opened.
   A save writes the document as it is: no trailing whitespace trimmed, no final newline added.
 - Files opened from Finder when Tessera is not running open as tabs of its first window.
+- A folder's own `.zed/settings.json` is held back (Zed's worktree trust, nothing trusted), so
+  it cannot turn language servers or whitespace rewriting back on.
 - Quit and window close ask about every unsaved document.
 - Nothing reaches the network unless you ask pi: telemetry, updates, language servers, Prettier,
   Zed's git integration and edit predictions are off. Zed still reads an enclosing git
