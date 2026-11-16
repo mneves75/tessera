@@ -103,12 +103,44 @@ struct Document {
     snapshots: VecDeque<BufferSnapshot>,
     /// The bytes Tessera last wrote for it and the format, exceptions placed, that wrote them.
     written: Option<(TextId, Format)>,
+    /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
+    /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
+    base: Option<Anchor>,
+    /// Edit > EOL Conversion, oldest first.
+    conversions: Vec<Conversion>,
+}
+
+/// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
+struct Conversion {
+    eol: Eol,
+    /// The character the marker transaction replaced with itself: while the marker is applied
+    /// that character is hidden, so undo and redo of the marker switch the conversion. None when
+    /// the conversion changed no break and so made no marker; it then always applies.
+    replaced: Option<Anchor>,
+}
+
+impl Conversion {
+    fn applies(&self, snapshot: &BufferSnapshot) -> bool {
+        self.replaced
+            .is_none_or(|replaced| !replaced.is_valid(snapshot))
+    }
 }
 
 impl Document {
     /// The format that writes `snapshot`'s text, with its exceptions where they are now.
     fn format_at(&self, snapshot: &BufferSnapshot) -> Option<Format> {
         let mut format = self.format.clone()?;
+        // Undo is last in, first out, so the newest conversion that applies decides; after it no
+        // break differs from its EOL.
+        if let Some(conversion) = self
+            .conversions
+            .iter()
+            .rev()
+            .find(|conversion| conversion.applies(snapshot))
+        {
+            format.eol = Some(conversion.eol);
+            return Some(format);
+        }
         let mut exceptions: Vec<(usize, Eol)> = self
             .exceptions
             .iter()
@@ -346,6 +378,10 @@ impl Documents {
         let previous = state.documents.get(&buffer.entity_id());
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
+        let base = match previous {
+            Some(document) => document.base,
+            None => (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
+        };
         let read_only = read.read_only;
         let capability = match (&read_only, was_read_only) {
             (Some(_), _) => Some(Capability::Read),
@@ -361,6 +397,8 @@ impl Documents {
                 read_only,
                 snapshots: VecDeque::from([snapshot]),
                 written,
+                base,
+                conversions: Vec::new(),
             },
         );
         drop(state);
@@ -396,14 +434,82 @@ impl Documents {
     fn status(&self, buffer: EntityId) -> Option<Status> {
         let state = self.lock();
         let document = state.documents.get(&buffer)?;
+        let format = document
+            .snapshots
+            .back()
+            .and_then(|snapshot| document.format_at(snapshot));
         Some(Status {
             read_only: document.read_only.clone(),
-            encoding: document.format.as_ref().map(encoding_name),
-            eol: document
-                .format
-                .as_ref()
-                .map(|format| eol_name(format.eol.unwrap_or(Eol::Unix))),
+            encoding: format.as_ref().map(encoding_name),
+            eol: format.map(|format| eol_name(format.eol.unwrap_or(Eol::Unix))),
         })
+    }
+
+    /// Edit > EOL Conversion (`NppCommands.cpp:2974-2992`): every break takes `eol`, as an unsaved
+    /// edit Edit > Undo takes back (plan, "Conversions dirty"). Scintilla's `SCI_CONVERTEOLS`
+    /// changes nothing when no break differs, so neither does this, beyond the EOL mode.
+    fn convert_eol(&self, buffer: &Entity<Buffer>, eol: Eol, cx: &mut App) {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let mut state = self.lock();
+        let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+            return;
+        };
+        if document.read_only.is_some() {
+            return;
+        }
+        let Some(current) = document.format_at(&snapshot) else {
+            return;
+        };
+        let mode = current.eol.unwrap_or(Eol::Unix);
+        let text = snapshot.text();
+        let mut exceptions = current.exceptions.iter().peekable();
+        let differs = text.match_indices('\n').any(|(offset, _)| {
+            let ending = match exceptions.next_if(|&&(at, _)| at == offset) {
+                Some(&(_, ending)) => ending,
+                None => mode,
+            };
+            ending != eol
+        });
+        if !differs {
+            if current.eol != Some(eol) {
+                document.conversions.push(Conversion {
+                    eol,
+                    replaced: None,
+                });
+            }
+            drop(state);
+            buffer.update(cx, |_, cx| cx.notify());
+            return;
+        }
+        // The marker: a character of the text the buffer was built from, replaced with itself.
+        let marker = document.base.and_then(|base| {
+            text.char_indices()
+                .filter(|&(_, character)| character != '\n')
+                .find(|&(offset, _)| snapshot.anchor_after(offset).timestamp() == base.timestamp())
+        });
+        let Some((offset, character)) = marker else {
+            // Nothing left of the loaded text: the conversion applies at once, outside undo.
+            document.conversions.push(Conversion {
+                eol,
+                replaced: None,
+            });
+            drop(state);
+            buffer.update(cx, |_, cx| cx.notify());
+            return;
+        };
+        document.conversions.push(Conversion {
+            eol,
+            replaced: Some(snapshot.anchor_after(offset)),
+        });
+        drop(state);
+        buffer.update(cx, |buffer, cx| {
+            let end = offset + character.len_utf8();
+            buffer.finalize_last_transaction();
+            buffer.start_transaction();
+            buffer.edit([(offset..end, character.to_string())], None, cx);
+            buffer.end_transaction(cx);
+            buffer.finalize_last_transaction();
+        });
     }
 
     #[cfg(test)]
@@ -547,6 +653,13 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         },
     )
     .detach();
+}
+
+/// Edit > EOL Conversion on `buffer`'s document.
+pub fn convert_eol(buffer: &Entity<Buffer>, eol: Eol, cx: &mut App) {
+    if let Some(documents) = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone()) {
+        documents.convert_eol(buffer, eol, cx);
+    }
 }
 
 /// The status bar's document items: the read-only reason, the encoding and the EOL, in
@@ -1132,6 +1245,113 @@ mod tests {
             assert!(format!("{refused:#}").contains("read-only"), "{refused:#}");
             assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
         }
+    }
+
+    /// A window with `path` open in its one editor, and that editor's buffer.
+    async fn window_with(
+        path: PathBuf,
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Buffer>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut editor = None;
+        run_until(cx, |cx| {
+            editor =
+                workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
+            editor.is_some()
+        });
+        let buffer = editor
+            .expect("an editor")
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("one buffer");
+        (window, workspace, buffer)
+    }
+
+    /// Sends the Notepad++ menu command `name` as the menu bar does.
+    fn menu(
+        name: &str,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        let (_, _, id) = npp_core::menu::commands()
+            .into_iter()
+            .find(|(_, _, id)| id.name == name)
+            .expect("a menu command");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn eol_label(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Option<&'static str> {
+        registry(cx)
+            .status(buffer.entity_id())
+            .and_then(|status| status.eol)
+    }
+
+    /// Edit > EOL Conversion > Macintosh (CR) converts every break, as an unsaved edit
+    /// (`NppCommands.cpp:2974-2992`: `setEolFormat`, then `SCI_CONVERTEOLS`).
+    #[gpui::test]
+    async fn to_mac_saves_cr_and_dirties(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("mixed.txt", &fixture("03-mixed-crlf-first.txt"));
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
+        buffer.read_with(cx, |buffer, _| {
+            assert!(buffer.is_dirty(), "the conversion is an unsaved edit");
+            assert_eq!(buffer.text(), "a\nb\nc\n");
+        });
+        assert_eq!(eol_label(&buffer, cx), Some("Macintosh (CR)"));
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            fixture("03-mixed-crlf-first.txt")
+        );
+        // A break typed afterwards takes the new EOL too.
+        edit(&buffer, 1, "\n", cx);
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r\rb\rc\r");
+    }
+
+    /// Undo takes the conversion back: the endings, the EOL mode and the clean state; redo brings
+    /// it back.
+    #[gpui::test]
+    async fn undo_restores_ending_and_clean(cx: &mut TestAppContext) {
+        let original = fixture("04-mixed-lf-first.txt");
+        let (_folder, path) = copy("mixed.txt", &original);
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        menu("IDM_FORMAT_TODOS", window, &workspace, cx);
+        assert_eq!(eol_label(&buffer, cx), Some("Windows (CR LF)"));
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty(), "undo cleans"));
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+        buffer.update(cx, |buffer, cx| buffer.redo(cx));
+        buffer.read_with(cx, |buffer, _| assert!(buffer.is_dirty(), "redo dirties"));
+        assert_eq!(eol_label(&buffer, cx), Some("Windows (CR LF)"));
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r\nb\r\nc\r\n");
+        // Converting to what every break already is changes nothing and dirties nothing.
+        menu("IDM_FORMAT_TODOS", window, &workspace, cx);
+        buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.

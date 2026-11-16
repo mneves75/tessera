@@ -7,7 +7,7 @@ use gpui::{
     Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
     actions,
 };
-use language::LineEnding;
+use npp_core::doc::Eol;
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
@@ -217,8 +217,10 @@ fn zed_language(name: &str) -> Option<&'static str> {
 }
 
 /// The line ending or encoding a Notepad++ conversion command sets.
+#[derive(Debug, PartialEq)]
 enum Conversion {
-    LineEnding(LineEnding),
+    /// Edit > EOL Conversion (`NppCommands.cpp:2974-2992`).
+    Eol(Eol),
     Encoding {
         encoding: &'static encoding_rs::Encoding,
         bom: bool,
@@ -228,8 +230,9 @@ enum Conversion {
 fn conversion(name: &str) -> Option<Conversion> {
     let encoding = |encoding, bom| Some(Conversion::Encoding { encoding, bom });
     match name {
-        "IDM_FORMAT_TODOS" => Some(Conversion::LineEnding(LineEnding::Windows)),
-        "IDM_FORMAT_TOUNIX" => Some(Conversion::LineEnding(LineEnding::Unix)),
+        "IDM_FORMAT_TODOS" => Some(Conversion::Eol(Eol::Windows)),
+        "IDM_FORMAT_TOUNIX" => Some(Conversion::Eol(Eol::Unix)),
+        "IDM_FORMAT_TOMAC" => Some(Conversion::Eol(Eol::Mac)),
         "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(encoding_rs::UTF_8, false),
         "IDM_FORMAT_CONV2_UTF_8" => encoding(encoding_rs::UTF_8, true),
         "IDM_FORMAT_CONV2_UTF_16BE" => encoding(encoding_rs::UTF_16BE, true),
@@ -384,7 +387,7 @@ pub(crate) fn save_all(
         .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }
 
-fn run(
+pub(crate) fn run(
     workspace: &mut Workspace,
     id: CommandId,
     window: &mut Window,
@@ -420,14 +423,14 @@ fn run(
     let Some(conversion) = conversion(id.name) else {
         return;
     };
-    // As Zed's own line-ending selector does: set it, then save. Notepad++ makes the change an
-    // unsaved edit instead; that difference is M1's (docs/spec/15-roadmap.md).
-    buffer.update(cx, |buffer, cx| match conversion {
-        Conversion::LineEnding(line_ending) => buffer.set_line_ending(line_ending, cx),
-        Conversion::Encoding { encoding, bom } => {
-            buffer.set_encoding(encoding);
-            buffer.set_has_bom(bom);
-        }
+    let (encoding, bom) = match conversion {
+        // An unsaved edit, as in Notepad++.
+        Conversion::Eol(eol) => return crate::documents::convert_eol(&buffer, eol, cx),
+        Conversion::Encoding { encoding, bom } => (encoding, bom),
+    };
+    buffer.update(cx, |buffer, _| {
+        buffer.set_encoding(encoding);
+        buffer.set_has_bom(bom);
     });
     if buffer.read(cx).file().is_some() {
         workspace
@@ -750,9 +753,20 @@ mod tests {
         });
     }
 
+    /// Edit > EOL Conversion offers all three of Notepad++'s, Macintosh (CR) included (ENC-EOL-1).
     #[test]
-    fn mac_cr_conversion_stays_missing_until_m1() {
-        // Zed's buffers keep only LF and CRLF (ADR 0011, E2).
-        assert!(conversion("IDM_FORMAT_TOMAC").is_none());
+    fn eol_conversions_cover_windows_unix_and_mac() {
+        assert_eq!(
+            conversion("IDM_FORMAT_TODOS"),
+            Some(Conversion::Eol(Eol::Windows))
+        );
+        assert_eq!(
+            conversion("IDM_FORMAT_TOUNIX"),
+            Some(Conversion::Eol(Eol::Unix))
+        );
+        assert_eq!(
+            conversion("IDM_FORMAT_TOMAC"),
+            Some(Conversion::Eol(Eol::Mac))
+        );
     }
 }

@@ -99,6 +99,10 @@ converted UTF-8 bytes for Unicode files and on raw bytes for code-page files. Mi
 bytes; Edit > EOL Conversion rewrites all of them. The buffer's EOL type is also Scintilla's EOL mode
 (`SCI_SETEOLMODE`), so Enter inserts that break: set on creation, load, reload and conversion.
 
+Edit > EOL Conversion (`NppCommands.cpp:2974–2992`) sets the buffer's EOL type and runs
+`SCI_CONVERTEOLS`, which rewrites every break that differs as one undoable change and changes
+nothing (and dirties nothing) when none differs. Exception ENC-EX-8 covers its undo.
+
 The New Document default is `EolType::osdefault` (`Parameters.h:498`): "this system's line ending",
 which Notepad++'s Windows build defines as `windows` (`NppConstants.h:175`). On macOS it is **Unix
 (LF)** (owner decision, 2026-11-10; `windows-mapping.md`). It applies to a new document and to a
@@ -245,6 +249,12 @@ undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is dis
   same bytes (`npp_core::doc::Loaded::lossless`), shows the reason in the status bar, and refuses
   its save; it is never rewritten silently. Choosing a character set from the Encoding menu reloads
   it in that code page (ENC-RELOAD-1). Test: `lossy_and_undecodable_files_open_read_only`.
+- ENC-EX-8 — undoing an EOL conversion also restores the EOL mode. In Notepad++ the undo restores
+  the breaks' bytes but `setEolFormat` is not undone, so the status bar keeps the new EOL and Enter
+  inserts it. Tessera's conversion is one transaction (a character of the loaded text replaced by
+  itself) whose undo and redo switch the whole format, endings and mode together. When no loaded
+  text is left to carry it, the conversion applies at once, outside undo. Tests:
+  `to_mac_saves_cr_and_dirties`, `undo_restores_ending_and_clean`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
