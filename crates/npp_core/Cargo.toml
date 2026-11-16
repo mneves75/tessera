@@ -10,4 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+roxmltree.workspace = true
 uchardet = { path = "../uchardet" }

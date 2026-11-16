@@ -5906,6 +5906,7 @@ dependencies = [
 name = "npp_core"
 version = "0.3.0"
 dependencies = [
+ "roxmltree 0.21.1",
  "uchardet",
 ]
 

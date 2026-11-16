@@ -352,3 +352,35 @@ Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
   on the inner side of each symbol goes too. It repeats until none is left, so nested comments
   unwrap. Symbols are matched without regard to case, and only at a word start
   (`SCFIND_WORDSTART`), so a `*/` right after `)` is not found.
+
+## Auto-completion and call tips (EDIT-AC-1, M4)
+
+`npp_core::api` reads `autoCompletion/<language>.xml` and builds the completion list and the call
+tip. The fixtures are in `crates/npp_core/src/api/tests.rs`, which uses Notepad++'s own `c.xml`
+and `sql.xml`.
+
+- **File** (`AutoCompletion::setLanguage`, `AutoCompletion.cpp:1101-1234`): the file is used only
+  if it has a `NotepadPlus/AutoComplete/KeyWord`.
+  - The defaults are `ignoreCase` on and `( ) , ;`. `Environment` changes each of them by the
+    first byte of its value, and `additionalWordChar` adds call-tip identifier bytes.
+  - A keyword with a name is listed with a function or keyword icon (`func="yes"`). The list is
+    sorted together with the icon suffix `\x1E1000`/`\x1E1001`. With `ignoreCase` the sort
+    compares the upper case of signed chars (`:288-305`); without it, it compares unsigned bytes.
+- **List** (`showAutoComplete`, `getWordArray`, `:308-457`, `:469-532`): the word is the run of
+  word characters before the caret.
+  - Function completion with brief mode off shows every keyword while that word is shorter than
+    the longest keyword.
+  - Brief mode shows the keywords that start with the word.
+  - Word completion adds the document's matches of `\<word[^ \t\n\r.,;:"(){}=<>'+!?\[\]]+`. The
+    word under the caret is left out, and an all-digit word is skipped when "ignore numbers" is
+    on. A document word gets a keyword's icon only on an exact match, and duplicates go.
+  - Case is matched as `ignoreCase` says, except that Normal Text always matches case.
+- **Call tip** (`FunctionCallTip.cpp:137-451`): it works from the caret's line, before the caret.
+  - It needs at least two bytes before the caret and a line under 253 bytes.
+  - String literals in `"` or `'` are skipped, escapes included.
+  - Nested calls and parenthesised expressions keep a stack, and `terminal` clears it.
+  - The function is the first `KeyWord` of that name with a `func` attribute. If that attribute is
+    not `yes`, there is no tip.
+  - The arrows cycle the overloads. A parameter index past the current overload switches to the
+    first overload with enough parameters. The tip then shows that overload's return value and
+    description, but the parameters of the overload it switched from (`:394`).
