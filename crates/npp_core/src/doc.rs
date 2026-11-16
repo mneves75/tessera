@@ -28,6 +28,9 @@ use std::fmt;
 
 use crate::codepage::{BLOCK_SIZE, CodePage};
 
+mod view;
+pub use view::{Applied, ApplyError, View, view};
+
 /// `UniMode` (`Utf8_16.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UniMode {
