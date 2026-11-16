@@ -163,6 +163,15 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
             Step::Command(value) => match command_id(*value) {
                 Some(id) if id.name == "IDM_FILE_SAVE" => Play::Save,
                 Some(id) if id.name == "IDM_FILE_CLOSE" => Play::Close,
+                Some(id) if id.name == "IDM_FILE_NEW" => Play::New,
+                // Each closes documents in a detached task, so the steps after it could edit a
+                // document that is about to close.
+                Some(id) if id.name.starts_with("IDM_FILE_CLOSEALL") => {
+                    return Err(format!(
+                        "{} closes documents asynchronously, which playback cannot wait for yet",
+                        id.name
+                    ));
+                }
                 // A Zed-performed command runs its action here, at once: through the funnel it
                 // would be dispatched after the steps that follow it.
                 Some(id) => match crate::menus::zed_action(id.name) {
@@ -1130,5 +1139,41 @@ mod tests {
         cx.dispatch_action(editor::actions::Undo);
         cx.run_until_parked();
         assert_eq!(text(cx), "oneq");
+    }
+
+    fn active_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an active editor");
+        editor.read_with(cx, |e, cx| e.text(cx))
+    }
+
+    /// File > New in a macro adds its editor asynchronously (`editor/src/editor.rs:3017-3035`);
+    /// playback waits for it, so the text after it goes to the new document, as in Notepad++.
+    #[gpui::test]
+    async fn new_then_text_goes_to_the_new_document(cx: &mut TestAppContext) {
+        let (window, workspace, first) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        play(
+            vec![Step::Command(command("IDM_FILE_NEW").value), typed("x")],
+            cx,
+        );
+        assert_eq!(first.read_with(cx, |e, cx| e.text(cx)), "one");
+        assert_eq!(active_text(&workspace, cx), "x");
+    }
+
+    /// File > Open is not recordable (it is not in `NppCommands.cpp:4418-4644`), and the Close All
+    /// commands close documents asynchronously without a task playback can await: a macro
+    /// holding one is refused, since the steps after it would edit another document.
+    #[test]
+    fn open_and_close_all_refuse_the_macro() {
+        for name in [
+            "IDM_FILE_OPEN",
+            "IDM_FILE_CLOSEALL",
+            "IDM_FILE_CLOSEALL_BUT_CURRENT",
+        ] {
+            let refused = super::playable(&[Step::Command(command(name).value), typed("x")]);
+            assert!(refused.is_err(), "{name}");
+        }
     }
 }

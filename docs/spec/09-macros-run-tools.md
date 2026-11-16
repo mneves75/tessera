@@ -108,7 +108,11 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
   - type-2 commands. A Zed-performed one runs its action at once, before the next step, as
     Notepad++'s `SendMessage` does (`shortcut.cpp:1062-1065`; test
     `a_command_step_runs_before_the_next`); the funnel would dispatch it later. The others go
-    through the funnel, and Save and Close are awaited.
+    through the funnel, and Save and Close are awaited. New is awaited too: Zed adds its editor
+    asynchronously (`editor/src/editor.rs:3017-3035`), so text after it would land in the old
+    document (test `new_then_text_goes_to_the_new_document`). Tab switches activate at once. The
+    Close All family closes in a detached task playback cannot await, so a macro holding one is
+    refused (`open_and_close_all_refuse_the_macro`).
   - approx, each with a fixture beside Notepad++'s expected result:
     - `CHARLEFT`, `CHARRIGHT` and their `EXTEND`s follow `Editor::SelectionMove`
       (`scintilla/src/Editor.cxx:3708-3751`). The difference: Zed steps over a grapheme cluster

@@ -35,6 +35,9 @@ pub(crate) enum Step {
     Save,
     /// File › Close of the active document, awaited.
     Close,
+    /// File › New, awaited: Zed adds the new editor asynchronously
+    /// (`editor/src/editor.rs:3017-3035`).
+    New,
 }
 
 /// Runs `steps` in order. On an error the steps after it are skipped; the documents' undo steps
@@ -127,7 +130,7 @@ async fn run(
                         drawn_for = None;
                     }
                     // `next_if` let only the two kinds above through.
-                    Step::Save | Step::Close => {}
+                    Step::Save | Step::Close | Step::New => {}
                 }
             }
             Ok(())
@@ -153,6 +156,16 @@ async fn run(
                     )
                 }))
             })??,
+            Some(Step::New) => {
+                let task = cx.update(|window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        Editor::new_in_workspace(workspace, window, cx)
+                    })
+                })??;
+                task.await?;
+                drawn_for = None;
+                continue;
+            }
             // The loop above ran every editor and workspace step.
             Some(Step::Editor(_) | Step::Workspace(_)) => continue,
         };
