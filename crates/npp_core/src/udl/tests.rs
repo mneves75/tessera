@@ -375,6 +375,22 @@ fn keyword_lists() {
     assert_eq!(lang.lists[10], "f");
     assert_eq!(lang.lists[2], "p");
 
+    // pugixml skips whitespace as written, before references are decoded, and only up to the
+    // next markup; whitespace-only CDATA is a node (pugixml.cpp:3513-3531, :3172-3181).
+    let lang = lists_xml(
+        "2.1",
+        r#"<Keywords name="Keywords1">old</Keywords><Keywords name="Keywords1">&#32;</Keywords>
+           <Keywords name="Keywords2">old</Keywords><Keywords name="Keywords2"><![CDATA[ ]]></Keywords>
+           <Keywords name="Keywords3">old</Keywords><Keywords name="Keywords3">&#9;&#10;</Keywords>
+           <Keywords name="Keywords4">old</Keywords><Keywords name="Keywords4"> &#32; </Keywords>
+           <Keywords name="Keywords5">old</Keywords><Keywords name="Keywords5"> </Keywords>"#,
+    );
+    assert_eq!(lang.lists[19], " ");
+    assert_eq!(lang.lists[20], " ");
+    assert_eq!(lang.lists[21], "\t\n");
+    assert_eq!(lang.lists[22], "   ");
+    assert_eq!(lang.lists[23], "old");
+
     // A later list of the same name replaces the earlier one.
     let lang = lists_xml(
         "2.1",

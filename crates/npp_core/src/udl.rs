@@ -362,18 +362,20 @@ fn style_id(name: &str) -> Option<u8> {
 }
 
 /// The value of the first child pugixml keeps under `parse_cdata | parse_escapes |
-/// parse_comments` (`NppXml.h:101-105`): an element gives `""`, a comment its text, and text
-/// that is only spaces, tabs and line ends is not a node.
+/// parse_comments` (`NppXml.h:101-105`): an element gives `""`, a comment its text. Text whose
+/// source is only spaces, tabs and line ends is not a node; pugixml tests the characters as
+/// written, before `&#32;` and the like are decoded (`pugixml.cpp:3513-3531`), and whitespace-only
+/// CDATA stays a node (`:3172-3181`).
 fn first_value(node: roxmltree::Node) -> Option<String> {
     node.children().find_map(|n| match n.node_type() {
         roxmltree::NodeType::Element => Some(String::new()),
         roxmltree::NodeType::Comment => Some(n.text().unwrap_or_default().to_owned()),
         roxmltree::NodeType::Text => {
-            let text = n.text().unwrap_or_default();
-            (!text
+            let source = &n.document().input_text()[n.range()];
+            (!source
                 .bytes()
                 .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')))
-            .then(|| text.to_owned())
+            .then(|| n.text().unwrap_or_default().to_owned())
         }
         _ => None,
     })

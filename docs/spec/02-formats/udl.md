@@ -78,7 +78,8 @@ LexUser) is a later part of ticket 8.
 - UDL-KW-1. A list's value is the first child node pugixml keeps under `loadFileUDL`'s flags:
   - a comment gives its text;
   - an element gives `""`;
-  - text that is only spaces, tabs and line ends is not a node;
+  - text that is only spaces, tabs and line ends *as written* is not a node, so `&#32;` is a
+    value, and whitespace-only CDATA is a node (`pugixml.cpp:3513–3531`, `:3172–3181`);
   - an empty `<Keywords/>` leaves the list empty (`:5186–5188`, `NppXml.h:101–105`).
 
   Tested by `keyword_lists`.
