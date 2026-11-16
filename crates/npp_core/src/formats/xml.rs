@@ -206,14 +206,26 @@ impl Tree {
         }
     }
 
+    /// Each node's parent element; `None` at the top of the document.
+    pub(crate) fn parents(&self) -> Vec<Option<usize>> {
+        let mut parents = vec![None; self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            for &child in &node.children {
+                parents[child] = Some(index);
+            }
+        }
+        parents
+    }
+
     /// The child nodes of `element`, of every kind, in order.
     pub(crate) fn children(&self, element: usize) -> &[usize] {
         &self.nodes[element].children
     }
 
     /// `append_copy(node)`: a deep copy of `node` of `from` appended to `parent`, built without
-    /// recursion.
-    pub(crate) fn append_copy(&mut self, parent: usize, from: &Tree, node: usize) {
+    /// recursion; the copy's index.
+    pub(crate) fn append_copy(&mut self, parent: usize, from: &Tree, node: usize) -> usize {
+        let first = self.nodes.len();
         let mut pending = vec![(parent, node)];
         while let Some((parent, node)) = pending.pop() {
             let copy = self.push(from.nodes[node].kind.clone());
@@ -221,6 +233,7 @@ impl Tree {
             // Reversed so that popping keeps document order.
             pending.extend(from.nodes[node].children.iter().rev().map(|&c| (copy, c)));
         }
+        first
     }
 
     /// The first top-level element called `name` (`NppXml::firstChildElement(doc, name)`,

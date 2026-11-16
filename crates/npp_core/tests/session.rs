@@ -400,6 +400,51 @@ fn unknown_xml_follows_its_root_and_path() {
     assert!(!written(&file).contains(r#"r="A""#));
 }
 
+/// The namespace of `local` elements and of `local` attributes in `text`, as an XML reader
+/// resolves them.
+fn namespaces(text: &str, local: &str) -> Vec<Option<String>> {
+    let document = roxmltree::Document::parse(text).expect("well-formed");
+    let mut found = Vec::new();
+    for node in document.descendants().filter(|n| n.is_element()) {
+        if node.tag_name().name() == local {
+            found.push(node.tag_name().namespace().map(str::to_owned));
+        }
+        for attribute in node.attributes().filter(|a| a.name() == local) {
+            found.push(attribute.namespace().map(str::to_owned));
+        }
+    }
+    found
+}
+
+/// Carried content keeps the namespace its prefixes had where it was read: a subtree or
+/// attribute moved out of the scope of its declaration gets the declaration, also over a
+/// different binding of the same prefix at its new place, and nothing is added where the binding
+/// already holds.
+#[test]
+fn carried_xml_keeps_its_namespaces() {
+    let input = r#"<NotepadPlus><Session activeView="0"><mainView activeIndex="0" xmlns:p="urn:a"><File filename="a" p:mark="1"><p:Meta /></File></mainView><subView activeIndex="0" SUB /></Session></NotepadPlus>"#;
+    for sub in ["", r#"xmlns:p="urn:b""#] {
+        let mut file = parse(&input.replace("SUB", sub));
+        // Unmoved: the declaration on mainView still holds, so nothing is added.
+        let text = written(&file);
+        assert!(
+            text.contains(r#"<File "#) && text.contains("<p:Meta />"),
+            "{text}"
+        );
+        assert_eq!(namespaces(&text, "Meta"), [Some("urn:a".into())]);
+
+        // Moved to the sub view.
+        let entry = file.session.main_view.files.remove(0);
+        file.session.sub_view.files.push(entry);
+        let text = written(&file);
+        let again = SessionFile::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(again.session, file.session);
+        assert_eq!(namespaces(&text, "Meta"), [Some("urn:a".into())], "{text}");
+        assert_eq!(namespaces(&text, "mark"), [Some("urn:a".into())], "{text}");
+        assert_eq!(written(&again), text, "a fixed point");
+    }
+}
+
 /// SES-04 and SES-READ-1: a `session.xml` that does not parse is answered from its corruption
 /// backup (`Parameters.cpp:1836-1883`).
 #[test]

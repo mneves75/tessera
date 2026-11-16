@@ -164,7 +164,11 @@ next rewrite's unknown XML.
   `lang`, `marks`, `folds`, `tab_colour` and `map` from the entry it came from until Tessera
   restores them (plan open question 5); `<Mark>` and `<Fold>` take the content of the old one with the same
   line; a `<root>` takes the content of the element it was read from (`BrowserRoot::origin`) and
-  an `<expanded>` that of its path. Each old element is used once, and
+  an `<expanded>` that of its path. Carried content keeps its namespaces: an attribute or subtree that uses a
+  prefix (or an unprefixed element name, the default namespace) gets the declaration that bound
+  it where it was read, unless that binding is already in force at its new place; the
+  declaration on the carried element overrides a different binding of an ancestor. Each old
+  element is used once, and
   nothing is matched by position. Comments and text directly inside known elements are not
   kept, as upstream's new document keeps none. The File Browser is written when the model has
   one (`_includeFileBrowser` is the caller's, `NppIO.cpp:2937`); its expanded paths keep file

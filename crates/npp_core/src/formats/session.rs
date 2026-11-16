@@ -554,28 +554,147 @@ const BROWSER_ATTRIBUTES: &[&str] = &["latestSelectedItem"];
 const ROOT_ATTRIBUTES: &[&str] = &["foldername"];
 const EXPANDED_ATTRIBUTES: &[&str] = &["path"];
 
-/// Appends to `new` the attributes of `old` not in `known`, in their order, then copies the
-/// child elements of `old` whose names are not in `known_children`.
-fn carry(
-    out: &mut Tree,
-    new: usize,
-    previous: &Tree,
-    old: Option<usize>,
-    known: &[&str],
-    known_children: &[&str],
-) {
-    let Some(old) = old else { return };
-    for (name, value) in previous.attributes(old) {
-        if !known.contains(&name.as_str()) && out.attribute(new, name).is_none() {
-            out.set_attribute(new, name, value);
+/// Carries what the old file held that this build does not write (SES-WRITE-2), keeping the
+/// namespace of every prefix it carries: the old file's tree and each element's parent there.
+struct Carrier<'a> {
+    old: &'a Tree,
+    parents: Vec<Option<usize>>,
+}
+
+/// The prefix of a qualified name, if any; `xmlns` and `xml` are not namespace prefixes to bind.
+fn prefix_of(name: &str) -> Option<&str> {
+    name.split_once(':')
+        .map(|(prefix, _)| prefix)
+        .filter(|&prefix| prefix != "xmlns" && prefix != "xml")
+}
+
+/// The attribute that declares `prefix`; `None` is the default namespace.
+fn declaration(prefix: Option<&str>) -> String {
+    prefix.map_or_else(|| "xmlns".to_owned(), |prefix| format!("xmlns:{prefix}"))
+}
+
+impl<'a> Carrier<'a> {
+    fn new(old: &'a Tree) -> Self {
+        Self {
+            old,
+            parents: old.parents(),
         }
     }
-    for &child in previous.children(old) {
-        if let Some(name) = previous.element_name(child)
-            && !known_children.contains(&name)
-        {
-            out.append_copy(new, previous, child);
+
+    /// The URI `declaration` has at `element` of the old file: the nearest one on it or an
+    /// ancestor.
+    fn old_binding(&self, element: usize, declaration: &str) -> Option<&'a str> {
+        let mut at = Some(element);
+        while let Some(element) = at {
+            if let Some(uri) = self.old.attribute(element, declaration) {
+                return Some(uri);
+            }
+            at = self.parents[element];
         }
+        None
+    }
+
+    /// Declares `prefix` on `target`, the last element of `scope` in the new file, when the
+    /// binding it has at `old_at` in the old file is not already the one in force there. A
+    /// declaration on `target` overrides a different binding of an ancestor.
+    fn declare(
+        &self,
+        out: &mut Tree,
+        scope: &[usize],
+        target: usize,
+        old_at: usize,
+        prefix: Option<&str>,
+    ) {
+        let declaration = declaration(prefix);
+        let source = self.old_binding(old_at, &declaration);
+        let here = scope
+            .iter()
+            .rev()
+            .find_map(|&element| out.attribute(element, &declaration))
+            .map(str::to_owned);
+        let wanted = match (prefix, source) {
+            (Some(_), None) => return,
+            (Some(_), Some(uri)) => uri,
+            // The default namespace: none is the empty declaration.
+            (None, source) => source.unwrap_or(""),
+        };
+        if here.as_deref().unwrap_or("") != wanted {
+            out.set_attribute(target, &declaration, wanted);
+        }
+    }
+
+    /// Appends to the last element of `scope` the attributes of `old` not in `known`, in their
+    /// order, with the declarations their prefixes need.
+    fn attributes(&self, out: &mut Tree, scope: &[usize], old: Option<usize>, known: &[&str]) {
+        let (Some(old), Some(&new)) = (old, scope.last()) else {
+            return;
+        };
+        let mut prefixes = Vec::new();
+        for (name, value) in self.old.attributes(old) {
+            if known.contains(&name.as_str()) || out.attribute(new, name).is_some() {
+                continue;
+            }
+            out.set_attribute(new, name, value);
+            prefixes.extend(prefix_of(name));
+        }
+        for prefix in prefixes {
+            self.declare(out, scope, new, old, Some(prefix));
+        }
+    }
+
+    /// Copies under the last element of `scope` the child elements of `old` whose names are not
+    /// in `known_children`, each with the declarations of the prefixes it uses that it inherited.
+    fn children(
+        &self,
+        out: &mut Tree,
+        scope: &[usize],
+        old: Option<usize>,
+        known_children: &[&str],
+    ) {
+        let (Some(old), Some(&new)) = (old, scope.last()) else {
+            return;
+        };
+        for &child in self.old.children(old) {
+            let Some(name) = self.old.element_name(child) else {
+                continue;
+            };
+            if known_children.contains(&name) {
+                continue;
+            }
+            let copy = out.append_copy(new, self.old, child);
+            let mut inner = scope.to_vec();
+            inner.push(copy);
+            for prefix in self.prefixes_used(child) {
+                if self.old.attribute(child, &declaration(prefix)).is_none() {
+                    self.declare(out, &inner, copy, old, prefix);
+                }
+            }
+        }
+    }
+
+    /// The prefixes the subtree at `element` uses, `None` for an unprefixed element name (the
+    /// default namespace); unprefixed attributes have no namespace.
+    fn prefixes_used(&self, element: usize) -> Vec<Option<&'a str>> {
+        let mut used: Vec<Option<&'a str>> = Vec::new();
+        let mut add = |prefix: Option<&'a str>| {
+            if !used.contains(&prefix) {
+                used.push(prefix);
+            }
+        };
+        let mut pending = vec![element];
+        while let Some(element) = pending.pop() {
+            let Some(name) = self.old.element_name(element) else {
+                continue;
+            };
+            add(prefix_of(name));
+            for (attribute, _) in self.old.attributes(element) {
+                if let Some(prefix) = prefix_of(attribute) {
+                    add(Some(prefix));
+                }
+            }
+            pending.extend_from_slice(self.old.children(element));
+        }
+        used
     }
 }
 
@@ -597,10 +716,12 @@ impl<K: std::hash::Hash + Eq> Pool<K> {
 }
 
 /// `writeSession`'s document for `session`, carrying over what `previous` holds that this build
-/// does not know (SES-WRITE-2).
+/// does not know (SES-WRITE-2). Each element's unknown attributes are carried as it is made, so a
+/// carried subtree below sees every declaration in force.
 fn write(session: &Session, previous: Option<&Tree>, id: u64) -> Tree {
     let empty = Tree::with_declaration();
     let old = previous.unwrap_or(&empty);
+    let carrier = Carrier::new(old);
     let old_root = old.root_element("NotepadPlus");
     let old_session = old_root.and_then(|r| old.first_child_named(r, "Session"));
     let old_views = ["mainView", "subView"]
@@ -618,83 +739,76 @@ fn write(session: &Session, previous: Option<&Tree>, id: u64) -> Tree {
 
     let mut out = Tree::with_declaration();
     let root = out.append_element(None, "NotepadPlus");
+    carrier.attributes(&mut out, &[root], old_root, &[]);
     let node = out.append_element(Some(root), "Session");
     out.set_attribute(node, "activeView", &session.active_view.to_string());
+    carrier.attributes(&mut out, &[root, node], old_session, SESSION_ATTRIBUTES);
     for k in 0..2 {
         let name = ["mainView", "subView"][k];
         let view = out.append_element(Some(node), name);
         out.set_attribute(view, "activeIndex", &views[k].active_index.to_string());
+        let scope = [root, node, view];
+        carrier.attributes(&mut out, &scope, old_views[k], VIEW_ATTRIBUTES);
         for entry in &views[k].files {
-            write_file(&mut out, view, entry, old, origin(entry.origin, "File"));
+            write_file(
+                &mut out,
+                &carrier,
+                &scope,
+                entry,
+                origin(entry.origin, "File"),
+            );
         }
-        carry(
-            &mut out,
-            view,
-            old,
-            old_views[k],
-            VIEW_ATTRIBUTES,
-            &["File"],
-        );
+        carrier.children(&mut out, &scope, old_views[k], &["File"]);
     }
     let old_browser = old_session.and_then(|s| old.first_child_named(s, "FileBrowser"));
     if let Some(browser) = &session.file_browser {
         let element = out.append_element(Some(node), "FileBrowser");
         out.set_attribute(element, "latestSelectedItem", &browser.selected_item);
-        for root in &browser.roots {
+        let scope = [root, node, element];
+        carrier.attributes(&mut out, &scope, old_browser, BROWSER_ATTRIBUTES);
+        for root_entry in &browser.roots {
             let child = out.append_element(Some(element), "root");
-            out.set_attribute(child, "foldername", &root.folder);
-            let old_root = origin(root.origin, "root");
+            out.set_attribute(child, "foldername", &root_entry.folder);
+            let scope = [root, node, element, child];
+            let old_root = origin(root_entry.origin, "root");
+            carrier.attributes(&mut out, &scope, old_root, ROOT_ATTRIBUTES);
             let mut paths = Pool::new(old_root.into_iter().flat_map(|r| {
                 old.children_named(r, "expanded")
                     .filter_map(|e| old.attribute(e, "path").map(|path| (path, e)))
             }));
-            for path in &root.expanded {
+            for path in &root_entry.expanded {
                 let expanded = out.append_element(Some(child), "expanded");
                 out.set_attribute(expanded, "path", path);
+                let scope = [root, node, element, child, expanded];
                 let old_expanded = paths.take(&path.as_str());
-                carry(
-                    &mut out,
-                    expanded,
-                    old,
-                    old_expanded,
-                    EXPANDED_ATTRIBUTES,
-                    &[],
-                );
+                carrier.attributes(&mut out, &scope, old_expanded, EXPANDED_ATTRIBUTES);
+                carrier.children(&mut out, &scope, old_expanded, &[]);
             }
-            carry(
-                &mut out,
-                child,
-                old,
-                old_root,
-                ROOT_ATTRIBUTES,
-                &["expanded"],
-            );
+            carrier.children(&mut out, &scope, old_root, &["expanded"]);
         }
-        carry(
-            &mut out,
-            element,
-            old,
-            old_browser,
-            BROWSER_ATTRIBUTES,
-            &["root"],
-        );
+        carrier.children(&mut out, &scope, old_browser, &["root"]);
     }
-    carry(
+    carrier.children(
         &mut out,
-        node,
-        old,
+        &[root, node],
         old_session,
-        SESSION_ATTRIBUTES,
         &["mainView", "subView", "FileBrowser"],
     );
-    carry(&mut out, root, old, old_root, &[], &["Session"]);
+    carrier.children(&mut out, &[root], old_root, &["Session"]);
     out
 }
 
 /// One `<File>` (`Parameters.cpp:4891-4938`), then what its old entry held that this build does
 /// not know: `<Mark>` and `<Fold>` content follows its line.
-fn write_file(out: &mut Tree, view: usize, entry: &FileEntry, old: &Tree, old_file: Option<usize>) {
-    let file = out.append_element(Some(view), "File");
+fn write_file(
+    out: &mut Tree,
+    carrier: &Carrier,
+    scope: &[usize],
+    entry: &FileEntry,
+    old_file: Option<usize>,
+) {
+    let old = carrier.old;
+    let file = out.append_element(scope.last().copied(), "File");
     let yes_no = |value: bool| if value { "yes" } else { "no" };
     let p = &entry.position;
     let m = &entry.map;
@@ -751,6 +865,9 @@ fn write_file(out: &mut Tree, view: usize, entry: &FileEntry, old: &Tree, old_fi
     for (name, value) in &attributes {
         out.set_attribute(file, name, value);
     }
+    let mut scope = scope.to_vec();
+    scope.push(file);
+    carrier.attributes(out, &scope, old_file, FILE_ATTRIBUTES);
     for (name, lines) in [("Mark", &entry.marks), ("Fold", &entry.folds)] {
         let mut pool = Pool::new(old_file.into_iter().flat_map(|f| {
             old.children_named(f, name).filter_map(|c| {
@@ -762,8 +879,12 @@ fn write_file(out: &mut Tree, view: usize, entry: &FileEntry, old: &Tree, old_fi
         for &line in lines {
             let child = out.append_element(Some(file), name);
             out.set_attribute(child, "line", &line.to_string());
-            carry(out, child, old, pool.take(&line), LINE_ATTRIBUTES, &[]);
+            let old_line = pool.take(&line);
+            scope.push(child);
+            carrier.attributes(out, &scope, old_line, LINE_ATTRIBUTES);
+            carrier.children(out, &scope, old_line, &[]);
+            scope.pop();
         }
     }
-    carry(out, file, old, old_file, FILE_ATTRIBUTES, &["Mark", "Fold"]);
+    carrier.children(out, &scope, old_file, &["Mark", "Fold"]);
 }
