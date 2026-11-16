@@ -6,8 +6,8 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 
 ## 0.4.0 — unreleased
 
-The first command wave (C1 of the full-coverage plan): 191 of Notepad++'s 480 menu commands are
-performed, up from 46; 74 run a Zed action whose behavior matches and 117 are Tessera code that
+The first command wave (C1 of the full-coverage plan): 198 of Notepad++'s 480 menu commands are
+performed, up from 46; 74 run a Zed action whose behavior matches and 124 are Tessera code that
 follows Notepad++'s source line by line. The rest stay visible and disabled, each assigned to its
 milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) and counted in
 [docs/spec/command-coverage.md](docs/spec/command-coverage.md).
@@ -15,7 +15,9 @@ milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) an
 ### Added
 
 - Edit: line operations (duplicate, split, join, move, remove duplicates, remove empty lines),
-  all of Notepad++'s line sorts, Increase and Decrease Line Indent, Blank Operations, every case
+  every line sort but Locale order (lexicographic with and without case, as integers, as decimals
+  with a comma or a dot, by length, reverse, random), with Notepad++'s "Sorting Error" when a
+  decimal key cannot be read, Increase and Decrease Line Indent, Blank Operations, every case
   conversion including Proper, Sentence and ranDOm case, Redact Selection, Insert Date Time,
   copying the file's path, name or folder, Multi-select All and Next, Paste HTML/RTF content.
 - Search: Select and Find Next/Previous and the bookmark line commands (cut, copy, paste,
@@ -29,6 +31,10 @@ milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) an
 - Whitespace is hidden until View › Show Symbol › Show Space and Tab, as Notepad++ starts.
 - Commands with several selections take them in the order they were made, as Scintilla does,
   and keep the main one.
+- A text command leaves the selections where Notepad++ leaves them: a whole-document sort or
+  Remove Duplicate Lines puts the caret at the start, Redact Selection before the mask, and Remove
+  Consecutive Duplicate Lines, EOL to Space and Trim Both and EOL to Space keep the caret or what
+  is left of the selection.
 - A window always holds a document, as in Notepad++ (VIEW-CLOSE-1): closing its last document
   opens a new untitled one, and its only tab, when clean and untitled, does not close. Zed's
   welcome page no longer appears, not even for a moment at launch or in a new window.
@@ -38,6 +44,10 @@ milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) an
 - Selections an indent makes overlap are merged (Zed cannot hold overlapping selections, which
   Scintilla keeps apart); typing through an input method loses the order selections were made.
 - Window › Sort By Content Length counts characters with line breaks as one byte until M1 lands.
+- Sort Lines In Locale Order stays disabled until M5; with several selections the sorts do nothing,
+  since Zed has no rectangular selection here.
+- Split Lines wraps at the width Zed lays the text out in, counting one column a character; it
+  does not break where Notepad++'s lexer styles change, so code can split elsewhere.
 
 ## 0.3.0 — 2026-11-16
 
