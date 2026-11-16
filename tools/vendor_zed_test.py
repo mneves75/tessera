@@ -66,10 +66,20 @@ class VendorZedTest(unittest.TestCase):
     def test_the_vendored_tree_matches(self):
         self.assertEqual(vendor_zed.differences(self.expected(), vendor_zed.TARGET), [])
 
+    def test_a_mode_flip_is_found(self):
+        copy = self.vendored_copy()
+        (copy / "src/text_diff.rs").chmod(0o755)
+        self.assertEqual(vendor_zed.differences(self.expected(), copy), ["mode src/text_diff.rs"])
+
     def test_an_extra_symlink_is_found(self):
         copy = self.vendored_copy()
         (copy / "src/link.rs").symlink_to("text_diff.rs")
         self.assertEqual(vendor_zed.differences(self.expected(), copy), ["extra src/link.rs"])
+
+    def test_an_empty_folder_is_found(self):
+        copy = self.vendored_copy()
+        (copy / "src/empty").mkdir()
+        self.assertEqual(vendor_zed.differences(self.expected(), copy), ["extra folder src/empty"])
 
     def test_a_modified_checkout_is_refused(self):
         clone = self.clone()
@@ -82,6 +92,26 @@ class VendorZedTest(unittest.TestCase):
         (clone / f"crates/{vendor_zed.CRATE}/src/untracked.rs").write_text("", encoding="utf-8")
         self.assertIn("local changes", self.refused(clone))
 
+    def test_the_committed_mode_is_vendored(self):
+        clone = self.clone()
+        os.chmod(clone / SOURCE_FILE, 0o755)
+        git("update-index", "--chmod=+x", SOURCE_FILE, cwd=clone)
+        git("commit", "--quiet", "-m", "exec bit", cwd=clone)
+        rev = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=clone, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        built = self.expected(clone, rev)
+        self.assertTrue(os.access(built / "src/text_diff.rs", os.X_OK), "the committed mode is kept")
+
+    def test_an_unexpected_upstream_symlink_is_refused(self):
+        clone = self.clone()
+        (clone / f"crates/{vendor_zed.CRATE}/src/link.rs").symlink_to("text_diff.rs")
+        git("add", "-A", cwd=clone)
+        git("commit", "--quiet", "-m", "symlink", cwd=clone)
+        rev = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=clone, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.assertIn("src/link.rs", self.refused(clone, rev))
 
 
 if __name__ == "__main__":

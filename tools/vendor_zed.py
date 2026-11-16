@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Rebuild vendor/zed/language from cargo's checkout of the pinned Zed revision (ADR 0016).
 
-The tree is upstream's crates/language byte for byte, without the LICENSE-GPL symlink (it points
-outside the crate), with vendor/zed/language.patch applied. Cargo.toml is the one generated file:
+The tree is upstream's crates/language byte for byte and mode for mode, without the symlinks named
+in OMITTED_SYMLINKS, with vendor/zed/language.patch applied; --check also fails on an extra
+symlink or empty folder. Cargo.toml is the one generated file:
 outside Zed's workspace no `workspace = true` key parses, so each one is written out from Zed's root
 Cargo.toml (a Zed crate becomes a git dependency at the pinned tag), and [lints] and
 [dev-dependencies], which only Zed's own workspace builds, are left out.
@@ -34,6 +35,11 @@ TARGET = ROOT / "vendor/zed" / CRATE
 PATCH = ROOT / "vendor/zed" / f"{CRATE}.patch"
 ZED_URL = "https://github.com/zed-industries/zed"
 DROPPED_SECTIONS = {"lints", "dev-dependencies"}
+FILE_MODES = {"100644": 0o644, "100755": 0o755}
+# Upstream symlinks left out of the vendored tree, each with its reason; any other one fails.
+OMITTED_SYMLINKS = {
+    "LICENSE-GPL": "points at Zed's root ../../LICENSE-GPL, outside the crate; Tessera is GPL-3 too",
+}
 
 
 def fail(message):
@@ -159,14 +165,23 @@ def build(into, zed_root, tag, rev):
     if changed:
         fail(f"cargo's checkout {zed_root} has local changes:\n{changed.decode(errors='replace')}")
     upstream_manifest = None
+    omitted = set()
     for mode, relative, content in upstream_entries(zed_root, rev):
         if mode == "120000":
+            if relative not in OMITTED_SYMLINKS:
+                fail(f"crates/{CRATE}/{relative} is a symlink; vendor it or name it in OMITTED_SYMLINKS")
+            omitted.add(relative)
             continue
+        if mode not in FILE_MODES:
+            fail(f"crates/{CRATE}/{relative} has mode {mode}")
         target = into / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
+        target.chmod(FILE_MODES[mode])
         if relative == "Cargo.toml":
             upstream_manifest = content.decode("utf-8")
+    if omitted != set(OMITTED_SYMLINKS):
+        fail(f"OMITTED_SYMLINKS names {sorted(set(OMITTED_SYMLINKS) - omitted)}, which {rev} lacks")
     if upstream_manifest is None:
         fail(f"crates/{CRATE}/Cargo.toml is missing at {rev}")
     zed_manifest = git_bytes(zed_root, "show", f"{rev}:Cargo.toml").decode("utf-8")
@@ -184,22 +199,34 @@ def build(into, zed_root, tag, rev):
         fail(f"{PATCH.name} does not apply to Zed {tag}:\n{applied.stderr}")
 
 
-def files(tree):
-    return sorted(
-        path.relative_to(tree).as_posix()
-        for path in tree.rglob("*")
-        if path.is_file() or path.is_symlink()
-    )
+def entries(tree):
+    """Every path under `tree` with its kind: file, executable, symlink or folder."""
+    found = {}
+    for path in tree.rglob("*"):
+        if path.is_symlink():
+            kind = "symlink"
+        elif path.is_dir():
+            kind = "folder"
+        else:
+            kind = "executable" if os.access(path, os.X_OK) else "file"
+        found[path.relative_to(tree).as_posix()] = kind
+    return found
 
 
 def differences(expected, actual):
     if not actual.is_dir():
         return [f"{actual} is missing"]
-    want, have = files(expected), files(actual)
-    found = [f"missing {name}" for name in sorted(set(want) - set(have))]
-    found += [f"extra {name}" for name in sorted(set(have) - set(want))]
+    want, have = entries(expected), entries(actual)
+
+    def label(name, kinds):
+        return f"folder {name}" if kinds[name] == "folder" else name
+
+    found = [f"missing {label(name, want)}" for name in sorted(set(want) - set(have))]
+    found += [f"extra {label(name, have)}" for name in sorted(set(have) - set(want))]
     for name in sorted(set(want) & set(have)):
-        if (actual / name).is_symlink() or not filecmp.cmp(expected / name, actual / name, shallow=False):
+        if want[name] != have[name]:
+            found.append(f"{'mode' if have[name] in ('file', 'executable') else 'differs'} {name}")
+        elif want[name] != "folder" and not filecmp.cmp(expected / name, actual / name, shallow=False):
             found.append(f"differs {name}")
     return found
 
