@@ -29,28 +29,40 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// One call through a door that carries document bytes.
 #[derive(Clone, Debug, PartialEq)]
-struct Call {
-    door: &'static str,
-    path: PathBuf,
-    bytes: Vec<u8>,
+pub(crate) struct Call {
+    pub(crate) door: &'static str,
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Tessera's file system (`TesseraFs` over `RealFs`) with every document door recorded.
-struct Recorder {
-    inner: Arc<dyn Fs>,
-    calls: Mutex<Vec<Call>>,
+pub(crate) struct Recorder {
+    pub(crate) inner: Arc<dyn Fs>,
+    pub(crate) calls: Mutex<Vec<Call>>,
+    /// Each save or write that returned: its call's index, and the file's bytes read right after
+    /// it succeeded (None when it was refused).
+    pub(crate) landed: Mutex<Vec<(usize, Option<Vec<u8>>)>>,
 }
 
 impl Recorder {
-    fn record(&self, door: &'static str, path: &Path, bytes: &[u8]) {
-        self.calls.lock().expect("calls").push(Call {
+    fn record(&self, door: &'static str, path: &Path, bytes: &[u8]) -> usize {
+        let mut calls = self.calls.lock().expect("calls");
+        calls.push(Call {
             door,
             path: path.to_path_buf(),
             bytes: bytes.to_vec(),
         });
+        calls.len() - 1
     }
 
-    fn calls(&self) -> Vec<Call> {
+    fn landed(&self, index: usize, path: &Path, result: &Result<()>) {
+        let disk = result
+            .is_ok()
+            .then(|| std::fs::read(path).unwrap_or_default());
+        self.landed.lock().expect("landed").push((index, disk));
+    }
+
+    pub(crate) fn calls(&self) -> Vec<Call> {
         self.calls.lock().expect("calls").clone()
     }
 }
@@ -62,15 +74,21 @@ impl Fs for Recorder {
         for chunk in text::chunks_with_line_ending(text, line_ending) {
             bytes.extend_from_slice(chunk.as_bytes());
         }
-        self.record("save", path, &bytes);
-        self.inner.save(path, text, line_ending).await
+        let index = self.record("save", path, &bytes);
+        let result = self.inner.save(path, text, line_ending).await;
+        self.landed(index, path, &result);
+        result
     }
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
-        self.record("write", path, content);
-        self.inner.write(path, content).await
+        let index = self.record("write", path, content);
+        let result = self.inner.write(path, content).await;
+        self.landed(index, path, &result);
+        result
     }
     async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
-        let bytes = self.inner.load_bytes(path).await?;
+        // Through the inner open door, which `TesseraFs` decodes at (the interleaving test).
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut self.inner.open_sync(path).await?, &mut bytes)?;
         self.record("open_sync", path, &bytes);
         Ok(Box::new(Cursor::new(bytes)))
     }
@@ -224,6 +242,7 @@ fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>)
     let recorder = Arc::new(Recorder {
         inner: raw,
         calls: Mutex::default(),
+        landed: Mutex::default(),
     });
     let app_state = Arc::new(AppState {
         fs: recorder.clone(),

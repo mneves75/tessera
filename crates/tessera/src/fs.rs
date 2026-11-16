@@ -438,7 +438,9 @@ pub(crate) mod gate {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .find(|(held, _)| held == path)
+            // The newest hold on a path takes the calls that arrive from now on; calls already
+            // at an older door stay there until it opens.
+            .rfind(|(held, _)| held == path)
             .map(|(_, shared)| shared.clone());
         let Some(shared) = shared else {
             return;

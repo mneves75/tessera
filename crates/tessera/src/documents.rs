@@ -1862,6 +1862,10 @@ impl StatusItemView for DocumentStatus {
 }
 
 #[cfg(test)]
+#[path = "interleave_tests.rs"]
+mod interleave_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1930,7 +1934,7 @@ mod tests {
     }
 
     /// A window on Tessera's own file system (`TesseraFs` over `RealFs`) and its project.
-    async fn window(
+    pub(super) async fn window(
         cx: &mut TestAppContext,
     ) -> (Arc<AppState>, WindowHandle<MultiWorkspace>, Entity<Project>) {
         let app_state = crate::tests::real_app_state(cx);
@@ -1946,7 +1950,7 @@ mod tests {
         (app_state, window, project)
     }
 
-    async fn open(
+    pub(super) async fn open(
         project: &Entity<Project>,
         path: &Path,
         cx: &mut TestAppContext,
@@ -1989,7 +1993,7 @@ mod tests {
         reloads
     }
 
-    fn registry(cx: &mut TestAppContext) -> Arc<Documents> {
+    pub(super) fn registry(cx: &mut TestAppContext) -> Arc<Documents> {
         cx.update(|cx| cx.global::<GlobalDocuments>().0.clone())
     }
 
@@ -2001,7 +2005,10 @@ mod tests {
         (folder, path)
     }
 
-    fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    pub(super) fn run_until(
+        cx: &mut TestAppContext,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
         for _ in 0..400 {
             cx.run_until_parked();
             if done(cx) {
@@ -2406,7 +2413,7 @@ mod tests {
     }
 
     /// Sends the Notepad++ menu command `name` as the menu bar does.
-    fn menu(
+    pub(super) fn menu(
         name: &str,
         window: WindowHandle<MultiWorkspace>,
         workspace: &Entity<Workspace>,
@@ -2426,7 +2433,10 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn eol_label(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Option<&'static str> {
+    pub(super) fn eol_label(
+        buffer: &Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> Option<&'static str> {
         registry(cx)
             .status(buffer.entity_id())
             .and_then(|status| status.eol)
@@ -2502,7 +2512,10 @@ mod tests {
         buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
     }
 
-    fn encoding_label(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Option<String> {
+    pub(super) fn encoding_label(
+        buffer: &Entity<Buffer>,
+        cx: &mut TestAppContext,
+    ) -> Option<String> {
         registry(cx)
             .status(buffer.entity_id())
             .and_then(|status| status.encoding)
