@@ -447,7 +447,9 @@ impl Document {
         let _user = self.user.map(|_| {
             if !self.user_built {
                 range.start = 0;
-                self.user_built = true;
+                // Only a non-empty range runs Lex (tl_colourise), which is when LexUser builds
+                // this key's entry (LexUser.cxx:1340).
+                self.user_built = range.end > 0;
             }
             USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner)
         });
@@ -645,6 +647,23 @@ mod tests {
             "# opens a comment"
         );
         assert_ne!(second.styles(2..3).expect("styles"), [2], "// does not");
+
+        // An empty range lexes nothing (tl_colourise), so it is not the first lex.
+        let key = second.user;
+        drop(second);
+        let mut third = Document::new("user", text).expect("lexer");
+        assert_eq!(third.user, key, "the key was reused again");
+        third
+            .set_property("userDefine.comments", "00//")
+            .expect("property");
+        third.colourise(0..0).expect("empty lex");
+        third.colourise(2..text.len()).expect("lex");
+        assert_eq!(
+            third.styles(2..4).expect("styles"),
+            [2, 2],
+            "// opens a comment"
+        );
+        assert_ne!(third.styles(7..8).expect("styles"), [2], "# does not");
     }
 
     const BASE: i32 = 0x400; // SC_FOLDLEVELBASE
