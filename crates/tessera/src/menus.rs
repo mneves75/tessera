@@ -1148,6 +1148,29 @@ mod tests {
         caret(8, cx);
         send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
         assert_eq!(selections(cx), [(1, 2), (7, 8)]);
+        // While one variant is started the other is disabled, but GPUI still sends a disabled
+        // item's action (gpui_macos platform.rs:1536-1559), so the handler refuses it.
+        caret(0, cx);
+        send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
+        caret(4, cx);
+        send("IDM_EDIT_BEGINENDSELECT", cx);
+        assert_eq!(
+            selections(cx),
+            [(4, 4)],
+            "the disabled variant selected nothing"
+        );
+        let state = workspace.read_with(cx, menu_state);
+        assert_eq!(
+            state.begin_select,
+            Some(true),
+            "and left the column start alone"
+        );
+        send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
+        assert_eq!(selections(cx), [(0, 1), (3, 4)]);
+        caret(1, cx);
+        send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
+        caret(8, cx);
+        send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
         send("IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING", cx);
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "    a\n\tb");
     }

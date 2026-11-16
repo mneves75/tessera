@@ -200,7 +200,13 @@ fn begin_or_end_select(
 ) -> Option<Change> {
     let key = editor.entity_id();
     let caret = doc.sels.get(doc.main)?.1;
-    let started = cx.default_global::<BeginSelect>().0.remove(&key);
+    let started = cx.default_global::<BeginSelect>().0.get(&key).copied();
+    // Notepad++ disables the other variant while one is started (NppCommands.cpp:929-932); GPUI
+    // still sends a disabled item's action, so that variant does nothing here.
+    if started.is_some_and(|(_, started_column)| started_column != column) {
+        return None;
+    }
+    cx.default_global::<BeginSelect>().0.remove(&key);
     let Some((begin, _)) = started else {
         cx.default_global::<BeginSelect>()
             .0
