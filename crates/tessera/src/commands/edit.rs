@@ -38,6 +38,12 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_TAB2SW",
     "IDM_EDIT_SW2TAB_ALL",
     "IDM_EDIT_SW2TAB_LEADING",
+    "IDM_EDIT_PROPERCASE_FORCE",
+    "IDM_EDIT_PROPERCASE_BLEND",
+    "IDM_EDIT_SENTENCECASE_FORCE",
+    "IDM_EDIT_SENTENCECASE_BLEND",
+    "IDM_EDIT_RANDOMCASE",
+    "IDM_EDIT_REDACT_SELECTION",
 ];
 
 pub(crate) fn run(
@@ -52,7 +58,12 @@ pub(crate) fn run(
     let Some(doc) = Doc::read(&editor, cx) else {
         return;
     };
-    if let Some(change) = text_change(name, &doc) {
+    let change = if name == "IDM_EDIT_REDACT_SELECTION" {
+        redact(&doc, window.modifiers().shift)
+    } else {
+        text_change(name, &doc)
+    };
+    if let Some(change) = change {
         apply(&editor, change, window, cx);
     }
 }
@@ -223,8 +234,168 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_TAB2SW" => convert_blanks(doc, Blanks::TabsToSpaces),
         "IDM_EDIT_SW2TAB_ALL" => convert_blanks(doc, Blanks::SpacesToTabs),
         "IDM_EDIT_SW2TAB_LEADING" => convert_blanks(doc, Blanks::LeadingSpacesToTabs),
+        "IDM_EDIT_PROPERCASE_FORCE" => convert_case(doc, Case::ProperForce),
+        "IDM_EDIT_PROPERCASE_BLEND" => convert_case(doc, Case::ProperBlend),
+        "IDM_EDIT_SENTENCECASE_FORCE" => convert_case(doc, Case::SentenceForce),
+        "IDM_EDIT_SENTENCECASE_BLEND" => convert_case(doc, Case::SentenceBlend),
+        "IDM_EDIT_RANDOMCASE" => convert_case(doc, Case::Random),
         _ => sort(name, doc),
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    ProperForce,
+    ProperBlend,
+    SentenceForce,
+    SentenceBlend,
+    Random,
+}
+
+/// `CharUpperW` and `CharLowerW` map one character to one; a character whose mapping is longer
+/// (ß) stays.
+fn one_char(mut mapped: impl Iterator<Item = char>, c: char) -> char {
+    match (mapped.next(), mapped.next()) {
+        (Some(single), None) => single,
+        _ => c,
+    }
+}
+
+fn upper(c: char) -> char {
+    one_char(c.to_uppercase(), c)
+}
+
+fn lower(c: char) -> char {
+    one_char(c.to_lowercase(), c)
+}
+
+/// `ScintillaEditView::changeCase` (ScintillaEditView.cpp:3726), the cases no Zed action has.
+fn change_case(text: &str, case: Case, mut coin: impl FnMut() -> bool) -> String {
+    let mut s: Vec<char> = text.chars().collect();
+    let n = s.len();
+    let force = matches!(case, Case::ProperForce | Case::SentenceForce);
+    match case {
+        Case::ProperForce | Case::ProperBlend => {
+            let quote = |c: char| matches!(c, '\'' | '\u{2019}' | '\u{2018}');
+            for i in 0..n {
+                if !s[i].is_alphabetic() {
+                    continue;
+                }
+                if i >= 2 && quote(s[i - 1]) && s[i - 2].is_alphanumeric() {
+                    if force {
+                        s[i] = lower(s[i]);
+                    }
+                } else if i < 1 || !s[i - 1].is_alphanumeric() {
+                    s[i] = upper(s[i]);
+                } else if force {
+                    s[i] = lower(s[i]);
+                }
+            }
+        }
+        Case::SentenceForce | Case::SentenceBlend => {
+            let (mut new_sentence, mut was_cr, mut was_lf) = (true, false, false);
+            for i in 0..n {
+                let c = s[i];
+                if c.is_alphabetic() {
+                    if new_sentence {
+                        s[i] = upper(c);
+                        new_sentence = false;
+                    } else if force {
+                        s[i] = lower(c);
+                    }
+                    was_cr = false;
+                    was_lf = false;
+                    // "i" alone is "I".
+                    if s[i] == 'i'
+                        && i >= 1
+                        && (s[i - 1].is_whitespace() || s[i - 1] == '(' || s[i - 1] == '"')
+                        && i + 1 < n
+                        && (s[i + 1].is_whitespace() || s[i + 1] == '\'')
+                    {
+                        s[i] = 'I';
+                    }
+                } else if matches!(c, '.' | '!' | '?') {
+                    new_sentence = !(i + 1 == n || s[i + 1].is_alphanumeric());
+                } else if c == '\r' {
+                    if was_cr {
+                        new_sentence = true;
+                    } else {
+                        was_cr = true;
+                    }
+                } else if c == '\n' {
+                    if was_lf {
+                        new_sentence = true;
+                    } else {
+                        was_lf = true;
+                    }
+                }
+            }
+        }
+        Case::Random => {
+            for c in s.iter_mut().filter(|c| c.is_alphabetic()) {
+                *c = if coin() { upper(*c) } else { lower(*c) };
+            }
+        }
+    }
+    s.into_iter().collect()
+}
+
+/// `ScintillaEditView::convertSelectedTextTo` (ScintillaEditView.cpp:3852): each selection
+/// converted and kept over its converted text; a caret converts nothing.
+fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
+    let mut bits = random_bits();
+    let mut edits = Vec::new();
+    for &(anchor, caret) in &doc.sels {
+        let (start, end) = (anchor.min(caret), anchor.max(caret));
+        if start < end {
+            let text = change_case(&doc.text[start..end], case, || bits() & 1 == 1);
+            edits.push((start..end, text));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let sels = doc
+        .sels
+        .iter()
+        .map(|&(anchor, caret)| {
+            let start = anchor.min(caret);
+            let new_start = map_pos(&edits, start);
+            let len = edits
+                .iter()
+                .find(|(range, _)| range.start == start && anchor != caret)
+                .map_or(0, |(_, text)| text.len());
+            if anchor <= caret {
+                (new_start, new_start + len)
+            } else {
+                (new_start + len, new_start)
+            }
+        })
+        .collect();
+    Some(Change {
+        edits,
+        sels: Some(sels),
+    })
+}
+
+/// IDM_EDIT_REDACT_SELECTION (NppCommands.cpp:711): every character of each selection but an EOL
+/// becomes █, or ● with Shift held.
+fn redact(doc: &Doc, bullet: bool) -> Option<Change> {
+    let mask = if bullet { '●' } else { '█' };
+    let edits: Vec<_> = doc
+        .sels
+        .iter()
+        .map(|&(anchor, caret)| anchor.min(caret)..anchor.max(caret))
+        .filter(|range| !range.is_empty())
+        .map(|range| {
+            let text = doc.text[range.clone()]
+                .chars()
+                .map(|c| if c == '\n' { c } else { mask })
+                .collect();
+            (range, text)
+        })
+        .collect();
+    (!edits.is_empty()).then_some(Change { edits, sels: None })
 }
 
 #[derive(Clone, Copy)]
@@ -528,17 +699,25 @@ fn sort(name: &str, doc: &Doc) -> Option<Change> {
 
 /// `RandomSorter` (Sorters.h:645) with a seed from the standard library's random hasher keys.
 fn shuffle(lines: &mut [&str]) {
+    let mut bits = random_bits();
+    for i in (1..lines.len()).rev() {
+        lines.swap(i, (bits() % (i as u64 + 1)) as usize);
+    }
+}
+
+/// Random numbers for shuffling and ranDOm CasE: xorshift64 seeded from the standard library's
+/// random hasher keys (no dependency is added for them).
+fn random_bits() -> impl FnMut() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut state = std::collections::hash_map::RandomState::new()
         .build_hasher()
         .finish()
         | 1;
-    for i in (1..lines.len()).rev() {
-        // xorshift64
+    move || {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        lines.swap(i, (state % (i as u64 + 1)) as usize);
+        state
     }
 }
 
@@ -1054,6 +1233,70 @@ mod tests {
         ("IDM_EDIT_SW2TAB_LEADING", "        aˇ  b", "\t\ta  b"),
         ("IDM_EDIT_SW2TAB_LEADING", "a       bˇ", "a       b"),
     ];
+
+    /// changeCase (ScintillaEditView.cpp:3726) on each selection, which stays over the result.
+    const CASE_CASES: &[(&str, &str, &str)] = &[
+        // A letter after a non-alphanumeric starts a word; after a quote that follows an
+        // alphanumeric it does not (it's). FORCE lowers the rest, BLEND keeps it.
+        (
+            "IDM_EDIT_PROPERCASE_FORCE",
+            "«hELLO wORLD it's x-rayˇ»",
+            "«Hello World It's X-Rayˇ»",
+        ),
+        (
+            "IDM_EDIT_PROPERCASE_BLEND",
+            "«hELLO wORLD it's x-rayˇ»",
+            "«HELLO WORLD It's X-Rayˇ»",
+        ),
+        ("IDM_EDIT_PROPERCASE_FORCE", "abˇc", "abˇc"),
+        // A sentence starts after . ! ? not followed by an alphanumeric; a lone i is I.
+        (
+            "IDM_EDIT_SENTENCECASE_FORCE",
+            "«hELLO. wORLD! i AM 3.5 x i amˇ»",
+            "«Hello. World! I am 3.5 x I amˇ»",
+        ),
+        (
+            "IDM_EDIT_SENTENCECASE_BLEND",
+            "«hELLO. wORLDˇ»",
+            "«HELLO. WORLDˇ»",
+        ),
+        // Redaction keeps EOLs; without Shift each character becomes █.
+        ("IDM_EDIT_REDACT_SELECTION", "«ab\ncˇ» d", "██\n█ d"),
+    ];
+
+    #[gpui::test]
+    async fn case_conversions_and_redaction_edit_as_notepad_plus_plus_does(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        check(CASE_CASES, cx).await;
+    }
+
+    /// With Shift held, Redact Selection masks with ● (NppCommands.cpp:716).
+    #[gpui::test]
+    async fn redaction_with_shift_uses_bullets(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "«abˇ» c", cx);
+        cx.simulate_modifiers_change(gpui::Modifiers::shift());
+        send("IDM_EDIT_REDACT_SELECTION", &workspace, cx);
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "●● c");
+        assert_eq!(undo(&editor, cx), "ab c");
+    }
+
+    /// ranDOm CasE changes only the case of letters, at random (ScintillaEditView.cpp:3834).
+    #[gpui::test]
+    async fn random_case_changes_only_case(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let before = "abcdefghijklmnopqrstuvwxyz, 1 2 3";
+        set_marked(&editor, &format!("«{before}ˇ»"), cx);
+        send("IDM_EDIT_RANDOMCASE", &workspace, cx);
+        let after = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_eq!(after.to_lowercase(), before);
+        assert!(after.chars().any(|c| c.is_uppercase()), "{after}");
+        assert_eq!(undo(&editor, cx), before);
+    }
 
     #[gpui::test]
     async fn blank_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
