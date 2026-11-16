@@ -5,6 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 mod case_fold;
+mod char_class;
 mod edit;
 mod file;
 mod help;

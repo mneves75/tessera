@@ -19,6 +19,8 @@ use language::Capability;
 use language::language_settings::LanguageSettings;
 use workspace::Workspace;
 
+use super::char_class::{Class, class as char_class};
+
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_INS_TAB",
@@ -593,21 +595,9 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
     }
 }
 
-/// Scintilla's character classes (`CharClassify`): blanks and EOLs, word characters
-/// (alphanumerics, `_` and every non-ASCII character), punctuation.
-fn char_class(c: char) -> u8 {
-    if c.is_whitespace() {
-        0
-    } else if c.is_alphanumeric() || c == '_' || !c.is_ascii() {
-        1
-    } else {
-        2
-    }
-}
-
 /// The word around `pos` (`Document::ExtendWordSelect` with only word characters).
 fn word_at(text: &str, pos: usize) -> (usize, usize) {
-    let is_word = |c: char| char_class(c) == 1;
+    let is_word = |c: char| char_class(c) == Class::Word;
     let start = text[..pos]
         .char_indices()
         .rev()
@@ -621,21 +611,18 @@ fn word_at(text: &str, pos: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// `Document::IsWordAt` (scintilla/src/Document.cxx): a class change at both ends.
+/// `Document::IsWordAt` (scintilla/src/Document.cxx:2282): `IsWordStartAt` and `IsWordEndAt`
+/// (:2248, :2265), each an edge from a word or punctuation character to another class, the
+/// document's ends counting as a space.
 fn is_word_at(text: &str, start: usize, end: usize) -> bool {
+    let edge = |inside: Class, outside: Class| {
+        inside != outside && matches!(inside, Class::Word | Class::Punctuation)
+    };
     let after = |pos: usize| text[pos..].chars().next().map(char_class);
     let before = |pos: usize| text[..pos].chars().next_back().map(char_class);
-    let word_start = match (after(start), before(start)) {
-        (Some(at), Some(prev)) => at != 0 && at != prev,
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
-    let word_end = match (before(end), after(end)) {
-        (Some(prev), Some(at)) => prev != 0 && at != prev,
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
-    word_start && word_end
+    let word_start = after(start).is_some_and(|at| edge(at, before(start).unwrap_or(Class::Space)));
+    let word_end = before(end).is_some_and(|prev| edge(prev, after(end).unwrap_or(Class::Space)));
+    start < end && word_start && word_end
 }
 
 /// `Document::FindText` for a plain string (scintilla/src/Document.cxx): the first match in
@@ -2430,6 +2417,19 @@ mod tests {
             "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
             "«kˇ» \u{212a}",
             "«kˇ» «\u{212a}ˇ»",
+        ),
+        // Word edges use Scintilla's classes (Document::WordCharacterClass, Document.cxx:2049):
+        // an em dash is punctuation, so `K` before it is a whole word; a combining mark is a
+        // word character, so `k` before one is not.
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«kˇ» K\u{2014}",
+            "«kˇ» «Kˇ»\u{2014}",
+        ),
+        (
+            "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+            "«kˇ» k\u{301}",
+            "«kˇ» k\u{301}",
         ),
         // Match Case compares the characters as they are.
         (
