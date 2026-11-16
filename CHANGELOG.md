@@ -4,6 +4,21 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## Unreleased
+
+### Fixed
+
+- A save held while its document was saved under a new name, or while another window converted
+  a twin of the file, could land in the other document's encoding; a Save As that never wrote
+  (cancelled, or into a folder Zed could not open) could block every later Save As onto that
+  file. Each save now carries its own document's text and format from the moment it starts
+  ([ADR 0018](docs/adr/0018-vendored-project-save-identity.md)).
+
+### Changed
+
+- Two documents may be saved under new names at the same time; the "Another document is still
+  being saved under a new name" refusal is gone.
+
 ## 0.3.0 — 2026-11-16
 
 Tessera is now a Rust app on Zed's editor and workspace crates (v1.28.1), with AI requests through

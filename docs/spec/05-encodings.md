@@ -249,46 +249,40 @@ and the unlock enumerates the editors again however the command ends, so a split
 - A new document is `new N`, N the lowest number no untitled tab uses
   (`FileManager::nextUntitledNewNumber`, `Buffer.cpp:1747-1790`), in the New Document format:
   UTF-8 without BOM and this system's EOL (`Parameters.h:496-503`). The status bar shows it.
-- Save As writes the document in its own format and keeps it: Tessera's path panel claims the
-  chosen path for the document being saved (`use_system_path_prompts` off; plan, "Save
-  identity"), so two open documents with the same text are never confused. After Save As the tab
-  and the title name the file, and the number is free again.
+- Every save is its buffer's own ([ADR 0018](../adr/0018-vendored-project-save-identity.md)):
+  Zed hands Tessera's writer the buffer it saves (`buffer_store.rs:389-455`), and the writer
+  encodes that buffer's text in its document's format, both taken in the turn Zed takes the
+  version it marks saved (`402-406`). Save As therefore writes the document in its own format and
+  keeps it, and two open documents with the same text are never confused, whatever order their
+  writes land in. A save held until after its buffer moved to another path still lands in the
+  format it took, and does not count as written for the document's new file. After Save As the
+  tab and the title name the file, and the number is free again.
 - Save As onto a file another tab has open is refused: an error, that tab shown, nothing saved
-  (`NppIO.cpp:2048-2088`). Zed would close the other tab unasked in the same pane, and leave both
-  claiming the path across panes (`pane.rs:2507-2510`).
+  (`NppIO.cpp:2048-2088`). The path panel (`use_system_path_prompts` off) checks the other tabs,
+  and the writer checks again when the save starts. Zed would close the other tab unasked in the
+  same pane, and leave both holding the path across panes (`pane.rs:2507-2510`). The error shows
+  the tab that has the file in whichever window holds it (`NppIO.cpp:2085`).
 - A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
   there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
-  only after safe_save has written it.
-- A Save As that ends without writing frees its path at once: a refused Save As write to the
-  path ends every claim on it. A document's own refused save ends none.
-- A save is never written in another document's format. While a document claims a path, its
-  buffer is UTF-16LE with a BOM to Zed, which writes it that way (`file_content.rs:127-133`); a
-  document's own saves carry a UTF-8 BOM. Tessera strips either tag before encoding in the
-  document's format, so a write says whether it is a Save As. Only one buffer carries the tag at
-  a time, so a tagged write names it: to its claim it is the Save As, to its own file an ordinary
-  save, anywhere else nobody's. A second document's Save As while one is written is not started
-  ("Another document is still being saved under a new name"), as Notepad++'s modal Save As allows
-  only one; the same document may start it again. The slot frees where the tag comes off, on the
-  main thread: after the file is adopted, after a refused Save As write, or when the buffer
-  closes. An own save goes only to the path's own documents. A Save As and the file's own
-  document therefore never take each other's bytes, whichever writes first. Residual: one
-  document running two Save As onto one path at once from two windows, the first refused after
-  another document claimed that path, could still match the second claim. Opening the file does not end a claim, because Zed may
-  still write it after the panel closed (`pane.rs:2491`), and neither does a reload. The tag is
-  put back after every buffer event: a reload re-detects the encoding (`buffer.rs:1747`), and
-  undo can restore an older one (`3473`). The document takes the path when Zed gives its buffer
-  the file (`FileHandleChanged`, `buffer_store.rs:443`), never from a write. Two documents of the
-  same kind that hold the saved text and would write it differently are refused (two windows'
-  Save As onto one path); when they would write the same bytes, both record them. The error
-  shows the tab that has the file in whichever window holds it (`NppIO.cpp:2085`).
+  only after safe_save has written it. Nothing is reserved before the save starts, so a Save As
+  that ends without writing (a cancelled panel, a folder Zed cannot open, a save dropped before
+  its write) leaves nothing behind. Two Save As may run at once.
+- The document takes the path when Zed gives its buffer the file (`FileHandleChanged`,
+  `buffer_store.rs:443`), never from a write.
+- A write through Zed's `Fs` that is not a document's save (a `.gitignore` line, a new file's
+  default content) is written as it is, unless it would land on an open document's file, which
+  is refused so that document's format is never lost.
 - Encoding commands run one at a time per document, as Notepad++'s do on its UI thread: a second
   one while the first reads again is ignored.
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
   `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
-  `ended_save_as_releases_its_path`,
-  `owner_and_save_as_never_take_each_others_bytes`, `save_as_tag_survives_reload_and_ends_with_the_file`,
-  `second_encoding_command_waits_for_the_first`, `one_save_as_at_a_time_names_its_writer`,
-  `save_as_onto_a_file_open_in_another_window_shows_it`.
+  `ended_save_as_releases_its_path`, `save_as_after_reload_ends_with_the_file`,
+  `fs_writes_raw_only_where_no_document_is_open`, `second_encoding_command_waits_for_the_first`,
+  `save_as_onto_a_file_open_in_another_window_shows_it`, `held_own_save_survives_save_as_and_a_twin_convert`,
+  `held_save_as_survives_second_save_as_and_a_twin_convert`, `save_as_that_never_writes_leaves_nothing`,
+  `owner_save_keeps_its_format_while_a_save_as_claims_its_file`,
+  `held_save_as_write_lands_in_its_own_format`, `second_save_as_orphans_a_held_write`,
+  `random_interleavings_keep_formats_and_text`, and the seam probe `hooked_save_matches_write_file`.
 
 ## Documented exceptions (M1)
 
