@@ -28,8 +28,8 @@ caught by ticket 1's probes, which stay as bump canaries.
 
 | Gap | Chosen | Strongest rejected |
 |---|---|---|
-| Detection bypass, NUL, binary | `open_sync` returns `EF BB BF` + the decoded UTF-8. `for_bom` (`file_content.rs:46`) skips the binary and UTF-16 gate (`worktree.rs:7284-7288`), the ESC bail (`7371`) and chardetng; reload passes the same gate (`buffer.rs:1711`). `has_bom` stays true, so saves arrive BOM-tagged through `fs.write` (`worktree.rs:1881`); a tagged write without a claim is refused. Two transient copies per save. NUL shows as a control picture (`invisibles.rs:51`). | Vendored `file_content` (1,072 lines): streaming saves, but saves lose the tag, so an unclaimed save cannot be refused. Fallback. |
-| CR-only, lone CR, mixed | EOL mode = first break (ENC-EOL-1). Breaks that differ from the majority ending are held as anchors. The registry keeps the last 8 text snapshots; a save matches its text to one or is refused, never guessed. CRLF added by Zed (`.editorconfig`, `buffer_store.rs:1924-1943`) is collapsed first. | `LineEnding::Mac` in vendored `text`: matched in 18 crates; text + language + worktree + project is 175,327 lines, with no per-line state gained. |
+| Detection bypass, NUL, binary | `open_sync` returns `EF BB BF` + the decoded UTF-8. `for_bom` (`file_content.rs:46`) skips the binary and UTF-16 gate (`worktree.rs:7284-7288`), the ESC bail (`7371`) and chardetng; reload passes the same gate (`buffer.rs:1711`). Saves no longer pass `Fs` (ADR 0018); the BOM matters only on the way in. Two transient copies per save. NUL shows as a control picture (`invisibles.rs:51`). | Vendored `file_content` (1,072 lines): streaming saves, but saves lose the tag, so an unclaimed save cannot be refused. Fallback. |
+| CR-only, lone CR, mixed | EOL mode = first break (ENC-EOL-1). Breaks that differ from the majority ending are held as anchors. A save encodes its buffer's text in the format the registry has for it when the save starts (ADR 0018); the registry keeps the last 8 snapshots for adoption and dirty state. CRLF added by Zed (`.editorconfig`, `buffer_store.rs:1924-1943`) is collapsed first. | `LineEnding::Mac` in vendored `text`: matched in 18 crates; text + language + worktree + project is 175,327 lines, with no per-line state gained. |
 | Code pages | Own tables. encoding_rs has no DOS pages, 28591 or 28599 (WHATWG folds them into 1252/1254), and writes unmappables as `&#N;` (`encoding_rs lib.rs:452`), not best fit plus default (ENC-CP-1). | encoding_rs where it overlaps: two engines, two behaviors. |
 | Save identity | Done the fallback way ([ADR 0018](../../adr/0018-vendored-project-save-identity.md), Codex m1f): vendored `project` with a `BufferWriter` global that `save_local_buffer` calls with the buffer in place of `write_file` (`buffer_store.rs:389-455`); Tessera's writer takes the text and format in the turn Zed takes the version (`402-406`). The Save As panel (`use_system_path_prompts` off; `workspace.rs:3439`, `3481`, `3528-3534`) only refuses a file another tab has open; the path is adopted on `FileHandleChanged`. Load still binds path to document (M2 ticket `docs/specs/m2-lifecycle/issues/01-read-side-save-identity.md`). | The earlier tags (UTF-8 BOM for own saves, UTF-16LE for a Save As claim) were removed: a held write could still be encoded from another document. |
 | Conversions dirty | Dirty is structural (`text.rs:2841-2856`); `set_line_ending`/`set_encoding` never dirty. A marker transaction replaces one non-break character with itself. EOL conversions follow undo and redo; encoding conversions forget the transaction and empty undo (ENC-MENU-1). ENC-EX-6: an empty or all-break document cannot be dirtied; explicit Save still writes (`pane.rs:2309`). | Vendored `language` (28,571 lines) with a flag in `is_dirty`. Fallback if ticket 1 fails. |
@@ -64,7 +64,7 @@ Rules that follow:
 and run beside ticket 1; tickets 5–9 wait for it.
 
 1. **Seam probes** (`crates/tessera/src/seams.rs`, kept as bump canaries); a failing probe selects
-   its fallback before ticket 5. `T -p tessera seams`: `bom_tagged_text_bypasses_detection` (NUL,
+   its fallback before ticket 5. `T -p tessera seams`: `bom_prefixed_text_bypasses_detection` (NUL,
    ESC, a PNG header; open and reload), `noop_replace_dirties_undo_cleans`,
    `path_prompts_reach_tessera`, `set_title_names_the_tab`.
 2. **Unicode modes and EOL model** (`crates/npp_core/src/doc.rs`, fixtures
@@ -77,8 +77,8 @@ and run beside ticket 1; tickets 5–9 wait for it.
    `e2_all_16_round_trip`, the ENC-EX-1 and ENC-EX-5 fixtures, `random_bytes_round_trip_without_panic`.
 5. **Wire load, save, reload, status bar** (`fs.rs`, new `documents.rs`, `main.rs`):
    `e2_fixtures_byte_exact_through_project`, `mixed_file_keeps_untouched_endings_after_edit`,
-   `save_racing_an_edit_matches_or_refuses`, `reload_keeps_code_page`,
-   `unclaimed_tagged_write_is_refused`, `image_bytes_are_not_transcoded`,
+   `save_racing_an_edit_writes_the_text_it_took`, `reload_keeps_code_page`,
+   `fs_writes_raw_only_where_no_document_is_open`, `image_bytes_are_not_transcoded`,
    `editorconfig_crlf_changes_no_byte`.
 6. **Save As and "new N"**: `save_as_keeps_format_between_identical_twins`,
    `untitled_reuses_lowest_free_number` (npp_core), `tab_shows_file_name_after_save_as`.
@@ -111,6 +111,11 @@ and run beside ticket 1; tickets 5–9 wait for it.
 - Save memory at 200 MB: measured in ticket 10; the `file_content` fallback only on evidence.
 
 ## Ticket 1 results (seam probes, df10a81)
+
+These are the results as found. The BOM and UTF-16LE tags and the Save As claim they describe
+were replaced by ADR 0018 (each save carries its buffer); the probes now named
+`bom_prefixed_text_bypasses_detection` and `path_prompts_reach_tessera` check only the way in and
+the panel, and `hooked_save_matches_write_file` checks the writer.
 
 - `bom_tagged_text_bypasses_detection`: confirmed. A BOM-led read opens NUL, ESC and a PNG-like
   prefix as UTF-8 text with `has_bom`; reload through `load_bytes` matches; the save reaches
@@ -164,4 +169,5 @@ menu to reload it (ENC-RELOAD-1).
   question refuse a lossy save instead of asking; `warnOnLossySave` is not built (M7).
 - Undo of an EOL conversion restores the EOL mode, where Notepad++ keeps the new one (ENC-EX-8).
 - Save As started from a pane that is not the active one (Save All, Close All with two views) is
-  untested; the claim reads the active item, so it can be refused instead of saved.
+  untested. Since ADR 0018 nothing is claimed at the panel: the save carries its buffer, so this
+  case is no longer a refusal risk, only an untested path.

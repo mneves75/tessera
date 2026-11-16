@@ -19,9 +19,10 @@ There is no Windows oracle, so SES and VIEW rows stay "unverified", as in M1.
 
 ## Findings that change the brief
 
-1. **Save As needs no Zed patch.** The approval moment is already Tessera's: M1's new-path callback in
-   `documents::register`, where `claim_save_as` runs. `Bindings::binding_for` (`fs.rs`) calls
-   `FileBinding::destination` only at write time.
+1. **Save As needs no further Zed patch.** The approval moment is already Tessera's: M1's
+   new-path callback in `documents::register` (since ADR 0018 it only refuses a file another tab
+   has open; the save itself carries its buffer through the vendored `project`).
+   `Bindings::binding_for` (`fs.rs`) calls `FileBinding::destination` only at write time.
 2. **The untitled listing needs no patch.** "untitled" comes from `workspace/src/pane.rs:1937-1951`,
    reached only through Zed's own questions.
 3. **The race fix is one line, but it is not enough.** An abandoned reload has already rebound the path
@@ -89,7 +90,7 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
 6. **Close and quit** (`lifecycle.rs`, `menus.rs`, `main.rs`; replaces
    `tessera_settings_keep_the_quit_prompt`): `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
    `quit_with_missing_payload_asks`, `quit_question_names_new_1`, `cancel_closes_nothing`,
-   `no_zed_prompt_on_save_save_all_close_or_quit`, `save_as_from_inactive_view_is_claimed`,
+   `no_zed_prompt_on_save_save_all_close_or_quit`, `save_as_from_inactive_view_saves_its_buffer`,
    `view_02_close_order`.
 7. **Save As bound at approval**, beside 4–6 (`fs.rs`, `documents.rs`):
    `file_swapped_after_approval_is_refused`, `file_deleted_after_approval_is_refused`,

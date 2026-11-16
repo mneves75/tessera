@@ -322,8 +322,10 @@ and the unlock enumerates the editors again however the command ends, so a split
   character may carry it, and a document of line breaks only has none, so its format changes
   without dirtying it.
   Zed marks saved the version it took when Save started (`buffer_store.rs:402-406`, `453`) and
-  marks a reload clean when the text matches (`buffer.rs:1756`). The registry records the version
-  whose format reached disk (saves are written one at a time, so its last write is the file) and
+  marks a reload clean when the text matches (`buffer.rs:1756`). A save writes the format the
+  document had in that same turn (ADR 0018), so a conversion made while the save waits is not on
+  disk and leaves the document unsaved. The registry records the version whose format reached
+  disk (saves are written one at a time, so its last write is the file) and
   makes that Zed's saved version after each save and each reload of its own bytes: a document is
   clean exactly when it is structurally what is on disk, whatever characters a conversion
   replaced. Tests: `save_racing_a_conversion_keeps_clean_true`,
