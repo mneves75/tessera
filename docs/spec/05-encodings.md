@@ -160,7 +160,11 @@ setuid, setgid and sticky bits.
 and lose the changes made in Notepad++?" (`fileReload`, `NppIO.cpp:2426–2431`; `doReload`,
 `588–600`); No aborts. The reload starts from the buffer's own code page (`Buffer.cpp:1095`), so a
 chosen code page survives; uchardet runs only when the buffer has none. Afterwards the buffer is
-clean and in sync with the disk.
+clean and in sync with the disk, and undo is empty: every load from disk, a watcher's reload
+included, clears it (`loadFileData`, `Buffer.cpp:2118`, `2217–2219`). Tessera forgets Zed's undo
+history after every reload it takes that is not its own save read back, and the text read becomes
+the base a later conversion marker sits on (ENC-EX-8). Tests:
+`convert_after_discarding_reload_is_unsaved`, `convert_after_reload_and_typing_is_unsaved`.
 
 Fixtures compare **bytes on disk** with the reference build for every UniMode and code page.
 

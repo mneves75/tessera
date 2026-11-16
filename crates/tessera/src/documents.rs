@@ -612,10 +612,10 @@ impl Documents {
         let written = previous.and_then(|document| document.written.clone());
         // A reload never ends the document's own Save As: Zed may yet write it (`pane.rs:2491`).
         let save_as = previous.and_then(|document| document.save_as.clone());
-        let base = match previous {
-            Some(document) => document.base,
-            None => (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
-        };
+        // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
+        // text read is the new base: no undo can remove it, and a conversion marker placed on it
+        // is never lost to the reload's own edit.
+        let base = (!snapshot.is_empty()).then(|| snapshot.anchor_after(0));
         let read_only = read.read_only;
         let capability = match (&read_only, was_read_only) {
             (Some(_), _) => Some(Capability::Read),
@@ -641,6 +641,7 @@ impl Documents {
             },
         );
         drop(state);
+        forget_history(buffer, cx);
         if let Some(capability) = capability {
             buffer.update(cx, |buffer, cx| buffer.set_capability(capability, cx));
         }
