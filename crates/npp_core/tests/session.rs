@@ -307,6 +307,43 @@ fn unknown_xml_survives() {
     assert!(!written(&plain).contains("note="));
 }
 
+/// Two tabs of one file name each keep their own unknown content: it follows the element an
+/// entry was read from, not the name (SES-WRITE-2).
+#[test]
+fn unknown_xml_follows_its_entry_not_its_name() {
+    let two = session_xml(&[
+        ("a", " meta=\"A\"", "<OfA />"),
+        ("a", " meta=\"B\"", "<OfB />"),
+    ]);
+    // The first is closed: the survivor keeps B.
+    let mut file = parse(&two);
+    file.session.main_view.files.remove(0);
+    let text = written(&file);
+    assert!(
+        text.contains(r#"meta="B""#) && text.contains("<OfB />"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(r#"meta="A""#) && !text.contains("<OfA />"),
+        "{text}"
+    );
+
+    // The two swap places: each keeps its own.
+    let mut file = parse(&two);
+    file.session.main_view.files.swap(0, 1);
+    let text = written(&file);
+    let b = text.find(r#"meta="B""#).expect("B kept");
+    let a = text.find(r#"meta="A""#).expect("A kept");
+    assert!(b < a, "{text}");
+    assert!(text.find("<OfB />").expect("OfB") < text.find("<OfA />").expect("OfA"));
+
+    // A new tab of the same name carries nothing.
+    let mut file = parse(&two);
+    file.session.main_view.files = vec![FileEntry::new("a")];
+    let text = written(&file);
+    assert!(!text.contains("meta=") && !text.contains("<Of"), "{text}");
+}
+
 /// SES-04 and SES-READ-1: a `session.xml` that does not parse is answered from its corruption
 /// backup (`Parameters.cpp:1836-1883`).
 #[test]

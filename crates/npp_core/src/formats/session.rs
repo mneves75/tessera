@@ -11,6 +11,7 @@
 //! [`before_write`] decide them from the bytes on disk (SES-READ-1, SES-EX-2).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::FormatError;
@@ -74,7 +75,33 @@ pub struct FileEntry {
     pub marks: Vec<u64>,
     /// Folded header lines (`<Fold line>`).
     pub folds: Vec<u64>,
+    /// The `<File>` this entry was read from; the writer carries its unknown content.
+    /// [`Origin::NONE`] for a new tab. A caller that rebuilds the session passes it through.
+    pub origin: Origin,
 }
+
+/// The element of a [`SessionFile`]'s source an entry was read from, or none. It is valid only
+/// for that file (or a clone of it); the writer ignores one from another file. Origins compare
+/// equal: they say where an entry came from, not what it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Origin(Option<(u64, usize)>);
+
+impl Origin {
+    /// Read from no file: a new tab or root.
+    pub const NONE: Self = Self(None);
+}
+
+impl PartialEq for Origin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Origin {}
+
+/// Tells one parsed file from another, so an [`Origin`] never names an element of a different
+/// file.
+static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(1);
 
 impl FileEntry {
     /// An entry with `sessionFileInfo`'s defaults (`Parameters.h:134-148`).
@@ -95,6 +122,7 @@ impl FileEntry {
             map: MapPosition::default(),
             marks: Vec::new(),
             folds: Vec::new(),
+            origin: Origin::NONE,
         }
     }
 }
@@ -236,6 +264,8 @@ impl FileTime {
 pub struct SessionFile {
     pub session: Session,
     tree: Option<Tree>,
+    /// What an [`Origin`] names its file by; 0 for a session with no file.
+    id: u64,
 }
 
 impl From<Session> for SessionFile {
@@ -244,6 +274,7 @@ impl From<Session> for SessionFile {
         Self {
             session,
             tree: None,
+            id: 0,
         }
     }
 }
@@ -253,17 +284,19 @@ impl SessionFile {
     /// its `<Session>` is refused, as upstream returns false (`Parameters.cpp:3421-3427`).
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let tree = Tree::parse(bytes)?;
-        let session = read(&tree)?;
+        let id = NEXT_FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let session = read(&tree, id)?;
         Ok(Self {
             session,
             tree: Some(tree),
+            id,
         })
     }
 
     /// `writeSession`'s document (`Parameters.cpp:4863-4959`) saved by pugixml (`NppXml.h:47-48`),
     /// with the unknown attributes and elements of the file it was read from (SES-WRITE-2).
     pub fn to_bytes(&self) -> Vec<u8> {
-        write(&self.session, self.tree.as_ref()).to_bytes()
+        write(&self.session, self.tree.as_ref(), self.id).to_bytes()
     }
 }
 
@@ -370,7 +403,7 @@ fn lines(tree: &Tree, file: usize, name: &str) -> Vec<u64> {
 
 /// `getSessionFromXmlTree` (`Parameters.cpp:3416-3755`), without the network-path questions
 /// (SES-READ-1) and without the payload path's confinement, which the payload loader applies.
-fn read(tree: &Tree) -> Result<Session, FormatError> {
+fn read(tree: &Tree, id: u64) -> Result<Session, FormatError> {
     let root = tree
         .root_element("NotepadPlus")
         .ok_or(FormatError::WrongRoot)?;
@@ -438,6 +471,7 @@ fn read(tree: &Tree) -> Result<Session, FormatError> {
                 },
                 marks: lines(tree, file, "Mark"),
                 folds: lines(tree, file, "Fold"),
+                origin: Origin(Some((id, file))),
             });
         }
     }
@@ -561,7 +595,7 @@ impl<K: std::hash::Hash + Eq> Pool<K> {
 
 /// `writeSession`'s document for `session`, carrying over what `previous` holds that this build
 /// does not know (SES-WRITE-2).
-fn write(session: &Session, previous: Option<&Tree>) -> Tree {
+fn write(session: &Session, previous: Option<&Tree>, id: u64) -> Tree {
     let empty = Tree::with_declaration();
     let old = previous.unwrap_or(&empty);
     let old_root = old.root_element("NotepadPlus");
@@ -569,31 +603,15 @@ fn write(session: &Session, previous: Option<&Tree>) -> Tree {
     let old_views = ["mainView", "subView"]
         .map(|name| old_session.and_then(|s| old.first_child_named(s, name)));
 
-    // Each new entry takes the old entry of its file name in its own view, or else the one entry
-    // of that name left in the other view (a tab moved across). Never by position.
-    let mut pools = old_views.map(|view| {
-        Pool::new(view.into_iter().flat_map(|v| {
-            old.children_named(v, "File")
-                .filter_map(|f| old.attribute(f, "filename").map(|name| (name, f)))
-        }))
-    });
+    // An entry carries the content of the element it was read from, wherever it now is.
+    let origin = |origin: Origin, name: &str| {
+        origin
+            .0
+            .filter(|&(file, _)| file == id && id != 0)
+            .map(|(_, element)| element)
+            .filter(|&e| old.element_name(e) == Some(name))
+    };
     let views = [&session.main_view, &session.sub_view];
-    let mut matched: [Vec<Option<usize>>; 2] =
-        views.map(|view| view.files.iter().map(|_| None).collect());
-    for k in 0..2 {
-        for (n, entry) in views[k].files.iter().enumerate() {
-            matched[k][n] = pools[k].take(&entry.file_name.as_str());
-        }
-    }
-    for k in 0..2 {
-        for (n, entry) in views[k].files.iter().enumerate() {
-            let other = &mut pools[1 - k];
-            let key = entry.file_name.as_str();
-            if matched[k][n].is_none() && other.0.get(&key).is_some_and(|q| q.len() == 1) {
-                matched[k][n] = other.take(&key);
-            }
-        }
-    }
 
     let mut out = Tree::with_declaration();
     let root = out.append_element(None, "NotepadPlus");
@@ -603,8 +621,8 @@ fn write(session: &Session, previous: Option<&Tree>) -> Tree {
         let name = ["mainView", "subView"][k];
         let view = out.append_element(Some(node), name);
         out.set_attribute(view, "activeIndex", &views[k].active_index.to_string());
-        for (n, entry) in views[k].files.iter().enumerate() {
-            write_file(&mut out, view, entry, old, matched[k][n]);
+        for entry in &views[k].files {
+            write_file(&mut out, view, entry, old, origin(entry.origin, "File"));
         }
         carry(
             &mut out,

@@ -158,8 +158,11 @@ next rewrite's unknown XML.
   over from the file the session was read from every attribute the writer does not write
   (appended after the known ones, in file order) and every child element of a name it does not
   write at that place (appended after the known children). A `<File>` takes the content of the
-  old entry with the same `filename` in the same view, or else of the only one left with that
-  name in the other view; `<Mark>` and `<Fold>` take the content of the old one with the same
+  element its entry was read from (`FileEntry::origin`, set by the reader), in whichever view it
+  now is; an entry with no origin (a new tab) takes none, even when an old one has its name.
+  Callers that rebuild the session from the workspace pass each entry's origin through, and copy
+  `lang`, `marks`, `folds`, `tab_colour` and `map` from the entry it came from until Tessera
+  restores them (plan open question 5); `<Mark>` and `<Fold>` take the content of the old one with the same
   line; `<root>` and `<expanded>` match by folder and path. Each old element is used once, and
   nothing is matched by position. Comments and text directly inside known elements are not
   kept, as upstream's new document keeps none. The File Browser is written when the model has
