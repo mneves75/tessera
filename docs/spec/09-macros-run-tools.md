@@ -57,7 +57,9 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
 - Tessera records from the editors of the panes only (plan, Decisions › Editor steps); text typed in
   any other field never becomes a step. Test `search_bar_typing_not_recorded`.
 - Tessera's three sources (`crates/tessera/src/commands/macros.rs`):
-  - the funnel, for menu commands and every Notepad++ key (type 2);
+  - the funnel, for menu commands and every Notepad++ key (type 2). A Zed-performed command acts
+    on the focused field, so it is recorded only when that is the pane editor (test
+    `search_bar_commands_not_recorded`);
   - the keystroke observer, for the base layer's editor keys. Each records the Scintilla message
     that does the same thing; Zed's Home becomes `SCI_VCHOMEWRAP`, and Enter records its line ending
     one character at a time, so the EOL rule makes it one `SCI_NEWLINE`;
@@ -98,11 +100,15 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
 
 - Playback is greyed while recording or with no macro (`Notepad_plus.cpp:2842`). Test
   `playback_does_nothing_while_recording`.
-- Tessera maps the messages its recordings need (`commands/macros.rs`, `editor_action`), and
-  refuses any other by name (test `unmapped_step_refuses_macro`):
-  - exact: `NEWLINE`, `DELETEBACK`, `CLEAR`, `CUT`, `COPY`, `COPYALLOWLINE`, `PASTE`, `LINEDELETE`,
-    `SELECTALL`, `HOME`, `LINEEND`, `DOCUMENTSTART`, `DOCUMENTEND`, and type-2 commands, which go
-    through the funnel. Save and Close are awaited.
+- Tessera maps the rows below (`commands/macros.rs`, `editor_action`) and refuses any other by
+  name (test `unmapped_step_refuses_macro`):
+  - exact, each checked against Scintilla (`exact_rows_match_scintilla`): `NEWLINE`, `DELETEBACK`,
+    `CLEAR`, `CUT`, `COPY`, `COPYALLOWLINE`, `PASTE`, `LINEDELETE`, `DELLINELEFT`, `DELLINERIGHT`,
+    `MOVESELECTEDLINESUP/DOWN`, `HOME`, `LINEEND`, `DOCUMENTSTART`, `DOCUMENTEND`;
+  - type-2 commands. A Zed-performed one runs its action at once, before the next step, as
+    Notepad++'s `SendMessage` does (`shortcut.cpp:1062-1065`; test
+    `a_command_step_runs_before_the_next`); the funnel would dispatch it later. The others go
+    through the funnel, and Save and Close are awaited.
   - approx, each with a fixture beside Notepad++'s expected result:
     - `CHARLEFT`, `CHARRIGHT` and their `EXTEND`s follow `Editor::SelectionMove`
       (`scintilla/src/Editor.cxx:3708-3751`). The difference: Zed steps over a grapheme cluster
@@ -111,6 +117,19 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
     - `SCI_REPLACESEL` plays as typed input, as Notepad++ follows a text step with `SCN_CHARADDED`
       (`shortcut.cpp:1092-1106`). The difference: Zed's bracket rule wraps a selection in the pair,
       so "(" over "x" gives "(x)" where Scintilla gives "(" (`typed_text_matches_replacesel`).
+    - `SCI_SELECTALL` selects everything. The difference: Zed leaves the caret at the end, where
+      Scintilla leaves it at 0 (`scintilla/src/Editor.cxx:2449-2451`, 679), so a following move
+      or extend starts from the other end (`exact_rows_match_scintilla`).
+- **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
+  22 have no mapping yet, because each is approx and waits for its fixture:
+  - Up and Down;
+  - Home and End as Zed binds them (`VCHOMEWRAP`, `LINEENDWRAP`) and `VCHOME`;
+  - word and page moves, with their `EXTEND`s;
+  - word deletions;
+  - Tab, Backtab and Cancel.
+
+  A recording holding one is refused whole. The list is pinned by
+  `unplayable_recorded_messages_are_listed`.
 - A refused macro shows a prompt that names the step and the reason; no step runs.
 - A recording played back on its starting text gives the recorded result
   (`playback_replays_the_recording`).

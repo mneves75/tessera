@@ -64,8 +64,9 @@ pub(crate) fn run(
 
 /// The Zed action that plays a macroable message, for the rows Tessera maps. An approx row is
 /// mapped only with a fixture test that pins its difference (MACRO-STEP-1): CHARLEFT/RIGHT and
-/// their EXTENDs (`char_moves_match_scintilla`), and SCI_REPLACESEL
-/// (`typed_text_matches_replacesel`). Every other row refuses the macro until it is mapped.
+/// their EXTENDs (`char_moves_match_scintilla`), SCI_REPLACESEL (`typed_text_matches_replacesel`)
+/// and SCI_SELECTALL (`exact_rows_match_scintilla`). Every other row refuses the macro until it is
+/// mapped (`unplayable_recorded_messages_are_listed`).
 fn editor_action(name: &str) -> Option<Box<dyn Action>> {
     use editor::actions as a;
     Some(match name {
@@ -80,6 +81,10 @@ fn editor_action(name: &str) -> Option<Box<dyn Action>> {
         "SCI_COPY" | "SCI_COPYALLOWLINE" => Box::new(a::Copy),
         "SCI_PASTE" => Box::new(a::Paste),
         "SCI_LINEDELETE" => Box::new(a::DeleteLine),
+        "SCI_DELLINELEFT" => Box::new(a::DeleteToBeginningOfLine::default()),
+        "SCI_DELLINERIGHT" => Box::new(a::DeleteToEndOfLine),
+        "SCI_MOVESELECTEDLINESUP" => Box::new(a::MoveLineUp),
+        "SCI_MOVESELECTEDLINESDOWN" => Box::new(a::MoveLineDown),
         "SCI_SELECTALL" => Box::new(a::SelectAll),
         "SCI_HOME" => Box::new(a::MoveToBeginningOfLine {
             stop_at_soft_wraps: false,
@@ -130,7 +135,15 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
             Step::Command(value) => match command_id(*value) {
                 Some(id) if id.name == "IDM_FILE_SAVE" => Play::Save,
                 Some(id) if id.name == "IDM_FILE_CLOSE" => Play::Close,
-                Some(id) => Play::Workspace(Box::new(crate::menus::NppCommand { id })),
+                // A Zed-performed command runs its action here, at once: through the funnel it
+                // would be dispatched after the steps that follow it.
+                Some(id) => match crate::menus::zed_action(id.name) {
+                    Some((action, _)) if action.name().starts_with("editor::") => {
+                        Play::Editor(action)
+                    }
+                    Some((action, _)) => Play::Workspace(action),
+                    None => Play::Workspace(Box::new(crate::menus::NppCommand { id })),
+                },
                 None => return Err(format!("command {value} is not a Notepad++ command")),
             },
             Step::Message { message, .. } | Step::Text { message, .. } => {
@@ -215,13 +228,20 @@ fn windows_eol(editor: &Entity<Editor>, cx: &App) -> bool {
 
 /// Before the funnel performs `id`: Cut, Copy, Paste and Move Line Up/Down record the Scintilla
 /// messages they send when the editor has focus, since Notepad++ records them instead of the
-/// command (`npp_core::macros::command_messages`).
-pub(crate) fn before_command(id: CommandId, workspace: &Workspace, window: &Window, cx: &mut App) {
+/// command (`npp_core::macros::command_messages`). Returns whether the command itself may be
+/// recorded after it runs: a Zed-performed one acts on the focused field, so it is recorded only
+/// when that is the pane editor (Select All in the search bar selects the query).
+pub(crate) fn before_command(
+    id: CommandId,
+    workspace: &Workspace,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
     if !recording(cx) {
-        return;
+        return false;
     }
     let Some(editor) = focused_pane_editor(workspace, window, cx) else {
-        return;
+        return crate::menus::zed_action(id.name).is_none();
     };
     let has_selection = editor.update(cx, |editor, cx| {
         let snapshot = editor.display_snapshot(cx);
@@ -233,6 +253,7 @@ pub(crate) fn before_command(id: CommandId, workspace: &Workspace, window: &Wind
     });
     let steps = npp_core::macros::command_messages(id.name, has_selection);
     record(cx, |recorded| recorded.extend(steps));
+    true
 }
 
 /// After the funnel performed `id`: a recordable command becomes a type-2 step
@@ -653,8 +674,10 @@ mod tests {
     /// The approx rows CHARLEFT, CHARRIGHT and their EXTENDs, against Scintilla's
     /// `Editor::SelectionMove` (`S/Editor.cxx:3708-3751`): with a selection, CharLeft goes to its
     /// start and CharRight to its end; an empty one moves one character; an EXTEND moves the caret
-    /// and keeps the anchor. The difference: Zed moves over a grapheme cluster, Scintilla over one
-    /// character, so after "e" + U+0301 Notepad++'s caret stops between the two (byte 1).
+    /// and keeps the anchor. The difference: Zed moves over a grapheme cluster, Scintilla one byte
+    /// and then out of a UTF-8 trail byte only (`S/Editor.cxx:3645-3652`, 917-919;
+    /// `S/Document.cxx:833-862`), so after "e" + U+0301 Notepad++'s caret stops between the two
+    /// (byte 1).
     #[gpui::test]
     async fn char_moves_match_scintilla(cx: &mut TestAppContext) {
         let (window, _workspace, editor) = window("abc", cx).await;
@@ -799,5 +822,152 @@ mod tests {
         perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
         cx.run_until_parked();
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "one");
+    }
+
+    /// A type-2 command takes effect before the next step, as Notepad++'s SendMessage does
+    /// (`shortcut.cpp:1062-1065`): Select All then "x" leaves "x".
+    #[gpui::test]
+    async fn a_command_step_runs_before_the_next(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        play(
+            vec![
+                Step::Command(command("IDM_EDIT_SELECTALL").value),
+                typed("x"),
+            ],
+            cx,
+        );
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "x");
+    }
+
+    /// Select All's key in the search bar selects the query, not the document, and records
+    /// nothing: Notepad++ records its commands from the editor only.
+    #[gpui::test]
+    async fn search_bar_commands_not_recorded(cx: &mut TestAppContext) {
+        let (window, _workspace, _editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        cx.dispatch_action(zed_actions::buffer_search::Deploy::find());
+        cx.run_until_parked();
+        cx.simulate_input("on");
+        cx.simulate_keystrokes(&key("IDM_EDIT_SELECTALL"));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| recorded(cx)), []);
+    }
+
+    /// The exact rows against Scintilla: HOME and LINEEND go to the line's start and end, the
+    /// DOCUMENT moves to the text's, LINEDELETE removes the line with its EOL, CLEAR the
+    /// character after the caret, and COPY then PASTE inserts the copied text.
+    #[gpui::test]
+    async fn exact_rows_match_scintilla(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("ab\ncd", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (message, before, notepad) in [
+            ("SCI_HOME", (4, 4), (3, 3)),
+            ("SCI_LINEEND", (3, 3), (5, 5)),
+            ("SCI_DOCUMENTSTART", (4, 4), (0, 0)),
+            ("SCI_DOCUMENTEND", (1, 1), (5, 5)),
+        ] {
+            select(&editor, before.0, before.1, cx);
+            play(vec![sci(message)], cx);
+            assert_eq!(selection(&editor, cx), notepad, "{message} from {before:?}");
+        }
+        let text = |cx: &mut VisualTestContext| editor.read_with(cx, |e, cx| e.text(cx));
+        let reset = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text("ab\ncd", window, cx)
+            })
+        };
+        select(&editor, 1, 1, cx);
+        play(vec![sci("SCI_LINEDELETE")], cx);
+        assert_eq!(text(cx), "cd");
+        reset(cx);
+        select(&editor, 0, 0, cx);
+        play(vec![sci("SCI_CLEAR")], cx);
+        assert_eq!(text(cx), "b\ncd");
+        reset(cx);
+        select(&editor, 0, 2, cx);
+        play(
+            vec![sci("SCI_COPY"), sci("SCI_DOCUMENTEND"), sci("SCI_PASTE")],
+            cx,
+        );
+        assert_eq!(text(cx), "ab\ncdab");
+        // DelLineLeft and DelLineRight delete from the line's start to the caret and from the
+        // caret to its end (`S/Editor.cxx:3897-3904`); MoveSelectedLines moves the caret's line
+        // (`S/Editor.cxx:1044`).
+        reset(cx);
+        select(&editor, 4, 4, cx);
+        play(vec![sci("SCI_DELLINELEFT")], cx);
+        assert_eq!(text(cx), "ab\nd");
+        reset(cx);
+        select(&editor, 1, 1, cx);
+        play(vec![sci("SCI_DELLINERIGHT")], cx);
+        assert_eq!(text(cx), "a\ncd");
+        reset(cx);
+        select(&editor, 1, 1, cx);
+        play(vec![sci("SCI_MOVESELECTEDLINESDOWN")], cx);
+        assert_eq!(text(cx), "cd\nab");
+        play(vec![sci("SCI_MOVESELECTEDLINESUP")], cx);
+        assert_eq!(text(cx), "ab\ncd");
+        // The approx row SCI_SELECTALL: Scintilla selects everything with the caret at 0 and the
+        // anchor at the end (`S/Editor.cxx:2449-2451`, 679). The difference: Zed leaves the caret
+        // at the end, so a following move or extend starts from the other end.
+        play(vec![sci("SCI_SELECTALL")], cx);
+        let (notepad, tessera) = ((5, 0), selection(&editor, cx));
+        assert_eq!(tessera, (0, 5), "Zed's caret is at the end");
+        assert_ne!(tessera, notepad);
+    }
+
+    /// The messages a Tessera recording can hold that playback refuses: the observer's base-layer
+    /// keys left unmapped until each has its fixture (MACRO-STEP-1). A recording holding one is
+    /// refused whole.
+    #[gpui::test]
+    async fn unplayable_recorded_messages_are_listed(cx: &mut TestAppContext) {
+        let _ = window("", cx).await;
+        let names = cx.update(|cx| {
+            let bindings = cx.key_bindings();
+            let bindings = bindings.borrow();
+            let mut names: Vec<&'static str> = bindings
+                .bindings()
+                .filter_map(|binding| super::scintilla_message(binding.action()))
+                .collect();
+            names.extend(["SCI_NEWLINE", "SCI_CUT", "SCI_COPY", "SCI_COPYALLOWLINE"]);
+            names.extend(["SCI_LINEDELETE", "SCI_PASTE"]);
+            names.extend(["SCI_MOVESELECTEDLINESUP", "SCI_MOVESELECTEDLINESDOWN"]);
+            names.sort_unstable();
+            names.dedup();
+            names
+        });
+        let refused: Vec<_> = names
+            .into_iter()
+            .filter(|name| super::playable(&[sci(name)]).is_err())
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                "SCI_BACKTAB",
+                "SCI_CANCEL",
+                "SCI_DELWORDLEFT",
+                "SCI_DELWORDRIGHTEND",
+                "SCI_LINEDOWN",
+                "SCI_LINEDOWNEXTEND",
+                "SCI_LINEENDWRAP",
+                "SCI_LINEENDWRAPEXTEND",
+                "SCI_LINEUP",
+                "SCI_LINEUPEXTEND",
+                "SCI_PAGEDOWN",
+                "SCI_PAGEDOWNEXTEND",
+                "SCI_PAGEUP",
+                "SCI_PAGEUPEXTEND",
+                "SCI_TAB",
+                "SCI_VCHOME",
+                "SCI_VCHOMEWRAP",
+                "SCI_VCHOMEWRAPEXTEND",
+                "SCI_WORDLEFT",
+                "SCI_WORDLEFTEXTEND",
+                "SCI_WORDRIGHTEND",
+                "SCI_WORDRIGHTENDEXTEND",
+            ]
+        );
     }
 }

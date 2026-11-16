@@ -185,7 +185,7 @@ fn label(entry_label: &'static str) -> &'static str {
 }
 
 /// The Zed action that performs a Notepad++ command as Notepad++ does, when there is one.
-fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
+pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
     let plain = |action: Box<dyn Action>| Some((action, None));
     match name {
         "IDM_FILE_NEW" => plain(Box::new(NewFile)),
@@ -577,9 +577,11 @@ fn run(
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
-    crate::commands::before_command(id, workspace, window, cx);
+    let record = crate::commands::before_command(id, workspace, window, cx);
     perform(workspace, id, window, cx);
-    crate::commands::after_command(id, cx);
+    if record {
+        crate::commands::after_command(id, cx);
+    }
 }
 
 fn perform(

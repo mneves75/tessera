@@ -172,7 +172,8 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
             Approx("Zed's bracket rule wraps a selection in the pair; Scintilla replaces it")
         }
         "SCI_ADDTEXT" | "SCI_INSERTTEXT" | "SCI_APPENDTEXT" | "SCI_FORMFEED" | "SCI_CLEARALL"
-        | "SCI_GOTOLINE" | "SCI_GOTOPOS" | "SCI_SELECTALL" | "SCI_NEWLINE" => Exact,
+        | "SCI_GOTOLINE" | "SCI_GOTOPOS" | "SCI_NEWLINE" => Exact,
+        "SCI_SELECTALL" => Approx("Zed leaves the caret at the end; Scintilla at the start"),
         "SCI_HOME"
         | "SCI_HOMEEXTEND"
         | "SCI_LINEEND"
