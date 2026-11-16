@@ -90,7 +90,7 @@ check clippy         "${cargo[@]}" clippy --workspace --all-targets -- -D warnin
 check test           "${cargo[@]}" test --workspace
 check release-build  "${cargo[@]}" build --release -p tessera
 check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
-check shortcut-table generated_table gen_shortcuts.py "shortcut table matches Parameters.cpp and NppCommands.cpp v8.9.9"
+check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
 check sign-args      ./build.sh --print-sign-args
 check scripts        python3 -I tests/scripts_test.py
 check diff-check     git diff --check

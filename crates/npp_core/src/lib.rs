@@ -4,6 +4,7 @@ pub mod about;
 pub mod column_editor;
 pub mod hash;
 pub mod keys;
+pub mod macros;
 pub mod menu;
 pub mod run;
 #[rustfmt::skip]

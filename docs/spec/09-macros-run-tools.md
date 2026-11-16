@@ -23,11 +23,24 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   message, or the right message with the wrong type, is skipped at playback (1069-1070).
 - After a text-changing message, playback sends `SCN_CHARADDED` with the first byte of `sParam`
   (1092-1106), so auto-indent and auto-completion react as when typing.
-- Tessera maps each macroable message to an editor operation through one generated table
-  (plan, Decisions › Editor steps). A macro holding a step with no mapping is refused whole, by
-  name, before any step runs (deviation: Notepad++ skips only an unmacroable step). Type-3 steps
-  are kept and written back; until the Find dialog's saved commands exist (M3), a macro with one
-  is refused by name.
+- Scintilla reports 111 messages while recording (`scintilla/src/Editor.cxx:2997-3129`);
+  `isMacroable` accepts 110. `SCI_LINEINDENT`, `SCI_LINEDEDENT`, `SCI_LINEREVERSE` and
+  `SCI_CUTALLOWLINE` are recorded and skipped at playback; `SCI_SETCARETLINEBACKALPHA` and
+  `SCI_SETVIRTUALSPACEOPTIONS` come only from files. Both lists are generated
+  (`npp_core::macros::{MACRO_RECORDED, MACROABLE_TEXT, MACROABLE_NUMERIC}`).
+- Tessera gives every macroable message a fidelity: exact, approx with the difference named, or
+  none (`npp_core::macros::fidelity`; the table in `docs/specs/m5-commands/macros.md`). An approx
+  message plays only once a fixture test pins Tessera's result beside Notepad++'s expected one,
+  derived from the cited Scintilla lines, and names the difference.
+- **Deviation: refusal.** A macro holding a step that Tessera cannot play (a `none` message,
+  `SCI_EDITTOGGLEOVERTYPE`; a message not yet mapped; or a type-3 step) is refused whole, by
+  name, before any step runs, where Notepad++ skips only an unmacroable step. The reason: a
+  partial replay can edit the wrong text, and a refusal leaves the document as it was. Tessera's
+  own recordings never hold a `none` step, because Zed has no overtype to toggle, so the refusal
+  matters only for macros read from files. Unmacroable steps are still skipped, as Notepad++
+  does (`npp_core::macros::verdict`).
+- Type-3 steps are kept and written back; until the Find dialog's saved commands exist (M3), a
+  macro with one is refused by name.
 
 ## Recording (MACRO-REC-1)
 
@@ -35,8 +48,11 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   `IDM_MACRO_STOPRECORDINGMACRO`, `IDC_EDIT_TOGGLEMACRORECORDING`, `NppCommands.cpp:1444-1474`):
   start clears the current macro and starts Scintilla recording in both views; stop ends it.
 - Steps come from Scintilla's `SCN_MACRORECORD` (`NppNotification.cpp:527-565`), which first turns a
-  one-character `SCI_REPLACESEL` of `\n` or `\r` into `SCI_NEWLINE`, and from recordable commands
-  (CMD-REC-1).
+  one-character `SCI_REPLACESEL` of `\n` or `\r` into `SCI_NEWLINE`; in a Windows-EOL document the
+  `\n` of a CR LF pair replaces the `SCI_NEWLINE` its `\r` made, so one Enter is one step. They
+  also come from recordable commands (CMD-REC-1); Insert Date Time first removes the
+  `SCI_REPLACESEL` and `SCI_ADDTEXT` its insertion recorded (`NppCommands.cpp:4626-4641`).
+  Tests `newline_steps_normalize_as_notepad`, `datetime_drops_its_text_steps`.
 - How the Find dialog records its type-3 steps has not been read yet (`FindReplaceDlg.cpp`; M3).
 - Tessera records from the editors of the panes only (plan, Decisions › Editor steps); text typed in
   any other field never becomes a step. Test `search_bar_typing_not_recorded`.

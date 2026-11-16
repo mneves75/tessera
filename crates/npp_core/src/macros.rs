@@ -1,0 +1,464 @@
+//! Macro steps, the recording rules and the playback verdict (docs/spec/09-macros-run-tools.md,
+//! MACRO-STEP-1 and MACRO-REC-1). Notepad++ facts only: how a step maps to a Zed action lives in
+//! the app.
+
+pub use crate::shortcut_table::{MACRO_RECORDED, MACROABLE_NUMERIC, MACROABLE_TEXT};
+use crate::shortcuts::RECORDABLE_COMMANDS;
+
+/// A Scintilla message by its `Scintilla.h` name and value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SciMessage {
+    pub name: &'static str,
+    pub value: u32,
+}
+
+pub const SCI_ADDTEXT: u32 = 2001;
+pub const SCI_REPLACESEL: u32 = 2170;
+pub const SCI_NEWLINE: u32 = 2329;
+
+/// `IDM_EDIT_INSERT_DATETIME_SHORT`, `_LONG` and `_CUSTOMIZED` (`menuCmdID.h`).
+const INSERT_DATETIME: [u32; 3] = [42084, 42085, 42086];
+
+/// One `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`), by its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Type 0, `mtUseLParameter`: a Scintilla message with numeric parameters.
+    Message {
+        message: u32,
+        wparam: u64,
+        lparam: u64,
+    },
+    /// Type 1, `mtUseSParameter`: a Scintilla message with text.
+    Text {
+        message: u32,
+        wparam: u64,
+        text: String,
+    },
+    /// Type 2, `mtMenuCommand`: a Notepad++ command id.
+    Command(u32),
+    /// Type 3, `mtSavedSnR`: a saved Find/Replace action, kept as read.
+    SavedSearch {
+        message: u32,
+        wparam: u64,
+        lparam: u64,
+        text: String,
+    },
+}
+
+/// Appends a step Scintilla reported (`SCN_MACRORECORD`, `NppNotification.cpp:527-565`). A
+/// one-character `SCI_REPLACESEL` of `\n` or `\r` becomes `SCI_NEWLINE`, which plays with the
+/// document's own line ending. In a Windows-EOL document the `\n` of a CR LF pair replaces the
+/// `SCI_NEWLINE` its `\r` made, so one Enter is one step.
+pub fn record_message(steps: &mut Vec<Step>, step: Step, windows_eol: bool) {
+    if let Step::Text {
+        message: SCI_REPLACESEL,
+        text,
+        ..
+    } = &step
+        && (text == "\n" || text == "\r")
+    {
+        if windows_eol
+            && text == "\n"
+            && matches!(
+                steps.last(),
+                Some(Step::Message {
+                    message: SCI_NEWLINE,
+                    ..
+                })
+            )
+        {
+            steps.pop();
+        }
+        steps.push(Step::Message {
+            message: SCI_NEWLINE,
+            wparam: 0,
+            lparam: 0,
+        });
+        return;
+    }
+    steps.push(step);
+}
+
+/// Appends a command after it performs (`NppCommands.cpp:4418-4644`); false, recording nothing,
+/// when the command is not recordable. Insert Date Time first removes the `SCI_REPLACESEL` and
+/// `SCI_ADDTEXT` its insertion recorded, when they are the last two steps (4626-4641).
+pub fn record_command(steps: &mut Vec<Step>, id: u32) -> bool {
+    if !RECORDABLE_COMMANDS
+        .iter()
+        .any(|command| command.value == id)
+    {
+        return false;
+    }
+    if INSERT_DATETIME.contains(&id)
+        && let [
+            ..,
+            Step::Text {
+                message: SCI_REPLACESEL,
+                ..
+            },
+            Step::Text {
+                message: SCI_ADDTEXT,
+                ..
+            },
+        ] = steps.as_slice()
+    {
+        steps.truncate(steps.len() - 2);
+    }
+    steps.push(Step::Command(id));
+    true
+}
+
+/// How faithfully Tessera can play a macroable message, from the sources (docs/specs/m5-commands/
+/// macros.md, the SCI↔Zed table). The text names the known difference or the missing piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fidelity {
+    Exact,
+    Approx(&'static str),
+    None(&'static str),
+}
+
+const VERTICAL: &str =
+    "with a selection Zed collapses it to its edge; the goal column after Up/Down";
+const PARAGRAPH: &str = "paragraph ends: Scintilla's blank-line rule against Zed's";
+const WORD: &str = "word characters: Scintilla's wordChars against Zed's classifier";
+const SUBWORD: &str = "sub-word boundaries";
+const WRAP: &str = "wrap points differ between the two renderers";
+const PAGE: &str = "the page height is the view's; stuttered paging plays as a plain page";
+const RECTANGLE: &str = "Zed holds a rectangle as several selections, without virtual space";
+const SEARCH: &str = "regular expressions: Boost's flavor against Zed's";
+
+/// The fidelity of a message `isMacroable` accepts, or `None` for any other message.
+pub fn fidelity(name: &str) -> Option<Fidelity> {
+    use Fidelity::*;
+    Some(match name {
+        "SCI_REPLACESEL" | "SCI_ADDTEXT" | "SCI_INSERTTEXT" | "SCI_APPENDTEXT" | "SCI_FORMFEED"
+        | "SCI_CLEARALL" | "SCI_GOTOLINE" | "SCI_GOTOPOS" | "SCI_SELECTALL" | "SCI_NEWLINE" => {
+            Exact
+        }
+        "SCI_HOME"
+        | "SCI_HOMEEXTEND"
+        | "SCI_LINEEND"
+        | "SCI_LINEENDEXTEND"
+        | "SCI_DOCUMENTSTART"
+        | "SCI_DOCUMENTSTARTEXTEND"
+        | "SCI_DOCUMENTEND"
+        | "SCI_DOCUMENTENDEXTEND" => Exact,
+        "SCI_DELETEBACK"
+        | "SCI_CLEAR"
+        | "SCI_DELETEBACKNOTLINE"
+        | "SCI_DELLINELEFT"
+        | "SCI_DELLINERIGHT"
+        | "SCI_LINEDELETE" => Exact,
+        "SCI_LINEDUPLICATE"
+        | "SCI_SELECTIONDUPLICATE"
+        | "SCI_MOVESELECTEDLINESUP"
+        | "SCI_MOVESELECTEDLINESDOWN"
+        | "SCI_LINETRANSPOSE" => Exact,
+        "SCI_CUT" | "SCI_COPY" | "SCI_PASTE" | "SCI_COPYALLOWLINE" | "SCI_LINECUT"
+        | "SCI_LINECOPY" => Exact,
+        "SCI_SCROLLTOSTART"
+        | "SCI_SCROLLTOEND"
+        | "SCI_LINESCROLLUP"
+        | "SCI_LINESCROLLDOWN"
+        | "SCI_VERTICALCENTRECARET" => Exact,
+        // Cosmetic, and only from a macro file: Scintilla never records them.
+        "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => Exact,
+        "SCI_CHARLEFT"
+        | "SCI_CHARLEFTEXTEND"
+        | "SCI_CHARRIGHT"
+        | "SCI_CHARRIGHTEXTEND"
+        | "SCI_LINEUP"
+        | "SCI_LINEUPEXTEND"
+        | "SCI_LINEDOWN"
+        | "SCI_LINEDOWNEXTEND" => Approx(VERTICAL),
+        "SCI_PARAUP" | "SCI_PARAUPEXTEND" | "SCI_PARADOWN" | "SCI_PARADOWNEXTEND" => {
+            Approx(PARAGRAPH)
+        }
+        "SCI_VCHOME" | "SCI_VCHOMEEXTEND" => {
+            Approx("Scintilla toggles between the indent and column 0 by its own rule")
+        }
+        "SCI_HOMEDISPLAY"
+        | "SCI_HOMEDISPLAYEXTEND"
+        | "SCI_LINEENDDISPLAY"
+        | "SCI_LINEENDDISPLAYEXTEND"
+        | "SCI_HOMEWRAP"
+        | "SCI_HOMEWRAPEXTEND"
+        | "SCI_LINEENDWRAP"
+        | "SCI_LINEENDWRAPEXTEND"
+        | "SCI_VCHOMEDISPLAY"
+        | "SCI_VCHOMEDISPLAYEXTEND"
+        | "SCI_VCHOMEWRAP"
+        | "SCI_VCHOMEWRAPEXTEND" => Approx(WRAP),
+        "SCI_WORDLEFT"
+        | "SCI_WORDLEFTEXTEND"
+        | "SCI_WORDRIGHT"
+        | "SCI_WORDRIGHTEXTEND"
+        | "SCI_WORDLEFTEND"
+        | "SCI_WORDLEFTENDEXTEND"
+        | "SCI_WORDRIGHTEND"
+        | "SCI_WORDRIGHTENDEXTEND"
+        | "SCI_DELWORDLEFT"
+        | "SCI_DELWORDRIGHT"
+        | "SCI_DELWORDRIGHTEND" => Approx(WORD),
+        "SCI_WORDPARTLEFT"
+        | "SCI_WORDPARTLEFTEXTEND"
+        | "SCI_WORDPARTRIGHT"
+        | "SCI_WORDPARTRIGHTEXTEND" => Approx(SUBWORD),
+        "SCI_PAGEUP"
+        | "SCI_PAGEUPEXTEND"
+        | "SCI_PAGEDOWN"
+        | "SCI_PAGEDOWNEXTEND"
+        | "SCI_STUTTEREDPAGEUP"
+        | "SCI_STUTTEREDPAGEUPEXTEND"
+        | "SCI_STUTTEREDPAGEDOWN"
+        | "SCI_STUTTEREDPAGEDOWNEXTEND" => Approx(PAGE),
+        "SCI_SETSELECTIONMODE"
+        | "SCI_LINEUPRECTEXTEND"
+        | "SCI_LINEDOWNRECTEXTEND"
+        | "SCI_CHARLEFTRECTEXTEND"
+        | "SCI_CHARRIGHTRECTEXTEND"
+        | "SCI_HOMERECTEXTEND"
+        | "SCI_VCHOMERECTEXTEND"
+        | "SCI_LINEENDRECTEXTEND"
+        | "SCI_PAGEUPRECTEXTEND"
+        | "SCI_PAGEDOWNRECTEXTEND" => Approx(RECTANGLE),
+        "SCI_TAB" | "SCI_BACKTAB" => {
+            Approx("Zed's tab follows its indent settings; Scintilla's tabIndents rules")
+        }
+        "SCI_UPPERCASE" | "SCI_LOWERCASE" => {
+            Approx("Unicode case rules against Scintilla's per-encoding mapping")
+        }
+        "SCI_SEARCHANCHOR" | "SCI_SEARCHNEXT" | "SCI_SEARCHPREV" => Approx(SEARCH),
+        "SCI_CANCEL" => Approx("Zed's Cancel also closes popups"),
+        "SCI_EDITTOGGLEOVERTYPE" => None("Zed has no overtype mode"),
+        _ => return Option::None,
+    })
+}
+
+/// What playback does with one step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// A command, or a macroable message with its fidelity.
+    Play(Fidelity),
+    /// Not macroable: Notepad++ skips it (`shortcut.cpp:1069-1070`), and so does Tessera.
+    Skip,
+    /// Tessera refuses the whole macro, naming the reason (MACRO-STEP-1's deviation).
+    Refuse(&'static str),
+}
+
+/// The verdict for `step`: a type-0 or type-1 message plays when `isMacroable` accepts it with
+/// that type (`shortcut.cpp:925-1057`), unless Tessera has no counterpart for it.
+pub fn verdict(step: &Step) -> Verdict {
+    let (message, table) = match step {
+        Step::Command(_) => return Verdict::Play(Fidelity::Exact),
+        Step::SavedSearch { .. } => {
+            return Verdict::Refuse("Find/Replace steps wait on the Find dialog (M3)");
+        }
+        Step::Message { message, .. } => (*message, MACROABLE_NUMERIC),
+        Step::Text { message, .. } => (*message, MACROABLE_TEXT),
+    };
+    let Some(found) = table.iter().find(|m| m.value == message) else {
+        return Verdict::Skip;
+    };
+    match fidelity(found.name) {
+        Some(Fidelity::None(reason)) => Verdict::Refuse(reason),
+        Some(fidelity) => Verdict::Play(fidelity),
+        Option::None => unreachable!("every macroable message has a fidelity row"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn names(table: &[SciMessage]) -> BTreeSet<&'static str> {
+        table.iter().map(|m| m.name).collect()
+    }
+
+    fn text(message: u32, text: &str) -> Step {
+        Step::Text {
+            message,
+            wparam: 0,
+            text: text.into(),
+        }
+    }
+
+    fn newline() -> Step {
+        Step::Message {
+            message: SCI_NEWLINE,
+            wparam: 0,
+            lparam: 0,
+        }
+    }
+
+    fn record(input: &[Step], windows_eol: bool) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for step in input {
+            record_message(&mut steps, step.clone(), windows_eol);
+        }
+        steps
+    }
+
+    /// Recorded but not macroable: Notepad++ keeps them and skips them at playback. Macroable
+    /// but never recorded: they reach a macro only from a file, or, for SCI_NEWLINE, from the
+    /// EOL rule.
+    #[test]
+    fn recorded_and_macroable_sets_differ_as_the_sources_do() {
+        assert_eq!(
+            (
+                MACRO_RECORDED.len(),
+                MACROABLE_TEXT.len(),
+                MACROABLE_NUMERIC.len()
+            ),
+            (111, 6, 104)
+        );
+        let recorded = names(MACRO_RECORDED);
+        let macroable: BTreeSet<_> = names(MACROABLE_TEXT)
+            .union(&names(MACROABLE_NUMERIC))
+            .copied()
+            .collect();
+        assert_eq!(
+            recorded.difference(&macroable).copied().collect::<Vec<_>>(),
+            [
+                "SCI_CUTALLOWLINE",
+                "SCI_LINEDEDENT",
+                "SCI_LINEINDENT",
+                "SCI_LINEREVERSE"
+            ]
+        );
+        assert_eq!(
+            macroable.difference(&recorded).copied().collect::<Vec<_>>(),
+            [
+                "SCI_NEWLINE",
+                "SCI_SETCARETLINEBACKALPHA",
+                "SCI_SETVIRTUALSPACEOPTIONS"
+            ]
+        );
+        let value = |name| {
+            MACROABLE_TEXT
+                .iter()
+                .chain(MACROABLE_NUMERIC)
+                .find(|m| m.name == name)
+                .expect("macroable")
+                .value
+        };
+        assert_eq!(
+            (
+                value("SCI_ADDTEXT"),
+                value("SCI_REPLACESEL"),
+                value("SCI_NEWLINE")
+            ),
+            (SCI_ADDTEXT, SCI_REPLACESEL, SCI_NEWLINE)
+        );
+    }
+
+    #[test]
+    fn every_macroable_message_has_a_fidelity() {
+        for message in MACROABLE_TEXT.iter().chain(MACROABLE_NUMERIC) {
+            assert!(fidelity(message.name).is_some(), "{}", message.name);
+        }
+        assert_eq!(fidelity("SCI_LINEINDENT"), Option::None);
+    }
+
+    #[test]
+    fn newline_steps_normalize_as_notepad() {
+        let enter_crlf = [text(SCI_REPLACESEL, "\r"), text(SCI_REPLACESEL, "\n")];
+        // A CR LF document: each Enter reports its two characters and records one step.
+        assert_eq!(record(&enter_crlf, true), [newline()]);
+        assert_eq!(
+            record(&[enter_crlf.clone(), enter_crlf.clone()].concat(), true),
+            [newline(), newline()]
+        );
+        // An LF document: two Enters are two steps, and a lone CR normalizes too.
+        let lf = [text(SCI_REPLACESEL, "\n"), text(SCI_REPLACESEL, "\n")];
+        assert_eq!(record(&lf, false), [newline(), newline()]);
+        assert_eq!(record(&[text(SCI_REPLACESEL, "\r")], false), [newline()]);
+        // The pop is for a CR LF document only.
+        assert_eq!(record(&enter_crlf, false), [newline(), newline()]);
+        // Only a one-character SCI_REPLACESEL normalizes.
+        let kept = [
+            text(SCI_REPLACESEL, "\r\n"),
+            text(SCI_REPLACESEL, ""),
+            text(SCI_ADDTEXT, "\n"),
+            text(SCI_REPLACESEL, "a"),
+        ];
+        assert_eq!(record(&kept, true), kept);
+    }
+
+    #[test]
+    fn datetime_drops_its_text_steps() {
+        let insertion = [
+            text(SCI_REPLACESEL, ""),
+            text(SCI_ADDTEXT, "10:42 16/11/2026"),
+        ];
+        for id in INSERT_DATETIME {
+            let mut steps = vec![text(SCI_REPLACESEL, "x")];
+            steps.extend(insertion.clone());
+            assert!(record_command(&mut steps, id));
+            assert_eq!(steps, [text(SCI_REPLACESEL, "x"), Step::Command(id)]);
+        }
+        // Erased only as the last two steps in that order; the command is recorded either way.
+        let mut one = vec![insertion[1].clone()];
+        assert!(record_command(&mut one, INSERT_DATETIME[0]));
+        assert_eq!(
+            one,
+            [insertion[1].clone(), Step::Command(INSERT_DATETIME[0])]
+        );
+        let mut reversed = vec![insertion[1].clone(), insertion[0].clone()];
+        assert!(record_command(&mut reversed, INSERT_DATETIME[0]));
+        assert_eq!(reversed.len(), 3);
+        // Another command leaves the steps before it alone.
+        let mut other = insertion.to_vec();
+        assert!(record_command(&mut other, 42016)); // IDM_EDIT_UPPERCASE
+        assert_eq!(other.len(), 3);
+        // Cut is left to its Scintilla message (NppCommands.cpp:4615-4621).
+        let mut cut = Vec::new();
+        assert!(!record_command(&mut cut, 42001));
+        assert!(cut.is_empty());
+    }
+
+    #[test]
+    fn the_verdict_follows_is_macroable() {
+        assert_eq!(
+            verdict(&text(SCI_REPLACESEL, "a")),
+            Verdict::Play(Fidelity::Exact)
+        );
+        // The right message with the wrong type is not macroable (shortcut.cpp:930-935).
+        let numeric_replacesel = Step::Message {
+            message: SCI_REPLACESEL,
+            wparam: 0,
+            lparam: 0,
+        };
+        assert_eq!(verdict(&numeric_replacesel), Verdict::Skip);
+        assert_eq!(verdict(&text(SCI_NEWLINE, "")), Verdict::Skip);
+        assert_eq!(verdict(&newline()), Verdict::Play(Fidelity::Exact));
+        let indent = Step::Message {
+            message: 2813,
+            wparam: 0,
+            lparam: 0,
+        }; // SCI_LINEINDENT
+        assert_eq!(verdict(&indent), Verdict::Skip);
+        let overtype = Step::Message {
+            message: 2324,
+            wparam: 0,
+            lparam: 0,
+        }; // SCI_EDITTOGGLEOVERTYPE
+        assert_eq!(
+            verdict(&overtype),
+            Verdict::Refuse("Zed has no overtype mode")
+        );
+        let search = Step::SavedSearch {
+            message: 1700,
+            wparam: 0,
+            lparam: 0,
+            text: String::new(),
+        };
+        assert!(matches!(verdict(&search), Verdict::Refuse(_)));
+        assert_eq!(
+            verdict(&Step::Command(42016)),
+            Verdict::Play(Fidelity::Exact)
+        );
+    }
+}

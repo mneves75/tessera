@@ -12,8 +12,8 @@ does not restate them. Normative rules stay in `docs/spec/09-macros-run-tools.md
 Three streams feed `_macro`, in the order they happen:
 
 1. **Scintilla messages.** While recording, `Editor::WndProc` reports every message to
-   `NotifyMacroRecord` (`S/Editor.cxx:6286-6288`), which passes on only the 112 messages of its
-   switch (2997-3129) as `SCN_MACRORECORD`. Typed text arrives as `SCI_REPLACESEL` with the text,
+   `NotifyMacroRecord` (`S/Editor.cxx:6286-6288`), which passes on only the 111 messages of its
+   switch (2997-3129; `SCI_NEWLINE` falls through to `default`) as `SCN_MACRORECORD`. Typed text arrives as `SCI_REPLACESEL` with the text,
    except IME composition (`CharacterSource::TentativeInput`, 2179-2182); each EOL character of a
    typed newline arrives as its own `SCI_REPLACESEL` (3354-3361). Notepad++ turns a one-character
    `\n` or `\r` `SCI_REPLACESEL` into `SCI_NEWLINE`, dropping the second of a CR LF pair
@@ -83,7 +83,7 @@ row gets a fixture test before it ships.
 | `WORDLEFT/RIGHT`, `WORDLEFTEND`, `WORDRIGHTEND`, `…EXTEND`, `DELWORDLEFT/RIGHT`, `DELWORDRIGHTEND` | `MoveToPreviousWordStart`, `MoveToNextWordEnd`, `DeleteToPreviousWordStart/NextWordEnd` | approx | word characters: Scintilla's `wordChars` vs Zed's classifier (red-team row 1) |
 | `WORDPARTLEFT/RIGHT` and `EXTEND` | `MoveToPreviousSubwordStart/NextSubwordEnd` | approx | sub-word rules |
 | `PAGEUP/DOWN`, `STUTTEREDPAGE*`, `PARAUP/DOWN`, their `EXTEND`s | `MovePageUp/Down`, `SelectPageUp/Down`, `MoveToStart/EndOfParagraph` | approx | page height is the view's; stuttered paging has no Zed form, so it plays as a plain page |
-| `…RECTEXTEND` (7), `SETSELECTIONMODE` | Tessera's rectangle (`rectangle_between`, Begin/End Select) | approx | Zed holds a rectangle as several selections; virtual space is absent |
+| `…RECTEXTEND` (9), `SETSELECTIONMODE` | Tessera's rectangle (`rectangle_between`, Begin/End Select) | approx | Zed holds a rectangle as several selections; virtual space is absent |
 | `DELETEBACK`, `CLEAR` | `Backspace`, `Delete` | exact | — |
 | `DELETEBACKNOTLINE` | Tessera: `Backspace` unless at column 0 | exact | — |
 | `DELLINELEFT/RIGHT`, `LINEDELETE` | `DeleteToBeginningOfLine`, `DeleteToEndOfLine`, `DeleteLine` | exact | — |
