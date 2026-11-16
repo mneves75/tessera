@@ -1063,6 +1063,28 @@ fn attribute_counts_are_bounded_before_parsing() {
     );
 }
 
+/// A start tag with no `>` before the end of the file is counted too: roxmltree reads every
+/// attribute of it before it reports the missing end (`tokenizer.rs:591-633`).
+#[test]
+fn unterminated_tags_are_bounded_too() {
+    let attributes =
+        |count: usize| -> String { (0..count).map(|i| format!(" a{i}=\"\"")).collect() };
+    assert_eq!(
+        StylersFile::parse(format!("<NotepadPlus{}", attributes(257)).as_bytes()).err(),
+        Some(FormatError::TooManyAttributes)
+    );
+    // Past the total: complete elements of 255 attributes, then an unfinished one.
+    let many = format!(
+        "<NotepadPlus>{}<x{}",
+        format!("<x{}/>", attributes(255)).repeat(3_921),
+        attributes(255)
+    );
+    assert_eq!(
+        StylersFile::parse(many.as_bytes()).err(),
+        Some(FormatError::TooManyAttributes)
+    );
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

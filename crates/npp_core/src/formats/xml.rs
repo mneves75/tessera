@@ -399,12 +399,14 @@ fn prescan(text: &[u8]) -> Result<(), FormatError> {
                 }
                 j += 1;
             }
-            if j >= text.len() {
-                return Ok(());
-            }
+            // Counted before the end is checked: roxmltree reads every attribute of a tag that
+            // never ends before it reports the error.
             total_attributes += attributes;
             if attributes > MAX_ELEMENT_ATTRIBUTES || total_attributes > MAX_ATTRIBUTES {
                 return Err(FormatError::TooManyAttributes);
+            }
+            if j >= text.len() {
+                return Ok(());
             }
             if text[j - 1] != b'/' {
                 depth += 1;
