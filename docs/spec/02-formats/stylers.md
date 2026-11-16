@@ -224,6 +224,34 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   `Notepad_plus.cpp:7261–7300`). Where Tessera copies it, and whether it refuses a file
   `StylersFile::parse` rejects (blank, malformed, over 64 MB), is the app's (ticket 5).
 
+## The Style Configurator's model (`npp_core::style_config`, M4 ticket 6)
+
+- STYLE-CONF-1. For a style, the controls show (`setVisualFromStyleList`,
+  `WordStyleDlg.cpp:1198–1354`):
+  - each colour well, enabled with the colour when its high byte is not `0xFF`, checked by its
+    `colorStyle` bit. *Selected text colour*'s foreground stays disabled while "selected text
+    foreground single colour" is off (`:1243–1251`). Tessera shows an unset well off; upstream
+    keeps the previous style's colour and check in it;
+  - the font name, size and style boxes, enabled when the style has a `fontName` attribute
+    (`_isFontEnabled`); bold, italic and underline from `fontStyle`, all clear when it is −1;
+  - for a style with a keyword class, the language's list for that class (`getWordList`, `""`
+    when `langs.xml` lacks the language) and the style's own keywords;
+  - the *Global override* controls for that style only (`:1202–1206`).
+- STYLE-CONF-2. The size list is `fontSizeStrs` (`NppConstants.h:300`), unsorted, blank first.
+  The item shown is the blank one for −1 or a size of 100 or more; otherwise the first item that
+  starts with the size's digits (`CB_FINDSTRING`, `:1278–1289`). So 1 shows `10`, 2 shows `20`, and
+  13 or 0 select nothing.
+- STYLE-CONF-3. Edits (`:806–912`):
+  - a colour sets the colour and its `colorStyle` bit from the well's check;
+  - picking the blank size makes it 0 (applied as nothing, STYLE-VIEW-2), any other the number;
+  - a font-style box first turns an unset `fontStyle` into 0, then sets or clears its bit, or
+    leaves it when indeterminate;
+  - the user extensions keep at most 255 UTF-16 units (`WM_GETTEXT` into 256). Tessera drops a
+    character cut in two rather than keep half a surrogate pair;
+  - the user keywords are the box's text.
+
+  Font names come from the host's font list. Saving is STYLE-WRITE's.
+
 ## Writing (M4)
 
 Notepad++ never serializes its model. It loads a styles file with pugixml 1.16
