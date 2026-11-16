@@ -26,6 +26,34 @@ pub const DELETES: &[&str] = &[
     "SCI_CLEAR",
 ];
 
+/// The clipboard messages [`apply`] performs; the adapter puts [`copied`] on the clipboard.
+pub const CLIPBOARD: &[&str] = &["SCI_CUT", "SCI_COPY"];
+
+/// The text Copy and Cut put on the clipboard: ScintillaWin::Copy (win32/ScintillaWin.cxx:
+/// 3022-3029) copies only when a range is nonempty, then CopySelectionRange (Editor.cxx:
+/// 4493-4514) joins every range, in creation order or sorted for a rectangle, ending each part
+/// with `eol` when there is more than one.
+pub fn copied(text: &str, selections: &Selections, eol: &str) -> Option<String> {
+    if selections.ranges.iter().all(|(a, c)| a == c) {
+        return None;
+    }
+    let mut ranges: Vec<_> = selections
+        .ranges
+        .iter()
+        .map(|&(a, c)| a.min(c)..a.max(c))
+        .collect();
+    if selections.rectangle {
+        ranges.sort_by_key(|r| (r.start, r.end));
+    }
+    let several = ranges.len() > 1;
+    Some(
+        ranges
+            .into_iter()
+            .map(|r| text.get(r).unwrap_or_default().to_owned() + if several { eol } else { "" })
+            .collect(),
+    )
+}
+
 pub const MOVES: &[&str] = &[
     "SCI_CHARLEFT",
     "SCI_CHARRIGHT",
@@ -95,6 +123,14 @@ pub fn apply(
         Ok(doc.finish())
     } else if matches!(name, "SCI_TAB" | "SCI_BACKTAB") {
         indent(name == "SCI_TAB", text, selections, options)
+    } else if name == "SCI_COPY"
+        || (name == "SCI_CUT" && selections.ranges.iter().all(|(a, c)| a == c))
+    {
+        // The text is unchanged; the clipboard takes [`copied`].
+        Ok(Document::new(text, selections)?.finish())
+    } else if name == "SCI_CUT" {
+        // Editor::Cut (:2338-2344): Copy, then ClearSelection, as Clear with a selection does.
+        delete("SCI_CLEAR", text, selections, options)
     } else {
         delete(name, text, selections, options)
     }
@@ -1394,5 +1430,56 @@ mod tests {
         let sels = selections(&[(0, 0)], 0, false);
         assert!(vertical("SCI_LINEUPRECTEXTEND", "a", sels.clone(), 4, None, 10).is_err());
         assert!(vertical("SCI_LINEUP", "a", sels, 0, None, 10).is_err());
+    }
+
+    // ScintillaWin::Copy (win32/ScintillaWin.cxx:3022-3029) copies only when some range is
+    // nonempty; CopySelectionRange (Editor.cxx:4493-4514) then takes every range in creation
+    // order, sorted only for a rectangle, and with more than one range ends EACH part with the
+    // document's EOL, empty parts included. In "ab\ncd": (1,2) gives "b"; (0,1),(3,4) gives
+    // "a\nc\n"; a rectangle created bottom-up still gives top first; an empty caret beside
+    // (1,2) adds an empty part.
+    #[test]
+    fn copy_takes_the_selections_as_scintilla_does() {
+        let text = "ab\ncd";
+        assert_eq!(copied(text, &selections(&[(1, 1)], 0, false), "\n"), None);
+        assert_eq!(
+            copied(text, &selections(&[(1, 1), (4, 4)], 1, false), "\n"),
+            None
+        );
+        assert_eq!(
+            copied(text, &selections(&[(2, 1)], 0, false), "\n").as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            copied(text, &selections(&[(3, 4), (0, 1)], 1, false), "\r\n").as_deref(),
+            Some("c\r\na\r\n")
+        );
+        assert_eq!(
+            copied(text, &selections(&[(3, 4), (0, 1)], 1, true), "\n").as_deref(),
+            Some("a\nc\n")
+        );
+        assert_eq!(
+            copied(text, &selections(&[(0, 0), (1, 2)], 1, false), "\n").as_deref(),
+            Some("\nb\n")
+        );
+    }
+
+    // Editor::Cut (:2338-2344) is Copy then ClearSelection: an empty selection deletes nothing,
+    // where Zed's Cut takes the whole line (Z/editor/src/clipboard.rs:376-383). A nonempty one
+    // deletes exactly the selected ranges.
+    #[test]
+    fn cut_deletes_only_the_selections() {
+        assert_eq!(
+            run("SCI_CUT", "ab\ncd", selections(&[(1, 1)], 0, false)),
+            ("ab\ncd".into(), selections(&[(1, 1)], 0, false))
+        );
+        assert_eq!(
+            run("SCI_CUT", "ab\ncd", selections(&[(2, 1), (4, 4)], 1, false)),
+            ("a\ncd".into(), selections(&[(1, 1), (3, 3)], 1, false))
+        );
+        assert_eq!(
+            run("SCI_COPY", "ab\ncd", selections(&[(2, 1)], 0, false)),
+            ("ab\ncd".into(), selections(&[(2, 1)], 0, false))
+        );
     }
 }

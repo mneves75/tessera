@@ -104,6 +104,15 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
       lines, EXTEND, carets, rectangles, pages), `view_motion_fixtures_match_scintilla`,
       `down_down_end_replays_as_notepad`, `the_column_is_remembered_until_another_move`,
       `page_moves_by_the_view_s_rows`.
+  - `CUT` and `COPY` run on the pure model. Notepad++'s Copy copies only when a range is
+    nonempty (`win32/ScintillaWin.cxx:3022-3029`), taking every range in creation order, sorted
+    for a rectangle, and ending each part with the document's EOL when there are several
+    (`CopySelectionRange`, Editor.cxx:4493-4514). Cut is that Copy, then `ClearSelection`
+    (:2338-2344), and does nothing in a read-only document. So with an empty selection neither
+    touches the text or the clipboard, where Zed's Cut and Copy take the whole line
+    (Z/editor/src/clipboard.rs:376-383). The clipboard holds plain text, without Scintilla's
+    rectangular marker, so a following Paste places it as Zed does
+    (`cut_and_copy_match_scintilla`). `COPYALLOWLINE` stays Zed's Copy.
   - `CANCEL` keeps the main anchor/caret and drops additional stream ranges, preserving
     every rectangle row (Editor.cxx:4061-4069). Native Zed rectangles carry
     `SelectionGoal::HorizontalRange` (Z/editor/src/selections_collection.rs:419-457);
@@ -120,6 +129,15 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     indentation. Backtab outside leading blanks moves only the caret. Multi-line
     ranges indent bottom-up and exclude an unselected final line (Document.cxx:1908-1920).
     Rectangles use each row as a stream range and retain the rectangle flag.
+    Two known differences:
+    - `backspaceUnindents` stays false, Notepad++'s default, until Notepad++'s settings are
+      read: Notepad++ sets it from the language's or the user's tab settings
+      (`ScintillaEditView.cpp:4442`, 4449), so with that option on, `DELETEBACK` in leading
+      blanks deletes one character in Tessera where Notepad++ unindents.
+    - A ragged rectangle loses its short rows in Zed: a nonempty row whose line ends before the
+      rectangle's left edge gets no selection (Z/editor/src/selections_collection.rs:438),
+      where Scintilla keeps an empty range at that line's end. `TAB` and `DELETEBACK` over such
+      a rectangle therefore change fewer rows than in Notepad++.
   - `DELLINELEFT`, `DELLINERIGHT`, `LINEDELETE`, `CLEAR`, `DELETEBACK`,
     `DELETEBACKNOTLINE` run on `npp_core::macros::model` (UTF-8 byte offsets, LF,
     no virtual space). `DelWordOrLine` keeps the leftward anchor (:3871) and collapses

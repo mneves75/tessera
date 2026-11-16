@@ -94,8 +94,7 @@ fn editor_action(name: &str) -> Option<Box<dyn Action>> {
     use editor::actions as a;
     Some(match name {
         "SCI_NEWLINE" => Box::new(a::Newline),
-        "SCI_CUT" => Box::new(a::Cut),
-        "SCI_COPY" | "SCI_COPYALLOWLINE" => Box::new(a::Copy),
+        "SCI_COPYALLOWLINE" => Box::new(a::Copy),
         "SCI_PASTE" => Box::new(a::Paste),
         "SCI_MOVESELECTEDLINESUP" => Box::new(a::MoveLineUp),
         "SCI_MOVESELECTEDLINESDOWN" => Box::new(a::MoveLineDown),
@@ -230,6 +229,10 @@ fn play_model(
             ..Default::default()
         };
         let text = editor.text(cx);
+        let copied = model::CLIPBOARD
+            .contains(&name)
+            .then(|| model::copied(&text, &selections, buffer.read(cx).line_ending().as_str()))
+            .flatten();
         let (change, column) = if model::VERTICAL.contains(&name) {
             let (change, column) = model::vertical(
                 name,
@@ -272,8 +275,12 @@ fn play_model(
                 "Scintilla selection state cannot be represented: Zed would merge its ranges"
             );
         }
-        if !change.edits.is_empty() && editor.read_only(cx) {
+        // Cut checks read-only before it copies (`S/Editor.cxx:2338-2344`); Copy never edits.
+        if (!change.edits.is_empty() || name == "SCI_CUT") && editor.read_only(cx) {
             return Ok(());
+        }
+        if let Some(copied) = copied {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied));
         }
         for (range, text) in change.edits {
             editor.buffer().update(cx, |buffer, cx| {
@@ -352,6 +359,7 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                     "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => continue,
                     name if npp_core::macros::model::DELETES.contains(&name)
                         || npp_core::macros::model::MOVES.contains(&name)
+                        || npp_core::macros::model::CLIPBOARD.contains(&name)
                         || npp_core::macros::needs_unwrapped_view(name)
                         || matches!(name, "SCI_TAB" | "SCI_BACKTAB" | "SCI_CANCEL") =>
                     {
@@ -2124,6 +2132,36 @@ mod tests {
         cx.run_until_parked();
         play(vec![typed("x"), sci("SCI_LINEDOWN"), typed("y")], cx);
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "xab\ncyd");
+    }
+
+    /// Cut and Copy with an empty selection do nothing in Notepad++ (`S/Editor.cxx:2338-2344`,
+    /// `win32/ScintillaWin.cxx:3022-3029`), where Zed's take the whole line
+    /// (Z/editor/src/clipboard.rs:376-383). With a selection they take exactly its text, each
+    /// part of several ending with the EOL (`S/Editor.cxx:4493-4514`).
+    #[gpui::test]
+    async fn cut_and_copy_match_scintilla(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let clipboard = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+        for (name, ranges, text, copied) in [
+            ("SCI_CUT", vec![(1, 1)], "ab\ncd", "keep"),
+            ("SCI_COPY", vec![(1, 1)], "ab\ncd", "keep"),
+            ("SCI_CUT", vec![(2, 1)], "a\ncd", "b"),
+            ("SCI_COPY", vec![(3, 5)], "ab\ncd", "cd"),
+            ("SCI_CUT", vec![(0, 1), (3, 4)], "b\nd", "a\nc\n"),
+            ("SCI_COPY", vec![(0, 1), (3, 4)], "ab\ncd", "a\nc\n"),
+        ] {
+            cx.update(|_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".into()))
+            });
+            model_select(&editor, "ab\ncd", &ranges, false, cx);
+            play(vec![sci(name)], cx);
+            let what = format!("{name} {ranges:?}");
+            assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), text, "{what}");
+            assert_eq!(clipboard(cx).as_deref(), Some(copied), "{what}");
+        }
     }
 
     /// Scintilla moves over visible lines and skips folded ones (MovePositionSoVisible,

@@ -94,7 +94,8 @@ row gets a fixture test before it ships.
 | `TAB`, `BACKTAB` | pure `Editor::Indent` port, `Step::Model` | exact for current settings | document tab width/use-tabs; Scintilla default tabIndents=true, Notepad++ default backspaceUnindents=false until M4 reads overrides; both flags tested |
 | `LINEDUPLICATE`, `SELECTIONDUPLICATE`, `MOVESELECTEDLINESUP/DOWN`, `LINETRANSPOSE` | `DuplicateLineDown`, `DuplicateSelection`, `MoveLineUp/Down`, Tessera swap of two lines | exact | — |
 | `UPPERCASE`, `LOWERCASE` | `ConvertToUpperCase/LowerCase` | approx | Unicode case rules differ from Scintilla's per-encoding mapping |
-| `CUT`, `COPY`, `PASTE`, `COPYALLOWLINE` | `Cut`, `Copy`, `Paste` (Zed copies the line on an empty selection) | exact | — |
+| `CUT`, `COPY` | pure `Cut`/`Copy` port, `Step::Model`; plain-text clipboard | exact for text and clipboard text | an empty selection does nothing; several ranges each end with the EOL; no rectangular clipboard marker (`cut_and_copy_match_scintilla`) |
+| `PASTE`, `COPYALLOWLINE` | `Paste`, `Copy` (Zed copies the line on an empty selection) | exact | — |
 | `LINECUT`, `LINECOPY` | Tessera: the caret's line, EOL included, to the clipboard | exact | — |
 | `SCROLLTOSTART/END`, `LINESCROLLUP/DOWN`, `VERTICALCENTRECARET` | Tessera scroll, `ScrollCursorCenter` | exact | they move the view, not the text |
 | `SEARCHANCHOR`, `SEARCHNEXT`, `SEARCHPREV` | Tessera: a search from the anchor with Scintilla's flags | approx | regex flavor (Boost vs Zed's) |
