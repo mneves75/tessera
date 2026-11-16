@@ -312,8 +312,10 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   any other set is refused. Zed keeps no block mode after a column selection
   (`Z/editor/src/editor.rs:4219-4260`), so Tessera recognises one by its shape: one selection on
   each of consecutive lines, none crossing a line end, all from one column except an empty one at
-  the end of a line too short to reach it. Carets on consecutive lines at one column are a thin
-  selection. The key columns are the first column and the farthest end, in UTF-16 units (Notepad++
+  the end of a line too short to reach it. Deviation: carets on consecutive lines at one column
+  count as a thin selection and are sorted, where Notepad++ refuses carets added one by one (a
+  stream multi-selection, `SC_SEL_STREAM`), because Zed's selections do not say how they were
+  made. The key columns are the first column and the farthest end, in UTF-16 units (Notepad++
   uses byte offsets there, which agree for ASCII); afterwards the selections stay where the edit
   leaves them (1059).
 - Keys compare as UTF-16 code units (`std::wstring`). A rectangular or thin selection sorts by the
