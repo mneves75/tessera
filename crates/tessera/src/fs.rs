@@ -1,9 +1,11 @@
-//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1).
+//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1, ADR 0017).
 //!
 //! Zed's `RealFs::save` and `RealFs::write` truncate the file and write in place. Every other call
 //! goes to `RealFs` unchanged; those two go to `safe_save`, bound to the file the buffer read.
-//! Document text comes in decoded and goes out encoded by the registry in `documents`
-//! (docs/specs/m1-encodings/plan.md, "Read doors").
+//! Document text comes in decoded by the registry in `documents` (docs/specs/m1-encodings/plan.md,
+//! "Read doors"). A document's save never reaches `Fs`: Zed hands it, with its buffer, to the
+//! writer [`TesseraFs::install`] sets (`project::buffer_store::BufferWriter`), which encodes it
+//! from the buffer and writes it through the same door.
 
 use std::{
     collections::HashMap,
@@ -14,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use async_tar::Archive;
 use fs::{
     CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
@@ -22,11 +24,15 @@ use fs::{
 };
 use futures::{AsyncRead, Stream};
 use git::repository::GitRepository;
+use gpui::{App, Entity, Task};
+use language::{Buffer, DiskState};
+use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
 use safe_save::{FileBinding, SaveError};
 use text::LineEnding;
+use util::rel_path::RelPath;
 
-use crate::documents::{Documents, Refusal};
+use crate::documents::{Documents, Refusal, Ticket};
 
 /// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
 /// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
@@ -87,11 +93,44 @@ impl Bindings {
 
 pub struct TesseraFs {
     inner: Arc<RealFs>,
+    door: Door,
+}
+
+/// The one door every byte Tessera writes goes through (ENC-SAVE-1), shared by `Fs` and the
+/// document writer.
+#[derive(Clone, Default)]
+struct Door {
     bindings: Arc<Bindings>,
     documents: Arc<Documents>,
-    /// One save at a time from encoding to record, so the registry's last write is the one on
-    /// disk.
+    /// One write at a time from the disk to the record, so the registry's last write is the one
+    /// on disk.
     saving: Arc<Mutex<()>>,
+}
+
+impl Door {
+    /// Writes `bytes` to `path` through the bound writer, then records them for the ticket's
+    /// document. Synchronous: callers run it on a blocking thread.
+    fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), SaveError> {
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Write);
+        let _one_at_a_time = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
+        #[cfg(test)]
+        let mut journal = self.documents.1.lock();
+        self.bindings.write(path, bytes)?;
+        if let Some(ticket) = ticket {
+            self.documents.wrote(ticket);
+        }
+        #[cfg(test)]
+        journal.push(crate::documents::Landed {
+            seq: ticket.map_or_else(|| self.documents.1.next(), |ticket| ticket.seq),
+            writer: ticket.map(Ticket::buffer),
+            path: path.to_path_buf(),
+            bytes: bytes.to_vec(),
+            text: ticket.map(Ticket::text),
+        });
+        Ok(())
+    }
 }
 
 /// Why a save did not reach the disk: the registry's refusal or the writer's.
@@ -123,22 +162,30 @@ impl TesseraFs {
     pub fn new(inner: Arc<RealFs>) -> Self {
         Self {
             inner,
-            bindings: Arc::default(),
-            documents: Arc::default(),
-            saving: Arc::default(),
+            door: Door::default(),
         }
     }
 
     /// The registry the doors decode and encode with; the app adopts buffers into it.
     pub fn documents(&self) -> Arc<Documents> {
-        self.documents.clone()
+        self.door.documents.clone()
+    }
+
+    /// Makes this file system's door the writer of every document save Zed starts (ADR 0017).
+    pub fn install(&self, cx: &mut App) {
+        let door = self.door.clone();
+        cx.set_global(BufferWriter(Arc::new(
+            move |buffer, worktree, path, save_as, cx| {
+                write_buffer(&door, buffer, worktree, path, save_as, cx)
+            },
+        )));
     }
 
     /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
     async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
-        let bindings = self.bindings.clone();
-        let documents = self.documents.clone();
+        let bindings = self.door.bindings.clone();
+        let documents = self.door.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
             #[cfg(test)]
@@ -162,9 +209,9 @@ impl TesseraFs {
 
     /// The single door every document save goes through.
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
-        let bindings = self.bindings.clone();
-        let documents = self.documents.clone();
-        let saving = self.saving.clone();
+        let bindings = self.door.bindings.clone();
+        let documents = self.door.documents.clone();
+        let saving = self.door.saving.clone();
         let target = path.to_path_buf();
         let save_as = bytes.starts_with(crate::documents::SAVE_AS_TAG);
         smol::unblock(move || {
@@ -181,7 +228,7 @@ impl TesseraFs {
             match saved {
                 Ok(written) => {
                     if let Some(written) = written {
-                        documents.wrote(written);
+                        documents.wrote_matched(written);
                     }
                     Ok(())
                 }
@@ -196,12 +243,80 @@ impl TesseraFs {
             }
         })
         .await
-        .map_err(|refused| {
-            let error = for_prompt(refused);
-            *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
-            error
-        })
+        .map_err(refused_save)
     }
+}
+
+/// Zed's save of one document, in place of `Worktree::write_file` (ADR 0017): the buffer's bytes
+/// are taken now, in the turn Zed takes the version it marks saved (`buffer_store.rs:402-406`),
+/// written through the door, and the file is made as `write_file` makes it.
+fn write_buffer(
+    door: &Door,
+    buffer: &Entity<Buffer>,
+    worktree: &Entity<Worktree>,
+    path: Arc<RelPath>,
+    save_as: bool,
+    cx: &mut App,
+) -> Task<Result<Arc<File>>> {
+    let Some(local) = worktree.read(cx).as_local() else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "remote worktree can't yet write files"
+        )));
+    };
+    let abs_path = local.absolutize(&path);
+    let is_private = local.is_path_private(&path);
+    let fs = local.fs().clone();
+    let ticket = match door.documents.begin_save(buffer, save_as, &abs_path, cx) {
+        Ok(ticket) => ticket,
+        Err(refusal) => return Task::ready(Err(refused_save(Refused::Document(refusal)))),
+    };
+    let door = door.clone();
+    let write = smol::unblock(move || {
+        door.write(ticket.path(), &ticket.bytes, Some(&ticket))
+            .map_err(Refused::Writer)
+    });
+    let worktree = worktree.downgrade();
+    cx.spawn(async move |cx| {
+        write.await.map_err(refused_save)?;
+        // `Worktree::write_file`'s tail (`worktree.rs:1885-1917`).
+        let refresh = worktree
+            .update(cx, |worktree, cx| {
+                worktree
+                    .as_local_mut()
+                    .map(|local| local.refresh_entry(path.clone(), None, cx))
+            })?
+            .context("not a local worktree")?;
+        let entry = refresh.await?;
+        let worktree = worktree.upgrade().context("worktree dropped")?;
+        if let Some(entry) = entry {
+            return Ok(File::for_entry(entry, worktree));
+        }
+        let metadata = fs
+            .metadata(&abs_path)
+            .await
+            .with_context(|| {
+                format!("Fetching metadata after saving the excluded buffer {abs_path:?}")
+            })?
+            .with_context(|| format!("Excluded buffer {path:?} got removed during saving"))?;
+        Ok(Arc::new(File {
+            worktree,
+            path,
+            disk_state: DiskState::Present {
+                mtime: metadata.mtime,
+                size: metadata.len,
+            },
+            entry_id: None,
+            is_local: true,
+            is_private,
+        }))
+    })
+}
+
+/// Records a refused save for the quit (`take_refused_save`) and words it for Zed's prompt.
+fn refused_save(refused: Refused) -> anyhow::Error {
+    let error = for_prompt(refused);
+    *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+    error
 }
 
 /// The last save Tessera refused. Zed's quit reports a refused save and a Cancel alike, so the quit

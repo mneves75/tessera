@@ -386,6 +386,24 @@ impl RemoteBufferStore {
     }
 }
 
+/// Tessera (ADR 0017): when set, writes every local save in place of `Worktree::write_file`. It is
+/// called in the turn the save starts, with the buffer, its worktree, the path and whether the
+/// save is a Save As, and resolves to the saved file as `write_file` does.
+#[allow(clippy::type_complexity)]
+pub struct BufferWriter(
+    pub Arc<
+        dyn Fn(
+            &Entity<Buffer>,
+            &Entity<Worktree>,
+            Arc<RelPath>,
+            bool,
+            &mut App,
+        ) -> Task<Result<Arc<File>>>,
+    >,
+);
+
+impl gpui::Global for BufferWriter {}
+
 impl LocalBufferStore {
     /// `old_file` is given when saving the buffer to a new path, holding the file the buffer had
     /// before, if any.
@@ -411,9 +429,13 @@ impl LocalBufferStore {
                 .as_ref()
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
-        let save = worktree.update(cx, |worktree, cx| {
-            worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
-        });
+        // Tessera (ADR 0017): the installed writer takes the buffer itself, in this same turn.
+        let save = match cx.try_global::<BufferWriter>().map(|writer| writer.0.clone()) {
+            Some(writer) => writer(&buffer_handle, &worktree, path, old_file.is_some(), cx),
+            None => worktree.update(cx, |worktree, cx| {
+                worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
+            }),
+        };
 
         cx.spawn(async move |this, cx| {
             let new_file = save.await?;

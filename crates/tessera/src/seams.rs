@@ -233,11 +233,12 @@ impl Fs for Recorder {
 /// Tessera's app state (isolated Zed folders, Tessera's settings) on a recorded file system,
 /// with Zed's built-in path prompts (`use_system_path_prompts` off), as the plan's Save As needs.
 ///
-/// The recorder wraps a plain `RealFs`, not `TesseraFs`: these probes watch Zed's own seams, and
-/// since ticket 5 `TesseraFs` decodes at `open_sync` and refuses unclaimed BOM-tagged writes,
-/// which would hide what Zed does with raw bytes.
+/// The recorder wraps a plain `RealFs`, not `TesseraFs`, and Tessera's document writer is unset:
+/// these probes watch Zed's own seams, and `TesseraFs` decodes at `open_sync` and writes documents
+/// itself (ADR 0017), which would hide what Zed does with raw bytes.
 fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
     let real = crate::tests::real_app_state(cx);
+    cx.update(|cx| cx.remove_global::<project::buffer_store::BufferWriter>());
     let raw: Arc<dyn Fs> = cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
     let recorder = Arc::new(Recorder {
         inner: raw,
@@ -807,4 +808,164 @@ fn forgetting_every_transaction_empties_undo(cx: &mut TestAppContext) {
         assert_eq!(buffer.text(), "xaybc\n");
         assert!(buffer.is_dirty(), "the forgotten marker stays applied");
     });
+}
+
+/// A new window's project on `app_state`'s file system, with `folder` as a folder worktree.
+async fn project_on(
+    folder: &Path,
+    app_state: Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> Entity<project::Project> {
+    let before = cx.update(|cx| cx.windows());
+    cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+        .await
+        .expect("window");
+    let window = cx
+        .update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find(|window| !before.contains(window))?
+                .downcast::<MultiWorkspace>()
+        })
+        .expect("a new workspace window");
+    let project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(folder, true, cx)
+        })
+        .await
+        .expect("a folder worktree");
+    cx.run_until_parked();
+    project
+}
+
+/// What a save leaves: the file Zed gave the buffer and the buffer's own state, with absolute
+/// paths made relative to `root`.
+fn after_save(buffer: &Entity<Buffer>, root: &Path, cx: &mut TestAppContext) -> String {
+    buffer.read_with(cx, |buffer, cx| {
+        let file = buffer.file().expect("a file");
+        let local = file.as_local().expect("a local file");
+        let abs = local.abs_path(cx);
+        let disk = match file.disk_state() {
+            language::DiskState::Present { size, .. } => format!("present {size}"),
+            other => format!("{other:?}"),
+        };
+        format!(
+            "{} rel {:?} disk {disk} entry {} private {} local {} dirty {} conflict {} saved {}",
+            abs.strip_prefix(root).unwrap_or(&abs).display(),
+            file.path().as_unix_str(),
+            project::File::from_dyn(Some(file))
+                .and_then(|file| file.project_entry_id())
+                .is_some(),
+            file.is_private(),
+            file.is_local(),
+            buffer.is_dirty(),
+            buffer.has_conflict(),
+            *buffer.saved_version() == buffer.version(),
+        )
+    })
+}
+
+/// ADR 0017: Tessera's writer ends a save as `Worktree::write_file` does (`worktree.rs:1885-1917`).
+/// The same edits are saved once through the writer on `TesseraFs` and once through upstream on a
+/// plain `RealFs`, in a folder worktree, for a path the worktree excludes (`.DS_Store`, which
+/// `refresh_entry` leaves without an entry), in a single-file worktree, and as a Save As; the file
+/// each gives the buffer, the buffer's state and the bytes match.
+#[gpui::test]
+async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
+    use project::buffer_store::BufferWriter;
+    let real = crate::tests::real_app_state(cx);
+    let raw_fs: Arc<dyn Fs> =
+        cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
+    let raw = Arc::new(AppState {
+        fs: raw_fs,
+        languages: real.languages.clone(),
+        client: real.client.clone(),
+        user_store: real.user_store.clone(),
+        workspace_store: real.workspace_store.clone(),
+        build_window_options: real.build_window_options,
+        node_runtime: real.node_runtime.clone(),
+        session: real.session.clone(),
+    });
+    let (_hooked_folder, hooked_root) = canonical_folder();
+    let (_raw_folder, raw_root) = canonical_folder();
+    for root in [&hooked_root, &raw_root] {
+        std::fs::create_dir(root.join("tree")).expect("folder");
+        std::fs::write(root.join("tree/a.txt"), "a\n").expect("write");
+        std::fs::write(root.join("tree/.DS_Store"), "d\n").expect("write");
+        std::fs::write(root.join("single.txt"), "s\n").expect("write");
+    }
+    let hooked = project_on(&hooked_root.join("tree"), real, cx).await;
+    let raw_project = project_on(&raw_root.join("tree"), raw, cx).await;
+    let save = async |project: &Entity<project::Project>,
+                      root: &Path,
+                      name: &str,
+                      save_as: Option<&str>,
+                      hook: bool,
+                      cx: &mut TestAppContext| {
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(root.join(name), cx)
+            })
+            .await
+            .expect("opened");
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        let writer = (!hook).then(|| cx.update(|cx| cx.remove_global::<BufferWriter>()));
+        let saved = match save_as {
+            None => {
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                    .await
+            }
+            Some(target) => {
+                let worktree_id = buffer
+                    .read_with(cx, |buffer, cx| {
+                        buffer.file().map(|file| file.worktree_id(cx))
+                    })
+                    .expect("a worktree");
+                let path = util::rel_path::RelPath::from_unix_str(target)
+                    .expect("relative")
+                    .into();
+                project
+                    .update(cx, |project, cx| {
+                        project.save_buffer_as(
+                            buffer.clone(),
+                            project::ProjectPath { worktree_id, path },
+                            cx,
+                        )
+                    })
+                    .await
+            }
+        };
+        if let Some(writer) = writer {
+            cx.update(|cx| cx.set_global(writer));
+        }
+        saved.expect("saved");
+        cx.run_until_parked();
+        let written = save_as.map_or_else(
+            || root.join(name),
+            |target| root.join(name).parent().expect("a folder").join(target),
+        );
+        (
+            after_save(&buffer, root, cx),
+            std::fs::read(written).expect("read back"),
+        )
+    };
+    for (name, save_as) in [
+        ("tree/a.txt", None),
+        ("tree/.DS_Store", None),
+        ("single.txt", None),
+        ("tree/a.txt", Some("b.txt")),
+    ] {
+        let ours = save(&hooked, &hooked_root, name, save_as, true, cx).await;
+        let upstream = save(&raw_project, &raw_root, name, save_as, false, cx).await;
+        assert_eq!(ours, upstream, "{name} saved as {save_as:?}");
+    }
+    let excluded = save(&hooked, &hooked_root, "tree/.DS_Store", None, true, cx).await;
+    assert!(
+        excluded.0.contains("entry false"),
+        "the excluded path has no entry: {}",
+        excluded.0
+    );
 }

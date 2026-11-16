@@ -105,6 +105,7 @@ fn main() -> anyhow::Result<()> {
             cx.background_executor().clone(),
         ));
         documents::init(tessera_fs.documents(), cx);
+        tessera_fs.install(cx);
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
 
@@ -661,6 +662,7 @@ mod tests {
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
             crate::documents::init(tessera_fs.documents(), cx);
+            tessera_fs.install(cx);
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
                 fs,

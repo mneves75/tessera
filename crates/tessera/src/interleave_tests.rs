@@ -353,25 +353,34 @@ impl Run<'_> {
             .lock()
             .expect("observed")
             .sample(&self.documents);
-        // 2: every file's bytes are a write's text in the format of a document it was for.
-        let calls = self.recorder.calls();
-        for path in &self.paths {
-            let Ok(disk) = std::fs::read(path) else {
-                continue;
-            };
+        // 2: every file's bytes are a write that landed there, in a format its own document showed.
+        let (journal, disks) = {
+            let journal = self.documents.1.lock();
+            let disks: Vec<(PathBuf, Vec<u8>)> = self
+                .paths
+                .iter()
+                .filter_map(|path| Some((path.clone(), std::fs::read(path).ok()?)))
+                .collect();
+            (journal.clone(), disks)
+        };
+        for (path, disk) in &disks {
+            let (path, disk) = (path, disk.clone());
             if self.initial.get(path) == Some(&disk) {
                 continue;
             }
             let observed = self.observed.lock().expect("observed");
-            let explained = calls
+            let explained = journal
                 .iter()
-                .filter(|call| (call.door == "save" || call.door == "write") && call.path == *path)
-                .any(|call| observed.explains(path, &call.bytes, &disk));
+                .filter(|landed| landed.path == *path && landed.bytes == disk)
+                .any(|landed| match (landed.writer, &landed.text) {
+                    (Some(writer), Some(text)) => observed.fits(writer, text, &disk),
+                    _ => observed.owners.get(path).is_none_or(HashSet::is_empty),
+                });
             if !explained {
-                let writes: Vec<String> = calls
+                let writes: Vec<String> = journal
                     .iter()
-                    .filter(|call| call.path == *path)
-                    .map(|call| format!("{} {:02X?}", call.door, call.bytes))
+                    .filter(|landed| landed.path == *path)
+                    .map(|landed| format!("{:?} {:02X?}", landed.writer, landed.bytes))
                     .collect();
                 let owners = observed.owners.get(path).cloned().unwrap_or_default();
                 let claimants = observed.claimants.get(path).cloned().unwrap_or_default();
@@ -389,41 +398,26 @@ impl Run<'_> {
                 ));
             }
         }
-        // 2, per write: a write lands in a format of the document whose step made it, never as
-        // its text in another document's format.
-        let landed = self.recorder.landed.lock().expect("landed").clone();
-        for (index, disk) in landed.iter().skip(self.landed_checked) {
-            let (Some(&id), Some(disk)) = (self.attributed.get(index), disk) else {
-                continue;
-            };
-            let call = &calls[*index];
-            let Some((text, save_as)) = tagged_text(&call.bytes) else {
+        // 2, per write: a document's write lands in a format that document showed, never as its
+        // text in another document's format.
+        for landed in journal.iter().skip(self.landed_checked) {
+            let (Some(id), Some(text)) = (landed.writer, &landed.text) else {
                 continue;
             };
             let observed = self.observed.lock().expect("observed");
-            if observed.fits(id, &text, disk) {
-                continue;
-            }
-            let others: Vec<EntityId> = observed
-                .formats
-                .keys()
-                .copied()
-                .filter(|&other| other != id && observed.fits(other, &text, disk))
-                .collect();
-            if others.is_empty() {
-                // Another write's text landed after it: not this write's bytes.
+            if observed.fits(id, text, &landed.bytes) {
                 continue;
             }
             let formats = format!("{:?}", observed.formats.get(&id));
             drop(observed);
             self.fail(format!(
-                "step {step}: {} write {index} by {id:?} to {} (text {text:?}) landed as \
-                 {disk:02X?}, its text in the format of {others:?}, not one of its own: {formats}",
-                if save_as { "a Save As" } else { "an own" },
-                call.path.display()
+                "step {step}: a write by {id:?} to {} (text {text:?}) landed as {:02X?}, not in \
+                 a format it showed: {formats}",
+                landed.path.display(),
+                landed.bytes
             ));
         }
-        self.landed_checked = landed.len();
+        self.landed_checked = journal.len();
         // 3: no typed token is gone unless an undo or File > Reload took it.
         let ids: Vec<EntityId> = self.order.clone();
         for id in ids {
@@ -1032,6 +1026,7 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
         }
         recorder.calls.lock().expect("calls").clear();
         recorder.landed.lock().expect("landed").clear();
+        documents.1.landed.lock().expect("journal").clear();
         let windows = vec![
             open_window(vec![dir.join("a.txt"), dir.join("b.txt")], &app_state, cx).await,
             open_window(vec![dir.join("c.txt"), dir.join("d.txt")], &app_state, cx).await,
@@ -1232,7 +1227,6 @@ async fn save_as_path(
 /// to UTF-8 without a BOM. A's held write is A's: it lands in the format A had when it started
 /// (`buffer_store.rs:402-406`), never encoded from B's snapshot.
 #[gpui::test]
-#[ignore = "defect at e72c8f8"]
 async fn held_own_save_survives_save_as_and_a_twin_convert(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
@@ -1273,7 +1267,6 @@ async fn held_own_save_survives_save_as_and_a_twin_convert(cx: &mut TestAppConte
 /// Save As to R, which waits. A's write to P then lands in A's format, never in B's, and B's
 /// Save As lands in B's.
 #[gpui::test]
-#[ignore = "defect at e72c8f8"]
 async fn held_save_as_survives_second_save_as_and_a_twin_convert(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
@@ -1324,7 +1317,6 @@ async fn held_save_as_survives_second_save_as_and_a_twin_convert(cx: &mut TestAp
 /// without search permission); and a save task dropped while its write waits. A's next Save then
 /// lands in its file, and another document's Save As onto the path the second exit chose succeeds.
 #[gpui::test]
-#[ignore = "defect at e72c8f8"]
 async fn save_as_that_never_writes_leaves_nothing(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     let folder = tempfile::tempdir().expect("temporary folder");
@@ -1385,7 +1377,6 @@ async fn save_as_that_never_writes_leaves_nothing(cx: &mut TestAppContext) {
 /// Codex m1f, P1 variant: B, which owns P, saves while A's Save As onto P waits; B's save lands
 /// in B's format, and A's Save As then lands in A's, never in each other's.
 #[gpui::test]
-#[ignore = "defect at e72c8f8"]
 async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
@@ -1426,7 +1417,6 @@ async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut Te
 /// Codex review of 005675d, P1 race 1, through Zed's own saves: A's Save As onto P waits, C's Save
 /// As onto P (the same text in UTF-8) waits behind it; each lands in its own document's format.
 #[gpui::test]
-#[ignore = "defect at e72c8f8"]
 async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
     let folder = tempfile::tempdir().expect("temporary folder");
@@ -1535,7 +1525,6 @@ async fn convert_after_reload_and_typing_is_unsaved(cx: &mut TestAppContext) {
 /// Saves As onto n2, which lands and moves D there. n1's held write is D's: refused, or in D's
 /// format, never the Save As tag's UTF-16LE written as it is.
 #[gpui::test]
-#[ignore = "defect at e72c8f8"]
 async fn second_save_as_orphans_a_held_write(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
