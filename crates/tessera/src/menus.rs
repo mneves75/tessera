@@ -135,9 +135,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
         "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
         "IDM_EDIT_MULTISELECTUNDO" => plain(Box::new(editor_actions::UndoSelection)),
-        "IDM_EDIT_MULTISELECTSSKIP" => plain(Box::new(editor_actions::SelectNext {
-            replace_newest: true,
-        })),
         "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
         "IDM_SEARCH_VOLATILE_FINDNEXT" => plain(Box::new(editor_actions::FindNextMatch)),
         "IDM_SEARCH_VOLATILE_FINDPREV" => plain(Box::new(editor_actions::FindPreviousMatch)),

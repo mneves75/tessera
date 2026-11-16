@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 49, SMALL 96, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 48, SMALL 97, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
 
 ## ZED
 
@@ -28,7 +28,6 @@ Counts: ZED 49, SMALL 96, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Auto-Completion | Word Completion | `IDM_EDIT_AUTOCOMPLETE_CURRENTFILE` | ZED | `editor::ShowWordCompletions` | NppCommands.cpp:3878 | Zed's word list and fuzzy ranking differ from Notepad++'s prefix list |
 | Edit › On Selection | Open File | `IDM_EDIT_OPENSELECTEDFILETOEDIT` | ZED | `editor::OpenSelectedFilename` | NppCommands.cpp:762 | Zed resolves the path under the caret against the project; Notepad++ needs one selection and resolves against the file's folder, warning when missing |
 | Edit | Undo the Latest Added Multi-Select | `IDM_EDIT_MULTISELECTUNDO` | ZED | `editor::UndoSelection` | NppCommands.cpp:2367 | Zed restores the previous selection set, whatever changed it; Notepad++ drops the newest selection |
-| Edit | Skip Current & Go to Next Multi-select | `IDM_EDIT_MULTISELECTSSKIP` | ZED | `editor::SelectNext { replace_newest: true }` | NppCommands.cpp:2375 | — |
 | Edit › Read-Only in Tessera | Read-Only on Current Document | `IDM_EDIT_TOGGLEREADONLY` | ZED | `workspace::ToggleReadOnlyFile` (handled by Editor::toggle_read_only) | NppCommands.cpp:2282 | a file the OS marks read-only stays read-only (`Capability::ReadOnly`) |
 | Search | Find (Volatile) Next | `IDM_SEARCH_VOLATILE_FINDNEXT` | ZED | `editor::FindNextMatch` | NppCommands.cpp:1693 | from a caret Zed takes the word, Notepad++ does nothing; case per `search.case_sensitive`, Notepad++ always ignores case |
 | Search | Find (Volatile) Previous | `IDM_SEARCH_VOLATILE_FINDPREV` | ZED | `editor::FindPreviousMatch` | NppCommands.cpp:1694 | same |
@@ -129,6 +128,7 @@ Counts: ZED 49, SMALL 96, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Multi-select Next | Match Case Only | `IDM_EDIT_MULTISELECTNEXTMATCHCASE` | SMALL | set options, then `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2353 | — |
 | Edit › Multi-select Next | Match Whole Word Only | `IDM_EDIT_MULTISELECTNEXTWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2354 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select Next | Match Case & Whole Word | `IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2355 | — |
+| Edit | Skip Current & Go to Next Multi-select | `IDM_EDIT_MULTISELECTSSKIP` | SMALL | Tessera's `multi_select` Add Next with the last All/Next flags, then drops the selection before the newest | NppCommands.cpp:2375 | — |
 | Edit › Read-Only in Tessera | Read-Only for All Documents | `IDM_EDIT_SETREADONLYFORALLDOCS` | SMALL | set every open buffer's capability to `Read` | NppCommands.cpp:2289 | — |
 | Edit › Read-Only in Tessera | Clear Read-Only for All Documents | `IDM_EDIT_CLEARREADONLYFORALLDOCS` | SMALL | set every `Read` buffer back to `ReadWrite` | NppCommands.cpp:2295 | — |
 | Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | SMALL | dispatch `buffer_search::UseSelectionForFind`, then `search::SelectNextMatch` | NppCommands.cpp:1636 | Performed (C1c): `BufferSearchBar::query_suggestion` + `search`, then `select_match`; the bar stays hidden, as Notepad++'s dialog. Options: case and whole word from the bar, never regex |

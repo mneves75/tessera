@@ -68,6 +68,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
     "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTSSKIP",
     "IDM_EDIT_CURRENTDIRTOCLIP",
     "IDM_EDIT_COPY_ALL_NAMES",
     "IDM_EDIT_COPY_ALL_PATHS",
@@ -118,7 +119,20 @@ pub(crate) fn run(
     let Some(doc) = Doc::read(&editor, cx) else {
         return;
     };
+    if let Some((flags, each)) = multi_select_flags(name) {
+        cx.set_global(flags);
+        if let Some(change) = multi_select(&doc, flags, each) {
+            apply(&editor, change, window, cx);
+        }
+        return;
+    }
     let change = match name {
+        "IDM_EDIT_MULTISELECTSSKIP" => skip(
+            &doc,
+            cx.try_global::<MultiSelectFlags>()
+                .copied()
+                .unwrap_or_default(),
+        ),
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
@@ -637,14 +651,6 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_SENTENCECASE_FORCE" => convert_case(doc, Case::SentenceForce),
         "IDM_EDIT_SENTENCECASE_BLEND" => convert_case(doc, Case::SentenceBlend),
         "IDM_EDIT_RANDOMCASE" => convert_case(doc, Case::Random),
-        "IDM_EDIT_MULTISELECTALL" => multi_select(doc, false, false, true),
-        "IDM_EDIT_MULTISELECTALLMATCHCASE" => multi_select(doc, true, false, true),
-        "IDM_EDIT_MULTISELECTALLWHOLEWORD" => multi_select(doc, false, true, true),
-        "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD" => multi_select(doc, true, true, true),
-        "IDM_EDIT_MULTISELECTNEXT" => multi_select(doc, false, false, false),
-        "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => multi_select(doc, true, false, false),
-        "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
-        "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
         _ => sort(name, doc),
     }
 }
@@ -718,11 +724,59 @@ fn find_text(
     })
 }
 
+/// `Notepad_plus::_multiSelectFlag` (Notepad_plus.h:462, 0 at start): the search flags of the
+/// last Multi-select All or Next, which Skip searches with.
+#[derive(Clone, Copy, Default)]
+struct MultiSelectFlags {
+    match_case: bool,
+    whole_word: bool,
+}
+
+impl gpui::Global for MultiSelectFlags {}
+
+/// The search flags of a Multi-select All or Next item (NppCommands.cpp:2333, 2357), and
+/// whether it adds each match (All) or one (Next).
+fn multi_select_flags(name: &str) -> Option<(MultiSelectFlags, bool)> {
+    let (match_case, whole_word, each) = match name {
+        "IDM_EDIT_MULTISELECTALL" => (false, false, true),
+        "IDM_EDIT_MULTISELECTALLMATCHCASE" => (true, false, true),
+        "IDM_EDIT_MULTISELECTALLWHOLEWORD" => (false, true, true),
+        "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD" => (true, true, true),
+        "IDM_EDIT_MULTISELECTNEXT" => (false, false, false),
+        "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => (true, false, false),
+        "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => (false, true, false),
+        "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => (true, true, false),
+        _ => return None,
+    };
+    let flags = MultiSelectFlags {
+        match_case,
+        whole_word,
+    };
+    Some((flags, each))
+}
+
+/// IDM_EDIT_MULTISELECTSSKIP (NppCommands.cpp:2375-2384): Add Next with the last flags, then
+/// the selection made before the newest is dropped (`SCI_DROPSELECTIONN`, n - 2), even when
+/// Add Next found nothing.
+fn skip(doc: &Doc, flags: MultiSelectFlags) -> Option<Change> {
+    let mut change = multi_select(doc, flags, false)?;
+    if let Some(sels) = change.sels.as_mut()
+        && sels.len() > 1
+    {
+        sels.remove(sels.len() - 2);
+    }
+    Some(change)
+}
+
 /// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2328, 2352):
 /// `SCI_MULTIPLESELECTADDEACH` / `ADDNEXT` (`Editor::MultipleSelectAdd`,
 /// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags. A caret
 /// selects its word first; Add Each then goes on, Add Next stops there.
-fn multi_select(doc: &Doc, match_case: bool, whole_word: bool, each: bool) -> Option<Change> {
+fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change> {
+    let MultiSelectFlags {
+        match_case,
+        whole_word,
+    } = flags;
     let (mut start, mut end) = doc.main_range();
     let mut sels = in_creation_order(&doc.sels, doc);
     if start == end {
@@ -2507,6 +2561,18 @@ mod tests {
             "«Straßeˇ» STRASSE",
             "«Straßeˇ» STRASSE",
         ),
+        // Ignore Case (flags 0): substrings, folded; Next from a caret only takes its word.
+        (
+            "IDM_EDIT_MULTISELECTALL",
+            "caˇt Cat catalog concat",
+            "«catˇ» «Catˇ» «catˇ»alog con«catˇ»",
+        ),
+        ("IDM_EDIT_MULTISELECTNEXT", "caˇt Cat", "«catˇ» Cat"),
+        (
+            "IDM_EDIT_MULTISELECTNEXT",
+            "«ÄBˇ» äb äbc",
+            "«ÄBˇ» «äbˇ» äbc",
+        ),
     ];
 
     #[gpui::test]
@@ -2558,6 +2624,38 @@ mod tests {
             cx.run_until_parked();
             let text = editor.read_with(cx, |editor, cx| editor.text(cx));
             assert_eq!(text, *after, "{idm} ×{presses} on {before:?}");
+        }
+    }
+
+    /// Skip adds the next match with the last Multi-select flags and drops the one before the
+    /// newest (NppCommands.cpp:2375-2384); Undo drops the newest (:2367-2372). Each case: the
+    /// items clicked in turn, before, text after typing Q.
+    #[gpui::test]
+    async fn multi_select_skip_and_undo_follow_next(cx: &mut gpui::TestAppContext) {
+        const NEXT: &str = "IDM_EDIT_MULTISELECTNEXT";
+        const CASES: &[(&[&str], &str, &str)] = &[
+            (
+                &[NEXT, NEXT, "IDM_EDIT_MULTISELECTSSKIP"],
+                "«catˇ» Cat catalog concat",
+                "Q Q catalog conQ",
+            ),
+            (
+                &[NEXT, NEXT, "IDM_EDIT_MULTISELECTUNDO"],
+                "«catˇ» Cat catalog concat",
+                "Q Q catalog concat",
+            ),
+        ];
+        let (window, _, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (clicks, before, after) in CASES {
+            set_marked(&editor, before, cx);
+            for idm in *clicks {
+                click(idm, cx);
+            }
+            editor.update_in(cx, |editor, window, cx| editor.insert("Q", window, cx));
+            cx.run_until_parked();
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, *after, "{clicks:?} on {before:?}");
         }
     }
 
