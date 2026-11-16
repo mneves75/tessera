@@ -380,7 +380,7 @@ fn extension(path: &str) -> Option<&str> {
 /// language to the first.
 pub fn lang_from_ext(ext: &str, langs: &Langs, stylers: Option<&Stylers>) -> LangType {
     if let Some(stylers) = stylers {
-        for lexer in &stylers.lexers {
+        for lexer in stylers.sorted_lexers() {
             if is_in_list(ext, &lexer.user_ext) {
                 return LangType::from_lang_name(&lexer.name);
             }

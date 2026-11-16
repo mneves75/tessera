@@ -200,16 +200,26 @@ impl LexerStyler {
 /// What Notepad++ holds of a styles file (`feedStylerArray`, `Parameters.cpp:5276-5324`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stylers {
-    /// Sorted by `desc`, *Search result* last (`LexerStylerArray::sort`, `Parameters.h:487-489`).
+    /// The `<LexerType>` elements that have a `name`, in file order, so each one writes back to
+    /// its own element (STYLE-WRITE-3). Notepad++ holds them sorted; [`Stylers::sorted_lexers`]
+    /// is that order.
     pub lexers: Vec<LexerStyler>,
     /// The `<WidgetStyle>` elements, the first of each name.
     pub widgets: Vec<Style>,
 }
 
 impl Stylers {
-    /// `getLexerStylerByName`: the first lexer called `name`.
+    /// `getLexerStylerByName`: the first lexer called `name` in the sorted order.
     pub fn lexer(&self, name: &str) -> Option<&LexerStyler> {
-        self.lexers.iter().find(|l| l.name == name)
+        self.sorted_lexers().find(|l| l.name == name)
+    }
+
+    /// The lexers as Notepad++ holds them: sorted by `desc`, *Search result* last
+    /// (`LexerStylerArray::sort`, `Parameters.h:487-489`), equal descriptions in file order.
+    pub fn sorted_lexers(&self) -> impl Iterator<Item = &LexerStyler> {
+        let mut order: Vec<&LexerStyler> = self.lexers.iter().collect();
+        order.sort_by(|l, r| by_desc(&l.desc, &r.desc));
+        order.into_iter()
     }
 
     /// `findByName` on the widget styles.
@@ -253,8 +263,6 @@ impl StylersFile {
                     styles,
                 });
             }
-            stylers.lexers.sort_by(|l, r| by_desc(&l.desc, &r.desc));
-
             if let Some(globals) = tree.first_child_named(root, "GlobalStyles") {
                 for node in tree.children_named(globals, "WidgetStyle") {
                     if let Some(name) = tree.attribute(node, "name")

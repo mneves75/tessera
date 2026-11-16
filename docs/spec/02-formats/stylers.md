@@ -132,8 +132,9 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   the written bytes are a fixed point of the writer (plan decision, 2026-11-16).
 - STYLE-WRITE-3 (Tessera deviation, data safety). Upstream finds a lexer and a style by name, so
   two styles of one name in a lexer (Bespin's `raku` has two `DEFAULT`, styles 0 and 24) both
-  receive the first one's values and the second is lost on save. Tessera matches the n-th lexer
-  or style of a name with the n-th element of that name; with unique names the two agree. Widget
+  receive the first one's values and the second is lost on save. Tessera's model keeps lexers
+  in file order (lookups and LANG-EXT-2 use the sorted order) and matches the n-th lexer or
+  style of a name with the n-th element of that name; with unique names the two agree. Widget
   styles keep upstream's lookup (the reader keeps only the first of a name).
 - STYLE-READ-4 (Tessera deviations, bounds). A file over 64 MiB, nesting deeper than 64 elements
   (roxmltree's parser recurses), with more than a million nodes, not UTF-8, with a DTD or an

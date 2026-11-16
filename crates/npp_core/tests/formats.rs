@@ -476,11 +476,13 @@ fn stylers_model_reads_as_shipped() {
         .stylers;
     assert_eq!(model.lexers.len(), 93);
     assert_eq!(model.widgets.len(), 53);
+    let sorted: Vec<&str> = model.sorted_lexers().map(|l| l.desc.as_str()).collect();
+    assert_eq!(sorted.last(), Some(&"Search result"));
     assert_eq!(
-        model.lexers.last().map(|l| l.desc.as_str()),
-        Some("Search result")
+        model.lexers[0].name, "actionscript",
+        "the model keeps file order"
     );
-    let descs: Vec<&str> = model.lexers[..92].iter().map(|l| l.desc.as_str()).collect();
+    let descs: Vec<&str> = sorted[..92].to_vec();
     let mut sorted = descs.clone();
     sorted.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     assert_eq!(descs, sorted);
@@ -638,6 +640,33 @@ fn stylers_writer_follows_write_style2element() {
         written,
         "fixed point"
     );
+}
+
+/// STYLE-WRITE-3: each lexer of a duplicated name writes back to its own element, whatever the
+/// `desc` sort puts first.
+#[test]
+fn duplicate_lexers_keep_their_own_element() {
+    let input = concat!(
+        "<NotepadPlus><LexerStyles>",
+        "<LexerType name=\"cpp\" desc=\"Z\" ext=\"z\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"FF0000\"/></LexerType>",
+        "<LexerType name=\"cpp\" desc=\"A\" ext=\"a\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"0000FF\"/></LexerType>",
+        "</LexerStyles></NotepadPlus>",
+    );
+    let file = parse_stylers(input);
+    let written = text(file.to_bytes());
+    let z = written.find("desc=\"Z\" ext=\"z\"").expect("Z keeps z");
+    let a = written.find("desc=\"A\" ext=\"a\"").expect("A keeps a");
+    assert!(z < a, "file order kept");
+    assert_eq!(written[z..a].matches("FF0000").count(), 1, "Z keeps red");
+    assert_eq!(written[a..].matches("0000FF").count(), 1, "A keeps blue");
+    assert_eq!(parse_stylers(&written).stylers, file.stylers);
+    // Detection still scans in the sorted order: A before Z.
+    let descs: Vec<&str> = file
+        .stylers
+        .sorted_lexers()
+        .map(|l| l.desc.as_str())
+        .collect();
+    assert_eq!(descs, ["A", "Z"]);
 }
 
 #[test]
