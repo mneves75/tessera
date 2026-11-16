@@ -276,12 +276,39 @@ pub(crate) fn shows_tab_bar(window: &Window, cx: &App) -> bool {
     !post_it(window.window_handle().window_id(), cx) && TabBarSettings::get_global(cx).show
 }
 
-/// Gives every pane Post-It's tab bar rule.
+/// Gives every pane Post-It's tab bar rule, and forgets a window's view state when it closes.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|pane: &mut Pane, _, _| {
         pane.set_should_display_tab_bar(|window, cx| shows_tab_bar(window, cx));
     })
     .detach();
+    cx.on_window_closed(forget_window).detach();
+}
+
+/// A closed window drops its Post-It, Distraction Free and Always on Top state. If it was in
+/// Post-It, the status bar comes back unless another window is still in it.
+fn forget_window(cx: &mut App, window: WindowId) {
+    if let Some(on_top) = cx.try_global::<AlwaysOnTop>()
+        && on_top.0.contains(&window)
+    {
+        cx.update_global(|on_top: &mut AlwaysOnTop, _| on_top.0.remove(&window));
+    }
+    let Some(views) = cx.try_global::<SpecialViews>() else {
+        return;
+    };
+    if !views.0.contains_key(&window) {
+        return;
+    }
+    let was_post_it = cx.update_global(|views: &mut SpecialViews, _| {
+        views
+            .0
+            .remove(&window)
+            .is_some_and(|special| special.post_it)
+    });
+    if was_post_it {
+        let any_post_it = cx.global::<SpecialViews>().0.values().any(|s| s.post_it);
+        set_status_bar(!any_post_it, cx);
+    }
 }
 
 /// NppCommands.cpp:2484-2489 and `postItToggle` (Notepad_plus.cpp:6298-6409): the status bar and
@@ -442,6 +469,35 @@ mod tests {
         run(cx, window, &workspace, "IDM_VIEW_POSTIT");
         run(cx, window, &workspace, "IDM_VIEW_POSTIT");
         assert_eq!(chrome(cx, window, &workspace), (false, true, true, true));
+    }
+
+    /// Zed's status bar is one setting for the app, hidden while any window is in Post-It; a
+    /// Post-It window that closes no longer counts, so the other windows get it back.
+    #[gpui::test]
+    async fn closing_a_post_it_window_gives_the_others_their_status_bar(cx: &mut TestAppContext) {
+        let (first, first_workspace) = window_with_files(cx, &[]).await;
+        let (second, second_workspace) = window_with_files(cx, &[]).await;
+        run(cx, first, &first_workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(
+            chrome(cx, second, &second_workspace),
+            (false, false, true, false)
+        );
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(
+            chrome(cx, second, &second_workspace),
+            (false, true, true, false)
+        );
+        let forgotten = cx.read(|cx| {
+            cx.try_global::<super::SpecialViews>()
+                .is_none_or(|views| views.0.is_empty())
+                && !cx
+                    .try_global::<super::AlwaysOnTop>()
+                    .is_some_and(|on_top| !on_top.0.is_empty())
+        });
+        assert!(forgotten);
     }
 
     /// Distraction Free's view of a window: (full screen, Post-It, active pane zoomed, centered).

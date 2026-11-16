@@ -228,7 +228,9 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   Settings"), so Notepad++'s restore button is not needed: the menu item or F12 leaves. Zed's
   status bar is one setting for the app, so it stays hidden while any window is in Post-It. Test
   `post_it_hides_the_chrome_and_gives_it_back` (the tab bar through the rule every pane gets,
-  `commands::view::shows_tab_bar`).
+  `commands::view::shows_tab_bar`). A window that closes drops its Post-It, Distraction Free and
+  Always on Top state, so the other windows get their status bar back (test
+  `closing_a_post_it_window_gives_the_others_their_status_bar`).
 - View › Distraction Free (`NppCommands.cpp:2491-2496`, `distractionFreeToggle`,
   `Notepad_plus.cpp:6412-6484`) is full screen, Post-It, the active view alone and padding on both
   sides: Tessera zooms the active pane, which hides the other panes and the docks as Notepad++
