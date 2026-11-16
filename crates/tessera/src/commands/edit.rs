@@ -2230,13 +2230,13 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use editor::{Editor, MultiBufferOffset};
     use gpui::{Entity, Focusable as _, VisualTestContext};
     use workspace::{MultiWorkspace, NewFile, Workspace};
 
     /// A workspace window set up as `main` sets Tessera up, holding one untitled editor.
-    pub(super) async fn editor_window(
+    pub(in crate::commands) async fn editor_window(
         cx: &mut gpui::TestAppContext,
     ) -> (
         gpui::WindowHandle<MultiWorkspace>,
@@ -2264,7 +2264,11 @@ mod tests {
     }
 
     /// Sets the editor's text and selections from `marked` (`ˇ` a caret, `«…ˇ»` a selection).
-    pub(super) fn set_marked(editor: &Entity<Editor>, marked: &str, cx: &mut VisualTestContext) {
+    pub(in crate::commands) fn set_marked(
+        editor: &Entity<Editor>,
+        marked: &str,
+        cx: &mut VisualTestContext,
+    ) {
         let (text, ranges) = util::test::marked_text_ranges(marked, true);
         editor.update_in(cx, |editor, window, cx| {
             editor.set_text(text, window, cx);
@@ -2302,7 +2306,11 @@ mod tests {
     }
 
     /// Sends `idm` as the menu does: through `commands::run`, which only modules' lists reach.
-    pub(super) fn send(idm: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    pub(in crate::commands) fn send(
+        idm: &str,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) {
         let performed = workspace.update_in(cx, |workspace, window, cx| {
             crate::commands::run(idm, workspace, window, cx)
         });

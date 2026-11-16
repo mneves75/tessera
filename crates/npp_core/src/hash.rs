@@ -62,7 +62,8 @@ pub fn digest(algorithm: Algorithm, bytes: &[u8]) -> String {
 
 /// "Generate from selection into clipboard" (`NppCommands.cpp:3598-3620` for MD5, `3677-3730`
 /// for SHA): only with exactly one selection that is not empty. The digest covers the
-/// selection's bytes as the document stores them (its encoding, not UTF-8), up to the first NUL,
+/// selection's bytes as Scintilla holds them (UTF-8 for a Unicode document, else its code page),
+/// up to the first NUL,
 /// since Notepad++ hands `SCI_GETSELTEXT`'s buffer to `strlen`. `None` means nothing is copied.
 pub fn selection_digest(algorithm: Algorithm, selections: &[&[u8]]) -> Option<String> {
     let [selection] = selections else {

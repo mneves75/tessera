@@ -13,6 +13,7 @@ mod help;
 #[allow(dead_code)]
 mod run;
 mod search;
+mod tools;
 mod view;
 mod window;
 
@@ -23,6 +24,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (file::COMMANDS, file::run),
     (help::COMMANDS, help::run),
     (search::COMMANDS, search::run),
+    (tools::COMMANDS, tools::run),
     (view::COMMANDS, view::run),
     (window::COMMANDS, window::run),
 ];
