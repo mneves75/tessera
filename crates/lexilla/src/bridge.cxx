@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <exception>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -216,6 +217,8 @@ int Guard(F f) noexcept {
 struct TesseraLexilla {
 	Tessera::Document doc;
 	Scintilla::ILexer5 *lexer = nullptr;
+	// Set by tl_fail_next_colourise, which only Rust's tests call.
+	bool failNextColourise = false;
 };
 
 extern "C" {
@@ -317,6 +320,10 @@ int tl_free_sub_styles(TesseraLexilla *handle) noexcept {
 // then Lex and Fold over the same range. 0 <= start <= end <= length is the caller's check.
 int tl_colourise(TesseraLexilla *handle, Sci_Position start, Sci_Position end) noexcept {
 	return Guard([&] {
+		if (handle->failNextColourise) {
+			handle->failNextColourise = false;
+			throw std::runtime_error("injected by tl_fail_next_colourise");
+		}
 		const Sci_Position length = end - start;
 		int styleStart = 0;
 		if (start > 0) {
@@ -391,6 +398,11 @@ int tl_set_line_state(TesseraLexilla *handle, Sci_Position line, int state) noex
 
 int tl_set_level(TesseraLexilla *handle, Sci_Position line, int level) noexcept {
 	return Guard([&] { handle->doc.SetLevel(line, level); });
+}
+
+// Makes the next tl_colourise fail as a throwing lexer would; for tests only.
+void tl_fail_next_colourise(TesseraLexilla *handle) noexcept {
+	handle->failNextColourise = true;
 }
 
 // Styles from start, as a lexer writes them; the end-styled mark is put back.

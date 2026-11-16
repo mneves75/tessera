@@ -79,6 +79,8 @@ unsafe extern "C" {
     #[cfg(test)]
     fn tl_set_level(handle: *mut Handle, line: SciPosition, level: c_int) -> c_int;
     #[cfg(test)]
+    fn tl_fail_next_colourise(handle: *mut Handle);
+    #[cfg(test)]
     fn tl_set_styles(
         handle: *mut Handle,
         start: SciPosition,
@@ -444,18 +446,22 @@ impl Document {
                 return Err(Error::NotLineBoundary(position));
             }
         }
-        let _user = self.user.map(|_| {
-            if !self.user_built {
-                range.start = 0;
-                // Only a non-empty range runs Lex (tl_colourise), which is when LexUser builds
-                // this key's entry (LexUser.cxx:1340).
-                self.user_built = range.end > 0;
-            }
-            USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner)
-        });
+        let first_user_lex = self.user.is_some() && !self.user_built;
+        if first_user_lex {
+            range.start = 0;
+        }
+        let _user = self
+            .user
+            .map(|_| USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner));
         // SAFETY: `0 <= start <= end <= len` was checked above, which is the range
         // the document and `ILexer5::Lex` accept.
-        check(unsafe { tl_colourise(self.raw(), sci(range.start), sci(range.end)) })
+        check(unsafe { tl_colourise(self.raw(), sci(range.start), sci(range.end)) })?;
+        // LexUser builds this key's entry in a Lex from 0 (LexUser.cxx:1340), which runs only for
+        // a non-empty range (tl_colourise) and may stop half way when it throws.
+        if first_user_lex && range.end > 0 {
+            self.user_built = true;
+        }
+        Ok(())
     }
 
     /// Styles at least up to `position` the way Scintilla's `Document::EnsureStyledTo` does
@@ -664,6 +670,28 @@ mod tests {
             "// opens a comment"
         );
         assert_ne!(third.styles(7..8).expect("styles"), [2], "# does not");
+
+        // A first lex that fails may leave the entry half built, so the next one starts at 0 too.
+        let key = third.user;
+        drop(third);
+        let mut fourth = Document::new("user", text).expect("lexer");
+        assert_eq!(fourth.user, key, "the key was reused once more");
+        fourth
+            .set_property("userDefine.comments", "00#")
+            .expect("property");
+        // SAFETY: the handle is live.
+        unsafe { tl_fail_next_colourise(fourth.raw()) };
+        assert!(matches!(
+            fourth.colourise(2..text.len()),
+            Err(Error::Lexilla(_))
+        ));
+        fourth.colourise(2..text.len()).expect("lex");
+        assert_eq!(
+            fourth.styles(7..8).expect("styles"),
+            [2],
+            "# opens a comment"
+        );
+        assert_ne!(fourth.styles(2..3).expect("styles"), [2], "// does not");
     }
 
     const BASE: i32 = 0x400; // SC_FOLDLEVELBASE
