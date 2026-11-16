@@ -67,7 +67,9 @@ pub(crate) fn run(
 
 /// `WindowsDlg::sort` (WindowsDlg.cpp:1195) stable-sorts the active view's tabs; a tie on the
 /// column falls back to the full path, and descending swaps the operands (WindowsDlg.cpp:161).
-/// The tab index that was active stays active (NppBigSwitch.cpp:4566). Zed keeps pinned tabs
+/// The document that was active stays active: `WDT_SORT` leaves `processed` unset
+/// (NppBigSwitch.cpp:4550), so `doSort`'s `WDT_ACTIVATE` finds it at its new place
+/// (WindowsDlg.cpp:1176). Zed keeps pinned tabs
 /// first, so the pinned and unpinned groups are each sorted in place.
 fn sort_tabs(
     column: Column,
@@ -78,7 +80,7 @@ fn sort_tabs(
 ) {
     let pane = workspace.active_pane().clone();
     let project = workspace.project().read(cx);
-    let (mut tabs, pinned, active) = {
+    let (mut tabs, pinned) = {
         let pane = pane.read(cx);
         let tabs: Vec<_> = pane
             .items()
@@ -109,7 +111,7 @@ fn sort_tabs(
                 (item.item_id(), tab)
             })
             .collect();
-        (tabs, pane.pinned_count(), pane.active_item_index())
+        (tabs, pane.pinned_count())
     };
     let order = |a: &Tab, b: &Tab| {
         let (a, b) = if descending { (b, a) } else { (a, b) };
@@ -125,12 +127,10 @@ fn sort_tabs(
     let pinned = pinned.min(tabs.len());
     tabs[..pinned].sort_by(|(_, a), (_, b)| order(a, b));
     tabs[pinned..].sort_by(|(_, a), (_, b)| order(a, b));
+    // `move_item` without activation keeps the active item active wherever it lands.
     for (index, (item, _)) in tabs.into_iter().enumerate() {
         workspace::move_item(&pane, &pane, item, index, false, window, cx);
     }
-    pane.update(cx, |pane, cx| {
-        pane.activate_item(active, true, true, window, cx)
-    });
 }
 
 /// `NumericStringEquivalence::numstrcmp` (WindowsDlg.cpp:108): runs of digits compare by value,
@@ -267,14 +267,15 @@ mod tests {
         assert_eq!(cases.len(), super::COMMANDS.len());
         let active = |cx: &mut TestAppContext| {
             workspace.read_with(cx, |workspace, cx| {
-                workspace.active_pane().read(cx).active_item_index()
+                let item = workspace.active_item(cx).expect("an active tab");
+                item.tab_content_text(0, cx).to_string()
             })
         };
-        assert_eq!(active(cx), 3, "the last file opened is active");
+        assert_eq!(active(cx), "B2.txt", "the last file opened is active");
         for (name, order) in cases {
             run(cx, window, &workspace, name);
             assert_eq!(tabs(cx, &workspace), order, "{name}");
-            assert_eq!(active(cx), 3, "{name} keeps the active index");
+            assert_eq!(active(cx), "B2.txt", "{name} keeps the active document");
         }
 
         // A pinned tab stays first.
