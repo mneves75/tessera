@@ -317,26 +317,26 @@ fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) 
 async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
     let (app_state, recorder) = recorded_app_state(cx);
     let (_folder, dir) = canonical_folder();
-    // NUL, ESC, a PNG signature as UTF-8 (U+0089 "PNG" CR LF SUB LF), and a non-ASCII letter that a
-    // chardetng re-decode would change.
-    let text = "caf\u{e9}\0\x1b[0m\u{89}PNG\r\n\x1a\nend";
+    // A PNG signature as UTF-8 (U+0089 "PNG" CR LF SUB LF) first, then NUL, ESC and a non-ASCII
+    // letter that a chardetng re-decode would change.
+    let text = "\u{89}PNG\r\n\x1a\ncaf\u{e9}\0\x1b[0m\nend";
     let tagged = [BOM, text.as_bytes()].concat();
 
-    // Control: the same bytes untagged trip Zed's detection (its NUL count reads as UTF-16LE),
-    // so the fixture exercises the gate the tag bypasses.
+    // Control: the same bytes untagged are refused as binary, so the fixture trips the gate the tag
+    // bypasses. (With the PNG signature mid-text instead, Zed misread them as UTF-16LE.)
     let untagged = dir.join("untagged.txt");
     std::fs::write(&untagged, text).expect("write");
     let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
     let project =
         workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
-    let misread = project
+    let refused = project
         .update(cx, |project, cx| project.open_local_buffer(&untagged, cx))
         .await
-        .expect("untagged bytes open");
-    misread.read_with(cx, |buffer, _| {
-        assert_eq!(buffer.encoding(), encoding_rs::UTF_16LE);
-        assert_ne!(buffer.text(), text.replace("\r\n", "\n"));
-    });
+        .expect_err("untagged bytes are refused");
+    assert!(
+        format!("{refused:#}").contains("Binary files are not supported"),
+        "{refused:#}"
+    );
 
     let path = dir.join("tagged.txt");
     std::fs::write(&path, &tagged).expect("write");
@@ -345,7 +345,7 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
         .await
         .expect("tagged bytes open as text");
     buffer.read_with(cx, |buffer, _| {
-        assert_eq!(buffer.text(), "caf\u{e9}\0\x1b[0m\u{89}PNG\n\x1a\nend");
+        assert_eq!(buffer.text(), "\u{89}PNG\n\x1a\ncaf\u{e9}\0\x1b[0m\nend");
         assert_eq!(buffer.line_ending(), LineEnding::Windows);
         assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
         assert!(buffer.has_bom());
@@ -359,7 +359,7 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
     );
 
     // Reload: other tagged bytes on disk come in through `load_bytes`, undetected.
-    let reloaded = "second\0\x1b\u{89}PNG\u{e9}";
+    let reloaded = "second\n\0\x1b\u{89}PNG\u{e9}";
     std::fs::write(&path, [BOM, reloaded.as_bytes()].concat()).expect("rewrite");
     let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
     run_until(cx, |cx| {
@@ -391,7 +391,7 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
         .into_iter()
         .filter(|call| call.path == path && matches!(call.door, "save" | "write"))
         .collect();
-    let expected = [BOM, b"second\0\x1b\xC2\x89PNG\xC3\xA9!"].concat();
+    let expected = [BOM, b"second\n\0\x1b\xC2\x89PNG\xC3\xA9!"].concat();
     assert_eq!(
         saves,
         [Call {
@@ -408,6 +408,7 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
 /// takes it out of undo.
 #[gpui::test]
 fn noop_replace_dirties_undo_cleans(cx: &mut TestAppContext) {
+    crate::tests::real_app_state(cx);
     let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
     buffer.update(cx, |buffer, cx| {
         assert!(!buffer.is_dirty());
@@ -442,6 +443,20 @@ fn noop_replace_dirties_undo_cleans(cx: &mut TestAppContext) {
             "zabc\n",
             "but undoing it no longer removes its text"
         );
+        assert!(buffer.is_dirty());
+        assert_eq!(buffer.undo(cx), None);
+    });
+
+    // Away from the marker, forgetting it leaves an earlier edit undoable as usual; the buffer stays
+    // dirty because the forgotten marker remains applied.
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(3..3, "z")], None, cx);
+        buffer.finalize_last_transaction();
+        let marker = mark(buffer, cx).expect("marker");
+        buffer.forget_transaction(marker);
+        assert!(buffer.undo(cx).is_some());
+        assert_eq!(buffer.text(), "abc\n");
         assert!(buffer.is_dirty());
         assert_eq!(buffer.undo(cx), None);
     });
@@ -616,9 +631,10 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
 /// (`2199`) and cannot be cleared, so Tessera re-sets it on `FileHandleChanged`"): the title
 /// outranks the file name only in `MultiBuffer::title`. The tab text (`Editor::tab_content_text`,
 /// `editor/src/items.rs:732`) asks `path_for_buffer` first, so after Save As the tab shows the
-/// file name on its own while `title()` still says "new 1". Tessera needs no `FileHandleChanged`
-/// re-set for the tab; what reads `title()` (the window title, `suggested_filename`) keeps "new 1"
-/// unless Tessera clears it, which `MultiBuffer` cannot do, so those readers must be checked.
+/// file name on its own while `title()` and `suggested_filename` still say "new 1". Fallback: the
+/// tab needs no re-set, but Tessera must still re-set the title to the file name on
+/// `FileHandleChanged`, or every reader of `title()` (a later Save As's suggested name among them)
+/// keeps "new 1".
 #[gpui::test]
 async fn set_title_names_the_tab(cx: &mut TestAppContext) {
     let (app_state, _) = recorded_app_state(cx);
