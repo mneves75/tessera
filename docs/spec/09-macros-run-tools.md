@@ -60,10 +60,20 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
 
 `WM_MACRODLGRUNMACRO` (`NppBigSwitch.cpp:1683-1800`): trust is checked first (SHORT-TRUST-1). With a
 count, the macro runs that many times inside one set of undo groups. "Run until the end of file"
-(1769-1799) stops when, after a run, the caret line did not move and no line was removed; when
-the caret moved past the last line or above the first; or, from the third run, when the caret's
-direction changed while the line count did not shrink. The line count is updated only when it
-shrinks, so the loop always ends. Test `run_to_eof_stops_as_notepad`.
+(1769-1799) keeps `currLine`, `lastLine` (last line index) and the deltas of the previous run, and
+after each run, in this order:
+
+1. From the third run, it stops if the direction the previous deltas record differs from the one
+   before it (`cursorMovedUp != (deltaCurrLine < 0)`) and the previous `deltaLastLine >= 0`;
+   these are the deltas computed after the run before, not yet refreshed.
+2. It saves `cursorMovedUp = deltaCurrLine < 0`, then refreshes `deltaLastLine` (line count − 1 −
+   `lastLine`) and `deltaCurrLine` (caret line − `currLine`).
+3. It stops if `deltaCurrLine == 0` and `deltaLastLine >= 0`.
+4. It adds `deltaLastLine` to `lastLine` only when `deltaLastLine < deltaCurrLine`.
+5. It adds `deltaCurrLine` to `currLine`, then stops if `currLine > lastLine`, `currLine < 0`, or
+   `deltaCurrLine == 0 && currLine == 0 && (deltaLastLine >= 0 || cursorMovedUp)`.
+
+Test `run_to_eof_stops_as_notepad`.
 
 ## Saving a macro (MACRO-SAVE-1)
 
