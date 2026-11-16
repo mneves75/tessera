@@ -288,9 +288,9 @@ fn prepare_decimal(key: &[u16], comma: bool) -> Vec<u16> {
 
 /// `stodLocale` (`Common.cpp:914-932`): `_wcstod_l` in en-US on an admissible string, so the
 /// longest prefix of spaces, an optional `-`, digits and at most one `.` with a digit somewhere.
-/// `None` when nothing parses or the value is out of range: overflow, and an underflow to zero
-/// from a non-zero mantissa, which C lets `wcstod` report as `ERANGE` (UCRT's choice there was
-/// not read).
+/// `None` when nothing parses or `stodLocale` would see `ERANGE` (`Common.cpp:927-928`):
+/// overflow, an underflow to zero from a non-zero mantissa, and a subnormal result, which UCRT
+/// reports as `ERANGE` too. The subnormal boundary is unverified without a Windows run.
 fn wcstod(prepared: &[u16]) -> Option<f64> {
     let mut i = prepared.iter().take_while(|u| is_space(**u)).count();
     let start = i;
@@ -315,7 +315,12 @@ fn wcstod(prepared: &[u16]) -> Option<f64> {
     let text = String::from_utf16_lossy(&prepared[start..i]);
     let value: f64 = text.parse().ok()?;
     let nonzero_digit = text.bytes().any(|b| (b'1'..=b'9').contains(&b));
-    if value.is_infinite() || (value == 0.0 && nonzero_digit) {
+    let underflow = if value == 0.0 {
+        nonzero_digit
+    } else {
+        value.abs() < f64::MIN_POSITIVE
+    };
+    if value.is_infinite() || underflow {
         return None;
     }
     Some(value)
@@ -504,6 +509,18 @@ mod tests {
         assert_eq!(
             sort_order(&["1", &huge], SortKind::DecimalDot, false, WHOLE),
             Err(NotANumber(1))
+        );
+        // A subnormal result (1e-308) is ERANGE under UCRT, so it stops the sort; 1e-307 is a
+        // normal double and sorts. The boundary is unverified without a Windows run.
+        let subnormal = format!("0.{}1", "0".repeat(307));
+        assert_eq!(
+            sort_order(&["1", &subnormal], SortKind::DecimalDot, false, WHOLE),
+            Err(NotANumber(1))
+        );
+        let normal = format!("0.{}1", "0".repeat(306));
+        assert_eq!(
+            sorted(&["1", &normal], SortKind::DecimalDot, false, WHOLE),
+            [normal.as_str(), "1"]
         );
         // Equal values keep their order (stable_sort); columns pick the key.
         assert_eq!(

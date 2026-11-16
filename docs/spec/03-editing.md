@@ -321,7 +321,8 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
 - **As decimals** (comma or dot): the key is cut at the first character outside
   `" \t\r\n0123456789,-"` (comma, then `,` becomes `.`) or `" \t\r\n0123456789.-"` (dot) and read by
   `_wcstod_l` in en-US; keys left with only whitespace keep their order and go first ascending,
-  last descending; a key that does not parse, or overflows, stops the sort with "Unable to perform
+  last descending; a key that does not parse, or sets `ERANGE` (overflow, underflow, and a
+  subnormal result under UCRT: that boundary is unverified without a Windows run), stops the sort with "Unable to perform
   numeric sorting due to line N" and changes nothing (`Sorters.h:505-633`, `Common.cpp:899-932`,
   `NppCommands.cpp:1044-1055`).
 - **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
