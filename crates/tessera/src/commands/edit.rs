@@ -732,9 +732,22 @@ fn lower(c: char) -> char {
     one_char(c.to_lowercase(), c)
 }
 
-/// `ScintillaEditView::changeCase` (ScintillaEditView.cpp:3726).
+/// `ScintillaEditView::changeCase` (ScintillaEditView.cpp:3726), which walks UTF-16 units
+/// (`MultiByteToWideChar`, :3704). A supplementary character is two surrogates that the Win32
+/// calls neither classify as letters nor convert, so it stands here as two private-use units
+/// (not letters, no case) and comes back unchanged.
 fn change_case(text: &str, case: Case, mut coin: impl FnMut() -> bool) -> String {
-    let mut s: Vec<char> = text.chars().collect();
+    const SURROGATE: char = '\u{e000}';
+    let mut s: Vec<char> = Vec::with_capacity(text.len());
+    let mut wide = Vec::new();
+    for c in text.chars() {
+        if c > '\u{ffff}' {
+            wide.push((s.len(), c));
+            s.extend([SURROGATE, SURROGATE]);
+        } else {
+            s.push(c);
+        }
+    }
     let n = s.len();
     let force = matches!(case, Case::ProperForce | Case::SentenceForce);
     match case {
@@ -810,7 +823,22 @@ fn change_case(text: &str, case: Case, mut coin: impl FnMut() -> bool) -> String
             }
         }
     }
-    s.into_iter().collect()
+    let mut out = String::with_capacity(text.len());
+    let mut wide = wide.into_iter().peekable();
+    let mut i = 0;
+    while i < n {
+        match wide.next_if(|(at, _)| *at == i) {
+            Some((_, c)) => {
+                out.push(c);
+                i += 2;
+            }
+            None => {
+                out.push(s[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// `ScintillaEditView::convertSelectedTextTo` (ScintillaEditView.cpp:3852): each selection
@@ -2270,6 +2298,15 @@ mod tests {
         ("IDM_EDIT_LOWERCASE", "HELˇLO", "HELˇLO"),
         // CharUpperW maps one UTF-16 unit to one, so ß stays.
         ("IDM_EDIT_UPPERCASE", "«straßeˇ»", "«STRAßEˇ»"),
+        // changeCase works on UTF-16 units (ScintillaEditView.cpp:3704, 3735): a supplementary
+        // letter is two surrogates, neither a letter, so it stays and counts as a non-letter.
+        ("IDM_EDIT_UPPERCASE", "«a\u{10428}bˇ»", "«A\u{10428}Bˇ»"),
+        ("IDM_EDIT_LOWERCASE", "«A\u{10400}Bˇ»", "«a\u{10400}bˇ»"),
+        (
+            "IDM_EDIT_PROPERCASE_FORCE",
+            "«\u{10428}xˇ»",
+            "«\u{10428}Xˇ»",
+        ),
         // INVERTCASE: a lowercase letter goes up, anything else down (ScintillaEditView.cpp:3824).
         (
             "IDM_EDIT_INVERTCASE",
