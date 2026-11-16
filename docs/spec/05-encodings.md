@@ -266,7 +266,11 @@ and the unlock enumerates the editors again however the command ends, so a split
   there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
   only after safe_save has written it. Nothing is reserved before the save starts, so a Save As
   that ends without writing (a cancelled panel, a folder Zed cannot open, a save dropped before
-  its write) leaves nothing behind. Two Save As may run at once.
+  its write) leaves nothing behind. Two Save As may run at once; when both chose a file that was
+  free, the first to land takes it and the other is refused as a Save As onto an open file. The
+  writer checks ownership again as it writes, so no write decided while a file was free lands
+  after a document opened it, and a document's record of what it wrote vouches only for its own
+  write: any other write to the file drops it.
 - The document takes the path when Zed gives its buffer the file (`FileHandleChanged`,
   `buffer_store.rs:443`), never from a write.
 - A write through Zed's `Fs` that is not a document's save (a `.gitignore` line, a new file's

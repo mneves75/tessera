@@ -96,9 +96,12 @@ impl Ticket {
         &self.path
     }
 
-    #[cfg(test)]
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
+    }
+
+    pub(crate) fn save_as(&self) -> bool {
+        self.save_as
     }
 }
 
@@ -508,12 +511,24 @@ impl Documents {
         })
     }
 
-    /// A ticket's bytes are on disk. Only its own document records them, and only while they are
-    /// its file's: a save that lands after its buffer moved to another path vouches for nothing.
-    /// A Save As's document takes the path when Zed gives its buffer the file
-    /// ([`Documents::file_changed`]).
-    pub fn wrote(&self, ticket: &Ticket) {
+    /// Bytes landed at `path`, the ticket's or (None) a raw write's. A record vouches only for the
+    /// bytes its own document's write produced, so every other document's record of that file
+    /// goes. The ticket's document records them only while they are its file's: a save that lands
+    /// after its buffer moved to another path vouches for nothing. A Save As's document takes the
+    /// path when Zed gives its buffer the file ([`Documents::file_changed`]); until then its record
+    /// holds the file for it ([`Documents::held_by_another`]).
+    pub fn landed(&self, path: &Path, ticket: Option<&Ticket>) {
+        let same = same_file(path);
+        let writer = ticket.map(|ticket| ticket.buffer);
         let mut state = self.lock();
+        for (id, document) in &mut state.documents {
+            if Some(*id) != writer && document.written.as_ref().is_some_and(|w| same(&w.path)) {
+                document.written = None;
+            }
+        }
+        let Some(ticket) = ticket else {
+            return;
+        };
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
@@ -527,6 +542,17 @@ impl Documents {
                 snapshot: ticket.snapshot.clone(),
             });
         }
+    }
+
+    /// Whether a document other than `buffer` holds `path`'s file: it is that document's file, or
+    /// that document's Save As landed there and waits for Zed to give it the file.
+    pub fn held_by_another(&self, buffer: EntityId, path: &Path) -> bool {
+        let same = same_file(path);
+        self.lock().documents.iter().any(|(id, document)| {
+            *id != buffer
+                && (document.path.as_deref().is_some_and(&same)
+                    || document.written.as_ref().is_some_and(|w| same(&w.path)))
+        })
     }
 
     /// Whether an open document has `path` as its file, under any spelling, or a read of it is

@@ -1277,7 +1277,8 @@ async fn save_as_that_never_writes_leaves_nothing(cx: &mut TestAppContext) {
 }
 
 /// Codex m1f, P1 variant: B, which owns P, saves while A's Save As onto P waits; B's save lands
-/// in B's format, and A's Save As then lands in A's, never in each other's.
+/// in B's format, never A's. A's Save As, decided while no tab had P, is then refused, because
+/// B has P open (Codex m1g, `NppIO.cpp:2048-2088`), and P keeps B's bytes.
 #[gpui::test]
 async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
@@ -1310,14 +1311,20 @@ async fn owner_save_keeps_its_format_while_a_save_as_claims_its_file(cx: &mut Te
     first.open();
     run_until(cx, |_| finished(&a_save_as));
     assert_eq!(
-        std::fs::read(&p).ok(),
-        Some(utf16_twin()),
-        "A's Save As in A's format"
+        *a_save_as.lock().expect("flag"),
+        Some(false),
+        "A's Save As is refused"
+    );
+    assert_eq!(
+        std::fs::read(&p).expect("read"),
+        b"twin\n",
+        "P keeps B's own save, never A's UTF-16"
     );
 }
 
 /// Codex review of 005675d, P1 race 1, through Zed's own saves: A's Save As onto P waits, C's Save
-/// As onto P (the same text in UTF-8) waits behind it; each lands in its own document's format.
+/// As onto P (the same text in UTF-8) waits behind it. A's lands in A's format; C's, decided while
+/// P was free, is then refused because A has P (Codex m1g), so P never holds C's format over A.
 #[gpui::test]
 async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
     let (_, _window, project) = window(cx).await;
@@ -1344,9 +1351,14 @@ async fn held_save_as_write_lands_in_its_own_format(cx: &mut TestAppContext) {
     second.open();
     run_until(cx, |_| finished(&c_write));
     assert_eq!(
-        std::fs::read(&target).ok().as_deref(),
-        Some(b"twin\n".as_slice()),
-        "in C's format"
+        *c_write.lock().expect("flag"),
+        Some(false),
+        "C's Save As is refused"
+    );
+    assert_eq!(
+        std::fs::read(&target).ok(),
+        Some(utf16_twin()),
+        "still A's format"
     );
 }
 
@@ -1453,4 +1465,48 @@ async fn second_save_as_orphans_a_held_write(cx: &mut TestAppContext) {
         disk.is_none() || disk == Some(utf16_twin()),
         "n1 holds {disk:02X?}, not D's UTF-16LE with BOM"
     );
+}
+
+/// Codex m1g P1: A and B Save As onto the free file Q, both writes held. A lands and owns Q; B's
+/// write, decided while Q was free, is then refused under the door's lock, so A stays clean over
+/// its own bytes, never over B's.
+#[gpui::test]
+async fn second_save_as_onto_a_file_just_saved_as_is_refused(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, b_path, q) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("q.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    std::fs::write(&b_path, b"b\n").expect("write");
+    std::fs::write(dir.join("c.txt"), b"c\n").expect("write");
+    let (one, _two) = two_windows(
+        vec![a_path.clone(), b_path.clone()],
+        vec![dir.join("c.txt")],
+        cx,
+    )
+    .await;
+    let (a, b) = (buffer_in(&one, &a_path, cx), buffer_in(&one, &b_path, cx));
+    let project = project_of(&one, cx);
+    let first = gate::hold_writes(&q);
+    let a_save = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| first.reached() >= 1);
+    let second = gate::hold_writes(&q);
+    let b_save = save_as_path(&project, &b, &q, cx).await;
+    run_until(cx, |_| second.reached() >= 1);
+    first.open();
+    a_save.await.expect("A's Save As");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&q).expect("read"), utf16_twin());
+    second.open();
+    let refused = b_save.await.expect_err("B's Save As is refused");
+    assert!(
+        format!("{refused:#}").contains("already open in another tab"),
+        "{refused:#}"
+    );
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&q).expect("read"), utf16_twin(), "A's bytes");
+    assert!(
+        !a.read_with(cx, |a, _| a.is_dirty()),
+        "A is clean over its own bytes"
+    );
+    assert_eq!(cx.update(|cx| abs_path(&a, cx)), Some(q));
 }

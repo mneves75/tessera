@@ -118,16 +118,23 @@ impl Door {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
         let _one_at_a_time = self.lock();
-        if ticket.is_none() && self.documents.owns(path) {
-            return Err(Refused::Document(Refusal::Raw(path.to_path_buf())));
+        match ticket {
+            None if self.documents.owns(path) => {
+                return Err(Refused::Document(Refusal::Raw(path.to_path_buf())));
+            }
+            // A Save As decided while the file was free, after another document took it.
+            Some(ticket)
+                if ticket.save_as() && self.documents.held_by_another(ticket.buffer(), path) =>
+            {
+                return Err(Refused::Document(Refusal::Open(path.to_path_buf())));
+            }
+            _ => {}
         }
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
         self.bindings.write(path, bytes).map_err(Refused::Writer)?;
-        if let Some(ticket) = ticket {
-            self.documents.wrote(ticket);
-        }
+        self.documents.landed(path, ticket);
         #[cfg(test)]
         journal.push(crate::documents::Landed {
             seq: ticket.map_or_else(|| self.documents.1.next(), |ticket| ticket.seq),
