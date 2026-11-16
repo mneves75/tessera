@@ -233,6 +233,71 @@ impl Composed {
     }
 }
 
+/// A run of stalls that grows the text never returns to a state, and Notepad++ never ends
+/// it (`(?<=\K.)` replaced by `xx`); Tessera stops a run after this many growing steps.
+const GROWING_STALLS: usize = 4096;
+
+/// A run of stalls in `process_range`: the states seen, keyed by the search range, the match
+/// and a hash of the text from the run's lowest match start to the search start.
+struct Stall {
+    low: usize,
+    /// `Σ text[i]·B^(i − low)` over `low..start`, mod `P`.
+    hash: u64,
+    seen: std::collections::HashSet<(isize, isize, Range<usize>, u64)>,
+    growing: usize,
+}
+
+impl Stall {
+    const P: u64 = (1 << 61) - 1;
+    const B: u64 = 1_000_003;
+
+    fn mul(a: u64, b: u64) -> u64 {
+        ((a as u128 * b as u128) % Self::P as u128) as u64
+    }
+
+    fn power(at: usize) -> u64 {
+        let (mut result, mut base, mut exponent) = (1, Self::B, at);
+        while exponent > 0 {
+            if exponent & 1 == 1 {
+                result = Self::mul(result, base);
+            }
+            base = Self::mul(base, base);
+            exponent >>= 1;
+        }
+        result
+    }
+
+    fn sum(text: &[u8], low: usize, range: Range<usize>) -> u64 {
+        let mut weight = Self::power(range.start - low);
+        let mut sum = 0;
+        for &byte in &text[range] {
+            sum = (sum + Self::mul(byte as u64 + 1, weight)) % Self::P;
+            weight = Self::mul(weight, Self::B);
+        }
+        sum
+    }
+
+    fn new(text: &[u8], low: usize, start: usize, growing: usize) -> Self {
+        Stall {
+            low,
+            hash: Self::sum(text, low, low..start),
+            seen: Default::default(),
+            growing,
+        }
+    }
+
+    /// Takes `text[from..start]` (about to be replaced) out of the hash.
+    fn remove(&mut self, text: &[u8], from: usize, start: usize) {
+        let gone = Self::sum(text, self.low, from..start);
+        self.hash = (self.hash + Self::P - gone) % Self::P;
+    }
+
+    /// Puts the replacement `text[from..next]` into the hash.
+    fn add(&mut self, text: &[u8], from: usize, next: usize) {
+        self.hash = (self.hash + Self::sum(text, self.low, from..next)) % Self::P;
+    }
+}
+
 /// One buffer's search state: the view text inside Notepad++'s regex wrapper.
 pub struct Searcher {
     doc: SearchDocument,
@@ -350,7 +415,7 @@ impl Searcher {
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(0);
         };
-        match self.process_range(&query, options, range, |_, _| Ok((0, false))) {
+        match self.process_range(&query, options, range, |_, _| Ok(0)) {
             (count, None) => Ok(count),
             (_, Some(error)) => Err(error),
         }
@@ -407,13 +472,12 @@ impl Searcher {
                 if !current.is_char_boundary(found.start) || !current.is_char_boundary(found.end) {
                     return Err(Error::SplitsCharacter(found));
                 }
-                let changed = current[found.clone()] != text;
                 edits.push(found.clone(), &text, current);
                 searcher
                     .doc
                     .replace(found.clone(), &text, EditSource::User)
                     .map_err(Error::from)?;
-                Ok((text.len() as isize - found.len() as isize, changed))
+                Ok(text.len() as isize - found.len() as isize)
             });
         if count == 0
             && let Some(error) = stopped
@@ -450,8 +514,7 @@ impl Searcher {
     }
 
     /// `processRange`'s loop (`:3593-3830`) over `range`: `process` handles each match and
-    /// returns how much it changed the length of the text (the replace delta) and whether it
-    /// changed the text at all. An empty range
+    /// returns how much it changed the length of the text (the replace delta). An empty range
     /// processes nothing; a match ending past the range end is not processed and ends the loop,
     /// and so does a match ending exactly at it. The next search starts at the match end plus
     /// the delta, and the range end moves by the delta.
@@ -460,31 +523,22 @@ impl Searcher {
         query: &Query,
         options: &Options,
         range: Range<usize>,
-        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<(isize, bool), Error>,
+        mut process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
     ) -> (usize, Option<Error>) {
         let flags = flags(options, Operation::All);
         let (mut start, mut end) = (range.start as isize, range.end as isize);
         let mut processed = 0;
-        // The last search and its match, when processing it left the text unchanged: the
-        // same match from the same range again means every later search repeats it too, and
-        // Notepad++ would never leave the loop (a \K lookbehind match ending at the start).
-        let mut repeat: Option<(isize, isize, Range<usize>)> = None;
-        // A format that rewrites such a match each time (a <-> b) never repeats a search
-        // exactly, so one range is searched at most `SAME_RANGE` times in a row.
-        const SAME_RANGE: usize = 8;
-        let (mut last_range, mut runs) = ((start, end), 0);
+        // Notepad++ never leaves this loop when it returns to a state it was in. The range left
+        // to search (`end - start`) shrinks on every step except a stall: a match ending at the
+        // search start (a \K lookbehind). A stall leaves the text from the search start on as
+        // it was and changes only the text after the run's lowest match start, so a state can
+        // only come back within one run of stalls, and that text, the range and the match are
+        // the state.
+        let mut stall: Option<Stall> = None;
         if start == end {
             return (0, None);
         }
         loop {
-            if (start, end) == last_range {
-                runs += 1;
-            } else {
-                (last_range, runs) = ((start, end), 1);
-            }
-            if runs > SAME_RANGE {
-                break;
-            }
             let found = match self.search_in_target(query, start, end, options, flags) {
                 Ok(Some(found)) => found,
                 Ok(None) => break,
@@ -494,17 +548,40 @@ impl Searcher {
             if found_end > end {
                 break;
             }
-            let this = (start, end, found.clone());
-            if repeat.as_ref() == Some(&this) {
-                break;
-            }
-            let delta = match process(self, found) {
-                Ok((delta, changed)) => {
-                    repeat = (!changed).then_some(this);
-                    delta
+            debug_assert!(found_end >= start, "a match ends before the search start");
+            let stalled = found_end == start;
+            if stalled {
+                let text = self.doc.text().as_bytes();
+                let run = match &mut stall {
+                    Some(run) if found.start >= run.low => run,
+                    _ => {
+                        let growing = stall.as_ref().map_or(0, |run| run.growing);
+                        stall.insert(Stall::new(text, found.start, start as usize, growing))
+                    }
+                };
+                if !run.seen.insert((start, end, found.clone(), run.hash)) {
+                    break;
                 }
+                run.remove(text, found.start, start as usize);
+            } else {
+                stall = None;
+            }
+            let at = found.start;
+            let delta = match process(self, found) {
+                Ok(delta) => delta,
                 Err(error) => return (processed, Some(error)),
             };
+            if let Some(run) = stall.as_mut().filter(|_| stalled) {
+                let next = (found_end + delta) as usize;
+                run.add(self.doc.text().as_bytes(), at, next);
+                if delta > 0 {
+                    run.growing += 1;
+                    if run.growing > GROWING_STALLS {
+                        processed += 1;
+                        break;
+                    }
+                }
+            }
             processed += 1;
             if found_end == end {
                 break;

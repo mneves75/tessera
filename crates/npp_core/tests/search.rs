@@ -390,6 +390,7 @@ fn random_searches() {
         "a\\0",
         "(?<=\\K.)",
         "(?<=\\Ka)",
+        "(?=.\\K)",
     ];
     const WITH: &[&str] = &["", "x", "\\0y", "$&", "\\U$&\\E", "\r\n", "é"];
     for round in 0..4_000 {
@@ -617,9 +618,10 @@ fn a_search_that_repeats_ends_the_loop() {
 }
 
 #[test]
-fn a_search_range_runs_at_most_eight_times() {
-    // A format that rewrites the match each time (a <-> b) never repeats a search exactly, so
-    // Notepad++ never ends; Tessera searches one range at most eight times in a row.
+fn a_rewrite_cycle_ends_the_loop() {
+    // a <-> b at one position: the first match (0..1, not a stall) gives bb, then the stalls
+    // see b (-> ab), a (-> bb), and b again with the same range and match: a state seen
+    // before, which Notepad++ would repeat forever.
     let options = Options {
         mode: Mode::Regex,
         wrap: true,
@@ -632,5 +634,50 @@ fn a_search_range_runs_at_most_eight_times() {
             .expect("replace");
         (done.count, searcher.text().to_owned())
     });
-    assert_eq!((count, text.as_str()), (9, "bb"));
+    assert_eq!((count, text.as_str()), (3, "bb"));
+}
+
+#[test]
+fn a_finite_rewrite_chain_runs_to_its_end() {
+    // Ten stall steps a -> b -> ... -> k, each a different text: Notepad++ makes all ten
+    // replacements and ends when kZ no longer matches (FindReplaceDlg.cpp:3806).
+    let options = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let (count, text) = ends(move || {
+        let mut searcher = Searcher::new("aZ");
+        let done = searcher
+            .replace_all(
+                "(?<=\\K(?:(a)|(b)|(c)|(d)|(e)|(f)|(g)|(h)|(i)|(j)))",
+                "(?1b)(?2c)(?3d)(?4e)(?5f)(?6g)(?7h)(?8i)(?9j)(?10k)",
+                &options,
+                0..0,
+            )
+            .expect("replace");
+        (done.count, searcher.text().to_owned())
+    });
+    assert_eq!((count, text.as_str()), (10, "kZ"));
+}
+
+#[test]
+fn a_growing_stall_run_ends() {
+    // (?<=\\K.) -> xx on ab: each stall puts one more x before b and never returns to a state;
+    // Notepad++ never ends. Tessera stops the run (a resource limit): whatever the count, each
+    // replacement added one x.
+    let options = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let (count, text) = ends(move || {
+        let mut searcher = Searcher::new("ab");
+        let done = searcher
+            .replace_all("(?<=\\K.)", "xx", &options, 0..0)
+            .expect("replace");
+        (done.count, searcher.text().to_owned())
+    });
+    assert!(count > 1);
+    assert_eq!(text, format!("{}b", "x".repeat(count + 1)));
 }
