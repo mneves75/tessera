@@ -2,12 +2,13 @@
 //! under the macOS application menu. A command Tessera does not perform yet stays visible and
 //! disabled (docs/specs/rust-zed/spec.md, R5).
 
+use crate::documents::EncodingCommand;
 use editor::{Editor, actions as editor_actions};
 use gpui::{
     Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
     actions,
 };
-use npp_core::doc::Eol;
+use npp_core::doc::{Eol, UniMode};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
@@ -216,28 +217,33 @@ fn zed_language(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The line ending or encoding a Notepad++ conversion command sets.
+/// The line ending or encoding a Notepad++ format command sets.
 #[derive(Debug, PartialEq)]
 enum Conversion {
     /// Edit > EOL Conversion (`NppCommands.cpp:2974-2992`).
     Eol(Eol),
-    Encoding {
-        encoding: &'static encoding_rs::Encoding,
-        bom: bool,
-    },
+    /// The Encoding menu (ENC-MENU-1).
+    Encoding(EncodingCommand),
 }
 
-fn conversion(name: &str) -> Option<Conversion> {
-    let encoding = |encoding, bom| Some(Conversion::Encoding { encoding, bom });
+fn conversion(name: &str, value: u32) -> Option<Conversion> {
+    use EncodingCommand::{ConvertTo, EncodeIn};
+    let encoding = |command| Some(Conversion::Encoding(command));
     match name {
         "IDM_FORMAT_TODOS" => Some(Conversion::Eol(Eol::Windows)),
         "IDM_FORMAT_TOUNIX" => Some(Conversion::Eol(Eol::Unix)),
         "IDM_FORMAT_TOMAC" => Some(Conversion::Eol(Eol::Mac)),
-        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(encoding_rs::UTF_8, false),
-        "IDM_FORMAT_CONV2_UTF_8" => encoding(encoding_rs::UTF_8, true),
-        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(encoding_rs::UTF_16BE, true),
-        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(encoding_rs::UTF_16LE, true),
-        _ => None,
+        // Encode in ANSI and Convert to ANSI stay disabled: every document is UTF-8 (ENC-SYS-1).
+        "IDM_FORMAT_AS_UTF_8" => encoding(EncodeIn(UniMode::Utf8NoBom)),
+        "IDM_FORMAT_UTF_8" => encoding(EncodeIn(UniMode::Utf8)),
+        "IDM_FORMAT_UTF_16BE" => encoding(EncodeIn(UniMode::Utf16Be)),
+        "IDM_FORMAT_UTF_16LE" => encoding(EncodeIn(UniMode::Utf16Le)),
+        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(ConvertTo(UniMode::Utf8NoBom)),
+        "IDM_FORMAT_CONV2_UTF_8" => encoding(ConvertTo(UniMode::Utf8)),
+        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(ConvertTo(UniMode::Utf16Be)),
+        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(ConvertTo(UniMode::Utf16Le)),
+        _ => crate::documents::character_set(value)
+            .and_then(|page| encoding(EncodingCommand::CharacterSet(page))),
     }
 }
 
@@ -266,7 +272,7 @@ fn tessera_handles(id: CommandId) -> bool {
     crate::commands::handles(id.name)
         || id.name == "IDM_FILE_OPEN"
         || zed_language(id.name).is_some()
-        || conversion(id.name).is_some()
+        || conversion(id.name, id.value).is_some()
 }
 
 fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
@@ -334,6 +340,8 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    // Ahead of Zed's own Save, which it lets run when there is nothing to ask (MAC-SAVE-1).
+    workspace.register_action(crate::documents::ask_before_lossy_save);
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
         theme_settings::increase_buffer_font_size(cx);
     });
@@ -420,23 +428,15 @@ pub(crate) fn run(
         .detach_and_log_err(cx);
         return;
     }
-    let Some(conversion) = conversion(id.name) else {
+    let Some(conversion) = conversion(id.name, id.value) else {
         return;
     };
-    let (encoding, bom) = match conversion {
+    match conversion {
         // An unsaved edit, as in Notepad++.
-        Conversion::Eol(eol) => return crate::documents::convert_eol(&buffer, eol, cx),
-        Conversion::Encoding { encoding, bom } => (encoding, bom),
-    };
-    buffer.update(cx, |buffer, _| {
-        buffer.set_encoding(encoding);
-        buffer.set_has_bom(bom);
-    });
-    if buffer.read(cx).file().is_some() {
-        workspace
-            .project()
-            .update(cx, |project, cx| project.save_buffer(buffer, cx))
-            .detach_and_log_err(cx);
+        Conversion::Eol(eol) => crate::documents::convert_eol(&buffer, eol, cx),
+        Conversion::Encoding(command) => {
+            crate::documents::run_encoding(workspace, buffer, command, window, cx)
+        }
     }
 }
 
@@ -587,7 +587,10 @@ mod tests {
             let status = match coverage(*id) {
                 Coverage::Zed => "Zed",
                 Coverage::Tessera => "Tessera",
-                Coverage::Missing => "missing",
+                Coverage::Missing => match id.name {
+                    "IDM_FORMAT_ANSI" | "IDM_FORMAT_CONV2_ANSI" => "disabled: ENC-SYS-1",
+                    _ => "missing",
+                },
             };
             let menu = path
                 .iter()
@@ -757,15 +760,15 @@ mod tests {
     #[test]
     fn eol_conversions_cover_windows_unix_and_mac() {
         assert_eq!(
-            conversion("IDM_FORMAT_TODOS"),
+            conversion("IDM_FORMAT_TODOS", 0),
             Some(Conversion::Eol(Eol::Windows))
         );
         assert_eq!(
-            conversion("IDM_FORMAT_TOUNIX"),
+            conversion("IDM_FORMAT_TOUNIX", 0),
             Some(Conversion::Eol(Eol::Unix))
         );
         assert_eq!(
-            conversion("IDM_FORMAT_TOMAC"),
+            conversion("IDM_FORMAT_TOMAC", 0),
             Some(Conversion::Eol(Eol::Mac))
         );
     }

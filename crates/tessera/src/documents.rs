@@ -10,14 +10,17 @@
 //! or that reaches a path no buffer claims, is refused, never guessed.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     hash::{Hash as _, Hasher as _},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use editor::Editor;
-use gpui::{App, Context, Entity, EntityId, Global, Subscription, Window};
+use gpui::{
+    Action as _, App, Context, Entity, EntityId, Global, PromptLevel, Subscription, TaskExt as _,
+    Window,
+};
 use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
@@ -27,6 +30,7 @@ use project::buffer_store::{BufferStore, BufferStoreEvent};
 use rope::Rope;
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
+use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{StatusItemView, Workspace, item::ItemHandle};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -108,6 +112,10 @@ struct Document {
     base: Option<Anchor>,
     /// Edit > EOL Conversion, oldest first.
     conversions: Vec<Conversion>,
+    /// The options the next reload decodes with (Encoding > Character sets: uchardet off).
+    forced: Option<LoadOptions>,
+    /// The text the user chose to save although its code page cannot hold it (MAC-SAVE-1).
+    lossy_confirmed: Option<TextId>,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -169,6 +177,56 @@ pub enum Refusal {
     Untagged(PathBuf),
     /// The text cannot be written in the document's format.
     Unencodable(PathBuf, String),
+    /// The code page cannot hold some characters and nobody chose to save anyway (MAC-SAVE-1).
+    Lossy(PathBuf, String),
+}
+
+/// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    count: usize,
+    first: char,
+    line: usize,
+}
+
+impl Lost {
+    fn of(text: &str, page: CodePage) -> Option<Self> {
+        let mut lost: Option<Lost> = None;
+        let mut line = 1;
+        let mut buffer = [0u8; 4];
+        for character in text.chars() {
+            if character == '\n' {
+                line += 1;
+                continue;
+            }
+            let one = character.encode_utf8(&mut buffer);
+            if page.decode(&page.encode(one)) != *one {
+                match &mut lost {
+                    Some(lost) => lost.count += 1,
+                    None => {
+                        lost = Some(Lost {
+                            count: 1,
+                            first: character,
+                            line,
+                        })
+                    }
+                }
+            }
+        }
+        lost
+    }
+
+    fn describe(&self, encoding: &str) -> String {
+        let characters = if self.count == 1 {
+            "character"
+        } else {
+            "characters"
+        };
+        format!(
+            "{} {characters} cannot be saved in {encoding}, the first “{}” on line {}",
+            self.count, self.first, self.line
+        )
+    }
 }
 
 impl std::fmt::Display for Refusal {
@@ -192,6 +250,11 @@ impl std::fmt::Display for Refusal {
             Refusal::Untagged(path) => write!(
                 f,
                 "“{}” would have been saved without its encoding and line endings. It was not saved",
+                path.display()
+            ),
+            Refusal::Lossy(path, lost) => write!(
+                f,
+                "“{}”: {lost}; Save asks first. It was not saved",
                 path.display()
             ),
             Refusal::Unencodable(path, reason) => write!(
@@ -223,7 +286,7 @@ impl Documents {
 
     /// `open_sync`: every text read decodes (plan, "Read doors").
     pub fn open(&self, path: &Path, bytes: &[u8]) -> Vec<u8> {
-        self.decode(path, bytes, Encoding::Undecided, None)
+        self.decode(path, bytes, load_options(Encoding::Undecided), None)
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
@@ -237,25 +300,24 @@ impl Documents {
         let claimed = self
             .lock()
             .documents
-            .values()
+            .values_mut()
             .find(|document| document.path == path)
             .map(|document| {
+                if let Some(forced) = document.forced.take() {
+                    return (forced, None);
+                }
                 let kept = document
                     .written
                     .as_ref()
                     .filter(|(written, _)| *written == TextId::of_bytes(&bytes))
                     .map(|(_, format)| format.clone());
                 let code_page = document.format.as_ref().and_then(|format| format.code_page);
-                (code_page, kept)
+                let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
+                (load_options(encoding), kept)
             });
         match claimed {
             None => bytes,
-            Some((code_page, kept)) => self.decode(
-                path,
-                &bytes,
-                code_page.map_or(Encoding::Undecided, Encoding::CodePage),
-                kept,
-            ),
+            Some((options, kept)) => self.decode(path, &bytes, options, kept),
         }
     }
 
@@ -263,10 +325,10 @@ impl Documents {
         &self,
         path: &Path,
         bytes: &[u8],
-        encoding: Encoding,
+        options: LoadOptions,
         kept: Option<Format>,
     ) -> Vec<u8> {
-        let loaded = doc::load(bytes, &load_options(encoding));
+        let loaded = doc::load(bytes, &options);
         let (text, format, read_only) = match loaded {
             Ok(loaded)
                 if kept.as_ref().is_some_and(|kept| {
@@ -339,6 +401,15 @@ impl Documents {
                 .ok_or_else(|| Refusal::Unmatched(path.to_path_buf()))?;
             let encoded = doc::encode(&text, &format)
                 .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()))?;
+            if let Some(page) = format.code_page
+                && document.lossy_confirmed != Some(TextId::of(&text))
+                && let Some(lost) = Lost::of(&text, page)
+            {
+                return Err(Refusal::Lossy(
+                    path.to_path_buf(),
+                    lost.describe(&encoding_name(&format)),
+                ));
+            }
             document.written = Some((TextId::of_bytes(&encoded), format));
             return Ok(encoded);
         }
@@ -399,6 +470,8 @@ impl Documents {
                 written,
                 base,
                 conversions: Vec::new(),
+                forced: None,
+                lossy_confirmed: None,
             },
         );
         drop(state);
@@ -450,6 +523,7 @@ impl Documents {
     /// changes nothing when no break differs, so neither does this, beyond the EOL mode.
     fn convert_eol(&self, buffer: &Entity<Buffer>, eol: Eol, cx: &mut App) {
         let snapshot = buffer.read(cx).text_snapshot();
+        let history_empty = buffer.read(cx).peek_undo_stack().is_none();
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
             return;
@@ -481,13 +555,7 @@ impl Documents {
             buffer.update(cx, |_, cx| cx.notify());
             return;
         }
-        // The marker: a character of the text the buffer was built from, replaced with itself.
-        let marker = document.base.and_then(|base| {
-            text.char_indices()
-                .filter(|&(_, character)| character != '\n')
-                .find(|&(offset, _)| snapshot.anchor_after(offset).timestamp() == base.timestamp())
-        });
-        let Some((offset, character)) = marker else {
+        let Some(marker) = marker_for(document, &snapshot, history_empty) else {
             // Nothing left of the loaded text: the conversion applies at once, outside undo.
             document.conversions.push(Conversion {
                 eol,
@@ -497,19 +565,104 @@ impl Documents {
             buffer.update(cx, |_, cx| cx.notify());
             return;
         };
+        // The edit drops redo, so an undone conversion can never apply again.
+        document
+            .conversions
+            .retain(|conversion| conversion.applies(&snapshot));
         document.conversions.push(Conversion {
             eol,
-            replaced: Some(snapshot.anchor_after(offset)),
+            replaced: Some(snapshot.anchor_after(marker.0)),
         });
         drop(state);
-        buffer.update(cx, |buffer, cx| {
-            let end = offset + character.len_utf8();
-            buffer.finalize_last_transaction();
-            buffer.start_transaction();
-            buffer.edit([(offset..end, character.to_string())], None, cx);
-            buffer.end_transaction(cx);
-            buffer.finalize_last_transaction();
-        });
+        apply_marker(buffer, marker, cx);
+    }
+
+    /// Sets the document's mode and code page and makes the change unsaved, outside undo, as
+    /// Notepad++'s `setDirty(true)` does (`NppCommands.cpp:3087-3095`, `3236-3241`). With `empty_undo`
+    /// undo is emptied too (`SCI_EMPTYUNDOBUFFER`, `3245-3250`).
+    fn set_format(
+        &self,
+        buffer: &Entity<Buffer>,
+        mode: UniMode,
+        code_page: Option<CodePage>,
+        empty_undo: bool,
+        cx: &mut App,
+    ) {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let history_empty = buffer.read(cx).peek_undo_stack().is_none();
+        let mut state = self.lock();
+        let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+            return;
+        };
+        if document.read_only.is_some() {
+            return;
+        }
+        let Some(format) = document.format.as_mut() else {
+            return;
+        };
+        format.mode = mode;
+        format.code_page = code_page;
+        let marker = marker_for(document, &snapshot, history_empty);
+        if marker.is_some() {
+            document
+                .conversions
+                .retain(|conversion| conversion.applies(&snapshot));
+        }
+        drop(state);
+        match marker {
+            Some(marker) => {
+                if let Some(id) = apply_marker(buffer, marker, cx) {
+                    buffer.update(cx, |buffer, _| buffer.forget_transaction(id));
+                }
+            }
+            // A document of line breaks only has no character to mark: the format changes,
+            // the buffer stays clean (ENC-EX-8).
+            None => buffer.update(cx, |_, cx| cx.notify()),
+        }
+        if empty_undo {
+            forget_history(buffer, cx);
+        }
+    }
+
+    /// The next reload of the document decodes with `options` (Encoding > Character sets and
+    /// Encode in with a code page reload with uchardet off, `NppCommands.cpp:3083-3085`, `3196-3198`).
+    fn force_next_reload(&self, buffer: EntityId, options: Option<LoadOptions>) -> bool {
+        let mut state = self.lock();
+        match state.documents.get_mut(&buffer) {
+            Some(document) => {
+                document.forced = options;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What MAC-SAVE-1 asks about before Save, if the document's code page cannot hold its text.
+    fn lossy(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<String> {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let state = self.lock();
+        let document = state.documents.get(&buffer.entity_id())?;
+        let format = document.format_at(&snapshot)?;
+        let text = snapshot.text();
+        if document.lossy_confirmed == Some(TextId::of(&text)) {
+            return None;
+        }
+        Lost::of(&text, format.code_page?).map(|lost| lost.describe(&encoding_name(&format)))
+    }
+
+    /// "Save Anyway": this text may be saved with the code page's replacements.
+    fn confirm_lossy(&self, buffer: &Entity<Buffer>, cx: &App) {
+        let text = buffer.read(cx).text();
+        if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
+            document.lossy_confirmed = Some(TextId::of(&text));
+        }
+    }
+
+    fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Format, bool)> {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let state = self.lock();
+        let document = state.documents.get(&buffer.entity_id())?;
+        Some((document.format_at(&snapshot)?, document.read_only.is_some()))
     }
 
     #[cfg(test)]
@@ -518,6 +671,57 @@ impl Documents {
         let document = state.documents.get(&buffer)?;
         document.format_at(document.snapshots.back()?)
     }
+}
+
+/// A character to replace with itself (the marker transaction) that no undo can hide: one of the
+/// text the buffer was built from, or, while undo is empty, any.
+fn marker_for(
+    document: &Document,
+    snapshot: &BufferSnapshot,
+    history_empty: bool,
+) -> Option<(usize, char)> {
+    let base = document.base;
+    snapshot
+        .text()
+        .char_indices()
+        .filter(|&(_, character)| character != '\n')
+        .find(|&(offset, _)| {
+            history_empty
+                || base.is_some_and(|base| {
+                    snapshot.anchor_after(offset).timestamp() == base.timestamp()
+                })
+        })
+}
+
+/// Runs the marker transaction: one undoable, dirtying edit that changes no character.
+fn apply_marker(
+    buffer: &Entity<Buffer>,
+    (offset, character): (usize, char),
+    cx: &mut App,
+) -> Option<text::TransactionId> {
+    buffer.update(cx, |buffer, cx| {
+        let end = offset + character.len_utf8();
+        buffer.finalize_last_transaction();
+        buffer.start_transaction();
+        buffer.edit([(offset..end, character.to_string())], None, cx);
+        let id = buffer.end_transaction(cx);
+        buffer.finalize_last_transaction();
+        id
+    })
+}
+
+/// Empties undo and redo (`SCI_EMPTYUNDOBUFFER`); the text and dirty state stay
+/// (`forgetting_every_transaction_empties_undo`).
+fn forget_history(buffer: &Entity<Buffer>, cx: &mut App) {
+    buffer.update(cx, |buffer, _| {
+        while let Some(id) = buffer
+            .peek_undo_stack()
+            .or_else(|| buffer.peek_redo_stack())
+            .map(|entry| entry.transaction_id())
+        {
+            buffer.forget_transaction(id);
+        }
+    });
 }
 
 /// Undecodable bytes (ENC-EX-7) still show, read-only, as lossy text.
@@ -660,6 +864,169 @@ pub fn convert_eol(buffer: &Entity<Buffer>, eol: Eol, cx: &mut App) {
     if let Some(documents) = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone()) {
         documents.convert_eol(buffer, eol, cx);
     }
+}
+
+/// An Encoding menu command (ENC-MENU-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodingCommand {
+    /// Encode in …: the same bytes read as that mode (`NppCommands.cpp:2995-3101`).
+    EncodeIn(UniMode),
+    /// Encoding > Character sets: the same bytes read in that code page
+    /// (`NppCommands.cpp:3103-3201`).
+    CharacterSet(CodePage),
+    /// Convert to …: the same text, written in that mode (`NppCommands.cpp:3203-3430`).
+    ConvertTo(UniMode),
+}
+
+/// The code page of an Encoding > Character sets command: `IDM_FORMAT_ENCODE` plus its row in
+/// `EncodingMapper`'s table (`NppCommands.cpp:3150-3153`).
+pub fn character_set(value: u32) -> Option<CodePage> {
+    let index = usize::try_from(value.checked_sub(IDM_FORMAT_ENCODE)?).ok()?;
+    CodePage::new(*ENCODE_ORDER.get(index)?).ok()
+}
+
+/// The question Notepad++ asks before a reinterpretation drops unsaved work or undo
+/// (`NppCommands.cpp:3043-3069`, `3161-3184`).
+const SAVE_FIRST: &str = "You should save the current modification.\nAll the saved modifications \
+                          cannot be undone.\n\nContinue?";
+
+/// Runs an Encoding menu command on `buffer`'s document.
+pub fn run_encoding(
+    workspace: &mut Workspace,
+    buffer: Entity<Buffer>,
+    command: EncodingCommand,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(documents) = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let Some((format, read_only)) = documents.current(&buffer, cx) else {
+        return;
+    };
+    let options = match command {
+        EncodingCommand::ConvertTo(mode) => {
+            if read_only {
+                return;
+            }
+            match format.code_page {
+                // `3236-3241`: dirty, code page cleared, undo kept.
+                Some(_) => documents.set_format(&buffer, mode, None, false, cx),
+                // `3243-3250`: Encode in, then `SCI_EMPTYUNDOBUFFER`.
+                None if format.mode != mode => documents.set_format(&buffer, mode, None, true, cx),
+                None => {}
+            }
+            return;
+        }
+        // `3091-3098`: no code page, so the mode changes and nothing is read again.
+        EncodingCommand::EncodeIn(mode) if format.code_page.is_none() => {
+            if !read_only && format.mode != mode {
+                documents.set_format(&buffer, mode, None, false, cx);
+            }
+            return;
+        }
+        // `3076-3085`: the code page is cleared and the file read again with uchardet off.
+        EncodingCommand::EncodeIn(_) => LoadOptions {
+            autodetect: false,
+            ..load_options(Encoding::Undecided)
+        },
+        // `3186-3198`.
+        EncodingCommand::CharacterSet(page) => LoadOptions {
+            autodetect: false,
+            ..load_options(Encoding::CodePage(page))
+        },
+    };
+    let project = workspace.project().clone();
+    window
+        .spawn(cx, async move |cx| {
+            let ask = async |cx: &mut gpui::AsyncWindowContext, title: &str| {
+                let answer = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        title,
+                        Some(SAVE_FIRST),
+                        &["Yes", "No"],
+                        cx,
+                    )
+                })?;
+                anyhow::Ok(answer.await? == 0)
+            };
+            if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                if !ask(cx, "Save Current Modification").await? {
+                    return Ok(());
+                }
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                    .await?;
+                cx.update(|_, cx| forget_history(&buffer, cx))?;
+            }
+            if cx.update(|_, cx| buffer.read(cx).peek_undo_stack().is_some())?
+                && !ask(cx, "Lose Undo Ability Warning").await?
+            {
+                return Ok(());
+            }
+            // Reloading a dirty buffer would replace its edits (`3190`).
+            if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                return Ok(());
+            }
+            let id = buffer.entity_id();
+            if !documents.force_next_reload(id, Some(options)) {
+                return Ok(());
+            }
+            let reload = project.update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([buffer.clone()]), false, cx)
+            });
+            let reloaded = reload.await;
+            documents.force_next_reload(id, None);
+            reloaded?;
+            // Undo would bring back the text as the old encoding read it.
+            cx.update(|_, cx| forget_history(&buffer, cx))?;
+            anyhow::Ok(())
+        })
+        .detach_and_prompt_err("Failed to change the encoding", window, cx, |_, _, _| None);
+}
+
+/// MAC-SAVE-1: before Save writes text its code page cannot hold, ask. Registered ahead of Zed's
+/// own Save, which runs when there is nothing to ask.
+pub fn ask_before_lossy_save(
+    workspace: &mut Workspace,
+    save: &workspace::Save,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let documents = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone());
+    let buffer = workspace
+        .active_item_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+    let (Some(documents), Some(buffer)) = (documents, buffer) else {
+        cx.propagate();
+        return;
+    };
+    let Some(lost) = documents.lossy(&buffer, cx) else {
+        cx.propagate();
+        return;
+    };
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &lost,
+        None,
+        &["Save Anyway", "Save as UTF-8", "Cancel"],
+        cx,
+    );
+    let save = save.clone();
+    cx.spawn_in(window, async move |_, cx| {
+        let answer = answer.await?;
+        cx.update(|window, cx| {
+            match answer {
+                0 => documents.confirm_lossy(&buffer, cx),
+                // *Convert to UTF-8* from a code page (`NppCommands.cpp:3236-3241`).
+                1 => documents.set_format(&buffer, UniMode::Utf8NoBom, None, false, cx),
+                _ => return,
+            }
+            window.dispatch_action(save.boxed_clone(), cx);
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// The status bar's document items: the read-only reason, the encoding and the EOL, in
@@ -1261,7 +1628,7 @@ mod tests {
             .await
             .expect("window");
         let window = cx
-            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
             .expect("a workspace window");
         let workspace = window
             .read_with(cx, |multi, _| multi.workspace().clone())
@@ -1352,6 +1719,158 @@ mod tests {
         // Converting to what every break already is changes nothing and dirties nothing.
         menu("IDM_FORMAT_TODOS", window, &workspace, cx);
         buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
+    }
+
+    fn encoding_label(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Option<String> {
+        registry(cx)
+            .status(buffer.entity_id())
+            .and_then(|status| status.encoding)
+    }
+
+    /// Convert to keeps the text and changes the format, as an unsaved change with undo emptied
+    /// (`NppCommands.cpp:3243-3250`); from a code page undo stays (`3236-3241`).
+    #[gpui::test]
+    async fn convert_dirties_and_empties_undo(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("utf8.txt", "héllo\n".as_bytes());
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        edit(&buffer, 0, "x", cx);
+        menu("IDM_FORMAT_CONV2_UTF_16LE", window, &workspace, cx);
+        buffer.update(cx, |buffer, cx| {
+            assert!(buffer.is_dirty());
+            assert_eq!(buffer.text(), "xhéllo\n");
+            assert_eq!(buffer.undo(cx), None, "undo is empty");
+        });
+        assert_eq!(
+            encoding_label(&buffer, cx).as_deref(),
+            Some("UTF-16 LE BOM")
+        );
+        save(&project, &buffer, cx).await;
+        let mut expected = vec![0xFF, 0xFE];
+        expected.extend("xhéllo\n".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(std::fs::read(&path).expect("read"), expected);
+
+        let (_folder, path) = copy("ansi.txt", b"caf\xe9\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        edit(&buffer, 0, "x", cx);
+        menu("IDM_FORMAT_CONV2_AS_UTF_8", window, &workspace, cx);
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8"));
+        buffer.update(cx, |buffer, cx| {
+            assert!(buffer.undo(cx).is_some(), "undo stays after a code page");
+            assert_eq!(buffer.text(), "café\n");
+            assert!(buffer.is_dirty(), "the conversion stays unsaved");
+        });
+    }
+
+    /// Encode in without a code page changes the mode outside undo: undoing earlier typing keeps
+    /// it, and an undone EOL conversion stays undone through a later Convert to.
+    #[gpui::test]
+    async fn encode_in_keeps_undo_of_earlier_edits(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("plain.txt", b"a\nb\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        edit(&buffer, 0, "x", cx);
+        menu("IDM_FORMAT_UTF_8", window, &workspace, cx);
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8-BOM"));
+        buffer.update(cx, |buffer, cx| {
+            buffer.undo(cx);
+            assert_eq!(buffer.text(), "a\nb\n");
+            assert!(buffer.is_dirty(), "the mode change stays unsaved");
+        });
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("UTF-8-BOM"));
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), b"\xEF\xBB\xBFa\nb\n");
+
+        menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        menu("IDM_FORMAT_CONV2_UTF_16BE", window, &workspace, cx);
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        save(&project, &buffer, cx).await;
+        let mut expected = vec![0xFE, 0xFF];
+        expected.extend("a\nb\n".encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(std::fs::read(&path).expect("read"), expected);
+    }
+
+    /// Encoding > Character sets reads the same bytes again in that code page, uchardet off, and
+    /// empties undo (`NppCommands.cpp:3186-3198`); a conversion afterwards still dirties.
+    #[gpui::test]
+    async fn character_set_reloads_with_code_page(cx: &mut TestAppContext) {
+        let original = b"\xC0\xC1\xC2\n";
+        let (_folder, path) = copy("cyrillic.txt", original);
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("Windows-1252"));
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "АБВ\n")
+        });
+        assert_eq!(encoding_label(&buffer, cx).as_deref(), Some("Windows-1251"));
+        buffer.update(cx, |buffer, cx| {
+            assert!(!buffer.is_dirty());
+            assert_eq!(
+                buffer.undo(cx),
+                None,
+                "undo cannot bring back the old reading"
+            );
+        });
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+        // Zed reloads the file it just saved; a change made while that reload reads is marked
+        // clean by `did_reload` (`reload_in_flight_replaces_typed_edit`), so let it finish.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        menu("IDM_FORMAT_CONV2_UTF_8", window, &workspace, cx);
+        buffer.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
+        save(&project, &buffer, cx).await;
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            "\u{FEFF}АБВ\n".as_bytes()
+        );
+    }
+
+    /// MAC-SAVE-1: Save asks before writing characters the code page cannot hold; Cancel leaves
+    /// the file, Save Anyway writes ENC-CP-1's bytes, and a save nobody confirmed is refused.
+    #[gpui::test]
+    async fn lossy_save_warns(cx: &mut TestAppContext) {
+        let original = b"caf\xE9\n";
+        let (_folder, path) = copy("ansi.txt", original);
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        edit(&buffer, 0, "\u{100}", cx);
+        let save_action = || workspace::Save { save_intent: None };
+        cx.dispatch_action(window.into(), save_action());
+        cx.run_until_parked();
+        let (message, _) = cx.pending_prompt().expect("a question");
+        assert!(
+            message.contains("Windows-1252") && message.contains("line 1"),
+            "{message}"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+        buffer.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
+
+        cx.dispatch_action(window.into(), save_action());
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Save Anyway");
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
+        });
+        let format = registry(cx).format(buffer.entity_id()).expect("format");
+        let expected = doc::encode("\u{100}café\n", &format).expect("encodable");
+        assert_ne!(expected, original);
+        assert_eq!(std::fs::read(&path).expect("read"), expected);
+
+        edit(&buffer, 0, "\u{101}", cx);
+        let refused = project
+            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+            .await;
+        assert!(refused.is_err(), "an unconfirmed lossy save is refused");
+        assert_eq!(std::fs::read(&path).expect("read"), expected);
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.

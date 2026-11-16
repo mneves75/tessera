@@ -223,6 +223,11 @@ prompts is left unchanged. The 46 code pages are in 16 groups as in `Notepad_plu
 buffer dirty; undo is emptied and the save point itself is marked dirty (`3421–3424`), so typing and
 undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is disabled (ENC-SYS-1).
 
+Tessera marks a format change unsaved with the marker transaction of ENC-EX-8, forgotten at once so
+undo never reaches it; *Encode in* and *Character sets* forget all undo after their reload. Tests:
+`convert_dirties_and_empties_undo`, `encode_in_keeps_undo_of_earlier_edits`,
+`character_set_reloads_with_code_page`, `lossy_save_warns` (MAC-SAVE-1).
+
 ## Documented exceptions (M1)
 
 - ENC-EX-1 — end of file inside a multibyte character (code-page files): upstream copies the carry
@@ -255,6 +260,9 @@ undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is dis
   itself) whose undo and redo switch the whole format, endings and mode together. When no loaded
   text is left to carry it, the conversion applies at once, outside undo. Tests:
   `to_mac_saves_cr_and_dirties`, `undo_restores_ending_and_clean`.
+  The Encoding menu's format changes use the same marker outside undo; while undo is empty any
+  character may carry it, and a document of line breaks only has none, so its format changes
+  without dirtying it.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
