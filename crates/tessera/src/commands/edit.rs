@@ -26,6 +26,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_INS_TAB",
     "IDM_EDIT_RMV_TAB",
     "IDM_EDIT_JOIN_LINES",
+    "IDM_EDIT_SPLIT_LINES",
     "IDM_EDIT_DUP_LINE",
     "IDM_EDIT_LINE_UP",
     "IDM_EDIT_LINE_DOWN",
@@ -155,6 +156,14 @@ pub(crate) fn run(
             }
             change
         }
+        // NppCommands.cpp:2104-2131 with Notepad++'s default EDGE_NONE (Tessera has no edge
+        // column): `SCI_LINESSPLIT` at the text area's width, here the columns Zed lays the
+        // editor's text out in, which its own soft wrap uses (Z/editor/src/element.rs:8654).
+        // Zed knows them only once the editor has been laid out.
+        "IDM_EDIT_SPLIT_LINES" => match editor.read(cx).visible_column_count() {
+            Some(width) => split_lines(&doc, width),
+            None => None,
+        },
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
@@ -1805,6 +1814,28 @@ fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
     (!edits.is_empty()).then_some(Change { edits, sels })
 }
 
+/// IDM_EDIT_SPLIT_LINES (NppCommands.cpp:2104-2131): with one selection, its whole lines are
+/// selected, caret at the end (`SCI_SETSELECTION(caretPos, anchorPos)`), and `SCI_LINESSPLIT`
+/// puts an EOL where each line wraps at `width` columns (`npp_core::split`, EDIT-SPLIT-1). The
+/// EOLs go before the caret, so it moves on; the anchor stays at the first line's start.
+fn split_lines(doc: &Doc, width: f64) -> Option<Change> {
+    if doc.sels.len() != 1 {
+        return None;
+    }
+    let (first, last) = doc.selection_lines();
+    let (start, end) = (doc.start(first), doc.end(last));
+    let points = npp_core::split::split_points(&doc.text[start..end], width, doc.tab);
+    let edits: Vec<_> = points
+        .iter()
+        .map(|&at| (start + at..start + at, "\n".to_string()))
+        .collect();
+    let caret = end + edits.len();
+    Some(Change {
+        edits,
+        sels: Some(vec![(start, caret)]),
+    })
+}
+
 /// IDM_EDIT_JOIN_LINES (NppCommands.cpp:2135): `SCI_LINESJOIN` over the selection's lines.
 fn join_lines(doc: &Doc) -> Option<Change> {
     let (first, last) = doc.selection_lines();
@@ -3411,6 +3442,48 @@ mod tests {
     #[gpui::test]
     async fn blank_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
         check(BLANK_CASES, cx).await;
+    }
+
+    /// Split Lines wraps at the columns Zed lays the editor out in, which it knows once the
+    /// window has drawn the editor: every line it leaves is narrower than that width, the text
+    /// joined back is the original, and the whole lines end selected, caret at the end
+    /// (NppCommands.cpp:2104-2131). A line that fits only becomes selected.
+    #[gpui::test]
+    async fn split_lines_wraps_at_the_editor_s_width(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let words: Vec<String> = (0..120).map(|i| format!("w{i}")).collect();
+        let long = words.join(" ");
+        set_marked(&editor, &format!("short\nlo«ngˇ»\n{long}"), cx);
+        cx.run_until_parked();
+        let width = editor
+            .read_with(cx, |editor, _| editor.visible_column_count())
+            .expect("Zed knows the editor's width after a draw");
+        assert!(width > 10.0, "a usable width: {width}");
+        // The width follows the window: narrower after a resize, as each layout sets it.
+        cx.simulate_resize(gpui::size(gpui::px(400.), gpui::px(300.)));
+        cx.run_until_parked();
+        let narrower = editor
+            .read_with(cx, |editor, _| editor.visible_column_count())
+            .expect("a width after the resize");
+        assert!(narrower < width, "{narrower} after a resize from {width}");
+        let width = narrower;
+        set_marked(&editor, &format!("short\nˇ{long}"), cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert!(lines.len() > 1, "{long:?} is wider than {width}");
+        assert!(
+            lines.iter().all(|line| (line.len() as f64) < width),
+            "{lines:?} at {width}"
+        );
+        assert_eq!(lines.concat(), long);
+        let end = text.len();
+        assert_eq!(marked(&editor, cx), format!("short\n«{}ˇ»", &text[6..end]));
+        assert_eq!(undo(&editor, cx), format!("short\n{long}"));
+        set_marked(&editor, "ab\ncˇd\ne", cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        assert_eq!(marked(&editor, cx), "ab\n«cdˇ»\ne");
     }
 
     /// A decimal sort that meets a key it cannot read says which line, one-based in the document,

@@ -4,3 +4,4 @@ pub mod menu;
 #[rustfmt::skip]
 mod menu_table;
 pub mod sort;
+pub mod split;

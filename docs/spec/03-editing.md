@@ -350,6 +350,36 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
 - Tests: `integer_sort_matches`, `decimal_sorts`, `lexicographic_length_and_reverse`,
   `locale_sort` (npp_core).
 
+## Split Lines (EDIT-SPLIT-1)
+
+Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure half in
+`crates/npp_core/src/split.rs`.
+
+- With one selection only: its whole lines are selected, anchor at the first line's start and
+  caret at the last line's end (`SCI_SETSELECTION(caretPos, anchorPos)`), even from a caret and
+  when nothing splits; then `SCI_LINESSPLIT` (`Editor::LinesSplit`, scintilla/src/Editor.cxx:1796)
+  puts an EOL where each line wraps. The EOLs go before the caret, so it ends at the new end.
+- Width: Notepad++'s default edge mode is EDGE_NONE, so the width is the text area's
+  (`GetTextRectangle`, Editor.cxx:1798-1801); Tessera has no edge setting, so it always takes that
+  path. Tessera uses the columns Zed lays the editor's text out in, `Editor::visible_column_count`,
+  set at every layout and the width Zed's own soft wrap uses (`Z/editor/src/element.rs:8654`). It
+  is 2 em narrower than Zed's whole text area (`extended_right`), and unknown before the editor's
+  first layout, when the command does nothing.
+- Wrapping is `LineLayout::WrapLine` (PositionCache.cxx:347-410) under `LayoutLine`
+  (EditView.cxx:446-616) with Notepad++'s defaults (no wrap visual flags, `LINEWRAP_ALIGNED` so
+  `SC_WRAPINDENT_SAME`): a line wraps only when the width does not exceed it; a character fits
+  only when it ends before the width; the break goes back to the start of the last word after a
+  space (C0 controls count as spaces), the spaces staying on the line before; a word with no such
+  break is cut where it overflows (Scintilla does not keep it whole); continuation sublines are
+  narrowed by the line's indentation unless that leaves under 15 columns. Each EOL makes a new line
+  laid out in turn (Editor.cxx:1819), so a subline is wrapped again on its own.
+- Differences: widths count one column per character and a tab to its stop, as a monospaced font
+  would (CJK glyphs that take two columns count one); no break at a lexer style boundary
+  (PositionCache.cxx:373), since Tessera has no Scintilla lexer, so code may split elsewhere than
+  in Notepad++; the 20-pixel width floor and the combining-character step back are not ported.
+- Tests: `split.rs` (hand-derived from `WrapLine`) and
+  `split_lines_wraps_at_the_editor_s_width`.
+
 ## Implementation decisions (M2)
 
 - **Two Scintilla views, documents swapped.** Each view is one `ScintillaView`; activating a buffer
