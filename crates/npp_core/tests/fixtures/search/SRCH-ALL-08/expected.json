@@ -2,7 +2,7 @@
   "id": "SRCH-ALL-08",
   "rule": "SRCH-ALL-1",
   "provenance": "source-derived",
-  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3823-3826",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3804-3810",
   "why": "shorter and empty replacements move the range end back",
   "checks": [
     {
