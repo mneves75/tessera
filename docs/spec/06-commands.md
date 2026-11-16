@@ -205,6 +205,21 @@ As the Shortcut Mapper finds them (`ShortcutMapper::findKeyConflicts`,
 Tessera reports the same set in the same form, on Notepad++'s keys; it then adds the macOS-side
 conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
 
+## The ? menu's dialogs (CMD-HELP-1)
+
+- **Debug Info...** (`NppCommands.cpp:3735-3742`, `AboutDlg.cpp:272-600`, dialog
+  `Notepad_plus.rc:1425-1434`): an alert titled "Debug Info" with Notepad++'s lines macOS has an
+  answer for, in its order: the version and architecture, "Zed included" where Notepad++ names
+  Scintilla, Path, Command Line, OS Name and Version, and "Plugins: none" (`npp_core::about`). Build
+  time, compiler, bundled libraries, admin, cloud, Windows rendering and display lines and the ANSI
+  code page are left out. "Copy debug info to clipboard" copies the text (`AboutDlg.cpp:644-651`)
+  and, unlike Notepad++'s, closes the alert. Tests `debug_info_lists_notepad_plus_plus_lines_macos_has`,
+  `debug_info_and_arguments_show_their_text`.
+- **Command Line Arguments...** (`NppCommands.cpp:3804-3808`, `AboutDlg.cpp:706-760`): Notepad++
+  shows its own usage; Tessera shows the arguments it parses, which are only files that must
+  exist (`crates/tessera/src/main.rs`). Tests `command_line_help_lists_only_files`,
+  `debug_info_and_arguments_show_their_text`.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.

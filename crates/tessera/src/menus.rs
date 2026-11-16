@@ -752,8 +752,6 @@ mod tests {
             ("IDM_VIEW_DISTRACTIONFREE", "M5 ticket 13"),
             ("IDM_VIEW_HIDELINES", "M5 ticket 13"),
             ("IDM_VIEW_SUMMARY", "M5 ticket 13"),
-            ("IDM_DEBUGINFO", "M5 ticket 13"),
-            ("IDM_CMDLINEARGUMENTS", "M5 ticket 13"),
             ("IDM_EDIT_AUTOCOMPLETE_PATH", "M5 ticket 13"),
             ("IDM_FILE_PRINT", "M5 ticket 13"),
             ("IDM_VIEW_EOL", "M5 ticket 14"),
