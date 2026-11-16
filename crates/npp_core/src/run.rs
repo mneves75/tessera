@@ -76,6 +76,170 @@ pub fn extract_args(line: &str) -> Split {
     }
 }
 
+/// `CURRENTWORD_MAXLENGTH` (`RunDlg.h:25`): the size of a variable's value buffer.
+pub const CURRENTWORD_MAXLENGTH: usize = 2048;
+
+/// The eleven `$(NAME)` variables (`RunDlg.h:27-37`, numbered in
+/// `MISC/PluginsManager/Notepad_plus_msgs.h:1041-1054`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Var {
+    FullCurrentPath,
+    CurrentDirectory,
+    FileName,
+    NamePart,
+    ExtPart,
+    CurrentWord,
+    NppDirectory,
+    NppFullFilePath,
+    CurrentLine,
+    CurrentColumn,
+    CurrentLineStr,
+}
+
+impl Var {
+    pub const ALL: [Var; 11] = [
+        Var::FullCurrentPath,
+        Var::CurrentDirectory,
+        Var::FileName,
+        Var::NamePart,
+        Var::ExtPart,
+        Var::CurrentWord,
+        Var::NppDirectory,
+        Var::NppFullFilePath,
+        Var::CurrentLine,
+        Var::CurrentColumn,
+        Var::CurrentLineStr,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Var::FullCurrentPath => "FULL_CURRENT_PATH",
+            Var::CurrentDirectory => "CURRENT_DIRECTORY",
+            Var::FileName => "FILE_NAME",
+            Var::NamePart => "NAME_PART",
+            Var::ExtPart => "EXT_PART",
+            Var::CurrentWord => "CURRENT_WORD",
+            Var::NppDirectory => "NPP_DIRECTORY",
+            Var::NppFullFilePath => "NPP_FULL_FILE_PATH",
+            Var::CurrentLine => "CURRENT_LINE",
+            Var::CurrentColumn => "CURRENT_COLUMN",
+            Var::CurrentLineStr => "CURRENT_LINESTR",
+        }
+    }
+
+    /// `whichVar` (`RunDlg.cpp:96-122`): an exact, case-sensitive match (`lstrcmp`).
+    pub fn from_name(name: &str) -> Option<Var> {
+        Var::ALL.into_iter().find(|var| var.name() == name)
+    }
+}
+
+/// `expandNppEnvironmentStrs` (`RunDlg.cpp:124-200`) into a buffer of `dest_len` units: the
+/// result holds at most `dest_len - 1`.
+pub fn expand_vars(src: &str, dest_len: usize, mut value: impl FnMut(Var) -> String) -> String {
+    let src = units(src);
+    let mut out: Vec<u16> = Vec::new();
+    let cap = dest_len.saturating_sub(1);
+    let mut i = 0;
+    while i < src.len() && out.len() < cap {
+        let named = (src[i] == b'$' as u16 && src.get(i + 1) == Some(&(b'(' as u16)))
+            .then(|| {
+                let begin = i + 2;
+                let close = src[begin..].iter().position(|&unit| unit == b')' as u16)?;
+                let var = Var::from_name(&String::from_utf16_lossy(&src[begin..begin + close]))?;
+                Some((var, begin + close))
+            })
+            .flatten();
+        match named {
+            Some((var, close)) => {
+                // The value comes through a CURRENTWORD_MAXLENGTH buffer (162-172).
+                let value = units(&value(var));
+                let room = (cap - out.len()).min(CURRENTWORD_MAXLENGTH - 1);
+                out.extend_from_slice(&value[..value.len().min(room)]);
+                i = close + 1;
+            }
+            // Not a variable: only this unit is copied, and the scan goes on from the next
+            // (`i = iBegin - 2`, 146 and 184).
+            None => {
+                out.push(src[i]);
+                i += 1;
+            }
+        }
+    }
+    text(&out)
+}
+
+/// What the eleven variables read from the editor (`NppBigSwitch.cpp:1071-1243`).
+#[derive(Debug, Clone, Default)]
+pub struct Values {
+    /// The active document's full path; an untitled tab's is its name (`new 1`).
+    pub path: String,
+    /// The selection, or the word at the caret when nothing is selected.
+    pub word: String,
+    /// The caret's line, from 0.
+    pub line: usize,
+    /// The caret's column, from 0, as [`column`] counts it.
+    pub column: usize,
+    /// The caret's line with its line ending.
+    pub line_text: String,
+    /// The application's own path (Notepad++'s `GetModuleFileName`).
+    pub app_path: String,
+}
+
+impl Values {
+    pub fn get(&self, var: Var) -> String {
+        // PathRemoveFileSpec, PathFindFileName, PathFindExtension (NppBigSwitch.cpp:1077-1091),
+        // with `/` as the separator.
+        let slash = self.path.rfind('/');
+        let file = slash.map_or(self.path.as_str(), |at| &self.path[at + 1..]);
+        let dot = file.rfind('.').unwrap_or(file.len());
+        let parent = |path: &str| match path.rfind('/') {
+            Some(0) => "/".to_string(),
+            Some(at) => path[..at].to_string(),
+            None => String::new(),
+        };
+        let capped = |value: &str| {
+            let cut: Vec<u16> = value
+                .encode_utf16()
+                .take(CURRENTWORD_MAXLENGTH - 1)
+                .collect();
+            text(&cut)
+        };
+        match var {
+            Var::FullCurrentPath => self.path.clone(),
+            Var::CurrentDirectory => parent(&self.path),
+            Var::FileName => file.to_string(),
+            Var::NamePart => file[..dot].to_string(),
+            Var::ExtPart => file[dot..].to_string(),
+            // wcsncpy_s(…, _TRUNCATE) into 2048 units (1120-1124).
+            Var::CurrentWord => capped(&self.word),
+            Var::NppDirectory => parent(&self.app_path),
+            Var::NppFullFilePath => self.app_path.clone(),
+            // SCI_LINEFROMPOSITION and SCI_GETCOLUMN, both from 0 (1235-1243,
+            // ScintillaEditView.h:505-507, 545-547), printed by std::to_wstring (RunDlg.cpp:167).
+            Var::CurrentLine => self.line.to_string(),
+            Var::CurrentColumn => self.column.to_string(),
+            // getLine leaves the buffer empty when SCI_LINELENGTH, in bytes, is 2048 or more
+            // (ScintillaEditView.cpp:2991-3008).
+            Var::CurrentLineStr if self.line_text.len() >= CURRENTWORD_MAXLENGTH => String::new(),
+            Var::CurrentLineStr => self.line_text.clone(),
+        }
+    }
+}
+
+/// `SCI_GETCOLUMN` (`scintilla/src/Document.cxx:1831-1857`) for the text before the caret.
+pub fn column(before_caret: &str, tab_width: usize) -> usize {
+    before_caret
+        .chars()
+        .take_while(|&c| c != '\n' && c != '\r')
+        .fold(0, |column, c| {
+            if c == '\t' && tab_width > 0 {
+                (column / tab_width + 1) * tab_width
+            } else {
+                column + 1
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +292,130 @@ mod tests {
         // A cut through a surrogate pair drops its first half.
         let program = format!("{}😀z", "p".repeat(258));
         assert_eq!(split(&program), ("p".repeat(258), String::new()));
+    }
+
+    fn values() -> Values {
+        Values {
+            path: "/Users/me/src/main.rs".into(),
+            word: "hello".into(),
+            line: 4,
+            column: 7,
+            line_text: "let x = 1;\r\n".into(),
+            app_path: "/Applications/Tessera.app".into(),
+        }
+    }
+
+    fn expand(src: &str) -> String {
+        let values = values();
+        expand_vars(src, 2048 + 2 * MAX_PATH, |var| values.get(var))
+    }
+
+    #[test]
+    fn variables_expand_as_rundlg() {
+        let cases = [
+            ("FULL_CURRENT_PATH", "/Users/me/src/main.rs"),
+            ("CURRENT_DIRECTORY", "/Users/me/src"),
+            ("FILE_NAME", "main.rs"),
+            ("NAME_PART", "main"),
+            ("EXT_PART", ".rs"),
+            ("CURRENT_WORD", "hello"),
+            ("NPP_DIRECTORY", "/Applications"),
+            ("NPP_FULL_FILE_PATH", "/Applications/Tessera.app"),
+            ("CURRENT_LINE", "4"),
+            ("CURRENT_COLUMN", "7"),
+            ("CURRENT_LINESTR", "let x = 1;\r\n"),
+        ];
+        assert_eq!(cases.len(), Var::ALL.len());
+        for (name, value) in cases {
+            assert_eq!(
+                expand(&format!("<$({name})>")),
+                format!("<{value}>"),
+                "{name}"
+            );
+        }
+        // Unknown, lower-case, empty and unclosed names stay literal (144-150, 182-189).
+        assert_eq!(
+            expand("$(HOME) $(file_name) $() $(FILE_NAME"),
+            "$(HOME) $(file_name) $() $(FILE_NAME"
+        );
+        // An unknown name emits only `$` and the scan resumes at `(`.
+        assert_eq!(expand("$(X$(FILE_NAME))"), "$(Xmain.rs)");
+        assert_eq!(expand("$$(FILE_NAME)$"), "$main.rs$");
+        // A value is never scanned again.
+        let looped = expand_vars("$(CURRENT_WORD)", 100, |_| "$(FILE_NAME)".into());
+        assert_eq!(looped, "$(FILE_NAME)");
+    }
+
+    #[test]
+    fn expansion_stops_at_the_buffer() {
+        // At most strDestLen - 1 units (151, 175, 195).
+        assert_eq!(expand_vars("abcdef", 4, |_| String::new()), "abc");
+        assert_eq!(expand_vars("a$(FILE_NAME)z", 4, |_| "xyz".into()), "axy");
+        // A value is read from a CURRENTWORD_MAXLENGTH buffer: 2047 units at most (162).
+        let long = expand_vars("$(CURRENT_WORD)", 10_000, |_| "w".repeat(3000));
+        assert_eq!(long.len(), CURRENTWORD_MAXLENGTH - 1);
+    }
+
+    #[test]
+    fn path_parts_as_shlwapi() {
+        let parts = |path: &str| {
+            let v = Values {
+                path: path.into(),
+                ..Values::default()
+            };
+            Var::ALL[..5]
+                .iter()
+                .map(|&var| v.get(var))
+                .collect::<Vec<_>>()
+        };
+        // An untitled tab has no folder (PathRemoveFileSpec of a bare name).
+        assert_eq!(parts("new 1"), ["new 1", "", "new 1", "new 1", ""]);
+        assert_eq!(
+            parts("/a.tar.gz"),
+            ["/a.tar.gz", "/", "a.tar.gz", "a.tar", ".gz"]
+        );
+        // PathFindExtension: the last dot of the name, even the first character.
+        assert_eq!(
+            parts("/r/.gitignore"),
+            ["/r/.gitignore", "/r", ".gitignore", "", ".gitignore"]
+        );
+        assert_eq!(
+            parts("/r.d/Makefile"),
+            ["/r.d/Makefile", "/r.d", "Makefile", "Makefile", ""]
+        );
+    }
+
+    #[test]
+    fn line_column_and_word_as_editview() {
+        // SCI_GETCOLUMN: a tab goes to the next stop, any other character counts one.
+        assert_eq!(column("", 4), 0);
+        assert_eq!(column("ab\tc", 4), 5);
+        assert_eq!(column("\t\t", 4), 8);
+        assert_eq!(column("é😀x", 4), 3);
+        let at = |line: usize, column: usize| Values {
+            line,
+            column,
+            ..values()
+        };
+        assert_eq!(at(0, 0).get(Var::CurrentLine), "0");
+        assert_eq!(at(0, 0).get(Var::CurrentColumn), "0");
+        // CURRENT_WORD is cut at 2047 units (wcsncpy_s _TRUNCATE, NppBigSwitch.cpp:1120-1124).
+        let word = Values {
+            word: "😀".repeat(1100),
+            ..values()
+        }
+        .get(Var::CurrentWord);
+        assert_eq!(word.encode_utf16().count(), 2046);
+        // A line of 2048 bytes or more gives nothing (ScintillaEditView.cpp:2994-2996).
+        let line = |text: String| {
+            Values {
+                line_text: text,
+                ..values()
+            }
+            .get(Var::CurrentLineStr)
+        };
+        assert_eq!(line(format!("{}\n", "a".repeat(2046))).len(), 2047);
+        assert_eq!(line(format!("{}\n", "a".repeat(2047))), "");
+        assert_eq!(line(format!("{}\n", "é".repeat(1024))), "");
     }
 }

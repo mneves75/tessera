@@ -102,16 +102,22 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
 2. **Environment** (`ExpandEnvironmentStrings`, 220-230): `%NAME%` is replaced by Windows
    environment values.
 3. **Variables** (`expandNppEnvironmentStrs`, 124-200): `$(NAME)` for the eleven names of
-   `RunDlg.h:27-37` is replaced; an unknown name or a `$(` without `)` is kept literally. Each value
-   is cut at `CURRENTWORD_MAXLENGTH` (2048, `RunDlg.h:25`).
+   `RunDlg.h:27-37` is replaced, matched case-sensitively (`whichVar`, 96-122). An unknown name,
+   `$()` or a `$(` without `)` copies only the `$` and the scan resumes at `(` (146, 184), so
+   `$(X$(FILE_NAME))` expands the inner name. A value is never scanned again, and comes through a
+   `CURRENTWORD_MAXLENGTH` (2048, `RunDlg.h:25`) buffer, so at most 2047 units. The result holds at
+   most `strDestLen - 1` units: 259 for the program, 2567 for the arguments (212-217). Tests
+   `variables_expand_as_rundlg`, `expansion_stops_at_the_buffer`.
 
    | Variable | Value |
    |---|---|
-   | `FULL_CURRENT_PATH`, `CURRENT_DIRECTORY`, `FILE_NAME`, `NAME_PART`, `EXT_PART` | the active document's path parts |
-   | `CURRENT_WORD` | the selection, or the word at the caret when nothing is selected (`getSelectedTextToWChar(expand = true)`, `NppBigSwitch.cpp:1120-1124`) |
-   | `CURRENT_LINE`, `CURRENT_COLUMN` | the caret's line and column as decimal (`RunDlg.cpp:165-170`); their base is not read yet, fixture RUN-F-VARS |
-   | `CURRENT_LINESTR` | the text of the caret's line (`NppBigSwitch.cpp:1125-1128`) |
-   | `NPP_DIRECTORY`, `NPP_FULL_FILE_PATH` | Notepad++'s own folder and executable |
+   | `FULL_CURRENT_PATH`, `CURRENT_DIRECTORY`, `FILE_NAME`, `NAME_PART`, `EXT_PART` | the active document's path, its folder (`PathRemoveFileSpec`; empty for an untitled `new 1`, `/` at the root), its last component, that name without its extension, and the extension from the last dot of the name, dot included, so `.gitignore` is all extension (`PathFindExtension`) (`NppBigSwitch.cpp:1071-1105`). Test `path_parts_as_shlwapi`. Whether Windows also ends an extension at a space is not read (Microsoft's page does not say); fixture RUN-F-VARS |
+   | `CURRENT_WORD` | the selection, or the word at the caret when nothing is selected, which also selects that word (`getSelectedTextToWChar(expand = true)`, `ScintillaEditView.cpp:2861-2873`); cut at 2047 units (`wcsncpy_s … _TRUNCATE`, `NppBigSwitch.cpp:1120-1124`) |
+   | `CURRENT_LINE`, `CURRENT_COLUMN` | the caret's line and column, both from 0, as decimal (`SCI_LINEFROMPOSITION`, `SCI_GETCOLUMN`; `ScintillaEditView.h:505-507`, 545-547; `RunDlg.cpp:165-170`). The column moves a tab to the next tab stop and counts any other character as one (`scintilla/src/Document.cxx:1831-1857`, `NextTab` 1315). Test `line_column_and_word_as_editview` |
+   | `CURRENT_LINESTR` | the caret's line with its line ending; empty when the line is 2048 bytes or more (`getLine`, `ScintillaEditView.cpp:2991-3008`; `NppBigSwitch.cpp:1125-1128`) |
+   | `NPP_DIRECTORY`, `NPP_FULL_FILE_PATH` | Notepad++'s own folder and executable (`GetModuleFileName`, `NppBigSwitch.cpp:1211-1232`) |
+
+   Notepad++'s path values cannot pass `MAX_PATH`; Tessera passes a macOS path whole.
 
 4. **Launch**: `ShellExecute(hWnd, "open", program, arguments, cwd, SW_SHOW)` (238): a URL opens
    in the browser, a document in its application, a program runs. A return value ≤ 32 shows an
@@ -134,8 +140,9 @@ Tessera (ADR 0018):
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
   Terminal at the folder instead.
-- Trust is checked first for saved commands (SHORT-TRUST-1). Whether a command typed in the Run
-  dialog is checked is not read yet (`RunDlg.cpp` dialog procedure; ticket 9).
+- Trust is checked first for saved commands (SHORT-TRUST-1). A command typed in the Run dialog is
+  not checked: OK reads the box into a `MAX_PATH` buffer, so at most 259 units, and runs it
+  (`RunDlg.cpp:394-411`).
 
 ## Hashing tools (HASH-1)
 
