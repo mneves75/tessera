@@ -675,10 +675,9 @@ impl Documents {
     /// only while they are its file's: a save that lands after its buffer moved to another path
     /// vouches for nothing. A Save As's file is the document's from now on, though Zed gives the
     /// buffer the file only later ([`Documents::file_changed`]).
-    pub fn landed(&self, ticket: &Ticket) {
-        // The file just written, still under the door's lock; the target at save start if it no
-        // longer resolves.
-        let place = FileId::of(&ticket.path).or_else(|| ticket.place.clone());
+    /// `written` is the file the write published (`FileId::bound` of its binding).
+    pub fn landed(&self, ticket: &Ticket, written: Option<FileId>) {
+        let place = written.or_else(|| ticket.place.clone());
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;

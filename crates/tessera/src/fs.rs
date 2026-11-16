@@ -57,12 +57,13 @@ impl Bindings {
         }
     }
 
-    /// Writes `bytes` to `path` through the bound writer and binds the file written.
-    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    /// Writes `bytes` to `path` through the bound writer and binds the file written, which it
+    /// returns.
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<FileBinding, SaveError> {
         let binding = self.binding_for(path)?;
         let written = safe_save::write_atomically(path, bytes, &binding)?;
-        self.lock().insert(path.to_path_buf(), written);
-        Ok(())
+        self.lock().insert(path.to_path_buf(), written.clone());
+        Ok(written)
     }
 
     fn binding_for(&self, path: &Path) -> Result<FileBinding, SaveError> {
@@ -166,9 +167,11 @@ impl Door {
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        self.bindings.write(path, bytes).map_err(Refused::Writer)?;
+        let written = self.bindings.write(path, bytes).map_err(Refused::Writer)?;
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Landing);
         if let Some(ticket) = ticket {
-            self.documents.landed(ticket);
+            self.documents.landed(ticket, FileId::bound(path, &written));
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
@@ -669,12 +672,13 @@ pub(crate) mod gate {
     type Shared = Arc<(Mutex<Door>, Condvar)>;
 
     /// Which door a call comes through. `Decode` is a read that has read its bytes and not yet
-    /// handed them to the registry.
+    /// handed them to the registry; `Landing`, a write published and not yet recorded.
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Call {
         Read,
         Write,
         Decode,
+        Landing,
     }
 
     /// Each hold's path, the calls it holds, and its door.
@@ -696,6 +700,11 @@ pub(crate) mod gate {
     /// Holds reads of `path` after their bytes are read and before the registry decodes them.
     pub fn hold_decodes(path: &Path) -> Held {
         held(path, &[Call::Decode])
+    }
+
+    /// Holds writes of `path` after they are published and before the registry records them.
+    pub fn hold_landings(path: &Path) -> Held {
+        held(path, &[Call::Landing])
     }
 
     fn held(path: &Path, calls: &'static [Call]) -> Held {

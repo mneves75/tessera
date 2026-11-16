@@ -2246,6 +2246,56 @@ async fn m1i_renamed_file_stays_claimed_by_its_inode(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&a_path).expect("read"), b"new\n");
 }
 
+/// Codex on d99e3c9, P1: A's write publishes its file; before Tessera records it, another program
+/// renames that file away and puts a replacement at the name. A remembers the file it wrote, not
+/// the replacement, both for an ordinary save and for a Save As.
+#[gpui::test]
+async fn m1i_a_write_remembers_the_file_it_wrote(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, b_path, q_path) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("q.txt"));
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
+    cx.run_until_parked();
+
+    for (target, survivor, save_as) in [
+        (&a_path, dir.join("saved.txt"), false),
+        (&q_path, dir.join("saved-as.txt"), true),
+    ] {
+        let landing = gate::hold_landings(target);
+        let save = if save_as {
+            save_as_path(&project, &a, target, cx).await
+        } else {
+            project.update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        };
+        run_until(cx, |_| landing.reached() == 1);
+        std::fs::rename(target, &survivor).expect("rename the written file");
+        std::fs::write(target, b"replacement\n").expect("a replacement at the name");
+        // A reload would rightly move A to the replacement; hold reads of the name.
+        let _no_reload = gate::hold(target);
+        landing.open();
+        save.await.expect("A's save");
+        assert_eq!(std::fs::read(&survivor).expect("read"), b"a\n");
+        assert_claimed(
+            &documents,
+            &survivor,
+            (a_id, target),
+            b_id,
+            "the file A wrote, by (b)",
+        );
+        save_as_path(&project, &b, &survivor, cx)
+            .await
+            .await
+            .expect_err("Save As onto the file A wrote is refused");
+        assert_eq!(std::fs::read(&survivor).expect("read"), b"a\n");
+    }
+}
+
 /// The race behind a flaky `m1i_renamed_file_stays_claimed_by_its_inode`: a reload of A reads its
 /// file, then another program renames that file and puts a new one at A's name before Tessera
 /// decodes. A shows the text it read, so it remembers the file it read, not what the name names
