@@ -85,6 +85,10 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
    (`N/NppBigSwitch.cpp:1759-1790`), `saved_macro_round_trips`.
 9. **Run** (4 rows, plus cmd and PowerShell → Terminal). Tests: `variables_expand_as_rundlg`,
    `hostile_file_name_runs_nothing_extra`, `url_opens_not_executes`.
+   Results (2026-11-16): pure half in `npp_core::run` (extractArgs, `%NAME%`, the eleven `$(NAME)`,
+   launch); app half in `commands/run.rs` behind a `Host`; cmd and PowerShell open Terminal. Open:
+   nothing calls `run_line` until the Run dialog and ticket 4 exist; the shipped New Instance
+   command opens Tessera without its file, since an opened path takes no arguments (M2).
 10. **Shortcut Mapper** (1 row). Tests: `five_tabs_list_their_commands`, `modify_writes_file_and_rebinds`,
     `conflict_shown_not_bound`.
 11. **Hashing** (12 rows). Tests: `digests_match_vectors`, `selection_hash_uses_document_bytes_and_stops_at_nul`
