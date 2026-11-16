@@ -160,7 +160,7 @@ const VERTICAL: &str = "with a selection Zed moves from its edge, Scintilla from
 const PARAGRAPH: &str = "paragraph ends: Scintilla's blank-line rule against Zed's";
 const WORD: &str = "word characters: Scintilla's wordChars against Zed's classifier";
 const SUBWORD: &str = "sub-word boundaries";
-const WRAP: &str = "wrap points differ between the two renderers";
+const WRAP: &str = "the same without soft wrap; with it, the two renderers wrap at other points";
 const PAGE: &str = "past the last line Zed keeps the column, Scintilla goes to the end; \
                     stuttered paging plays as a plain page";
 const RECTANGLE: &str = "Zed holds a rectangle as several selections, without virtual space";
@@ -213,9 +213,8 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         "SCI_PARAUP" | "SCI_PARAUPEXTEND" | "SCI_PARADOWN" | "SCI_PARADOWNEXTEND" => {
             Approx(PARAGRAPH)
         }
-        "SCI_VCHOME" | "SCI_VCHOMEEXTEND" => {
-            Approx("Scintilla toggles between the indent and column 0 by its own rule")
-        }
+        // The same toggle between the first non-blank and the line start in both.
+        "SCI_VCHOME" | "SCI_VCHOMEEXTEND" => Exact,
         "SCI_HOMEDISPLAY"
         | "SCI_HOMEDISPLAYEXTEND"
         | "SCI_LINEENDDISPLAY"

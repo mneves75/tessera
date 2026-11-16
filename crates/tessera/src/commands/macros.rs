@@ -67,7 +67,8 @@ pub(crate) fn run(
 /// their EXTENDs (`char_moves_match_scintilla`), SCI_REPLACESEL (`typed_text_matches_replacesel`)
 /// and SCI_SELECTALL (`exact_rows_match_scintilla`). Every other row refuses the macro until it is
 /// mapped (`unplayable_recorded_messages_are_listed`). LINEUP/DOWN, PAGEUP/DOWN and their
-/// EXTENDs: `motion_matches_scintilla`.
+/// EXTENDs: `motion_matches_scintilla`. VCHOME, VCHOMEWRAP, LINEENDWRAP and their EXTENDs:
+/// `line_edges_match_scintilla`.
 fn editor_action(name: &str) -> Option<Box<dyn Action>> {
     use editor::actions as a;
     Some(match name {
@@ -102,6 +103,24 @@ fn editor_action(name: &str) -> Option<Box<dyn Action>> {
         "SCI_LINEEND" => Box::new(a::MoveToEndOfLine {
             stop_at_soft_wraps: false,
         }),
+        "SCI_VCHOME" | "SCI_VCHOMEWRAP" => Box::new(a::MoveToBeginningOfLine {
+            stop_at_soft_wraps: name == "SCI_VCHOMEWRAP",
+            stop_at_indent: true,
+        }),
+        // The Select variants keep their fields private, so they are built as the keymap builds them.
+        "SCI_VCHOMEEXTEND" | "SCI_VCHOMEWRAPEXTEND" => {
+            a::SelectToBeginningOfLine::build(serde_json::json!({
+                "stop_at_soft_wraps": name == "SCI_VCHOMEWRAPEXTEND",
+                "stop_at_indent": true,
+            }))
+            .ok()?
+        }
+        "SCI_LINEENDWRAP" => Box::new(a::MoveToEndOfLine {
+            stop_at_soft_wraps: true,
+        }),
+        "SCI_LINEENDWRAPEXTEND" => {
+            a::SelectToEndOfLine::build(serde_json::json!({ "stop_at_soft_wraps": true })).ok()?
+        }
         "SCI_DOCUMENTSTART" => Box::new(a::MoveToBeginning),
         "SCI_DOCUMENTEND" => Box::new(a::MoveToEnd),
         // Cosmetic, and only from a file: playing them changes nothing Tessera shows.
@@ -958,12 +977,7 @@ mod tests {
                 "SCI_CANCEL",
                 "SCI_DELWORDLEFT",
                 "SCI_DELWORDRIGHTEND",
-                "SCI_LINEENDWRAP",
-                "SCI_LINEENDWRAPEXTEND",
                 "SCI_TAB",
-                "SCI_VCHOME",
-                "SCI_VCHOMEWRAP",
-                "SCI_VCHOMEWRAPEXTEND",
                 "SCI_WORDLEFT",
                 "SCI_WORDLEFTEXTEND",
                 "SCI_WORDRIGHTEND",
@@ -1041,6 +1055,45 @@ mod tests {
                 Fixture { steps: &["SCI_PAGEUP"], text: LINES, before: (9, 9), notepad: ((2, 2), LINES), tessera: ((2, 2), LINES), difference: "" },
                 Fixture { steps: &["SCI_PAGEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 11), LINES), tessera: ((1, 8), LINES), difference: PAST_THE_END },
                 Fixture { steps: &["SCI_PAGEUPEXTEND"], text: LINES, before: (9, 9), notepad: ((9, 2), LINES), tessera: ((9, 2), LINES), difference: "" },
+            ],
+            cx,
+        )
+        .await;
+    }
+
+    const INDENTED: &str = "  ab\ncd";
+    const BLANK: &str = "   \nx";
+
+    /// VCHOME goes to the line's first non-blank, or to its start when the caret is already there
+    /// (`S/Document.cxx:581-591`), from the caret, collapsing a selection
+    /// (`S/Editor.cxx:3680-3683`, 3733-3742). Without soft wrap, VCHOMEWRAP and LINEENDWRAP are
+    /// VCHOME and LINEEND (`S/Editor.cxx:3616-3632`); the documents here do not wrap.
+    #[gpui::test]
+    async fn line_edges_match_scintilla(cx: &mut TestAppContext) {
+        let same = |steps, text, before, after| Fixture {
+            steps,
+            text,
+            before,
+            notepad: (after, text),
+            tessera: (after, text),
+            difference: "",
+        };
+        check(
+            &[
+                same(&["SCI_VCHOME"], INDENTED, (3, 3), (2, 2)),
+                same(&["SCI_VCHOME"], INDENTED, (2, 2), (0, 0)),
+                same(&["SCI_VCHOME"], INDENTED, (0, 0), (2, 2)),
+                same(&["SCI_VCHOME"], INDENTED, (1, 3), (2, 2)),
+                same(&["SCI_VCHOME"], BLANK, (3, 3), (0, 0)),
+                same(&["SCI_VCHOME"], BLANK, (0, 0), (3, 3)),
+                same(&["SCI_VCHOMEEXTEND"], INDENTED, (4, 4), (4, 2)),
+                same(&["SCI_VCHOMEWRAP"], INDENTED, (3, 3), (2, 2)),
+                same(&["SCI_VCHOMEWRAP"], INDENTED, (2, 2), (0, 0)),
+                same(&["SCI_VCHOMEWRAPEXTEND"], INDENTED, (4, 4), (4, 2)),
+                same(&["SCI_VCHOMEWRAPEXTEND"], INDENTED, (4, 2), (4, 0)),
+                same(&["SCI_LINEENDWRAP"], INDENTED, (1, 1), (4, 4)),
+                same(&["SCI_LINEENDWRAP"], INDENTED, (2, 0), (4, 4)),
+                same(&["SCI_LINEENDWRAPEXTEND"], INDENTED, (1, 1), (1, 4)),
             ],
             cx,
         )

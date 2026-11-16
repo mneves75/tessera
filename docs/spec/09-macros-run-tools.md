@@ -130,9 +130,14 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
         Scintilla.
 
       Test: `motion_matches_scintilla`.
+    - Home and End as Zed binds them, `VCHOMEWRAP` and `LINEENDWRAP`, with their `EXTEND`s, are
+      `VCHOME` and `LINEEND` when the line does not wrap (`scintilla/src/Editor.cxx:3616-3632`),
+      and match Scintilla there. Where a soft wrap applies, the two renderers wrap at other
+      points, which is not measured. `VCHOME` itself is exact: both toggle between the first
+      non-blank and the line start (`Document.cxx:581-591`), from the caret (test
+      `line_edges_match_scintilla`).
 - **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
   these have no mapping yet, because each is approx and waits for its fixture:
-  - Home and End as Zed binds them (`VCHOMEWRAP`, `LINEENDWRAP`) and `VCHOME`;
   - word moves, with their `EXTEND`s;
   - word deletions;
   - Tab, Backtab and Cancel.
