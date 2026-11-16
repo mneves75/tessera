@@ -64,6 +64,9 @@ tempfile.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+# HeadlessAppContext with Metal, for the paint-order probe (src/seams.rs).
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_apple.workspace = true
 language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
