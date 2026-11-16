@@ -14,12 +14,12 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 
 use editor::{Editor, MultiBufferOffset};
-use gpui::{ClipboardItem, Context, Entity, PromptLevel, Window};
+use gpui::{App, ClipboardItem, Context, Entity, PromptLevel, Window};
 use language::Capability;
 use language::language_settings::LanguageSettings;
 use workspace::Workspace;
 
-use super::char_class::{Class, class as char_class};
+use npp_core::char_class::{Class, class as char_class};
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
@@ -633,7 +633,7 @@ impl Doc {
         }
     }
 
-    fn read(editor: &Entity<Editor>, cx: &mut Context<Workspace>) -> Option<Self> {
+    fn read(editor: &Entity<Editor>, cx: &mut App) -> Option<Self> {
         editor.update(cx, |editor, cx| {
             let buffer = editor.buffer().read(cx).as_singleton()?;
             let settings = LanguageSettings::for_buffer(buffer.read(cx), cx);
@@ -708,12 +708,7 @@ impl Doc {
     }
 }
 
-fn apply(
-    editor: &Entity<Editor>,
-    change: Change,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
+fn apply(editor: &Entity<Editor>, change: Change, window: &mut Window, cx: &mut App) {
     editor.update(cx, |editor, cx| {
         // A read-only document refuses edits, not selections (Multi-select still selects).
         if !change.edits.is_empty() && editor.read_only(cx) {
@@ -2216,6 +2211,63 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
             let start = doc.start(line);
             (start + range.start..start + range.end, text)
         })
+        .collect();
+    Change {
+        edits,
+        sels: Some(in_creation_order(&live.sels, doc)),
+    }
+}
+
+/// The Scintilla messages macro playback performs with Notepad++'s model of them rather than a Zed
+/// action, because Zed's action would change other text (docs/spec/09-macros-run-tools.md,
+/// MACRO-PLAY-1).
+pub(super) const MODELLED: &[&str] = &[
+    "SCI_TAB",
+    "SCI_BACKTAB",
+    "SCI_DELWORDLEFT",
+    "SCI_DELWORDRIGHT",
+    "SCI_DELWORDRIGHTEND",
+];
+
+/// Performs the [`MODELLED`] message `name` on `editor`'s document.
+pub(super) fn play_message(name: &str, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    let Some(doc) = Doc::read(editor, cx) else {
+        return;
+    };
+    let change = match name {
+        "SCI_TAB" => indent_each(&doc, true),
+        "SCI_BACKTAB" => indent_each(&doc, false),
+        "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => del_word(&doc, name),
+        _ => return,
+    };
+    apply(editor, change, window, cx);
+}
+
+/// `SCI_DELWORDLEFT`, `SCI_DELWORDRIGHT`, `SCI_DELWORDRIGHTEND`: `Editor::DelWordOrLine`
+/// (scintilla/src/Editor.cxx:3858-3925). Each selection in turn, in creation order, deletes from
+/// its caret to `NextWordStart` back, `NextWordStart` forward or `NextWordEnd` forward, whatever
+/// it selects, a rightward one collapsing its selection to the caret first; the other positions move as `DeleteChars` moves them. Notepad++ keeps additional
+/// selections (`SCI_SETADDITIONALSELECTIONTYPING`, Notepad_plus.cpp:418), so all of them act.
+fn del_word(doc: &Doc, name: &str) -> Change {
+    use npp_core::char_class::{next_word_end, next_word_start};
+    let mut live = Doc::new(doc.text.clone(), doc.sels.clone(), doc.main, doc.tab);
+    live.hard_tabs = doc.hard_tabs;
+    for &r in &doc.order {
+        let caret = live.sels[r].1;
+        // Rightwards, the selection becomes its caret first (`RealizeVirtualSpace`, :3874).
+        if name != "SCI_DELWORDLEFT" {
+            live.sels[r] = (caret, caret);
+        }
+        let (start, end) = match name {
+            "SCI_DELWORDLEFT" => (next_word_start(&live.text, caret, false), caret),
+            "SCI_DELWORDRIGHT" => (caret, next_word_start(&live.text, caret, true)),
+            _ => (caret, next_word_end(&live.text, caret, true)),
+        };
+        live.delete(start, end - start);
+    }
+    let edits = (live.text != doc.text)
+        .then(|| one_edit(&doc.text, &live.text))
+        .into_iter()
         .collect();
     Change {
         edits,

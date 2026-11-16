@@ -266,9 +266,11 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => {
             Approx("with a selection Scintilla keeps its anchor; Zed collapses it to the caret")
         }
-        "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => None(
-            "Zed's word deletion stops inside a run of spaces and takes the selection, \
-             so it would delete other text than Notepad++",
+        // Performed with Scintilla's own rules (`char_class::next_word_*`); the classes are the
+        // UTF-8 ones, and Notepad++'s custom word characters (config.xml) are not read yet.
+        "SCI_DELWORDLEFT" | "SCI_DELWORDRIGHT" | "SCI_DELWORDRIGHTEND" => Approx(
+            "Scintilla's UTF-8 classes in every document, without Notepad++'s custom word \
+             characters",
         ),
         _ => return Option::None,
     })

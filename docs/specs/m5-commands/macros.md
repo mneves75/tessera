@@ -90,7 +90,7 @@ row gets a fixture test before it ships.
 | `DELETEBACKNOTLINE` | Tessera: `Backspace` unless at column 0 | exact | — |
 | `LINEDELETE` | `DeleteLine` | exact | — |
 | `DELLINELEFT/RIGHT` | `DeleteToBeginningOfLine`, `DeleteToEndOfLine`, after collapsing the selection to the caret | approx | Scintilla keeps the anchor |
-| `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` | — | none | Zed's word deletion takes the selection and stops inside a run of spaces: other text goes |
+| `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` | Tessera: `DelWordOrLine` on Scintilla's word classes (`npp_core::char_class`) | approx | UTF-8 classes in every document; Notepad++'s custom word characters not read yet |
 | `TAB`, `BACKTAB` | — | none | on one line Zed changes other text than Scintilla's `Indent` (inside leading blanks, over a selection, past the indentation) |
 | `LINEDUPLICATE`, `SELECTIONDUPLICATE`, `MOVESELECTEDLINESUP/DOWN`, `LINETRANSPOSE` | `DuplicateLineDown`, `DuplicateSelection`, `MoveLineUp/Down`, Tessera swap of two lines | exact | — |
 | `UPPERCASE`, `LOWERCASE` | `ConvertToUpperCase/LowerCase` | approx | Unicode case rules differ from Scintilla's per-encoding mapping |

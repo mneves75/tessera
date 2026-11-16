@@ -40,13 +40,6 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   Zed's result would change other text than Notepad++'s:
   - `EDITTOGGLEOVERTYPE`: Zed has no overtype mode, so the typing after it would insert where
     Notepad++ overwrites. Tessera never records it.
-  - `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND`: Scintilla deletes from the caret to
-    `NextWordStart` or `NextWordEnd`, whatever the selection (`scintilla/src/Editor.cxx:3879-3896`,
-    `Document.cxx:2150-2231`). Zed's word deletion takes the selection, and stops inside a run of
-    spaces. Measured on "foo bar.baz  q": from 13, Notepad++ leaves "foo bar.q", Tessera
-    "foo bar.bazq"; with anchor 1 and caret 6, Notepad++ leaves "foo r.baz  q", Tessera
-    "fr.baz  q". Tessera records them from Option+Backspace and Option+Delete, so such a
-    recording is refused.
   - `TAB` and `BACKTAB`: Scintilla's `Editor::Indent` (`scintilla/src/Editor.cxx:4197-4272`)
     and Zed's Tab and Backtab agree over several lines, but on one line they change other text.
     Measured with Zed's `hard_tabs` off and a tab size of 4, standing for `useTabs` off and
@@ -61,6 +54,27 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     Tessera records them from Tab and Shift+Tab, so such a recording is refused. Notepad++'s
     multi-line branch is already modelled for Edit > Indent (`commands::edit::indent_each`). A
     model of the one-line branch would make both exact.
+- **Modelled messages.** Where Zed's nearest action would change other text than Scintilla,
+  Tessera performs the message itself with a port of Scintilla's rules. It edits the buffer and
+  sets the selections directly (`commands::edit::MODELLED`, `playback::Step::Model`), inside the
+  macro's one undo step:
+  - `DELWORDLEFT`, `DELWORDRIGHT`, `DELWORDRIGHTEND` are `Editor::DelWordOrLine`
+    (`scintilla/src/Editor.cxx:3858-3925`). Each selection in turn deletes from its caret to
+    `NextWordStart` back, `NextWordStart` forward, or `NextWordEnd` forward
+    (`Document.cxx:2150-2233`, `npp_core::char_class::next_word_*`), whatever it selects; a
+    rightward delete first collapses the selection to its caret (`Editor.cxx:3870-3877`). Notepad++
+    keeps additional selections for this (`SCI_SETADDITIONALSELECTIONTYPING`,
+    `Notepad_plus.cpp:418`). Zed's own word deletion takes the selection and stops inside a run
+    of spaces: from 13 in "foo bar.baz  q", Notepad++ leaves "foo bar.q" and Zed "foo bar.bazq".
+    Approx in two ways:
+    - The classes are Scintilla's UTF-8 ones (`npp_core::char_class`) in every document. In an
+      ANSI document Scintilla makes every byte from 0x80 a word character. Tessera's buffers are
+      UTF-8, so that rule waits on M1's encodings.
+    - Notepad++'s word characters are Scintilla's defaults plus the user's custom list. Notepad++
+      resets them after every lexer change (`ScintillaEditView.cpp:2372-2374`, 1646-1654). The
+      custom list (`config.xml`) is not read yet.
+
+    Tests `word_deletes_match_scintilla` and `word_delete_acts_at_every_caret`.
 - Type-3 steps are kept and written back; until the Find dialog's saved commands exist (M3), a
   macro with one is refused by name.
 
@@ -183,7 +197,7 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
       difference: Zed also collapses the main selection to its caret (test
       `cancel_matches_scintilla`).
 - **Tessera refuses some of its own recordings.** Of the messages the keystroke observer records,
-  only the `none` messages above stay refused: the word deletions, Tab and Backtab. A recording
+  only the `none` messages above stay refused: Tab and Backtab. A recording
   holding one is refused whole. The list is pinned by
   `unplayable_recorded_messages_are_listed`. A recorded Close All, Close All But Current and the
   other `IDM_FILE_CLOSEALL*` commands are refused too: they close documents in a detached task

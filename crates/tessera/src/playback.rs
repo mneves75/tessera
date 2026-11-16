@@ -23,8 +23,11 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use editor::Editor;
-use gpui::{Action, AsyncWindowContext, Entity, EntityId, Focusable as _, WeakEntity};
+use gpui::{Action, App, AsyncWindowContext, Entity, EntityId, Focusable as _, WeakEntity, Window};
 use workspace::{SaveIntent, Workspace, pane::CloseActiveItem};
+
+/// An edit Tessera performs on a pane editor with its own model.
+pub(crate) type ModelEdit = dyn Fn(&Entity<Editor>, &mut Window, &mut App);
 
 pub(crate) enum Step {
     /// An editor action, run on the active pane editor.
@@ -32,6 +35,9 @@ pub(crate) enum Step {
     /// An editor action run after each selection collapses to its caret, for Scintilla messages
     /// that act from the caret whatever the selection.
     FromCaret(Box<dyn Action>),
+    /// An edit Tessera performs itself on the active pane editor, as Notepad++'s model of a
+    /// Scintilla message does it.
+    Model(Box<ModelEdit>),
     /// A pane or workspace action that takes effect at once, such as Next Tab.
     Workspace(Box<dyn Action>),
     /// File › Save of the active document, awaited.
@@ -82,12 +88,12 @@ async fn run(
             while let Some(step) = steps.next_if(|step| {
                 matches!(
                     step,
-                    Step::Editor(_) | Step::FromCaret(_) | Step::Workspace(_)
+                    Step::Editor(_) | Step::FromCaret(_) | Step::Model(_) | Step::Workspace(_)
                 )
             }) {
                 let from_caret = matches!(step, Step::FromCaret(_));
                 match step {
-                    Step::Editor(action) | Step::FromCaret(action) => {
+                    step @ (Step::Editor(_) | Step::FromCaret(_) | Step::Model(_)) => {
                         let editor = workspace
                             .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))?
                             .context("no active editor")?;
@@ -104,6 +110,14 @@ async fn run(
                             });
                             touched.push(editor.clone());
                         }
+                        let action = match step {
+                            Step::Model(edit) => {
+                                edit(&editor, window, cx);
+                                continue;
+                            }
+                            Step::Editor(action) | Step::FromCaret(action) => action,
+                            _ => unreachable!("matched above"),
+                        };
                         // Undo and Redo need no open transaction (`text/src/text.rs:399`). Closing
                         // it first undoes what the macro did so far, as Scintilla's Undo inside
                         // the macro's undo group does (`S/Document.cxx:1605-1616`); the steps
@@ -183,7 +197,9 @@ async fn run(
                 continue;
             }
             // The loop above ran every editor and workspace step.
-            Some(Step::Editor(_) | Step::FromCaret(_) | Step::Workspace(_)) => continue,
+            Some(Step::Editor(_) | Step::FromCaret(_) | Step::Model(_) | Step::Workspace(_)) => {
+                continue;
+            }
         };
         task.await?;
         drawn_for = None;

@@ -7,7 +7,7 @@
 
 /// Scintilla's `CharacterClass`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Class {
+pub enum Class {
     Space,
     NewLine,
     Word,
@@ -22,7 +22,7 @@ fn category(c: char) -> u32 {
 }
 
 /// `Document::WordCharacterClass` for `c`.
-pub(super) fn class(c: char) -> Class {
+pub fn class(c: char) -> Class {
     if c.is_ascii() {
         return match c {
             '\r' | '\n' => Class::NewLine,
@@ -42,6 +42,67 @@ pub(super) fn class(c: char) -> Class {
         // Space separators and "other".
         _ => Class::Space,
     }
+}
+
+/// The character before and after the byte offset `pos` of `text`, Scintilla's
+/// `CharacterBefore` and `CharacterAfter` (Document.cxx), as code points.
+fn before(text: &str, pos: usize) -> Option<char> {
+    text[..pos].chars().next_back()
+}
+
+fn after(text: &str, pos: usize) -> Option<char> {
+    text[pos..].chars().next()
+}
+
+/// `Document::NextWordStart` (scintilla/src/Document.cxx:2150-2185) at the byte offset `pos`:
+/// backwards over spaces, then over one class; forwards over one class, then over spaces. A line
+/// end is a class of its own (`CharClassify.cxx:25-26`), not a space.
+pub fn next_word_start(text: &str, mut pos: usize, forwards: bool) -> usize {
+    if forwards {
+        if let Some(first) = after(text, pos).map(class) {
+            while let Some(c) = after(text, pos).filter(|&c| class(c) == first) {
+                pos += c.len_utf8();
+            }
+        }
+        while let Some(c) = after(text, pos).filter(|&c| class(c) == Class::Space) {
+            pos += c.len_utf8();
+        }
+    } else {
+        while let Some(c) = before(text, pos).filter(|&c| class(c) == Class::Space) {
+            pos -= c.len_utf8();
+        }
+        if let Some(first) = before(text, pos).map(class) {
+            while let Some(c) = before(text, pos).filter(|&c| class(c) == first) {
+                pos -= c.len_utf8();
+            }
+        }
+    }
+    pos
+}
+
+/// `Document::NextWordEnd` (scintilla/src/Document.cxx:2194-2233): forwards over spaces, then
+/// over one class; backwards over one class unless it is space, then over spaces.
+pub fn next_word_end(text: &str, mut pos: usize, forwards: bool) -> usize {
+    if forwards {
+        while let Some(c) = after(text, pos).filter(|&c| class(c) == Class::Space) {
+            pos += c.len_utf8();
+        }
+        if let Some(first) = after(text, pos).map(class) {
+            while let Some(c) = after(text, pos).filter(|&c| class(c) == first) {
+                pos += c.len_utf8();
+            }
+        }
+    } else if let Some(first) = before(text, pos).map(class) {
+        if first != Class::Space {
+            while let Some(c) = before(text, pos).filter(|&c| class(c) == first) {
+                pos -= c.len_utf8();
+            }
+        }
+        while let Some(c) = before(text, pos).filter(|&c| class(c) == Class::Space) {
+            pos -= c.len_utf8();
+        }
+    }
+    pos
 }
 
 /// `catRanges` (generated there from Unicode 17.0.0): each entry is a range start shifted left
@@ -572,6 +633,43 @@ const CAT_RANGES: &[u32] = &[
 #[cfg(test)]
 mod tests {
     use super::Class;
+
+    /// Positions derived by hand from Document.cxx:2150-2233 on "foo bar.baz  q" (word, space,
+    /// punctuation and a run of two spaces), across a line end, and over non-ASCII classes.
+    #[test]
+    fn word_edges_as_scintilla_finds_them() {
+        const WORDS: &str = "foo bar.baz  q";
+        for (text, pos, forwards, start, end) in [
+            (WORDS, 14, false, 13, 11),
+            (WORDS, 13, false, 8, 11),
+            (WORDS, 8, false, 7, 7),
+            (WORDS, 7, false, 4, 3),
+            (WORDS, 4, false, 0, 3),
+            (WORDS, 2, false, 0, 0),
+            (WORDS, 0, true, 4, 3),
+            (WORDS, 3, true, 4, 7),
+            (WORDS, 7, true, 8, 8),
+            (WORDS, 8, true, 13, 11),
+            (WORDS, 11, true, 13, 14),
+            (WORDS, 14, true, 14, 14),
+            ("ab\ncd", 3, false, 2, 2),
+            ("ab\ncd", 2, true, 3, 3),
+            ("ab\n\ncd", 4, false, 2, 2),
+            ("é—x", 0, true, 2, 2),
+            ("é—x", 6, false, 5, 5),
+        ] {
+            assert_eq!(
+                super::next_word_start(text, pos, forwards),
+                start,
+                "start {text:?} {pos} {forwards}"
+            );
+            assert_eq!(
+                super::next_word_end(text, pos, forwards),
+                end,
+                "end {text:?} {pos} {forwards}"
+            );
+        }
+    }
 
     /// One character of each class, ASCII and not: letters, digits and marks are word
     /// characters, dashes and symbols punctuation, no-break space and format characters space.

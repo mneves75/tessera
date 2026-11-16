@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use editor::{Editor, EditorEvent, MultiBufferOffset};
+use editor::{Editor, EditorEvent};
 use gpui::{
     Action, App, Context, Entity, EntityId, EntityInputHandler as _, Focusable as _, Global,
     Subscription, TaskExt as _, Window,
@@ -198,6 +198,12 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
                 let name = message_name(*message);
                 match name {
                     "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => continue,
+                    // Zed's action would change other text; Tessera performs Notepad++'s model.
+                    name if super::edit::MODELLED.contains(&name) => {
+                        Play::Model(Box::new(move |editor, window, cx| {
+                            super::edit::play_message(name, editor, window, cx)
+                        }))
+                    }
                     // Scintilla deletes from the caret whatever the selection
                     // (`S/Editor.cxx:3897-3906`); Zed's deletes take the selection.
                     "SCI_DELLINELEFT" | "SCI_DELLINERIGHT" => match editor_action(name) {
@@ -301,7 +307,7 @@ pub(crate) fn before_command(
         let snapshot = editor.display_snapshot(cx);
         editor
             .selections
-            .all::<MultiBufferOffset>(&snapshot)
+            .all::<editor::MultiBufferOffset>(&snapshot)
             .iter()
             .any(|selection| selection.start != selection.end)
     });
@@ -482,7 +488,7 @@ fn record_input(
                 let snapshot = editor.display_snapshot(cx);
                 let head = editor
                     .selections
-                    .newest::<MultiBufferOffset>(&snapshot)
+                    .newest::<editor::MultiBufferOffset>(&snapshot)
                     .head()
                     .0;
                 buffer_text(editor, cx)
@@ -1104,15 +1110,7 @@ mod tests {
             .into_iter()
             .filter(|name| super::playable(&[sci(name)]).is_err())
             .collect();
-        assert_eq!(
-            refused,
-            [
-                "SCI_BACKTAB",
-                "SCI_DELWORDLEFT",
-                "SCI_DELWORDRIGHTEND",
-                "SCI_TAB",
-            ]
-        );
+        assert_eq!(refused, ["SCI_BACKTAB", "SCI_TAB",]);
     }
 
     /// One macro on one text: Notepad++'s expected result, derived from the cited Scintilla
@@ -1528,5 +1526,113 @@ mod tests {
             cx,
         )
         .await;
+    }
+
+    /// DELWORDLEFT deletes `NextWordStart(caret, -1)..caret`, DELWORDRIGHT
+    /// `caret..NextWordStart(caret, 1)` and DELWORDRIGHTEND `caret..NextWordEnd(caret, 1)`, from
+    /// the caret whatever the selection (`S/Editor.cxx:3879-3896`, `S/Document.cxx:2150-2233`).
+    /// A leftward delete keeps the anchor, moved as `DeleteChars` moves it; a rightward one first
+    /// collapses the selection to its caret (3870-3877). Each of
+    /// several carets deletes in turn.
+    #[gpui::test]
+    async fn word_deletes_match_scintilla(cx: &mut TestAppContext) {
+        let row = |steps, text, before, after, result| Fixture {
+            steps,
+            text,
+            before,
+            notepad: (after, result),
+            tessera: (after, result),
+            difference: "",
+        };
+        check(
+            &[
+                row(&["SCI_DELWORDLEFT"], WORDS, (13, 13), (8, 8), "foo bar.q"),
+                row(&["SCI_DELWORDLEFT"], WORDS, (8, 8), (7, 7), "foo barbaz  q"),
+                row(&["SCI_DELWORDLEFT"], WORDS, (4, 4), (0, 0), "bar.baz  q"),
+                row(&["SCI_DELWORDLEFT"], WORDS, (2, 2), (0, 0), "o bar.baz  q"),
+                row(&["SCI_DELWORDLEFT"], LINE_BREAK, (3, 3), (2, 2), "abcd"),
+                row(&["SCI_DELWORDLEFT"], WORDS, (1, 6), (1, 4), "foo r.baz  q"),
+                row(&["SCI_DELWORDLEFT"], "é—x", (6, 6), (5, 5), "é—"),
+                row(
+                    &["SCI_DELWORDRIGHTEND"],
+                    WORDS,
+                    (0, 0),
+                    (0, 0),
+                    " bar.baz  q",
+                ),
+                row(
+                    &["SCI_DELWORDRIGHTEND"],
+                    WORDS,
+                    (3, 3),
+                    (3, 3),
+                    "foo.baz  q",
+                ),
+                row(
+                    &["SCI_DELWORDRIGHTEND"],
+                    WORDS,
+                    (7, 7),
+                    (7, 7),
+                    "foo barbaz  q",
+                ),
+                row(
+                    &["SCI_DELWORDRIGHTEND"],
+                    WORDS,
+                    (11, 11),
+                    (11, 11),
+                    "foo bar.baz",
+                ),
+                row(&["SCI_DELWORDRIGHTEND"], LINE_BREAK, (2, 2), (2, 2), "abcd"),
+                row(
+                    &["SCI_DELWORDRIGHTEND"],
+                    LINE_BREAK,
+                    (1, 1),
+                    (1, 1),
+                    "a\ncd",
+                ),
+                row(
+                    &["SCI_DELWORDRIGHTEND"],
+                    WORDS,
+                    (9, 4),
+                    (4, 4),
+                    "foo .baz  q",
+                ),
+                row(&["SCI_DELWORDRIGHT"], WORDS, (0, 0), (0, 0), "bar.baz  q"),
+                row(&["SCI_DELWORDRIGHT"], WORDS, (8, 8), (8, 8), "foo bar.q"),
+            ],
+            cx,
+        )
+        .await;
+    }
+
+    /// Two carets: each deletes the word before it, the later caret moving back by the earlier
+    /// deletion (Editor.cxx:3870-3913).
+    #[gpui::test]
+    async fn word_delete_acts_at_every_caret(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("ab cd", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    editor::MultiBufferOffset(2)..editor::MultiBufferOffset(2),
+                    editor::MultiBufferOffset(5)..editor::MultiBufferOffset(5),
+                ])
+            })
+        });
+        play(vec![sci("SCI_DELWORDLEFT")], cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), " ");
+        let carets = editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor
+                .selections
+                .all::<editor::MultiBufferOffset>(&snapshot)
+                .iter()
+                .map(|s| s.head().0)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(carets, [0, 1]);
+        // One undo step, as the macro is.
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "ab cd");
     }
 }
