@@ -215,11 +215,13 @@ Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
   is of the selection's document bytes up to its first NUL (`strlen` on `SCI_GETSELTEXT`,
   `NppCommands.cpp:3598-3620` for MD5, 3677-3730 for SHA). Test
   `selection_hash_uses_document_bytes_and_stops_at_nul`. The bytes are Scintilla's: UTF-8 for a
-  Unicode document (Notepad++ edits UTF-16 files as UTF-8), else the buffer's code page through
-  Zed's encoder (`commands/tools.rs`; tests `selection_digest_goes_to_the_clipboard`,
-  `selection_digest_uses_the_documents_bytes`), with the document's own line ending, which Zed
+  Unicode document (Notepad++ edits UTF-16 files as UTF-8) and for a named code page, which
+  Notepad++ converts to UTF-8 on load (`Buffer.cpp:2284-2295`), so "é" under Windows-1252 hashes
+  C3 A9 (`commands/tools.rs`; tests `selection_digest_goes_to_the_clipboard`,
+  `a_code_page_hashes_as_utf8`), with the document's own line ending, which Zed
   normalizes to LF on load (`Z/worktree/src/worktree.rs:7400`; test
-  `selection_digest_keeps_the_documents_line_endings`). Once M1's registry lands, its code pages replace
-  Zed's encoder there.
+  `selection_digest_keeps_the_documents_line_endings`). Notepad++'s default ANSI
+  mode holds and hashes the file's own bytes (`Buffer.cpp:2306-2312`); Tessera has no such mode
+  until M1's registry lands (Zed's detector always names a code page).
 - Digests use the locked `md-5`, `sha1`, `sha2` crates (plan, Decisions › Libraries), checked
   against the published vectors (`digests_match_vectors`).

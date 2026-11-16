@@ -41,18 +41,17 @@ pub(crate) fn run(
 }
 
 /// Each selection's bytes as Scintilla holds them, which `SCI_GETSELTEXT` returns: UTF-8 for a
-/// Unicode document (Notepad++ edits UTF-16 files as UTF-8), the code page's bytes for any other
-/// encoding, here Zed's encoder for the buffer's encoding.
+/// Unicode document (Notepad++ edits UTF-16 files as UTF-8) and for a document in a named code
+/// page, which Notepad++ converts to UTF-8 on load (`Buffer.cpp:2284-2295`). Zed always names a
+/// code page (its detector guesses one), so every buffer here is one of those. Notepad++'s
+/// default ANSI mode, which holds the file's own bytes (`Buffer.cpp:2306-2312`), waits on M1's
+/// registry (`format.code_page == None` on `feat/m1-encodings`).
 fn selection_bytes(
     editor: &gpui::Entity<Editor>,
     cx: &mut Context<Workspace>,
 ) -> Option<Vec<Vec<u8>>> {
     editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?.read(cx);
-        let encoding = buffer.encoding();
-        let unicode = encoding == encoding_rs::UTF_8
-            || encoding == encoding_rs::UTF_16LE
-            || encoding == encoding_rs::UTF_16BE;
         // Zed keeps LF; Scintilla holds the document's own line ending (NppCommands.cpp:3610).
         let line_ending = buffer.line_ending().as_str();
         let buffer = buffer.snapshot();
@@ -62,15 +61,11 @@ fn selection_bytes(
             selections
                 .iter()
                 .map(|selection| {
-                    let part: String = buffer
+                    buffer
                         .text_for_range(selection.start.0..selection.end.0)
                         .collect::<String>()
-                        .replace('\n', line_ending);
-                    if unicode {
-                        part.into_bytes()
-                    } else {
-                        encoding.encode(&part).0.into_owned()
-                    }
+                        .replace('\n', line_ending)
+                        .into_bytes()
                 })
                 .collect(),
         )
@@ -141,9 +136,10 @@ mod tests {
         );
     }
 
-    /// A document in a code page hashes its bytes in that code page, not UTF-8.
+    /// A code page Notepad++ knows (chosen, or detected as Zed does) is held as UTF-8 in
+    /// Scintilla (`Buffer.cpp:2284-2295`), so "é" hashes C3 A9 under Windows-1252 too.
     #[gpui::test]
-    async fn selection_digest_uses_the_documents_bytes(cx: &mut gpui::TestAppContext) {
+    async fn a_code_page_hashes_as_utf8(cx: &mut gpui::TestAppContext) {
         let (window, workspace, editor) = editor_window(cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         set_marked(&editor, "«éˇ»", cx);
@@ -162,8 +158,8 @@ mod tests {
         send("IDM_TOOL_MD5_GENERATEINTOCLIPBOARD", &workspace, cx);
         assert_eq!(
             clipboard(cx).as_deref(),
-            Some("3406877694691ddd1dfb0aca54681407"),
-            "Windows-1252"
+            Some("66ddcd97cfdeabb2f6fb8a999b4bc76f"),
+            "Windows-1252 still hashes UTF-8"
         );
     }
 }
