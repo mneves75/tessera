@@ -66,7 +66,8 @@ pub(crate) fn run(
 /// mapped only with a fixture test that pins its difference (MACRO-STEP-1): CHARLEFT/RIGHT and
 /// their EXTENDs (`char_moves_match_scintilla`), SCI_REPLACESEL (`typed_text_matches_replacesel`)
 /// and SCI_SELECTALL (`exact_rows_match_scintilla`). Every other row refuses the macro until it is
-/// mapped (`unplayable_recorded_messages_are_listed`).
+/// mapped (`unplayable_recorded_messages_are_listed`). LINEUP/DOWN, PAGEUP/DOWN and their
+/// EXTENDs: `motion_matches_scintilla`.
 fn editor_action(name: &str) -> Option<Box<dyn Action>> {
     use editor::actions as a;
     Some(match name {
@@ -75,6 +76,14 @@ fn editor_action(name: &str) -> Option<Box<dyn Action>> {
         "SCI_CHARRIGHT" => Box::new(a::MoveRight),
         "SCI_CHARLEFTEXTEND" => Box::new(a::SelectLeft),
         "SCI_CHARRIGHTEXTEND" => Box::new(a::SelectRight),
+        "SCI_LINEUP" => Box::new(zed_actions::editor::MoveUp),
+        "SCI_LINEDOWN" => Box::new(zed_actions::editor::MoveDown),
+        "SCI_LINEUPEXTEND" => Box::new(a::SelectUp),
+        "SCI_LINEDOWNEXTEND" => Box::new(a::SelectDown),
+        "SCI_PAGEUP" => Box::new(a::MovePageUp::default()),
+        "SCI_PAGEDOWN" => Box::new(a::MovePageDown::default()),
+        "SCI_PAGEUPEXTEND" => Box::new(a::SelectPageUp),
+        "SCI_PAGEDOWNEXTEND" => Box::new(a::SelectPageDown),
         "SCI_DELETEBACK" => Box::new(a::Backspace),
         "SCI_CLEAR" => Box::new(a::Delete),
         "SCI_CUT" => Box::new(a::Cut),
@@ -949,16 +958,8 @@ mod tests {
                 "SCI_CANCEL",
                 "SCI_DELWORDLEFT",
                 "SCI_DELWORDRIGHTEND",
-                "SCI_LINEDOWN",
-                "SCI_LINEDOWNEXTEND",
                 "SCI_LINEENDWRAP",
                 "SCI_LINEENDWRAPEXTEND",
-                "SCI_LINEUP",
-                "SCI_LINEUPEXTEND",
-                "SCI_PAGEDOWN",
-                "SCI_PAGEDOWNEXTEND",
-                "SCI_PAGEUP",
-                "SCI_PAGEUPEXTEND",
                 "SCI_TAB",
                 "SCI_VCHOME",
                 "SCI_VCHOMEWRAP",
@@ -969,5 +970,80 @@ mod tests {
                 "SCI_WORDRIGHTENDEXTEND",
             ]
         );
+    }
+
+    /// One macro on one text: Notepad++'s expected result, derived from the cited Scintilla
+    /// lines, beside Tessera's, with the difference named when they differ.
+    struct Fixture {
+        steps: &'static [&'static str],
+        text: &'static str,
+        before: (usize, usize),
+        /// (anchor, caret) and text after, in Notepad++.
+        notepad: ((usize, usize), &'static str),
+        /// The same in Tessera.
+        tessera: ((usize, usize), &'static str),
+        difference: &'static str,
+    }
+
+    async fn check(fixtures: &[Fixture], cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let mut wrong = Vec::new();
+        for f in fixtures {
+            let steps: Vec<Step> = f.steps.iter().map(|name| sci(name)).collect();
+            let what = format!("{:?} from {:?} in {:?}", f.steps, f.before, f.text);
+            assert!(super::playable(&steps).is_ok(), "{what} is refused");
+            editor.update_in(cx, |editor, window, cx| editor.set_text(f.text, window, cx));
+            select(&editor, f.before.0, f.before.1, cx);
+            play(steps, cx);
+            let got = (
+                selection(&editor, cx),
+                editor.read_with(cx, |e, cx| e.text(cx)),
+            );
+            if (got.0, got.1.as_str()) != f.tessera {
+                wrong.push(format!("{what}: Tessera gives {got:?}"));
+            }
+            assert_eq!(
+                f.tessera == f.notepad,
+                f.difference.is_empty(),
+                "{what}: a difference is named exactly when the results differ"
+            );
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    const LINES: &str = "abcd\nx\nabcd";
+    const FIRST_LINE: &str = "up on the first line: Zed goes to its start, Scintilla stays";
+    const PAST_THE_END: &str =
+        "a page past the last line: Zed keeps the column on it, Scintilla goes to the end";
+
+    /// LINEUP/DOWN and their EXTENDs move from the caret, not the selection's edge, keep the goal
+    /// x (`S/Editor.cxx:3420-3466`, 3372-3417), and clamp: above the first line to line 0 at that
+    /// x, below the last to the document's end (`S/EditView.cxx:729-737`). PAGEUP/DOWN move by a
+    /// page from the caret with the same clamp (`S/Editor.cxx:3142-3182`); these documents are
+    /// shorter than a page.
+    #[gpui::test]
+    async fn motion_matches_scintilla(cx: &mut TestAppContext) {
+        check(
+            &[
+                Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEDOWN", "SCI_LINEDOWN"], text: LINES, before: (3, 3), notepad: ((10, 10), LINES), tessera: ((10, 10), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (9, 9), notepad: ((11, 11), LINES), tessera: ((11, 11), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (2, 2), notepad: ((2, 2), LINES), tessera: ((0, 0), LINES), difference: FIRST_LINE },
+                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (10, 10), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEDOWN"], text: LINES, before: (1, 3), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (10, 8), notepad: ((6, 6), LINES), tessera: ((6, 6), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEUP"], text: LINES, before: (7, 9), notepad: ((6, 6), LINES), tessera: ((5, 5), LINES), difference: "with a selection Zed moves up from its start, Scintilla from the caret" },
+                Fixture { steps: &["SCI_LINEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 6), LINES), tessera: ((1, 6), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (10, 10), notepad: ((10, 6), LINES), tessera: ((10, 6), LINES), difference: "" },
+                Fixture { steps: &["SCI_LINEUPEXTEND"], text: LINES, before: (3, 3), notepad: ((3, 3), LINES), tessera: ((3, 0), LINES), difference: FIRST_LINE },
+                Fixture { steps: &["SCI_PAGEDOWN"], text: LINES, before: (1, 1), notepad: ((11, 11), LINES), tessera: ((8, 8), LINES), difference: PAST_THE_END },
+                Fixture { steps: &["SCI_PAGEUP"], text: LINES, before: (9, 9), notepad: ((2, 2), LINES), tessera: ((2, 2), LINES), difference: "" },
+                Fixture { steps: &["SCI_PAGEDOWNEXTEND"], text: LINES, before: (1, 1), notepad: ((1, 11), LINES), tessera: ((1, 8), LINES), difference: PAST_THE_END },
+                Fixture { steps: &["SCI_PAGEUPEXTEND"], text: LINES, before: (9, 9), notepad: ((9, 2), LINES), tessera: ((9, 2), LINES), difference: "" },
+            ],
+            cx,
+        )
+        .await;
     }
 }

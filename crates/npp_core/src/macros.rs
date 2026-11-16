@@ -154,13 +154,15 @@ pub enum Fidelity {
     None(&'static str),
 }
 
-const VERTICAL: &str =
-    "with a selection Zed collapses it to its edge; the goal column after Up/Down";
+const CHARACTER: &str = "Zed steps over a grapheme cluster, Scintilla over one character";
+const VERTICAL: &str = "with a selection Zed moves from its edge, Scintilla from the caret; \
+                        on the first line Zed goes to column 0";
 const PARAGRAPH: &str = "paragraph ends: Scintilla's blank-line rule against Zed's";
 const WORD: &str = "word characters: Scintilla's wordChars against Zed's classifier";
 const SUBWORD: &str = "sub-word boundaries";
 const WRAP: &str = "wrap points differ between the two renderers";
-const PAGE: &str = "the page height is the view's; stuttered paging plays as a plain page";
+const PAGE: &str = "past the last line Zed keeps the column, Scintilla goes to the end; \
+                    stuttered paging plays as a plain page";
 const RECTANGLE: &str = "Zed holds a rectangle as several selections, without virtual space";
 const SEARCH: &str = "regular expressions: Boost's flavor against Zed's";
 
@@ -202,14 +204,12 @@ pub fn fidelity(name: &str) -> Option<Fidelity> {
         | "SCI_VERTICALCENTRECARET" => Exact,
         // Cosmetic, and only from a macro file: Scintilla never records them.
         "SCI_SETCARETLINEBACKALPHA" | "SCI_SETVIRTUALSPACEOPTIONS" => Exact,
-        "SCI_CHARLEFT"
-        | "SCI_CHARLEFTEXTEND"
-        | "SCI_CHARRIGHT"
-        | "SCI_CHARRIGHTEXTEND"
-        | "SCI_LINEUP"
-        | "SCI_LINEUPEXTEND"
-        | "SCI_LINEDOWN"
-        | "SCI_LINEDOWNEXTEND" => Approx(VERTICAL),
+        "SCI_CHARLEFT" | "SCI_CHARLEFTEXTEND" | "SCI_CHARRIGHT" | "SCI_CHARRIGHTEXTEND" => {
+            Approx(CHARACTER)
+        }
+        "SCI_LINEUP" | "SCI_LINEUPEXTEND" | "SCI_LINEDOWN" | "SCI_LINEDOWNEXTEND" => {
+            Approx(VERTICAL)
+        }
         "SCI_PARAUP" | "SCI_PARAUPEXTEND" | "SCI_PARADOWN" | "SCI_PARADOWNEXTEND" => {
             Approx(PARAGRAPH)
         }
