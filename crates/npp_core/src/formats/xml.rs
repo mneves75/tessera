@@ -91,13 +91,10 @@ impl Tree {
         for node in document.root().descendants() {
             let kind = match node.node_type() {
                 roxmltree::NodeType::Root | roxmltree::NodeType::PI => continue,
-                roxmltree::NodeType::Element => Kind::Element {
-                    name: node.tag_name().name().to_owned(),
-                    attributes: node
-                        .attributes()
-                        .map(|a| (a.name().to_owned(), a.value().to_owned()))
-                        .collect(),
-                },
+                roxmltree::NodeType::Element => {
+                    let (name, attributes) = start_tag(text, node.range().start);
+                    Kind::Element { name, attributes }
+                }
                 roxmltree::NodeType::Text => {
                     let value = node.text().unwrap_or("");
                     if value
@@ -382,6 +379,106 @@ fn nesting_exceeds(text: &[u8], limit: usize) -> bool {
     false
 }
 
+/// The qualified name and the attributes of the start tag at `at`, as written: pugixml keeps
+/// names literally and `xmlns` declarations as attributes (`pugixml.cpp:4196-4215`,
+/// `:4229-4232`), where roxmltree resolves prefixes and drops declarations. roxmltree has already
+/// checked the tag, so it is well-formed.
+fn start_tag(text: &str, at: usize) -> (String, Vec<(String, String)>) {
+    let bytes = text.as_bytes();
+    let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let name_end = |from: usize| {
+        (from..bytes.len())
+            .find(|&i| is_space(bytes[i]) || matches!(bytes[i], b'/' | b'>' | b'='))
+            .unwrap_or(bytes.len())
+    };
+    let mut i = at + 1;
+    let end = name_end(i);
+    let name = text[i..end].to_owned();
+    i = end;
+    let mut attributes = Vec::new();
+    loop {
+        while i < bytes.len() && is_space(bytes[i]) {
+            i += 1;
+        }
+        if i >= bytes.len() || matches!(bytes[i], b'/' | b'>') {
+            break;
+        }
+        let end = name_end(i);
+        let attribute = text[i..end].to_owned();
+        i = end;
+        while i < bytes.len() && (is_space(bytes[i]) || bytes[i] == b'=') {
+            i += 1;
+        }
+        let Some(&quote) = bytes.get(i) else { break };
+        let close = text[i + 1..]
+            .find(char::from(quote))
+            .map_or(text.len(), |n| i + 1 + n);
+        attributes.push((attribute, attribute_value(&text[i + 1..close])));
+        i = close + 1;
+    }
+    (name, attributes)
+}
+
+/// An attribute's raw text as pugixml's `strconv_attribute` reads it with `parse_escapes |
+/// parse_wconv_attribute | parse_eol`: CR LF, CR, LF and tab become one space each, and
+/// references are decoded after that, so `&#10;` stays a line feed.
+fn attribute_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '\r' => {
+                out.push(' ');
+                rest = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
+            }
+            '\n' | '\t' => {
+                out.push(' ');
+                rest = &rest[1..];
+            }
+            '&' => rest = reference(rest, &mut out),
+            c => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// Decodes the reference at the start of `rest` into `out` and returns what follows it. Without a
+/// DTD (refused before parsing) roxmltree accepts only the five predefined entities and
+/// character references, so nothing else reaches here.
+fn reference<'a>(rest: &'a str, out: &mut String) -> &'a str {
+    let Some(end) = rest.find(';') else {
+        out.push('&');
+        return &rest[1..];
+    };
+    let body = &rest[1..end];
+    let decoded = match body {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => body
+            .strip_prefix("#x")
+            .map(|hex| u32::from_str_radix(hex, 16))
+            .or_else(|| body.strip_prefix('#').map(str::parse::<u32>))
+            .and_then(Result::ok)
+            .and_then(char::from_u32),
+    };
+    match decoded {
+        Some(c) => {
+            out.push(c);
+            &rest[end + 1..]
+        }
+        None => {
+            out.push('&');
+            &rest[1..]
+        }
+    }
+}
+
 /// The attributes of `<?xml …?>`, read from the text itself because roxmltree does not keep the
 /// declaration. pugixml recognizes it only at the start of the document, as `<?xml` followed by
 /// a space character (the parser's `<?xml` branch, `pugixml.cpp:3258-3269`).
@@ -531,6 +628,23 @@ mod tests {
         let mut out = String::new();
         write_comment(&mut out, " c--d-");
         assert_eq!(out, "<!-- c- -d- -->");
+    }
+
+    /// pugixml keeps names as written and `xmlns` declarations as attributes
+    /// (`node_output_attributes`, `pugixml.cpp:4196-4215`; `node_output_start`, `:4229-4232`).
+    #[test]
+    fn qualified_names_and_namespace_declarations_are_kept() {
+        assert_eq!(
+            written(
+                "<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\" xmlns=\"urn:d\"><x:E x:a=\"1\"/></NotepadPlus>"
+            ),
+            "<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\" xmlns=\"urn:d\">\r\n    <x:E x:a=\"1\" />\r\n</NotepadPlus>\r\n"
+        );
+        let tree = Tree::parse(b"<NotepadPlus xmlns:x=\"urn:x\" keep=\"a\" x:keep=\"b\"/>")
+            .expect("parses");
+        let root = tree.root_element("NotepadPlus").expect("root");
+        assert_eq!(tree.attribute(root, "keep"), Some("a"));
+        assert_eq!(tree.attribute(root, "x:keep"), Some("b"));
     }
 
     #[test]
