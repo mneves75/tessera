@@ -111,6 +111,10 @@ pub enum Error {
     /// A Normal or Extended match ends inside a character (a NUL query, SRCH-EXT-NUL).
     /// Notepad++ replaces those bytes and leaves invalid UTF-8; Tessera refuses (an exception).
     SplitsCharacter(Range<usize>),
+    /// Replace All stopped after this many replacements: matches ending at the search start
+    /// kept growing the text at one place past Tessera's limit (`GROWING_STALLS`), where
+    /// Notepad++ would go on until memory ran out (a resource limit).
+    GrowthLimit(usize),
 }
 
 impl fmt::Display for Error {
@@ -121,6 +125,10 @@ impl fmt::Display for Error {
             Error::SplitsCharacter(range) => {
                 write!(f, "the match {range:?} ends inside a character")
             }
+            Error::GrowthLimit(count) => write!(
+                f,
+                "stopped after {count} replacements: they kept growing the text at one place"
+            ),
         }
     }
 }
@@ -249,9 +257,11 @@ impl Composed {
     }
 }
 
-/// A run of stalls that grows the text never returns to a state, and Notepad++ never ends
-/// it (`(?<=\K.)` replaced by `xx`); Tessera stops a run after this many growing steps.
-const GROWING_STALLS: usize = 4096;
+/// A run of stalls that keeps growing the text never returns to a state, and Notepad++ never
+/// ends it (`(?<=\K.)` replaced by `xx`). Tessera stops a run after this many growing steps
+/// and reports `Error::GrowthLimit`; a run that ends by itself (a lookbehind that stops
+/// matching, `(?<!x{5000})`) stays far below it.
+const GROWING_STALLS: usize = 1_000_000;
 
 /// A run of stalls in `process_range`: the states seen, keyed by the search range, the match
 /// and a hash of the text from the run's lowest match start to the search start.
@@ -606,7 +616,7 @@ impl Searcher {
                     run.growing += 1;
                     if run.growing > GROWING_STALLS {
                         processed += 1;
-                        break;
+                        return (processed, Some(Error::GrowthLimit(processed)));
                     }
                 }
             }

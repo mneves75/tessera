@@ -671,14 +671,19 @@ fn a_growing_stall_run_ends() {
         wrap: true,
         ..Options::default()
     };
-    let (count, text) = ends(move || {
+    let (count, stopped, text) = ends(move || {
         let mut searcher = Searcher::new("ab");
         let done = searcher
             .replace_all("(?<=\\K.)", "xx", &options, 0..0)
             .expect("replace");
-        (done.count, searcher.text().to_owned())
+        (done.count, done.stopped, searcher.text().to_owned())
     });
     assert!(count > 1);
+    assert_eq!(
+        stopped,
+        Some(Error::GrowthLimit(count)),
+        "the stop is reported"
+    );
     assert_eq!(text, format!("{}b", "x".repeat(count + 1)));
 }
 
@@ -704,4 +709,25 @@ fn replace_all_of_a_million_adjacent_matches_is_fast() {
     assert_eq!(count, N);
     assert!(text.len() == N && text.bytes().all(|byte| byte == b'b'));
     assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+}
+
+#[test]
+fn a_long_growing_stall_run_finishes() {
+    // (?<!x{5000})(?<=\K.) -> xx on ab: 0..1 gives xxb; stalls at starts 2..4999 each add an x;
+    // at 5000 the negative lookbehind fails, and b (5000..5001, ending the range) is the last
+    // match: 5000 replacements, then x repeated 5002 times (FindReplaceDlg.cpp:3806).
+    let options = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let (count, stopped, text) = ends(move || {
+        let mut searcher = Searcher::new("ab");
+        let done = searcher
+            .replace_all("(?<!x{5000})(?<=\\K.)", "xx", &options, 0..0)
+            .expect("replace");
+        (done.count, done.stopped, searcher.text().to_owned())
+    });
+    assert_eq!((count, stopped), (5000, None));
+    assert_eq!(text, "x".repeat(5002));
 }
