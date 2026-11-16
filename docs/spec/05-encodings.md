@@ -228,6 +228,12 @@ undo never reaches it; *Encode in* and *Character sets* forget all undo after th
 `convert_dirties_and_empties_undo`, `encode_in_keeps_undo_of_earlier_edits`,
 `character_set_reloads_with_code_page`, `lossy_save_warns` (MAC-SAVE-1).
 
+Notepad++ asks on a dirty document and empties undo after saving (`3040–3056`), then reloads on
+its UI thread (`3085`), so nothing typed reaches the reload. Zed reloads in the background and its
+reload replaces an edit typed meanwhile (`reload_in_flight_replaces_typed_edit`), so Tessera makes
+every editor of the document read-only from the command until its reload ends. Test:
+`typing_during_reinterpretation_is_refused_not_lost`.
+
 ## Save As and new documents (ENC-SAVEAS-1)
 
 - A new document is `new N`, N the lowest number no untitled tab uses

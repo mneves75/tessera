@@ -1127,68 +1127,99 @@ pub fn run_encoding(
         ),
     };
     let project = workspace.project().clone();
+    // Notepad++ reads the file again on its UI thread (`NppCommands.cpp:3083-3085`, `3196-3198`),
+    // so nothing typed can be lost to the reload; here every editor of the document refuses typing
+    // until the command ends. The lock is the editor's own flag: a buffer capability changed
+    // around a reload stays in the multibuffer's snapshot and keeps refusing edits afterwards.
+    let locked: Vec<Entity<Editor>> = workspace
+        .items_of_type::<Editor>(cx)
+        .filter(|editor| {
+            let editor = editor.read(cx);
+            editor.buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+                && editor.capability(cx) != Capability::ReadOnly
+        })
+        .collect();
+    for editor in &locked {
+        editor.update(cx, |editor, cx| {
+            editor.set_read_only(true);
+            cx.notify();
+        });
+    }
     let workspace = cx.weak_entity();
     window
         .spawn(cx, async move |cx| {
-            let ask = async |cx: &mut gpui::AsyncWindowContext, title: &str| {
-                let answer = cx.update(|window, cx| {
-                    window.prompt(
-                        PromptLevel::Warning,
-                        title,
-                        Some(SAVE_FIRST),
-                        &["Yes", "No"],
-                        cx,
-                    )
-                })?;
-                anyhow::Ok(answer.await? == 0)
-            };
-            if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
-                if !ask(cx, "Save Current Modification").await? {
+            let result = async {
+                let ask = async |cx: &mut gpui::AsyncWindowContext, title: &str| {
+                    let answer = cx.update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            title,
+                            Some(SAVE_FIRST),
+                            &["Yes", "No"],
+                            cx,
+                        )
+                    })?;
+                    anyhow::Ok(answer.await? == 0)
+                };
+                if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                    if !ask(cx, "Save Current Modification").await? {
+                        return Ok(());
+                    }
+                    if cx.update(|_, cx| buffer.read(cx).file().is_some())? {
+                        project
+                            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                            .await?;
+                    } else {
+                        // `fileSave` (`NppCommands.cpp:3169-3172`) is Save As for an untitled document;
+                        // Zed refuses only Save, not Save As, on a read-only item (`pane.rs:2283-2286`).
+                        workspace
+                            .update_in(cx, |workspace, window, cx| {
+                                workspace.save_active_item(SaveIntent::SaveAs, window, cx)
+                            })?
+                            .await?;
+                    }
+                    cx.update(|_, cx| forget_history(&buffer, cx))?;
+                }
+                if cx.update(|_, cx| buffer.read(cx).peek_undo_stack().is_some())?
+                    && !ask(cx, "Lose Undo Ability Warning").await?
+                {
                     return Ok(());
                 }
-                if cx.update(|_, cx| buffer.read(cx).file().is_some())? {
-                    project
-                        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-                        .await?;
-                } else {
-                    // `fileSave` (`NppCommands.cpp:3169-3172`) is Save As for an untitled document.
-                    workspace
-                        .update_in(cx, |workspace, window, cx| {
-                            workspace.save_active_item(SaveIntent::SaveAs, window, cx)
-                        })?
-                        .await?;
+                // Reloading a dirty buffer would replace its edits (`3190`).
+                if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
+                    return Ok(());
                 }
+                if cx.update(|_, cx| buffer.read(cx).file().is_none())? {
+                    let (mode, code_page) = untitled_format;
+                    cx.update(|_, cx| {
+                        documents.set_format(&buffer, mode, code_page, Change::Quiet, cx)
+                    })?;
+                    return Ok(());
+                }
+                let id = buffer.entity_id();
+                if !documents.force_next_reload(id, Some(options)) {
+                    return Ok(());
+                }
+                let reload = project.update(cx, |project, cx| {
+                    project.reload_buffers(HashSet::from_iter([buffer.clone()]), false, cx)
+                });
+                let reloaded = reload.await;
+                documents.force_next_reload(id, None);
+                reloaded?;
+                // Undo would bring back the text as the old encoding read it.
                 cx.update(|_, cx| forget_history(&buffer, cx))?;
+                anyhow::Ok(())
             }
-            if cx.update(|_, cx| buffer.read(cx).peek_undo_stack().is_some())?
-                && !ask(cx, "Lose Undo Ability Warning").await?
-            {
-                return Ok(());
-            }
-            // Reloading a dirty buffer would replace its edits (`3190`).
-            if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
-                return Ok(());
-            }
-            if cx.update(|_, cx| buffer.read(cx).file().is_none())? {
-                let (mode, code_page) = untitled_format;
-                cx.update(|_, cx| {
-                    documents.set_format(&buffer, mode, code_page, Change::Quiet, cx)
-                })?;
-                return Ok(());
-            }
-            let id = buffer.entity_id();
-            if !documents.force_next_reload(id, Some(options)) {
-                return Ok(());
-            }
-            let reload = project.update(cx, |project, cx| {
-                project.reload_buffers(HashSet::from_iter([buffer.clone()]), false, cx)
-            });
-            let reloaded = reload.await;
-            documents.force_next_reload(id, None);
-            reloaded?;
-            // Undo would bring back the text as the old encoding read it.
-            cx.update(|_, cx| forget_history(&buffer, cx))?;
-            anyhow::Ok(())
+            .await;
+            cx.update(|_, cx| {
+                for editor in &locked {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_read_only(false);
+                        cx.notify();
+                    });
+                }
+            })?;
+            result
         })
         .detach_and_prompt_err("Failed to change the encoding", window, cx, |_, _, _| None);
 }
@@ -2368,6 +2399,53 @@ mod tests {
             !clean || disk == b"a\nb\n",
             "clean, yet the disk holds {disk:?}"
         );
+    }
+
+    /// Notepad++ reads the file again on its UI thread (`NppCommands.cpp:3083-3085`, `3196-3198`),
+    /// so nothing typed can be lost to the reload; Zed's reload replaces an edit typed while it
+    /// reads (`reload_in_flight_replaces_typed_edit`). Typing waits for the reload to end.
+    #[gpui::test]
+    async fn typing_during_reinterpretation_is_refused_not_lost(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("cyrillic.txt", b"\xC0\xC1\xC2\n");
+        let (window, workspace, buffer) = window_with(path, cx).await;
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let (_, _, id) = npp_core::menu::commands()
+            .into_iter()
+            .find(|(_, _, id)| id.name == "IDM_FORMAT_WIN_1251")
+            .expect("a menu command");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                });
+            })
+            .expect("window");
+        // A keystroke arrives in its own turn, after the command's.
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("x", window, cx))
+            })
+            .expect("window");
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "АБВ\n")
+        });
+        buffer.read_with(cx, |buffer, _| {
+            assert!(
+                !buffer.is_dirty(),
+                "the keystroke during the command was refused"
+            );
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.insert("x", window, cx))
+            })
+            .expect("window");
+        let text = buffer.read_with(cx, |buffer, _| buffer.text());
+        assert_eq!(text.matches('x').count(), 1, "typing works again: {text:?}");
+        assert_eq!(text.replace('x', ""), "АБВ\n");
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.
