@@ -56,6 +56,30 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
 - How the Find dialog records its type-3 steps has not been read yet (`FindReplaceDlg.cpp`; M3).
 - Tessera records from the editors of the panes only (plan, Decisions › Editor steps); text typed in
   any other field never becomes a step. Test `search_bar_typing_not_recorded`.
+- Tessera's three sources (`crates/tessera/src/commands/macros.rs`):
+  - the funnel, for menu commands and every Notepad++ key (type 2);
+  - the keystroke observer, for the base layer's editor keys. Each records the Scintilla message
+    that does the same thing; Zed's Home becomes `SCI_VCHOMEWRAP`, and Enter records its line ending
+    one character at a time, so the EOL rule makes it one `SCI_NEWLINE`;
+  - the pane editors' `InputHandled`, for typed text. Text still being composed is not recorded,
+    only the committed text, as Scintilla drops tentative input (`S/Editor.cxx:2179-2182`; test
+    `marked_text_is_not_recorded`).
+- Cut, Copy, Paste and Move Line Up/Down record the Scintilla messages Notepad++ sends for them,
+  with the editor focused (`npp_core::macros::command_messages`; `NppCommands.cpp:495-660,
+  2149-2155`). Test `recording_matches_fixture`.
+- **Deviation: a recordable command records itself alone.** While a command runs, Scintilla also
+  records the messages Notepad++ sends it: Delete records `SCI_CLEAR` before `IDM_EDIT_DELETE`. Tessera
+  sends no Scintilla messages, so it records the command alone. This is a reading of the sources,
+  not measured on Windows.
+- **Not recorded:**
+  - Transpose, the kill ring and the character palette, which have no Scintilla message;
+  - Copy Link, Cut/Copy/Paste Binary and Paste as HTML/RTF, whose `SCI_REPLACESEL` text Tessera
+    does not reproduce;
+  - a command chosen from Zed's context menu. That menu dispatches Zed's action, not the funnel,
+    until M7 rebuilds it from `contextMenu.xml`. Notepad++ records its context menu through
+    `WM_COMMAND`.
+- Start Recording is greyed while recording, and Stop Recording while not (`Notepad_plus.cpp:2838-2846`).
+  Test `start_and_stop_recording_grey_each_other_out`.
 
 ## Playback (MACRO-PLAY-1)
 

@@ -108,6 +108,43 @@ pub fn record_command(steps: &mut Vec<Step>, id: u32) -> bool {
     true
 }
 
+/// The Scintilla messages a command leaves in the macro when Notepad++ does not record the
+/// command itself (`NppCommands.cpp:4615-4621`), with the editor focused and
+/// `lineCopyCutWithoutSelection` at its default, on (`Parameters.h:964`): Cut and Copy without a
+/// selection take the line (495-529), Paste is `SCI_PASTE` (639-660), and Move Line Up/Down are
+/// `SCI_MOVESELECTEDLINESUP/DOWN` (2149-2155, `ScintillaEditView.cpp:3674-3685`). Empty for any
+/// other command.
+pub fn command_messages(name: &str, has_selection: bool) -> Vec<Step> {
+    let names: &[&str] = match (name, has_selection) {
+        ("IDM_EDIT_CUT", true) => &["SCI_CUT"],
+        ("IDM_EDIT_CUT", false) => &["SCI_COPYALLOWLINE", "SCI_LINEDELETE"],
+        ("IDM_EDIT_COPY", true) => &["SCI_COPY"],
+        ("IDM_EDIT_COPY", false) => &["SCI_COPYALLOWLINE"],
+        ("IDM_EDIT_PASTE", _) => &["SCI_PASTE"],
+        ("IDM_EDIT_LINE_UP", _) => &["SCI_MOVESELECTEDLINESUP"],
+        ("IDM_EDIT_LINE_DOWN", _) => &["SCI_MOVESELECTEDLINESDOWN"],
+        _ => &[],
+    };
+    names
+        .iter()
+        .map(|name| Step::Message {
+            message: value(name).expect("a recorded message"),
+            wparam: 0,
+            lparam: 0,
+        })
+        .collect()
+}
+
+/// The value of a message Scintilla records or `isMacroable` accepts.
+pub fn value(name: &str) -> Option<u32> {
+    MACRO_RECORDED
+        .iter()
+        .chain(MACROABLE_NUMERIC)
+        .chain(MACROABLE_TEXT)
+        .find(|message| message.name == name)
+        .map(|message| message.value)
+}
+
 /// How faithfully Tessera can play a macroable message, from the sources (docs/specs/m5-commands/
 /// macros.md, the SCI↔Zed table). The text names the known difference or the missing piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +454,37 @@ mod tests {
         let mut cut = Vec::new();
         assert!(!record_command(&mut cut, 42001));
         assert!(cut.is_empty());
+    }
+
+    #[test]
+    fn unrecorded_commands_leave_their_scintilla_messages() {
+        let names = |name, selection| {
+            command_messages(name, selection)
+                .into_iter()
+                .map(|step| match step {
+                    Step::Message { message, .. } => {
+                        MACRO_RECORDED
+                            .iter()
+                            .find(|m| m.value == message)
+                            .expect("recorded")
+                            .name
+                    }
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("IDM_EDIT_CUT", true), ["SCI_CUT"]);
+        assert_eq!(
+            names("IDM_EDIT_CUT", false),
+            ["SCI_COPYALLOWLINE", "SCI_LINEDELETE"]
+        );
+        assert_eq!(names("IDM_EDIT_COPY", false), ["SCI_COPYALLOWLINE"]);
+        assert_eq!(names("IDM_EDIT_PASTE", false), ["SCI_PASTE"]);
+        assert_eq!(
+            names("IDM_EDIT_LINE_DOWN", true),
+            ["SCI_MOVESELECTEDLINESDOWN"]
+        );
+        assert!(names("IDM_EDIT_UPPERCASE", true).is_empty());
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod char_class;
 mod edit;
 mod file;
 mod help;
+mod macros;
 // Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
 #[allow(dead_code)]
 mod run;
@@ -23,6 +24,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (edit::COMMANDS, edit::run),
     (file::COMMANDS, file::run),
     (help::COMMANDS, help::run),
+    (macros::COMMANDS, macros::run),
     (search::COMMANDS, search::run),
     (tools::COMMANDS, tools::run),
     (view::COMMANDS, view::run),
@@ -30,7 +32,18 @@ const MODULES: &[(&[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
-pub(crate) use view::{always_on_top, init};
+pub(crate) use macros::{after_command, before_command};
+pub(crate) use view::always_on_top;
+
+pub(crate) fn init(cx: &mut gpui::App) {
+    view::init(cx);
+    macros::init(cx);
+}
+
+/// Whether a macro is being recorded (Start and Stop grey each other out).
+pub(crate) fn recording(cx: &gpui::App) -> bool {
+    macros::recording(cx)
+}
 
 /// The View Current File in commands whose browser Launch Services cannot find.
 pub(crate) fn missing_browsers() -> Vec<&'static str> {
@@ -74,8 +87,8 @@ mod tests {
         }
     }
 
-    /// Every name a module lists is a menu command, listed by one module only, and not one a Zed
-    /// action already performs.
+    /// Every name a module lists is a menu command or a command only a key reaches (Toggle macro
+    /// recording), listed by one module only, and not one a Zed action already performs.
     #[test]
     fn each_command_is_a_menu_command_owned_by_one_module() {
         let mut menu = Vec::new();
@@ -83,7 +96,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for (names, _) in super::MODULES {
             for name in *names {
-                assert!(menu.contains(name), "{name} is not in the menu");
+                let keyed = npp_core::shortcuts::DEFAULT_SHORTCUTS
+                    .iter()
+                    .any(|row| row.command.name == *name);
+                assert!(menu.contains(name) || keyed, "{name} is not a command");
                 assert!(seen.insert(*name), "{name} is listed twice");
                 assert!(
                     !crate::menus::zed_performs(name),

@@ -63,6 +63,20 @@ pub struct MenuState {
     pub missing_browsers: Vec<&'static str>,
     /// Always on Top is set for the active window.
     pub always_on_top: bool,
+    /// A macro is being recorded.
+    pub recording: bool,
+}
+
+impl MenuState {
+    /// An item the state greys out: Start while recording, Stop while not
+    /// (`Notepad_plus.cpp:2838-2846`).
+    fn greys(&self, name: &str) -> bool {
+        match name {
+            "IDM_MACRO_STARTRECORDINGMACRO" => self.recording,
+            "IDM_MACRO_STOPRECORDINGMACRO" => !self.recording,
+            _ => false,
+        }
+    }
 }
 
 /// The menu state of a workspace window.
@@ -84,6 +98,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         begin_select,
         missing_browsers: Vec::new(),
         always_on_top: false,
+        recording: false,
     }
 }
 
@@ -113,6 +128,7 @@ pub fn refresh(cx: &mut App) {
                 state.missing_browsers = crate::commands::missing_browsers();
                 state.always_on_top = active
                     .is_some_and(|window| crate::commands::always_on_top(window.window_id(), cx));
+                state.recording = crate::commands::recording(cx);
                 state
             })
             .unwrap_or_default();
@@ -375,7 +391,8 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
             // by handler (`Z/gpui_macos/src/platform.rs:1536-1559`), not by `disabled`.
             MenuEntry::Item(name, id)
                 if coverage(*id) == Coverage::Missing
-                    || state.missing_browsers.contains(&id.name) =>
+                    || state.missing_browsers.contains(&id.name)
+                    || state.greys(id.name) =>
             {
                 items.push(item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true))
             }
@@ -548,7 +565,19 @@ fn activate_document(
     });
 }
 
+/// The funnel (CMD-FUNNEL-1): performs `id`, and records it while a macro is being recorded.
 fn run(
+    workspace: &mut Workspace,
+    id: CommandId,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    crate::commands::before_command(id, workspace, window, cx);
+    perform(workspace, id, window, cx);
+    crate::commands::after_command(id, cx);
+}
+
+fn perform(
     workspace: &mut Workspace,
     id: CommandId,
     window: &mut Window,
@@ -720,11 +749,12 @@ mod tests {
                 .count()
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
-        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing));
+        // The state greys one performed command out: Stop Recording, while not recording.
+        assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing) + 1);
         // Window's "Recent Window" item becomes the open documents, none in an empty state.
         assert_eq!(
             named("tessera::NppCommand"),
-            count(Coverage::Tessera) + count(Coverage::Zed) - 1
+            count(Coverage::Tessera) + count(Coverage::Zed) - 1 - 1
         );
     }
 
@@ -747,7 +777,18 @@ mod tests {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
             ("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", "M5 ticket 7 (trust)"),
-            ("IDM_MACRO_", "M5 ticket 8 (macros)"),
+            (
+                "IDM_MACRO_PLAYBACKRECORDEDMACRO",
+                "M5 ticket 8 (playback, step 3)",
+            ),
+            (
+                "IDM_MACRO_SAVECURRENTMACRO",
+                "M5 ticket 8: saving waits on shortcuts.xml writing (M4)",
+            ),
+            (
+                "IDM_MACRO_RUNMULTIMACRODLG",
+                "M5 ticket 8: needs its dialog and the saved macros (M4)",
+            ),
             ("IDM_EXECUTE", "M5 ticket 9 (Run dialog)"),
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
@@ -861,7 +902,9 @@ mod tests {
              map (`crates/tessera/src/menus.rs`). Do not edit.\n\n\
              Performed: {} of {} commands ({zed} by a Zed action, {tessera} by Tessera). The others \
              are shown disabled, each with the milestone or ticket that takes it, or why it is \
-             left.\n\n\
+             left. Macro recording does not capture a command chosen from Zed's context menu, \
+             which dispatches Zed's action instead of the funnel, until M7 rebuilds that menu from \
+             contextMenu.xml (MACRO-REC-1).\n\n\
              | Menu | Command | Id | Value | Status |\n|---|---|---|---|---|\n",
             zed + tessera,
             commands.len(),
@@ -1266,6 +1309,54 @@ mod tests {
         let action = |name: &str| actions.iter().find(|(n, _)| n == name).map(|(_, a)| *a);
         assert_eq!(action("Chrome"), Some("tessera::NppMissing"));
         assert_eq!(action("Firefox"), Some("tessera::NppCommand"));
+    }
+
+    /// Start Recording is greyed while recording and Stop Recording while not
+    /// (`Notepad_plus.cpp:2838-2846`), through the unhandled action as a missing command is.
+    #[test]
+    fn start_and_stop_recording_grey_each_other_out() {
+        fn actions(state: &MenuState) -> Vec<(String, &'static str)> {
+            fn walk(items: &[MenuItem], out: &mut Vec<(String, &'static str)>) {
+                for item in items {
+                    match item {
+                        MenuItem::Action { name, action, .. } => {
+                            out.push((name.to_string(), action.name()))
+                        }
+                        MenuItem::Submenu(menu) => walk(&menu.items, out),
+                        _ => {}
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            for menu in app_menus(state) {
+                walk(&menu.items, &mut out);
+            }
+            out
+        }
+        let action = |state: &MenuState, name: &str| {
+            actions(state)
+                .into_iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, a)| a)
+        };
+        let idle = MenuState::default();
+        let recording = MenuState {
+            recording: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            action(&idle, "Start Recording"),
+            Some("tessera::NppCommand")
+        );
+        assert_eq!(action(&idle, "Stop Recording"), Some("tessera::NppMissing"));
+        assert_eq!(
+            action(&recording, "Start Recording"),
+            Some("tessera::NppMissing")
+        );
+        assert_eq!(
+            action(&recording, "Stop Recording"),
+            Some("tessera::NppCommand")
+        );
     }
 
     /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).
