@@ -564,9 +564,12 @@ fn apply(
 
 /// Selections in creation order, with those that overlap merged as Zed would merge them
 /// (`should_merge`, selections_collection.rs:1398), but each merged range taking the place of its
-/// latest member, so a range holding the main selection stays main (Scintilla keeps `mainRange`
-/// through `Editor::Indent`, Editor.cxx:4259, Selection.cxx:449); Zed itself keeps the earlier
+/// latest member, so a range holding the main selection stays main; Zed itself keeps the earlier
 /// range's id (:888). The merged range keeps the direction of its latest member.
+///
+/// A recorded difference, not parity: Scintilla keeps overlapping selections separate
+/// (`Editor::Indent`, Editor.cxx:4259, keeps `mainRange`, Selection.cxx:449), and Zed cannot hold
+/// them, so this is the nearest Zed allows (docs/specs/command-wave/map.md, the indent rows).
 fn merge_overlapping(sels: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     // (start, end, reversed, place in creation order), by position.
     let mut ranges: Vec<(usize, usize, bool, usize)> = sels
@@ -918,10 +921,22 @@ fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
                 (new_start + len, new_start)
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // Notepad++ sorts the selections by position to convert them and writes them back by index,
+    // reversed when the last one made starts before the first (ScintillaEditView.cpp:3858-3876):
+    // the creation order becomes the position order, and the main index (the last) follows.
+    let left = |i: usize| doc.sels[i].0.min(doc.sels[i].1);
+    let reversed = match (doc.order.first(), doc.order.last()) {
+        (Some(&first), Some(&last)) => left(last) < left(first),
+        _ => false,
+    };
+    let mut sels = sels;
+    if reversed {
+        sels.reverse();
+    }
     Some(Change {
         edits,
-        sels: Some(in_creation_order(&sels, doc)),
+        sels: Some(sels),
     })
 }
 
@@ -2830,9 +2845,38 @@ mod tests {
         }
     }
 
+    /// Case conversion with several selections sorts them by position, reversed when the last one
+    /// made starts before the first, and writes them back by index, so the main selection's index
+    /// (the last) now names another range (ScintillaEditView.cpp:3858-3876, setMultiSelections
+    /// :3623).
+    #[gpui::test]
+    async fn case_conversion_leaves_selections_in_position_order(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (ranges, newest) in [
+            (&[0..1, 4..5, 2..3][..], 4..5),
+            (&[4..5, 0..1, 2..3][..], 0..1),
+        ] {
+            let result = after_ranges(
+                "IDM_EDIT_UPPERCASE",
+                "a b c",
+                ranges,
+                &workspace,
+                &editor,
+                cx,
+            );
+            assert_eq!(
+                result,
+                ("«Aˇ» «Bˇ» «Cˇ»".to_string(), newest),
+                "selections made {ranges:?}"
+            );
+        }
+    }
+
     /// Two selections that a command makes overlap become one, and when one of them is the main
-    /// selection the merged range stays main (Editor.cxx:4259, Selection.cxx:449); Zed would keep
-    /// the earlier range's id (selections_collection.rs:880, 888).
+    /// selection the merged range stays main; Zed would keep the earlier range's id
+    /// (selections_collection.rs:880, 888). Tessera's expectation, not Notepad++'s: Scintilla keeps
+    /// the two separate (Editor.cxx:4259), which Zed cannot hold (map.md, the indent rows).
     #[gpui::test]
     async fn overlapping_selections_merge_into_the_main_one(cx: &mut gpui::TestAppContext) {
         let (window, workspace, editor) = editor_window(cx).await;
