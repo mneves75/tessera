@@ -175,7 +175,10 @@ next rewrite's unknown XML.
   declared their prefix need one declaration and stay under the reader's 1,024 (STYLE-READ-4).
   It does not move onto an element that declares or uses the prefix, past a sibling that relies
   on the binding above, or into a copied subtree; a default declaration never moves, since the
-  writer's own element names are unprefixed. Each old element is used once, and
+  writer's own element names are unprefixed, nor onto an element at 256 attributes. Where it
+  cannot move (moved tabs each carrying an unprefixed child of a default namespace, or next to a
+  tab relying on another binding of the prefix), more than 1,024 such tabs are the writer's
+  `TooManyNamespaceDeclarations` (SES-WRITE-3). Each old element is used once, and
   nothing is matched by position. Comments and text directly inside known elements are not
   kept, as upstream's new document keeps none. The File Browser is written when the model has
   one (`_includeFileBrowser` is the caller's, `NppIO.cpp:2937`); its expanded paths keep file

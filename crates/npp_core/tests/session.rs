@@ -522,6 +522,16 @@ fn moved_content_shares_one_declaration() {
         "{text}"
     );
     assert_eq!(namespaces(&text, "Meta"), [a.clone(), a], "{text}");
+
+    // Blocked that way, 1,025 moved tabs are past the reader's bound: the writer says so and the
+    // caller keeps its session.
+    let mut file = parse(&input(&(0..1_025).map(tab).collect::<String>(), kept));
+    let moved = std::mem::take(&mut file.session.main_view.files);
+    file.session.sub_view.files.extend(moved);
+    assert_eq!(
+        file.to_bytes().err(),
+        Some(FormatError::TooManyNamespaceDeclarations)
+    );
 }
 
 /// SES-04 and SES-READ-1: a `session.xml` that does not parse is answered from its corruption
@@ -1102,11 +1112,21 @@ fn check_reads_back(session: &Session, round: usize) {
             .collect();
     }
     assert_eq!(back, expected, "round {round}");
-    // What was read writes the same bytes each time after that.
+    // What was read writes the same bytes, and when the reader dropped no root or path, those are
+    // the first write's bytes.
     let again = SessionFile::parse(&bytes)
         .expect("reads")
         .to_bytes()
         .expect("writes");
+    let parts = |session: &Session| {
+        session
+            .file_browser
+            .as_ref()
+            .map(|b| b.roots.iter().map(|r| 1 + r.expanded.len()).sum::<usize>())
+    };
+    if parts(session) == parts(&expected) {
+        assert_eq!(again, bytes, "round {round}");
+    }
     let third = SessionFile::parse(&again)
         .expect("reads")
         .to_bytes()

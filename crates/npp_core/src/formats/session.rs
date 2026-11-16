@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::FormatError;
-use super::xml::{Limits, Tree, pugi_int, pugi_llong, pugi_ullong};
+use super::xml::{Limits, MAX_ELEMENT_ATTRIBUTES, Tree, pugi_int, pugi_llong, pugi_ullong};
 
 /// `SESSION_BACKUP_EXT` (`Parameters.cpp:654`): `session.xml` is copied to this name before each
 /// write.
@@ -890,6 +890,9 @@ fn declared_prefix(attribute: &str) -> Option<Option<&str>> {
 /// namespace, so a default declaration never moves onto an emitted element. Copied subtrees are
 /// left as copied.
 fn hoist(out: &mut Tree, added: &[(usize, String)], copies: &[usize]) {
+    if added.is_empty() {
+        return;
+    }
     let parents = out.parents();
     let count = out.len();
     let mut copied = vec![false; count];
@@ -947,6 +950,11 @@ fn hoist(out: &mut Tree, added: &[(usize, String)], copies: &[usize]) {
                 if out.attribute(element, &declaration).is_some() || uses.contains(&prefix) {
                     continue;
                 }
+                // A child that offers the declaration declares the prefix, so none of the
+                // children may use it unbound.
+                if children.iter().any(|c| free[*c].contains(&prefix)) {
+                    continue;
+                }
                 // The binding most children offer; the others keep their own.
                 let mut uris: Vec<&str> = group.iter().map(|(_, p)| p.uri.as_str()).collect();
                 uris.sort_unstable();
@@ -960,18 +968,13 @@ fn hoist(out: &mut Tree, added: &[(usize, String)], copies: &[usize]) {
                     .filter(|(_, p)| p.uri == uri)
                     .map(|&(child, _)| child)
                     .collect();
-                if children
-                    .iter()
-                    .any(|c| !takers.contains(c) && free[*c].contains(&prefix))
-                {
-                    continue;
-                }
                 let holders: Vec<usize> = group
                     .iter()
                     .filter(|(_, p)| p.uri == uri)
                     .flat_map(|(_, p)| p.holders.iter().copied())
                     .collect();
-                if takers.len() >= 2 {
+                // Not onto an element the reader would then refuse for its attribute count.
+                if takers.len() >= 2 && out.attributes(element).len() < MAX_ELEMENT_ATTRIBUTES {
                     out.set_attribute(element, &declaration, &uri);
                     for &holder in &holders {
                         out.remove_attribute(holder, &declaration);
