@@ -686,7 +686,8 @@ impl Chord {
 /// (`Accelerator::updateShortcuts`, `shortcut.cpp:709-784`), then every key of a Scintilla
 /// command linked to a menu command (`scintKeyDefs`' last column, `Parameters.cpp:535-646`), as
 /// that menu command: Undo, Redo and Select All have their keys only there. The accelerator table
-/// sees a key before the editor does, so the menu's rows come first. A chord two rows reach goes
+/// sees a key before the editor does, so the menu's rows come first. A Scintilla key without ⌘ is
+/// an editing key (Delete, ⌥⌫ for Alt+Backspace's Undo) and stays with macOS's own editing keys. A chord two rows reach goes
 /// to the first one (CMD-MAC-1, step 5); a row with no chord is left out, as `map` reports it.
 pub fn default_bindings(layout: OptionLayout) -> Vec<(crate::menu::CommandId, Chord)> {
     let menu: std::collections::HashMap<u32, crate::menu::CommandId> = crate::menu::commands()
@@ -697,12 +698,17 @@ pub fn default_bindings(layout: OptionLayout) -> Vec<(crate::menu::CommandId, Ch
         .iter()
         .filter_map(|command| Some((*menu.get(&command.menu_command)?, command.keys)))
         .flat_map(|(id, keys)| keys.iter().map(move |key| (id, *key)));
-    let mut seen = std::collections::HashSet::new();
-    crate::shortcuts::DEFAULT_SHORTCUTS
+    let menu_rows = crate::shortcuts::DEFAULT_SHORTCUTS
         .iter()
-        .map(|row| (row.command, row.key))
-        .chain(scintilla)
+        .filter_map(|row| Some((row.command, map(row.key, layout).bound()?)));
+    // A Scintilla key without ⌘ (Delete, ⌥⌫) is an editing key, which stays macOS's own
+    // (plan, open question 3).
+    let scintilla = scintilla
         .filter_map(|(id, key)| Some((id, map(key, layout).bound()?)))
+        .filter(|(_, chord)| chord.command);
+    let mut seen = std::collections::HashSet::new();
+    menu_rows
+        .chain(scintilla)
         .filter(|(_, chord)| seen.insert(*chord))
         .collect()
 }
@@ -1228,7 +1234,14 @@ mod binding_tests {
         // ⌘Q is reserved, so Ctrl+Q (comment toggle) moves to ⌃Q.
         assert_eq!(find("IDM_EDIT_BLOCK_COMMENT"), ["ctrl-q"]);
         // Scintilla keys linked to a menu command (scintKeyDefs' last column) follow the menu's.
-        assert_eq!(find("IDM_EDIT_UNDO")[0], "cmd-z");
+        // Alt+Backspace (Undo's second key) becomes ⌥⌫, macOS's delete-word: a Scintilla key
+        // without ⌘ is an editing key and stays with the base layer (plan, open question 3).
+        assert_eq!(find("IDM_EDIT_UNDO"), ["cmd-z"]);
+        assert!(
+            bindings
+                .iter()
+                .all(|(_, chord)| chord.keystroke() != "delete")
+        );
         assert_eq!(find("IDM_EDIT_REDO"), ["cmd-y", "shift-cmd-z"]);
         assert_eq!(find("IDM_EDIT_SELECTALL"), ["cmd-a"]);
         let mut chords: Vec<_> = bindings.iter().map(|(_, chord)| *chord).collect();
