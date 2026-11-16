@@ -281,6 +281,7 @@ const fn key(c: char) -> MacKey {
 const SUPPORT: &str = "support.apple.com/en-us/102650";
 const HIG: &str = "developer.apple.com/design/human-interface-guidelines/keyboards";
 const SPACES: &str = "support.apple.com/guide/mac-help/mh14112/mac";
+const INPUT: &str = "support.apple.com/guide/mac-help/mchlp1406/mac";
 
 /// Each row: ⌃, ⌥, ⇧, ⌘, key, what owns it, source.
 pub static RESERVED: &[(Chord, &str, &str)] = &[
@@ -473,6 +474,16 @@ pub static RESERVED: &[(Chord, &str, &str)] = &[
         Chord::new(false, false, false, false, MacKey::F(11)),
         "Show Desktop",
         HIG,
+    ),
+    (
+        Chord::new(true, false, false, false, MacKey::Space),
+        "previous input source",
+        INPUT,
+    ),
+    (
+        Chord::new(true, true, false, false, MacKey::Space),
+        "next input source",
+        INPUT,
     ),
 ];
 
@@ -733,10 +744,29 @@ mod tests {
             moved(combo(false, true, true, b'S')),
             ("⌃⌥⇧S".into(), MoveReason::TypesWithOption)
         );
+        // Ctrl+Space (Function Completion) is Spotlight's ⌘Space, and ⌃Space selects the previous
+        // input source: unbound, reported. Alt+Space types a space with ⌥, and ⌃⌥Space selects
+        // the next input source.
         assert_eq!(
-            moved(combo(false, true, false, 0x20)),
-            ("⌃⌥Space".into(), MoveReason::TypesWithOption)
+            map(combo(true, false, false, 0x20), latin),
+            Mapping::Unbound {
+                chord: Some(chord(false, false, false, true, MacKey::Space)),
+                why: Unbound::ControlFormReserved {
+                    to: chord(true, false, false, false, MacKey::Space),
+                    reason: MoveReason::Reserved,
+                },
+            }
         );
+        assert!(matches!(
+            map(combo(false, true, false, 0x20), latin),
+            Mapping::Unbound {
+                why: Unbound::ControlFormReserved {
+                    reason: MoveReason::TypesWithOption,
+                    ..
+                },
+                ..
+            }
+        ));
         // On a layout where ⌥ types nothing, Alt+Shift+S stays.
         assert_eq!(
             map(combo(false, true, true, b'S'), OptionLayout::Inert),

@@ -34,11 +34,10 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
 - Start, Stop and Toggle recording (`IDM_MACRO_STARTRECORDINGMACRO`,
   `IDM_MACRO_STOPRECORDINGMACRO`, `IDC_EDIT_TOGGLEMACRORECORDING`, `NppCommands.cpp:1444-1474`):
   start clears the current macro and starts Scintilla recording in both views; stop ends it.
-- Steps come from Scintilla's `SCN_MACRORECORD` (`NppNotification.cpp:527-…`), which first turns a
+- Steps come from Scintilla's `SCN_MACRORECORD` (`NppNotification.cpp:527-565`), which first turns a
   one-character `SCI_REPLACESEL` of `\n` or `\r` into `SCI_NEWLINE`, and from recordable commands
   (CMD-REC-1).
-- Typing in the Find, Replace or incremental search fields is not a document edit and is not
-  recorded; Find Next from them records a type-3 step.
+- How the Find dialog records its type-3 steps has not been read yet (`FindReplaceDlg.cpp`; M3).
 - Tessera records from the editors of the panes only (plan, Decisions › Editor steps); text typed in
   any other field never becomes a step. Test `search_bar_typing_not_recorded`.
 
@@ -90,7 +89,7 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
    |---|---|
    | `FULL_CURRENT_PATH`, `CURRENT_DIRECTORY`, `FILE_NAME`, `NAME_PART`, `EXT_PART` | the active document's path parts |
    | `CURRENT_WORD` | the selection, or the word at the caret when nothing is selected (`getSelectedTextToWChar(expand = true)`, `NppBigSwitch.cpp:1120-1124`) |
-   | `CURRENT_LINE`, `CURRENT_COLUMN` | 1-based line, and column, as decimal |
+   | `CURRENT_LINE`, `CURRENT_COLUMN` | the caret's line and column as decimal (`RunDlg.cpp:165-170`); their base is not read yet, fixture RUN-F-VARS |
    | `CURRENT_LINESTR` | the text of the caret's line (`NppBigSwitch.cpp:1125-1128`) |
    | `NPP_DIRECTORY`, `NPP_FULL_FILE_PATH` | Notepad++'s own folder and executable |
 
@@ -115,8 +114,8 @@ Tessera (ADR 0018):
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
   Terminal at the folder instead.
-- Trust is checked first for saved commands (SHORT-TRUST-1); a command typed in the Run dialog runs
-  without the check, as in Notepad++.
+- Trust is checked first for saved commands (SHORT-TRUST-1). Whether a command typed in the Run
+  dialog is checked is not read yet (`RunDlg.cpp` dialog procedure; ticket 9).
 
 ## Hashing tools (HASH-1)
 
@@ -125,7 +124,7 @@ Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
 
 - **Generate…** (text): the digest of the text typed in the dialog, as UTF-8 bytes, lowercase hex
   (`HashFromTextDlg::generateHash`, `md5Dlgs.cpp:359-420`); with "each line" on, one digest per
-  line (`generateHashPerLine`, 422-…).
+  line (`generateHashPerLine`, 422-644).
 - **Generate from files…**: one line per chosen file, `<hex>  <file name>` ending in CR LF, over the file's bytes; the chosen paths are listed beside it
   (`md5Dlgs.cpp:128-190`). Tessera streams the file rather than loading it whole. Test
   `file_hash_streams`.

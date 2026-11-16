@@ -13,8 +13,8 @@ Rule: Ctrl→⌘, Alt→⌥, Shift→⇧. A chord macOS reserves (CMD-MAC-2), or
 | Edit › Convert Case to › Proper Case (blend) (`IDM_EDIT_PROPERCASE_BLEND`) | Alt+Shift+U | ⌥⇧U → **⌃⌥⇧U** | ⌥⇧U types a character |
 | Edit › Comment/Uncomment › Toggle Single Line Comment (`IDM_EDIT_BLOCK_COMMENT`) | Ctrl+Q | ⌘Q → **⌃Q** | ⌘Q is Quit |
 | Edit › Comment/Uncomment › Block Comment (`IDM_EDIT_STREAM_COMMENT`) | Ctrl+Shift+Q | ⇧⌘Q → **⌃⇧Q** | ⇧⌘Q is Log Out |
-| Edit › Auto-Completion › Function Completion (`IDM_EDIT_AUTOCOMPLETE`) | Ctrl+Spacebar | ⌘Space → **⌃Space** | ⌘Space is Spotlight |
-| Edit › Auto-Completion › Path Completion (`IDM_EDIT_AUTOCOMPLETE_PATH`) | Ctrl+Alt+Spacebar | ⌥⌘Space → **⌃⌥Space** | ⌥⌘Space is Spotlight window |
+| Edit › Auto-Completion › Function Completion (`IDM_EDIT_AUTOCOMPLETE`) | Ctrl+Spacebar | ⌘Space → not bound | ⌃Space is previous input source too |
+| Edit › Auto-Completion › Path Completion (`IDM_EDIT_AUTOCOMPLETE_PATH`) | Ctrl+Alt+Spacebar | ⌥⌘Space → not bound | ⌃⌥Space is next input source too |
 | Edit › Column Editor... (`IDM_EDIT_COLUMNMODE`) | Alt+C | ⌥C → **⌃⌥C** | ⌥C types a character |
 | Search › Replace... (`IDM_SEARCH_REPLACE`) | Ctrl+H | ⌘H → **⌃H** | ⌘H is Hide |
 | Search › Mark... (`IDM_SEARCH_MARK`) | Ctrl+M | ⌘M → **⌃M** | ⌘M is Minimize |

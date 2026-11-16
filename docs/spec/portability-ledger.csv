@@ -8,5 +8,6 @@ PowerEditor/src/resource.h,crates/npp_core/src/shortcut_table.rs,generated,"IDC_
 PowerEditor/src/keys.h,crates/npp_core/src/shortcut_table.rs,generated,"VK_0-9 and VK_A-Z values; the other VK_* values are Microsoft's documented Virtual-Key Codes, embedded in tools/gen_shortcuts.py",M5
 scintilla/include/Scintilla.h,crates/npp_core/src/shortcut_table.rs,generated,"SCI_* message values of the Scintilla default keys (tools/gen_shortcuts.py)",M5
 PowerEditor/src/MISC/Common/NppConstants.h,crates/npp_core/src/shortcut_table.rs,generated,"keys of the macros and Run commands in SHORTCUT_XML_CONTENT, the shipped shortcuts.xml (tools/gen_shortcuts.py)",M5
-PowerEditor/src/WinControls/shortcut/shortcut.cpp,crates/npp_core/src/keys.rs,ported,"namedKeyArray key names and Shortcut::toString; KeyCombo from shortcut.h",M5
+PowerEditor/src/WinControls/shortcut/shortcut.cpp,crates/npp_core/src/keys.rs,ported,"namedKeyArray key names and Shortcut::toString",M5
+PowerEditor/src/WinControls/shortcut/shortcut.h,crates/npp_core/src/shortcuts.rs,ported,"KeyCombo (Ctrl, Alt, Shift, virtual key)",M5
 PowerEditor/src/WinControls/Grid/ShortcutMapper.cpp,crates/npp_core/src/keys.rs,ported,"findKeyConflicts and isConflict (ShortcutMapper.h:103): conflict search and its report",M5

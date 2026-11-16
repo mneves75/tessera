@@ -61,8 +61,11 @@ order is the writer's (`insertCmd` 4721, `insertMacro` 4736, `insertUserCmd` 476
   replaces it, so a broken hand edit is never overwritten.
 - Booleans: `yes` is true, `no` is false, anything else or a missing attribute is the default,
   false (`getBoolAttribute`, `Parameters.cpp:719-730`).
-- Integers: pugixml's `as_int` (`NppXml.h:185-187`): a missing attribute gives the stated default,
-  a malformed one what `as_int` parses from its leading characters. `Key` is then truncated to a
+- Integers: pugixml's `as_int` (`NppXml.h:185-187`, `pugixml/pugixml.cpp:4624-4709`): a missing
+  attribute gives the stated default; otherwise leading spaces and a sign are skipped, `0x` reads
+  hex, digits are read up to the first other character, a value with no digits is 0, and an
+  overflow clamps to the `int` range. So `Key="abc"` is key 0 (no key, the element still applies)
+  and `Key="78x"` is 78. `Key` is then truncated to a
   byte (`static_cast<unsigned char>`, `Parameters.cpp:4323`, `4347`).
 - Huge input: Tessera refuses a `shortcuts.xml` larger than 16 MiB and any macro longer than
   100 000 steps before building the tree (Notepad++ has no limit; a refusal is reported, the file is

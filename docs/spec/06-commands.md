@@ -111,9 +111,12 @@ app-menu item every Mac app has, so binding it would remove that item's key. The
 | ⌃←, ⌃→ | move between spaces | Apple, Work in multiple spaces (support.apple.com/guide/mac-help/mh14112/mac) |
 | ⌃F1–⌃F7, ⌃⇧F4, ⌃⇧F6, ⌘F5 | keyboard focus, VoiceOver | HIG Keyboards, "F1"–"F7" |
 | F11 | show desktop | HIG Keyboards, "F11" |
+| ⌃Space, ⌃⌥Space | previous and next input source | Apple, Use input sources (support.apple.com/guide/mac-help/mchlp1406/mac) |
 
 Standard shortcuts that mean the same thing in Notepad++ (⌘S, ⌘N, ⌘F, ⌘Z) are not reserved; they
-are the point of the Ctrl→⌘ rule.
+are the point of the Ctrl→⌘ rule. ⌃Tab and ⌃⇧Tab are not reserved either: the HIG lists them as
+moving focus between control groups inside a dialog or table, which the app itself implements, so
+the editor window receives them (Notepad++'s Ctrl+Tab lands there, CMD-MAC-1).
 
 ## Conflicts (CMD-CONFLICT-1)
 
@@ -141,5 +144,5 @@ conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.
 - A key that Notepad++'s `Shortcut::isValid` rejects (a letter without Ctrl or Alt;
   `shortcut.h:128-138`): the file can still hold it, Notepad++ binds it anyway (731), and so does
-  Tessera; the Shortcut Mapper refuses to create one.
+  Tessera. Where the Shortcut dialog applies `isValid` has not been read yet (ticket 10).
 - A huge or malformed file: SHORT-PARSE-1.
