@@ -264,18 +264,36 @@ and the unlock enumerates the editors again however the command ends, so a split
   the tab that has the file in whichever window holds it (`NppIO.cpp:2085`).
 - A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
   there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
-  only after safe_save has written it. Nothing is reserved before the save starts, so a Save As
-  that ends without writing (a cancelled panel, a folder Zed cannot open, a save dropped before
-  its write) leaves nothing behind. Two Save As may run at once; when both chose a file that was
-  free, the first to land takes it and the other is refused as a Save As onto an open file. The
-  writer checks ownership again as it writes, so no write decided while a file was free lands
-  after a document opened it, and a document's record of what it wrote vouches only for its own
-  write: any other write to the file drops it.
+  only after safe_save has written it.
+- Every claim on a file is in one table (Codex m1h):
+  - a document's path;
+  - each Save As write of it that landed and that Zed has not yet given the buffer;
+  - a file Zed is loading a buffer for, from before its read until the load ends
+    (`BufferLoads`, ADR 0018).
+- The door checks every write, move, copy and removal against that table, under the lock that
+  claims are added under:
+  - A write that is no document's save is refused on any claimed file.
+  - A document's own save is refused only on a file someone else claims and it does not hold. One
+    file open in two windows is two documents, and each saves it.
+- Two Save As may run at once. When both chose a file that was free, the first to land takes it
+  and the other is refused as a Save As onto an open file.
+- Claims end with what made them. A Save As that fails, is dropped, or never writes leaves none;
+  neither does a load that fails or builds no buffer. A project search reads files and claims
+  nothing.
+- Files compare by identity, taken when compared, since every save swaps in a new inode:
+  - the device and inode while the file exists, so a hard link or another spelling is the same
+    file;
+  - otherwise the place a save would write, case-folded where the volume ignores case
+    (`_PC_CASE_SENSITIVE`).
+- Not covered: two names that differ only in Unicode normalization (NFC and NFD) for a file that
+  no longer exists. APFS is normalization-insensitive: "a filename can be found with any of its
+  normalization variants" (Apple, *APFS Guide*, FAQ). So while the file exists, both names reach
+  the same inode and are caught. Once it is deleted, Tessera does not normalize names, and a raw
+  write under the other normalization is not refused.
 - The document takes the path when Zed gives its buffer the file (`FileHandleChanged`,
   `buffer_store.rs:443`), never from a write.
 - A write through Zed's `Fs` that is not a document's save (a `.gitignore` line, a new file's
-  default content) is written as it is, unless it would land on an open document's file, which
-  is refused so that document's format is never lost.
+  default content) is written as it is, unless it would land on a claimed file.
 - Encoding commands run one at a time per document, as Notepad++'s do on its UI thread: a second
   one while the first reads again is ignored.
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
@@ -286,7 +304,16 @@ and the unlock enumerates the editors again however the command ends, so a split
   `held_save_as_survives_second_save_as_and_a_twin_convert`, `save_as_that_never_writes_leaves_nothing`,
   `owner_save_keeps_its_format_while_a_save_as_claims_its_file`,
   `held_save_as_write_lands_in_its_own_format`, `second_save_as_orphans_a_held_write`,
-  `random_interleavings_keep_formats_and_text`, and the seam probe `hooked_save_matches_write_file`.
+  `random_interleavings_keep_formats_and_text`,
+  `raw_write_between_a_save_as_landing_and_its_adoption_is_refused`,
+  `save_as_onto_a_file_being_opened_is_refused`, `every_unadopted_save_as_keeps_its_file`,
+  `held_save_onto_a_file_another_document_took_is_refused`, `one_file_in_two_windows_saves_from_each`,
+  `save_as_onto_a_file_a_search_read_goes_ahead`, `opens_that_build_no_document_leave_no_claim`,
+  `save_as_dropped_after_landing_leaves_no_claim`, `save_as_whose_tail_fails_leaves_no_claim`,
+  `copy_onto_a_hard_link_of_an_open_file_is_refused`,
+  `raw_write_to_another_case_of_a_deleted_open_file_is_refused`,
+  `file_ids_compare_files_not_spellings` (safe_save), and the seam probe
+  `hooked_save_matches_write_file`.
 
 ## Documented exceptions (M1)
 

@@ -2230,4 +2230,14 @@ fn file_ids_compare_files_not_spellings() {
     } else {
         assert!(!id(&sub.join("Gone.txt")).is(&id(&sub.join("gone.txt"))));
     }
+    // Unicode normalization (05-encodings.md, ENC-SAVEAS-1): an existing file's NFD name reaches
+    // its NFC file where the volume ignores normalization (APFS), so the inode catches it; a gone
+    // file's two normalizations are not taken for one name.
+    let (nfc, nfd) = (sub.join("caf\u{e9}.txt"), sub.join("cafe\u{301}.txt"));
+    std::fs::write(&nfc, b"c").expect("write");
+    if std::fs::metadata(&nfd).is_ok() {
+        assert!(id(&nfc).is(&id(&nfd)), "one file under both normalizations");
+    }
+    std::fs::remove_file(&nfc).expect("remove");
+    assert!(!id(&nfc).is(&id(&nfd)), "the documented gap: names are not normalized");
 }
