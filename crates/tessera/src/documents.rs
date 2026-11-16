@@ -35,6 +35,11 @@ use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
+/// A Save As's tag: from its claim until Zed gives the buffer its new file, the buffer is
+/// UTF-16LE with a BOM to Zed, so the bytes Zed writes for it (`file_content.rs:127-133`) say
+/// they are that Save As's and never another document's of the same path (plan, "Save identity").
+pub const SAVE_AS_TAG: &[u8] = b"\xFF\xFE";
+
 /// `defaultCodepage()` until M7 reads it from config.xml: 1252, never this Mac's locale
 /// (ENC-SYS-1, `Parameters.h:1706-1715`).
 const DEFAULT_CODE_PAGE: u32 = 1252;
@@ -69,7 +74,6 @@ struct Read {
 
 /// A save's record, kept until the writer has written its bytes.
 pub struct Written {
-    path: PathBuf,
     bytes: TextId,
     /// Every document of the path whose text and format wrote these bytes.
     documents: Vec<(EntityId, Format, BufferSnapshot)>,
@@ -137,6 +141,9 @@ struct Document {
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
     watched: bool,
+    /// The buffer carries the Save As tag to Zed ([`SAVE_AS_TAG`]); [`Documents::retag`] keeps
+    /// this true exactly while `save_as` is set, at the next event after a change.
+    tagged: bool,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -416,28 +423,52 @@ impl Documents {
         bytes: Vec<u8>,
     ) -> Result<(Vec<u8>, Option<Written>), Refusal> {
         let mut state = self.lock();
-        // The documents of `path` first: a Save As claim never outranks a file's own document.
+        let owns = |document: &Document| document.path.as_deref() == Some(path);
+        let claims_it = |document: &Document| document.save_as.as_deref() == Some(path);
+        let (text, save_as) = if let Some(tagged) = bytes.strip_prefix(BOM) {
+            (String::from_utf8_lossy(tagged).into_owned(), false)
+        } else if let Some(tagged) = bytes.strip_prefix(SAVE_AS_TAG)
+            && tagged.len() % 2 == 0
+        {
+            let units: Vec<u16> = tagged
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .collect();
+            (String::from_utf16_lossy(&units), true)
+        } else {
+            return match state
+                .documents
+                .values()
+                .any(|document| owns(document) || claims_it(document))
+            {
+                true => Err(Refusal::Untagged(path.to_path_buf())),
+                false => Ok((bytes, None)),
+            };
+        };
+        // A document's own save is its path's documents'; a Save As's is the claims' on the path,
+        // or, once its claim ended before the tag was taken off, the tagged buffer's own path. An
+        // owner without the tag never takes a Save As's bytes (Codex review m1d, item 1).
         let mut claims: Vec<_> = state
             .documents
             .iter_mut()
-            .filter(|(_, document)| {
-                document.path.as_deref() == Some(path) || document.save_as.as_deref() == Some(path)
+            .filter(|(_, document)| match save_as {
+                false => owns(document),
+                true => claims_it(document),
             })
             .collect();
-        claims.sort_by_key(|(_, document)| document.path.as_deref() != Some(path));
-        let mut claims = claims.into_iter().peekable();
-        let Some(tagged) = bytes.strip_prefix(BOM) else {
-            return match claims.peek() {
-                Some(_) => Err(Refusal::Untagged(path.to_path_buf())),
-                None => Ok((bytes, None)),
-            };
-        };
-        if claims.peek().is_none() {
+        if save_as && claims.is_empty() {
+            claims = state
+                .documents
+                .iter_mut()
+                .filter(|(_, document)| document.tagged && owns(document))
+                .collect();
+        }
+        if claims.is_empty() {
             return Err(Refusal::Unclaimed(path.to_path_buf()));
         }
         // Zed expands each LF to CR LF when its line ending is Windows (`.editorconfig`,
         // `worktree.rs:1878`); the rope itself never holds a CR.
-        let text = String::from_utf8_lossy(tagged).replace("\r\n", "\n");
+        let text = text.replace("\r\n", "\n");
         let mut chosen: Option<(Vec<u8>, Written)> = None;
         for (&buffer, document) in claims {
             let Some(snapshot) = document
@@ -449,8 +480,8 @@ impl Documents {
                 continue;
             };
             let format = document.format_at(snapshot);
-            // A second document holding this text (a Save As claim beside the file's own
-            // document, live or ended unseen): the bytes are true for both or written for neither.
+            // A second document of the same kind holding this text (two windows' Save As onto
+            // one path): the bytes are true for both or written for neither.
             if let Some((encoded, written)) = &mut chosen {
                 match format.filter(|format| {
                     doc::encode(&text, format).is_ok_and(|other| other == *encoded)
@@ -476,7 +507,6 @@ impl Documents {
                 ));
             }
             let written = Written {
-                path: path.to_path_buf(),
                 bytes: TextId::of_bytes(&encoded),
                 documents: vec![(buffer, format, snapshot.clone())],
             };
@@ -487,20 +517,15 @@ impl Documents {
             .ok_or_else(|| Refusal::Unmatched(path.to_path_buf()))
     }
 
-    /// The writer wrote what [`Documents::outgoing`] returned: the document records the bytes
-    /// and, for its Save As, takes the path.
+    /// The writer wrote what [`Documents::outgoing`] returned: the documents record the bytes. A
+    /// Save As's document takes the path when Zed gives its buffer the file
+    /// ([`Documents::file_changed`]), never here: another document's write may hold the same text.
     pub fn wrote(&self, written: Written) {
         let mut state = self.lock();
         for (buffer, format, snapshot) in written.documents {
-            let Some(document) = state.documents.get_mut(&buffer) else {
-                continue;
-            };
-            if document.save_as.as_deref() == Some(written.path.as_path()) {
-                document.save_as = None;
-                document.path = Some(written.path.clone());
-                document.untitled = None;
+            if let Some(document) = state.documents.get_mut(&buffer) {
+                document.written = Some((written.bytes, format, snapshot));
             }
-            document.written = Some((written.bytes, format, snapshot));
         }
     }
 
@@ -570,6 +595,9 @@ impl Documents {
         let previous = state.documents.get(&buffer.entity_id());
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
+        // A reload never ends the document's own Save As: Zed may yet write it (`pane.rs:2491`).
+        let save_as = previous.and_then(|document| document.save_as.clone());
+        let tagged = previous.is_some_and(|document| document.tagged);
         let base = match previous {
             Some(document) => document.base,
             None => (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
@@ -580,14 +608,12 @@ impl Documents {
             (None, true) => Some(Capability::ReadWrite),
             (None, false) => None,
         };
-        // A Save As still claiming this file is not ended by the file opening: Zed may yet write
-        // it (`pane.rs:2491`), and `outgoing` refuses a write the two documents contest.
         state.documents.insert(
             buffer.entity_id(),
             Document {
                 path: Some(path),
                 untitled: None,
-                save_as: None,
+                save_as,
                 format,
                 exceptions,
                 read_only,
@@ -598,6 +624,7 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                tagged,
             },
         );
         drop(state);
@@ -674,6 +701,7 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                tagged: false,
             },
         );
         drop(state);
@@ -723,13 +751,53 @@ impl Documents {
         Ok(())
     }
 
-    /// A save to `path` was refused: a Save As claiming it is over and frees the path.
+    /// A Save As's write to `path` was refused: the Save As is over and frees the path.
     pub fn release_save_as(&self, path: &Path) {
         for document in self.lock().documents.values_mut() {
             if document.save_as.as_deref() == Some(path) {
                 document.save_as = None;
             }
         }
+    }
+
+    /// Puts the Save As tag on the buffer while its document claims a path, and the document tag
+    /// (UTF-8 with a BOM) otherwise. A reload re-detects the encoding (`buffer.rs:1747`) and undo
+    /// can restore an older one (`3473`), so this runs after each of the buffer's events; Zed
+    /// reads the encoding when a save starts (`buffer_store.rs:404`).
+    fn retag(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        let claimed = {
+            let mut state = self.lock();
+            let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+                return;
+            };
+            document.tagged = document.save_as.is_some();
+            document.tagged
+        };
+        let encoding = match claimed {
+            true => encoding_rs::UTF_16LE,
+            false => encoding_rs::UTF_8,
+        };
+        let current = buffer.read(cx);
+        if current.encoding() != encoding || !current.has_bom() {
+            buffer.update(cx, |buffer, _| {
+                buffer.set_encoding(encoding);
+                buffer.set_has_bom(true);
+            });
+        }
+    }
+
+    /// Zed gave the buffer a file: when it is the path its Save As claimed, the document takes it
+    /// (Zed changes only the saving buffer's file, `buffer_store.rs:443`).
+    fn file_changed(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        if let Some(path) = abs_path(buffer, cx)
+            && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
+            && document.save_as.as_deref() == Some(path.as_path())
+        {
+            document.save_as = None;
+            document.path = Some(path);
+            document.untitled = None;
+        }
+        self.retag(buffer, cx);
     }
 
     /// The status bar's view of a buffer: the read-only reason, the encoding name and the EOL.
@@ -1186,9 +1254,19 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                 cx.subscribe(
                     buffer,
                     move |_, buffer, event: &BufferEvent, cx| match event {
-                        BufferEvent::Edited { .. } => on_event.edited(&buffer, cx),
-                        BufferEvent::Reloaded => on_event.reloaded(&buffer, cx),
-                        BufferEvent::Saved => on_event.saved(&buffer, cx),
+                        BufferEvent::Edited { .. } => {
+                            on_event.edited(&buffer, cx);
+                            on_event.retag(&buffer, cx);
+                        }
+                        BufferEvent::Reloaded => {
+                            on_event.reloaded(&buffer, cx);
+                            on_event.retag(&buffer, cx);
+                        }
+                        BufferEvent::Saved => {
+                            on_event.saved(&buffer, cx);
+                            on_event.retag(&buffer, cx);
+                        }
+                        BufferEvent::FileHandleChanged => on_event.file_changed(&buffer, cx),
                         BufferEvent::ReloadNeeded => on_event.watched(&buffer),
                         _ => {}
                     },
@@ -1252,6 +1330,15 @@ pub fn run_encoding(
     let Some(documents) = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone()) else {
         return;
     };
+    // One encoding command at a time per document, as Notepad++'s run on its UI thread: a second
+    // one would end the first's lock while its reload is pending (Codex review m1d, item 3).
+    if documents
+        .lock()
+        .reinterpreting
+        .contains(&buffer.entity_id())
+    {
+        return;
+    }
     let Some((format, read_only)) = documents.current(&buffer, cx) else {
         return;
     };
@@ -1421,7 +1508,13 @@ pub fn register(workspace: &mut Workspace) {
             let path = chosen.await.ok().and_then(Result::ok).flatten();
             if let (Some(buffer), Some(chosen)) = (&buffer, &path)
                 && let Some(documents) = cx.update(|_, cx| global(cx)).ok().flatten()
-                && let Err(other) = documents.claim_save_as(buffer.entity_id(), chosen.clone())
+                && let Err(other) = cx
+                    .update(|_, cx| {
+                        let claimed = documents.claim_save_as(buffer.entity_id(), chosen.clone());
+                        documents.retag(buffer, cx);
+                        claimed
+                    })
+                    .unwrap_or(Ok(()))
             {
                 // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
                 let said = cx.update(|window, cx| {
@@ -2735,11 +2828,13 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("p.txt")).expect("read"), b"p\n");
     }
 
-    /// A Save As claim Zed ended before any byte reached Tessera, which Tessera cannot see, costs
-    /// at most one refused save, never bytes in another document's format: B opens P and saves
-    /// it with A's very text (refused, which frees P), then again, then with other text.
+    /// A Save As's write says it is one ([`SAVE_AS_TAG`]), so the file's own document and a
+    /// pending Save As onto it never take each other's bytes, whatever the order (Codex review
+    /// m1d, items 1 and 2): B, which owns P, saves A's very text in its own format; A's Save As
+    /// write then lands in A's; once A's claim is gone, its late write is refused, never written
+    /// in B's format; and no write gives A the path before Zed gives A's buffer the file.
     #[gpui::test]
-    async fn stale_claim_costs_one_refusal_never_wrong_bytes(cx: &mut TestAppContext) {
+    async fn owner_and_save_as_never_take_each_others_bytes(cx: &mut TestAppContext) {
         let (_, _window, project) = window(cx).await;
         let folder = tempfile::tempdir().expect("temporary folder");
         let dir = folder.path().canonicalize().expect("canonical");
@@ -2748,26 +2843,84 @@ mod tests {
         std::fs::write(dir.join("a.txt"), &utf16).expect("write");
         let target = dir.join("p.txt");
         let a = open(&project, &dir.join("a.txt"), cx).await;
-        registry(cx)
+        let documents = registry(cx);
+        documents
             .claim_save_as(a.entity_id(), target.clone())
             .expect("P is free");
+        cx.update(|cx| documents.retag(&a, cx));
         std::fs::write(&target, "twin\n").expect("write");
         let b = open(&project, &target, cx).await;
-        let refused = project
-            .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
-            .await
-            .expect_err("the contested save is refused");
-        assert!(
-            format!("{refused:#}").contains("another encoding"),
-            "{refused:#}"
+        let own = [BOM, b"twin\n".as_slice()].concat();
+        let (bytes, written) = documents.outgoing(&target, own).expect("B's own save");
+        assert_eq!(bytes, b"twin\n", "in B's format");
+        documents.wrote(written.expect("recorded"));
+        let a_path = documents.lock().documents[&a.entity_id()].path.clone();
+        assert_eq!(a_path, Some(dir.join("a.txt")), "B's write gives A nothing");
+        let save_as = utf16.clone();
+        let (bytes, _) = documents
+            .outgoing(&target, save_as.clone())
+            .expect("A's Save As");
+        assert_eq!(bytes, utf16, "in A's format");
+        documents.release_save_as(&target);
+        assert_eq!(
+            documents.outgoing(&target, save_as).err(),
+            Some(Refusal::Unclaimed(target.clone())),
+            "a Save As whose claim ended is never B's"
         );
-        assert_eq!(std::fs::read(&target).expect("read"), b"twin\n");
         save(&project, &b, cx).await;
         assert_eq!(std::fs::read(&target).expect("read"), b"twin\n");
-        edit(&b, 0, "b ", cx);
-        save(&project, &b, cx).await;
-        assert_eq!(std::fs::read(&target).expect("read"), b"b twin\n");
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
+    }
+
+    /// Zed writes a buffer in the encoding it holds when the save starts (`buffer_store.rs:404`),
+    /// so a claiming document's buffer holds the Save As tag through a reload, which re-detects
+    /// the encoding (`buffer.rs:1747`); a Save As ends with the file adopted and the tag off.
+    #[gpui::test]
+    async fn save_as_tag_survives_reload_and_ends_with_the_file(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("lf.txt", b"a\nb\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let documents = registry(cx);
+        let held = |cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| (buffer.encoding(), buffer.has_bom()))
+        };
+        assert_eq!(held(cx), (encoding_rs::UTF_8, true));
+        let other = path.with_file_name("other.txt");
+        documents
+            .claim_save_as(buffer.entity_id(), other.clone())
+            .expect("free");
+        cx.update(|cx| documents.retag(&buffer, cx));
+        assert_eq!(
+            held(cx),
+            (encoding_rs::UTF_16LE, true),
+            "the claim tags the buffer"
+        );
+        project
+            .update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+            })
+            .await
+            .expect("reloaded");
+        cx.run_until_parked();
+        assert_eq!(
+            held(cx),
+            (encoding_rs::UTF_16LE, true),
+            "a reload keeps the tag"
+        );
+        documents.release_save_as(&other);
+        edit(&buffer, 0, "x", cx);
+        cx.run_until_parked();
+        assert_eq!(
+            held(cx),
+            (encoding_rs::UTF_8, true),
+            "an event takes it off"
+        );
+        let saved = path.with_file_name("saved.txt");
+        save_as(0, &saved, window, &workspace, cx);
+        assert_eq!(std::fs::read(&saved).expect("read"), b"xa\nb\n");
+        assert_eq!(held(cx), (encoding_rs::UTF_8, true));
+        let document = documents.lock().documents[&buffer.entity_id()].path.clone();
+        assert_eq!(document, Some(saved));
     }
 
     /// A Save As that ends without writing leaves no claim behind: cancelled in the panel or
@@ -3244,35 +3397,40 @@ mod tests {
         assert_eq!(eol_label(&buffer, cx), Some("Macintosh (CR)"));
     }
 
-    /// A Save As still claims P when another window opens P with the same text in another
-    /// encoding. Which document a write of that text is for cannot be told, so it is refused
-    /// rather than written in either format; the refusal frees P (Codex review of 3f81489).
+    /// Notepad++ runs one encoding command at a time (its UI thread): a second one while the
+    /// first reads again is not taken, so the first's lock is never ended early (Codex review
+    /// m1d, item 3).
     #[gpui::test]
-    async fn contested_path_is_refused_never_written_in_another_format(cx: &mut TestAppContext) {
-        let (_, _window, project) = window(cx).await;
-        let folder = tempfile::tempdir().expect("temporary folder");
-        let dir = folder.path().canonicalize().expect("canonical");
-        let mut utf16 = vec![0xFF, 0xFE];
-        utf16.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
-        std::fs::write(dir.join("a.txt"), &utf16).expect("write");
-        let target = dir.join("p.txt");
-        let a = open(&project, &dir.join("a.txt"), cx).await;
-        let documents = registry(cx);
-        documents
-            .claim_save_as(a.entity_id(), target.clone())
-            .expect("P is free");
-        std::fs::write(&target, "twin\n").expect("write");
-        let b = open(&project, &target, cx).await;
-        let tagged = [BOM, b"twin\n".as_slice()].concat();
+    async fn second_encoding_command_waits_for_the_first(cx: &mut TestAppContext) {
+        let (_folder, path) = copy("cyrillic.txt", b"\xC0\xC1\xC2\n");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let door = crate::fs::gate::hold(&path);
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        run_until(cx, |_| door.reached() >= 1);
+        menu("IDM_FORMAT_WIN_1250", window, &workspace, cx);
+        for _ in 0..3 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(door.reached(), 1, "the second command read nothing");
+        let editor = active_editor(&workspace, cx);
+        let type_x = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert("x", window, cx))
+                })
+                .expect("window")
+        };
+        type_x(cx);
         assert_eq!(
-            documents.outgoing(&target, tagged).err(),
-            Some(Refusal::Contested(target.clone()))
+            buffer.read_with(cx, |b, _| b.text()),
+            "ÀÁÂ\n",
+            "still locked"
         );
-        documents.release_save_as(&target);
-        save(&project, &b, cx).await;
-        assert_eq!(std::fs::read(&target).expect("read"), b"twin\n");
-        let claim = documents.lock().documents[&a.entity_id()].save_as.clone();
-        assert_eq!(claim, None);
+        door.open();
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "АБВ\n")
+        });
     }
 
     /// The status bar shows the active document's EOL and Notepad++ encoding name.

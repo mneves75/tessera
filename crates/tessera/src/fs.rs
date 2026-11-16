@@ -166,6 +166,7 @@ impl TesseraFs {
         let documents = self.documents.clone();
         let saving = self.saving.clone();
         let target = path.to_path_buf();
+        let save_as = bytes.starts_with(crate::documents::SAVE_AS_TAG);
         smol::unblock(move || {
             #[cfg(test)]
             gate::pass(&target);
@@ -184,9 +185,12 @@ impl TesseraFs {
                     }
                     Ok(())
                 }
-                // A refused Save As is over: its path is free for another document at once.
+                // A refused Save As is over: its path is free for another document at once. A
+                // document's own refused save leaves every Save As claim standing.
                 Err(refused) => {
-                    documents.release_save_as(&target);
+                    if save_as {
+                        documents.release_save_as(&target);
+                    }
                     Err(refused)
                 }
             }
