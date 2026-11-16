@@ -408,11 +408,23 @@ struct Doc {
 }
 
 /// A command's edits, in the document's offsets, and the selections afterwards, in the new text's
-/// offsets, when Notepad++ sets them.
+/// offsets, when Notepad++ sets them. The last selection becomes the main one (Zed's newest: each
+/// selected range gets a fresh id in order, selections_collection.rs:948, 301); a command that
+/// moves several puts the main one last with [`main_last`].
 #[derive(Default)]
 struct Change {
     edits: Vec<(Range<usize>, String)>,
     sels: Option<Vec<(usize, usize)>>,
+}
+
+/// `sels` with the one at `main` moved last, so it stays the main selection as Scintilla keeps
+/// `mainRange` (Selection.cxx:449).
+fn main_last(mut sels: Vec<(usize, usize)>, main: usize) -> Vec<(usize, usize)> {
+    if main < sels.len() {
+        let kept = sels.remove(main);
+        sels.push(kept);
+    }
+    sels
 }
 
 impl Doc {
@@ -875,7 +887,7 @@ fn convert_case(doc: &Doc, case: Case) -> Option<Change> {
         .collect();
     Some(Change {
         edits,
-        sels: Some(sels),
+        sels: Some(main_last(sels, doc.main)),
     })
 }
 
@@ -1534,7 +1546,7 @@ fn duplicate_line(doc: &Doc) -> Option<Change> {
     }
     Some(Change {
         edits,
-        sels: Some(sels),
+        sels: Some(main_last(sels, doc.main)),
     })
 }
 
@@ -1908,7 +1920,7 @@ fn indent_each(doc: &Doc, forwards: bool) -> Change {
         .collect();
     Change {
         edits,
-        sels: Some(live.sels),
+        sels: Some(main_last(live.sels, doc.main)),
     }
 }
 
@@ -2650,6 +2662,63 @@ mod tests {
             let _: () = msg_send![&*pasteboard, releaseGlobally];
         }
         super::TEST_PASTEBOARD.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    /// Scintilla keeps the main selection through a command that moves several
+    /// (Selection.cxx:449, Editor.cxx:3293): with the first caret in the document as Zed's
+    /// newest, it is still the newest afterwards.
+    #[gpui::test]
+    async fn several_selections_keep_the_main_one(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (idm, text, carets, after, newest) in [
+            (
+                "IDM_EDIT_DUP_LINE",
+                "aa\nbb",
+                [4, 1],
+                "aa\naa\nbb\nbb",
+                1..1,
+            ),
+            ("IDM_EDIT_INS_TAB", "aa\nbb", [4, 1], "a   a\nb   b", 4..4),
+            ("IDM_EDIT_RMV_TAB", "    a\n    b", [10, 4], "a\nb", 0..0),
+        ] {
+            set_marked(&editor, &format!("ˇ{text}"), cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges(carets.map(|at| MultiBufferOffset(at)..MultiBufferOffset(at)))
+                });
+            });
+            send(idm, &workspace, cx);
+            let (text, main) = editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let main = editor
+                    .selections
+                    .newest::<MultiBufferOffset>(&snapshot)
+                    .range();
+                (editor.text(cx), main.start.0..main.end.0)
+            });
+            assert_eq!(text, after, "{idm}");
+            assert_eq!(main, newest, "{idm} keeps the main selection");
+        }
+        set_marked(&editor, "«abˇ» «cdˇ»", cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    MultiBufferOffset(3)..MultiBufferOffset(5),
+                    MultiBufferOffset(0)..MultiBufferOffset(2),
+                ])
+            });
+        });
+        send("IDM_EDIT_UPPERCASE", &workspace, cx);
+        let main = editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let main = editor
+                .selections
+                .newest::<MultiBufferOffset>(&snapshot)
+                .range();
+            main.start.0..main.end.0
+        });
+        assert_eq!(main, 0..2, "UPPERCASE keeps the main selection");
     }
 
     #[gpui::test]
