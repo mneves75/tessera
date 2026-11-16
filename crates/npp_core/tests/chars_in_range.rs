@@ -85,7 +85,7 @@ fn the_dialog_ranges() {
     assert_eq!(CharRange::Custom(256, 300).bounds(), None);
     assert_eq!(CharRange::Custom(9, 8).bounds(), None);
     // A custom range of capitals, down from 0 over "aZ": Z at 1.
-    let range = CharRange::Custom(65, 90).bounds().unwrap();
+    let range = CharRange::Custom(65, 90).bounds().expect("a valid range");
     assert_eq!(
         find_char_in_range(b"aZ", 0, range, Down, false),
         Some((1, 2))
