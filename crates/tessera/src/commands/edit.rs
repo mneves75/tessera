@@ -1593,105 +1593,29 @@ fn set_line_indent(doc: &Doc, line: usize, columns: usize) -> Change {
     }
 }
 
-/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062)/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062): one caret or a one-line selection takes one tab width
-/// more indentation (`setLineIndent`, ScintillaEditView.cpp:3482, the selection moving with the
-/// text); otherwise `SCI_TAB` (`Editor::Indent`, scintilla/src/Editor.cxx:4197) indents each
-/// selection's non-empty lines, and a one-line selection among several is replaced by a tab stop.
+/// IDM_EDIT_INS_TAB (NppCommands.cpp:2062): one caret or a one-line selection takes one tab width
+/// more indentation (`setLineIndent`); otherwise `SCI_TAB` ([`indent_each`]).
 fn increase_indent(doc: &Doc) -> Option<Change> {
-    let tab = doc.tab;
-    let set_indent = |line: usize, columns: usize| {
-        let (_, bytes) = indentation(doc.line(line), tab);
-        let start = doc.start(line);
-        (start..start + bytes, create_indentation(columns, doc))
-    };
     let (anchor, caret) = doc.main();
-    let one_line = doc.line_of(anchor) == doc.line_of(caret);
-    if doc.sels.len() == 1 && one_line {
+    if doc.sels.len() == 1 && doc.line_of(anchor) == doc.line_of(caret) {
         let line = doc.line_of(caret);
-        let (columns, _) = indentation(doc.line(line), tab);
-        return Some(set_line_indent(doc, line, columns + tab));
+        let (columns, _) = indentation(doc.line(line), doc.tab);
+        return Some(set_line_indent(doc, line, columns + doc.tab));
     }
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut lines_done = std::collections::HashSet::new();
-    // Each selection's result in the old text's offsets: (anchor, caret), or a caret `len` bytes
-    // after an edit's start.
-    enum Result {
-        Range(usize, usize),
-        After(usize, usize),
+    Some(indent_each(doc, true))
+}
+
+/// IDM_EDIT_RMV_TAB (NppCommands.cpp:2063): one caret or a one-line selection loses one tab width
+/// of indentation, plainly subtracted and floored at 0 (`setLineIndent`); otherwise `SCI_BACKTAB`
+/// ([`indent_each`]).
+fn decrease_indent(doc: &Doc) -> Option<Change> {
+    let (anchor, caret) = doc.main();
+    if doc.sels.len() == 1 && doc.line_of(anchor) == doc.line_of(caret) {
+        let line = doc.line_of(caret);
+        let (columns, _) = indentation(doc.line(line), doc.tab);
+        return Some(set_line_indent(doc, line, columns.saturating_sub(doc.tab)));
     }
-    let mut results = Vec::new();
-    for &(anchor, caret) in &doc.sels {
-        let (anchor_line, caret_line) = (doc.line_of(anchor), doc.line_of(caret));
-        if anchor_line == caret_line {
-            let (start, end) = (anchor.min(caret), anchor.max(caret));
-            let (columns, bytes) = indentation(doc.line(caret_line), tab);
-            let column = doc.text[doc.start(caret_line)..start].chars().count();
-            if column <= columns && end <= doc.start(caret_line) + bytes {
-                let step = columns + tab - columns % tab;
-                let (range, text) = set_indent(caret_line, step);
-                results.push(Result::After(range.start, text.len()));
-                // Two carets in one line's indentation indent it once here; Scintilla, taking
-                // them in turn, would indent it twice.
-                if lines_done.insert(caret_line) {
-                    edits.push((range, text));
-                }
-            } else {
-                let spaces = if doc.hard_tabs {
-                    "\t".to_string()
-                } else {
-                    " ".repeat(tab - column % tab)
-                };
-                results.push(Result::After(start, spaces.len()));
-                edits.push((start..end, spaces));
-            }
-            continue;
-        }
-        let top = anchor_line.min(caret_line);
-        let mut bottom = anchor_line.max(caret_line);
-        if doc.start(bottom) == anchor || doc.start(bottom) == caret {
-            bottom -= 1;
-        }
-        for line in top..=bottom {
-            if !doc.line(line).is_empty() && lines_done.insert(line) {
-                let (columns, _) = indentation(doc.line(line), tab);
-                edits.push(set_indent(line, columns + tab));
-            }
-        }
-        let start_of = |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
-        let (new_caret, new_anchor) = if anchor_line < caret_line {
-            let caret_on_line = caret - doc.start(caret_line);
-            let caret_to = if caret_on_line == 0 {
-                caret_line
-            } else {
-                caret_line + 1
-            };
-            (start_of(caret_to), start_of(anchor_line))
-        } else {
-            let anchor_on_line = anchor - doc.start(anchor_line);
-            let anchor_to = if anchor_on_line == 0 {
-                anchor_line
-            } else {
-                anchor_line + 1
-            };
-            (start_of(caret_line), start_of(anchor_to))
-        };
-        results.push(Result::Range(new_anchor, new_caret));
-    }
-    edits.sort_by_key(|(range, _)| range.start);
-    let sels = results
-        .into_iter()
-        .map(|result| match result {
-            Result::Range(anchor, caret) => (map_pos(&edits, anchor), map_pos(&edits, caret)),
-            Result::After(start, len) => {
-                let at = map_pos(&edits, start) + len;
-                (at, at)
-            }
-        })
-        .collect();
-    Some(Change {
-        edits,
-        sels: Some(sels),
-    })
+    Some(indent_each(doc, false))
 }
 
 /// `Document::GetColumn` (scintilla/src/Document.cxx:1831): the column of `pos`, a tab reaching
@@ -1707,115 +1631,170 @@ fn column_at(doc: &Doc, pos: usize) -> usize {
     })
 }
 
-/// IDM_EDIT_RMV_TAB (NppCommands.cpp:2063): one caret or a one-line selection loses one tab width
-/// of indentation, plainly subtracted and floored at 0 (`setLineIndent`,
-/// ScintillaEditView.cpp:3482, the selection moving back with the text and set forward);
-/// otherwise `SCI_BACKTAB` (`Editor::Indent(false)`, scintilla/src/Editor.cxx:4233): a caret in
-/// its line's indentation dedents the line, one past it moves back to the previous tab stop, and
-/// a multi-line selection dedents every line (`Document::Indent`, Document.cxx:1917).
-fn decrease_indent(doc: &Doc) -> Option<Change> {
-    let tab = doc.tab;
-    // `SetLineIndentation`: the new indentation, or nothing when it is the same.
-    let set_indent = |line: usize, columns: usize| {
-        let (old, bytes) = indentation(doc.line(line), tab);
-        let start = doc.start(line);
-        (old != columns).then(|| (start..start + bytes, create_indentation(columns, doc)))
-    };
-    let (anchor, caret) = doc.main();
-    if doc.sels.len() == 1 && doc.line_of(anchor) == doc.line_of(caret) {
-        let line = doc.line_of(caret);
-        let (columns, _) = indentation(doc.line(line), tab);
-        return Some(set_line_indent(doc, line, columns.saturating_sub(tab)));
+/// `SelectionPosition::MoveForInsertDelete` for `len` bytes deleted at `at`
+/// (scintilla/src/Selection.cxx:68): a position after the deletion moves back, one inside it goes
+/// to its start.
+fn move_for_delete(pos: usize, at: usize, len: usize) -> usize {
+    if pos <= at {
+        pos
+    } else if pos > at + len {
+        pos - len
+    } else {
+        at
     }
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut lines_done = std::collections::HashSet::new();
-    // Each selection's result in the old text's offsets: (anchor, caret), a caret `len` bytes
-    // after an edit's start, or a caret.
-    enum Result {
-        Range(usize, usize),
-        After(usize, usize),
-        Caret(usize),
+}
+
+impl Doc {
+    fn reline(&mut self) {
+        self.starts = std::iter::once(0)
+            .chain(self.text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
     }
-    let mut results = Vec::new();
-    for &(anchor, caret) in &doc.sels {
-        let (anchor_line, caret_line) = (doc.line_of(anchor), doc.line_of(caret));
+
+    /// `Document::DeleteChars`, every selection moving as Scintilla moves it.
+    fn delete(&mut self, at: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        self.text.replace_range(at..at + len, "");
+        for (anchor, caret) in &mut self.sels {
+            (*anchor, *caret) = (
+                move_for_delete(*anchor, at, len),
+                move_for_delete(*caret, at, len),
+            );
+        }
+        self.reline();
+    }
+
+    /// `Document::InsertString`, every selection moving as Scintilla moves it; the length
+    /// inserted.
+    fn insert(&mut self, at: usize, text: &str) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        self.text.insert_str(at, text);
+        for sel in &mut self.sels {
+            *sel = move_for_insert(*sel, at, text.len());
+        }
+        self.reline();
+        text.len()
+    }
+
+    /// `Document::SetLineIndentation` (scintilla/src/Document.cxx:1806): the indentation becomes
+    /// `columns` unless it already is; the position after it.
+    fn set_line_indentation(&mut self, line: usize, columns: usize) -> usize {
+        let (old, bytes) = indentation(self.line(line), self.tab);
+        let start = self.start(line);
+        if old == columns {
+            return start + bytes;
+        }
+        let indent = create_indentation(columns, self);
+        self.delete(start, bytes);
+        start + self.insert(start, &indent)
+    }
+}
+
+/// `SCI_TAB` and `SCI_BACKTAB`: `Editor::Indent` (scintilla/src/Editor.cxx:4197) ported loop for
+/// loop, each selection in turn on the document the earlier ones left (so two carets in one line's
+/// indentation indent it twice). On one line, Tab replaces the selection and indents the line from
+/// its indentation or inserts spaces to the next tab stop; Backtab dedents the line from its
+/// indentation or moves the caret back to the previous tab stop. Several lines take
+/// `Document::Indent` (Document.cxx:1908): Tab skips empty lines, a last line selected only at its
+/// start is left out, and the lines end selected whole.
+fn indent_each(doc: &Doc, forwards: bool) -> Change {
+    let step = doc.tab;
+    let mut live = Doc::new(doc.text.clone(), doc.sels.clone(), doc.main, doc.tab);
+    live.hard_tabs = doc.hard_tabs;
+    for r in 0..live.sels.len() {
+        let (anchor, caret) = live.sels[r];
+        let (anchor_line, caret_line) = (live.line_of(anchor), live.line_of(caret));
         if anchor_line == caret_line {
-            let (columns, bytes) = indentation(doc.line(caret_line), tab);
-            let column = column_at(doc, caret);
-            if column <= columns {
-                match set_indent(caret_line, columns.saturating_sub(tab)) {
-                    Some((range, text)) => {
-                        results.push(Result::After(range.start, text.len()));
-                        // Two carets in one line's indentation dedent it once here.
-                        if lines_done.insert(caret_line) {
-                            edits.push((range, text));
-                        }
-                    }
-                    None => results.push(Result::Caret(doc.start(caret_line) + bytes)),
-                }
+            let line = caret_line;
+            let mut caret = caret;
+            if forwards {
+                let start = anchor.min(caret);
+                live.delete(start, anchor.max(caret) - start);
+                caret = live.sels[r].1;
+            }
+            let (indent, _) = indentation(live.line(line), step);
+            let column = column_at(&live, caret);
+            let at = if column <= indent {
+                let columns = if forwards {
+                    indent + step - indent % step
+                } else {
+                    indent.saturating_sub(step)
+                };
+                live.set_line_indentation(line, columns)
+            } else if forwards {
+                let spaces = if live.hard_tabs {
+                    "\t".to_string()
+                } else {
+                    " ".repeat(live.tab - column % live.tab)
+                };
+                caret + live.insert(caret, &spaces)
             } else {
-                let stop = ((column - 1) / tab) * tab;
+                let stop = ((column - 1) / live.tab) * live.tab;
                 let mut pos = caret;
-                while column_at(doc, pos) > stop {
-                    pos = doc.text[..pos]
+                while column_at(&live, pos) > stop {
+                    pos = live.text[..pos]
                         .char_indices()
                         .next_back()
                         .map_or(0, |(i, _)| i);
                 }
-                results.push(Result::Caret(pos));
-            }
+                pos
+            };
+            live.sels[r] = (at, at);
             continue;
         }
+        let anchor_on_line = anchor - live.start(anchor_line);
+        let caret_on_line = caret - live.start(caret_line);
         let top = anchor_line.min(caret_line);
         let mut bottom = anchor_line.max(caret_line);
-        if doc.start(bottom) == anchor || doc.start(bottom) == caret {
+        if live.start(bottom) == anchor || live.start(bottom) == caret {
             bottom -= 1;
         }
-        for line in top..=bottom {
-            let (columns, _) = indentation(doc.line(line), tab);
-            if lines_done.insert(line)
-                && let Some(edit) = set_indent(line, columns.saturating_sub(tab))
-            {
-                edits.push(edit);
+        for line in (top..=bottom).rev() {
+            let (indent, _) = indentation(live.line(line), step);
+            if forwards {
+                if !live.line(line).is_empty() {
+                    live.set_line_indentation(line, indent + step);
+                }
+            } else {
+                live.set_line_indentation(line, indent.saturating_sub(step));
             }
         }
-        let start_of = |line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
+        let start_of = |line: usize| live.starts.get(line).copied().unwrap_or(live.text.len());
+        // `SelectionRange(caret, anchor)`.
         let (new_caret, new_anchor) = if anchor_line < caret_line {
-            let caret_to = if caret == doc.start(caret_line) {
+            let caret_to = if caret_on_line == 0 {
                 caret_line
             } else {
                 caret_line + 1
             };
             (start_of(caret_to), start_of(anchor_line))
         } else {
-            let anchor_to = if anchor == doc.start(anchor_line) {
+            let anchor_to = if anchor_on_line == 0 {
                 anchor_line
             } else {
                 anchor_line + 1
             };
             (start_of(caret_line), start_of(anchor_to))
         };
-        results.push(Result::Range(new_anchor, new_caret));
+        live.sels[r] = (new_anchor, new_caret);
     }
-    edits.sort_by_key(|(range, _)| range.start);
-    let sels = results
-        .into_iter()
-        .map(|result| match result {
-            Result::Range(anchor, caret) => (map_pos(&edits, anchor), map_pos(&edits, caret)),
-            Result::After(start, len) => {
-                let at = map_pos(&edits, start) + len;
-                (at, at)
-            }
-            Result::Caret(pos) => {
-                let at = map_pos(&edits, pos);
-                (at, at)
-            }
+    // The line count never changes, so each changed line is one edit.
+    let edits = (0..=doc.last_line())
+        .filter(|&line| doc.line(line) != live.line(line))
+        .map(|line| {
+            let (range, text) = one_edit(doc.line(line), live.line(line));
+            let start = doc.start(line);
+            (start + range.start..start + range.end, text)
         })
         .collect();
-    Some(Change {
+    Change {
         edits,
-        sels: Some(sels),
-    })
+        sels: Some(live.sels),
+    }
 }
 
 #[cfg(test)]
@@ -2045,6 +2024,9 @@ mod tests {
         // past it, spaces to the next tab stop.
         ("IDM_EDIT_INS_TAB", "  ˇa\nˇb", "    ˇa\n    ˇb"),
         ("IDM_EDIT_INS_TAB", "aˇb\ncˇd", "a   ˇb\nc   ˇd"),
+        // Two carets in one line's indentation indent it twice; the first, moved to the line
+        // start by the second's rewrite, stays there.
+        ("IDM_EDIT_INS_TAB", "  ˇ  ˇabc", "ˇ            ˇabc"),
         // NppCommands.cpp:2088: SCI_LINEDUPLICATE (Editor::Duplicate, Editor.cxx:3297) copies
         // the line of each selection's caret below it; the selection stays, a start endpoint at
         // the insertion point moving with it (SelectionRange::MoveForInsertDelete).
@@ -2083,6 +2065,9 @@ mod tests {
         // Several carets: in the indentation the line dedents; past it the caret only moves back
         // to the previous tab stop.
         ("IDM_EDIT_RMV_TAB", "    ˇa\n  ˇb", "ˇa\nˇb"),
+        // Scintilla takes the selections in turn (Editor.cxx:4205, 4237): two carets in one
+        // line's 8-space indentation each take an indent off, leaving none.
+        ("IDM_EDIT_RMV_TAB", "    ˇ    ˇabc", "ˇabc"),
         ("IDM_EDIT_RMV_TAB", "abcdeˇf\nxˇy", "abcdˇef\nˇxy"),
         // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN (Editor::MoveSelectedLines,
         // Editor.cxx:1044): the main selection's lines move and end selected, the caret at their
