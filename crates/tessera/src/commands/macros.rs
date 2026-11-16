@@ -1489,8 +1489,14 @@ mod tests {
             editor.update_in(cx, |editor, window, cx| editor.set_text(f.text, window, cx));
             select(&editor, f.before.0, f.before.1, cx);
             if let Err(reason) = super::playable(&steps) {
-                // A refused row keeps its source-derived oracle; the contract is no edit.
+                // A refused row passes only when its oracle expects nothing to change: a
+                // refusal never stands in for a move the fixture expects.
                 assert!(reason.contains("geometry"), "{what}: {reason}");
+                assert_eq!(
+                    f.tessera,
+                    (f.before, f.text),
+                    "{what}: refused ({reason}), but Tessera is expected to act"
+                );
                 play(steps, cx);
                 assert_eq!(selection(&editor, cx), f.before);
                 assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), f.text);
