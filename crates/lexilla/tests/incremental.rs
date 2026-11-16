@@ -1,14 +1,14 @@
 //! Restyling after an edit starts where Scintilla restarts: the start of the end-styled mark's
 //! line (Document.cxx:1446-1449, 2656). Two oracles:
 //!
-//! - a Scintilla restart on a fresh document (`0..R`, then `R..end`): a difference there is this
-//!   crate's edit machinery keeping stale styles or line states, unless the lexer itself styles
-//!   a range that stops at R differently from one that runs through it;
+//! - a restart without edits: a fresh document on the new text, lexed whole, then relexed from
+//!   the restart line R. A difference there is this crate's edit machinery keeping stale styles,
+//!   line states or levels, unless the lexer reads state that an edit leaves stale in Scintilla
+//!   too;
 //! - a whole-document lex, which a lexer matches only when its restart from any line start is
 //!   exact.
 //!
-//! LexCPP, Python and LexUser match the first; Python and LexUser the second. LexCPP and LexHTML
-//! fall short on adversarial input for reasons of their own; see
+//! LexCPP, Python and LexUser match the first; Python and LexUser the second. The rest is in
 //! `incremental_equals_full_relex_cpp_and_html`.
 
 mod common;
@@ -140,25 +140,24 @@ fn assert_same(
 }
 
 /// One edit per round to a freshly lexed document, then a restyle to the end, against a fresh
-/// document lexed the way Scintilla restarts: the prefix up to the restart line, then the rest
-/// from there. Each round starts fresh so both prefixes come from the same whole lex, whatever
-/// earlier restarts left behind.
+/// document on the new text lexed whole and then relexed from the restart line, so no edit
+/// touches the oracle.
 fn run_against_restart(case: &Case, seed: u64, rounds: usize) {
     let mut rng = Rng::new(seed);
     let mut text = case.text.clone().into_bytes();
     for round in 0..rounds {
         let mut doc = fresh(case, &text);
         doc.style_to(doc.len()).expect("whole lex");
-        let start = random_edit(&mut rng, &mut doc);
+        random_edit(&mut rng, &mut doc);
         let restart = doc
-            .line_start(doc.line_of(start).expect("line"))
+            .line_start(doc.line_of(doc.end_styled()).expect("line"))
             .expect("line start");
         doc.style_to(doc.len()).expect("restyle");
 
         let mut oracle = fresh(case, doc.text());
-        oracle.colourise(0..restart).expect("prefix");
+        oracle.colourise(0..oracle.len()).expect("whole lex");
         oracle.colourise(restart..oracle.len()).expect("restart");
-        assert_same(case, seed, round, "a Scintilla restart", &doc, &oracle);
+        assert_same(case, seed, round, "a restart without edits", &doc, &oracle);
         text = doc.text().to_vec();
     }
 }
@@ -186,7 +185,7 @@ fn run_against_whole(case: &Case, seed: u64, rounds: usize) {
 }
 
 #[test]
-fn incremental_equals_scintilla_restart() {
+fn incremental_equals_restart_without_edits() {
     assert!(TOKENS.iter().any(|token| token.contains('\n')));
     for lexer in ["cpp", "python", "user"] {
         let case = case(lexer);
@@ -206,15 +205,19 @@ fn incremental_equals_full_relex() {
     }
 }
 
-/// Fails on token soup, from the lexers' own restart rules, which Notepad++ shows the same way.
+/// Fails on token soup. Measured over 450 rounds each, counting on past a difference: against a
+/// whole lex, cpp 9 and hypertext 11; hypertext against the restart without edits, 4, of which 2
+/// are rounds where LexHTML's own restart on the same text differs from its whole lex.
+///
 /// LexCPP's look-back takes the character before a restart only after an operator, number,
 /// identifier or keyword (LexCPP.cxx:883-895), so after a user literal (`1_date_`, style 25) a
 /// `/` on the next line starts a regex (14) where a whole lex has an operator (10). LexHTML
-/// restarts XML and PHP processing-instruction states as default, assuming they never span
-/// lines (LexHTML.cxx:1263-1275). Measured over the 450 rounds, counting on past a difference:
-/// against a whole lex, cpp 9 and hypertext 11; against a Scintilla restart, hypertext 16, the
-/// same 16 an edit that changes nothing gives (only the mark moves back), so the shim's edits
-/// are not the cause.
+/// restarts XML and PHP processing-instruction states as default (LexHTML.cxx:1263-1275), backs
+/// up over earlier lines (:1249-1262), writes a line's state after looking ahead (:1465) and
+/// keeps per-line state in the lexer object (`interpolatingAtEol`, :1468) that nothing shifts
+/// when lines move. The other 2 hypertext rounds are not attributed: the restart gets the
+/// prefix styles, prefix line states and lexer object Scintilla would give it, but no test
+/// separates the lexer object's stale state from the crate's.
 #[test]
 #[ignore = "LexCPP and LexHTML restarts are not exact on adversarial input"]
 fn incremental_equals_full_relex_cpp_and_html() {
