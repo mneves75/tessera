@@ -64,14 +64,16 @@ check() {
 	rm -f "$log"
 }
 
-# The menu table is generated from Notepad++'s own resource file, read from the reference clone.
+# The menu table and the search tables are generated from Notepad++'s own sources, read from the
+# reference clone.
 menu_table() {
 	local npp="$repo/.scratch/upstream/npp"
 	if [[ "$(git -C "$npp" describe --tags 2>/dev/null)" != "v8.9.9" ]]; then
 		print "needs the Notepad++ reference clone at v8.9.9 in .scratch/upstream/npp"
 		return 1
 	fi
-	python3 -I tools/gen_menu.py --check && print "menu table matches Notepad_plus.rc v8.9.9"
+	python3 -I tools/gen_menu.py --check && print "menu table matches Notepad_plus.rc v8.9.9" \
+		&& python3 -I tools/gen_search_tables.py --check && print "search tables match Scintilla v8.9.9"
 }
 
 if (( print_plan )); then
