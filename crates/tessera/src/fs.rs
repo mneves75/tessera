@@ -84,6 +84,7 @@ impl Bindings {
 pub struct TesseraFs {
     inner: Arc<RealFs>,
     bindings: Arc<Bindings>,
+    refused: RefusedSave,
 }
 
 impl TesseraFs {
@@ -91,7 +92,13 @@ impl TesseraFs {
         Self {
             inner,
             bindings: Arc::default(),
+            refused: RefusedSave::default(),
         }
+    }
+
+    /// The last save this file system refused; `main` makes it the app's global.
+    pub fn refused_save(&self) -> RefusedSave {
+        self.refused.clone()
     }
 
     /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
@@ -106,27 +113,30 @@ impl TesseraFs {
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
         let bindings = self.bindings.clone();
         let target = path.to_path_buf();
+        let refused = self.refused.clone();
         smol::unblock(move || bindings.write(&target, &bytes))
             .await
-            .map_err(|refused| {
-                let error = for_prompt(refused);
-                *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(error.to_string());
+            .map_err(|error| {
+                let error = for_prompt(error);
+                *refused.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
                 error
             })
     }
 }
 
-/// The last save Tessera refused. Zed's quit reports a refused save and a Cancel alike, so the quit
-/// reads this to name the refusal (`menus::quit`).
-static REFUSED_SAVE: Mutex<Option<String>> = Mutex::new(None);
+/// The last save a `TesseraFs` refused. Zed's quit reports a refused save and a Cancel alike, so
+/// the quit reads this to name the refusal (`menus::quit`). It belongs to one file system, and so
+/// to one app, never to the process: two apps in one process (the tests) cannot read each other's.
+#[derive(Clone, Default)]
+pub struct RefusedSave(Arc<Mutex<Option<String>>>);
 
-/// Takes the last refused save's message, leaving none.
-pub fn take_refused_save() -> Option<String> {
-    REFUSED_SAVE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
+impl gpui::Global for RefusedSave {}
+
+impl RefusedSave {
+    /// Takes the last refused save's message, leaving none.
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 /// Zed shows a failed save as "Failed to save" over the error's text plus a period, so the writer's
@@ -308,6 +318,25 @@ mod tests {
         let incoming = path.with_extension("incoming");
         std::fs::write(&incoming, bytes).expect("write the replacement");
         std::fs::rename(&incoming, path).expect("rename it over the path");
+    }
+
+    /// A refusal is read back from the file system that made it, never from another one in the
+    /// same process.
+    #[gpui::test]
+    async fn a_refusal_stays_with_its_file_system(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = folder();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"old").expect("seed");
+        let one = TesseraFs::new(RealFs::new(None, cx.executor()));
+        let other = TesseraFs::new(RealFs::new(None, cx.executor()));
+        one.read_bytes(&path).await.expect("read");
+        replace(&path, b"theirs");
+        assert!(one.save_bytes(&path, b"mine".to_vec()).await.is_err());
+        assert_eq!(other.refused_save().take(), None);
+        let message = one.refused_save().take().expect("the refusal");
+        assert!(message.contains("a.txt"), "{message}");
+        assert_eq!(one.refused_save().take(), None);
     }
 
     #[test]

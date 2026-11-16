@@ -100,10 +100,12 @@ fn main() -> anyhow::Result<()> {
         }
         cx.set_http_client(Arc::new(BlockedHttpClient::new()));
 
-        let fs: Arc<dyn ::fs::Fs> = Arc::new(fs::TesseraFs::new(::fs::RealFs::new(
+        let tessera_fs = fs::TesseraFs::new(::fs::RealFs::new(
             None,
             cx.background_executor().clone(),
-        )));
+        ));
+        cx.set_global(tessera_fs.refused_save());
+        let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
 
         settings::init(cx);
@@ -658,7 +660,9 @@ mod tests {
                 assert!(result.parse_error().is_none(), "Tessera's settings parse");
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let fs: Arc<dyn ::fs::Fs> = Arc::new(crate::fs::TesseraFs::new(real));
+            let tessera_fs = crate::fs::TesseraFs::new(real);
+            cx.set_global(tessera_fs.refused_save());
+            let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
                 fs,
                 languages: test.languages.clone(),
