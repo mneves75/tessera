@@ -113,7 +113,9 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   - `CUT` and `COPY` run on the pure model. Notepad++'s Copy copies only when a range is
     nonempty (`win32/ScintillaWin.cxx:3022-3029`), taking every range in creation order, sorted
     for a rectangle, and ending each part with the document's EOL when there are several
-    (`CopySelectionRange`, Editor.cxx:4493-4514). Cut is that Copy, then `ClearSelection`
+    (`CopySelectionRange`, Editor.cxx:4493-4514). Each part is the document's bytes
+    (`RangeText`, :4470-4473), so a line break inside it is the document's EOL, though Zed's
+    buffer holds LF (`copy_keeps_crlf`). Cut is that Copy, then `ClearSelection`
     (:2338-2344), and does nothing in a read-only document. So with an empty selection neither
     touches the text or the clipboard, where Zed's Cut and Copy take the whole line
     (Z/editor/src/clipboard.rs:376-383). The clipboard holds plain text, without Scintilla's

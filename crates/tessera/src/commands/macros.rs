@@ -2285,6 +2285,24 @@ mod tests {
         }
     }
 
+    /// Copy and Cut take the document's real line endings (`S/Editor.cxx:4470-4473`, 4503-4508),
+    /// though Zed's buffer holds LF: all of "a\r\nb" copies as "a\r\nb".
+    #[gpui::test]
+    async fn copy_keeps_crlf(cx: &mut TestAppContext) {
+        let (window, _, editor) = window("", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for name in ["SCI_COPY", "SCI_CUT"] {
+            model_select(&editor, "a\nb", &[(0, 3)], false, cx);
+            editor.update(cx, |e, cx| {
+                let buffer = e.buffer().read(cx).as_singleton().expect("one document");
+                buffer.update(cx, |b, cx| b.set_line_ending(text::LineEnding::Windows, cx));
+            });
+            play(vec![sci(name)], cx);
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|i| i.text()));
+            assert_eq!(copied.as_deref(), Some("a\r\nb"), "{name}");
+        }
+    }
+
     /// Scintilla moves over visible lines and skips folded ones (MovePositionSoVisible,
     /// `S/Editor.cxx:917-935`); the model counts document lines, so a fold refuses the macro.
     #[gpui::test]

@@ -32,7 +32,7 @@ pub const CLIPBOARD: &[&str] = &["SCI_CUT", "SCI_COPY"];
 /// The text Copy and Cut put on the clipboard: ScintillaWin::Copy (win32/ScintillaWin.cxx:
 /// 3022-3029) copies only when a range is nonempty, then CopySelectionRange (Editor.cxx:
 /// 4493-4514) joins every range, in creation order or sorted for a rectangle, ending each part
-/// with `eol` when there is more than one.
+/// with `eol` when there is more than one. A line break inside a range is `eol` too.
 pub fn copied(text: &str, selections: &Selections, eol: &str) -> Option<String> {
     if selections.ranges.iter().all(|(a, c)| a == c) {
         return None;
@@ -49,7 +49,10 @@ pub fn copied(text: &str, selections: &Selections, eol: &str) -> Option<String> 
     Some(
         ranges
             .into_iter()
-            .map(|r| text.get(r).unwrap_or_default().to_owned() + if several { eol } else { "" })
+            // RangeText copies the document's bytes (:4470-4473); the model's text is LF.
+            .map(|r| {
+                text.get(r).unwrap_or_default().replace('\n', eol) + if several { eol } else { "" }
+            })
             .collect(),
     )
 }
@@ -1461,6 +1464,26 @@ mod tests {
         assert_eq!(
             copied(text, &selections(&[(0, 0), (1, 2)], 1, false), "\n").as_deref(),
             Some("\nb\n")
+        );
+    }
+
+    // RangeText (Editor.cxx:4470-4473) copies the document's bytes, so a line break inside a
+    // range is the document's EOL; the model's text is LF, and `eol` restores it. All of
+    // "a\nb\nc" in a CR LF document is "a\r\nb\r\nc"; two ranges keep it inside and after each.
+    #[test]
+    fn copy_keeps_the_document_s_line_endings() {
+        let text = "a\nb\nc";
+        assert_eq!(
+            copied(text, &selections(&[(0, 5)], 0, false), "\r\n").as_deref(),
+            Some("a\r\nb\r\nc")
+        );
+        assert_eq!(
+            copied(text, &selections(&[(0, 3), (4, 5)], 1, false), "\r\n").as_deref(),
+            Some("a\r\nb\r\nc\r\n")
+        );
+        assert_eq!(
+            copied(text, &selections(&[(0, 5)], 0, false), "\n").as_deref(),
+            Some(text)
         );
     }
 
