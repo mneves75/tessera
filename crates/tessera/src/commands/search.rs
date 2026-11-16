@@ -40,13 +40,14 @@ pub(crate) fn run(
         "IDM_SEARCH_SETANDFINDPREV" => select_and_find(Direction::Prev, workspace, window, cx),
         _ => {
             let project = workspace.project().clone();
-            let Some(buffer) = workspace
-                .active_item_as::<Editor>(cx)
-                .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-            else {
+            let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
                 return;
             };
-            bookmark_command(name, &project, &buffer, cx);
+            let editable = !editor.read(cx).read_only(cx);
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                return;
+            };
+            bookmark_command(name, &project, &buffer, editable, cx);
         }
     }
 }
@@ -130,8 +131,16 @@ fn toggle_bookmarks(
 /// The Search > Bookmark line commands, as Notepad_plus.cpp performs them. A line's text
 /// includes its line break, in the document's own ending (`getMarkedLine`, `SCI_LINELENGTH`);
 /// the last line has none. Edits are one buffer transaction, so one Undo reverts the command
-/// (`SCI_BEGINUNDOACTION`).
-fn bookmark_command(name: &str, project: &Entity<Project>, buffer: &Entity<Buffer>, cx: &mut App) {
+/// (`SCI_BEGINUNDOACTION`). A read-only document refuses the edits and nothing else
+/// (Document.cxx:1485): bookmarks still go and Cut still copies, as `deleteMarkedline` removes the
+/// bookmark before its refused `replaceTarget` (Notepad_plus.cpp:3144).
+fn bookmark_command(
+    name: &str,
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    editable: bool,
+    cx: &mut App,
+) {
     let marked = bookmarked_rows(project, buffer, cx);
     let (max_row, line_ending) = {
         let buffer = buffer.read(cx);
@@ -156,9 +165,17 @@ fn bookmark_command(name: &str, project: &Entity<Project>, buffer: &Entity<Buffe
             })
             .collect()
     };
+    let edit = |edits: Vec<(Range<Point>, String)>, cx: &mut App| {
+        if editable {
+            buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+        }
+    };
     let delete = |rows: &BTreeSet<u32>, cx: &mut App| {
-        let edits: Vec<_> = rows.iter().map(|row| (line(*row, cx), "")).collect();
-        buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+        let edits = rows
+            .iter()
+            .map(|row| (line(*row, cx), String::new()))
+            .collect();
+        edit(edits, cx);
     };
     match name {
         // NppCommands.cpp:1977 (`bookmarkClearAll`): this document's bookmarks only.
@@ -192,7 +209,7 @@ fn bookmark_command(name: &str, project: &Entity<Project>, buffer: &Entity<Buffe
                     )
                 })
                 .collect();
-            buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+            edit(edits, cx);
         }
         // NppCommands.cpp:2400 (`deleteMarkedLines(true)`, Notepad_plus.cpp:3080).
         "IDM_SEARCH_DELETEMARKEDLINES" => {
@@ -327,6 +344,43 @@ mod tests {
         assert_eq!(edited, "X\ntwo\nthree\nX");
         assert_eq!(bookmarks, [0, 3].into_iter().collect());
         assert_eq!(undone, TEXT);
+    }
+
+    /// A read-only document keeps its text: Scintilla refuses the edits (Document.cxx:1485), but
+    /// `deleteMarkedline` removes the bookmark first (Notepad_plus.cpp:3144) and Cut still fills
+    /// the clipboard (Notepad_plus.cpp:3076).
+    #[gpui::test]
+    async fn bookmark_line_commands_leave_a_read_only_document_unedited(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[u32])] = &[
+            ("IDM_SEARCH_CUTMARKEDLINES", &[]),
+            ("IDM_SEARCH_DELETEMARKEDLINES", &[]),
+            ("IDM_SEARCH_DELETEUNMARKEDLINES", &[1, 3]),
+            ("IDM_SEARCH_PASTEMARKEDLINES", &[1, 3]),
+        ];
+        for (name, left) in cases {
+            cx.write_to_clipboard(ClipboardItem::new_string("X".into()));
+            let (window, workspace) = window_with_files(cx, &[("r.txt", TEXT)]).await;
+            mark(cx, &workspace, &[1, 3]);
+            let editor = active_editor(cx, &workspace);
+            buffer(cx, &editor).update(cx, |buffer, cx| {
+                buffer.set_capability(language::Capability::Read, cx)
+            });
+            run(cx, window, &workspace, name);
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, TEXT, "{name} edits a read-only document");
+            assert_eq!(
+                marked(cx, &workspace),
+                left.iter().copied().collect(),
+                "{name} bookmarks"
+            );
+            let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+            let expected = if *name == "IDM_SEARCH_CUTMARKEDLINES" {
+                "two\nfour"
+            } else {
+                "X"
+            };
+            assert_eq!(clipboard.as_deref(), Some(expected), "{name} clipboard");
+        }
     }
 
     /// NppCommands.cpp:1636: the selection is searched for, and the next or previous match is
