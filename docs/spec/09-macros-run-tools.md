@@ -151,6 +151,15 @@ Tessera (ADR 0018):
   question (ticket 9): the shipped "Open selected file path in new instance" command
   (`NppConstants.h:447-449`) is an existing path with arguments, so by the order above it opens
   Tessera without the file. Passing the arguments needs New Instance's rules, which are M2's.
+- The app half is `crates/tessera/src/commands/run.rs`: `run_line` reads the variables from the
+  active editor (the document's line ending kept, an untitled tab's name as its path) and goes
+  through a `Host`, so tests record opens and launches. The child is `/bin/zsh -f -c <script>`
+  with the login shell's `PATH`, the document's folder (else home) as working folder, stdin from
+  `/dev/null`, and stdout and stderr together logged up to 1 MiB, then read and dropped so the
+  child never blocks (test `run_log_stops_at_one_mib`). Tessera reaps it on a thread and does not
+  wait. Deviation: an empty selection reads the word at the caret but does not select it, as
+  `expandWordSelection` does. Nothing calls `run_line` yet: the Run dialog and the saved commands
+  of `shortcuts.xml` (ticket 4) are its callers.
 - `cmd`, `cmd.exe`, `powershell` and `.exe`/`.bat` programs are reported as Windows-only and not run
   ([windows-mapping.md](windows-mapping.md)). Open Containing Folder › cmd and PowerShell open
   Terminal at the folder instead.

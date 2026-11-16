@@ -317,6 +317,48 @@ fn current_word(doc: &Doc) -> &str {
     &doc.text[start..end]
 }
 
+/// What Run's variables read from the active editor (RUN-EXEC-1, `NppBigSwitch.cpp:1071-1243`),
+/// all but `app_path`. The text keeps the document's line ending, as Scintilla's does.
+pub(super) fn run_values(
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> npp_core::run::Values {
+    let mut values = npp_core::run::Values::default();
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return values;
+    };
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+    let eol = buffer
+        .as_ref()
+        .map_or("\n", |buffer| buffer.read(cx).line_ending().as_str());
+    values.path = buffer
+        .as_ref()
+        .and_then(|buffer| {
+            let file = buffer.read(cx).file()?.as_local()?;
+            Some(file.abs_path(cx).to_string_lossy().into_owned())
+        })
+        .or_else(|| {
+            let item = workspace.active_item(cx)?;
+            Some(item.tab_content_text(0, cx).to_string())
+        })
+        .unwrap_or_default();
+    let Some(doc) = Doc::read(&editor, cx) else {
+        return values;
+    };
+    values.word = current_word(&doc).replace('\n', eol);
+    let caret = doc.main().1;
+    values.line = doc.line_of(caret);
+    let start = doc.start(values.line);
+    values.column = npp_core::run::column(&doc.text[start..caret], doc.tab);
+    let end = doc
+        .starts
+        .get(values.line + 1)
+        .copied()
+        .unwrap_or(doc.text.len());
+    values.line_text = doc.text[start..end].replace('\n', eol);
+    values
+}
+
 /// IDM_EDIT_SEARCHONINTERNET (NppCommands.cpp:845): the current word in Notepad++'s default
 /// engine (Google, Parameters.h:878), on the user's click. One selection only.
 fn search_on_internet(doc: &Doc, cx: &mut Context<Workspace>) {

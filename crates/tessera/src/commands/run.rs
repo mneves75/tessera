@@ -1,0 +1,356 @@
+//! Run commands as child processes (docs/spec/09-macros-run-tools.md, RUN-EXEC-1; ADR 0018).
+//! `npp_core::run` decides what a command line means; this module reads the variables from the
+//! active editor and carries the command out through a [`Host`], so tests record launches and no
+//! test starts a process or opens a page.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gpui::{App, Context};
+use npp_core::run::{self as rules, Launch};
+use workspace::Workspace;
+
+/// How much of a child's stdout and stderr, together, reaches Tessera's log (ADR 0018).
+pub(crate) const LOG_CAP: usize = 1 << 20;
+
+/// A Run command the shell carries out: `/bin/zsh -f -c <script>` with `env` added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Child {
+    pub script: String,
+    pub env: Vec<(String, String)>,
+    pub cwd: PathBuf,
+}
+
+/// What a Run command touches outside Tessera.
+pub(crate) trait Host {
+    /// An environment variable, for `%NAME%`.
+    fn env(&self, name: &str) -> Option<String>;
+    fn exists(&self, path: &str) -> bool;
+    /// `NPP_FULL_FILE_PATH`: the app bundle.
+    fn app_path(&self) -> String;
+    fn home(&self) -> PathBuf;
+    /// Opens a URL or a path, never runs it.
+    fn open(&self, target: &str, cx: &App);
+    fn spawn(&self, child: Child, cx: &App);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Opened(String),
+    /// A Windows-only program, reported and not run.
+    WindowsOnly(String),
+    Ran,
+}
+
+/// `Command::run` (`RunDlg.cpp:207-260`) as Tessera performs it.
+pub(crate) fn run_line(
+    line: &str,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+    host: &dyn Host,
+) -> Outcome {
+    let mut values = super::edit::run_values(workspace, cx);
+    values.app_path = host.app_path();
+    let env = |name: &str| host.env(name);
+    let program = rules::expand_command(line, env, &values).program;
+    match rules::launch(&program, |path| host.exists(path)) {
+        Launch::Open(target) => {
+            host.open(&target, cx);
+            Outcome::Opened(target)
+        }
+        Launch::WindowsOnly(program) => {
+            log::warn!("Run: {program} is a Windows program and was not run");
+            Outcome::WindowsOnly(program)
+        }
+        Launch::Shell => {
+            let rules::Script { text, env } = rules::shell_script(line, env, &values);
+            // The active document's folder, else the home folder (ADR 0018).
+            let cwd = Path::new(&values.path)
+                .parent()
+                .filter(|dir| dir.is_absolute())
+                .map_or_else(|| host.home(), Path::to_path_buf);
+            host.spawn(
+                Child {
+                    script: text,
+                    env,
+                    cwd,
+                },
+                cx,
+            );
+            Outcome::Ran
+        }
+    }
+}
+
+/// The process for `child`: no start files (`-f`), the login shell's `PATH` when known, stdin
+/// from `/dev/null`, stdout and stderr piped to the log. Rust opens its own descriptors
+/// close-on-exec, so the child inherits only these three.
+fn command(child: &Child, path: Option<&str>) -> Command {
+    let mut command = Command::new("/bin/zsh");
+    command
+        .arg("-f")
+        .arg("-c")
+        .arg(&child.script)
+        .current_dir(&child.cwd)
+        .envs(child.env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    command
+}
+
+/// Copies `reader` to `sink` until `used`, shared by a child's two streams, reaches `cap`, then
+/// keeps reading so the child never blocks on a full pipe, and says once what it dropped.
+fn forward_capped(
+    mut reader: impl Read,
+    used: &AtomicUsize,
+    cap: usize,
+    mut sink: impl FnMut(&str),
+) {
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        let before = used.fetch_add(n, Ordering::Relaxed);
+        if before < cap {
+            let keep = n.min(cap - before);
+            sink(&String::from_utf8_lossy(&buf[..keep]));
+            if before + n > cap {
+                sink("[Run output past 1 MiB dropped]");
+            }
+        }
+    }
+}
+
+/// The real host: this process's environment, `NSWorkspace` through GPUI, and `zsh`.
+pub(crate) struct System;
+
+impl Host for System {
+    fn env(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        Path::new(path).exists()
+    }
+
+    fn app_path(&self) -> String {
+        let exe = std::env::current_exe().unwrap_or_default();
+        exe.ancestors()
+            .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+            .unwrap_or(&exe)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn home(&self) -> PathBuf {
+        paths::home_dir().clone()
+    }
+
+    fn open(&self, target: &str, cx: &App) {
+        if Path::new(target).exists() {
+            cx.open_with_system(Path::new(target));
+        } else {
+            cx.open_url(target);
+        }
+    }
+
+    fn spawn(&self, child: Child, cx: &App) {
+        let login = cx
+            .background_executor()
+            .spawn(crate::ai_panel::login_path());
+        let limit = cx
+            .background_executor()
+            .timer(crate::ai_panel::LOGIN_SHELL_LIMIT);
+        cx.background_executor()
+            .spawn(async move {
+                let path = smol::future::or(login, async {
+                    limit.await;
+                    None
+                })
+                .await;
+                let mut process = match command(&child, path.as_deref()).spawn() {
+                    Ok(process) => process,
+                    Err(error) => {
+                        log::error!("Run: starting {:?}: {error}", child.script);
+                        return;
+                    }
+                };
+                let used = Arc::new(AtomicUsize::new(0));
+                let streams: [Option<Box<dyn Read + Send>>; 2] = [
+                    process
+                        .stdout
+                        .take()
+                        .map(|s| Box::new(s) as Box<dyn Read + Send>),
+                    process
+                        .stderr
+                        .take()
+                        .map(|s| Box::new(s) as Box<dyn Read + Send>),
+                ];
+                for stream in streams.into_iter().flatten() {
+                    let used = used.clone();
+                    std::thread::spawn(move || {
+                        forward_capped(stream, &used, LOG_CAP, |text| log::info!("Run: {text}"));
+                    });
+                }
+                // Reaped on its own thread: Tessera does not wait for a Run command.
+                std::thread::spawn(move || process.wait());
+            })
+            .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::ffi::OsStr;
+
+    use editor::MultiBufferOffset;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::super::file::tests::{active_editor, window_with_files};
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder {
+        opened: RefCell<Vec<String>>,
+        spawned: RefCell<Vec<Child>>,
+    }
+
+    impl Host for Recorder {
+        fn env(&self, name: &str) -> Option<String> {
+            (name == "HOME").then(|| "/Users/me".into())
+        }
+        fn exists(&self, path: &str) -> bool {
+            path == "/Applications/Tessera.app"
+        }
+        fn app_path(&self) -> String {
+            "/Applications/Tessera.app".into()
+        }
+        fn home(&self) -> PathBuf {
+            "/Users/me".into()
+        }
+        fn open(&self, target: &str, _: &App) {
+            self.opened.borrow_mut().push(target.into());
+        }
+        fn spawn(&self, child: Child, _: &App) {
+            self.spawned.borrow_mut().push(child);
+        }
+    }
+
+    const HOSTILE: &str = "a;touch pwned $(id) `id` \"q'.txt";
+
+    /// A window on `HOSTILE` holding "one\r\n\tword two\r\n", the caret after "w".
+    async fn setup(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Workspace>) {
+        let (window, workspace) =
+            window_with_files(cx, &[(HOSTILE, "one\r\n\tword two\r\n")]).await;
+        let editor = active_editor(cx, &workspace);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(&mut cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(6)..MultiBufferOffset(6)])
+            });
+        });
+        (cx, workspace)
+    }
+
+    fn run(
+        cx: &mut VisualTestContext,
+        workspace: &Entity<Workspace>,
+        line: &str,
+        host: &Recorder,
+    ) -> Outcome {
+        workspace.update(cx, |workspace, cx| run_line(line, workspace, cx, host))
+    }
+
+    #[gpui::test]
+    async fn hostile_file_name_runs_nothing_extra(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        let host = Recorder::default();
+        let line = "wc -c \"$(FULL_CURRENT_PATH)\" $(FILE_NAME) $(CURRENT_LINE):$(CURRENT_COLUMN) $(CURRENT_WORD) %HOME%";
+        assert_eq!(run(&mut cx, &workspace, line, &host), Outcome::Ran);
+        assert!(host.opened.borrow().is_empty());
+        let child = host.spawned.borrow()[0].clone();
+        let path = format!("/root/{HOSTILE}");
+        assert_eq!(
+            child.script,
+            "wc -c \"\"${NPP_FULL_CURRENT_PATH}\"\" \"${NPP_FILE_NAME}\" \
+             \"${NPP_CURRENT_LINE}\":\"${NPP_CURRENT_COLUMN}\" \"${NPP_CURRENT_WORD}\" \"${HOME}\""
+        );
+        let env = |name: &str| {
+            child
+                .env
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(env("NPP_FULL_CURRENT_PATH"), Some(path.as_str()));
+        assert_eq!(env("NPP_FILE_NAME"), Some(HOSTILE));
+        // Line 1 from 0; the tab counts to the next stop (4), then "w".
+        assert_eq!(env("NPP_CURRENT_LINE"), Some("1"));
+        assert_eq!(env("NPP_CURRENT_COLUMN"), Some("5"));
+        assert_eq!(env("NPP_CURRENT_WORD"), Some("word"));
+        assert!(!child.script.contains("pwned"));
+        assert_eq!(child.cwd, PathBuf::from("/root"));
+        // The process: exactly /bin/zsh -f -c <script>, the values in its environment.
+        let process = command(&child, Some("/usr/bin:/bin"));
+        assert_eq!(process.get_program(), "/bin/zsh");
+        let args: Vec<&OsStr> = process.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                OsStr::new("-f"),
+                OsStr::new("-c"),
+                OsStr::new(&child.script)
+            ]
+        );
+        let envs: Vec<_> = process.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("NPP_FILE_NAME"), Some(OsStr::new(HOSTILE)))));
+        assert!(envs.contains(&(OsStr::new("PATH"), Some(OsStr::new("/usr/bin:/bin")))));
+    }
+
+    #[gpui::test]
+    async fn url_opens_not_executes(cx: &mut TestAppContext) {
+        let (mut cx, workspace) = setup(cx).await;
+        let host = Recorder::default();
+        let mut run = |line: &str| run(&mut cx, &workspace, line, &host);
+        // The shipped commands (NppConstants.h:447-449).
+        let php = "https://www.php.net/$(CURRENT_WORD)";
+        assert_eq!(run(php), Outcome::Opened("https://www.php.net/word".into()));
+        let multi = "$(NPP_FULL_FILE_PATH) $(CURRENT_WORD) -nosession -multiInst";
+        assert_eq!(
+            run(multi),
+            Outcome::Opened("/Applications/Tessera.app".into())
+        );
+        assert_eq!(run("cmd /c dir"), Outcome::WindowsOnly("cmd".into()));
+        assert_eq!(
+            *host.opened.borrow(),
+            ["https://www.php.net/word", "/Applications/Tessera.app"]
+        );
+        assert!(host.spawned.borrow().is_empty());
+    }
+
+    #[test]
+    fn run_log_stops_at_one_mib() {
+        let used = AtomicUsize::new(0);
+        let mut logged = String::new();
+        let mut out = std::io::Cursor::new(vec![b'o'; 700 << 10]);
+        let mut err = std::io::Cursor::new(vec![b'e'; 700 << 10]);
+        forward_capped(&mut out, &used, LOG_CAP, |text| logged.push_str(text));
+        forward_capped(&mut err, &used, LOG_CAP, |text| logged.push_str(text));
+        let notice = "[Run output past 1 MiB dropped]";
+        assert_eq!(logged.len(), LOG_CAP + notice.len());
+        assert!(logged.ends_with(notice));
+        // Both streams were read to the end, so the child never blocks.
+        assert_eq!(out.position(), 700 << 10);
+        assert_eq!(err.position(), 700 << 10);
+    }
+}

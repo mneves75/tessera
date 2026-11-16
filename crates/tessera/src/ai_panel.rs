@@ -360,21 +360,21 @@ impl AiPanel {
 }
 
 /// How long the first request waits for the login shell before pi starts without its `PATH`.
-const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(10);
 
 /// The login shell's `PATH`, for finding pi and the runtime it starts with (`node` or `bun`).
 /// Opened from Finder, Tessera has launchd's bare `PATH`, without the folders version managers
 /// (nvm, mise, asdf) put that runtime in. Zed reads the login shell at its own start
 /// (`util::load_login_shell_environment`); Tessera reads it for pi alone, once the user asks.
 /// Started from a terminal, the process `PATH` already is the shell's.
-async fn login_path() -> Option<String> {
+pub(crate) async fn login_path() -> Option<String> {
     if std::io::stdout().is_terminal() {
         return None;
     }
     match util::shell_env::capture(util::get_system_shell(), &[], paths::home_dir()).await {
         Ok(mut environment) => environment.remove("PATH"),
         Err(error) => {
-            log::warn!("reading the login shell's PATH for pi: {error:#}");
+            log::warn!("reading the login shell's PATH: {error:#}");
             None
         }
     }

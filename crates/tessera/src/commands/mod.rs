@@ -9,6 +9,9 @@ mod char_class;
 mod edit;
 mod file;
 mod help;
+// Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
+#[allow(dead_code)]
+mod run;
 mod search;
 mod view;
 mod window;
