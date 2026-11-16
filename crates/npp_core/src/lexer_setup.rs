@@ -534,7 +534,8 @@ impl Setup<'_> {
                 &own,
             );
         } else {
-            // :1326-1362 The embedded styles under C++ IDs.
+            // :1326-1362 The embedded styles under C++ IDs. Upstream's second makeStyle shares
+            // the first's word table, which is empty here: no `javascript.js` styler.
             if let Some(old) = self.stylers.lexer(L::JsEmbedded.lang_name()) {
                 for style in &old.styles {
                     let mut style = style.clone();

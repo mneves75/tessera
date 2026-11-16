@@ -189,11 +189,11 @@ fn a_built_style_applies_under_its_own_id() {
         .and_then(|l| l.style("DEFAULT"))
         .expect("the lexer has DEFAULT")
         .clone();
-    remapped.id = 11;
+    remapped.id = 0;
     let mut calls = define_doc_type(LangType::Text, &Langs::default(), &stylers, None);
     calls.push(Call::Style(remapped));
     let view = ViewStyles::from_calls(&calls);
-    assert_eq!(view.style(11).fg, [0, 0, 0xFF]);
+    assert_eq!(view.style(0).fg, [0, 0, 0xFF]);
     assert_eq!(view.style(41).fg, [0x11, 0x22, 0x33]);
 }
 

@@ -1,7 +1,9 @@
-//! `setUserLexer` (`ScintillaEditView.cpp:1096-1208`): the goldens hold no `L_USER` (the extract
-//! leaves it out, ADR 0017), so these expectations are derived by hand from upstream.
+//! Paths the goldens cannot reach, derived by hand from upstream: `setUserLexer`
+//! (`ScintillaEditView.cpp:1096-1208`; the extract leaves out `L_USER`, ADR 0017), `setJsLexer`
+//! without a `javascript.js` styler and word lists `langs.xml` lacks (both shipped files have them).
 
 use super::*;
+use crate::formats::stylers::StylersFile;
 use crate::udl::{KEYWORD_GROUPS, LISTS, Style as UdlStyle};
 
 fn property(key: &str, value: &str) -> Call {
@@ -186,4 +188,119 @@ fn keyword_lists_lose_their_quotes() {
         });
         assert_eq!(words.as_deref(), Some(sent), "{list:?}");
     }
+}
+
+fn cpp_folds(calls: &mut Vec<Call>) {
+    for (key, value) in [
+        ("fold", "1"),
+        ("fold.compact", "0"),
+        ("fold.comment", "1"),
+        ("fold.cpp.comment.explicit", "0"),
+        ("fold.preprocessor", "1"),
+    ] {
+        calls.push(property(key, value));
+    }
+}
+
+fn blank(lang: LangType) -> Vec<Call> {
+    define_doc_type(lang, &Langs::default(), &Stylers::default(), None)
+}
+
+// getWordList is null with no such language (Parameters.h:1445-1450): concatToBuildKeywordList
+// sends the own keywords and a space (:3614-3621), the C family skips the doxygen set when it is
+// null (:1250-1257, :1478-1483), and setObjCLexer sends it null anyway (:1448-1462).
+#[test]
+fn missing_word_lists_send_a_space_and_no_doxygen() {
+    let spaces = || vec![" ".to_owned(); 8];
+    let mut cpp = vec![
+        Call::ClearAll,
+        Call::Lexer("cpp"),
+        keywords(0, " "),
+        keywords(1, " "),
+        keywords(3, " "),
+        Call::SubStyles {
+            base: 11,
+            identifiers: spaces(),
+        },
+    ];
+    cpp_folds(&mut cpp);
+    cpp.push(property("lexer.cpp.track.preprocessor", "0"));
+    assert_eq!(blank(LangType::Cpp), cpp);
+
+    let mut objc = vec![
+        Call::ClearAll,
+        Call::Lexer("objc"),
+        keywords(0, " "),
+        keywords(1, " "),
+        Call::Keywords {
+            set: 2,
+            words: None,
+        },
+        keywords(3, " "),
+        keywords(4, " "),
+    ];
+    cpp_folds(&mut objc);
+    assert_eq!(blank(LangType::Objc), objc);
+
+    let mut typescript = vec![
+        Call::ClearAll,
+        Call::Lexer("cpp"),
+        keywords(0, " "),
+        keywords(1, " "),
+        Call::SubStyles {
+            base: 11,
+            identifiers: spaces(),
+        },
+    ];
+    cpp_folds(&mut typescript);
+    typescript.push(property("lexer.cpp.track.preprocessor", "0"));
+    typescript.push(property("lexer.cpp.backquoted.strings", "1"));
+    assert_eq!(blank(LangType::Typescript), typescript);
+}
+
+// setJsLexer without a `javascript.js` styler (:1326-1362): the `javascript` styles under C++ IDs
+// (SCE_HJ_* to SCE_C_*, SciLexer.h), four EOL-filled styles, then makeStyle(L_JS_EMBEDDED) applies
+// them again under their own IDs and gives set 0 its own keywords.
+#[test]
+fn javascript_without_its_styler_borrows_the_embedded_styles() {
+    let ids = [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 99];
+    let words: String = ids
+        .iter()
+        .map(|id| {
+            let class = if *id == 46 {
+                " keywordClass=\"instre1\">w</WordsStyle>"
+            } else {
+                " />"
+            };
+            format!("<WordsStyle name=\"S{id}\" styleID=\"{id}\" fgColor=\"0000FF\"{class}")
+        })
+        .collect();
+    let xml = format!(
+        "<NotepadPlus><LexerStyles><LexerType name=\"javascript\" desc=\"\" ext=\"\">{words}\
+         </LexerType></LexerStyles><GlobalStyles /></NotepadPlus>"
+    );
+    let stylers = StylersFile::parse(xml.as_bytes())
+        .expect("the styles parse")
+        .stylers;
+    let embedded = &stylers.lexer("javascript").expect("javascript").styles;
+    let calls = define_doc_type(LangType::Javascript, &Langs::default(), &stylers, None);
+
+    let mut expected = vec![Call::ClearAll, Call::Lexer("cpp")];
+    let cpp_ids = [0, 1, 2, 3, 4, 11, 5, 6, 7, 10, 14, 99];
+    for (style, id) in embedded.iter().zip(cpp_ids) {
+        let mut style = style.clone();
+        style.id = id;
+        expected.push(Call::Style(style));
+    }
+    for id in [0, 2, 1, 3] {
+        expected.push(Call::EolFilled(id));
+    }
+    expected.extend(embedded.iter().cloned().map(Call::Style));
+    expected.push(keywords(0, "w "));
+    cpp_folds(&mut expected);
+    expected.push(property("lexer.cpp.track.preprocessor", "0"));
+    expected.push(property("lexer.cpp.backquoted.strings", "1"));
+    expected.push(property("lexer.cpp.backquoted.strings", "2"));
+    assert_eq!(embedded.len(), 12);
+    assert_eq!(calls, expected);
 }
