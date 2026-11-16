@@ -27,6 +27,8 @@ const MODULES: &[(&[&str], Run)] = &[
     (window::COMMANDS, window::run),
 ];
 
+pub(crate) use edit::begin_select_mode;
+
 pub(crate) fn handles(name: &str) -> bool {
     MODULES.iter().any(|(names, _)| names.contains(&name))
 }

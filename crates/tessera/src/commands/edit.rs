@@ -23,6 +23,9 @@ use super::char_class::{Class, class as char_class};
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_EDIT_BEGINENDSELECT",
+    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE",
+    "IDM_EDIT_COLUMNMODETIP",
     "IDM_EDIT_INS_TAB",
     "IDM_EDIT_RMV_TAB",
     "IDM_EDIT_JOIN_LINES",
@@ -90,6 +93,7 @@ pub(crate) fn run(
         "IDM_EDIT_COPY_ALL_PATHS" => return copy_all_names(workspace, true, cx),
         "IDM_EDIT_SETREADONLYFORALLDOCS" => return set_read_only_for_all(workspace, true, cx),
         "IDM_EDIT_CLEARREADONLYFORALLDOCS" => return set_read_only_for_all(workspace, false, cx),
+        "IDM_EDIT_COLUMNMODETIP" => return column_mode_tip(window, cx),
         _ => {}
     }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
@@ -117,6 +121,17 @@ pub(crate) fn run(
         return;
     };
     let change = match name {
+        "IDM_EDIT_BEGINENDSELECT" | "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => {
+            let change = begin_or_end_select(
+                &editor,
+                &doc,
+                name == "IDM_EDIT_BEGINENDSELECT_COLUMNMODE",
+                cx,
+            );
+            // The started item is checked and its sibling disabled (NppCommands.cpp:929-932).
+            crate::menus::refresh(cx);
+            change
+        }
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
@@ -135,6 +150,106 @@ pub(crate) fn run(
     if let Some(change) = change {
         apply(&editor, change, window, cx);
     }
+}
+
+/// Column Mode... (NppCommands.cpp:1917-1931): Notepad++'s tip, with the ways Tessera has. Zed's
+/// column selection is ⇧⌘-drag, or ⌥⇧-click from the selection (`Editor::columnar_selection_mode`,
+/// `Z/editor/src/editor.rs:4219-4233`, with the default `multi_cursor_modifier`); Notepad++'s
+/// second way, Alt+Shift+arrows, has no Tessera key (CMD-KEY-1 keeps macOS's ⌥⇧ arrows).
+const COLUMN_MODE_TIP: &str = "There are 2 ways to switch to column-select mode:\n\n\
+    1. (Keyboard and Mouse)  Hold Shift+Command while dragging, or Option+Shift-click to extend \
+    the selection as a column\n\n\
+    2. (Keyboard or Mouse)\n      Put caret at desired start of column block position, then\n       \
+    execute \"Begin/End Select in Column Mode\" command;\n      Move caret to desired end of \
+    column block position, then\n       execute \"Begin/End Select in Column Mode\" command again";
+
+fn column_mode_tip(window: &mut Window, cx: &mut Context<Workspace>) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Info,
+        "Column Mode Tip",
+        Some(COLUMN_MODE_TIP),
+        &["OK"],
+        cx,
+    );
+    cx.background_executor().spawn(answer).detach();
+}
+
+/// Begin/End Select's start, per editor: the caret offset and whether the column command started
+/// it (`ScintillaEditView::beginOrEndSelect`, ScintillaEditView.cpp:3025-3039). Notepad++ keeps
+/// one start per view, whatever document it shows next; Tessera keeps one per editor, so switching
+/// tabs never ends a selection begun in another document (deviation).
+#[derive(Default)]
+struct BeginSelect(std::collections::HashMap<gpui::EntityId, (usize, bool)>);
+
+impl gpui::Global for BeginSelect {}
+
+/// Whether Begin/End Select is started in `editor`, and by the column command.
+pub(crate) fn begin_select_mode(editor: gpui::EntityId, cx: &gpui::App) -> Option<bool> {
+    let started = cx.try_global::<BeginSelect>()?.0.get(&editor)?;
+    Some(started.1)
+}
+
+/// The first press stores the caret; the second selects from it to the caret, as a stream or, for
+/// the column command, a rectangle (`SCI_CHANGESELECTIONMODE`, then `SCI_SETSEL` or
+/// `SCI_SETANCHOR`).
+fn begin_or_end_select(
+    editor: &Entity<Editor>,
+    doc: &Doc,
+    column: bool,
+    cx: &mut Context<Workspace>,
+) -> Option<Change> {
+    let key = editor.entity_id();
+    let caret = doc.sels.get(doc.main)?.1;
+    let started = cx.default_global::<BeginSelect>().0.remove(&key);
+    let Some((begin, _)) = started else {
+        cx.default_global::<BeginSelect>()
+            .0
+            .insert(key, (caret, column));
+        return None;
+    };
+    // The stored offset may lie past the end or inside a character after later edits.
+    let mut begin = begin.min(doc.text.len());
+    while !doc.text.is_char_boundary(begin) {
+        begin -= 1;
+    }
+    let sels = if column {
+        rectangle_between(doc, begin, caret)
+    } else {
+        vec![(begin, caret)]
+    };
+    Some(Change {
+        edits: Vec::new(),
+        sels: Some(sels),
+    })
+}
+
+/// A rectangle from `anchor` to `caret` as Zed holds one, a selection per line (the shape
+/// `rectangle` reads back): on each line from the anchor's display column to the caret's, a tab
+/// counting to its next stop; a line too short for a column gets the line's end. The caret's line
+/// comes last, so its selection is the main one.
+fn rectangle_between(doc: &Doc, anchor: usize, caret: usize) -> Vec<(usize, usize)> {
+    let column =
+        |pos: usize| npp_core::run::column(&doc.text[doc.start(doc.line_of(pos))..pos], doc.tab);
+    let at = |line: usize, target: usize| {
+        let (start, end) = (doc.start(line), doc.end(line));
+        doc.text[start..end]
+            .char_indices()
+            .map(|(i, _)| start + i)
+            .chain(std::iter::once(end))
+            .find(|&pos| column(pos) >= target)
+            .unwrap_or(end)
+    };
+    let (from, to) = (column(anchor), column(caret));
+    let (first, last) = (doc.line_of(anchor), doc.line_of(caret));
+    let lines: Vec<usize> = if first <= last {
+        (first..=last).collect()
+    } else {
+        (last..=first).rev().collect()
+    };
+    lines
+        .into_iter()
+        .map(|line| (at(line, from), at(line, to)))
+        .collect()
 }
 
 /// `SCI_REPLACESEL`: `text` over the main selection, the caret after it.

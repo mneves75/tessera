@@ -8,7 +8,7 @@ use gpui::{
     actions,
 };
 use language::LineEnding;
-use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
+use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
     CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent,
@@ -40,6 +40,90 @@ actions!(
 #[action(namespace = tessera, no_json, no_register)]
 pub struct NppCommand {
     pub id: CommandId,
+}
+
+/// A Window menu document, by its position in the active pane: Notepad++'s
+/// `IDM_WINDOW_MRU_FIRST` + `pos` (NppCommands.cpp:4408-4411).
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = tessera, no_json, no_register)]
+pub struct NppWindowDocument {
+    pub pos: usize,
+}
+
+/// What the menu bar shows that changes while Tessera runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MenuState {
+    /// The active pane's documents as the Window menu labels them.
+    pub documents: Vec<String>,
+    /// The active document's position.
+    pub active: Option<usize>,
+    /// Begin/End Select started in the active editor, and whether in column mode.
+    pub begin_select: Option<bool>,
+}
+
+/// The menu state of a workspace window.
+pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
+    let pane = workspace.active_pane().read(cx);
+    let documents: Vec<String> = pane
+        .items()
+        .take(WINDOW_MRU_MAX)
+        .enumerate()
+        .map(|(pos, item)| window_menu_label(pos, &item.tab_content_text(0, cx), item.is_dirty(cx)))
+        .collect();
+    let active = (!documents.is_empty()).then(|| pane.active_item_index());
+    let begin_select = workspace
+        .active_item_as::<Editor>(cx)
+        .and_then(|editor| crate::commands::begin_select_mode(editor.entity_id(), cx));
+    MenuState {
+        documents,
+        active,
+        begin_select,
+    }
+}
+
+/// The state the menu bar was last built from.
+struct ShownMenus(MenuState);
+
+impl gpui::Global for ShownMenus {}
+
+/// Rebuilds the menu bar from the active window once the current update is over, when what it
+/// shows changed. GPUI fixes check marks and labels at `set_menus`
+/// (`Z/gpui_macos/src/platform.rs:346`), so every change of tabs, titles, dirty flags or Begin/End
+/// Select comes through here.
+pub fn refresh(cx: &mut App) {
+    cx.defer(|cx| {
+        let state = cx
+            .active_window()
+            .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+            .and_then(|window| window.read(cx).ok())
+            .map(|multi| menu_state(multi.workspace().read(cx), cx))
+            .unwrap_or_default();
+        if cx
+            .try_global::<ShownMenus>()
+            .is_some_and(|shown| shown.0 == state)
+        {
+            return;
+        }
+        cx.set_menus(app_menus(&state));
+        cx.set_global(ShownMenus(state));
+    });
+}
+
+/// Rebuilds the menus whenever a workspace's tabs, panes or active document change, or its
+/// window becomes active.
+pub fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+    for pane in workspace.panes().to_vec() {
+        cx.observe(&pane, |_, _, cx| refresh(cx)).detach();
+    }
+    cx.subscribe(&cx.entity(), |_, _, event: &workspace::Event, cx| {
+        if let workspace::Event::PaneAdded(pane) = event {
+            cx.observe(pane, |_, _, cx| refresh(cx)).detach();
+        }
+        refresh(cx);
+    })
+    .detach();
+    cx.observe_window_activation(window, |_, _, cx| refresh(cx))
+        .detach();
 }
 
 /// A Notepad++ command Tessera does not perform yet. Nothing handles it, and that is what shows its
@@ -255,31 +339,56 @@ pub fn coverage(id: CommandId) -> Coverage {
 fn tessera_handles(id: CommandId) -> bool {
     crate::commands::handles(id.name)
         || id.name == "IDM_FILE_OPEN"
+        || id.name == "IDM_WINDOW_MRU_FIRST"
         || zed_language(id.name).is_some()
         || conversion(id.name).is_some()
 }
 
-fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
-    entries
-        .iter()
-        .map(|entry| match entry {
-            MenuEntry::Separator => MenuItem::separator(),
-            MenuEntry::Popup(name, items) => {
-                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items)))
-            }
+fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => items.push(MenuItem::separator()),
+            MenuEntry::Popup(name, entries) => items.push(MenuItem::submenu(
+                Menu::new(label(name)).items(menu_items(entries, state)),
+            )),
             // The same test the coverage table counts with, so the two cannot disagree.
             MenuEntry::Item(name, id) if coverage(*id) == Coverage::Missing => {
-                item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
+                items.push(item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true))
             }
             // Every performed command goes through the funnel (CMD-FUNNEL-1); a Zed-performed
             // one keeps its OS action, so Cut, Copy and Paste still reach native text fields.
-            MenuEntry::Item(name, id) => item(
-                label(name),
-                Box::new(NppCommand { id: *id }),
-                zed_action(id.name).and_then(|(_, os_action)| os_action),
-            ),
-        })
-        .collect()
+            // The open documents take the place of the "Recent Window" item
+            // (WindowsDlg.cpp:1339-1416), each choosing its tab by position.
+            MenuEntry::Item(_, id) if id.name == "IDM_WINDOW_MRU_FIRST" => {
+                for (pos, name) in state.documents.iter().enumerate() {
+                    items.push(MenuItem::Action {
+                        name: name.clone().into(),
+                        action: Box::new(NppWindowDocument { pos }),
+                        os_action: None,
+                        checked: state.active == Some(pos),
+                        disabled: false,
+                    });
+                }
+            }
+            MenuEntry::Item(name, id) => {
+                let started = |column| state.begin_select == Some(column);
+                let (checked, disabled) = match id.name {
+                    "IDM_EDIT_BEGINENDSELECT" => (started(false), started(true)),
+                    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => (started(true), started(false)),
+                    _ => (false, false),
+                };
+                items.push(MenuItem::Action {
+                    name: label(name).into(),
+                    action: Box::new(NppCommand { id: *id }),
+                    os_action: zed_action(id.name).and_then(|(_, os_action)| os_action),
+                    checked,
+                    disabled,
+                });
+            }
+        }
+    }
+    items
 }
 
 fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>) -> MenuItem {
@@ -292,7 +401,7 @@ fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>
     }
 }
 
-pub fn app_menus() -> Vec<Menu> {
+pub fn app_menus(state: &MenuState) -> Vec<Menu> {
     let mut menus = vec![Menu::new("Tessera").items([
         item("About Tessera", Box::new(About), None),
         MenuItem::separator(),
@@ -306,7 +415,7 @@ pub fn app_menus() -> Vec<Menu> {
     ])];
     for entry in MAIN_MENU {
         if let MenuEntry::Popup(name, items) = entry {
-            let mut items = menu_items(items);
+            let mut items = menu_items(items, state);
             if *name == "Plugins" {
                 items.push(MenuItem::separator());
                 items.push(MenuItem::submenu(Menu::new("AI").items([item(
@@ -335,6 +444,9 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    workspace.register_action(|workspace, action: &NppWindowDocument, window, cx| {
+        activate_document(workspace, action.pos, window, cx);
+    });
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
         theme_settings::increase_buffer_font_size(cx);
     });
@@ -397,6 +509,21 @@ pub(crate) fn save_all(
         .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }
 
+/// `Notepad_plus::activateDoc` (Notepad_plus.cpp:4424-4439): the active pane's tab at `pos`, when
+/// there is one.
+fn activate_document(
+    workspace: &mut Workspace,
+    pos: usize,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    workspace.active_pane().update(cx, |pane, cx| {
+        if pos < pane.items_len() {
+            pane.activate_item(pos, true, true, window, cx);
+        }
+    });
+}
+
 fn run(
     workspace: &mut Workspace,
     id: CommandId,
@@ -410,6 +537,10 @@ fn run(
         return;
     }
     if crate::commands::run(id.name, workspace, window, cx) {
+        return;
+    }
+    if id.name == "IDM_WINDOW_MRU_FIRST" {
+        activate_document(workspace, 0, window, cx);
         return;
     }
     if id.name == "IDM_FILE_OPEN" {
@@ -551,7 +682,7 @@ mod tests {
             }
         }
         let mut names = Vec::new();
-        for menu in app_menus() {
+        for menu in app_menus(&MenuState::default()) {
             walk(&menu.items, &mut names);
         }
         let count = |kind| {
@@ -562,9 +693,10 @@ mod tests {
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
         assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing));
+        // Window's "Recent Window" item becomes the open documents, none in an empty state.
         assert_eq!(
             named("tessera::NppCommand"),
-            count(Coverage::Tessera) + count(Coverage::Zed)
+            count(Coverage::Tessera) + count(Coverage::Zed) - 1
         );
     }
 
@@ -586,9 +718,6 @@ mod tests {
     fn missing_reason(name: &str) -> Option<String> {
         // The M5 rows, by the ticket of docs/specs/m5-commands/plan.md that takes them.
         const M5: &[(&str, &str)] = &[
-            ("IDM_EDIT_BEGINENDSELECT", "M5 ticket 6"),
-            ("IDM_EDIT_COLUMNMODETIP", "M5 ticket 6"),
-            ("IDM_WINDOW_MRU_FIRST", "M5 ticket 6"),
             ("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", "M5 ticket 7 (trust)"),
             ("IDM_MACRO_", "M5 ticket 8 (macros)"),
             ("IDM_EXECUTE", "M5 ticket 9 (Run dialog)"),
@@ -885,6 +1014,153 @@ mod tests {
         cx.simulate_keystrokes("cmd-z");
         assert_ne!(query(cx), "abcabc", "cmd-z undid in the query");
         assert_eq!(document(cx), "doc");
+    }
+
+    /// The Window menu lists the active pane's documents, the active one checked and a dirty one
+    /// starred, and choosing one activates its tab (WindowsDlg.cpp:1339-1416, Notepad_plus.cpp:4424).
+    #[gpui::test]
+    async fn window_menu_lists_open_tabs(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, first) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        first.update_in(cx, |editor, window, cx| editor.set_text("one", window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            Editor::new_file(workspace, &NewFile, window, cx)
+        });
+        cx.run_until_parked();
+        let state = workspace.read_with(cx, menu_state);
+        assert_eq!(state.documents.len(), 2);
+        assert!(state.documents[0].starts_with("1: ") && state.documents[0].ends_with('*'));
+        assert!(state.documents[1].starts_with("2: ") && !state.documents[1].ends_with('*'));
+        assert_eq!(state.active, Some(1));
+        let menus = app_menus(&state);
+        let window_menu = menus
+            .iter()
+            .find(|menu| menu.name.as_ref() == "Window")
+            .expect("a Window menu");
+        let shown: Vec<(String, bool)> = window_menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action {
+                    name,
+                    action,
+                    checked,
+                    ..
+                } if action.name() == "tessera::NppWindowDocument" => {
+                    Some((name.to_string(), *checked))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (state.documents[0].clone(), false),
+                (state.documents[1].clone(), true)
+            ]
+        );
+        cx.update(|window, cx| window.dispatch_action(Box::new(NppWindowDocument { pos: 0 }), cx));
+        cx.run_until_parked();
+        let active = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_pane().read(cx).active_item_index()
+        });
+        assert_eq!(active, 0);
+    }
+
+    /// Begin/End Select (ScintillaEditView.cpp:3025-3039): the first press stores the caret, the
+    /// second selects to it; in column mode as a rectangle Sort Lines reads back, across a tab. While
+    /// started, its item is checked and the sibling disabled (NppCommands.cpp:929-932).
+    #[gpui::test]
+    async fn begin_end_select_selects_a_stream_or_a_rectangle(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        let (window, workspace, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let command = |name: &str| {
+            npp_core::menu::commands()
+                .into_iter()
+                .map(|(_, _, id)| id)
+                .find(|id| id.name == name)
+                .expect("in the menu")
+        };
+        let caret = |at: usize, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(at)..MultiBufferOffset(at)])
+                });
+            });
+        };
+        let send = |name: &str, cx: &mut gpui::VisualTestContext| {
+            let id = command(name);
+            cx.update(|window, cx| window.dispatch_action(Box::new(NppCommand { id }), cx));
+            cx.run_until_parked();
+        };
+        let selections = |cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                editor
+                    .selections
+                    .all::<MultiBufferOffset>(&snapshot)
+                    .into_iter()
+                    .map(|s| (s.start.0, s.end.0))
+                    .collect::<Vec<_>>()
+            })
+        };
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("\tb\n    a", window, cx)
+        });
+        caret(0, cx);
+        send("IDM_EDIT_BEGINENDSELECT", cx);
+        let state = workspace.read_with(cx, menu_state);
+        assert_eq!(state.begin_select, Some(false));
+        let edit_menu = app_menus(&state)
+            .into_iter()
+            .find(|menu| menu.name.as_ref() == "Edit")
+            .expect("an Edit menu");
+        let flags = |name: &str| {
+            edit_menu.items.iter().find_map(|item| match item {
+                MenuItem::Action {
+                    name: label,
+                    checked,
+                    disabled,
+                    ..
+                } if label.as_ref() == name => Some((*checked, *disabled)),
+                _ => None,
+            })
+        };
+        assert_eq!(flags("Begin/End Select"), Some((true, false)));
+        assert_eq!(
+            flags("Begin/End Select in Column Mode"),
+            Some((false, true))
+        );
+        caret(4, cx);
+        send("IDM_EDIT_BEGINENDSELECT", cx);
+        assert_eq!(selections(cx), [(0, 4)]);
+        let state = workspace.read_with(cx, menu_state);
+        assert_eq!(state.begin_select, None);
+        // Column mode, from after the tab (display column 4) to after "a" (column 5).
+        caret(1, cx);
+        send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
+        caret(8, cx);
+        send("IDM_EDIT_BEGINENDSELECT_COLUMNMODE", cx);
+        assert_eq!(selections(cx), [(1, 2), (7, 8)]);
+        send("IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING", cx);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "    a\n\tb");
+    }
+
+    /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).
+    #[gpui::test]
+    async fn column_mode_shows_its_tip(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = npp_core::menu::commands()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .find(|id| id.name == "IDM_EDIT_COLUMNMODETIP")
+            .expect("in the menu");
+        cx.update(|window, cx| window.dispatch_action(Box::new(NppCommand { id }), cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the tip is shown");
     }
 
     #[test]

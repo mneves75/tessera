@@ -33,6 +33,29 @@ items stay disabled. Tests `zed_commands_go_through_the_funnel`,
 `missing_commands_carry_an_action_nothing_handles`. Trust and recording (steps 1 and 3) come
 with tickets 7 and 8.
 
+**Menu rebuild.** GPUI fixes labels and check marks at `set_menus`
+(`Z/gpui_macos/src/platform.rs:346`), so `menus::refresh` rebuilds the bar from a `MenuState`
+(the active pane's documents, the active one, Begin/End Select's state) after any tab, pane,
+title, dirty-flag or window-activation change, and only when that state changed. The Window menu
+lists the active pane's documents where the "Recent Window" item stands, at most 40
+(`WindowsMenu::initPopupMenu`, `WindowsDlg.cpp:1339-1416`), labelled `npp_core::menu::window_menu_label`;
+the active one is checked, and choosing one sends `NppWindowDocument { pos }`, which activates
+that tab (`activateDoc`, `Notepad_plus.cpp:4424-4439`). While Begin/End Select is started, its
+item is checked and the sibling disabled (`NppCommands.cpp:929-932`). AppKit treats a menu named
+Window as its `windowsMenu` (`Z/gpui_macos/src/platform.rs:296-298`) and may add its own window
+items beside the list; that was not checked live. Tests `window_menu_lists_open_tabs`,
+`begin_end_select_selects_a_stream_or_a_rectangle`.
+
+**Begin/End Select** (`ScintillaEditView::beginOrEndSelect`, `ScintillaEditView.cpp:3025-3039`):
+the first press stores the caret offset, the second selects from it to the caret, as a stream or,
+in column mode, a rectangle of one selection per line between the two display columns, the shape
+Sort Lines reads (EDIT-SORT-1). Notepad++ keeps one start per view; Tessera keeps one per editor,
+so changing tabs never ends a selection begun elsewhere (deviation). **Column Mode...**
+(`NppCommands.cpp:1917-1931`) shows Notepad++'s tip with Tessera's two ways: ⇧⌘-drag or ⌥⇧-click
+(`Z/editor/src/editor.rs:4219-4233`), and Begin/End Select in Column Mode. Notepad++'s
+Alt+Shift+arrows has no Tessera key, since ⌥⇧ arrows stay macOS's (deviation). Test
+`column_mode_shows_its_tip`.
+
 Plugin ranges (`ID_PLUGINS_CMD`, the dynamic range) have no performer (no Windows plugins,
 [00-overview.md](00-overview.md)); their ids stay valid in `shortcuts.xml`.
 

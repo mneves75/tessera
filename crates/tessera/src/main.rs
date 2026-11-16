@@ -182,6 +182,7 @@ fn main() -> anyhow::Result<()> {
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
             menus::register(workspace);
+            menus::watch(workspace, window, cx);
             workspace.register_action(|_, _: &menus::About, window, cx| {
                 let detail = format!(
                     "Version {}\nA Notepad++-compatible editor built on Zed's editor. GPL-3.0-or-later.",
@@ -211,7 +212,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         cx.on_action(menus::perform_without_a_window);
         keymap::load(cx);
-        cx.set_menus(menus::app_menus());
+        menus::refresh(cx);
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
         let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
