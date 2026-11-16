@@ -2261,6 +2261,17 @@ mod tests {
         kept(cx);
         in_use(fs.trash(&path, Default::default()).await.map(|_| ()));
         kept(cx);
+        in_use(
+            fs.rename(&dir, &dir.with_extension("moved"), move_over)
+                .await,
+        );
+        kept(cx);
+        in_use(fs.trash(&dir, tree).await.map(|_| ()));
+        kept(cx);
+        // Zed's `create_dir` is `create_dir_all` (`fs/src/fs.rs:741-743`): on the folder already
+        // there it changes nothing.
+        fs.create_dir(&dir).await.expect("an existing folder");
+        kept(cx);
 
         // Files no document has open still behave as in Zed.
         let content: &[u8] = b"made";

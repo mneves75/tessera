@@ -386,19 +386,15 @@ impl Fs for TesseraFs {
         self.read_bytes(path, ReadDoor::Load).await
     }
 
+    /// `create_dir_all` (`fs/src/fs.rs:741-743`): it fails on a file and changes nothing on a
+    /// folder already there, so it never touches a document's file.
     async fn create_dir(&self, path: &Path) -> Result<()> {
-        let folder = path.to_path_buf();
-        self.unless_open(vec![folder.clone()], move |fs| async move {
-            fs.create_dir(&folder).await
-        })
-        .await
+        self.inner.create_dir(path).await
     }
+    /// Fails on anything at the path (`fs/src/fs.rs:745-769`); a link made where an open
+    /// document's file was deleted is refused at that document's save by its read binding.
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
-        let link = path.to_path_buf();
-        self.unless_open(vec![link.clone()], move |fs| async move {
-            fs.create_symlink(&link, target).await
-        })
-        .await
+        self.inner.create_symlink(path, target).await
     }
     /// Zed's meaning (`fs/src/fs.rs:771-784`): `overwrite` empties the file, otherwise an existing
     /// file is kept (`ignore_if_exists`) or is an error. The empty file goes through the door, so
@@ -560,6 +556,9 @@ impl Fs for TesseraFs {
     fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
         self.inner.original_path_for_trash_id(trash_id)
     }
+    /// Fails on anything at the path (`RestoreCollision`, Zed's trash-rs 41c6c80
+    /// `src/macos/mod.rs:310-318`); put where an open document's file was deleted, the read
+    /// binding refuses to save over it.
     async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
         self.inner.restore(trash_id).await
     }
