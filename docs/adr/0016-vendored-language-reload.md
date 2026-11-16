@@ -10,8 +10,8 @@ applies that diff when the buffer has not changed since the diff began (`:1740`,
 `this.version() == diff.base_version`). Text typed after the reload started but before the diff
 began is part of the diff's base, so the diff deletes it and `did_reload` (`:1777`) marks the buffer
 clean: typed text is lost without a question. Every Zed caller of `reload` and
-`reload_with_encoding` shares the path: `BufferStore::reload_buffers` (`buffer_store.rs:821`, which
-serves `ReloadNeeded`, the plan's finding 4), the encoding selector (`encoding_selector.rs:299`),
+`reload_with_encoding` shares the path: `BufferStore::reload_buffers` (`buffer_store.rs:821`; the plan's
+finding 4 lists the paths that reach it, `ReloadNeeded` among them), the encoding selector (`encoding_selector.rs:299`),
 the project panel (`project_panel.rs:2721`) and the git panel (`git_panel.rs:3331`).
 
 ## Decision
