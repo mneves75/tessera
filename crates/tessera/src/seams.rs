@@ -745,7 +745,11 @@ async fn reload_in_flight_keeps_typed_edit(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(abandoned.is_err(), "{name}: the reload is abandoned");
         buffer.read_with(cx, |buffer, _| {
-            assert_eq!(buffer.text(), "typed disk one\n", "{name}: the typed text stays");
+            assert_eq!(
+                buffer.text(),
+                "typed disk one\n",
+                "{name}: the typed text stays"
+            );
             assert!(buffer.is_dirty(), "{name}: unsaved");
         });
     }
