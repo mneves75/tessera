@@ -393,4 +393,14 @@ int tl_set_level(TesseraLexilla *handle, Sci_Position line, int level) noexcept 
 	return Guard([&] { handle->doc.SetLevel(line, level); });
 }
 
+// Styles from start, as a lexer writes them; the end-styled mark is put back.
+int tl_set_styles(TesseraLexilla *handle, Sci_Position start, Sci_Position length, const unsigned char *styles) noexcept {
+	return Guard([&] {
+		const Sci_Position mark = handle->doc.EndStyled();
+		handle->doc.StartStyling(start);
+		handle->doc.SetStyles(length, reinterpret_cast<const char *>(styles));
+		handle->doc.StartStyling(mark);
+	});
+}
+
 }

@@ -2,11 +2,15 @@
 //! `lexilla/test/examples`), checked the way upstream's `lexilla/test/TestLexers.cxx` checks it:
 //! every example is lexed and folded whole, line by line, and with CR LF line ends, and must give
 //! the `.styled` and `.folded` files next to it byte for byte. Function names follow
-//! TestLexers.cxx; the only parts left out print diagnostics or write `.new` files.
+//! TestLexers.cxx; the only parts left out print diagnostics or write `.new` files. Tessera adds
+//! one pass, `test_edit_round_trip`.
+
+mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use common::{Rng, token_soup};
 use lexilla::Document;
 
 // TestLexers.cxx:34-60
@@ -743,6 +747,18 @@ fn test_file(path: &Path, properties: &PropertyMap, failures: &mut Failures) -> 
         );
     }
 
+    if success && !disable_per_line {
+        success = test_edit_round_trip(
+            path,
+            &text,
+            &language,
+            properties,
+            &styled_text,
+            &folded_text,
+            failures,
+        );
+    }
+
     if success {
         test_crlf(
             path,
@@ -754,6 +770,85 @@ fn test_file(path: &Path, properties: &PropertyMap, failures: &mut Failures) -> 
         );
     }
     Some(language)
+}
+
+/// Edits that undo themselves, each restyled as Scintilla restyles after an edit (from the
+/// end-styled mark's line, Document.cxx:1446-1449, 2652-2659): after each pair the document holds
+/// the example again and must give the `.styled` and `.folded` files. The expected values come
+/// from upstream's corpus, not from this crate, so a style, line state, level or line start
+/// that an edit leaves stale shows here. Sound only for files whose per-line restart is exact,
+/// which the per-line pass checks first.
+///
+/// The last line's fold level is left out. No character of the text is on it (it is empty, or
+/// past the last line end a restyle relexes), so a restyle does not rewrite it and it keeps
+/// what the intermediate lex wrote, moved as Scintilla moves per-line data (PerLine.cxx:217-246);
+/// some folders also read it and keep its upper bits (LexPerl.cxx:1950-1951,
+/// LexBaan.cxx:994-995). Scintilla shows the same. Every byte's style is compared.
+fn test_edit_round_trip(
+    path: &Path,
+    text: &[u8],
+    language: &str,
+    properties: &PropertyMap,
+    styled_text: &[u8],
+    folded_text: &[u8],
+    failures: &mut Failures,
+) -> bool {
+    let mut doc = Document::new(language, text).expect("lexer");
+    if !set_properties(&mut doc, language, properties, path, failures) {
+        return false;
+    }
+    doc.colourise(0..doc.len()).expect("colourise");
+    let seed = path
+        .file_name()
+        .expect("file name")
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xCBF2_9CE4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        });
+    let mut rng = Rng::new(seed);
+    for round in 0..12 {
+        let start = rng.below(doc.len() + 1);
+        let end = (start + rng.below(24)).min(doc.len());
+        let removed = doc.text()[start..end].to_vec();
+        // Line ends of every kind, tokens that open lexer states, and raw bytes.
+        let insertion: Vec<u8> = match round % 3 {
+            0 => b"\r\n\r\n\n\r"[rng.below(4)..].to_vec(),
+            1 => {
+                let count = 1 + rng.below(3);
+                token_soup(&mut rng, count).into_bytes()
+            }
+            _ => (0..rng.below(8))
+                .map(|_| rng.next().to_le_bytes()[0])
+                .collect(),
+        };
+        doc.edit(start..end, &insertion).expect("edit");
+        doc.style_to(doc.len()).expect("restyle");
+        doc.edit(start..start + insertion.len(), &removed)
+            .expect("inverse edit");
+        doc.style_to(doc.len()).expect("restyle");
+        assert_eq!(doc.text(), text);
+        let item = format!("styles after edit {round} ({start}..{end}, {insertion:?})");
+        let folds = format!("folds after edit {round} ({start}..{end}, {insertion:?})");
+        let but_last_line = |folded: &[u8]| {
+            let cut = folded
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |at| at + 1);
+            folded[..cut].to_vec()
+        };
+        if !failures.check_same(styled_text, &marked_document(&doc), &item, path)
+            || !failures.check_same(
+                &but_last_line(folded_text),
+                &but_last_line(&folded_document(&doc)),
+                &folds,
+                path,
+            )
+        {
+            return false;
+        }
+    }
+    true
 }
 
 // TestLexers.cxx:929-971

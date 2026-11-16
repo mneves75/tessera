@@ -78,6 +78,13 @@ unsafe extern "C" {
     fn tl_set_line_state(handle: *mut Handle, line: SciPosition, state: c_int) -> c_int;
     #[cfg(test)]
     fn tl_set_level(handle: *mut Handle, line: SciPosition, level: c_int) -> c_int;
+    #[cfg(test)]
+    fn tl_set_styles(
+        handle: *mut Handle,
+        start: SciPosition,
+        len: SciPosition,
+        styles: *const u8,
+    ) -> c_int;
     fn tl_styles(
         handle: *const Handle,
         start: SciPosition,
@@ -556,6 +563,15 @@ impl Document {
         Ok(state)
     }
 
+    /// Styles from `start`, as a lexer writes them; the end-styled mark stays where it was.
+    #[cfg(test)]
+    fn set_styles(&mut self, start: usize, styles: &[u8]) {
+        // SAFETY: the handle is live; `styles` holds `styles.len()` bytes; the document drops
+        // writes past the text.
+        check(unsafe { tl_set_styles(self.raw(), sci(start), sci(styles.len()), styles.as_ptr()) })
+            .expect("styles");
+    }
+
     /// `IDocument::SetLineState` and `SetLevel` as a lexer calls them, for tests of how edits
     /// move per-line data.
     #[cfg(test)]
@@ -705,5 +721,85 @@ mod tests {
         doc.edit(0..2, b"").expect("edit");
         assert_eq!(levels(&doc), vec![BASE; doc.line_count()]);
         assert_eq!(states(&doc), vec![0; doc.line_count()]);
+    }
+
+    /// The two rounds of `incremental_equals_full_relex_cpp_and_html` where LexHTML's restart
+    /// differs from a restart without edits (seed 0x2545f4914f6cdd1d, rounds 25 and 51; inputs in
+    /// tests/fixtures). A fresh document given the edited document's styles, line states and
+    /// levels restyles exactly as it does, so no lexer-object state is involved; the one
+    /// difference before the restart is the line state of the line before it, whose text the edit
+    /// left alone: LexHTML writes a line's state after looking past its end (LexHTML.cxx:1465),
+    /// so that state depends on the edited line, and Scintilla keeps it as stale.
+    #[test]
+    fn hypertext_restart_differences_come_from_the_line_before() {
+        let set_up = |doc: &mut Document| {
+            doc.set_keywords(0, "html head body script style div p a b")
+                .expect("keywords");
+            doc.set_keywords(1, "var function return if else")
+                .expect("keywords");
+            doc.set_keywords(4, "echo if else function class")
+                .expect("keywords");
+            doc.set_property("fold", "1").expect("property");
+            doc.set_property("fold.html", "1").expect("property");
+        };
+        let lexed = |text: &[u8]| {
+            let mut doc = Document::new("hypertext", text).expect("lexer");
+            set_up(&mut doc);
+            doc.colourise(0..doc.len()).expect("lex");
+            doc
+        };
+        for round in [25, 51] {
+            let base = format!(
+                "{}/tests/fixtures/hypertext-restart-{round}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let read = |ext: &str| std::fs::read(format!("{base}.{ext}")).expect("fixture");
+            let range: Vec<usize> = String::from_utf8(read("range"))
+                .expect("ASCII")
+                .split_whitespace()
+                .map(|n| n.parse().expect("number"))
+                .collect();
+            let mut doc = lexed(&read("before"));
+            doc.edit(range[0]..range[1], &read("insert")).expect("edit");
+            let restart_line = doc.line_of(doc.end_styled()).expect("line");
+            let restart = doc.line_start(restart_line).expect("line start");
+            let styles = doc.styles(0..doc.len()).expect("styles");
+            let lines = doc.line_count();
+            let states: Vec<i32> = (0..lines)
+                .map(|l| doc.line_state(l).expect("state"))
+                .collect();
+            let levels: Vec<i32> = (0..lines)
+                .map(|l| doc.fold_level(l).expect("level"))
+                .collect();
+            doc.style_to(doc.len()).expect("restyle");
+            let incremental = doc.styles(0..doc.len()).expect("styles");
+
+            let mut seeded = Document::new("hypertext", doc.text()).expect("lexer");
+            set_up(&mut seeded);
+            seeded.set_styles(0, &styles);
+            for line in 0..lines {
+                seeded.set_line_data(line, Some(states[line]), Some(levels[line]));
+            }
+            seeded.colourise(restart..seeded.len()).expect("restart");
+            assert_eq!(seeded.styles(0..seeded.len()).expect("styles"), incremental);
+
+            let mut whole = lexed(doc.text());
+            let whole_states: Vec<i32> = (0..lines)
+                .map(|l| whole.line_state(l).expect("state"))
+                .collect();
+            let stale: Vec<usize> = (0..restart_line)
+                .filter(|&l| states[l] != whole_states[l])
+                .collect();
+            assert_eq!(stale, [restart_line - 1], "round {round}");
+            assert!(range[0] >= doc.line_start(restart_line).expect("start"));
+            assert_eq!(
+                styles[..restart],
+                whole.styles(0..restart).expect("styles")[..]
+            );
+            let whole_styles = whole.styles(0..whole.len()).expect("styles");
+            whole.colourise(restart..whole.len()).expect("restart");
+            assert_eq!(whole.styles(0..whole.len()).expect("styles"), whole_styles);
+            assert_ne!(incremental, whole_styles, "round {round} still differs");
+        }
     }
 }
