@@ -141,7 +141,7 @@ fn view_edits_encode_to_view_bytes() {
         state ^= state << 17;
         state
     };
-    const TEXT: &[&str] = &["a", "b", "é", "\u{1F600}", "\n", "\n", "\n"];
+    const TEXT: &[&str] = &["a", "b", "é", "\u{1F600}", "\u{FFFE}", "\n", "\n", "\n"];
     const WITH: &[&str] = &["", "x", "\r", "\n", "\r\n", "\n\r", "é", "\r\r", "a\nb"];
     const EOLS: [Eol; 3] = [Eol::Windows, Eol::Mac, Eol::Unix];
     for round in 0..100_000 {

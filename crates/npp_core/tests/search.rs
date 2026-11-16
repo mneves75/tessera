@@ -4,7 +4,8 @@
 use std::ops::Range;
 use std::path::Path;
 
-use npp_core::search::{Direction, Mode, Options, Searcher, Status, convert_extended};
+use npp_core::doc::{Eol, Format, UniMode, encode, view};
+use npp_core::search::{Direction, Error, Mode, Options, Searcher, Status, convert_extended};
 use serde_json::Value;
 
 /// The fixtures the M3 tickets deliver; a missing or extra one fails the replay.
@@ -339,6 +340,8 @@ fn random_searches_never_panic() {
         " ",
         "ß",
         "_",
+        "\u{FFFE}",
+        "\u{FDD0}",
     ];
     const QUERY: &[&str] = &[
         "a",
@@ -393,6 +396,13 @@ fn random_searches_never_panic() {
         if let Ok(Some(found)) = searcher.find_next(&query, &options, selection.clone()) {
             assert!(found.selection.start <= found.selection.end, "{context}");
             assert!(found.selection.end <= text.len(), "{context}");
+            let current = searcher.text();
+            assert!(
+                current.is_char_boundary(found.selection.start)
+                    && current.is_char_boundary(found.selection.end),
+                "{context}: selection {:?} splits a character",
+                found.selection
+            );
             assert!(found.target.start <= found.target.end, "{context}");
         }
         let _ = searcher.count(&query, &options, selection.clone());
@@ -405,5 +415,101 @@ fn random_searches_never_panic() {
                 at = range.end;
             }
         }
+    }
+}
+
+#[test]
+fn replace_all_stopped_keeps_its_replacements() {
+    // One cheap match, then Boost's complexity limit on the run of a's: searchInTarget reports
+    // it as FIND_INVALID_REGULAR_EXPRESSION (−2) and processRange stops, keeping the replacement.
+    let text = format!("c{}", "a".repeat(40));
+    let options = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let mut searcher = Searcher::new(&text);
+    let done = searcher
+        .replace_all("c|(a+)+b", "x", &options, 0..0)
+        .expect("one replacement before the failure");
+    assert_eq!(done.count, 1);
+    assert_eq!(done.edits, vec![(0..1, "x".to_owned())]);
+    assert!(
+        matches!(done.stopped, Some(Error::InvalidRegex(_))),
+        "{:?}",
+        done.stopped
+    );
+    assert_eq!(searcher.text(), format!("x{}", "a".repeat(40)));
+    // A failure before any replacement is an error.
+    let mut searcher = Searcher::new(&text[1..]);
+    assert!(
+        searcher
+            .replace_all("c|(a+)+b", "x", &options, 0..0)
+            .is_err()
+    );
+}
+
+#[test]
+fn replace_all_edits_apply_to_the_lf_text() {
+    let lf = "ab\ncd\n\nefa\nb";
+    let format = Format {
+        mode: UniMode::Utf8NoBom,
+        code_page: None,
+        eol: Some(Eol::Windows),
+        exceptions: vec![(5, Eol::Unix), (6, Eol::Mac)],
+    };
+    let regex = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let extended = Options {
+        mode: Mode::Extended,
+        wrap: true,
+        ..Options::default()
+    };
+    let cases: &[(&str, &str, &Options)] = &[
+        ("\\r", "", &regex),
+        ("\\n", "\\r", &regex),
+        ("$", ";", &regex),
+        ("^", "> ", &regex),
+        ("^|a", "#", &regex),
+        ("\\R", "\\n", &regex),
+        ("\\r\\n", "\\n", &extended),
+        ("\\n", "\\r\\n", &extended),
+    ];
+    for &(query, with, options) in cases {
+        let view = view(lf, &format).expect("valid");
+        let mut searcher = Searcher::new(view.text());
+        let done = searcher
+            .replace_all(query, with, options, 0..0)
+            .unwrap_or_else(|error| panic!("{query:?}: {error}"));
+        assert!(done.stopped.is_none(), "{query:?}");
+        assert!(done.count > 0, "{query:?} replaced nothing");
+        let edits: Vec<(Range<usize>, &str)> = done
+            .edits
+            .iter()
+            .map(|(range, with)| (range.clone(), with.as_str()))
+            .collect();
+        let applied = view
+            .apply(&edits)
+            .unwrap_or_else(|error| panic!("{query:?}: {error}"));
+        let mut new_lf = String::new();
+        let mut at = 0;
+        for (range, with) in &applied.edits {
+            new_lf.push_str(&lf[at..range.start]);
+            new_lf.push_str(with);
+            at = range.end;
+        }
+        new_lf.push_str(&lf[at..]);
+        let saved = encode(
+            &new_lf,
+            &Format {
+                exceptions: applied.exceptions.clone(),
+                ..format.clone()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{query:?}: {error}"));
+        assert_eq!(saved, searcher.text().as_bytes(), "{query:?} -> {with:?}");
     }
 }

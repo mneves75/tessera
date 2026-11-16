@@ -97,6 +97,9 @@ pub struct ReplaceAll {
     /// With In selection and at least one replacement, the selection Notepad++ sets: from the
     /// range start to its end moved by the change in length (`:3445-3451`).
     pub selection: Option<Range<usize>>,
+    /// The failure that stopped Replace All after `count` replacements, which stay made, as in
+    /// Notepad++ (`processRange` returns −2 mid-loop and keeps the edits before it).
+    pub stopped: Option<Error>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,8 +264,14 @@ impl Searcher {
                 let before = view.move_outside_char(position - 1, -1, true);
                 view.move_outside_char(before + 1, 1, true) as usize
             };
+            // Scintilla's UTF8Classify calls noncharacters (U+FFFE, U+FDD0...) invalid, so an
+            // edge can fall inside one; Tessera's text is a str, so the selection takes in the
+            // whole character (an exception, portability ledger).
+            let text = self.text();
+            let start = text.floor_char_boundary(snap(target.start));
+            let end = text.ceil_char_boundary(snap(target.end));
             Found {
-                selection: snap(target.start)..snap(target.end),
+                selection: start..end,
                 target,
                 status,
             }
@@ -281,7 +290,10 @@ impl Searcher {
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(0);
         };
-        self.process_range(&query, options, range, |_, _| Ok(0))
+        match self.process_range(&query, options, range, |_, _| Ok(0)) {
+            (count, None) => Ok(count),
+            (_, Some(error)) => Err(error),
+        }
     }
 
     /// Replace All (`processAll(ProcessReplaceAll)` and `processRange`, `:3341-3462`,
@@ -290,6 +302,8 @@ impl Searcher {
     /// applied here before the next search, as Scintilla does, so lookbehinds see replaced text
     /// and the wrapper's continuation rule hears each edit. A replacement ends at its first NUL
     /// (`SCI_REPLACETARGET` and `SCI_REPLACETARGETRE` get length −1, `ScintillaEditView.cpp:2944-2969`).
+    ///
+    /// `Err` means nothing was replaced; a failure after some replacements is `stopped`.
     pub fn replace_all(
         &mut self,
         query: &str,
@@ -304,6 +318,7 @@ impl Searcher {
                 count: 0,
                 edits: Vec::new(),
                 selection: None,
+                stopped: None,
             });
         };
         let mut units: Vec<u16> = replacement.encode_utf16().collect();
@@ -319,25 +334,31 @@ impl Searcher {
         let regex = options.mode == Mode::Regex;
         let mut edits = Vec::new();
         let mut shift: isize = 0;
-        let count = self.process_range(&query, options, range.clone(), |searcher, found| {
-            let text = if regex {
-                searcher.doc.format_all(&replacement)?
-            } else {
-                replacement.clone()
-            };
-            searcher
-                .doc
-                .replace(found.clone(), &text, EditSource::User)
-                .map_err(|error| match error {
-                    npp_regex::Error::OutOfBounds => Error::SplitsCharacter(found.clone()),
-                    other => other.into(),
-                })?;
-            let start = (found.start as isize - shift) as usize;
-            edits.push((start..start + found.len(), text.clone()));
-            let delta = text.len() as isize - found.len() as isize;
-            shift += delta;
-            Ok(delta)
-        })?;
+        let (count, stopped) =
+            self.process_range(&query, options, range.clone(), |searcher, found| {
+                let text = if regex {
+                    searcher.doc.format_all(&replacement)?
+                } else {
+                    replacement.clone()
+                };
+                searcher
+                    .doc
+                    .replace(found.clone(), &text, EditSource::User)
+                    .map_err(|error| match error {
+                        npp_regex::Error::OutOfBounds => Error::SplitsCharacter(found.clone()),
+                        other => other.into(),
+                    })?;
+                let start = (found.start as isize - shift) as usize;
+                edits.push((start..start + found.len(), text.clone()));
+                let delta = text.len() as isize - found.len() as isize;
+                shift += delta;
+                Ok(delta)
+            });
+        if count == 0
+            && let Some(error) = stopped
+        {
+            return Err(error);
+        }
         let selection = (options.in_selection && count > 0).then(|| {
             let end = range.end as isize + self.text().len() as isize - old_len as isize;
             range.start..end as usize
@@ -346,6 +367,7 @@ impl Searcher {
             count,
             edits,
             selection,
+            stopped,
         })
     }
 
@@ -377,19 +399,27 @@ impl Searcher {
         options: &Options,
         range: Range<usize>,
         mut process: impl FnMut(&mut Self, Range<usize>) -> Result<isize, Error>,
-    ) -> Result<usize, Error> {
+    ) -> (usize, Option<Error>) {
         let flags = flags(options, Operation::All);
         let (mut start, mut end) = (range.start as isize, range.end as isize);
         let mut processed = 0;
         if start == end {
-            return Ok(0);
+            return (0, None);
         }
-        while let Some(found) = self.search_in_target(query, start, end, options, flags)? {
+        loop {
+            let found = match self.search_in_target(query, start, end, options, flags) {
+                Ok(Some(found)) => found,
+                Ok(None) => break,
+                Err(error) => return (processed, Some(error)),
+            };
             let found_end = found.end as isize;
             if found_end > end {
                 break;
             }
-            let delta = process(self, found)?;
+            let delta = match process(self, found) {
+                Ok(delta) => delta,
+                Err(error) => return (processed, Some(error)),
+            };
             processed += 1;
             if found_end == end {
                 break;
@@ -397,7 +427,7 @@ impl Searcher {
             start = found_end + delta;
             end += delta;
         }
-        Ok(processed)
+        (processed, None)
     }
 
     fn view(&self) -> Find<'_> {
