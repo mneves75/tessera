@@ -8630,6 +8630,8 @@ dependencies = [
  "libc",
  "tempfile",
  "thiserror 2.0.17",
+ "unicase",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -18,7 +18,7 @@ or raw. Four fix rounds on that inference failed review (Codex m1c-m1f).
 
 Vendor `crates/project` and add one hook to `save_local_buffer`: a gpui `Global`,
 `BufferWriter`, which, when set, is called in place of `worktree.write_file` with the buffer entity,
-the worktree, the relative path and whether the save is a Save As. Tessera's writer reads the
+the worktree, the relative path and whether the save is a Save As. Its result includes the file and an opaque guard Zed keeps through adoption. Tessera's writer reads the
 buffer's snapshot and format in the same synchronous turn as Zed's `version`, encodes with
 `npp_core::doc::encode`, writes through the one door shared with `Fs` (`safe_save`), and then repeats
 `write_file`'s tail (`worktree.rs:1885-1917`) to return the `File`. Unset, upstream's call stands.
@@ -41,3 +41,65 @@ It is a `Global`, not a static, because tests share a process.
   identity left by the time it arrives.
 - **Vendoring `worktree` and passing an id through `write_file`.** The same patch size in a crate
   with more dependents, and `project` still decides which buffer is saved.
+
+## Raw-mutation boundary (owner decision, 2026-11-16; m1i)
+
+Zed's raw `Fs` mutations are confined to the resolved Tessera data folder (the
+`TESSERA_DATA_DIR` override or `~/Library/Application Support/Tessera/zed`, set in
+`main.rs` before any Zed paths initialize) and `std::env::temp_dir()`. A user-file
+mutation is refused even when no document has it open. The error names its path:
+“Tessera doesn't let Zed change user files”. Resolving existing ancestors prevents
+an internal symlink or `..` from granting access to a user folder. Within the two
+internal roots, open-document and pending-load claims still protect documents:
+opening a document in a temporary folder must not make its bytes raw-writable.
+There is one shared boundary, rather than separate mutation-specific ownership
+rules. Document saves continue through the identity-bearing writer and safe_save.
+
+The alternative was to retain arbitrary raw user-file mutations and add more
+per-method ownership checks. It leaves unrelated Zed operations competing with
+save adoption and buffer construction; confinement removes that surface.
+
+### Caller audit at Zed v1.28.1 (`e8bc16a`)
+
+Audit: `rg` across `crates/tessera`, then the normal macOS dependency graph from
+`cargo tree --offline -p tessera --target aarch64-apple-darwin --edges normal`,
+and the linked Zed source crates. Line references below are upstream unless
+marked vendored. Test-only calls are exercised by tests, not product features.
+
+| Caller | Mutation / feature | Outcome |
+| --- | --- | --- |
+| Tessera `fs.rs` | All raw Fs entry points; `seams.rs` delegates in tests | One internal-root boundary; user mutations return errors. Raw git init/clone/config and trash restore are confined too. |
+| `project/buffer_store.rs:389-455`, `worktree/worktree.rs:1845-1917` | Save, Save As, Save All, close/quit save | BufferWriter bypasses raw Fs; preserved through safe_save. |
+| `worktree/worktree.rs:1778-1805,1921-1970`, vendored `project/worktree_store.rs:630-706` | Project create, copy, rename, delete, trash | User paths refused. Project panel is not linked or initialized by Tessera; no performed Notepad++ command uses these paths. |
+| `workspace/workspace.rs:11646-11665` | Create/open Zed configuration files | Tessera's config/keymap paths are below its data root; allowed. Arbitrary user destinations refused. |
+| `settings/settings_store.rs:591-597` | Settings atomic writes | Global config below Tessera data root allowed; local project settings outside it refused. Static key bindings are loaded by Tessera. `settings_file.rs:82` creates a symlink only in a test. |
+| vendored `project/lsp_store.rs:3829-3938` | LSP workspace edits: create, rename, delete | User raw operations refused. Text buffer edits still save through BufferWriter. Tessera trusts no folder, disables LSP, and performs no Notepad++ LSP file operation. |
+| vendored `project/git_store.rs:9576` | Remove a Git worktree | User paths refused; no performed Notepad++ Git command. Repository Git subprocess operations do not use Fs and are not made safe by this boundary. |
+| `search/project_search.rs:838`, `:6507` | Search / Replace in Files | Search reads only; replacement edits buffers and saves through BufferWriter. `remove_file` at 6507 is a test. No raw user mutation required. |
+| vendored `project/prettier_store.rs:922-941` | Formatter installation/config | Internal roots allowed; external paths refused. Node runtime unavailable; formatter downloading off. |
+| vendored `project/agent_registry_store.rs:372-538`, `agent_server_store.rs:1104-1412` | Agent caches/installations | Internal roots allowed; network blocked, these services not initialized. Tessera AI uses pi RPC instead. |
+| `dap/adapters.rs:290`, vendored `project/debugger/dap_store.rs:217` | Debug adapter cache cleanup/install | Internal roots allowed; debugger not initialized by Tessera. |
+| `extension/extension_builder.rs:107`, `extension_resources.rs:10-101` | Extension build/copy resources | Internal roots allowed. Extension host and dev_container are not in Tessera's linked graph. Their archive/download callers cannot execute here. |
+| `fs/fs.rs:3619-3630` | Recursive copy helper | Every recursive mutation re-enters Fs and the boundary. |
+| Tessera `menus.rs`, `docs/spec/command-coverage.md` | File > Rename, Move to Recycle Bin, Save a Copy As | All three were already **missing/disabled** at d930af6; none had an Fs caller to migrate. This fix does not silently disable a performed feature. |
+
+No performed Notepad++ feature was found that requires an unrouteable raw user
+mutation. Future document rename/trash/copy implementations must be explicit
+Documents operations under the save door, with claim updates; enabling a Zed raw
+command is not an implementation of those features.
+
+### Ownership lifetime
+
+BufferWriter returns `(File, opaque guard)`; Zed holds the guard through
+`file_updated` and `did_save`. Dropping it at any point releases only its save id,
+including after a successful writer tail. A load likewise has a unique id and
+blocks every writer until it registers or ends. File identity uses the nearest
+resolvable ancestor when a parent was deleted, NFC normalization, and the volume's
+case-sensitivity probe. Literal path equality is never a fallback.
+
+Archive extraction remains refused even inside the allowed roots: a streaming unpack
+can encounter a document opened after the initial check, and individual entries do
+not re-enter Fs. Thus confinement does not subsume that special case. There is no
+linked/initialized archive caller in Tessera, so retaining it breaks no performed
+feature. No tests were deleted; the existing raw-directory test now expects the
+shared boundary to refuse even an idempotent create of a claimed folder.

@@ -624,19 +624,21 @@ pub fn resolved(path: &Path) -> Option<PathBuf> {
 pub struct FileId {
     node: Option<(u64, u64)>,
     place: PathBuf,
+    location: PathBuf,
     folder: bool,
 }
 
 impl FileId {
-    /// `None` when the path's folder cannot be resolved.
+    /// `None` when even the nearest existing ancestor cannot be resolved.
     pub fn of(path: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt as _;
-        let place = resolved(path)?;
+        let place = identity_path(path)?;
         let metadata = std::fs::metadata(&place).ok();
         Some(Self {
             node: metadata.as_ref().map(|found| (found.dev(), found.ino())),
             folder: metadata.is_some_and(|found| found.is_dir()),
-            place: folded(place),
+            place: folded(place.clone()),
+            location: place,
         })
     }
 
@@ -652,23 +654,73 @@ impl FileId {
         let Some(node) = self.node.filter(|_| self.folder) else {
             return false;
         };
-        other.place.ancestors().skip(1).any(|folder| {
+        other.location.ancestors().skip(1).any(|folder| {
             std::fs::metadata(folder).is_ok_and(|found| (found.dev(), found.ino()) == node)
         })
     }
 }
 
-/// `place` lowercased when its folder's volume ignores case (`_PC_CASE_SENSITIVE` is 0). Names
-/// that differ only in Unicode normalization are not folded together.
+/// Resolve existing ancestors, including links, even after a document's parent was deleted.
+/// This is for identity and raw-write confinement, never a replacement for the save binding.
+pub fn identity_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    // Resolve components in order: lexical `..` before resolving a link could escape a root.
+    let mut place = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                place.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                place.push(other.as_os_str());
+                match std::fs::canonicalize(&place) {
+                    Ok(real) => place = real,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        // A dangling link is not an absent name: its destination is unknown.
+                        if std::fs::symlink_metadata(&place).is_ok() {
+                            return None;
+                        }
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    Some(place)
+}
+
+/// Normalize Unicode to NFC, and fold case only on a volume that ignores it. Probe the
+/// closest existing ancestor so deleting a parent cannot change the comparison rule.
 fn folded(place: PathBuf) -> PathBuf {
-    let folder = place.parent().unwrap_or(&place);
-    let ignores_case = sys::c_path(folder).is_ok_and(|folder| {
-        // SAFETY: `folder` is NUL-terminated.
-        unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) == 0 }
-    });
-    match (ignores_case, place.to_str()) {
-        (true, Some(text)) => PathBuf::from(text.to_lowercase()),
-        _ => place,
+    use unicode_normalization::UnicodeNormalization as _;
+    let ignores_case = place
+        .ancestors()
+        .find_map(|folder| {
+            let folder = sys::c_path(folder).ok()?;
+            // SAFETY: `folder` is NUL-terminated; pathconf only queries its volume.
+            let sensitive = unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+            (sensitive >= 0).then_some(sensitive == 0)
+        })
+        .unwrap_or(false);
+    let Some(text) = place.to_str() else {
+        return place;
+    };
+    let normalized: String = text.nfc().collect();
+    if ignores_case {
+        PathBuf::from(
+            unicase::UniCase::new(normalized)
+                .to_folded_case()
+                .nfc()
+                .collect::<String>(),
+        )
+    } else {
+        PathBuf::from(normalized)
     }
 }
 

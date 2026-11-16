@@ -1,7 +1,7 @@
 //! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1, ADR 0018).
 //!
-//! Zed's `RealFs::save` and `RealFs::write` truncate the file and write in place. Every other call
-//! goes to `RealFs` unchanged; those two go to `safe_save`, bound to the file the buffer read.
+//! Raw Zed mutations are confined to Tessera state and the system temp folder. Document saves
+//! carry their buffer identity and go through `safe_save`, bound to the file the buffer read.
 //! Document text comes in decoded by the registry in `documents` (docs/specs/m1-encodings/plan.md,
 //! "Read doors"). A document's save never reaches `Fs`: Zed hands it, with its buffer, to the
 //! writer [`TesseraFs::install`] sets (`project::buffer_store::BufferWriter`), which encodes it
@@ -131,6 +131,16 @@ impl Door {
                 reason: "its save was cancelled".into(),
             }));
         }
+        if ticket.is_none() {
+            check_raw_path(path).map_err(|error| {
+                #[cfg(test)]
+                self.documents.1.refused();
+                Refused::Writer(SaveError::WriteFailed {
+                    path: path.to_path_buf(),
+                    reason: error.to_string(),
+                })
+            })?;
+        }
         let claimed = self.documents.claimant(path, ticket.map(Ticket::buffer));
         let refusal = claimed.map(|_| match ticket {
             None => Refusal::Raw(path.to_path_buf()),
@@ -165,58 +175,6 @@ impl Door {
             bytes: bytes.to_vec(),
         });
         Ok(())
-    }
-
-    /// `create_file` without overwrite: an existing file is kept (`ignore_if_exists`) or is an
-    /// error, as in Zed (`fs/src/fs.rs:771-784`); otherwise an empty file is made exclusively
-    /// (`O_EXCL`), so one made meanwhile is never emptied. A claimed path whose file is gone (an
-    /// open document deleted on disk) is refused.
-    fn create_new(&self, path: &Path, ignore_if_exists: bool) -> Result<()> {
-        #[cfg(test)]
-        gate::pass(path, gate::Call::Write);
-        let _one_at_a_time = self.lock();
-        let exists = || match ignore_if_exists {
-            true => Ok(()),
-            false => Err(anyhow::Error::new(std::io::Error::from(
-                std::io::ErrorKind::AlreadyExists,
-            ))
-            .context(format!("Failed to create file at {path:?}"))),
-        };
-        if std::fs::symlink_metadata(path).is_ok() {
-            return exists();
-        }
-        if let Some(open) = self.documents.claimant(path, None) {
-            #[cfg(test)]
-            self.documents.1.refused();
-            return Err(for_prompt(Refusal::Raw(open)));
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => exists(),
-            Err(error) => {
-                Err(anyhow::Error::new(error).context(format!("Failed to create file at {path:?}")))
-            }
-        }
-    }
-
-    /// The one-at-a-time lock between the disk and the registry.
-    /// Runs `change`, a move, copy or removal, unless one of `paths` is or holds an open
-    /// document's file. The check and the change share the lock a document's open read takes.
-    fn unless_open<T>(&self, paths: &[PathBuf], change: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _one_at_a_time = self.lock();
-        if let Some(open) = paths
-            .iter()
-            .find_map(|path| self.documents.claimant(path, None))
-        {
-            #[cfg(test)]
-            self.documents.1.refused();
-            return Err(for_prompt(Refusal::InUse(open)));
-        }
-        change()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -305,11 +263,9 @@ impl TesseraFs {
         .await
     }
 
-    /// A write through `Fs` is no document's save (ADR 0018): Zed's own files (a `.gitignore`
-    /// line, a new file's default content) are written as they are, through the same door, and a
-    /// write to an open document's file is refused so its format is never lost.
-    /// Zed's `change` on its own file system, run through `Door::unless_open`.
-    async fn unless_open<T, F>(
+    /// The single boundary for Zed's raw mutations. The check and operation share the save
+    /// door; user files are never eligible, even when no document claims them.
+    async fn raw_change<T, F>(
         &self,
         paths: Vec<PathBuf>,
         change: impl FnOnce(Arc<RealFs>) -> F + Send + 'static,
@@ -320,7 +276,21 @@ impl TesseraFs {
     {
         let door = self.door.clone();
         let inner = self.inner.clone();
-        smol::unblock(move || door.unless_open(&paths, || smol::block_on(change(inner)))).await
+        smol::unblock(move || {
+            #[cfg(test)]
+            if let Some(path) = paths.first() {
+                gate::pass(path, gate::Call::Write);
+            }
+            let _saving = door.lock();
+            for path in &paths {
+                check_raw_path(path)?;
+                if let Some(open) = door.documents.claimant(path, None) {
+                    return Err(for_prompt(Refusal::Raw(open)));
+                }
+            }
+            smol::block_on(change(inner))
+        })
+        .await
     }
 
     async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
@@ -332,9 +302,27 @@ impl TesseraFs {
     }
 }
 
+/// Only Tessera's state and system temporary files may be mutated without a document save.
+fn check_raw_path(path: &Path) -> Result<()> {
+    let resolved = safe_save::identity_path(path);
+    let allowed = resolved.as_ref().is_some_and(|path| {
+        [paths::data_dir().as_path(), std::env::temp_dir().as_path()]
+            .iter()
+            .any(|root| safe_save::identity_path(root).is_some_and(|root| path.starts_with(root)))
+    });
+    anyhow::ensure!(
+        allowed,
+        "{}: Tessera doesn't let Zed change user files",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Zed's save of one document, in place of `Worktree::write_file` (ADR 0018): the buffer's bytes
 /// are taken now, in the turn Zed takes the version it marks saved (`buffer_store.rs:402-406`),
 /// written through the door, and the file is made as `write_file` makes it.
+type WrittenBuffer = (Arc<File>, Box<dyn std::any::Any>);
+
 fn write_buffer(
     door: &Door,
     buffer: &Entity<Buffer>,
@@ -342,7 +330,7 @@ fn write_buffer(
     path: Arc<RelPath>,
     save_as: bool,
     cx: &mut App,
-) -> Task<Result<Arc<File>>> {
+) -> Task<Result<WrittenBuffer>> {
     let Some(local) = worktree.read(cx).as_local() else {
         return Task::ready(Err(anyhow::anyhow!(
             "remote worktree can't yet write files"
@@ -362,8 +350,7 @@ fn write_buffer(
     cx.spawn(async move |cx| {
         write.await.map_err(refused_save)?;
         let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await?;
-        claim.keep();
-        Ok(file)
+        Ok((file, Box::new(claim) as Box<dyn std::any::Any>))
     })
 }
 
@@ -461,31 +448,36 @@ impl Fs for TesseraFs {
         self.read_bytes(path, ReadDoor::Load).await
     }
 
-    /// `create_dir_all` (`fs/src/fs.rs:741-743`): it fails on a file and changes nothing on a
-    /// folder already there, so it never touches a document's file.
     async fn create_dir(&self, path: &Path) -> Result<()> {
-        self.inner.create_dir(path).await
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.create_dir(&path).await
+        })
+        .await
     }
-    /// Fails on anything at the path (`fs/src/fs.rs:745-769`); a link made where an open
-    /// document's file was deleted is refused at that document's save by its read binding.
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
-        self.inner.create_symlink(path, target).await
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.create_symlink(&path, target).await
+        })
+        .await
     }
-    /// Zed's meaning (`fs/src/fs.rs:771-784`): `overwrite` empties the file through the door, so
-    /// an open document's file is never emptied; otherwise `Door::create_new`.
     async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
         if options.overwrite {
             return self.save_bytes(path, Vec::new()).await;
         }
-        let door = self.door.clone();
-        let target = path.to_path_buf();
-        smol::unblock(move || door.create_new(&target, options.ignore_if_exists)).await
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.create_file(&path, options).await
+        })
+        .await
     }
     async fn create_file_with(
         &self,
         path: &Path,
         mut content: Pin<&mut (dyn AsyncRead + Send)>,
     ) -> Result<()> {
+        check_raw_path(path)?;
         let mut bytes = Vec::new();
         content.read_to_end(&mut bytes).await?;
         self.save_bytes(path, bytes).await
@@ -499,39 +491,40 @@ impl Fs for TesseraFs {
         path: &Path,
         _content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
     ) -> Result<()> {
+        check_raw_path(path)?;
         anyhow::bail!("Tessera does not unpack archives into {path:?}")
     }
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
-        self.unless_open(vec![target.clone()], move |fs| async move {
+        self.raw_change(vec![target.clone()], move |fs| async move {
             fs.copy_file(&source, &target, options).await
         })
         .await
     }
     async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
-        self.unless_open(vec![source.clone(), target.clone()], move |fs| async move {
+        self.raw_change(vec![source.clone(), target.clone()], move |fs| async move {
             fs.rename(&source, &target, options).await
         })
         .await
     }
     async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
         let folder = path.to_path_buf();
-        self.unless_open(vec![folder.clone()], move |fs| async move {
+        self.raw_change(vec![folder.clone()], move |fs| async move {
             fs.remove_dir(&folder, options).await
         })
         .await
     }
     async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
         let path = path.to_path_buf();
-        self.unless_open(vec![path.clone()], move |fs| async move {
+        self.raw_change(vec![path.clone()], move |fs| async move {
             fs.trash(&path, options).await
         })
         .await
     }
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
         let file = path.to_path_buf();
-        self.unless_open(vec![file.clone()], move |fs| async move {
+        self.raw_change(vec![file.clone()], move |fs| async move {
             fs.remove_file(&file, options).await
         })
         .await
@@ -603,15 +596,26 @@ impl Fs for TesseraFs {
         abs_work_directory: &Path,
         fallback_branch_name: String,
     ) -> Result<()> {
-        self.inner
-            .git_init(abs_work_directory, fallback_branch_name)
-            .await
+        let path = abs_work_directory.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.git_init(&path, fallback_branch_name).await
+        })
+        .await
     }
     async fn git_clone(&self, abs_work_directory: &Path, repo_url: &str) -> Result<()> {
-        self.inner.git_clone(abs_work_directory, repo_url).await
+        let path = abs_work_directory.to_path_buf();
+        let url = repo_url.to_owned();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.git_clone(&path, &url).await
+        })
+        .await
     }
     async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
-        self.inner.git_config(abs_work_directory, args).await
+        let path = abs_work_directory.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.git_config(&path, args).await
+        })
+        .await
     }
     fn is_fake(&self) -> bool {
         self.inner.is_fake()
@@ -629,7 +633,17 @@ impl Fs for TesseraFs {
     /// `src/macos/mod.rs:310-318`); put where an open document's file was deleted, the read
     /// binding refuses to save over it.
     async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
-        self.inner.restore(trash_id).await
+        let path = self
+            .inner
+            .original_path_for_trash_id(trash_id)
+            .ok_or(TrashRestoreError::AlreadyRestored)?;
+        self.raw_change(vec![path], move |fs| async move {
+            fs.restore(trash_id).await.map_err(anyhow::Error::new)
+        })
+        .await
+        .map_err(|error| TrashRestoreError::Unknown {
+            description: error.to_string(),
+        })
     }
 }
 

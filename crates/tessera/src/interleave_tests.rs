@@ -1938,3 +1938,266 @@ async fn one_file_in_two_windows_saves_from_each(cx: &mut TestAppContext) {
         .expect("B saves");
     assert!(std::fs::read(&p).expect("read").starts_with(b"B "));
 }
+
+/// m1i P1b: an owner's save must not race another window's pending buffer construction.
+#[gpui::test]
+async fn m1i_pending_load_blocks_its_owner_save(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"before\n").expect("seed");
+    let other = folder.path().join("other.txt");
+    std::fs::write(&other, b"other\n").expect("seed other");
+    let (one, two) = two_windows(vec![p.clone()], vec![other], cx).await;
+    let a = buffer_in(&one, &p, cx);
+    let documents = registry(cx);
+    let reading = gate::hold(&p);
+    let b_open = project_of(&two, cx).update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| reading.reached() >= 1);
+    a.update(cx, |buffer, cx| buffer.edit([(0..0, "changed ")], None, cx));
+    assert!(
+        cx.update(|cx| documents.begin_save(&a, false, &p, cx))
+            .is_err(),
+        "pending load blocks the owner at save start"
+    );
+    let save = project_of(&one, cx).update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    // Refusal is synchronous when the load already claims P; do not wait at its read gate.
+    assert!(
+        save.await.is_err(),
+        "the pending load blocks even P's owner"
+    );
+    reading.open();
+    let b = b_open.await.expect("B opens");
+    settle_answering(cx);
+    assert_eq!(b.read_with(cx, |b, _| b.text()), "before\n");
+    assert_eq!(std::fs::read(&p).expect("read"), b"before\n");
+    assert_eq!(documents.waiting_claims(), 0);
+}
+
+/// m1i P2a: a deleted name and even a deleted parent keep their normalized identity.
+#[gpui::test]
+async fn m1i_deleted_unicode_and_parent_aliases_stay_claimed(cx: &mut TestAppContext) {
+    let (app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let parent = dir.join("Parent");
+    std::fs::create_dir(&parent).expect("parent");
+    let p = parent.join("café.txt");
+    std::fs::write(&p, b"a\n").expect("seed");
+    let b_path = dir.join("b.txt");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let _a = open(&project, &p, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    std::fs::remove_file(&p).expect("delete");
+    save_as_path(&project, &b, &parent.join("cafe\u{301}.txt"), cx)
+        .await
+        .await
+        .expect_err("NFD still names A's file");
+    std::fs::remove_dir(&parent).expect("delete parent");
+    let case_insensitive = !app_state.fs.is_path_case_sensitive(&dir);
+    if case_insensitive {
+        save_as_path(&project, &b, &dir.join("parent/CAFÉ.TXT"), cx)
+            .await
+            .await
+            .expect_err("case alias under a deleted parent still names A's file");
+    }
+}
+
+/// Hold successful writer results before Zed's continuation can adopt them.
+// BufferWriter requires Arc but is called only on the main thread, as in record_requests.
+#[allow(clippy::arc_with_non_send_sync)]
+fn hold_successful_writers(
+    cx: &mut TestAppContext,
+    count: usize,
+) -> Vec<futures::channel::oneshot::Sender<()>> {
+    use project::buffer_store::BufferWriter;
+    let mut senders = Vec::new();
+    let mut receivers = std::collections::VecDeque::new();
+    for _ in 0..count {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        senders.push(tx);
+        receivers.push_back(rx);
+    }
+    let receivers = Arc::new(Mutex::new(receivers));
+    cx.update(|cx| {
+        let inner = cx.global::<BufferWriter>().0.clone();
+        cx.set_global(BufferWriter(Arc::new(
+            move |buffer, worktree, path, save_as, cx| {
+                let write = inner(buffer, worktree, path, save_as, cx);
+                let wait = receivers.lock().expect("receivers").pop_front();
+                cx.spawn(async move |_| {
+                    let result = write.await?;
+                    if let Some(wait) = wait {
+                        let _ = wait.await;
+                    }
+                    Ok(result)
+                })
+            },
+        )));
+    });
+    senders
+}
+
+#[gpui::test]
+async fn m1i_adoption_releases_only_its_save_id(cx: &mut TestAppContext) {
+    let (app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, r, b_path) = (
+        dir.join("p.txt"),
+        dir.join("q.txt"),
+        dir.join("r.txt"),
+        dir.join("b.txt"),
+    );
+    std::fs::write(&p, b"a\n").expect("seed");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let mut completions = hold_successful_writers(cx, 3).into_iter();
+    let first = completions.next().expect("first");
+    let second = completions.next().expect("second");
+    let third = completions.next().expect("third");
+    let held_q = gate::hold_writes(&q);
+    let s1 = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| held_q.reached() == 1);
+    let s2 = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| held_q.reached() == 2);
+    let held_r = gate::hold_writes(&r);
+    let s3 = save_as_path(&project, &a, &r, cx).await;
+    run_until(cx, |_| held_r.reached() == 1);
+    held_q.open();
+    held_r.open();
+    run_until(cx, |_| documents.waiting_claims() == 3);
+    cx.run_until_parked();
+    first.send(()).expect("first continuation");
+    s1.await.expect("S1 adopts");
+    third.send(()).expect("third continuation");
+    s3.await.expect("S3 adopts");
+    assert_eq!(documents.waiting_claims(), 1, "S2 still owns its Q claim");
+    app_state
+        .fs
+        .write(&q, b"foreign")
+        .await
+        .expect_err("raw write refused");
+    save_as_path(&project, &b, &q, cx)
+        .await
+        .await
+        .expect_err("B cannot take Q from S2");
+    second.send(()).expect("second continuation");
+    s2.await.expect("S2 adopts");
+    assert_eq!(documents.waiting_claims(), 0);
+    assert_eq!(std::fs::read(&q).expect("read"), b"a\n");
+}
+
+#[gpui::test]
+async fn m1i_drop_after_successful_tail_releases_claim(cx: &mut TestAppContext) {
+    let (_, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, b_path) = (dir.join("p.txt"), dir.join("q.txt"), dir.join("b.txt"));
+    std::fs::write(&p, b"a\n").expect("seed");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let _completion = hold_successful_writers(cx, 1);
+    let save = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| documents.waiting_claims() == 1);
+    cx.run_until_parked();
+    drop(save);
+    settle_answering(cx);
+    assert_eq!(
+        documents.waiting_claims(),
+        0,
+        "the successful writer's unadopted claim ends on drop"
+    );
+    assert_eq!(cx.update(|cx| abs_path(&a, cx)), Some(p));
+    save_as_path(&project, &b, &q, cx)
+        .await
+        .await
+        .expect("B can save Q");
+    assert_eq!(std::fs::read(&q).expect("read"), b"b\n");
+}
+
+#[gpui::test]
+async fn m1i_raw_mutations_are_confined_to_internal_folders(cx: &mut TestAppContext) {
+    let (app_state, _window, _project) = window(cx).await;
+    let user = tempfile::tempdir_in(std::env::current_dir().expect("cwd")).expect("user folder");
+    let data = tempfile::tempdir_in(paths::data_dir()).expect("data folder");
+    let fs = &app_state.fs;
+    for (folder, allowed) in [(user.path(), false), (data.path(), true)] {
+        let file = folder.join("raw.txt");
+        let write = fs.write(&file, b"raw").await;
+        if allowed {
+            write.expect("internal write");
+        } else {
+            let error = write.expect_err("user write refused").to_string();
+            assert!(
+                error.contains("Tessera doesn't let Zed change user files"),
+                "{error}"
+            );
+            assert!(error.contains(&file.display().to_string()), "{error}");
+        }
+        assert_eq!(fs.create_dir(&folder.join("sub")).await.is_ok(), allowed);
+        assert_eq!(
+            fs.create_file(
+                &file,
+                fs::CreateOptions {
+                    overwrite: true,
+                    ignore_if_exists: false
+                }
+            )
+            .await
+            .is_ok(),
+            allowed
+        );
+        let content: &[u8] = b"content";
+        assert_eq!(
+            fs.create_file_with(&file, std::pin::pin!(content))
+                .await
+                .is_ok(),
+            allowed
+        );
+        assert_eq!(
+            fs.atomic_write(file.clone(), "atomic".into()).await.is_ok(),
+            allowed
+        );
+        let copy = folder.join("copy.txt");
+        assert_eq!(
+            fs.copy_file(&file, &copy, Default::default()).await.is_ok(),
+            allowed
+        );
+        let renamed = folder.join("renamed.txt");
+        assert_eq!(
+            fs.rename(&copy, &renamed, Default::default()).await.is_ok(),
+            allowed
+        );
+        assert_eq!(
+            fs.create_symlink(&folder.join("link"), file.clone())
+                .await
+                .is_ok(),
+            allowed
+        );
+        assert_eq!(
+            fs.remove_file(&renamed, Default::default()).await.is_ok(),
+            allowed
+        );
+        assert_eq!(
+            fs.remove_dir(&folder.join("sub"), Default::default())
+                .await
+                .is_ok(),
+            allowed
+        );
+    }
+    // An internal symlink must not grant a write to a user path.
+    let link = data.path().join("escape");
+    std::os::unix::fs::symlink(user.path(), &link).expect("link");
+    fs.write(&link.join("escape.txt"), b"escape")
+        .await
+        .expect_err("resolved user path refused");
+    assert!(!user.path().join("escape.txt").exists());
+}

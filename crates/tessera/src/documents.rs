@@ -303,8 +303,6 @@ pub enum Refusal {
     Lossy(PathBuf, String),
     /// Save As chose a file another tab has open (`NppIO.cpp:2048-2088`).
     Open(PathBuf),
-    /// A move, copy or removal through `Fs` would have changed an open document's file.
-    InUse(PathBuf),
 }
 
 /// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
@@ -380,12 +378,7 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::Open(path) => write!(
                 f,
-                "“{}” is already open in another tab. It was not saved",
-                path.display()
-            ),
-            Refusal::InUse(path) => write!(
-                f,
-                "“{}” is open in a tab. It was left as it is",
+                "“{}” is already open in another tab or is being loaded. It was not saved; try again after the load finishes",
                 path.display()
             ),
             Refusal::Unencodable(path, reason) => write!(
@@ -402,7 +395,7 @@ struct State {
     reads: VecDeque<Read>,
     documents: HashMap<EntityId, Document>,
     /// Files Zed is loading a buffer for (`BufferLoads`), one entry per load.
-    loading: Vec<PathBuf>,
+    loading: Vec<(u64, PathBuf)>,
     /// Documents a character set or Encode in is reading again: an editor opened meanwhile
     /// starts locked (`run_encoding`).
     reinterpreting: HashSet<EntityId>,
@@ -427,7 +420,7 @@ impl State {
                 .chain(document.saved_as.iter().map(|(_, path)| path))
                 .map(move |path| (Some(id), path.as_path()))
         });
-        let loading = self.loading.iter().map(|path| (None, path.as_path()));
+        let loading = self.loading.iter().map(|(_, path)| (None, path.as_path()));
         documents.chain(loading)
     }
 
@@ -439,9 +432,14 @@ impl State {
         let target = FileId::of(path);
         let touches = |claim: &Path| match (&target, FileId::of(claim)) {
             (Some(target), Some(claim)) => target.is(&claim) || target.holds(&claim),
-            _ => claim == path,
+            _ => true,
         };
         let touched: Vec<_> = self.claims().filter(|(_, claim)| touches(claim)).collect();
+        // A pending load has no document yet. Even an existing owner must wait until its
+        // read has registered, otherwise the new buffer could open clean over stale bytes.
+        if let Some((_, path)) = touched.iter().find(|(holder, _)| holder.is_none()) {
+            return Some(path.to_path_buf());
+        }
         if asking.is_some() && touched.iter().any(|(holder, _)| *holder == asking) {
             return None;
         }
@@ -452,28 +450,17 @@ impl State {
 static NEXT_SAVE: AtomicU64 = AtomicU64::new(0);
 
 /// A save's claim on its file. Zed gives the buffer the file only after the save task returns
-/// (`buffer_store.rs:465`), so a save that fails or is dropped never adopts it: dropped without
-/// [`SaveClaim::keep`], it marks the save abandoned and takes back the claim its write made.
+/// (`buffer_store.rs:465`). The writer returns this guard with its file; Zed keeps it through
+/// adoption. Every end (adoption, failure or cancellation) releases exactly this save's claim.
 pub struct SaveClaim {
     documents: Arc<Documents>,
     buffer: EntityId,
     save: u64,
     abandoned: Arc<AtomicBool>,
-    kept: bool,
-}
-
-impl SaveClaim {
-    /// The save finished: Zed gives the buffer the file next ([`Documents::file_changed`]).
-    pub fn keep(mut self) {
-        self.kept = true;
-    }
 }
 
 impl Drop for SaveClaim {
     fn drop(&mut self) {
-        if self.kept {
-            return;
-        }
         let mut state = self.documents.lock();
         self.abandoned.store(true, Ordering::SeqCst);
         if let Some(document) = state.documents.get_mut(&self.buffer) {
@@ -486,15 +473,13 @@ impl Drop for SaveClaim {
 /// the buffer added, the read failed, no buffer built (a binary file) or the load dropped.
 struct Loading {
     documents: Arc<Documents>,
-    path: PathBuf,
+    id: u64,
 }
 
 impl Drop for Loading {
     fn drop(&mut self) {
         let mut state = self.documents.lock();
-        if let Some(at) = state.loading.iter().position(|path| *path == self.path) {
-            state.loading.remove(at);
-        }
+        state.loading.retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -689,16 +674,16 @@ impl Documents {
             buffer: ticket.buffer,
             save: ticket.save,
             abandoned: ticket.abandoned.clone(),
-            kept: false,
         }
     }
 
     /// The file at `path` is claimed until what this returns is dropped (`BufferLoads`).
     fn loading(self: &Arc<Self>, path: &Path) -> Loading {
-        self.lock().loading.push(path.to_path_buf());
+        let id = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
+        self.lock().loading.push((id, path.to_path_buf()));
         Loading {
             documents: self.clone(),
-            path: path.to_path_buf(),
+            id,
         }
     }
 
@@ -924,7 +909,6 @@ impl Documents {
         if let Some(path) = abs_path(buffer, cx)
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
-            document.saved_as.retain(|(_, claim)| *claim != path);
             document.path = Some(path);
             document.untitled = None;
         }
@@ -1265,11 +1249,10 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
         .find(|&(&id, document)| {
             id != buffer
                 && document.path.as_deref().is_some_and(|open| {
-                    open == path
-                        || target
-                            .as_ref()
-                            .zip(FileId::of(open))
-                            .is_some_and(|(target, open)| target.is(&open))
+                    target
+                        .as_ref()
+                        .zip(FileId::of(open))
+                        .is_none_or(|(target, open)| target.is(&open))
                 })
         })
         .map(|(&id, _)| id)
@@ -2481,9 +2464,8 @@ mod tests {
         kept(cx);
         in_use(fs.trash(&dir, tree).await.map(|_| ()));
         kept(cx);
-        // Zed's `create_dir` is `create_dir_all` (`fs/src/fs.rs:741-743`): on the folder already
-        // there it changes nothing.
-        fs.create_dir(&dir).await.expect("an existing folder");
+        // The shared raw boundary also protects a folder holding an open document.
+        in_use(fs.create_dir(&dir).await);
         kept(cx);
 
         // Files no document has open still behave as in Zed.

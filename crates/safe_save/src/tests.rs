@@ -2231,8 +2231,8 @@ fn file_ids_compare_files_not_spellings() {
         assert!(!id(&sub.join("Gone.txt")).is(&id(&sub.join("gone.txt"))));
     }
     // Unicode normalization (05-encodings.md, ENC-SAVEAS-1): an existing file's NFD name reaches
-    // its NFC file where the volume ignores normalization (APFS), so the inode catches it; a gone
-    // file's two normalizations are not taken for one name.
+    // its NFC file where the volume ignores normalization (APFS). A deleted file keeps that
+    // identity through NFC comparison too (m1i).
     let (nfc, nfd) = (sub.join("caf\u{e9}.txt"), sub.join("cafe\u{301}.txt"));
     std::fs::write(&nfc, b"c").expect("write");
     if std::fs::metadata(&nfd).is_ok() {
@@ -2240,7 +2240,73 @@ fn file_ids_compare_files_not_spellings() {
     }
     std::fs::remove_file(&nfc).expect("remove");
     assert!(
-        !id(&nfc).is(&id(&nfd)),
-        "the documented gap: names are not normalized"
+        id(&nfc).is(&id(&nfd)),
+        "deleted names keep their NFC identity"
+    );
+}
+
+#[test]
+fn deleted_unicode_names_and_parents_keep_file_identity() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let parent = dir.join("Parent");
+    std::fs::create_dir(&parent).expect("parent");
+    let nfc = parent.join("café.txt");
+    let nfd = parent.join("cafe\u{301}.txt");
+    std::fs::write(&nfc, b"a").expect("seed");
+    let insensitive = std::fs::metadata(parent.join("CAFÉ.TXT")).is_ok();
+    std::fs::remove_file(&nfc).expect("delete");
+    assert!(
+        FileId::of(&nfc)
+            .expect("NFC")
+            .is(&FileId::of(&nfd).expect("NFD"))
+    );
+    std::fs::remove_dir(&parent).expect("delete parent");
+    let other = if insensitive {
+        dir.join("parent/CAFÉ.TXT")
+    } else {
+        nfd
+    };
+    assert!(
+        FileId::of(&nfc)
+            .expect("deleted parent")
+            .is(&FileId::of(&other).expect("alias"))
+    );
+}
+
+#[test]
+fn deleted_names_use_unicode_case_folding_on_case_insensitive_volumes() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let name = dir.join("Σ.txt");
+    std::fs::write(&name, b"a").expect("seed");
+    let insensitive = std::fs::metadata(dir.join("σ.TXT")).is_ok();
+    std::fs::remove_file(&name).expect("delete");
+    let same = FileId::of(&name)
+        .expect("name")
+        .is(&FileId::of(&dir.join("ς.txt")).expect("alias"));
+    assert_eq!(
+        same, insensitive,
+        "final sigma shares its case-folded identity only on insensitive volumes"
+    );
+}
+
+#[test]
+fn case_folding_keeps_real_ancestor_identity() {
+    let folder = tempfile::tempdir().expect("folder");
+    let parent = folder.path().join("Straße");
+    std::fs::create_dir(&parent).expect("parent");
+    let file = parent.join("a.txt");
+    std::fs::write(&file, b"a").expect("seed");
+    assert!(
+        FileId::of(&parent)
+            .expect("parent")
+            .holds(&FileId::of(&file).expect("file"))
+    );
+    std::fs::remove_file(&file).expect("delete");
+    assert!(
+        FileId::of(&parent)
+            .expect("parent")
+            .holds(&FileId::of(&file).expect("deleted file"))
     );
 }

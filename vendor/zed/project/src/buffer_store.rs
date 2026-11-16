@@ -398,7 +398,7 @@ pub struct BufferWriter(
             Arc<RelPath>,
             bool,
             &mut App,
-        ) -> Task<Result<Arc<File>>>,
+        ) -> Task<Result<(Arc<File>, Box<dyn std::any::Any>)>>,
     >,
 );
 
@@ -440,13 +440,18 @@ impl LocalBufferStore {
         // Tessera (ADR 0018): the installed writer takes the buffer itself, in this same turn.
         let save = match cx.try_global::<BufferWriter>().map(|writer| writer.0.clone()) {
             Some(writer) => writer(&buffer_handle, &worktree, path, old_file.is_some(), cx),
-            None => worktree.update(cx, |worktree, cx| {
-                worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
-            }),
+            None => {
+                let write = worktree.update(cx, |worktree, cx| {
+                    worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
+                });
+                cx.spawn(async move |_, _| {
+                    Ok((write.await?, Box::new(()) as Box<dyn std::any::Any>))
+                })
+            }
         };
 
         cx.spawn(async move |this, cx| {
-            let new_file = save.await?;
+            let (new_file, _save_claim) = save.await?;
             let mtime = new_file.disk_state().mtime();
             this.update(cx, |this, cx| {
                 if let Some((downstream_client, project_id)) = this.downstream_client.clone() {

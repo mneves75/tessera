@@ -270,32 +270,42 @@ and the unlock enumerates the editors again however the command ends, so a split
   - each Save As write of it that landed and that Zed has not yet given the buffer;
   - a file Zed is loading a buffer for, from before its read until the load ends
     (`BufferLoads`, ADR 0018).
-- The door checks every write, move, copy and removal against that table, under the lock that
-  claims are added under:
-  - A write that is no document's save is refused on any claimed file.
-  - A document's own save is refused only on a file someone else claims and it does not hold. One
-    file open in two windows is two documents, and each saves it.
-- Two Save As may run at once. When both chose a file that was free, the first to land takes it
-  and the other is refused as a Save As onto an open file.
-- Claims end with what made them. A Save As that fails, is dropped, or never writes leaves none;
-  neither does a load that fails or builds no buffer. A project search reads files and claims
-  nothing.
+- Raw Zed `Fs` mutations may touch only Tessera's data folder and the system temporary
+  folder; every user-folder path is refused with its name and “Tessera doesn't let Zed change
+  user files”. This applies even to a file no tab has open. Resolved ancestors, rather than
+  lexical prefixes, define the boundary. The full caller audit is in ADR 0018. No performed
+  Notepad++ feature requires a raw user mutation: Rename, Move to Recycle Bin and Save a Copy As
+  were already missing/disabled, and remain so. A future implementation must use an explicit
+  Documents operation under the save door and update its claims, not call raw Fs.
+- Within the internal folders, the same shared raw boundary also refuses claimed files and
+  folders containing them. A document opened from a temporary folder keeps the same protection.
+- A pending buffer load blocks **every** writer on that file, including its current owner's
+  ordinary Save, until the load has registered or failed. Tessera refuses that save with a
+  message naming the open/loading path; the document stays unsaved and the user can retry.
+- Two Save As may run at once. The first document to land takes the file; a different document's
+  save is refused. Each outstanding save has its own id, including two saves by one buffer to
+  the same destination: adopting one never releases the other's claim.
+- Zed's save continuation owns the writer's guard through file adoption and marking the buffer
+  saved. Every end releases exactly that save id: adoption, failure, cancellation, or dropping
+  the continuation after its successful writer tail. A dropped continuation after a landed write
+  leaves the destination bytes on disk, but the document keeps its old path and has not been
+  marked saved by that attempt. It may still be dirty from its earlier edits. The destination
+  is free for another Save As; no permanent reservation remains.
+- Loads also carry unique ids; releasing one removes only that id. A load that fails or builds
+  no buffer leaves no claim. A project search reads files and claims nothing.
 - Files compare by identity, taken when compared, since every save swaps in a new inode:
-  - the device and inode while the file exists, so a hard link or another spelling is the same
-    file;
-  - otherwise the place a save would write, case-folded where the volume ignores case
-    (`_PC_CASE_SENSITIVE`).
-- Not covered: two names that differ only in Unicode normalization (NFC and NFD) for a file that
-  no longer exists. APFS is normalization-insensitive: "a filename can be found with any of its
-  normalization variants" (Apple, *APFS Guide*, FAQ). So while the file exists, both names reach
-  the same inode and are caught. Once it is deleted, Tessera does not normalize names, and a raw
-  write under the other normalization is not refused.
+  device/inode while present (including hard links), otherwise the resolved place, normalized
+  to Unicode NFC and case-folded where the volume ignores case (`_PC_CASE_SENSITIVE`). If the
+  parent was deleted, the nearest existing ancestor is resolved and probed, and the missing
+  suffix is normalized by the same rule. An unresolvable identity refuses conservatively;
+  there is no literal-path fallback.
 - The document takes the path when Zed gives its buffer the file (`FileHandleChanged`,
-  `buffer_store.rs:443`), never from a write.
-- A write through Zed's `Fs` that is not a document's save (a `.gitignore` line, a new file's
-  default content) is written as it is, unless it would land on a claimed file.
+  `buffer_store.rs:443`), never from a write. Only the matching save guard releases its claim.
 - Encoding commands run one at a time per document, as Notepad++'s do on its UI thread: a second
   one while the first reads again is ignored.
+- m1i regression tests: `m1i_adoption_releases_only_its_save_id`,
+  `m1i_pending_load_blocks_its_owner_save`, `m1i_deleted_unicode_and_parent_aliases_stay_claimed`,
+  `m1i_drop_after_successful_tail_releases_claim`, `m1i_raw_mutations_are_confined_to_internal_folders`.
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
   `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
   `ended_save_as_releases_its_path`, `save_as_after_reload_ends_with_the_file`,

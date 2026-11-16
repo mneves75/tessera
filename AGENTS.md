@@ -50,10 +50,9 @@ TESSERA_UPDATE_COVERAGE=1 rustup run 1.98.1 cargo test -p tessera coverage_doc_i
 - **Every document byte goes to disk through `safe_save`** (ENC-SAVE-1, hardening K1–K10):
   `crates/tessera/src/fs.rs` installs the writer Zed's vendored `project` hands each buffer save
   to ([ADR 0018](docs/adr/0018-vendored-project-save-identity.md)), which encodes the buffer's
-  own text and format; Zed's other `Fs` writes (`save`, `write`, `create_file`,
-  `create_file_with`, `atomic_write`) go through the same door and are refused on an open
-  document's file, and its moves, copies and removals are refused when they would touch one.
-  Every read is bound.
+  own text and format. Zed's raw `Fs` mutations are confined to the resolved Tessera data
+  folder and system temp folder; user-folder mutations are always refused. Within those roots,
+  document/load claims still protect files. Every read is bound. The caller audit is in ADR 0018.
 - **Unsaved work is asked about.** Quit and window close go through Zed's
   `prepare_windows_to_quit` and `close_window`, and Tessera's settings keep
   `session.restore_unsaved_buffers` off because Tessera does not restore Zed sessions. A change to

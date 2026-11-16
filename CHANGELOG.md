@@ -6,6 +6,11 @@ version is below 1.0, a minor release may change behavior. Milestones are those 
 
 ## Unreleased
 
+- Confine Zed's raw file mutations to Tessera state and system temporary files. Give each pending
+  load and Save As its own lifetime, block owner saves during loads, and recognize deleted Unicode
+  and parent-folder aliases. Cancelled saves release claims even after their bytes landed.
+
+
 ### Fixed
 
 - A save held while its document was saved under a new name, or while another window converted

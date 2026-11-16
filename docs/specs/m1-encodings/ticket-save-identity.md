@@ -66,3 +66,58 @@ P = `KACHE_DISABLED=1 CARGO_TARGET_DIR=$HOME/Library/Developer/Tessera/cargo-tar
 - The manifest generator chokes on `project`, or cargo ends up with two `project` crates. Ticket 1 is the experiment.
 - The mirrored tail diverges for a single-file worktree, a symlink or an excluded path. The seam probe and the three named tests right after ticket 3 catch it.
 - The suite goes green vacuously. The ticket 4 and ticket 5 controls catch that.
+
+## m1i follow-up (owner decision 2026-11-16)
+
+The raw-user-mutation rule and guard lifetime in ADR 0018 supersede this ticket's
+original raw Fs policy and BufferWriter return signature. The hook now returns
+`Task<Result<(Arc<File>, Box<dyn Any>)>>`; the opaque guard lives through Zed's
+adoption and `did_save`, and drops on cancellation even after the writer succeeded.
+Each load and Save As has a unique id. Pending loads block the file's owner too.
+Deleted-path identity resolves existing ancestors and compares NFC with the volume's
+case rule. The caller audit found Rename, Move to Recycle Bin and Save a Copy As
+already missing/disabled, with no performed implementation to migrate.
+
+Regressions: `m1i_adoption_releases_only_its_save_id`,
+`m1i_pending_load_blocks_its_owner_save`,
+`m1i_deleted_unicode_and_parent_aliases_stay_claimed`,
+`m1i_drop_after_successful_tail_releases_claim`,
+`m1i_raw_mutations_are_confined_to_internal_folders`, and safe_save's
+`deleted_unicode_names_and_parents_keep_file_identity`.
+
+### Fix-round execution receipt
+
+- All four reported race regressions were observed red before their fixes; raw
+  unclaimed user writes were also observed succeeding before confinement.
+- The five `m1i_` Tessera regressions passed (5 passed, 0 failed) after the core fix.
+  Full Unicode case folding was then tightened with an additional red/green
+  safe_save test for Greek final sigma; both Unicode crates were already
+  present in the locked graph, so no new package version was downloaded.
+- Final `cargo clippy --offline --workspace --all-targets -- -D warnings`: exit 0.
+- `python3 -I tools/vendor_zed.py --check`: both vendored trees match;
+  `python3 -I tools/vendor_zed_test.py`: 9 passed.
+- Last full Tessera run: 110 passed, 1 failed, 0 ignored. The failure was
+  `unfinished_watcher_reload_never_keeps_a_later_conversion` (reload count 1,
+  expected 0). The unchanged assertion passed when run alone against both the
+  pre-fix and post-fix executables. Its cause is not established by those reruns.
+  That full run preceded the final full-case-folding and Clippy-only adjustments;
+  it is not proof of the final source state.
+- Final safe_save run: 76 passed, 1 failed, 0 ignored. The unchanged real-volume
+  test `enc_save_1_2_the_volume_reports_its_free_space` received
+  `important usage: Some(0)`. The new identity/containment tests all passed.
+- The final full Tessera rerun, 300-seed proof and `./init.sh` remain unrun: shared
+  host free space fell below AGENTS.md's 20 GB build-output gate (13.68 GB at the
+  final Clippy result). No shared build output was cleaned and no foreign process
+  was stopped. Owner approval is required before further bulky builds below that
+  threshold. This round is an implementation handback, not full acceptance.
+- No tests were deleted. The old normalization-gap assertion was migrated to the
+  newly required NFC identity; the raw-directory test now expects the shared
+  boundary's refusal on a folder holding an open document.
+
+- Commit blocked: `git add` failed creating
+  `/Users/mneves/dev/PROJETOS/notepad++_macos/.git/worktrees/wt-m1fix4/index.lock`
+  with `Operation not permitted`, despite the declared writable Git root. No files
+  were staged, no commit was created, nothing was pushed, and HEAD remains d930af6.
+  Intended commit: `fix(save): confine raw mutations and bind claims to their lifetimes`.
+  The commit body should retain the proof failures above and note that no tests were
+  deleted (the NFC-gap and raw-directory expectations were migrated).
