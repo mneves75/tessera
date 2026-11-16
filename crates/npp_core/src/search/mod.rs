@@ -268,12 +268,22 @@ const GROWING_STALLS: usize = 1_000_000;
 
 /// A run of stalls in `process_range`: the states seen, keyed by the search range, the match
 /// and two hashes of the text from the run's lowest match start to the search start (its
-/// region). Two different regions pass for one only if both 61-bit polynomial hashes collide:
-/// for regions of n bytes, about (n / 2^61)^2 per pair of states, so below 2^-80 for any
-/// document that fits in memory. Nothing else is kept, so a run costs O(states) words.
+/// region). Nothing else is kept, so a run costs O(states) words.
+///
+/// Each hash is a polynomial in its base mod the prime P = 2^61 − 1, with coefficients
+/// `byte + 1` (never 0, so regions of different lengths differ as polynomials). For two
+/// different regions of at most n bytes the difference is a non-zero polynomial of degree
+/// below n, with at most n − 1 roots, so one base drawn uniformly makes them collide with
+/// probability at most n / P (the polynomial identity bound). The two bases are drawn
+/// independently for each Replace All run, so a pair of states passes for one with probability
+/// at most (n / P)^2: about 2^-70 for regions of 64 MiB and 2^-62 for 1 GiB. Over a run of s
+/// states the union bound multiplies that by s^2 / 2; at the growth limit (s ≈ 2^20) that is
+/// about 2^-31 at 64 MiB and 2^-23 at 1 GiB. A collision ends the run early, as a repeat does;
+/// it never changes a replacement already made.
 struct Stall {
     low: usize,
-    /// `Σ (text[i] + 1)·B^(i − low)` over `low..start`, mod `P`, for each base in `BASES`.
+    bases: [u64; 2],
+    /// `Σ (text[i] + 1)·B^(i − low)` over `low..start`, mod `P`, for each base `B` in `bases`.
     hash: [u64; 2],
     seen: std::collections::HashSet<(isize, isize, Range<usize>, [u64; 2])>,
     growing: usize,
@@ -281,7 +291,14 @@ struct Stall {
 
 impl Stall {
     const P: u64 = (1 << 61) - 1;
-    const BASES: [u64; 2] = [1_000_003, 0x1F35_A7BD_9C4E_2D61];
+
+    /// Two bases drawn independently and uniformly from 2..P, from the standard library's
+    /// randomly keyed hasher (no new dependency).
+    fn draw_bases() -> [u64; 2] {
+        use std::hash::{BuildHasher, RandomState};
+        let keyed = RandomState::new();
+        [0u8, 1].map(|k| 2 + keyed.hash_one(k) % (Self::P - 2))
+    }
 
     /// `a·b mod P` for `a, b < P`, by the Mersenne-prime fold (`2^61 ≡ 1`).
     fn mul(a: u64, b: u64) -> u64 {
@@ -307,23 +324,24 @@ impl Stall {
         result
     }
 
-    fn sum(text: Parts<'_>, low: usize, range: Range<usize>) -> [u64; 2] {
-        let mut weight = Self::BASES.map(|base| Self::power(base, range.start - low));
+    fn sum(bases: [u64; 2], text: Parts<'_>, low: usize, range: Range<usize>) -> [u64; 2] {
+        let mut weight = bases.map(|base| Self::power(base, range.start - low));
         let mut sum = [0; 2];
         let (before, after) = text.slices(range);
         for &byte in before.as_bytes().iter().chain(after.as_bytes()) {
             for k in 0..2 {
                 sum[k] = Self::fold(sum[k] + Self::mul(byte as u64 + 1, weight[k]));
-                weight[k] = Self::mul(weight[k], Self::BASES[k]);
+                weight[k] = Self::mul(weight[k], bases[k]);
             }
         }
         sum
     }
 
-    fn new(text: Parts<'_>, low: usize, start: usize, growing: usize) -> Self {
+    fn new(bases: [u64; 2], text: Parts<'_>, low: usize, start: usize, growing: usize) -> Self {
         Stall {
             low,
-            hash: Self::sum(text, low, low..start),
+            bases,
+            hash: Self::sum(bases, text, low, low..start),
             seen: Default::default(),
             growing,
         }
@@ -337,7 +355,7 @@ impl Stall {
 
     /// Takes `text[from..start]` (about to be replaced) out of the hashes.
     fn remove(&mut self, text: Parts<'_>, from: usize, start: usize) {
-        let gone = Self::sum(text, self.low, from..start);
+        let gone = Self::sum(self.bases, text, self.low, from..start);
         for k in 0..2 {
             self.hash[k] = Self::fold(self.hash[k] + Self::P - gone[k]);
         }
@@ -345,7 +363,7 @@ impl Stall {
 
     /// Puts the replacement `text[from..next]` into the hashes.
     fn add(&mut self, text: Parts<'_>, from: usize, next: usize) {
-        let added = Self::sum(text, self.low, from..next);
+        let added = Self::sum(self.bases, text, self.low, from..next);
         for k in 0..2 {
             self.hash[k] = Self::fold(self.hash[k] + added[k]);
         }
@@ -600,6 +618,7 @@ impl Searcher {
         // only come back within one run of stalls, and that text, the range and the match are
         // the state.
         let mut stall: Option<Stall> = None;
+        let bases = Stall::draw_bases();
         if start == end {
             return (0, None);
         }
@@ -621,7 +640,13 @@ impl Searcher {
                     Some(run) if found.start >= run.low => run,
                     _ => {
                         let growing = stall.as_ref().map_or(0, |run| run.growing);
-                        stall.insert(Stall::new(text, found.start, start as usize, growing))
+                        stall.insert(Stall::new(
+                            bases,
+                            text,
+                            found.start,
+                            start as usize,
+                            growing,
+                        ))
                     }
                 };
                 if run.seen_before((start, end), found.clone()) {
@@ -769,17 +794,29 @@ mod tests {
     }
 
     #[test]
+    fn bases_are_drawn_at_random_for_each_run() {
+        // The collision bound holds only for bases drawn at random, independently, per run.
+        let (one, two) = (Stall::draw_bases(), Stall::draw_bases());
+        assert_ne!(one, two);
+        assert_ne!(one[0], one[1]);
+        for base in one.into_iter().chain(two) {
+            assert!((2..Stall::P).contains(&base), "{base}");
+        }
+    }
+
+    #[test]
     fn a_state_needs_both_hashes_to_match() {
         // Region "a" recorded; then region "b" with the same range and match and a forged first
         // hash equal to a's: the second hash differs, so not a repeat. The same bytes again
         // are one.
-        let mut run = Stall::new("a".into(), 0, 1, 0);
+        const BASES: [u64; 2] = [1_000_003, 0x1F35_A7BD_9C4E_2D61];
+        let mut run = Stall::new(BASES, "a".into(), 0, 1, 0);
         assert!(!run.seen_before((1, 2), 0..1));
         run.remove("a".into(), 0, 1);
         run.add("b".into(), 0, 1);
         let real = run.hash;
-        run.hash[0] = Stall::sum("a".into(), 0, 0..1)[0];
-        assert_ne!(run.hash[1], Stall::sum("a".into(), 0, 0..1)[1]);
+        run.hash[0] = Stall::sum(BASES, "a".into(), 0, 0..1)[0];
+        assert_ne!(run.hash[1], Stall::sum(BASES, "a".into(), 0, 0..1)[1]);
         assert!(!run.seen_before((1, 2), 0..1), "one hash forged to collide");
         run.hash = real;
         run.remove("b".into(), 0, 1);
