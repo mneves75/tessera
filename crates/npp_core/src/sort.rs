@@ -110,12 +110,19 @@ fn shuffle(order: &mut [usize], seed: u64) {
     }
 }
 
+/// `_wcsicmp` on `c_str()`: each key ends at its first NUL, and `A-Z` fold to lowercase.
 fn ascii_lowercase_cmp(a: &[u16], b: &[u16]) -> Ordering {
     let lower = |unit: &u16| match *unit {
         unit @ 0x41..=0x5A => unit + 0x20,
         unit => unit,
     };
-    a.iter().map(lower).cmp(b.iter().map(lower))
+    let c_str = |s: &[u16]| {
+        s.iter()
+            .take_while(|unit| **unit != 0)
+            .map(lower)
+            .collect::<Vec<_>>()
+    };
+    c_str(a).cmp(&c_str(b))
 }
 
 fn is_digit(unit: u16) -> bool {
@@ -539,6 +546,19 @@ mod tests {
             ),
             ["2", "3", "1"]
         );
+        // `_wcsicmp` reads C strings, so both keys end at a NUL and "a\0z" ties "a\0a" (stable, with
+        // or without columns); `std::wstring::compare` reads the whole key (Sorters.h:79-110).
+        let nul = ["a\0z", "a\0a"];
+        for columns in [WHOLE, Columns { from: 0, to: 3 }] {
+            assert_eq!(
+                sorted(&nul, SortKind::LexicographicIgnoreCase, false, columns),
+                nul
+            );
+            assert_eq!(
+                sorted(&nul, SortKind::Lexicographic, false, columns),
+                ["a\0a", "a\0z"]
+            );
+        }
         // UTF-16 units, not bytes: "é" (U+00E9) sorts before "😀" (D83D DE00) and after "z".
         assert_eq!(
             sorted(&["😀", "é", "z"], SortKind::Lexicographic, false, WHOLE),

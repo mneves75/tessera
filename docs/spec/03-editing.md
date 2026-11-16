@@ -312,7 +312,8 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   columns it covers: a line shorter than the first column has an empty key, and equal first and
   last columns take the rest of the line (`getSortKey`, `Sorters.h:36-60`).
 - **Lexicographic** compares code units; **ignoring case** is `_wcsicmp` in the C locale (Notepad++
-  never calls `setlocale`), so only `A-Z` fold, to lowercase, and `_` sorts before letters
+  never calls `setlocale`), so only `A-Z` fold, to lowercase, `_` sorts before letters, and each
+  key ends at its first NUL (`c_str()`), so keys equal up to a NUL tie and keep their order
   (`Sorters.h:74-154`).
 - **As integers**: digit runs compare as numbers of any length, a `-` before a digit makes them
   negative, positive beats negative, digits beat letters, and at equal value more leading zeros
