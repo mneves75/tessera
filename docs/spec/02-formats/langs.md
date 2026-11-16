@@ -50,8 +50,9 @@ The model has 96 `<Language>` elements.
 ## Which language a file gets
 
 - LANG-EXT-1. The extension is what `PathFindExtension` finds: the text after the last dot of the
-  file name, except that a dot followed by a space or a path separator does not start an
-  extension. A user-defined
+  path, discarded when a space or a path separator (`/` or `\`) appears anywhere after that dot
+  (Wine 10.0 `PathFindExtensionW`, as the archived extract `BufferLanguage.cpp:18-46`), so
+  `a.py b` has none. A user-defined
   language that claims it wins (`Buffer.cpp:313–329`); user-defined languages are M4, so this
   step finds nothing in M4a.
 - LANG-EXT-2. Otherwise `getLangFromExt` (`Parameters.cpp:4457–4480`) checks, in order:
@@ -59,9 +60,11 @@ The model has 96 `<Language>` elements.
      in the styles file's sorted order;
   2. each language's `ext` list, scanning the languages **from last to first**, so a later
      `<Language>` wins a duplicated extension.
-- LANG-EXT-3. List matching is `isInList` (`Common.cpp:324–359`): words are separated by single
-  spaces, comparison ignores case (`_wcsicmp`), and a list containing a word of 64 or more
-  characters stops the search with "not found".
+- LANG-EXT-3. List matching is `isInList` (`Common.cpp:324–359`): words are separated by spaces
+  (a run of spaces is one separator), comparison ignores case (`_wcsicmp` in the "C" locale, so
+  only A–Z fold), and a word of 64 or more UTF-16 units stops the search with "not found"; words
+  before it still match. A `<LexerType>` user extension that matches returns that lexer's
+  language at once, plain text when its name is no language, without scanning `langs.xml`.
 - LANG-NAME-1. When the result is still plain text, exact file names are tried, ignoring case
   (`Buffer.cpp:332–343`): `makefile`, `GNUmakefile` → Makefile; `CmakeLists.txt` → CMake;
   `SConstruct`, `SConscript`, `wscript` → Python; `Rakefile`, `Vagrantfile` → Ruby; `crontab`,
@@ -115,6 +118,15 @@ restores plain text, and the buffer keeps the stored text: the next session writ
 unchanged as long as the buffer's language has not changed since. Notepad++ would write *None
 (Normal Text)* instead; Tessera keeps the value so a session shared with Notepad++ loses nothing
 that Tessera cannot read yet.
+
+## Writing (M4)
+
+Notepad++ writes `langs.xml` only through `insertTabInfo` (`Parameters.cpp:8933–8981`): it sets
+`tabSettings` (`Lang::getTabInfo`, `Parameters.h:1023–1027`) and `backspaceUnindent` (`yes`/`no`)
+on the language and saves the loaded document with pugixml (`NppXml.h:47–48`). Tessera does the
+same for each language whose tab settings differ from the file's (`npp_core::formats::langs`), so
+an unchanged model sets no attribute. The save layout is chapter [stylers.md](stylers.md)'s
+*Writing*.
 
 ## macOS adaptation
 
