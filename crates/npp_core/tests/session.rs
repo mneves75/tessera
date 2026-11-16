@@ -12,7 +12,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use npp_core::formats::FormatError;
 use npp_core::formats::session::{
     BACKUP_SUFFIX, BeforeWrite, BrowserRoot, FAILED_SUFFIX, FileBrowser, FileEntry, FileTime,
-    Session, SessionFile, Skipped, Source, before_write, load,
+    Session, SessionFile, Source, before_write, load,
 };
 
 /// LF text as the CR LF bytes pugixml's text mode writes.
@@ -25,7 +25,7 @@ fn parse(text: &str) -> SessionFile {
 }
 
 fn written(file: &SessionFile) -> String {
-    String::from_utf8(file.to_bytes().expect("writes").bytes).expect("UTF-8")
+    String::from_utf8(file.to_bytes().expect("writes")).expect("UTF-8")
 }
 
 /// SES-01: two views with a clone of `a.cpp`, bookmarks, folds, a renamed untitled tab and the
@@ -161,11 +161,11 @@ fn ses_01_round_trips_in_writer_order() {
         written(&file),
         String::from_utf8(crlf(SES_01_WRITTEN)).expect("present")
     );
-    let again = SessionFile::parse(&file.to_bytes().expect("writes").bytes).expect("parses");
+    let again = SessionFile::parse(&file.to_bytes().expect("writes")).expect("parses");
     assert_eq!(again.session, file.session);
     assert_eq!(
-        again.to_bytes().expect("writes").bytes,
-        file.to_bytes().expect("writes").bytes
+        again.to_bytes().expect("writes"),
+        file.to_bytes().expect("writes")
     );
 }
 
@@ -176,8 +176,7 @@ fn ses_01_writes_notepads_skeleton_and_defaults() {
     assert_eq!(
         SessionFile::from(Session::default())
             .to_bytes()
-            .expect("writes")
-            .bytes,
+            .expect("writes"),
         crlf(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NotepadPlus>\n    <Session activeView=\"0\">\n        <mainView activeIndex=\"0\" />\n        <subView activeIndex=\"0\" />\n    </Session>\n</NotepadPlus>\n"
         )
@@ -698,7 +697,7 @@ fn garbage_and_huge_sessions_do_not_panic() {
             format!("<{ascii}>"),
         ] {
             if let Ok(file) = SessionFile::parse(framed.as_bytes()) {
-                let again = SessionFile::parse(&file.to_bytes().expect("writes").bytes)
+                let again = SessionFile::parse(&file.to_bytes().expect("writes"))
                     .expect("its own output parses");
                 assert_eq!(again.session, file.session, "round {round}");
             }
@@ -716,16 +715,12 @@ fn garbage_and_huge_sessions_do_not_panic() {
         session.main_view.files = (0..count)
             .map(|i| FileEntry::new(format!("/f/{i}")))
             .collect();
-        String::from_utf8(SessionFile::from(session).to_bytes().expect("writes").bytes)
-            .expect("UTF-8")
+        String::from_utf8(SessionFile::from(session).to_bytes().expect("writes")).expect("UTF-8")
     };
     let started = std::time::Instant::now();
     let big = SessionFile::parse(many(20_000).as_bytes()).expect("parses");
     assert_eq!(big.session.main_view.files.len(), 20_000);
-    assert_eq!(
-        big.to_bytes().expect("writes").bytes,
-        many(20_000).into_bytes()
-    );
+    assert_eq!(big.to_bytes().expect("writes"), many(20_000).into_bytes());
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     // session.xml's own total: 4,000,000 attributes (SES-WRITE-3).
     let element: String = (0..255).map(|i| format!(" a{i}=\"\"")).collect();
@@ -754,102 +749,80 @@ fn garbage_and_huge_sessions_do_not_panic() {
     ));
 }
 
-/// The characters XML 1.0 cannot carry (`Char`, XML 1.0 section 2.2), all legal in macOS names.
-const UNWRITABLE: [char; 9] = [
-    '\u{0}', '\u{1}', '\u{8}', '\u{B}', '\u{C}', '\u{E}', '\u{1F}', '\u{FFFE}', '\u{FFFF}',
-];
-
-/// The test's own statement of XML 1.0's excluded characters below U+10000 (Rust strings hold no
-/// surrogates).
-fn writable(text: &str) -> bool {
-    !text.chars().any(|c| {
-        matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
-    })
-}
-
-/// SES-WRITE-3: an entry the reader could not take back is left out and reported; numbers past
-/// the reader's range are an error; output past the reader's bounds is an error.
+/// SES-WRITE-3: every entry is written, as `writeSession` writes every `<File>`
+/// (`Parameters.cpp:4889-4891`), and every File Browser root and path (`:4944-4956`). pugixml
+/// writes a control character in an attribute as two decimal digits (`pugixml.cpp:4061-4068`,
+/// classes at `:1964-1965`), U+FFFE and U+FFFF raw (class 20 at `:1974`), and ends a value at
+/// U+0000 (`while (*s)`, `:4020`); its reader decodes any of these back (`:2546-2602`), and
+/// `&#0;` ends the value it is read into.
 #[test]
-fn ses_write_3_unwritable_entries_are_skipped() {
+fn ses_write_3_every_entry_is_written() {
     let mut session = Session::default();
     session.main_view.files.push(FileEntry::new("/ok/first"));
-    for c in UNWRITABLE {
-        session
-            .main_view
-            .files
-            .push(FileEntry::new(format!("/bad/{c}")));
-    }
-    let mut bad_lang = FileEntry::new("/ok/lang");
-    bad_lang.lang = "C\u{1}".into();
-    let mut bad_payload = FileEntry::new("/ok/payload");
-    bad_payload.backup_file_path = "/backup/\u{FFFF}".into();
+    let mut odd = FileEntry::new("/bad/\u{1F}\t\u{FFFE}");
+    odd.lang = "C\u{1}".into();
+    odd.backup_file_path = "/backup/a\u{FFFF}".into();
+    session.main_view.files.push(odd.clone());
     session
         .main_view
         .files
-        .extend([bad_lang, bad_payload, FileEntry::new("/ok/last")]);
-    // The active tab is the last one: index 12 before, 1 after the 11 skipped before it.
-    session.main_view.active_index = 12;
-    session.sub_view.files.push(FileEntry::new("\u{B}"));
+        .push(FileEntry::new("/nul\u{0}tail"));
+    session.main_view.active_index = 1;
     session.file_browser = Some(FileBrowser {
         selected_item: "/r/\u{1}".into(),
         roots: vec![
             BrowserRoot {
                 folder: "/r".into(),
-                expanded: vec![
-                    "/r/a".into(),
-                    "/r/\u{1F}".into(),
-                    "/elsewhere".into(),
-                    "".into(),
-                    "/R/A".into(),
-                    "/r/b".into(),
-                ],
+                expanded: vec!["/r/\u{1F}".into(), "/elsewhere".into()],
                 ..BrowserRoot::default()
             },
-            BrowserRoot {
-                folder: "".into(),
-                ..BrowserRoot::default()
-            },
-            BrowserRoot {
-                folder: "/\u{FFFE}".into(),
-                ..BrowserRoot::default()
-            },
+            BrowserRoot::default(),
         ],
     });
-    let written = SessionFile::from(session).to_bytes().expect("writes");
-    let mut expected: Vec<Skipped> = (1..=11)
-        .map(|index| Skipped::File { view: 0, index })
-        .collect();
-    expected.push(Skipped::File { view: 1, index: 0 });
-    expected.extend([
-        Skipped::Root { index: 1 },
-        Skipped::Root { index: 2 },
-        Skipped::Expanded { root: 0, index: 1 },
-        Skipped::Expanded { root: 0, index: 2 },
-        Skipped::Expanded { root: 0, index: 3 },
-        Skipped::Expanded { root: 0, index: 4 },
-        Skipped::SelectedItem,
-    ]);
-    let mut skipped = written.skipped.clone();
-    skipped.sort_by_key(|s| format!("{s:?}"));
-    expected.sort_by_key(|s| format!("{s:?}"));
-    assert_eq!(skipped, expected);
+    let bytes = SessionFile::from(session).to_bytes().expect("writes");
+    let file = |name: &str, lang: &str, backup: &str| {
+        format!(
+            "            <File firstVisibleLine=\"0\" xOffset=\"0\" scrollWidth=\"1\" startPos=\"0\" endPos=\"0\" selMode=\"0\" offset=\"0\" wrapCount=\"0\" lang=\"{lang}\" encoding=\"-1\" userReadOnly=\"no\" filename=\"{name}\" backupFilePath=\"{backup}\" originalFileLastModifTimestamp=\"0\" originalFileLastModifTimestampHigh=\"0\" tabColourId=\"-1\" RTL=\"no\" tabPinned=\"no\" mapFirstVisibleDisplayLine=\"-1\" mapFirstVisibleDocLine=\"-1\" mapLastVisibleDocLine=\"-1\" mapNbLine=\"-1\" mapHigherPos=\"-1\" mapWidth=\"-1\" mapHeight=\"-1\" mapKByteInDoc=\"512\" mapWrapIndentMode=\"-1\" mapIsWrap=\"no\" />\n"
+        )
+    };
+    let expected = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NotepadPlus>\n    <Session activeView=\"0\">\n        <mainView activeIndex=\"1\">\n".to_owned(),
+        file("/ok/first", "", ""),
+        file("/bad/&#31;&#09;\u{FFFE}", "C&#01;", "/backup/a\u{FFFF}"),
+        file("/nul", "", ""),
+        "        </mainView>\n        <subView activeIndex=\"0\" />\n        <FileBrowser latestSelectedItem=\"/r/&#01;\">\n            <root foldername=\"/r\">\n                <expanded path=\"/r/&#31;\" />\n                <expanded path=\"/elsewhere\" />\n            </root>\n            <root foldername=\"\" />\n        </FileBrowser>\n    </Session>\n</NotepadPlus>\n".to_owned(),
+    ]
+    .concat();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes),
+        String::from_utf8_lossy(&crlf(&expected))
+    );
 
-    let back = SessionFile::parse(&written.bytes)
+    let back = load(Some(&bytes), None)
         .expect("reads back")
+        .expect("a session")
+        .file
         .session;
-    let names: Vec<&str> = back
-        .main_view
-        .files
-        .iter()
-        .map(|f| f.file_name.as_str())
-        .collect();
-    assert_eq!(names, ["/ok/first", "/ok/last"]);
+    let files = &back.main_view.files;
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[1], odd, "entry and its backup intact");
+    assert_eq!(files[2].file_name, "/nul");
     assert_eq!(back.main_view.active_index, 1);
-    assert!(back.sub_view.files.is_empty());
+    // The reader drops the empty root and the path outside its root, as upstream does.
     let browser = back.file_browser.expect("browser");
-    assert_eq!(browser.selected_item, "");
+    assert_eq!(browser.selected_item, "/r/\u{1}");
     assert_eq!(browser.roots.len(), 1);
-    assert_eq!(browser.roots[0].expanded, ["/r/a", "/r/b"]);
+    assert_eq!(browser.roots[0].expanded, ["/r/\u{1F}"]);
+
+    // References Notepad++ never writes read as pugixml reads them too.
+    let file = parse(&session_xml(&[(
+        "a&#x1;&#0;rest",
+        " lang=\"&#11;&#x1f;\u{FFFF}\"",
+        "",
+    )]));
+    let entry = &file.session.main_view.files[0];
+    assert_eq!(entry.file_name, "a\u{1}");
+    assert_eq!(entry.lang, "\u{B}\u{1F}\u{FFFF}");
 
     // Numbers the reader cannot read back.
     for session in [
@@ -891,8 +864,8 @@ fn ses_write_3_unwritable_entries_are_skipped() {
     ));
 }
 
-/// The invariant: whatever `to_bytes` returns, `load` reads back to the same session, less what
-/// it reports skipped. Sessions are generated with the characters XML cannot carry, escapes,
+/// The invariant: whatever `to_bytes` returns, `load` reads back to the same session as the reader
+/// sees it. Sessions are generated with the characters XML cannot carry, escapes,
 /// line ends, extreme numbers and File Browser paths the reader drops, then a 40,000-tab session.
 #[test]
 fn writer_output_always_reads_back() {
@@ -976,7 +949,7 @@ impl Rng {
 
     /// Up to seven characters: escapes, line ends, non-ASCII, and characters XML cannot carry.
     fn text(&mut self) -> String {
-        const ALPHABET: [char; 16] = [
+        const ALPHABET: [char; 18] = [
             'a',
             '/',
             '&',
@@ -991,102 +964,78 @@ impl Rng {
             'é',
             '\u{1}',
             '\u{FFFF}',
+            '\u{FFFE}',
+            '\u{0}',
             '\u{1F600}',
             'A',
         ];
         let len = self.below(8);
         (0..len)
-            .map(|_| ALPHABET[self.below(16) as usize])
+            .map(|_| ALPHABET[self.below(18) as usize])
             .collect()
     }
 }
 
-/// `session` written and read back, compared with `session` less what was reported skipped.
+/// The reader's view of a string: pugixml ends a value at U+0000 (`pugixml.cpp:4020`).
+fn c_str(text: &str) -> String {
+    text.split('\0').next().unwrap_or("").to_owned()
+}
+
+/// `session` written and read back, compared with `session` as the reader sees it: strings end
+/// at U+0000, a monitored tab is not read-only, and roots and paths the reader drops are gone.
 fn check_reads_back(session: &Session, round: usize) {
-    let written = SessionFile::from(session.clone())
+    let bytes = SessionFile::from(session.clone())
         .to_bytes()
         .unwrap_or_else(|e| panic!("round {round}: {e}"));
-    let back = SessionFile::parse(&written.bytes)
+    let back = SessionFile::parse(&bytes)
         .unwrap_or_else(|e| panic!("round {round}: {e}"))
         .session;
-    let loaded = load(Some(&written.bytes), None)
-        .expect("loads")
-        .expect("a session");
+    let loaded = load(Some(&bytes), None).expect("loads").expect("a session");
     assert_eq!(loaded.file.session, back);
 
     let mut expected = session.clone();
-    for (k, view) in [&mut expected.main_view, &mut expected.sub_view]
-        .into_iter()
-        .enumerate()
-    {
-        let gone: Vec<usize> = written
-            .skipped
-            .iter()
-            .filter_map(|s| match s {
-                Skipped::File { view, index } if *view == k => Some(*index),
-                _ => None,
-            })
-            .collect();
-        for (index, entry) in view.files.iter().enumerate() {
-            let ok = writable(&entry.file_name)
-                && writable(&entry.lang)
-                && writable(&entry.backup_file_path);
-            assert_eq!(gone.contains(&index), !ok, "round {round}: {entry:?}");
-        }
-        view.active_index -= gone.iter().filter(|&&i| i < view.active_index).count();
-        let mut index = 0;
-        view.files.retain(|_| {
-            index += 1;
-            !gone.contains(&(index - 1))
-        });
+    for view in [&mut expected.main_view, &mut expected.sub_view] {
         for entry in &mut view.files {
+            entry.file_name = c_str(&entry.file_name);
+            entry.lang = c_str(&entry.lang);
+            entry.backup_file_path = c_str(&entry.backup_file_path);
             entry.user_read_only &= !entry.monitoring;
             entry.monitoring = false;
         }
     }
     if let Some(browser) = &mut expected.file_browser {
-        if written.skipped.contains(&Skipped::SelectedItem) {
-            assert!(!writable(&browser.selected_item));
-            browser.selected_item.clear();
-        }
-        let skipped = &written.skipped;
-        let roots: Vec<BrowserRoot> = std::mem::take(&mut browser.roots)
+        browser.selected_item = c_str(&browser.selected_item);
+        browser.roots = std::mem::take(&mut browser.roots)
             .into_iter()
-            .enumerate()
-            .filter(|(r, root)| {
-                let gone = skipped.contains(&Skipped::Root { index: *r });
-                assert_eq!(
-                    gone,
-                    root.folder.is_empty() || !writable(&root.folder),
-                    "round {round}"
-                );
-                !gone
-            })
-            .map(|(r, mut root)| {
+            .filter_map(|mut root| {
+                root.folder = c_str(&root.folder);
+                if root.folder.is_empty() {
+                    return None;
+                }
                 let lower = root.folder.to_lowercase();
                 let mut kept: Vec<String> = Vec::new();
-                for (i, path) in root.expanded.iter().enumerate() {
-                    let gone = skipped.contains(&Skipped::Expanded { root: r, index: i });
-                    let dropped = !writable(path)
-                        || path.is_empty()
+                for path in root.expanded.iter().map(|p| c_str(p)) {
+                    let dropped = path.is_empty()
                         || !path.to_lowercase().starts_with(&lower)
                         || kept.iter().any(|k| k.to_lowercase() == path.to_lowercase());
-                    assert_eq!(gone, dropped, "round {round}: {path:?}");
-                    if !gone {
-                        kept.push(path.clone());
+                    if !dropped {
+                        kept.push(path);
                     }
                 }
                 root.expanded = kept;
-                root
+                Some(root)
             })
             .collect();
-        browser.roots = roots;
     }
     assert_eq!(back, expected, "round {round}");
-    // And a second write is the same bytes.
-    let again = SessionFile::parse(&written.bytes)
+    // What was read writes the same bytes each time after that.
+    let again = SessionFile::parse(&bytes)
         .expect("reads")
         .to_bytes()
         .expect("writes");
-    assert_eq!(again.bytes, written.bytes, "round {round}");
+    let third = SessionFile::parse(&again)
+        .expect("reads")
+        .to_bytes()
+        .expect("writes");
+    assert_eq!(third, again, "round {round}");
 }

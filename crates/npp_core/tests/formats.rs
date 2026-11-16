@@ -1114,8 +1114,13 @@ fn invalid_character_references_are_refused() {
             "{in_text}"
         );
     }
-    // The largest scalar value below the surrogates and the last one are fine.
+    // The largest scalar value below the surrogates and the last one are fine, and so are the
+    // control characters Notepad++ writes as `&#NN;` (`pugixml.cpp:4061-4068`), U+0000 included,
+    // and U+FFFE and U+FFFF raw (`:1974`), in attributes, text and comments.
     assert!(StylersFile::parse(b"<NotepadPlus a=\"&#xD7FF;&#x10FFFF;\"/>").is_ok());
+    let odd = "<NotepadPlus a=\"&#01;&#x1F;&#0;\u{FFFF}\"><x>&#31;\u{FFFE}</x><!--\u{FFFF}--></NotepadPlus>";
+    assert!(StylersFile::parse(odd.as_bytes()).is_ok());
+    assert!(LangsFile::parse(odd.as_bytes()).is_ok());
 }
 
 /// A prefix no `xmlns:` declaration binds is refused by roxmltree's namespace resolution

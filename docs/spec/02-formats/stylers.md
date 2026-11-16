@@ -150,8 +150,12 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   U+10FFFF (`&#xD800;`, `&#1114112;`) is refused as `FormatError::InvalidCharacterReference` with
   the byte offset of its `&`. pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
   `:1561-1602`), which no Rust string holds, and roxmltree would substitute U+FFFD
-  (`tokenizer.rs:988-995`), which a save would write back as a different character. Applies to
-  `langs.xml` too.
+  (`tokenizer.rs:988-995`), which a save would write back as a different character. A reference
+  to any other value is decoded as pugixml decodes it (`pugixml.cpp:2546-2602`), including the
+  control characters Notepad++'s writer emits as `&#01;` (`:4061-4068`), which XML 1.0 and
+  roxmltree refuse; U+FFFE and U+FFFF, which pugixml writes raw (`:1974`), are read too. roxmltree
+  parses a copy with those masked to the same length, and every value is read from the file
+  itself. A decoded U+0000 ends the value, as pugixml's C strings do. Applies to `langs.xml` too.
 - STYLE-READ-6 (Tessera deviation, parser choice). A name with a prefix no `xmlns:` declaration
   binds (`<NotepadPlus p:a="1"/>`) is refused as `FormatError::UndeclaredPrefix("p")`: roxmltree
   resolves every prefix (`parse.rs:1274-1284`), where pugixml stores names literally

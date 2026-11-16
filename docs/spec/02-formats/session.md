@@ -195,21 +195,23 @@ next rewrite's unknown XML.
   and `<Fold>` one more, so about 140,000 tabs stay readable; 64 MiB, 64 levels, 256 attributes
   on one element and 1,024 namespace declarations are unchanged. Decided by the coordinator,
   2026-11-16.
-- SES-WRITE-3 (Tessera deviation, data safety; decided by the coordinator, 2026-11-16). Whatever
-  `SessionFile::to_bytes` returns, `load` reads back to the same session less what it reports
-  in `Written::skipped`:
-  - an entry whose `filename`, `lang` or `backupFilePath` holds a character XML 1.0 cannot
-    carry (U+0000 to U+0008, U+000B, U+000C, U+000E to U+001F, U+FFFE, U+FFFF; all legal in
-    macOS file names) is left out and listed, and its view's active index moves down by the
-    entries left out before it. Notepad++'s pugixml writes it (`&#01;` for a control character, U+FFFF raw,
-    `pugixml.cpp:4018-4073`) and reads `&#01;` back; Tessera's reader refuses it;
-  - a File Browser root with an empty or unwritable folder, and an expanded path the reader
-    would drop (empty, unwritable, not under its root, or repeated ignoring case,
-    `Parameters.cpp:3725-3743`), are left out and listed; an unwritable `latestSelectedItem` is
-    written empty and listed;
+- SES-WRITE-3 (decided by the coordinator, 2026-11-16, revised the same day). Every entry, File
+  Browser root and expanded path is written, as `writeSession` writes them
+  (`Parameters.cpp:4889-4891`, `:4944-4956`), and whatever `SessionFile::to_bytes` returns,
+  `load` reads back:
+  - a character XML 1.0 cannot carry is written as pugixml writes it: a control character in an
+    attribute as two decimal digits, `&#01;` (`pugixml.cpp:4061-4068`, classes at `:1964-1965`),
+    U+FFFE and U+FFFF raw (`:1974`). The reader takes both back as pugixml does (stylers.md
+    STYLE-READ-5), so a `lang` of `C\u{1}` or a payload path with U+FFFF keeps its tab and its
+    backup;
+  - a value ends at U+0000 on both sides, as in pugixml: the writer stops there (`while (*s)`,
+    `:4020`) and the reader's `&#0;` ends the value it is read into;
+  - a root with an empty folder, and an expanded path the reader drops (empty, not under its
+    root, or repeated ignoring case, `Parameters.cpp:3725-3743`), are written and dropped on the
+    next read, as upstream does, so the second write is the first fixed point;
   - `activeView` or `activeIndex` above `i32::MAX`, or a `<Mark>` or `<Fold>` line above
     `i64::MAX`, is `FormatError::OutOfRange`, since the reader reads them as `int` and
-    `int64` (SES-READ-2);
+    `int64` (SES-READ-2; Tessera deviation: upstream's numbers cannot get there);
   - the writer parses its own output with the reader before returning it; output past a bound
     is that bound's error (`TooLarge`, `TooManyAttributes`, …), and the caller keeps the session
     it has.

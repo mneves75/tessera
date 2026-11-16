@@ -99,23 +99,23 @@ impl Tree {
         }
         let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
         prescan(text.as_bytes(), limits.attributes)?;
+        let masked = mask(text);
         let options = roxmltree::ParsingOptions {
             allow_dtd: false,
             nodes_limit: u32::try_from(limits.nodes).unwrap_or(u32::MAX),
             entity_resolver: None,
         };
-        let document =
-            roxmltree::Document::parse_with_options(text, options).map_err(
-                |error| match error {
-                    // pugixml keeps such a name as written (`pugixml.cpp:3373-3401`); roxmltree
-                    // resolves every prefix (`parse.rs:1274-1284`). Tessera deviation, STYLE-READ-6.
-                    roxmltree::Error::UnknownNamespace(prefix, _) => {
-                        FormatError::UndeclaredPrefix(prefix)
-                    }
-                    roxmltree::Error::NodesLimitReached => FormatError::TooManyNodes,
-                    error => FormatError::Xml(error.to_string()),
-                },
-            )?;
+        let document = roxmltree::Document::parse_with_options(&masked, options).map_err(
+            |error| match error {
+                // pugixml keeps such a name as written (`pugixml.cpp:3373-3401`); roxmltree
+                // resolves every prefix (`parse.rs:1274-1284`). Tessera deviation, STYLE-READ-6.
+                roxmltree::Error::UnknownNamespace(prefix, _) => {
+                    FormatError::UndeclaredPrefix(prefix)
+                }
+                roxmltree::Error::NodesLimitReached => FormatError::TooManyNodes,
+                error => FormatError::Xml(error.to_string()),
+            },
+        )?;
 
         let mut tree = Tree {
             nodes: Vec::new(),
@@ -151,14 +151,16 @@ impl Tree {
                     }
                     continue;
                 }
-                // roxmltree hands a comment over raw; `parse_eol` turns its CR LF and CR into LF
-                // (`strconv_comment`, `pugixml.cpp:2693`).
-                roxmltree::NodeType::Comment => Kind::Comment(
-                    node.text()
-                        .unwrap_or("")
-                        .replace("\r\n", "\n")
-                        .replace('\r', "\n"),
-                ),
+                // The comment's body from the file itself, not the masked copy; `parse_eol` turns
+                // its CR LF and CR into LF (`strconv_comment`, `pugixml.cpp:2693`).
+                roxmltree::NodeType::Comment => {
+                    let range = node.range();
+                    Kind::Comment(
+                        text[range.start + 4..range.end - 3]
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n"),
+                    )
+                }
             };
             let is_element = matches!(kind, Kind::Element { .. });
             let index = tree.push(kind);
@@ -453,6 +455,72 @@ impl Tree {
     }
 }
 
+/// The copy of `text` roxmltree parses: what pugixml reads but XML 1.0 refuses, replaced by
+/// something of the same length that roxmltree accepts, so that every offset still points into
+/// `text`, from which every name and value is read. pugixml decodes a character reference to any
+/// value (`strconv_escape`, `pugixml.cpp:2546-2602`) and Notepad++ writes control characters as
+/// `&#NN;` (`:4061-4068`): the digits of a reference to a control character become a reference
+/// to a tab, `&#01;` becoming `&#09;`. pugixml writes U+FFFE and U+FFFF raw (class 20,
+/// `:1974`); each becomes U+FFFD, also three bytes in UTF-8. A reference to a surrogate or past
+/// U+10FFFF is left for [`reference`] to refuse.
+fn mask(text: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'&' if bytes.get(i + 1) == Some(&b'#') => {
+                let hex = bytes.get(i + 2) == Some(&b'x');
+                let start = i + 2 + usize::from(hex);
+                let end = (start..bytes.len())
+                    .find(|&j| {
+                        !if hex {
+                            bytes[j].is_ascii_hexdigit()
+                        } else {
+                            bytes[j].is_ascii_digit()
+                        }
+                    })
+                    .unwrap_or(bytes.len());
+                let value = u32::from_str_radix(&text[start..end], if hex { 16 } else { 10 });
+                if end > start
+                    && bytes.get(end) == Some(&b';')
+                    && let Ok(value) = value
+                    && char::from_u32(value).is_some_and(|c| !is_xml_char(c))
+                {
+                    let out = out.get_or_insert_with(|| bytes.to_vec());
+                    out[start..end].fill(b'0');
+                    out[end - 1] = b'9';
+                }
+                i = end;
+            }
+            0xEF if matches!(bytes.get(i + 1..i + 3), Some([0xBF, 0xBE | 0xBF])) => {
+                out.get_or_insert_with(|| bytes.to_vec())[i + 2] = 0xBD;
+                i += 3;
+            }
+            _ => i += 1,
+        }
+    }
+    match out {
+        // Only ASCII digits and whole UTF-8 sequences were replaced.
+        Some(out) => std::borrow::Cow::Owned(String::from_utf8(out).unwrap_or_default()),
+        None => std::borrow::Cow::Borrowed(text),
+    }
+}
+
+/// `Char` (XML 1.0 section 2.2) for a scalar value.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
+/// A value as pugixml holds it, a C string: it ends at the first U+0000 (`as_string`, and the
+/// writer's `while (*s)`, `pugixml.cpp:4020`).
+fn c_str(mut value: String) -> String {
+    if let Some(at) = value.find('\0') {
+        value.truncate(at);
+    }
+    value
+}
+
 /// The bounds roxmltree needs, checked in one pass with no recursion: nesting depth
 /// ([`MAX_DEPTH`]), attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], `max_attributes`) and namespace
 /// declarations ([`MAX_NAMESPACE_DECLARATIONS`]). Each count
@@ -603,7 +671,7 @@ fn attribute_value(raw: &str, at: usize) -> Result<String, FormatError> {
             }
         }
     }
-    Ok(out)
+    Ok(c_str(out))
 }
 
 /// Character data between tags with `parse_escapes | parse_eol` (`strconv_pcdata`): CR LF and
@@ -624,7 +692,7 @@ fn pcdata_value(raw: &str, at: usize) -> Result<String, FormatError> {
             }
         }
     }
-    Ok(out)
+    Ok(c_str(out))
 }
 
 /// The run of character data and CDATA sections starting at `at`, which roxmltree reports as one
@@ -742,7 +810,7 @@ fn indent(out: &mut String, depth: usize) {
 /// `text_output_cdata` (`pugixml.cpp:4083-4103`): a `]]>` in the value closes the section after
 /// `]]` and opens another for `>`.
 fn write_cdata(out: &mut String, value: &str) {
-    let mut rest = value;
+    let mut rest = value.split('\0').next().unwrap_or("");
     loop {
         out.push_str("<![CDATA[");
         match rest.find("]]>") {
@@ -774,6 +842,7 @@ fn write_attributes(out: &mut String, attributes: &[(String, String)]) {
 /// `node_output_comment` (`pugixml.cpp:4145-4168`): a `-` followed by `-` or by the end becomes
 /// `- `, since `--` cannot appear in a comment.
 fn write_comment(out: &mut String, value: &str) {
+    let value = value.split('\0').next().unwrap_or("");
     out.push_str("<!--");
     let bytes = value.as_bytes();
     let mut start = 0;
@@ -800,7 +869,7 @@ enum Context {
 /// A control character is written as two decimal digits, `&#09;` (Notepad++'s change to pugixml,
 /// `:4065-4068`).
 fn escape(out: &mut String, value: &str, context: Context) {
-    for c in value.chars() {
+    for c in value.chars().take_while(|&c| c != '\0') {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
