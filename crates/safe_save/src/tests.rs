@@ -2239,5 +2239,8 @@ fn file_ids_compare_files_not_spellings() {
         assert!(id(&nfc).is(&id(&nfd)), "one file under both normalizations");
     }
     std::fs::remove_file(&nfc).expect("remove");
-    assert!(!id(&nfc).is(&id(&nfd)), "the documented gap: names are not normalized");
+    assert!(
+        !id(&nfc).is(&id(&nfd)),
+        "the documented gap: names are not normalized"
+    );
 }
