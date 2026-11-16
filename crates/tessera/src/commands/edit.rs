@@ -45,6 +45,9 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_TAB2SW",
     "IDM_EDIT_SW2TAB_ALL",
     "IDM_EDIT_SW2TAB_LEADING",
+    "IDM_EDIT_UPPERCASE",
+    "IDM_EDIT_LOWERCASE",
+    "IDM_EDIT_INVERTCASE",
     "IDM_EDIT_PROPERCASE_FORCE",
     "IDM_EDIT_PROPERCASE_BLEND",
     "IDM_EDIT_SENTENCECASE_FORCE",
@@ -552,6 +555,9 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_TAB2SW" => convert_blanks(doc, Blanks::TabsToSpaces),
         "IDM_EDIT_SW2TAB_ALL" => convert_blanks(doc, Blanks::SpacesToTabs),
         "IDM_EDIT_SW2TAB_LEADING" => convert_blanks(doc, Blanks::LeadingSpacesToTabs),
+        "IDM_EDIT_UPPERCASE" => convert_case(doc, Case::Upper),
+        "IDM_EDIT_LOWERCASE" => convert_case(doc, Case::Lower),
+        "IDM_EDIT_INVERTCASE" => convert_case(doc, Case::Invert),
         "IDM_EDIT_PROPERCASE_FORCE" => convert_case(doc, Case::ProperForce),
         "IDM_EDIT_PROPERCASE_BLEND" => convert_case(doc, Case::ProperBlend),
         "IDM_EDIT_SENTENCECASE_FORCE" => convert_case(doc, Case::SentenceForce),
@@ -678,6 +684,9 @@ fn multi_select(doc: &Doc, match_case: bool, whole_word: bool, each: bool) -> Op
 
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
+    Upper,
+    Lower,
+    Invert,
     ProperForce,
     ProperBlend,
     SentenceForce,
@@ -702,12 +711,22 @@ fn lower(c: char) -> char {
     one_char(c.to_lowercase(), c)
 }
 
-/// `ScintillaEditView::changeCase` (ScintillaEditView.cpp:3726), the cases no Zed action has.
+/// `ScintillaEditView::changeCase` (ScintillaEditView.cpp:3726).
 fn change_case(text: &str, case: Case, mut coin: impl FnMut() -> bool) -> String {
     let mut s: Vec<char> = text.chars().collect();
     let n = s.len();
     let force = matches!(case, Case::ProperForce | Case::SentenceForce);
     match case {
+        Case::Upper => s.iter_mut().for_each(|c| *c = upper(*c)),
+        Case::Lower => s.iter_mut().for_each(|c| *c = lower(*c)),
+        // `IsCharLowerW`: a lowercase letter goes up, every other character down.
+        Case::Invert => s.iter_mut().for_each(|c| {
+            *c = if c.is_lowercase() {
+                upper(*c)
+            } else {
+                lower(*c)
+            }
+        }),
         Case::ProperForce | Case::ProperBlend => {
             let quote = |c: char| matches!(c, '\'' | '\u{2019}' | '\u{2018}');
             for i in 0..n {
@@ -1785,6 +1804,21 @@ mod tests {
             "«hELLO. wORLDˇ»",
             "«HELLO. WORLDˇ»",
         ),
+        // NppCommands.cpp:2169, 2173, 2193: the selection only (convertSelectedTextTo,
+        // ScintillaEditView.cpp:3883); a caret converts nothing.
+        ("IDM_EDIT_UPPERCASE", "«helloˇ» world", "«HELLOˇ» world"),
+        ("IDM_EDIT_UPPERCASE", "helˇlo", "helˇlo"),
+        ("IDM_EDIT_LOWERCASE", "«HELLOˇ» World", "«helloˇ» World"),
+        ("IDM_EDIT_LOWERCASE", "HELˇLO", "HELˇLO"),
+        // CharUpperW maps one UTF-16 unit to one, so ß stays.
+        ("IDM_EDIT_UPPERCASE", "«straßeˇ»", "«STRAßEˇ»"),
+        // INVERTCASE: a lowercase letter goes up, anything else down (ScintillaEditView.cpp:3824).
+        (
+            "IDM_EDIT_INVERTCASE",
+            "«Hello, Worldˇ»!",
+            "«hELLO, wORLDˇ»!",
+        ),
+        ("IDM_EDIT_INVERTCASE", "Helˇlo", "Helˇlo"),
         // Redaction keeps EOLs; without Shift each character becomes █.
         ("IDM_EDIT_REDACT_SELECTION", "«ab\ncˇ» d", "██\n█ d"),
     ];

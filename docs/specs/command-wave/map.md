@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 58, SMALL 87, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 55, SMALL 90, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
 
 ## ZED
 
@@ -26,9 +26,6 @@ Counts: ZED 58, SMALL 87, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Copy to Clipboard | Copy Current Full File path | `IDM_EDIT_FULLPATHTOCLIP` | ZED | `workspace::CopyPath` (handled by Editor::copy_path) | NppCommands.cpp:1510 | untitled tab: Zed copies nothing, Notepad++ copies the tab name |
 | Edit › Copy to Clipboard | Copy Current Filename | `IDM_EDIT_FILENAMETOCLIP` | ZED | `editor::CopyFileName` | NppCommands.cpp:1512 | untitled tab: Zed copies nothing, Notepad++ copies the tab name |
 | Edit › Indent | Decrease Line Indent | `IDM_EDIT_RMV_TAB` | ZED | `editor::Outdent` | NppCommands.cpp:2063 | Tessera's settings indent with 4 spaces, as Notepad++ with "Replace by space"; Notepad++'s default indents with a tab (a `hard_tabs` settings gap, not this command's) |
-| Edit › Convert Case to | UPPERCASE | `IDM_EDIT_UPPERCASE` | ZED | `editor::ConvertToUpperCase` | NppCommands.cpp:2169 | with no selection Zed converts the word at the caret, Notepad++ does nothing; Zed may change length (ß→SS) |
-| Edit › Convert Case to | lowercase | `IDM_EDIT_LOWERCASE` | ZED | `editor::ConvertToLowerCase` | NppCommands.cpp:2173 | same no-selection difference |
-| Edit › Convert Case to | iNVERT cASE | `IDM_EDIT_INVERTCASE` | ZED | `editor::ConvertToOppositeCase` | NppCommands.cpp:2193 | no-selection word expansion; non-letters pass through on both sides |
 | Edit › Line Operations | Duplicate Current Line | `IDM_EDIT_DUP_LINE` | ZED | `editor::DuplicateLineDown` | NppCommands.cpp:2088 | with a multi-line selection Zed duplicates every spanned line, SCI_LINEDUPLICATE only the caret's (scintilla/src/Editor.cxx:3297) |
 | Edit › Line Operations | Move Up Current Line | `IDM_EDIT_LINE_UP` | ZED | `editor::MoveLineUp` | NppCommands.cpp:2149 | — |
 | Edit › Line Operations | Move Down Current Line | `IDM_EDIT_LINE_DOWN` | ZED | `editor::MoveLineDown` | NppCommands.cpp:2153 | — |
@@ -84,6 +81,9 @@ Counts: ZED 58, SMALL 87, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Line Operations | Join Lines | `IDM_EDIT_JOIN_LINES` | SMALL | `editor::JoinLines` | NppCommands.cpp:2135 | Moved from ZED (C1a): SCI_LINESJOIN (scintilla/src/Editor.cxx:1778) keeps the next line's indentation and adds no space after one; Zed drops the indentation and a comment prefix, so joining indented lines differs |
 | Edit › Line Operations | Insert Blank Line Above Current | `IDM_EDIT_BLANKLINEABOVECURRENT` | SMALL | `editor::NewlineAbove` | NppCommands.cpp:1084 | Moved from ZED (C1a): in a file with a grammar Zed indents the new line and puts the caret after the indent; Notepad++ inserts a bare EOL with the caret at column 0 |
 | Edit › Line Operations | Insert Blank Line Below Current | `IDM_EDIT_BLANKLINEBELOWCURRENT` | SMALL | `editor::NewlineBelow` | NppCommands.cpp:1090 | Moved from ZED (C1a): same as Insert Blank Line Above Current |
+| Edit › Convert Case to | UPPERCASE | `IDM_EDIT_UPPERCASE` | SMALL | Tessera `Case::Upper` over each selection (commands/edit.rs) | NppCommands.cpp:2169 | Moved from ZED (C1 review): Zed converts the word at a caret, Notepad++ nothing without a selection (convertSelectedTextTo, ScintillaEditView.cpp:3883); CharUpperW maps one UTF-16 unit to one, so ß stays (Zed gives SS) |
+| Edit › Convert Case to | lowercase | `IDM_EDIT_LOWERCASE` | SMALL | Tessera `Case::Lower` over each selection (commands/edit.rs) | NppCommands.cpp:2173 | Moved from ZED (C1 review): same no-selection difference as UPPERCASE |
+| Edit › Convert Case to | iNVERT cASE | `IDM_EDIT_INVERTCASE` | SMALL | Tessera `Case::Invert` over each selection (commands/edit.rs) | NppCommands.cpp:2193 | Moved from ZED (C1 review): same no-selection difference as UPPERCASE; a lowercase letter goes up, every other character down (ScintillaEditView.cpp:3824) |
 | File | Open in Default Viewer | `IDM_FILE_OPEN_DEFAULT_VIEWER` | SMALL | `cx.open_with_system(path)` on the active buffer's abs path (`OpenWithSystem` is handled only by project_panel, not linked) | NppCommands.cpp:297 | Performed (C1c). Only a file on disk, as Notepad++ enables it (Notepad_plus.cpp:2795); otherwise nothing |
 | File | Reload from Disk | `IDM_FILE_RELOAD` | SMALL | if the buffer is dirty, ask first (Notepad++ `doReload(buf, isDirty)`), then dispatch `editor::ReloadFile` | NppCommands.cpp:362 | Performed (C1c). Only a file on disk (Notepad_plus.cpp:2792); `ReloadFile` alone never asks |
 | File | Save a Copy As... | `IDM_FILE_SAVECOPYAS` | SMALL | `prompt_for_new_path`, then write the buffer's text and encoding through the same `safe_save` path as Save; buffer path and dirty state untouched | NppCommands.cpp:453 | Performed (C1c) through Zed's `Worktree::write_file` (encoding, BOM, line ending) on the project's Fs; a worktree made for the copy's folder is removed. A path open in another tab is refused (NppIO.cpp:2076). No "open the copy" checkbox |

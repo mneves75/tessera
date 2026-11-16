@@ -133,9 +133,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
         "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
         "IDM_EDIT_RMV_TAB" => plain(Box::new(editor_actions::Outdent)),
-        "IDM_EDIT_UPPERCASE" => plain(Box::new(editor_actions::ConvertToUpperCase)),
-        "IDM_EDIT_LOWERCASE" => plain(Box::new(editor_actions::ConvertToLowerCase)),
-        "IDM_EDIT_INVERTCASE" => plain(Box::new(editor_actions::ConvertToOppositeCase)),
         "IDM_EDIT_DUP_LINE" => plain(Box::new(editor_actions::DuplicateLineDown)),
         "IDM_EDIT_LINE_UP" => plain(Box::new(editor_actions::MoveLineUp)),
         "IDM_EDIT_LINE_DOWN" => plain(Box::new(editor_actions::MoveLineDown)),
@@ -657,11 +654,6 @@ mod tests {
         ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "abc\ndef"),
         // An empty line has no indent to lose; a tab is one tab width of indent.
         ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "abc\n\ndef"),
-        // NppCommands.cpp:2169, 2173: the selection only (convertSelectedTextTo).
-        ("IDM_EDIT_UPPERCASE", "«helloˇ» world", "HELLO world"),
-        ("IDM_EDIT_LOWERCASE", "«HELLOˇ» World", "hello World"),
-        // NppCommands.cpp:2193: INVERTCASE swaps letters; other characters pass through.
-        ("IDM_EDIT_INVERTCASE", "«Hello, Worldˇ»!", "hELLO, wORLD!"),
         // NppCommands.cpp:2088: SCI_LINEDUPLICATE copies the caret's line below it.
         (
             "IDM_EDIT_DUP_LINE",
