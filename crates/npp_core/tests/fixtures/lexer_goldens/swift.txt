@@ -1,0 +1,211 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== swift cpp
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER cpp
+SETKEYWORDS 2 1304 177a3a19f4c218e2
+STYLE 9	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 16	fore=FF0080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 13	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 15	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 17	fore=808000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 18	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 23	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 24	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 128	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 129	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 130	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 131	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 132	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 133	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 134	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 135	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 243 2df6a93537751fbf
+SETKEYWORDS 1 91 64ab1b3d909346c4
+SETKEYWORDS 3 1 36a9e7f1c95b82ff
+ALLOCATESUBSTYLES 11 8 -> 128
+SETIDENTIFIERS 128 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 129 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 130 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 131 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 132 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 133 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 134 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 135 1 36a9e7f1c95b82ff
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold.cpp.comment.explicit	0
+SETPROPERTY fold.preprocessor	1
+SETPROPERTY lexer.cpp.track.preprocessor	0
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== swift cpp
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER cpp
+SETKEYWORDS 2 1304 177a3a19f4c218e2
+STYLE 9	fore=AFCFFF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 11	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 5	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 16	fore=99DFCE	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 4	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 6	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 7	fore=A3A3DC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 10	fore=6D9D9F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 13	fore=E3E093	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 14	fore=9191C8	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 1	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 2	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 3	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 15	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 17	fore=7F9F7F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 18	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 23	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 24	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 128	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 129	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 130	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 131	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 132	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 133	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 134	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 135	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+SETKEYWORDS 0 243 2df6a93537751fbf
+SETKEYWORDS 1 91 64ab1b3d909346c4
+SETKEYWORDS 3 1 36a9e7f1c95b82ff
+ALLOCATESUBSTYLES 11 8 -> 128
+SETIDENTIFIERS 128 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 129 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 130 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 131 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 132 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 133 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 134 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 135 1 36a9e7f1c95b82ff
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold.cpp.comment.explicit	0
+SETPROPERTY fold.preprocessor	1
+SETPROPERTY lexer.cpp.track.preprocessor	0
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== swift cpp
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER cpp
+SETKEYWORDS 2 1304 177a3a19f4c218e2
+STYLE 9	fore=004080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 16	fore=FF0080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=808080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 10	fore=800000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 13	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 14	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 15	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 17	fore=808000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 18	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 23	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 24	fore=808000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 128	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 129	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 130	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 131	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 132	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 133	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 134	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 135	fore=FF0000	back=FFFFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 250 89a7654c4f9c189c
+SETKEYWORDS 1 98 7a45297c6b491625
+SETKEYWORDS 3 1 36a9e7f1c95b82ff
+ALLOCATESUBSTYLES 11 8 -> 128
+SETIDENTIFIERS 128 8 56eff7ebc0cd320a
+SETIDENTIFIERS 129 8 73e52ce0718ea82d
+SETIDENTIFIERS 130 8 219d3b075cc3106c
+SETIDENTIFIERS 131 8 312d06bcc0f11550
+SETIDENTIFIERS 132 8 4c1a20a6e1cf9b02
+SETIDENTIFIERS 133 8 fa09d1881bdde7f6
+SETIDENTIFIERS 134 8 4beaddecb86dc36e
+SETIDENTIFIERS 135 8 3c5fa6c80f4e56af
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+SETPROPERTY fold.cpp.comment.explicit	0
+SETPROPERTY fold.preprocessor	1
+SETPROPERTY lexer.cpp.track.preprocessor	0
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

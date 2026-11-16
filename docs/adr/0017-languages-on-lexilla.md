@@ -76,6 +76,52 @@ the overlays (`CustomHighlightsChunks`), which the editor element does on every 
 (`element.rs:3244`), not only after a scroll. If an optimised run misses the budget, the plan's
 fallback applies: the semantic-token channel, which needs `editor` vendored.
 
+## The lexer-setup recorder (amended 2026-11-16, M4 ticket 2)
+
+The goldens that check the Rust lexer-setup table come from `tools/gen_lexer_goldens.py
+[--check]`.
+
+- **How it builds.** The system `clang++` (Xcode's command line tools; nothing else outside the
+  repository) compiles three groups of sources:
+  - Tessera's `tools/gen_lexer_goldens/recorder.cpp`;
+  - the archived extract with the archived NppCore target's flags (`archive/swift/Package.swift`):
+    `archive/swift/Sources/NppCore/{editview/*.cpp, upstream/pugixml/pugixml.cpp,
+    compat/Common.cpp, compat/Win32CodePages.cpp, compat/codepages/CodePageTables.cpp}`;
+  - `crates/lexilla`'s Lexilla, document and bridge, with that crate's own `compat/windows.h`.
+
+  Objects and the binary go to `$CARGO_TARGET_DIR/gen_lexer_goldens` (about 7 MB, not a cargo
+  target), rebuilt on every run (about 10 s here).
+- **What it dumps.** It reads `crates/npp_core/tests/fixtures/npp/langs.model.xml`. For each of its
+  96 `<Language>` names it records what `ScintillaEditView::defineDocType` sends, once per styles
+  file:
+  - `light`: `stylers.model.xml`;
+  - `dark`: `themes/DarkModeDefault.xml`;
+  - `own`: `stylers.model.xml` with keywords `own_<n>` added to every `<WordsStyle>` that names a
+    `keywordClass`.
+
+  Each language gets a new host and a new lexer from `crates/lexilla`'s bridge. The bridge checks
+  the lexer name and answers `SCI_ALLOCATESUBSTYLES`; every other message answers 0. A name the
+  table does not know stops the run, because `applyLanguage` would fall back to plain text.
+  Every message is kept, in order. One file per language goes to
+  `crates/npp_core/tests/fixtures/lexer_goldens/<name>.txt` (700 KB in all), with `SHA256SUMS`.
+  Two rules keep the files small:
+  - a run of style setters on one style is one `STYLE` line;
+  - keyword and identifier text becomes its length and a SHA-256 prefix.
+- **When it runs.** Only on demand, after a change to the extract, the recorder or the fixtures.
+  Never from the app, from cargo or from `init.sh`, since it needs a C++ build. `--check`
+  regenerates and compares byte for byte. `lexer_setup_matches_extract_goldens` reads only the
+  committed files.
+- **Where the extract is not upstream.** Each place carries a marker in
+  `editview/ScintillaEditView.cpp`.
+  - Two change what is recorded, and the test maps them:
+    - `:861`: a face that is not installed, and Courier New, becomes Menlo;
+    - `:893`: sizes are ×96/72 and rounded.
+  - The rest leave out code that `defineDocType` reaches for none of the 96 languages, or that sends
+    no setup message: `:1096-1240` and `:1880-1886` (`setUserLexer`, `setExternalLexer`, `L_USER`);
+    `:1816-1827` (isCJK); `:1925-1930` (the code page 437 reload); `:2146-2149` (external lexers);
+    `:1701` and `:1746` (redraw); `:2337` (the lexer comes through the host); `:3050-3057`; `:3243`.
+  - `setUserLexer` has no golden: it is ported from upstream with hand-derived tests.
+
 ## Consequences
 
 - No Zed source is patched for M4. A Zed bump re-runs the probes; a moved seam fails one.

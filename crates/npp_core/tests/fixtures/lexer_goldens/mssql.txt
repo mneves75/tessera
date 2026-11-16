@@ -1,0 +1,148 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== mssql mssql
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER mssql
+STYLE 9	fore=D00000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 10	fore=0000FF	back=D0FFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFD0	bold=0	italic=0	underline=0
+STYLE 12	fore=0000FF	back=D0D0FF	bold=0	italic=0	underline=0
+STYLE 13	fore=000000	back=D0FFD0	bold=0	italic=0	underline=0
+STYLE 14	fore=0000FF	back=FFD0FF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=2	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=2	underline=0
+STYLE 3	fore=808030	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=D000B0	back=FFFFFF	bold=0	italic=2	underline=0
+STYLE 5	fore=0080B0	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 6	fore=E08050	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=6611CC	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=808080	back=FFF0F0	bold=0	italic=0	underline=0
+STYLE 16	fore=0080D0	back=FFFFFF	bold=0	italic=2	underline=0
+SETKEYWORDS 0 1581 88c1b94cf6ca1248
+SETKEYWORDS 1 230 849ff69b25bf7f49
+SETKEYWORDS 2 817 28456cd7bcf6a234
+SETKEYWORDS 3 330 63911796a65cabb4
+SETKEYWORDS 4 2368 9b42ee1ef5979c66
+SETKEYWORDS 5 24424 905ecd6e8015aef0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== mssql mssql
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER mssql
+STYLE 9	fore=8080F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 10	fore=BD82A0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 11	fore=F08B37	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 12	fore=C0CF37	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 13	fore=67DBAD	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 14	fore=FF85E3	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 1	fore=A0A0A0	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 2	fore=A0A0A0	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 3	fore=00C6FF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 4	fore=B9F1F1	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 5	fore=0080B0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 6	fore=FFFFC0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 7	fore=EFD966	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 8	fore=FFAA82	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 16	fore=FFAA82	back=3F3F3F	bold=0	italic=0	underline=0
+SETKEYWORDS 0 1581 88c1b94cf6ca1248
+SETKEYWORDS 1 230 849ff69b25bf7f49
+SETKEYWORDS 2 817 28456cd7bcf6a234
+SETKEYWORDS 3 330 63911796a65cabb4
+SETKEYWORDS 4 2368 9b42ee1ef5979c66
+SETKEYWORDS 5 24424 905ecd6e8015aef0
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== mssql mssql
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER mssql
+STYLE 9	fore=D00000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 10	fore=0000FF	back=D0FFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=000000	back=FFFFD0	bold=0	italic=0	underline=0
+STYLE 12	fore=0000FF	back=D0D0FF	bold=0	italic=0	underline=0
+STYLE 13	fore=000000	back=D0FFD0	bold=0	italic=0	underline=0
+STYLE 14	fore=0000FF	back=FFD0FF	bold=0	italic=0	underline=0
+STYLE 1	fore=008000	back=FFFFFF	bold=0	italic=2	underline=0
+STYLE 2	fore=008000	back=FFFFFF	bold=0	italic=2	underline=0
+STYLE 3	fore=808030	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=D000B0	back=FFFFFF	bold=0	italic=2	underline=0
+STYLE 5	fore=0080B0	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 6	fore=E08050	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 7	fore=6611CC	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 8	fore=808080	back=FFF0F0	bold=0	italic=0	underline=0
+STYLE 16	fore=0080D0	back=FFFFFF	bold=0	italic=2	underline=0
+SETKEYWORDS 0 1588 38de1f955b4dd145
+SETKEYWORDS 1 237 5f63e5d0f494527f
+SETKEYWORDS 2 824 d05f657c6f1e68e3
+SETKEYWORDS 3 337 66734a318a815322
+SETKEYWORDS 4 2375 21e484c61747b122
+SETKEYWORDS 5 24431 cd0f599877a4d092
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0

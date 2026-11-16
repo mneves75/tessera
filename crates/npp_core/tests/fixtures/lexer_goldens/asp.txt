@@ -1,0 +1,493 @@
+# tools/gen_lexer_goldens.py from the archived extract; do not edit
+[light]
+== asp hypertext
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER hypertext
+STYLE 0	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 9	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 21	fore=000000	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 22	fore=DD0000	back=F7E2CF	bold=1	italic=0	underline=0
+STYLE 23	fore=DD0000	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 24	fore=FF0080	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 25	fore=FF0080	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 31	fore=000000	back=F2F2F2	bold=0	italic=0	underline=0
+STYLE 17	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 19	fore=0080FF	back=E0FDFE	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=E0FDFE	bold=0	italic=2	underline=0
+STYLE 192	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 193	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 194	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 195	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 196	fore=0000FF	back=80FFFF	bold=0	italic=0	underline=0
+STYLE 197	fore=0000FF	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 198	fore=0000FF	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 199	fore=0000FF	back=80FFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 2856 fced14fc71445d39
+SETKEYWORDS 5 40 91b72ecc3e31f1f0
+ALLOCATESUBSTYLES 1 4 -> 192
+SETIDENTIFIERS 192 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 193 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 194 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 195 1 36a9e7f1c95b82ff
+ALLOCATESUBSTYLES 3 4 -> 196
+SETIDENTIFIERS 196 9 bedff982d328a9dd
+SETIDENTIFIERS 197 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 198 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 199 1 36a9e7f1c95b82ff
+STYLE 41	fore=000000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 45	fore=0000FF	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 46	fore=000000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 47	fore=800000	back=FFF4F2	bold=1	italic=2	underline=0
+STYLE 48	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 49	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 53	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 68	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 50	fore=000000	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 52	fore=FF0080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 42	fore=008000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 43	fore=008000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 44	fore=808000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 200	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 201	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 202	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 203	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 204	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 205	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 206	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 207	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+SETKEYWORDS 1 425 dba1d58d5892d54a
+ALLOCATESUBSTYLES 46 8 -> 200
+SETIDENTIFIERS 200 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 201 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 202 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 203 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 204 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 205 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 206 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 207 1 36a9e7f1c95b82ff
+STYLESETEOLFILLED 41 1
+STYLESETEOLFILLED 42 1
+STYLESETEOLFILLED 44 1
+STYLESETEOLFILLED 53 1
+STYLESETEOLFILLED 68 1
+STYLE 18	fore=0000FF	back=E3F8FD	bold=0	italic=0	underline=0
+STYLE 118	fore=000000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 119	fore=808080	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 104	fore=808080	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 126	fore=808080	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 120	fore=808080	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 121	fore=FF0000	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 122	fore=0080FF	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 123	fore=800000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 124	fore=008000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 125	fore=008000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 127	fore=FF0080	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 213	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 214	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 215	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 208	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 209	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 210	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 211	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 212	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+SETKEYWORDS 4 585 8928ffb31850d65d
+ALLOCATESUBSTYLES 121 8 -> 208
+SETIDENTIFIERS 208 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 209 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 210 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 211 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 212 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 213 1349 7dd59e039b9bc42d
+SETIDENTIFIERS 214 95978 6aa9a299cf4d3389
+SETIDENTIFIERS 215 118033 5f08fe099e92e333
+STYLESETEOLFILLED 118 1
+STYLESETEOLFILLED 124 1
+STYLE 81	fore=FF0080	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 82	fore=008000	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 83	fore=0000FF	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 84	fore=800000	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 85	fore=808080	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 86	fore=000000	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 15	fore=000000	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 16	fore=000000	back=00C0FF	bold=0	italic=0	underline=0
+STYLE 216	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 217	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 218	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 219	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 220	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 221	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 222	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 223	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+SETPROPERTY asp.default.language	2
+SETKEYWORDS 2 1626 e1bb94405c8daa1b
+ALLOCATESUBSTYLES 74 8 -> 216
+SETIDENTIFIERS 216 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 217 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 218 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 219 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 220 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 221 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 222 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 223 1 36a9e7f1c95b82ff
+STYLESETEOLFILLED 81 1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.html	1
+SETPROPERTY fold.hypertext.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[dark]
+== asp hypertext
+STYLE 32	fore=CCDCDC	back=3F3F3F	font=Consolas	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 8388863
+INDICSETFORE 29 3508789
+INDICSETFORE 28 10469315
+INDICSETFORE 27 50886
+INDICSETFORE 26 7311992
+INDICSETFORE 25 9482376
+INDICSETFORE 24 9697528
+INDICSETFORE 23 9866481
+INDICSETFORE 22 4227136
+INDICSETFORE 21 15830166
+SETMARGINWIDTHN 3 14
+CREATELEXER hypertext
+STYLE 0	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 9	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 5	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 6	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 7	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 1	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 11	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 2	fore=EDD6ED	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 3	fore=DFDFDF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 4	fore=DFDFDF	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 21	fore=ABCEE3	back=272727	bold=0	italic=0	underline=0
+STYLE 22	fore=ABCEE3	back=272727	bold=1	italic=0	underline=0
+STYLE 23	fore=DFDFDF	back=272727	bold=0	italic=0	underline=0
+STYLE 24	fore=9393CC	back=272727	bold=0	italic=0	underline=0
+STYLE 25	fore=9393CC	back=272727	bold=0	italic=0	underline=0
+STYLE 31	fore=000000	back=000000	bold=0	italic=0	underline=0
+STYLE 17	fore=9191C8	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 19	fore=D3D08C	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 10	fore=AFBFCF	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 192	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 193	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 194	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 195	fore=ABCEE3	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 196	fore=DFDFDF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 197	fore=DFDFDF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 198	fore=DFDFDF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 199	fore=DFDFDF	back=3F3F3F	bold=1	italic=0	underline=0
+SETKEYWORDS 0 2856 fced14fc71445d39
+SETKEYWORDS 5 40 91b72ecc3e31f1f0
+ALLOCATESUBSTYLES 1 4 -> 192
+SETIDENTIFIERS 192 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 193 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 194 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 195 1 36a9e7f1c95b82ff
+ALLOCATESUBSTYLES 3 4 -> 196
+SETIDENTIFIERS 196 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 197 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 198 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 199 1 36a9e7f1c95b82ff
+STYLE 41	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 45	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 46	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 47	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 48	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 49	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 53	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 68	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 50	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 52	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 42	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 43	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 44	fore=7F9F7F	back=3F3F3F	bold=0	italic=2	underline=0
+STYLE 200	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 201	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 202	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 203	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 204	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 205	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 206	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 207	fore=99DFCE	back=3F3F3F	bold=1	italic=2	underline=0
+SETKEYWORDS 1 425 dba1d58d5892d54a
+ALLOCATESUBSTYLES 46 8 -> 200
+SETIDENTIFIERS 200 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 201 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 202 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 203 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 204 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 205 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 206 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 207 1 36a9e7f1c95b82ff
+STYLESETEOLFILLED 41 1
+STYLESETEOLFILLED 42 1
+STYLESETEOLFILLED 44 1
+STYLESETEOLFILLED 53 1
+STYLESETEOLFILLED 68 1
+STYLE 18	fore=7F9F7F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 118	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 119	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 126	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 104	fore=9393CC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 120	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 121	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 122	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 123	fore=99DFCE	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 124	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 125	fore=7F9F7F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 127	fore=6D9D9F	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 213	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 214	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 215	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 208	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 209	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 210	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 211	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 212	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+SETKEYWORDS 4 585 8928ffb31850d65d
+ALLOCATESUBSTYLES 121 8 -> 208
+SETIDENTIFIERS 208 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 209 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 210 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 211 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 212 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 213 1349 7dd59e039b9bc42d
+SETIDENTIFIERS 214 95978 6aa9a299cf4d3389
+SETIDENTIFIERS 215 118033 5f08fe099e92e333
+STYLESETEOLFILLED 118 1
+STYLESETEOLFILLED 124 1
+STYLE 81	fore=CCDCDC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 82	fore=7F9F7F	back=3F3F3F	bold=1	italic=2	underline=0
+STYLE 83	fore=D3D08C	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 84	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 85	fore=9393CC	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 86	fore=AFCFFF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 15	fore=7DC4DF	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 16	fore=DFDFDF	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 216	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 217	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 218	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 219	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 220	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 221	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 222	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 223	fore=CCDCDC	back=3F3F3F	bold=1	italic=0	underline=0
+SETPROPERTY asp.default.language	2
+SETKEYWORDS 2 1626 e1bb94405c8daa1b
+ALLOCATESUBSTYLES 74 8 -> 216
+SETIDENTIFIERS 216 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 217 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 218 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 219 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 220 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 221 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 222 1 36a9e7f1c95b82ff
+SETIDENTIFIERS 223 1 36a9e7f1c95b82ff
+STYLESETEOLFILLED 81 1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.html	1
+SETPROPERTY fold.hypertext.comment	1
+STYLE 37	fore=5F5F4F	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 34	fore=F9F9F0	back=3F3F3F	bold=1	italic=0	underline=0
+STYLE 35	fore=9F9FF0	back=3F3F3F	bold=0	italic=0	underline=0
+STYLE 33	fore=8A8A8A	back=0C0C0C	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
+[own]
+== asp hypertext
+STYLE 32	fore=000000	back=FFFFFF	font=Menlo	bold=0	italic=0	underline=0	size=13
+STYLECLEARALL 0 0
+INDICSETFORE 31 255
+INDICSETFORE 29 65280
+INDICSETFORE 28 16744448
+INDICSETFORE 27 16711808
+INDICSETFORE 26 65535
+INDICSETFORE 25 16776960
+INDICSETFORE 24 33023
+INDICSETFORE 23 65535
+INDICSETFORE 22 16711808
+INDICSETFORE 21 32768
+SETMARGINWIDTHN 3 14
+CREATELEXER hypertext
+STYLE 0	fore=000000	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 9	fore=008000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 5	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 6	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 7	fore=FF0080	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 1	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 11	fore=FF0000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 2	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 3	fore=0000FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 4	fore=000000	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 21	fore=000000	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 22	fore=DD0000	back=F7E2CF	bold=1	italic=0	underline=0
+STYLE 23	fore=DD0000	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 24	fore=FF0080	back=FCF4EC	bold=0	italic=0	underline=0
+STYLE 25	fore=FF0080	back=F7E2CF	bold=0	italic=0	underline=0
+STYLE 31	fore=000000	back=F2F2F2	bold=0	italic=0	underline=0
+STYLE 17	fore=0080FF	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 19	fore=0080FF	back=E0FDFE	bold=0	italic=0	underline=0
+STYLE 10	fore=000000	back=E0FDFE	bold=0	italic=2	underline=0
+STYLE 192	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 193	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 194	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 195	fore=FF0000	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 196	fore=0000FF	back=80FFFF	bold=0	italic=0	underline=0
+STYLE 197	fore=0000FF	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 198	fore=0000FF	back=80FFFF	bold=1	italic=0	underline=0
+STYLE 199	fore=0000FF	back=80FFFF	bold=1	italic=0	underline=0
+SETKEYWORDS 0 2863 2139eed5f8d584cb
+SETKEYWORDS 5 47 c258a5beab208cae
+ALLOCATESUBSTYLES 1 4 -> 192
+SETIDENTIFIERS 192 8 a9a60bc27b3245a0
+SETIDENTIFIERS 193 8 7803176bd14245b3
+SETIDENTIFIERS 194 8 d53c0da28074271f
+SETIDENTIFIERS 195 8 566614e56c36bd9f
+ALLOCATESUBSTYLES 3 4 -> 196
+SETIDENTIFIERS 196 9 bedff982d328a9dd
+SETIDENTIFIERS 197 8 88066c40fd345957
+SETIDENTIFIERS 198 8 1fe117eb75bb5240
+SETIDENTIFIERS 199 8 97e26b185295c272
+STYLE 41	fore=000000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 45	fore=0000FF	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 46	fore=000000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 47	fore=800000	back=FFF4F2	bold=1	italic=2	underline=0
+STYLE 48	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 49	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 53	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 68	fore=808080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 50	fore=000000	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 52	fore=FF0080	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 42	fore=008000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 43	fore=008000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 44	fore=808000	back=FFF4F2	bold=0	italic=0	underline=0
+STYLE 200	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 201	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 202	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 203	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 204	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 205	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 206	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+STYLE 207	fore=333300	back=FFF4F2	bold=1	italic=0	underline=0
+SETKEYWORDS 1 432 ca11f2fcfb5307d0
+ALLOCATESUBSTYLES 46 8 -> 200
+SETIDENTIFIERS 200 8 77c4c5e3f758db94
+SETIDENTIFIERS 201 8 8fc30ca7600cc022
+SETIDENTIFIERS 202 8 f0469b017252be6c
+SETIDENTIFIERS 203 8 340e4e076adf8e25
+SETIDENTIFIERS 204 8 a796779b36e0c89b
+SETIDENTIFIERS 205 8 ad91910ee78beddf
+SETIDENTIFIERS 206 8 2c543f2e2c0a01c5
+SETIDENTIFIERS 207 8 546afee459c8d10f
+STYLESETEOLFILLED 41 1
+STYLESETEOLFILLED 42 1
+STYLESETEOLFILLED 44 1
+STYLESETEOLFILLED 53 1
+STYLESETEOLFILLED 68 1
+STYLE 18	fore=0000FF	back=E3F8FD	bold=0	italic=0	underline=0
+STYLE 118	fore=000000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 119	fore=808080	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 104	fore=808080	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 126	fore=808080	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 120	fore=808080	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 121	fore=FF0000	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 122	fore=0080FF	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 123	fore=800000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 124	fore=008000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 125	fore=008000	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 127	fore=FF0080	back=F5FCFE	bold=0	italic=0	underline=0
+STYLE 213	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 214	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 215	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 208	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 209	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 210	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 211	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+STYLE 212	fore=FF3333	back=F5FCFE	bold=1	italic=0	underline=0
+SETKEYWORDS 4 592 d55b30fbeaaf6499
+ALLOCATESUBSTYLES 121 8 -> 208
+SETIDENTIFIERS 208 8 e7a23218c331ec1b
+SETIDENTIFIERS 209 8 dff46a8ad3e51dab
+SETIDENTIFIERS 210 8 ec61ef07a050a3ec
+SETIDENTIFIERS 211 8 e6fe71b0f6fd6043
+SETIDENTIFIERS 212 8 d8c98d65b72b550a
+SETIDENTIFIERS 213 1356 7651e7501c5cf3ea
+SETIDENTIFIERS 214 95985 0f6e3d38360dc52d
+SETIDENTIFIERS 215 118040 e40103028702c16d
+STYLESETEOLFILLED 118 1
+STYLESETEOLFILLED 124 1
+STYLE 81	fore=FF0080	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 82	fore=008000	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 83	fore=0000FF	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 84	fore=800000	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 85	fore=808080	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 86	fore=000000	back=FDF9C4	bold=0	italic=0	underline=0
+STYLE 15	fore=000000	back=00FFFF	bold=1	italic=0	underline=0
+STYLE 16	fore=000000	back=00C0FF	bold=0	italic=0	underline=0
+STYLE 216	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 217	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 218	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 219	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 220	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 221	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 222	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+STYLE 223	fore=803333	back=FDF9C4	bold=1	italic=0	underline=0
+SETPROPERTY asp.default.language	2
+SETKEYWORDS 2 1632 4aae72ef3ed58432
+ALLOCATESUBSTYLES 74 8 -> 216
+SETIDENTIFIERS 216 7 e8e6392c2d9288fe
+SETIDENTIFIERS 217 7 ecbc449a759ee5f1
+SETIDENTIFIERS 218 7 89cbee70f5f0a848
+SETIDENTIFIERS 219 7 1c0f05804fac6cad
+SETIDENTIFIERS 220 7 aadb44c1b7c8e7e8
+SETIDENTIFIERS 221 7 73194ad3d668089e
+SETIDENTIFIERS 222 7 da8e688a4d4ebf07
+SETIDENTIFIERS 223 7 774d880b74c90d91
+STYLESETEOLFILLED 81 1
+SETPROPERTY fold	1
+SETPROPERTY fold.compact	0
+SETPROPERTY fold.html	1
+SETPROPERTY fold.hypertext.comment	1
+STYLE 37	fore=C0C0C0	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 34	fore=0000FF	back=FFFFFF	bold=1	italic=0	underline=0
+STYLE 35	fore=000080	back=FFFFFF	bold=0	italic=0	underline=0
+STYLE 33	fore=808080	back=E4E4E4	bold=0	italic=0	underline=0
+SETTABWIDTH 4 0
+SETUSETABS 1 0
+SETBACKSPACEUNINDENTS 0 0
+GETINDENTATIONGUIDES 0 0
+SETINDENTATIONGUIDES 3 0
