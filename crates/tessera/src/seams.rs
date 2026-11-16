@@ -696,3 +696,58 @@ async fn set_title_names_the_tab(cx: &mut TestAppContext) {
         "after Save As the tab shows the file name; the title stays"
     );
 }
+
+/// Ticket 5 follow-up A: an edit typed while a reload's read is in flight, the buffer clean.
+///
+/// FINDING (Zed, not Tessera): `Buffer::reload_impl` (`language/src/buffer.rs:1685-1774`) takes
+/// the bytes, then diffs the buffer's *current* text against them and applies the diff whenever no
+/// edit landed during the diff itself (`1740`); nothing compares with the version the reload
+/// started from (`prev_version`, `1691`, is used only when the diff is skipped, `1767`). `did_reload`
+/// (`1777-1790`) then makes that the saved version. `LocalBufferStore::reload_buffers`
+/// (`project/src/buffer_store.rs:812-830`), which `BufferEvent::ReloadNeeded` reaches
+/// (`project/src/project.rs:4130-4134`), adds no check. So the typed text is replaced by the disk's
+/// and the buffer reads clean; only undo brings it back. The same happens on plain `RealFs` and on
+/// `TesseraFs`, so Tessera neither causes nor prevents it. When this probe fails, Zed has fixed it.
+#[gpui::test]
+async fn reload_in_flight_replaces_typed_edit(cx: &mut TestAppContext) {
+    let (recorded, _) = recorded_app_state(cx);
+    let tessera = crate::tests::real_app_state(cx);
+    let (window, _) = window_with_editors(Vec::new(), 1, recorded, cx).await;
+    let raw_project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    cx.update(|cx| crate::open_in_new_window(Vec::new(), tessera, cx))
+        .await
+        .expect("window");
+    let tessera_window = cx
+        .update(|cx| cx.windows()[1].downcast::<MultiWorkspace>())
+        .expect("a second window");
+    let tessera_project =
+        workspace_of(tessera_window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+
+    for (name, project) in [("RealFs", raw_project), ("TesseraFs", tessera_project)] {
+        let (_folder, dir) = canonical_folder();
+        let path = dir.join("doc.txt");
+        std::fs::write(&path, "disk one\n").expect("write");
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+            .await
+            .expect("opened");
+        std::fs::write(&path, "disk two\n").expect("rewrite");
+        // The reload starts (as `ReloadNeeded` starts it), and a key is typed before its read
+        // returns.
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "typed ")], None, cx));
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text().starts_with("disk two"))
+        });
+        drop(reload);
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(
+                buffer.text(),
+                "disk two\n",
+                "{name}: the typed text is gone"
+            );
+            assert!(!buffer.is_dirty(), "{name}: and the buffer reads clean");
+        });
+    }
+}
