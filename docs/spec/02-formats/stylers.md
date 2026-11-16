@@ -184,7 +184,7 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 | White space symbol · EOL custom color · Non-printing characters custom color | whitespace and representation colours |
 
 - STYLE-GLOBAL-1. A widget missing from the file leaves the colour `performGlobalStyles`
-  initialises it with; the extract keeps those initial values.
+  initialises it with (`colors.h:35–39`); `npp_core::theme` keeps those initial values.
 - STYLE-GLOBAL-2. The view settings these functions read (`ScintillaViewParams`, `NppGUI`) take
   Notepad++'s defaults until `config.xml` is read (M7). Each default is set in the compat
   `NppParameters` with its upstream source line.
@@ -192,6 +192,37 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   *Inactive tabs*, *Tab color* and *Find status* families) are read and kept, and drive nothing:
   Tessera's chrome follows the system appearance
   ([12-macos-integration.md](../12-macos-integration.md)).
+- STYLE-GLOBAL-4. `npp_core::theme::global_colours` (M4 ticket 5) gives the colours ADR 0017
+  renders, each from the first widget of its name:
+  - the current line from *Current line background colour*'s background, only while the current
+    line is highlighted (`LINEHILITE_HILITE` by default, `Parameters.h:917`);
+  - the selection from *Selected text colour*'s background (grey `808080` without it); its
+    foreground only with "selected text foreground single colour", off by default (`:943`);
+  - the caret, the edge and white space from the foreground of *Caret colour* (black), *Edge
+    colour* (`C0C0C0`) and *White space symbol* (black).
+
+  An omitted attribute is `STYLE_NOT_USED` and paints white: Scintilla keeps a colour's low 24
+  bits (`setElementColour`, `ScintillaEditView.h:696`; `ColourRGBA::FromIpRGB`). The other rows of
+  the table are kept for round-trip and not rendered (ADR 0017).
+
+## Themes (`npp_core::theme`, M4 ticket 5)
+
+- STYLE-THEME-1. A theme's name is its file name without the extension `PathFindExtension` finds
+  (`getThemeFromXmlFileName`, `Parameters.cpp:902–909`; LANG-EXT-1): `my.theme.xml` is `my.theme`.
+- STYLE-THEME-2. The list (`Parameters.cpp:1563–1565`, `Notepad_plus_Window.cpp:229–275`), in this
+  order:
+  1. `Default (stylers.xml)`, the user `stylers.xml`;
+  2. every file of the user `themes` folder, with no check for a repeated name;
+  3. each installed theme whose name is not yet listed (`lstrcmp`, case matters), saved to a copy
+     of the same file name in the user folder.
+
+  When the user folder is the install folder, only the installed themes are listed, with no save
+  path. Upstream reads each folder in directory order; Tessera takes the caller's order.
+- STYLE-THEME-3. An imported file joins the list only when its name is new
+  (`IDM_SETTING_IMPORTSTYLETHEMES`, `NppCommands.cpp:3449–3472`). Upstream copies it into the
+  install `themes` folder, overwriting, and never parses it (`addNppComponents`,
+  `Notepad_plus.cpp:7261–7300`). Where Tessera copies it, and whether it refuses a file
+  `StylersFile::parse` rejects (blank, malformed, over 64 MB), is the app's (ticket 5).
 
 ## Writing (M4)
 
