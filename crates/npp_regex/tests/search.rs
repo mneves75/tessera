@@ -78,7 +78,7 @@ fn adr_0013_table() {
         ("(?<=a.)x", "a\u{1F600}x", None),
         ("(?<=a..)x", "a\u{1F600}x", Some(5..6)),
         // One unit of a surrogate pair ends inside the character: the iterator's pos() stays at
-        // its first byte (UTF8DocumentIterator.h:72-75, .cxx:82-86), so the match is empty.
+        // its first byte (UTF8DocumentIterator.h:71-74, .cxx:86-89), so the match is empty.
         (".", "\u{1F600}", Some(0..0)),
         // Backreferences.
         ("(a)\\1", "xaa", Some(1..3)),
@@ -252,19 +252,23 @@ fn pathological_pattern_returns() {
 fn replacement() {
     // (pattern, text, format, result): ADR 0013's replacement row, then 04-search.md's list
     // (`$1`, `\1`, `$&`, `(?1yes:no)`, `\U…\E`, `\L…\E`) and Boost's format_all escapes \u, \l.
-    let cases: &[(&str, &str, &str, &[u8])] = &[
-        ("(\\w+)=(\\w+)", "k=v", "\\2=\\1", b"v=k"),
-        ("ab", "ab", "[$&]", b"[ab]"),
-        ("(ab)", "ab", "\\U$1\\E!", b"AB!"),
-        ("(x)?ab", "ab", "(?1yes:no)", b"no"),
-        ("(x)?ab", "xab", "(?1yes:no)", b"yes"),
-        ("(AB)", "AB", "\\L$1\\E!", b"ab!"),
-        ("(ab)", "ab", "\\u$1", b"Ab"),
-        ("(AB)", "AB", "\\l$1", b"aB"),
-        ("(a)(b)", "ab", "$2$1", b"ba"),
-        ("(?<k>a)", "a", "$+{k}$+{k}", b"aa"),
-        ("a", "a", "\\n\\t", b"\n\t"),
-        ("\u{1F600}", "\u{1F600}", "<$&>", "<\u{1F600}>".as_bytes()),
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("(\\w+)=(\\w+)", "k=v", "\\2=\\1", "v=k"),
+        ("ab", "ab", "[$&]", "[ab]"),
+        ("(ab)", "ab", "\\U$1\\E!", "AB!"),
+        ("(x)?ab", "ab", "(?1yes:no)", "no"),
+        ("(x)?ab", "xab", "(?1yes:no)", "yes"),
+        ("(AB)", "AB", "\\L$1\\E!", "ab!"),
+        ("(ab)", "ab", "\\u$1", "Ab"),
+        ("(AB)", "AB", "\\l$1", "aB"),
+        ("(a)(b)", "ab", "$2$1", "ba"),
+        ("(?<k>a)", "a", "$+{k}$+{k}", "aa"),
+        ("a", "a", "\\n\\t", "\n\t"),
+        ("\u{1F600}", "\u{1F600}", "<$&>", "<\u{1F600}>"),
+        // `.` matches only the high surrogate: both ends of the match have pos() 0, and the
+        // iterator's == ignores m_characterIndex (UTF8DocumentIterator.h:45-48), so `$&` copies
+        // nothing.
+        (".", "\u{1F600}", "$&", ""),
     ];
     for (pattern, text, format, expected) in cases {
         let mut doc = SearchDocument::new(text);

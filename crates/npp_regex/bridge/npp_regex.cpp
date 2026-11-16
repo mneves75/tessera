@@ -231,8 +231,8 @@ void Document::Replace(Sci::Position position, Sci::Position deleteLength, std::
 
 namespace {
 
-// BoostRegExSearch.cxx:280 keeps the last error in the process global g_exceptionMessage, which
-// every FindText clears. One lock spans each FindText and the copy of that message.
+// BoostRegExSearch.cxx:274 keeps the last error in the process global g_exceptionMessage, which
+// every FindText clears (:284). One lock spans each FindText and the copy of that message.
 std::mutex g_findLock;
 
 struct Handle {
@@ -257,7 +257,7 @@ void keepMessage(Handle *handle, const char *what) noexcept {
 extern "C" {
 
 // The status codes npp_regex_find returns besides a position (>= 0) and -1 (no match): -2 and -3
-// are the wrapper's (BoostRegExSearch.cxx:349-367); -4 is an exception that left the wrapper.
+// are the wrapper's (BoostRegExSearch.cxx:345-362); -4 is an exception that left the wrapper.
 constexpr ptrdiff_t bridgeException = -4;
 
 Handle *npp_regex_new(const char *bytes, size_t len) noexcept {

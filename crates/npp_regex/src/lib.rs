@@ -128,7 +128,7 @@ impl FindFlags {
 }
 
 /// Who made an edit: the wrapper keeps continuing after a user edit that replaces the last match,
-/// never after an undo or redo (`BoostRegExSearch.cxx:150-167`).
+/// never after an undo or redo (`BoostRegExSearch.cxx:144-167`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditSource {
     User,
@@ -277,9 +277,11 @@ impl SearchDocument {
     }
 
     /// `SCI_REPLACETARGETRE`'s substitution: Boost's `match_results::format` with `format_all`
-    /// over the last match (`BoostRegExSearch.cxx:466-478`), as UTF-8 bytes. The wrapper
-    /// measures the result with `strlen`, so it ends at its first NUL.
-    pub fn format_all(&mut self, format: &str) -> Result<Vec<u8>, Error> {
+    /// over the last match (`BoostRegExSearch.cxx:466-478`). The wrapper measures the result with
+    /// `strlen`, so it ends at its first NUL. Scintilla's `UTF8FromUTF16` always writes UTF-8: it
+    /// reads any surrogate unit as the lead of a pair with the unit after it
+    /// (`UniConversion.cxx:117-131`).
+    pub fn format_all(&mut self, format: &str) -> Result<String, Error> {
         let format = CString::new(format).map_err(|_| Error::Nul)?;
         let mut out = std::ptr::null();
         let mut out_length = 0;
@@ -287,7 +289,10 @@ impl SearchDocument {
         // `out_length` bytes owned by the handle, copied before the next call.
         unsafe {
             if npp_regex_format(self.handle, format.as_ptr(), &mut out, &mut out_length) {
-                Ok(std::slice::from_raw_parts(out.cast(), out_length).to_vec())
+                let bytes = std::slice::from_raw_parts(out.cast(), out_length).to_vec();
+                String::from_utf8(bytes).map_err(|_| {
+                    Error::Format("the formatter wrote bytes that are not UTF-8".into())
+                })
             } else {
                 Err(Error::Format(self.message()))
             }
