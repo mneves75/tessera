@@ -2433,8 +2433,7 @@ mod tests {
         });
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), original);
-        // Zed reloads the file it just saved; a change made while that reload reads is marked
-        // clean by `did_reload` (`reload_in_flight_replaces_typed_edit`), so let it finish.
+        // Zed reloads the file it just saved; let that reload finish before changing the text.
         for _ in 0..3 {
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(100));
@@ -3076,8 +3075,8 @@ mod tests {
     }
 
     /// Notepad++ reads the file again on its UI thread (`NppCommands.cpp:3083-3085`, `3196-3198`),
-    /// so nothing typed can be lost to the reload; Zed's reload replaces an edit typed while it
-    /// reads (`reload_in_flight_replaces_typed_edit`). Typing waits for the reload to end.
+    /// so nothing is typed during the reload; here typing waits for the command to end. What
+    /// reaches the buffer anyway is kept (`text_typed_during_reinterpretation_is_kept`).
     #[gpui::test]
     async fn typing_during_reinterpretation_is_refused_not_lost(cx: &mut TestAppContext) {
         let (_folder, path) = copy("cyrillic.txt", b"\xC0\xC1\xC2\n");

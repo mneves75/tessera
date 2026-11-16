@@ -157,9 +157,9 @@ menu to reload it (ENC-RELOAD-1).
 - Zed itself loses an edit typed while it reloads a changed file: `Buffer::reload_impl`
   (`language/src/buffer.rs:1685-1774`) checks the buffer version only around its diff (:1740),
   then `did_reload` (:1777) marks the buffer clean, and `buffer_store.rs:812-830` adds no check.
-  The typed text is replaced and the tab reads as saved. `reload_in_flight_replaces_typed_edit`
-  records it with and without TesseraFs. It is data loss in 0.3.0 too and needs a Zed patch (a
-  vendored `language` crate, a ledger row first); it is the first item of M2.
+  The typed text is replaced and the tab reads as saved. It was data loss in 0.3.0 too. Fixed by
+  M2's vendored `language` (ADR 0016), merged into M1 at 477fad3; the probe is now
+  `reload_in_flight_keeps_typed_edit`.
 - MAC-SAVE-1 is partial: Save asks Save Anyway / Save as UTF-8 / Cancel; Save All and the close
   question refuse a lossy save instead of asking; `warnOnLossySave` is not built (M7).
 - Undo of an EOL conversion restores the EOL mode, where Notepad++ keeps the new one (ENC-EX-8).

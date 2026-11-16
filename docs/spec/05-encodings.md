@@ -229,12 +229,16 @@ undo never reaches it; *Encode in* and *Character sets* forget all undo after th
 `character_set_reloads_with_code_page`, `lossy_save_warns` (MAC-SAVE-1).
 
 Notepad++ asks on a dirty document and empties undo after saving (`3040–3056`), then reloads on
-its UI thread (`3085`), so nothing typed reaches the reload. Zed reloads in the background and its
-reload replaces an edit typed meanwhile (`reload_in_flight_replaces_typed_edit`), so Tessera makes
-every editor of the document, in every window, read-only from the command until it ends; the
-unlock enumerates the editors again when the command ends, however it ends, so a split made
-meanwhile (which copies the flag, `editor/src/items.rs:880-889`) is editable too. Test:
-`typing_during_reinterpretation_is_refused_not_lost`.
+its UI thread (`3085`), so nothing typed reaches the reload. Zed reloads in the background, so
+Tessera keeps Notepad++'s outcome in two layers. Safety: the reload starts in the same update that
+finds the buffer clean, and the vendored `language` (ADR 0016) abandons it if anything is typed
+while it reads (`reload_in_flight_keeps_typed_edit`); the command then ends with the old
+encoding, the typed text and its undo kept, and says so. Typing: every editor of the document, in
+every window, is read-only from the command until it ends, an editor opened meanwhile included,
+and the unlock enumerates the editors again however the command ends, so a split made meanwhile
+(which copies the flag, `editor/src/items.rs:880-889`) is editable too. Tests:
+`typing_during_reinterpretation_is_refused_not_lost`, `editor_opened_during_reinterpretation_starts_locked`,
+`text_typed_during_reinterpretation_is_kept`.
 
 ## Save As and new documents (ENC-SAVEAS-1)
 
@@ -251,17 +255,19 @@ meanwhile (which copies the flag, `editor/src/items.rs:880-889`) is editable too
 - A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
   there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
   only after safe_save has written it.
-- A Save As that ends without writing frees its path at once: a refused save drops the claim, and
-  a new claim drops any older one (the path panel is modal, so it belongs to a Save As Zed ended
-  before writing).
-- A claim never outranks a file's own document: a save to a path tries the document that has it
-  first, and opening the file drops any claim on it. Tessera sees a Save As end only at its own
-  save door, so a Save As Zed ends earlier is caught by these two rules. The error shows the tab
-  that has the file in whichever window holds it (`NppIO.cpp:2085`).
+- A Save As that ends without writing frees its path at once: a refused save to the path ends
+  every claim on it.
+- A save is never written in another document's format. Opening the file does not end a claim,
+  because Zed may still write it after the panel closed (`pane.rs:2491`). A save to a path tries the
+  file's own document first. If that document and a Save As claim both hold the saved text and would
+  write it differently, which one the save is for cannot be told, so it is refused and every claim
+  on the path ends. When they would write the same bytes, both record them. A claim Zed ended
+  unseen therefore costs at most one refused save. The error shows the tab that has the file in
+  whichever window holds it (`NppIO.cpp:2085`).
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
   `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
   `ended_save_as_releases_its_path`,
-  `stale_claim_never_outranks_the_file_s_document`,
+  `stale_claim_costs_one_refusal_never_wrong_bytes`, `contested_path_is_refused_never_written_in_another_format`,
   `save_as_onto_a_file_open_in_another_window_shows_it`.
 
 ## Documented exceptions (M1)
@@ -311,9 +317,14 @@ meanwhile (which copies the flag, `editor/src/items.rs:880-889`) is editable too
   Zed may reload Tessera's own save (a late watcher event: `ReloadNeeded`, `buffer.rs:1809`,
   `project.rs:4130-4133`); Notepad++ never does, so after that event bytes exactly as Tessera
   last wrote them leave the document as it was: its conversions, exception anchors and undo stay.
-  Every other reload (File > Reload, a close's Discard, `pane.rs:2433-2447`) takes the format from
-  disk, as Notepad++ does (`Buffer.cpp:1094-1137`). Tests: `reloading_own_save_keeps_the_document`,
-  `explicit_reload_takes_the_format_from_disk`.
+  A watcher reload whose read fails leaves no mark, and every other reload (File > Reload, a
+  close's Discard, `pane.rs:2433-2447`) takes the format from disk, as Notepad++ does
+  (`Buffer.cpp:1094-1137`). A reload Zed abandons for an edit made while it read (ADR 0016) leaves
+  the document as it was. Residual: File > Reload of unchanged bytes that races a pending watcher
+  reload may keep the document's format instead of reading it again; it never marks the buffer
+  clean against other bytes. Tests: `reloading_own_save_keeps_the_document`,
+  `explicit_reload_takes_the_format_from_disk`,
+  `unfinished_watcher_reload_never_keeps_a_later_conversion`, `abandoned_reload_keeps_the_document`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces

@@ -707,17 +707,13 @@ async fn set_title_names_the_tab(cx: &mut TestAppContext) {
 
 /// Ticket 5 follow-up A: an edit typed while a reload's read is in flight, the buffer clean.
 ///
-/// FINDING (Zed, not Tessera): `Buffer::reload_impl` (`language/src/buffer.rs:1685-1774`) takes
-/// the bytes, then diffs the buffer's *current* text against them and applies the diff whenever no
-/// edit landed during the diff itself (`1740`); nothing compares with the version the reload
-/// started from (`prev_version`, `1691`, is used only when the diff is skipped, `1767`). `did_reload`
-/// (`1777-1790`) then makes that the saved version. `LocalBufferStore::reload_buffers`
-/// (`project/src/buffer_store.rs:812-830`), which `BufferEvent::ReloadNeeded` reaches
-/// (`project/src/project.rs:4130-4134`), adds no check. So the typed text is replaced by the disk's
-/// and the buffer reads clean; only undo brings it back. The same happens on plain `RealFs` and on
-/// `TesseraFs`, so Tessera neither causes nor prevents it. When this probe fails, Zed has fixed it.
+/// Upstream Zed v1.28.1's `Buffer::reload_impl` diffed the buffer's *current* text against the
+/// bytes and applied it whenever no edit landed during the diff itself, so the typed text was
+/// replaced and the buffer read clean. Tessera's vendored `language` (ADR 0016) adopts the file
+/// only if nothing was typed since the reload began: the typed text stays, unsaved, on plain
+/// `RealFs` and on `TesseraFs` alike.
 #[gpui::test]
-async fn reload_in_flight_replaces_typed_edit(cx: &mut TestAppContext) {
+async fn reload_in_flight_keeps_typed_edit(cx: &mut TestAppContext) {
     let (recorded, _) = recorded_app_state(cx);
     let tessera = crate::tests::real_app_state(cx);
     let (window, _) = window_with_editors(Vec::new(), 1, recorded, cx).await;
@@ -745,17 +741,12 @@ async fn reload_in_flight_replaces_typed_edit(cx: &mut TestAppContext) {
         // returns.
         let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
         buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "typed ")], None, cx));
-        run_until(cx, |cx| {
-            buffer.read_with(cx, |buffer, _| buffer.text().starts_with("disk two"))
-        });
-        drop(reload);
+        let abandoned = reload.await;
+        cx.run_until_parked();
+        assert!(abandoned.is_err(), "{name}: the reload is abandoned");
         buffer.read_with(cx, |buffer, _| {
-            assert_eq!(
-                buffer.text(),
-                "disk two\n",
-                "{name}: the typed text is gone"
-            );
-            assert!(!buffer.is_dirty(), "{name}: and the buffer reads clean");
+            assert_eq!(buffer.text(), "typed disk one\n", "{name}: the typed text stays");
+            assert!(buffer.is_dirty(), "{name}: unsaved");
         });
     }
 }
