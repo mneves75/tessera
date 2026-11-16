@@ -1281,6 +1281,7 @@ async fn save_as_that_never_writes_leaves_nothing(cx: &mut TestAppContext) {
     let (a_path, b_path) = (dir.join("a.txt"), dir.join("b.txt"));
     std::fs::write(&a_path, b"a\n").expect("write");
     std::fs::write(&b_path, b"b\n").expect("write");
+    std::fs::write(dir.join("c.txt"), b"c\n").expect("write");
     let locked = dir.join("locked");
     std::fs::create_dir(&locked).expect("folder");
     let target = locked.join("x.txt");
@@ -1329,6 +1330,75 @@ async fn save_as_that_never_writes_leaves_nothing(cx: &mut TestAppContext) {
         Some(b"b\n".as_slice()),
         "another document's Save As onto the path succeeds"
     );
+    // Neither the failed write nor the dropped one keeps a claim on its file.
+    assert_eq!(registry(cx).waiting_claims(), 0);
+    let c = open_in(&one, &dir.join("c.txt"), cx);
+    save_as_path(&project, &c, &dropped, cx)
+        .await
+        .await
+        .expect("another document's Save As onto the dropped save's file");
+}
+
+/// A's Save As lands on Q, and its save is dropped before Zed runs again, so Zed never gives A
+/// the file: the claim goes with the save, and B's Save As onto Q goes ahead.
+#[gpui::test]
+async fn save_as_dropped_after_landing_leaves_no_claim(cx: &mut TestAppContext) {
+    let (_, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, b_path, q) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("q.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    std::fs::write(&b_path, b"b\n").expect("write");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let saving = gate::hold_writes(&q);
+    let a_save = save_as_path(&project, &a, &q, cx).await;
+    run_until(cx, |_| saving.reached() >= 1);
+    let before = documents.1.handled();
+    saving.open();
+    door_handled(&documents, before, 1);
+    drop(a_save);
+    settle_answering(cx);
+    assert_eq!(documents.waiting_claims(), 0);
+    save_as_path(&project, &b, &q, cx)
+        .await
+        .await
+        .expect("B's Save As");
+    assert_eq!(std::fs::read(&q).expect("read"), b"b\n");
+}
+
+/// A's Save As lands, then the rest of Zed's save fails (`Worktree::write_file`'s tail, here
+/// made to fail): Zed never gives A the file, so the claim goes and B's Save As goes ahead.
+#[gpui::test]
+async fn save_as_whose_tail_fails_leaves_no_claim(cx: &mut TestAppContext) {
+    let (_, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, b_path, q) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("q.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    std::fs::write(&b_path, b"b\n").expect("write");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let failing = gate::fail_after_landing(&q);
+    save_as_path(&project, &a, &q, cx)
+        .await
+        .await
+        .expect_err("the tail fails");
+    drop(failing);
+    settle_answering(cx);
+    assert_eq!(
+        std::fs::read(&q).expect("read"),
+        utf16_twin(),
+        "A's bytes landed"
+    );
+    assert_eq!(documents.waiting_claims(), 0);
+    save_as_path(&project, &b, &q, cx)
+        .await
+        .await
+        .expect("B's Save As");
+    assert_eq!(std::fs::read(&q).expect("read"), b"b\n");
 }
 
 /// Codex m1f, P1 variant: B, which owns P, saves while A's Save As onto P waits; B's save lands

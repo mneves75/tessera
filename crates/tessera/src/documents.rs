@@ -12,7 +12,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     hash::{Hash as _, Hasher as _},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use editor::Editor;
@@ -88,6 +91,10 @@ pub struct Ticket {
     pub(crate) bytes: Vec<u8>,
     format: Format,
     snapshot: BufferSnapshot,
+    /// This save among all saves, naming its Save As claim.
+    save: u64,
+    /// Set once the save failed or was dropped (`SaveClaim`): its write must claim nothing.
+    abandoned: Arc<AtomicBool>,
     #[cfg(test)]
     pub(crate) seq: usize,
 }
@@ -99,6 +106,11 @@ impl Ticket {
 
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
+    }
+
+    /// Whether the save was dropped or failed before its write.
+    pub(crate) fn abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::SeqCst)
     }
 }
 
@@ -214,7 +226,7 @@ struct Document {
     /// Files its Save As writes landed on that Zed has not given it yet, one entry per write: each
     /// is the document's from the moment its bytes land (`Documents::landed`) until Zed gives the
     /// buffer the file (`buffer_store.rs:465`, [`Documents::file_changed`]) or the save fails.
-    saved_as: Vec<PathBuf>,
+    saved_as: Vec<(u64, PathBuf)>,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -412,7 +424,7 @@ impl State {
             document
                 .path
                 .iter()
-                .chain(&document.saved_as)
+                .chain(document.saved_as.iter().map(|(_, path)| path))
                 .map(move |path| (Some(id), path.as_path()))
         });
         let loading = self.loading.iter().map(|path| (None, path.as_path()));
@@ -434,6 +446,39 @@ impl State {
             return None;
         }
         touched.first().map(|(_, claim)| claim.to_path_buf())
+    }
+}
+
+static NEXT_SAVE: AtomicU64 = AtomicU64::new(0);
+
+/// A save's claim on its file. Zed gives the buffer the file only after the save task returns
+/// (`buffer_store.rs:465`), so a save that fails or is dropped never adopts it: dropped without
+/// [`SaveClaim::keep`], it marks the save abandoned and takes back the claim its write made.
+pub struct SaveClaim {
+    documents: Arc<Documents>,
+    buffer: EntityId,
+    save: u64,
+    abandoned: Arc<AtomicBool>,
+    kept: bool,
+}
+
+impl SaveClaim {
+    /// The save finished: Zed gives the buffer the file next ([`Documents::file_changed`]).
+    pub fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for SaveClaim {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
+        let mut state = self.documents.lock();
+        self.abandoned.store(true, Ordering::SeqCst);
+        if let Some(document) = state.documents.get_mut(&self.buffer) {
+            document.saved_as.retain(|(save, _)| *save != self.save);
+        }
     }
 }
 
@@ -602,6 +647,8 @@ impl Documents {
             bytes,
             format,
             snapshot,
+            save: NEXT_SAVE.fetch_add(1, Ordering::SeqCst),
+            abandoned: Arc::default(),
             #[cfg(test)]
             seq: self.1.next(),
         })
@@ -616,8 +663,12 @@ impl Documents {
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
-        if ticket.save_as && document.path.as_deref() != Some(ticket.path.as_path()) {
-            document.saved_as.push(ticket.path.clone());
+        // An abandoned save's flag is set under this lock too, so its claim never outlives it.
+        if ticket.save_as
+            && !ticket.abandoned.load(Ordering::SeqCst)
+            && document.path.as_deref() != Some(ticket.path.as_path())
+        {
+            document.saved_as.push((ticket.save, ticket.path.clone()));
         }
         let current = document.path.as_deref() == Some(ticket.path.as_path())
             || ticket.save_as && document.path == ticket.from;
@@ -631,13 +682,14 @@ impl Documents {
         }
     }
 
-    /// A Save As that landed at `path` failed afterwards: Zed never gives the buffer the file, so
-    /// that write's claim goes.
-    pub fn save_failed(&self, buffer: EntityId, path: &Path) {
-        if let Some(document) = self.lock().documents.get_mut(&buffer)
-            && let Some(at) = document.saved_as.iter().position(|claim| claim == path)
-        {
-            document.saved_as.remove(at);
+    /// The ticket's claim on its file, held while its save runs (`SaveClaim`).
+    pub fn claim_of(self: &Arc<Self>, ticket: &Ticket) -> SaveClaim {
+        SaveClaim {
+            documents: self.clone(),
+            buffer: ticket.buffer,
+            save: ticket.save,
+            abandoned: ticket.abandoned.clone(),
+            kept: false,
         }
     }
 
@@ -872,7 +924,7 @@ impl Documents {
         if let Some(path) = abs_path(buffer, cx)
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
-            document.saved_as.retain(|claim| *claim != path);
+            document.saved_as.retain(|(_, claim)| *claim != path);
             document.path = Some(path);
             document.untitled = None;
         }

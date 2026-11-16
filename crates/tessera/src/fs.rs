@@ -121,6 +121,16 @@ impl Door {
         let _one_at_a_time = self.lock();
         // Checked against every claim (`State::claims`): a save, decided while the file was its
         // own or free, lands only while no one else claims the file.
+        if let Some(ticket) = ticket
+            && ticket.abandoned()
+        {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return Err(Refused::Writer(SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: "its save was cancelled".into(),
+            }));
+        }
         let claimed = self.documents.claimant(path, ticket.map(Ticket::buffer));
         let refusal = claimed.map(|_| match ticket {
             None => Refusal::Raw(path.to_path_buf()),
@@ -345,21 +355,15 @@ fn write_buffer(
         Ok(ticket) => ticket,
         Err(refusal) => return Task::ready(Err(refused_save(Refused::Document(refusal)))),
     };
-    let (documents, buffer, target) = (
-        door.documents.clone(),
-        ticket.buffer(),
-        ticket.path().to_path_buf(),
-    );
+    let claim = door.documents.claim_of(&ticket);
     let door = door.clone();
     let write = smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket)));
     let worktree = worktree.downgrade();
     cx.spawn(async move |cx| {
         write.await.map_err(refused_save)?;
-        let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await;
-        if file.is_err() {
-            documents.save_failed(buffer, &target);
-        }
-        file
+        let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await?;
+        claim.keep();
+        Ok(file)
     })
 }
 
@@ -372,6 +376,10 @@ async fn finish_write(
     fs: Arc<dyn Fs>,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Arc<File>> {
+    #[cfg(test)]
+    if gate::fails(&abs_path) {
+        anyhow::bail!("the save of {abs_path:?} failed after its write");
+    }
     let refresh = worktree
         .update(cx, |worktree, cx| {
             worktree
@@ -698,6 +706,37 @@ pub(crate) mod gate {
             door.lock().unwrap_or_else(PoisonError::into_inner).open = true;
             signal.notify_all();
         }
+    }
+
+    /// Paths whose next saves fail once their bytes landed, in the rest of Zed's save.
+    static FAILING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Saves of `path` fail after their write lands, until the result is dropped.
+    pub fn fail_after_landing(path: &Path) -> Failing {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_path_buf());
+        Failing(path.to_path_buf())
+    }
+
+    pub struct Failing(PathBuf);
+
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            FAILING
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|path| *path != self.0);
+        }
+    }
+
+    pub(crate) fn fails(path: &Path) -> bool {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|failing| failing == path)
     }
 
     pub(crate) fn pass(path: &Path, call: Call) {
