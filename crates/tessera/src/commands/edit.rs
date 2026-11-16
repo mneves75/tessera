@@ -255,11 +255,32 @@ fn rust_string(text: &AnyObject) -> String {
     }
 }
 
+/// The user's region format, macOS's counterpart of Windows' `LOCALE_NAME_USER_DEFAULT`, which
+/// Notepad++ formats dates in (NppCommands.cpp:168-204) whatever its interface language. It is
+/// the `AppleLocale` default (System Settings > Language & Region > Region), not
+/// `NSLocale.currentLocale`: in a bundle localized only in English that is `en_<region>`, so a
+/// pt_BR user got "16/11/26" where Windows writes "16/11/2026".
+fn region_format_locale() -> Option<String> {
+    autoreleasepool(|_| {
+        let key = ns_string("AppleLocale")?;
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let defaults: Retained<AnyObject> =
+                msg_send![class!(NSUserDefaults), standardUserDefaults];
+            let value: Option<Retained<AnyObject>> = msg_send![&*defaults, stringForKey: &*key];
+            value.map(|value| rust_string(&value)).filter(|id| !id.is_empty())
+        }
+    })
+}
+
 /// IDM_EDIT_INSERT_DATETIME_SHORT and _LONG (NppCommands.cpp:168): the time without seconds, a
-/// space, then the short or long date, in the user's locale (Notepad++'s default order, time
-/// first). macOS's `NSDateFormatter` styles stand for Windows' `GetTimeFormatEx` /
-/// `GetDateFormatEx`. `fixed` (seconds since 1970 in UTC, a locale) is for tests.
+/// space, then the short or long date, in the user's region format ([`region_format_locale`];
+/// Notepad++'s default order, time first). macOS's `NSDateFormatter` styles stand for Windows'
+/// `GetTimeFormatEx` / `GetDateFormatEx`. `fixed` (seconds since 1970 in UTC, a locale) is for
+/// tests.
 fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
+    let region = fixed.is_none().then(region_format_locale).flatten();
+    let locale = fixed.map(|(_, locale)| locale).or(region.as_deref());
     const SHORT: usize = 1;
     const LONG: usize = 3;
     autoreleasepool(|_| {
@@ -275,12 +296,12 @@ fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
                 let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
                 let _: () = msg_send![&*formatter, setDateStyle: date_style];
                 let _: () = msg_send![&*formatter, setTimeStyle: time_style];
-                if let Some((_, locale)) = fixed {
-                    if let Some(id) = ns_string(locale) {
-                        let locale: Retained<AnyObject> =
-                            msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
-                        let _: () = msg_send![&*formatter, setLocale: &*locale];
-                    }
+                if let Some(id) = locale.and_then(ns_string) {
+                    let locale: Retained<AnyObject> =
+                        msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+                    let _: () = msg_send![&*formatter, setLocale: &*locale];
+                }
+                if fixed.is_some() {
                     let utc: Retained<AnyObject> =
                         msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
                     let _: () = msg_send![&*formatter, setTimeZone: &*utc];
@@ -3181,6 +3202,24 @@ mod tests {
             "{short}"
         );
         assert!(!short.contains("January"), "{short}");
+    }
+
+    /// Verify 040c, criterion 2: Notepad++ formats in the user's region format
+    /// (LOCALE_NAME_USER_DEFAULT, NppCommands.cpp:168-204); pt_BR's short date has a four-digit
+    /// year and its long date the Portuguese month name.
+    #[test]
+    fn date_time_follows_the_region_format() {
+        let short = super::date_time(false, Some((0.0, "pt_BR")));
+        assert!(short.ends_with("01/01/1970"), "{short}");
+        let long = super::date_time(true, Some((0.0, "pt_BR")));
+        assert!(long.ends_with("1 de janeiro de 1970"), "{long}");
+        let region = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        assert_eq!(super::region_format_locale(), region, "the Region setting");
     }
 
     /// Date Time (short/long) replaces the selection, the caret after it, one Undo.
