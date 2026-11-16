@@ -140,8 +140,9 @@ LexUser) is a later part of ticket 8.
   - lists and styles with unknown names.
 
   The top-level nodes outside it keep their order before the new root: the XML declaration and
-  comments. Processing instructions and DOCTYPE are not loaded, so they are gone too
-  (`unknown_xml_kept_and_dropped`).
+  comments. `format_no_declaration` only stops pugixml adding a declaration; an existing one is
+  written with the rest of the document (`pugixml.cpp:7921–7929`). Processing instructions and
+  DOCTYPE are not loaded, so they are gone too (`unknown_xml_kept_and_dropped`).
 - UDL-WRITE-2. Fixed values, so a first write is not the identity (`first_write_is_not_identity`):
   - `udlVersion` is always `2.1`;
   - `darkModeTheme="yes"` appears only when true;
@@ -153,18 +154,25 @@ LexUser) is a later part of ticket 8.
   - `colorStyle` is omitted when 3;
   - `fontName` is omitted when empty;
   - `fontStyle` −1 is written `0`;
-  - `fontSize` is omitted when −1 and written empty when 0 (`:9046–9142`).
+  - `fontSize` is omitted when −1 and written empty when 0 (`:9046–9142`);
+  - the bytes are UTF-8 whatever the kept declaration says: `save_file` defaults to
+    `encoding_auto`, which is UTF-8 (`pugixml.hpp:1201`, `pugixml.cpp:3675–3687`). A file declared
+    ISO-8859-1 is written as UTF-8 under that declaration, so its next read is mojibake, in
+    Notepad++ as in Tessera (`encodings`).
 - UDL-WRITE-3. `saveFileUDL` turns CRLF and CR into LF in every text and comment value
   (`NppXml.h:107–125`, `:283–308`); attributes are left alone. pugixml's `format_indent`
   (`pugixml.cpp:4145–4450`) sets the layout:
   - four spaces per level;
-  - ` />` for an empty element, `<x>text</x>` otherwise;
+  - ` />` for an empty element, `<x>text</x>` otherwise. An empty list is an element holding an
+    empty text node (`createChildText`, `NppXml.h:239–243`), which pugixml writes as empty
+    (`node_output_empty`, `pugixml.cpp:4219–4224`);
   - text escapes `&`, `<`, `>` and controls other than tab, LF and CR;
   - attributes escape `&`, `<`, `"` and every control;
   - controls are written as two-digit decimal references, `&#09;` for example
     (`:1955–1972`, `:4018–4073`).
 
-  The file is opened in Windows text mode, so lines end in CRLF (`writer_layout_and_escapes`).
+  `format_save_file_text` opens the file with `"w"` (`pugixml.cpp:7950–7964`), Windows text mode,
+  so every line ends in CRLF (`writer_layout_and_escapes`).
 - UDL-WRITE-4. `UdlFile::new()` is the document `writeDefaultUDL` starts when
   `userDefineLang.xml` did not load: an `<?xml version="1.0" encoding="UTF-8"?>` declaration and an
   empty root (`:4625–4630`).

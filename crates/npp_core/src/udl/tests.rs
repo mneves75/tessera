@@ -704,6 +704,13 @@ fn encodings() {
     assert_eq!(one_bytes(&utf16).name, "Ü");
     let latin1 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><NotepadPlus><UserLang name=\"\xDC\"><Settings/><KeywordLists/><Styles/></UserLang></NotepadPlus>";
     assert_eq!(one_bytes(latin1).name, "Ü");
+
+    // pugixml saves UTF-8 under the kept ISO-8859-1 declaration, so the next read is mojibake,
+    // in Notepad++ as here.
+    let written = write(&read(latin1, 0).expect("latin1"));
+    assert!(written.starts_with("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\r\n"));
+    assert!(written.contains("name=\"\u{dc}\""));
+    assert_eq!(one_bytes(written.as_bytes()).name, "\u{c3}\u{9c}");
 }
 
 fn one_bytes(bytes: &[u8]) -> UserLang {
