@@ -839,10 +839,23 @@ fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change
     let (anchor, caret) = *sels.last()?;
     let (start, end) = (anchor.min(caret), anchor.max(caret));
     let needle = &doc.text[start..end];
+    // An empty main selection beside other selections: `FindText` matches an empty needle at
+    // the search start (Document.cxx:2354), so Add Next adds a caret at the main one's end; Add
+    // Each would add it forever in Scintilla, and adds it once here.
+    if needle.is_empty() {
+        if end < doc.text.len() {
+            trim_others(&mut sels, (end, end));
+            sels.push((end, end));
+        }
+        return done(sels);
+    }
+    // Each match is added as `Selection::AddSelection` adds it (Selection.cxx:490): it trims the
+    // other selections first, so none overlaps it and `apply` has nothing to merge.
     for (from, to) in [(end, doc.text.len()), (0, start)] {
         let mut from = from;
         while let Some((at, found)) = find_text(&doc.text, needle, from, to, match_case, whole_word)
         {
+            trim_others(&mut sels, (at, found));
             sels.push((at, found));
             if !each {
                 return done(sels);
@@ -2607,6 +2620,22 @@ mod tests {
         // With only carets, Next sets the main one to its word and keeps the others
         // (Selection::Empty, Selection.cxx:422; TrimAndSetSelection, Editor.cxx:4731).
         ("IDM_EDIT_MULTISELECTNEXT", "cˇat caˇt", "cˇat «catˇ»"),
+        // A match trims the selections it overlaps, dropping those it empties
+        // (AddSelection, Selection.cxx:490; SelectionRange::Trim, :213).
+        (
+            "IDM_EDIT_MULTISELECTNEXT",
+            "«catalogˇ» «catˇ»",
+            "«catˇ»alog «catˇ»",
+        ),
+        // All goes on from each match; every one trims the older selections the same way.
+        (
+            "IDM_EDIT_MULTISELECTALL",
+            "«catcatˇ» «catˇ»",
+            "«catˇ»«catˇ» «catˇ»",
+        ),
+        // An empty main selection off any word, beside a selection: an empty needle, which
+        // Scintilla's Add Each would add forever; Tessera stops.
+        ("IDM_EDIT_MULTISELECTALL", "«abˇ» ˇ cd", "«abˇ» ˇ cd"),
         // Ignore Case (flags 0): substrings, folded; Next from a caret only takes its word.
         (
             "IDM_EDIT_MULTISELECTALL",
