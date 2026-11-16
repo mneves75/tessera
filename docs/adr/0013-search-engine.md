@@ -20,8 +20,8 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
 - **Sources.** `crates/npp_regex/upstream/` is byte-identical to the v8.9.9 tree: `boostregex/`
   (`BoostRegExSearch.cxx`, `UTF8DocumentIterator.{cxx,h}`, `AnsiDocumentIterator.h` and the
   Boost.Regex 1.92 headers they include), `scintilla/src/` (`UniConversion.{cxx,h}`, `Position.h`,
-  `Debugging.h`), `scintilla/include/` (`ScintillaTypes.h`, `BoostRegexSearch.h`) and
-  `scintilla/License.txt`: 72 files, 944 KB. They were copied from the archived build
+  `Debugging.h`, `SplitVector.h`), `scintilla/include/` (`ScintillaTypes.h`, `BoostRegexSearch.h`) and
+  `scintilla/License.txt`: 73 files. They were copied from the archived build
   (`archive/swift/Sources/NppEngine/`), compared with `cmp` against the upstream clone, and pinned
   by `SHA256SUMS`. The test `upstream_matches_sha256sums` fails when a file changes, appears or
   disappears. `.gitattributes` keeps the CR LF files and BOMs as they are.
@@ -40,7 +40,10 @@ Option 3: Boost through Notepad++'s own wrapper, in `crates/npp_regex`, the patt
   declaration. `Document.h` declares only what the wrapper calls, with Scintilla's signatures:
   `CharAt`, `Length`, `CodePage` (always `SC_CP_UTF8`, ADR 0006), `MovePositionOutsideChar`,
   `NextPosition`, `AddWatcher` and `RemoveWatcher`, plus `DocWatcher`, `DocModification` and
-  `RegexSearchBase` (`Document.h:139–151`, `:694–750`). `bridge/npp_regex.cpp` gives the bodies. The
+  `RegexSearchBase` (`Document.h:139–151`, `:694–750`). `bridge/npp_regex.cpp` gives the bodies. The bytes live in Scintilla's own gap buffer, a
+  `SplitVector<char>` as in `CellBuffer` (`CellBuffer.h:102`, `CellBuffer.cxx:345-401`), so a
+  Replace All of adjacent matches moves no text, as in Notepad++; Rust reads the two sides of the
+  gap (`SearchDocument::parts`) and only `text()` joins them. The
   positioning functions transliterate the UTF-8 branches of `Document.cxx:760–930`. `FindText`
   and `SubstituteByPosition` follow `Document.cxx:2352–2364` and `:2569–2574`, including the empty
   search string that returns `minPos`. Edits notify the watchers as `DeleteChars` and

@@ -8,11 +8,13 @@
 //! because the forward scan tests its candidate against the search end only before `memchr`
 //! (`:2394-2404`).
 
+use npp_regex::Parts;
+
 use super::tables::{CATEGORY_RANGES, FOLD};
 
 /// One search's bytes and how to compare them.
 pub(super) struct Find<'a> {
-    pub text: &'a [u8],
+    pub text: Parts<'a>,
     pub search: &'a [u8],
     pub match_case: bool,
     pub whole_word: bool,
@@ -143,8 +145,7 @@ impl Find<'_> {
     pub fn at(&self, pos: isize) -> u8 {
         usize::try_from(pos)
             .ok()
-            .and_then(|at| self.text.get(at))
-            .copied()
+            .and_then(|at| self.text.byte(at))
             .unwrap_or(0)
     }
 

@@ -4,10 +4,14 @@
 // bridge/npp_regex.cpp, each citing the Scintilla function it transliterates (ADR 0013).
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "Debugging.h"
+#include "SplitVector.h"
 
 namespace Scintilla::Internal {
 
@@ -55,7 +59,9 @@ public:
 extern RegexSearchBase *CreateRegexSearch(CharClassify *charClassTable);
 
 // A UTF-8 document (code page SC_CP_UTF8, ADR 0006): its bytes, its watchers and its regex
-// searcher, which Scintilla's Document owns the same way (Document.h, `regex`).
+// searcher, which Scintilla's Document owns the same way (Document.h, `regex`). The bytes are in
+// Scintilla's gap buffer, as CellBuffer keeps them (CellBuffer.h:102, `SplitVector<char>
+// substance`), so an edit next to the last one moves no text.
 class Document {
 public:
 	explicit Document(std::string text);
@@ -66,7 +72,7 @@ public:
 	// Document.h:535 and CellBuffer::CharAt (CellBuffer.cxx:345, SplitVector.h:103-116): 0 outside
 	// the text, which the wrapper and the iterators rely on.
 	char CharAt(Sci::Position position) const noexcept;
-	Sci::Position Length() const noexcept { return static_cast<Sci::Position>(text.size()); }
+	Sci::Position Length() const noexcept { return substance.Length(); }
 	int CodePage() const noexcept { return 65001; }
 	Sci::Position MovePositionOutsideChar(Sci::Position pos, Sci::Position moveDir, bool checkLineEnd) const noexcept;
 	Sci::Position NextPosition(Sci::Position pos, int moveDir) const noexcept;
@@ -86,7 +92,15 @@ public:
 	void Replace(Sci::Position position, Sci::Position deleteLength, std::string_view insertion,
 		Scintilla::ModificationFlags source);
 
-	const std::string &Text() const noexcept { return text; }
+	// CellBuffer::BufferPointer (CellBuffer.cxx:391-393): the text in one piece, moving the gap
+	// to the end.
+	const char *BufferPointer() { return substance.BufferPointer(); }
+	// CellBuffer::GapPosition (CellBuffer.cxx:399-401) and the text on each side of the gap
+	// (SplitVector::RangePointer over a range that does not cross the gap moves nothing).
+	Sci::Position GapPosition() const noexcept { return substance.GapPosition(); }
+	const char *RangePointer(Sci::Position position, Sci::Position rangeLength) noexcept {
+		return substance.RangePointer(position, rangeLength);
+	}
 
 	// Whether the regex engine's last match was made on the text as it is now. Boost's
 	// match_results keeps iterators at byte positions of the text it matched; after an edit they
@@ -112,7 +126,7 @@ private:
 		}
 	};
 
-	std::string text;
+	SplitVector<char> substance;
 	std::vector<WatcherWithUserData> watchers;
 	std::unique_ptr<RegexSearchBase> regex;
 	unsigned long long editGeneration = 0;

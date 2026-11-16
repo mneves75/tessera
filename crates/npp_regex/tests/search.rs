@@ -449,8 +449,10 @@ fn random_patterns_and_inputs_never_panic() {
             skip_crlf_as_one: bits & 64 != 0,
         };
         let (mut from, mut to) = (from, to);
+        // The same edits on a plain string: the gap buffer's two sides always join to it.
+        let mut model = doc.text().to_owned();
         for _ in 0..3 {
-            let len = doc.text().len();
+            let len = doc.parts().len();
             from = from.min(len);
             to = to.min(len);
             if let Ok(Some(found)) = doc.find(&pattern, from as isize, to as isize, flags) {
@@ -461,8 +463,7 @@ fn random_patterns_and_inputs_never_panic() {
             }
             // An edit between the search and the replacement (the stale-match rule).
             if next() % 2 == 0 {
-                let edges: Vec<usize> = doc
-                    .text()
+                let edges: Vec<usize> = model
                     .char_indices()
                     .map(|(at, _)| at)
                     .chain([len])
@@ -472,6 +473,14 @@ fn random_patterns_and_inputs_never_panic() {
                 let insert = CHARS[(next() % CHARS.len() as u64) as usize];
                 doc.replace(a.min(b)..a.max(b), insert, EditSource::User)
                     .expect("boundaries");
+                model.replace_range(a.min(b)..a.max(b), insert);
+                let parts = doc.parts();
+                let mut joined = String::new();
+                parts.push_to(0..parts.len(), &mut joined);
+                assert_eq!(joined, model, "{text:?}");
+                assert!((0..=model.len()).all(|at| parts.is_char_boundary(at)
+                    == model.is_char_boundary(at)
+                    && parts.byte(at) == model.as_bytes().get(at).copied()));
             }
             let format: String = (0..next() % 4)
                 .map(|_| TOKENS[(next() % TOKENS.len() as u64) as usize])

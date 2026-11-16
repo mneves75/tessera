@@ -28,7 +28,14 @@ struct Handle {
 unsafe extern "C" {
     fn npp_regex_new(bytes: *const c_char, len: usize) -> *mut Handle;
     fn npp_regex_free(handle: *mut Handle);
-    fn npp_regex_text(handle: *const Handle, len: *mut usize) -> *const c_char;
+    fn npp_regex_text(handle: *mut Handle, len: *mut usize) -> *const c_char;
+    fn npp_regex_parts(
+        handle: *mut Handle,
+        before: *mut *const c_char,
+        before_len: *mut usize,
+        after: *mut *const c_char,
+        after_len: *mut usize,
+    );
     fn npp_regex_message(handle: *const Handle, len: *mut usize) -> *const c_char;
     fn npp_regex_replace(
         handle: *mut Handle,
@@ -169,6 +176,66 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A document's text as the two sides of Scintilla's gap buffer (`SplitVector.h`), each valid
+/// UTF-8. Offsets are offsets of the whole text.
+#[derive(Clone, Copy, Debug)]
+pub struct Parts<'a> {
+    before: &'a str,
+    after: &'a str,
+}
+
+/// A text in one piece.
+impl<'a> From<&'a str> for Parts<'a> {
+    fn from(text: &'a str) -> Self {
+        Parts {
+            before: text,
+            after: "",
+        }
+    }
+}
+
+impl<'a> Parts<'a> {
+    pub fn len(&self) -> usize {
+        self.before.len() + self.after.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The byte at `at`, or `None` past the end.
+    pub fn byte(&self, at: usize) -> Option<u8> {
+        match at.checked_sub(self.before.len()) {
+            None => Some(self.before.as_bytes()[at]),
+            Some(after) => self.after.as_bytes().get(after).copied(),
+        }
+    }
+
+    /// As `str::is_char_boundary` over the whole text.
+    pub fn is_char_boundary(&self, at: usize) -> bool {
+        match at.checked_sub(self.before.len()) {
+            None => self.before.is_char_boundary(at),
+            Some(after) => self.after.is_char_boundary(after),
+        }
+    }
+
+    /// `range` of the text as its piece before the gap and its piece after it. Panics as
+    /// slicing a `str` does.
+    pub fn slices(&self, range: Range<usize>) -> (&'a str, &'a str) {
+        let split = self.before.len();
+        let before = &self.before[range.start.min(split)..range.end.min(split)];
+        let after = &self.after[range.start.saturating_sub(split)..range.end.saturating_sub(split)];
+        (before, after)
+    }
+
+    /// Appends `range` of the text to `out`.
+    pub fn push_to(&self, range: Range<usize>, out: &mut String) {
+        let (before, after) = self.slices(range);
+        out.push_str(before);
+        out.push_str(after);
+    }
+}
+
 /// One UTF-8 document with Notepad++'s regex searcher attached.
 pub struct SearchDocument {
     handle: *mut Handle,
@@ -188,14 +255,49 @@ impl SearchDocument {
         Self { handle }
     }
 
-    pub fn text(&self) -> &str {
+    /// The text in one piece. Scintilla's gap buffer moves its gap to the end for this
+    /// (`CellBuffer::BufferPointer`), which costs the text after the gap: in a loop, read
+    /// through [`SearchDocument::parts`] instead.
+    pub fn text(&mut self) -> &str {
         let mut len = 0;
-        // SAFETY: the bytes are the document's own `std::string`, unchanged until the next
-        // `&mut self` call, which the borrow of `self` excludes. They are valid UTF-8: `new` and
-        // `replace` only ever put whole `&str` text in at character boundaries.
+        // SAFETY: the bytes are the document's own buffer, unchanged until the next `&mut self`
+        // call, which the borrow of `self` excludes. They are valid UTF-8: `new` and `replace`
+        // only ever put whole `&str` text in at character boundaries.
         unsafe {
             let data = npp_regex_text(self.handle, &mut len);
+            assert!(!data.is_null(), "npp_regex: allocation failed");
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(data.cast(), len))
+        }
+    }
+
+    /// The text on each side of the gap, without moving it.
+    pub fn parts(&self) -> Parts<'_> {
+        let (mut before, mut before_len, mut after, mut after_len) =
+            (std::ptr::null(), 0, std::ptr::null(), 0);
+        // SAFETY: `npp_regex_parts` only reads the buffer's layout (it moves no bytes). The
+        // pointers are valid for their lengths until the next `&mut self` call, which the borrow
+        // of `self` excludes; an empty side is not read. Each side is valid UTF-8 because the
+        // gap only ever sits where an edit put it, at a character boundary (`replace` checks),
+        // or at an end.
+        unsafe {
+            npp_regex_parts(
+                self.handle,
+                &mut before,
+                &mut before_len,
+                &mut after,
+                &mut after_len,
+            );
+            let side = |data: *const c_char, len: usize| {
+                if len == 0 {
+                    ""
+                } else {
+                    std::str::from_utf8_unchecked(std::slice::from_raw_parts(data.cast(), len))
+                }
+            };
+            Parts {
+                before: side(before, before_len),
+                after: side(after, after_len),
+            }
         }
     }
 
@@ -207,7 +309,7 @@ impl SearchDocument {
         with: &str,
         source: EditSource,
     ) -> Result<(), Error> {
-        let text = self.text();
+        let text = self.parts();
         if range.start > range.end
             || !text.is_char_boundary(range.start)
             || !text.is_char_boundary(range.end)

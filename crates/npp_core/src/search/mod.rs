@@ -15,7 +15,7 @@ mod tables;
 use std::fmt;
 use std::ops::Range;
 
-use npp_regex::{EditSource, EmptyMatch, FindFlags, SearchDocument};
+use npp_regex::{EditSource, EmptyMatch, FindFlags, Parts, SearchDocument};
 
 pub use extended::convert_extended;
 use plain::Find;
@@ -188,7 +188,7 @@ struct Composed {
 impl Composed {
     /// Records replacing `live` of `current` (the text before this replacement) by `with`.
     /// Matches move forward, so this looks at the last edit or two: linear in the replaced text.
-    fn push(&mut self, live: Range<usize>, with: &str, current: &str) {
+    fn push(&mut self, live: Range<usize>, with: &str, current: Parts<'_>) {
         // Walk back from the last edit, tracking each one's live span and the shift before it,
         // past edits after `live` and those it overlaps, to the first one before it.
         let mut after = self.shift;
@@ -225,22 +225,22 @@ impl Composed {
             }
             Some((low, low_start, high, high_end)) => {
                 let end = live.end.max(high_end);
-                let tail = &current[live.end..end];
+                let tail = live.end..end;
                 if low == high && live.start >= low_start {
                     // The common case: overwrite the met edit's tail in place.
                     let (old, text) = &mut self.edits[low];
                     text.truncate(live.start - low_start);
                     text.push_str(with);
-                    text.push_str(tail);
+                    current.push_to(tail, text);
                     old.end += end - high_end;
                 } else {
                     let start = live.start.min(low_start);
                     let old = self.edits[low].0.start - (low_start - start)
                         ..self.edits[high].0.end + (end - high_end);
                     let mut text = String::with_capacity(end - start + with.len());
-                    text.push_str(&current[start..live.start]);
+                    current.push_to(start..live.start, &mut text);
                     text.push_str(with);
-                    text.push_str(tail);
+                    current.push_to(tail, &mut text);
                     self.edits.splice(low..=high, [(old, text)]);
                 }
             }
@@ -283,17 +283,18 @@ impl Stall {
         result
     }
 
-    fn sum(text: &[u8], low: usize, range: Range<usize>) -> u64 {
+    fn sum(text: Parts<'_>, low: usize, range: Range<usize>) -> u64 {
         let mut weight = Self::power(range.start - low);
         let mut sum = 0;
-        for &byte in &text[range] {
+        let (before, after) = text.slices(range);
+        for &byte in before.as_bytes().iter().chain(after.as_bytes()) {
             sum = (sum + Self::mul(byte as u64 + 1, weight)) % Self::P;
             weight = Self::mul(weight, Self::B);
         }
         sum
     }
 
-    fn new(text: &[u8], low: usize, start: usize, growing: usize) -> Self {
+    fn new(text: Parts<'_>, low: usize, start: usize, growing: usize) -> Self {
         Stall {
             low,
             hash: Self::sum(text, low, low..start),
@@ -303,13 +304,13 @@ impl Stall {
     }
 
     /// Takes `text[from..start]` (about to be replaced) out of the hash.
-    fn remove(&mut self, text: &[u8], from: usize, start: usize) {
+    fn remove(&mut self, text: Parts<'_>, from: usize, start: usize) {
         let gone = Self::sum(text, self.low, from..start);
         self.hash = (self.hash + Self::P - gone) % Self::P;
     }
 
     /// Puts the replacement `text[from..next]` into the hash.
-    fn add(&mut self, text: &[u8], from: usize, next: usize) {
+    fn add(&mut self, text: Parts<'_>, from: usize, next: usize) {
         self.hash = (self.hash + Self::sum(text, self.low, from..next)) % Self::P;
     }
 }
@@ -326,9 +327,14 @@ impl Searcher {
         }
     }
 
-    /// The view text being searched.
-    pub fn text(&self) -> &str {
+    /// The view text being searched, in one piece (this moves the gap of the bridge's gap
+    /// buffer to the end; the search loops read its two sides instead).
+    pub fn text(&mut self) -> &str {
         self.doc.text()
+    }
+
+    fn len(&self) -> usize {
+        self.doc.parts().len()
     }
 
     /// Applies an edit of the view, telling the regex wrapper as Scintilla would (its
@@ -369,7 +375,7 @@ impl Searcher {
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(None);
         };
-        let len = self.text().len() as isize;
+        let len = self.len() as isize;
         let (start, end) = match options.direction {
             Direction::Down => (selection.end as isize, len),
             Direction::Up => (selection.end as isize - 1, 0),
@@ -408,9 +414,15 @@ impl Searcher {
             // Scintilla's UTF8Classify calls noncharacters (U+FFFE, U+FDD0...) invalid, so an
             // edge can fall inside one; Tessera's text is a str, so the selection takes in the
             // whole character (an exception, portability ledger).
-            let text = self.text();
-            let start = text.floor_char_boundary(snap(target.start));
-            let end = text.ceil_char_boundary(snap(target.end));
+            let text = self.doc.parts();
+            let mut start = snap(target.start);
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let mut end = snap(target.end);
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
             Found {
                 selection: start..end,
                 target,
@@ -453,7 +465,7 @@ impl Searcher {
         selection: Range<usize>,
     ) -> Result<ReplaceAll, Error> {
         let range = self.process_all_range(options, selection);
-        let old_len = self.text().len();
+        let old_len = self.len();
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(ReplaceAll {
                 count: 0,
@@ -484,7 +496,7 @@ impl Searcher {
                 } else {
                     replacement.clone()
                 };
-                let current = searcher.text();
+                let current = searcher.doc.parts();
                 if !current.is_char_boundary(found.start) || !current.is_char_boundary(found.end) {
                     return Err(Error::SplitsCharacter(found));
                 }
@@ -501,7 +513,7 @@ impl Searcher {
             return Err(error);
         }
         let selection = (options.in_selection && count > 0).then(|| {
-            let end = range.end as isize + self.text().len() as isize - old_len as isize;
+            let end = range.end as isize + self.len() as isize - old_len as isize;
             range.start..end as usize
         });
         Ok(ReplaceAll {
@@ -516,7 +528,7 @@ impl Searcher {
     /// from 0 up to the selection end; the whole document with Wrap around; the selection with
     /// In selection (for Count, Replace All and Mark All alike once `isEntire` is false).
     fn process_all_range(&self, options: &Options, selection: Range<usize>) -> Range<usize> {
-        let len = self.text().len();
+        let len = self.len();
         if options.in_selection {
             selection
         } else if options.wrap {
@@ -567,7 +579,7 @@ impl Searcher {
             debug_assert!(found_end >= start, "a match ends before the search start");
             let stalled = found_end == start;
             if stalled {
-                let text = self.doc.text().as_bytes();
+                let text = self.doc.parts();
                 let run = match &mut stall {
                     Some(run) if found.start >= run.low => run,
                     _ => {
@@ -589,7 +601,7 @@ impl Searcher {
             };
             if let Some(run) = stall.as_mut().filter(|_| stalled) {
                 let next = (found_end + delta) as usize;
-                run.add(self.doc.text().as_bytes(), at, next);
+                run.add(self.doc.parts(), at, next);
                 if delta > 0 {
                     run.growing += 1;
                     if run.growing > GROWING_STALLS {
@@ -610,7 +622,7 @@ impl Searcher {
 
     fn view(&self) -> Find<'_> {
         Find {
-            text: self.doc.text().as_bytes(),
+            text: self.doc.parts(),
             search: &[],
             match_case: true,
             whole_word: false,
@@ -629,7 +641,7 @@ impl Searcher {
             Query::Regex(pattern) => Ok(self.doc.find(pattern, from, to, flags)?),
             Query::Bytes(search) => {
                 let find = Find {
-                    text: self.doc.text().as_bytes(),
+                    text: self.doc.parts(),
                     search,
                     match_case: options.match_case,
                     whole_word: options.whole_word,
@@ -681,7 +693,7 @@ mod tests {
         let mut composed = Composed::default();
         let begun = Instant::now();
         for k in 0..N {
-            composed.push(k..k + 1, "b", &live);
+            composed.push(k..k + 1, "b", live.as_str().into());
             overwrite(&mut live, k, "b");
         }
         let took = begun.elapsed();
@@ -707,7 +719,7 @@ mod tests {
         let mut composed = Composed::default();
         let begun = Instant::now();
         for k in 0..N {
-            composed.push(k..k + 2, "ba", &live);
+            composed.push(k..k + 2, "ba", live.as_str().into());
             overwrite(&mut live, k, "ba");
         }
         let took = begun.elapsed();
@@ -724,7 +736,7 @@ mod tests {
         // a -> "" over aaa: each match is 0..1 on the live text, right after the last deletion.
         let mut composed = Composed::default();
         for live in ["aaa", "aa", "a"] {
-            composed.push(0..1, "", live);
+            composed.push(0..1, "", live.into());
         }
         let expected: Vec<_> = (0..3).map(|k| (k..k + 1, String::new())).collect();
         assert_eq!(composed.edits, expected);

@@ -1,6 +1,6 @@
 //! `upstream/` is a subset of Notepad++ v8.9.9's tree, byte for byte: `boostregex/` (the wrapper
 //! and the Boost.Regex headers it compiles), `scintilla/src/UniConversion.*`, `Position.h`,
-//! `Debugging.h`, `scintilla/include/ScintillaTypes.h`, `BoostRegexSearch.h` and Scintilla's
+//! `Debugging.h`, `SplitVector.h`, `scintilla/include/ScintillaTypes.h`, `BoostRegexSearch.h` and Scintilla's
 //! `License.txt`. Every file is listed in `SHA256SUMS` (made by `shasum -a 256` over the archived
 //! build's copy) and nothing else is there.
 

@@ -38,7 +38,9 @@ using CharBytes = std::array<unsigned char, UTF8MaxBytes>;
 
 namespace Scintilla::Internal {
 
-Document::Document(std::string text_) : text(std::move(text_)) {}
+Document::Document(std::string text_) {
+	substance.InsertFromArray(0, text_.data(), 0, static_cast<Sci::Position>(text_.size()));
+}
 
 // Document.cxx:204-208.
 Document::~Document() {
@@ -48,9 +50,8 @@ Document::~Document() {
 }
 
 char Document::CharAt(Sci::Position position) const noexcept {
-	if (position < 0 || position >= Length())
-		return 0;
-	return text[static_cast<size_t>(position)];
+	// CellBuffer::CharAt (CellBuffer.cxx:345-347): SplitVector::ValueAt, 0 outside the text.
+	return substance.ValueAt(position);
 }
 
 // Document.cxx:802-826.
@@ -223,13 +224,13 @@ void Document::Replace(Sci::Position position, Sci::Position deleteLength, std::
 	++editGeneration;
 	if (deleteLength > 0) {
 		NotifyModified(DocModification(ModificationFlags::BeforeDelete | source, position, deleteLength));
-		text.erase(static_cast<size_t>(position), static_cast<size_t>(deleteLength));
+		substance.DeleteRange(position, deleteLength);
 		NotifyModified(DocModification(ModificationFlags::DeleteText | source, position, deleteLength));
 	}
 	if (!insertion.empty()) {
 		const auto insertLength = static_cast<Sci::Position>(insertion.size());
 		NotifyModified(DocModification(ModificationFlags::BeforeInsert | source, position, insertLength));
-		text.insert(static_cast<size_t>(position), insertion);
+		substance.InsertFromArray(position, insertion.data(), 0, insertLength);
 		NotifyModified(DocModification(ModificationFlags::InsertText | source, position, insertLength));
 	}
 }
@@ -279,9 +280,29 @@ void npp_regex_free(Handle *handle) noexcept {
 	delete handle;
 }
 
-const char *npp_regex_text(const Handle *handle, size_t *len) noexcept {
-	*len = handle->doc.Text().size();
-	return handle->doc.Text().data();
+// The text in one piece (moves the gap to the end; may allocate one byte of room).
+const char *npp_regex_text(Handle *handle, size_t *len) noexcept {
+	try {
+		const char *data = handle->doc.BufferPointer();
+		*len = static_cast<size_t>(handle->doc.Length());
+		return data;
+	} catch (...) {
+		*len = 0;
+		return nullptr;
+	}
+}
+
+// The text before the gap and after it, moving nothing. Either may be empty (then its pointer is
+// null or dangling and must not be read).
+void npp_regex_parts(Handle *handle, const char **before, size_t *beforeLen, const char **after,
+	size_t *afterLen) noexcept {
+	Document &doc = handle->doc;
+	const Sci::Position gap = doc.GapPosition();
+	const Sci::Position length = doc.Length();
+	*beforeLen = static_cast<size_t>(gap);
+	*afterLen = static_cast<size_t>(length - gap);
+	*before = doc.RangePointer(0, gap);
+	*after = doc.RangePointer(gap, length - gap);
 }
 
 const char *npp_regex_message(const Handle *handle, size_t *len) noexcept {
