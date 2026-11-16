@@ -2246,6 +2246,57 @@ async fn m1i_renamed_file_stays_claimed_by_its_inode(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&a_path).expect("read"), b"new\n");
 }
 
+/// The race behind a flaky `m1i_renamed_file_stays_claimed_by_its_inode`: a reload of A reads its
+/// file, then another program renames that file and puts a new one at A's name before Tessera
+/// decodes. A shows the text it read, so it remembers the file it read, not what the name names
+/// by the time it decodes.
+#[gpui::test]
+async fn m1i_remembered_place_is_the_file_read(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let a_path = dir.join("a.txt");
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    let b_path = dir.join("b.txt");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    let documents = registry(cx);
+    let (a_id, b_id) = (a.entity_id(), b.entity_id());
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&a_path);
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() == 1);
+    let renamed = dir.join("renamed.txt");
+    std::fs::rename(&a_path, &renamed).expect("rename");
+    std::fs::write(&a_path, b"new\n").expect("a new file at A's name");
+    // Later reads of A's name would rightly move A to the new file; only the held one may land.
+    let _later = gate::hold(&a_path);
+    decode.open();
+    reload.await.expect("A reloads");
+    assert_eq!(
+        a.read_with(cx, |a, _| a.text()),
+        "a\n",
+        "A shows the renamed file"
+    );
+
+    assert_claimed(
+        &documents,
+        &renamed,
+        (a_id, &a_path),
+        b_id,
+        "the file A's reload read, by (b)",
+    );
+    save_as_path(&project, &b, &renamed, cx)
+        .await
+        .await
+        .expect_err("Save As onto the file A shows is refused");
+    assert_eq!(std::fs::read(&renamed).expect("read"), b"a\n");
+}
+
 /// Hold successful writer results before Zed's continuation can adopt them.
 // BufferWriter requires Arc but is called only on the main thread, as in record_requests.
 #[allow(clippy::arc_with_non_send_sync)]

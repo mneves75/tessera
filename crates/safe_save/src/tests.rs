@@ -2310,3 +2310,28 @@ fn case_folding_keeps_real_ancestor_identity() {
             .holds(&FileId::of(&file).expect("deleted file"))
     );
 }
+
+/// A bound read's id is the file the read read, even when the name moved on before it was taken:
+/// renamed away, it is still that file by its inode; the new file at the name is not, but by place.
+#[test]
+fn bound_id_is_the_file_read() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let path = dir.join("a.txt");
+    std::fs::write(&path, b"a").expect("seed");
+    let (_, binding) = read_bound(&path).expect("read");
+    let renamed = dir.join("renamed.txt");
+    std::fs::rename(&path, &renamed).expect("rename");
+    std::fs::write(&path, b"new").expect("a new file at the name");
+    let read = FileId::bound(&path, &binding).expect("an id");
+    assert!(
+        read.is(&FileId::of(&renamed).expect("renamed")),
+        "the file read, by inode"
+    );
+    std::fs::remove_file(&path).expect("delete the new file");
+    std::fs::write(dir.join("other.txt"), b"o").expect("other");
+    assert!(
+        !read.is(&FileId::of(&dir.join("other.txt")).expect("other")),
+        "another file is not it"
+    );
+}

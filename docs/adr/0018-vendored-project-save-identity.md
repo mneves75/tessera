@@ -101,8 +101,9 @@ and the volume's case-sensitivity probe.
 
 Every claim (an open or loading document's name, a Save As not adopted yet) also
 remembers the file its name stood for when Tessera last read or wrote it: a
-`FileId` taken at the bound read, after each write through the door, and at
-adoption. It is refreshed when a reload or adoption re-reads or rewrites the file,
+`FileId` from the bound read itself (`FileId::bound`, the inode the read read, so a
+rename between the read and its decode cannot move it), taken after each write
+through the door, and at adoption. It is refreshed when a reload or adoption re-reads or rewrites the file,
 and is `None` if the name did not resolve then. Under the door lock, a write is
 refused if its target is any of these:
 

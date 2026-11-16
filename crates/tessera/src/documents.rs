@@ -519,8 +519,8 @@ impl Documents {
     }
 
     /// `open_sync`: every text read decodes (plan, "Read doors").
-    pub fn open(&self, path: &Path, bytes: &[u8]) -> Vec<u8> {
-        self.decode(path, bytes, load_options(Encoding::Undecided), None)
+    pub fn open(&self, path: &Path, bytes: &[u8], read: Option<FileId>) -> Vec<u8> {
+        self.decode(path, bytes, read, load_options(Encoding::Undecided), None)
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
@@ -530,7 +530,7 @@ impl Documents {
     /// later save). Notepad++ never reloads its own save, so bytes that are exactly what Tessera
     /// last wrote keep the format that wrote them instead of being detected again (an EOL mode
     /// re-read from a file whose first break is an exception would change).
-    pub fn reload(&self, path: &Path, bytes: Vec<u8>) -> Vec<u8> {
+    pub fn reload(&self, path: &Path, bytes: Vec<u8>, read: Option<FileId>) -> Vec<u8> {
         let claimed = self
             .lock()
             .documents
@@ -555,14 +555,16 @@ impl Documents {
             });
         match claimed {
             None => bytes,
-            Some((options, kept)) => self.decode(path, &bytes, options, kept),
+            Some((options, kept)) => self.decode(path, &bytes, read, options, kept),
         }
     }
 
+    /// `place` is the file the bound read read (`FileId::bound`): the place a claim remembers.
     fn decode(
         &self,
         path: &Path,
         bytes: &[u8],
+        place: Option<FileId>,
         options: LoadOptions,
         kept: Option<Format>,
     ) -> Vec<u8> {
@@ -590,8 +592,6 @@ impl Documents {
                 false,
             ),
         };
-        // Taken right after the bound read, under the door's lock for an open.
-        let place = FileId::of(path);
         let mut state = self.lock();
         for (_, claim) in &mut state.loading {
             if claim.path == path {

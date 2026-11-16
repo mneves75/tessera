@@ -618,8 +618,8 @@ pub fn resolved(path: &Path) -> Option<PathBuf> {
 
 /// Which file a path names, for telling whether two paths are one file: the file's device and
 /// inode while it exists, and the place a save to it writes ([`resolved`]), case-folded on a
-/// volume that ignores case. Take it when comparing, never keep it: every save swaps a new inode
-/// in (`write_atomically`), and so do other editors.
+/// volume that ignores case. Every save swaps a new inode in (`write_atomically`), and so do other
+/// editors, so a kept id is its file by inode only while that inode exists, and by place.
 #[derive(Debug, Clone)]
 pub struct FileId {
     node: Option<(u64, u64)>,
@@ -635,8 +635,27 @@ impl FileId {
         let place = identity_path(path)?;
         let metadata = std::fs::metadata(&place).ok();
         Some(Self {
-            node: metadata.as_ref().map(|found| (found.dev(), found.ino())),
+            // As `NodeIdentity` reads it: `dev_t` is a signed 32-bit number on macOS.
+            node: metadata
+                .as_ref()
+                .map(|found| (u64::from(found.dev() as u32), found.ino())),
             folder: metadata.is_some_and(|found| found.is_dir()),
+            place: folded(place.clone()),
+            location: place,
+        })
+    }
+
+    /// The file a bound read of `path` read: its inode from the read itself, so a rename after
+    /// the read cannot make this name another file, and the place `path` resolves to now (its
+    /// spelling when it no longer resolves). Without a file read, what `path` names now.
+    pub fn bound(path: &Path, binding: &FileBinding) -> Option<Self> {
+        let FileBinding::File { file, .. } = binding else {
+            return Self::of(path);
+        };
+        let place = identity_path(path).unwrap_or_else(|| path.to_path_buf());
+        Some(Self {
+            node: Some((file.dev, file.ino)),
+            folder: false,
             place: folded(place.clone()),
             location: place,
         })

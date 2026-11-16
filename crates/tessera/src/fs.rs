@@ -28,7 +28,7 @@ use gpui::{App, Entity, Task};
 use language::{Buffer, DiskState};
 use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
-use safe_save::{FileBinding, SaveError};
+use safe_save::{FileBinding, FileId, SaveError};
 use text::LineEnding;
 use util::rel_path::RelPath;
 
@@ -40,13 +40,15 @@ use crate::documents::{Documents, Refusal, Ticket};
 pub(crate) struct Bindings(Mutex<HashMap<PathBuf, FileBinding>>);
 
 impl Bindings {
-    /// Reads `path` and binds it to the very file read. A path Tessera cannot bind (missing, a
-    /// folder, unreadable) gets the `io::Error` a plain read gives, whose kind Zed's callers check.
-    fn read(&self, path: &Path) -> Result<Vec<u8>> {
+    /// Reads `path` and binds it to the very file read, which the bytes come back with. A path
+    /// Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives,
+    /// whose kind Zed's callers check.
+    fn read(&self, path: &Path) -> Result<(Vec<u8>, Option<FileId>)> {
         match safe_save::read_bound(path) {
             Ok((bytes, binding)) => {
+                let read = FileId::bound(path, &binding);
                 self.lock().insert(path.to_path_buf(), binding);
-                Ok(bytes)
+                Ok((bytes, read))
             }
             Err(refused) => match std::fs::metadata(path) {
                 Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
@@ -243,8 +245,8 @@ impl TesseraFs {
             // An open's read is recorded as the path's pending owner before any later write is
             // decided (`Door::write`); a reload's path is already owned.
             let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
-            let bytes = match bindings.read(&target) {
-                Ok(bytes) => bytes,
+            let (bytes, read) = match bindings.read(&target) {
+                Ok(read) => read,
                 Err(error) => {
                     if let ReadDoor::Load = door {
                         documents.read_failed(&target);
@@ -252,9 +254,11 @@ impl TesseraFs {
                     return Err(error);
                 }
             };
+            #[cfg(test)]
+            gate::pass(&target, gate::Call::Decode);
             let decoded = match door {
-                ReadDoor::Open => documents.open(&target, &bytes),
-                ReadDoor::Load => documents.reload(&target, bytes),
+                ReadDoor::Open => documents.open(&target, &bytes, read),
+                ReadDoor::Load => documents.reload(&target, bytes, read),
             };
             #[cfg(test)]
             documents.1.read();
@@ -664,34 +668,41 @@ pub(crate) mod gate {
 
     type Shared = Arc<(Mutex<Door>, Condvar)>;
 
-    /// Which door a call comes through.
+    /// Which door a call comes through. `Decode` is a read that has read its bytes and not yet
+    /// handed them to the registry.
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Call {
         Read,
         Write,
+        Decode,
     }
 
-    /// Each hold's path, whether it lets reads through, and its door.
-    static HELD: Mutex<Vec<(PathBuf, bool, Shared)>> = Mutex::new(Vec::new());
+    /// Each hold's path, the calls it holds, and its door.
+    static HELD: Mutex<Vec<(PathBuf, &'static [Call], Shared)>> = Mutex::new(Vec::new());
 
     /// The door for one path, shut until [`Held::open`] or drop.
     pub struct Held(Shared);
 
     /// Holds every read and write of `path`.
     pub fn hold(path: &Path) -> Held {
-        held(path, false)
+        held(path, &[Call::Read, Call::Write])
     }
 
     /// Holds only the writes of `path`: another document can still open the file meanwhile.
     pub fn hold_writes(path: &Path) -> Held {
-        held(path, true)
+        held(path, &[Call::Write])
     }
 
-    fn held(path: &Path, writes_only: bool) -> Held {
+    /// Holds reads of `path` after their bytes are read and before the registry decodes them.
+    pub fn hold_decodes(path: &Path) -> Held {
+        held(path, &[Call::Decode])
+    }
+
+    fn held(path: &Path, calls: &'static [Call]) -> Held {
         let shared: Shared = Arc::default();
         HELD.lock().unwrap_or_else(PoisonError::into_inner).push((
             path.to_path_buf(),
-            writes_only,
+            calls,
             shared.clone(),
         ));
         Held(shared)
@@ -760,7 +771,7 @@ pub(crate) mod gate {
             .iter()
             // The newest hold on a path takes the calls that arrive from now on; calls already
             // at an older door stay there until it opens.
-            .rfind(|(held, writes_only, _)| held == path && (call == Call::Write || !writes_only))
+            .rfind(|(held, calls, _)| held == path && calls.contains(&call))
             .map(|(_, _, shared)| shared.clone());
         let Some(shared) = shared else {
             return;
@@ -802,7 +813,7 @@ mod tests {
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
         let bindings = Bindings::default();
-        assert_eq!(bindings.read(&path).expect("read"), b"old");
+        assert_eq!(bindings.read(&path).expect("read").0, b"old");
         bindings.write(&path, b"new").expect("save");
         assert_eq!(on_disk(&path), b"new");
     }
@@ -822,7 +833,7 @@ mod tests {
             Err(SaveError::FileChangedOnDisk { .. })
         ));
         assert_eq!(on_disk(&path), b"theirs");
-        assert_eq!(bindings.read(&path).expect("reload"), b"theirs");
+        assert_eq!(bindings.read(&path).expect("reload").0, b"theirs");
         bindings
             .write(&path, b"mine")
             .expect("save after the reload");
