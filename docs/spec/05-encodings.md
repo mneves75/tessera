@@ -255,19 +255,29 @@ and the unlock enumerates the editors again however the command ends, so a split
 - A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
   there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
   only after safe_save has written it.
-- A Save As that ends without writing frees its path at once: a refused save to the path ends
-  every claim on it.
-- A save is never written in another document's format. Opening the file does not end a claim,
-  because Zed may still write it after the panel closed (`pane.rs:2491`). A save to a path tries the
-  file's own document first. If that document and a Save As claim both hold the saved text and would
-  write it differently, which one the save is for cannot be told, so it is refused and every claim
-  on the path ends. When they would write the same bytes, both record them. A claim Zed ended
-  unseen therefore costs at most one refused save. The error shows the tab that has the file in
-  whichever window holds it (`NppIO.cpp:2085`).
+- A Save As that ends without writing frees its path at once: a refused Save As write to the
+  path ends every claim on it. A document's own refused save ends none.
+- A save is never written in another document's format. While a document claims a path, its
+  buffer is UTF-16LE with a BOM to Zed, which writes it that way (`file_content.rs:127-133`); a
+  document's own saves carry a UTF-8 BOM. Tessera strips either tag before encoding in the
+  document's format, so a write says whether it is a Save As. A Save As write goes to the claims
+  on its path, or to the tagged buffer's own file once its claim has ended. An own save goes only
+  to the path's own documents. A Save As and the file's own document therefore never take each
+  other's bytes, whichever writes first. Opening the file does not end a claim, because Zed may
+  still write it after the panel closed (`pane.rs:2491`), and neither does a reload. The tag is
+  put back after every buffer event: a reload re-detects the encoding (`buffer.rs:1747`), and
+  undo can restore an older one (`3473`). The document takes the path when Zed gives its buffer
+  the file (`FileHandleChanged`, `buffer_store.rs:443`), never from a write. Two documents of the
+  same kind that hold the saved text and would write it differently are refused (two windows'
+  Save As onto one path); when they would write the same bytes, both record them. The error
+  shows the tab that has the file in whichever window holds it (`NppIO.cpp:2085`).
+- Encoding commands run one at a time per document, as Notepad++'s do on its UI thread: a second
+  one while the first reads again is ignored.
 - Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
   `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
   `ended_save_as_releases_its_path`,
-  `stale_claim_costs_one_refusal_never_wrong_bytes`, `contested_path_is_refused_never_written_in_another_format`,
+  `owner_and_save_as_never_take_each_others_bytes`, `save_as_tag_survives_reload_and_ends_with_the_file`,
+  `second_encoding_command_waits_for_the_first`,
   `save_as_onto_a_file_open_in_another_window_shows_it`.
 
 ## Documented exceptions (M1)
