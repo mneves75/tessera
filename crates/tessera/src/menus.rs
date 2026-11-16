@@ -360,7 +360,12 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                 Menu::new(label(name)).items(menu_items(entries, state)),
             )),
             // The same test the coverage table counts with, so the two cannot disagree.
-            MenuEntry::Item(name, id) if coverage(*id) == Coverage::Missing => {
+            // A browser Launch Services cannot find is greyed out the same way: AppKit validates
+            // by handler (`Z/gpui_macos/src/platform.rs:1536-1559`), not by `disabled`.
+            MenuEntry::Item(name, id)
+                if coverage(*id) == Coverage::Missing
+                    || state.missing_browsers.contains(&id.name) =>
+            {
                 items.push(item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true))
             }
             // Every performed command goes through the funnel (CMD-FUNNEL-1); a Zed-performed
@@ -383,7 +388,7 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                 let (checked, disabled) = match id.name {
                     "IDM_EDIT_BEGINENDSELECT" => (started(false), started(true)),
                     "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => (started(true), started(false)),
-                    name => (false, state.missing_browsers.contains(&name)),
+                    _ => (false, false),
                 };
                 items.push(MenuItem::Action {
                     name: label(name).into(),
@@ -1209,31 +1214,33 @@ mod tests {
         );
     }
 
-    /// A browser that is not installed has its View Current File in item greyed out.
+    /// A browser that is not installed has its View Current File in item greyed out. AppKit
+    /// greys an item whose action no handler takes (`Z/gpui_macos/src/platform.rs:1536-1559`
+    /// ignores `disabled`), so the item carries the unhandled `NppMissing`.
     #[test]
     fn a_missing_browser_is_greyed_out() {
         let state = MenuState {
             missing_browsers: vec!["IDM_VIEW_IN_CHROME"],
             ..Default::default()
         };
-        let mut flags = Vec::new();
-        fn walk(items: &[MenuItem], flags: &mut Vec<(String, bool)>) {
+        let mut actions = Vec::new();
+        fn walk(items: &[MenuItem], actions: &mut Vec<(String, &'static str)>) {
             for item in items {
                 match item {
-                    MenuItem::Action { name, disabled, .. } => {
-                        flags.push((name.to_string(), *disabled))
+                    MenuItem::Action { name, action, .. } => {
+                        actions.push((name.to_string(), action.name()))
                     }
-                    MenuItem::Submenu(menu) => walk(&menu.items, flags),
+                    MenuItem::Submenu(menu) => walk(&menu.items, actions),
                     _ => {}
                 }
             }
         }
         for menu in app_menus(&state) {
-            walk(&menu.items, &mut flags);
+            walk(&menu.items, &mut actions);
         }
-        let disabled = |name: &str| flags.iter().find(|(n, _)| n == name).map(|(_, d)| *d);
-        assert_eq!(disabled("Chrome"), Some(true));
-        assert_eq!(disabled("Firefox"), Some(false));
+        let action = |name: &str| actions.iter().find(|(n, _)| n == name).map(|(_, a)| *a);
+        assert_eq!(action("Chrome"), Some("tessera::NppMissing"));
+        assert_eq!(action("Firefox"), Some("tessera::NppCommand"));
     }
 
     /// Column Mode... shows Notepad++'s tip (NppCommands.cpp:1917).
