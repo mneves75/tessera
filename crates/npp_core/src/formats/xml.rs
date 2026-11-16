@@ -31,6 +31,11 @@ pub(crate) const MAX_ELEMENT_ATTRIBUTES: usize = 256;
 /// Attributes in the whole file; the largest shipped file has 13,327.
 pub(crate) const MAX_ATTRIBUTES: usize = 1_000_000;
 
+/// Namespace declarations (`xmlns` and `xmlns:` attributes) in the whole file: roxmltree inserts
+/// each distinct one into a sorted vector (`lib.rs:721-733`), which is quadratic in their number.
+/// The shipped files declare none.
+pub(crate) const MAX_NAMESPACE_DECLARATIONS: usize = 1_024;
+
 /// Nodes roxmltree may build before giving up. The shipped files have about 4,000; a file with
 /// a million is not one Notepad++ wrote, and refusing it bounds memory (Tessera deviation:
 /// pugixml has no limit).
@@ -363,12 +368,14 @@ impl Tree {
 }
 
 /// The bounds roxmltree needs, checked in one pass with no recursion: nesting depth
-/// ([`MAX_DEPTH`]) and attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], [`MAX_ATTRIBUTES`]). Each count
+/// ([`MAX_DEPTH`]), attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], [`MAX_ATTRIBUTES`]) and namespace
+/// declarations ([`MAX_NAMESPACE_DECLARATIONS`]). Each count
 /// is an upper bound on what roxmltree would build: every start tag it descends into and every
 /// quoted value it reads is counted here (comments, processing instructions, CDATA and
 /// declarations are skipped; a `>` inside a quoted attribute value does not end a tag).
 fn prescan(text: &[u8]) -> Result<(), FormatError> {
     let mut total_attributes = 0usize;
+    let mut namespaces = 0usize;
     let skip_to = |from: usize, end: &[u8]| {
         text[from..]
             .windows(end.len())
@@ -403,6 +410,20 @@ fn prescan(text: &[u8]) -> Result<(), FormatError> {
                         attributes += 1;
                     }
                     (Some(q), b) if b == q => quote = None,
+                    // An attribute name starting `xmlns`, then `:`, `=` or a space.
+                    (None, b'x')
+                        if matches!(text[j - 1], b' ' | b'\t' | b'\r' | b'\n')
+                            && text[j..].starts_with(b"xmlns")
+                            && matches!(
+                                text.get(j + 5),
+                                Some(b':' | b'=' | b' ' | b'\t' | b'\r' | b'\n')
+                            ) =>
+                    {
+                        namespaces += 1;
+                        if namespaces > MAX_NAMESPACE_DECLARATIONS {
+                            return Err(FormatError::TooManyNamespaceDeclarations);
+                        }
+                    }
                     (None, b'>') => break,
                     _ => {}
                 }

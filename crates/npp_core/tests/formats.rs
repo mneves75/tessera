@@ -1130,6 +1130,45 @@ fn undeclared_prefixes_are_typed_errors() {
     }
 }
 
+/// roxmltree keeps namespaces in a sorted vector and inserts each new one
+/// (`lib.rs:721-733`), so tens of thousands of distinct declarations in descending order are
+/// quadratic. They are counted before parsing: 1,024 in all.
+#[test]
+fn namespace_declarations_are_bounded_before_parsing() {
+    let siblings = |count: usize| -> String {
+        let children: String = (0..count)
+            .rev()
+            .map(|i| format!("<e xmlns:p=\"urn:{i:06}\"/>"))
+            .collect();
+        format!("<NotepadPlus>{children}</NotepadPlus>")
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(
+        StylersFile::parse(siblings(60_000).as_bytes()).err(),
+        Some(FormatError::TooManyNamespaceDeclarations)
+    );
+    assert!(started.elapsed().as_secs() < 2, "refused before parsing");
+    assert!(StylersFile::parse(siblings(1_024).as_bytes()).is_ok());
+    assert_eq!(
+        StylersFile::parse(siblings(1_025).as_bytes()).err(),
+        Some(FormatError::TooManyNamespaceDeclarations)
+    );
+    // The default namespace counts too; text that mentions xmlns does not.
+    let defaults = format!(
+        "<NotepadPlus>xmlns xmlns=\"\"{}</NotepadPlus>",
+        "<e xmlns=\"urn:d\"/>".repeat(1_025)
+    );
+    assert_eq!(
+        StylersFile::parse(defaults.as_bytes()).err(),
+        Some(FormatError::TooManyNamespaceDeclarations)
+    );
+    let text = format!(
+        "<NotepadPlus>{}</NotepadPlus>",
+        " xmlns:p=\"x\"".repeat(2_000)
+    );
+    assert!(StylersFile::parse(text.as_bytes()).is_ok());
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
