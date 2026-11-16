@@ -4,6 +4,38 @@ Notable changes to Tessera. Versions follow [Semantic Versioning](https://semver
 version is below 1.0, a minor release may change behavior. Milestones are those of
 [docs/spec/15-roadmap.md](docs/spec/15-roadmap.md).
 
+## 0.4.0 — unreleased
+
+The first command wave (C1 of the full-coverage plan): 191 of Notepad++'s 480 menu commands are
+performed, up from 46; 77 run a Zed action whose behavior matches and 114 are Tessera code that
+follows Notepad++'s source line by line. The rest stay visible and disabled, each assigned to its
+milestone in [docs/specs/command-wave/map.md](docs/specs/command-wave/map.md) and counted in
+[docs/spec/command-coverage.md](docs/spec/command-coverage.md).
+
+### Added
+
+- Edit: line operations (duplicate, split, join, move, remove duplicates, remove empty lines),
+  all of Notepad++'s line sorts, Increase and Decrease Line Indent, Blank Operations, every case
+  conversion including Proper, Sentence and ranDOm case, Redact Selection, Insert Date Time,
+  copying the file's path, name or folder, Multi-select All and Next, Paste HTML/RTF content.
+- Search: Select and Find Next/Previous and the bookmark line commands (cut, copy, paste,
+  remove and invert bookmarked lines).
+- File: Open in Default Viewer, Reload from Disk, Save a Copy As, Move to Trash.
+- View: full screen, Show Space and Tab, tab to start or end, Unfold Level 1–8.
+- Window: Sort By, all ten orders. ?: the web links open their pages when you choose them.
+
+### Changed
+
+- Whitespace is hidden until View › Show Symbol › Show Space and Tab, as Notepad++ starts.
+- Commands with several selections take them in the order they were made, as Scintilla does,
+  and keep the main one.
+
+### Not yet
+
+- Selections an indent makes overlap are merged (Zed cannot hold overlapping selections, which
+  Scintilla keeps apart); typing through an input method loses the order selections were made.
+- Window › Sort By Content Length counts characters with line breaks as one byte until M1 lands.
+
 ## 0.3.0 — 2026-11-16
 
 Tessera is now a Rust app on Zed's editor and workspace crates (v1.28.1), with AI requests through

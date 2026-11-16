@@ -5895,7 +5895,7 @@ dependencies = [
 
 [[package]]
 name = "npp_core"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ntapi"
@@ -7217,7 +7217,7 @@ dependencies = [
 
 [[package]]
 name = "pi_rpc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "log",
@@ -8655,7 +8655,7 @@ checksum = "dd29631678d6fb0903b69223673e122c32e9ae559d0960a38d574695ebc0ea15"
 
 [[package]]
 name = "safe_save"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -9831,7 +9831,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "assets",
