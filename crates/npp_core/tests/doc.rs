@@ -402,3 +402,20 @@ fn code_page_text_saves_with_best_fit() {
     };
     assert_eq!(encode("Ā\n", &format).expect("encodes"), [0x41, 0x0D, 0x0A]);
 }
+
+#[test]
+fn the_first_block_decides_the_mode() {
+    // determineEncoding sees the first 131,076 bytes only (Buffer.cpp:56, 2248-2268).
+    let block = npp_core::codepage::BLOCK_SIZE;
+    let mut ascii_then_latin1 = vec![b'a'; block];
+    ascii_then_latin1.push(0xE9);
+    assert_eq!(
+        decode(&ascii_then_latin1, None),
+        Err(DecodeError::InvalidUtf8 { offset: block })
+    );
+
+    // Block one ends inside the character, which Utf8_16 judges invalid (ENC-EX-5 is ticket 4's).
+    let mut cut = vec![b'a'; block - 1];
+    cut.extend_from_slice("😀\n".as_bytes());
+    assert_eq!(decode(&cut, None), Err(DecodeError::NeedsCodePage));
+}
