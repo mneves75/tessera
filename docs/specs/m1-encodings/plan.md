@@ -151,3 +151,17 @@ rewrites them on save (`Buffer.cpp:2296`). `load` keeps Notepad++'s choice and r
 the decode is lossless (re-encoding gives back the input bytes). Ticket 5 opens a lossy document
 read-only with its reason, as ENC-EX-7 does; the user can pick a character set from the Encoding
 menu to reload it (ENC-RELOAD-1).
+
+## Tickets 5-8 results and open items (main session, 2026-11-16)
+
+- Zed itself loses an edit typed while it reloads a changed file: `Buffer::reload_impl`
+  (`language/src/buffer.rs:1685-1774`) checks the buffer version only around its diff (:1740),
+  then `did_reload` (:1777) marks the buffer clean, and `buffer_store.rs:812-830` adds no check.
+  The typed text is replaced and the tab reads as saved. `reload_in_flight_replaces_typed_edit`
+  records it with and without TesseraFs. It is data loss in 0.3.0 too and needs a Zed patch (a
+  vendored `language` crate, a ledger row first); it is the first item of M2.
+- MAC-SAVE-1 is partial: Save asks Save Anyway / Save as UTF-8 / Cancel; Save All and the close
+  question refuse a lossy save instead of asking; `warnOnLossySave` is not built (M7).
+- Undo of an EOL conversion restores the EOL mode, where Notepad++ keeps the new one (ENC-EX-8).
+- Save As started from a pane that is not the active one (Save All, Close All with two views) is
+  untested; the claim reads the active item, so it can be refused instead of saved.
