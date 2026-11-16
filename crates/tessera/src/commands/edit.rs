@@ -1306,30 +1306,117 @@ fn remove_consecutive_duplicates(doc: &Doc) -> Option<Change> {
     })
 }
 
-/// `Notepad_plus::removeEmptyLine` (Notepad_plus.cpp:1781): `^[\r\n]+` (or, with blanks,
-/// `^(?>[\t ]*[\r\n]+)+`) replaced by nothing, then an empty last line takes the EOL before it.
-/// The selection's lines, or the whole document with no selection.
+/// `Notepad_plus::removeEmptyLine` (Notepad_plus.cpp:1781), its two regex passes ported over the
+/// main selection as it is, or the whole document with no selection.
+///
+/// 1. `^[\r\n]+` (or, with blanks, `^(?>[\t ]*[\r\n]+)+`) replaced by nothing, a match starting
+///    at a document line start and never ending past the selection (FindReplaceDlg.cpp:3576).
+/// 2. On the last two lines, or in a selection that reaches the document's end (otherwise it
+///    returns, :1812), the first match of `[\r\n]+^$` (or `[\r\n]+^[\t ]*$|^[\t ]+$`) and
+///    everything after it go: an empty or blank last line takes the EOL before it.
 fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
-    let (start, end) = doc.main_range();
-    let (first, last) = if start == end {
-        (0, doc.last_line())
+    let blank = |b: u8| b == b' ' || b == b'\t';
+    let (sel_start, sel_end) = doc.main_range();
+    let entire = sel_start == sel_end;
+    let (from, to) = if entire {
+        (0, doc.text.len())
     } else {
-        doc.selection_lines()
+        (sel_start, sel_end)
     };
-    let empty = |line: &str| {
-        if with_blanks {
-            line.chars().all(|c| c == ' ' || c == '\t')
-        } else {
-            line.is_empty()
+    let bytes = doc.text.as_bytes();
+    let mut deleted: Vec<Range<usize>> = Vec::new();
+    let mut p = from;
+    while p < to {
+        if p == 0 || bytes[p - 1] == b'\n' {
+            let mut end = p;
+            loop {
+                let mut j = end;
+                while with_blanks && j < to && blank(bytes[j]) {
+                    j += 1;
+                }
+                if j == to || bytes[j] != b'\n' {
+                    break;
+                }
+                while j < to && bytes[j] == b'\n' {
+                    j += 1;
+                }
+                end = j;
+            }
+            if end > p {
+                deleted.push(p..end);
+                p = end;
+                continue;
+            }
         }
+        p += 1;
+    }
+    let removed: usize = deleted.iter().map(Range::len).sum();
+    let mut text = String::with_capacity(doc.text.len() - removed);
+    let mut kept = 0;
+    for range in &deleted {
+        text.push_str(&doc.text[kept..range.start]);
+        kept = range.end;
+    }
+    text.push_str(&doc.text[kept..]);
+
+    let bytes = text.as_bytes();
+    let len = text.len();
+    let range = if entire {
+        // `SCI_POSITIONFROMLINE(lastLine - 1)`; a one-line document has no line before.
+        let last = text.matches('\n').count();
+        let start = match last {
+            0 | 1 => 0,
+            _ => text
+                .match_indices('\n')
+                .nth(last - 2)
+                .map_or(0, |(i, _)| i + 1),
+        };
+        Some((start, len))
+    } else {
+        (sel_end - removed == len).then_some((sel_start, len))
     };
-    let edit = rewrite_lines(doc, first, last, |lines| lines.retain(|line| !empty(line)))?;
-    // `rewrite_lines` adds the range's final EOL back outside the document's last line; a dropped
-    // last line leaves the line before it without one, as Notepad++'s second search does.
-    Some(Change {
-        edits: vec![edit],
-        sels: None,
-    })
+    let line_end = |pos: usize| pos == len || bytes[pos] == b'\n';
+    let blanks_end = |mut pos: usize| {
+        while with_blanks && pos < len && blank(bytes[pos]) {
+            pos += 1;
+        }
+        pos
+    };
+    let found = range.and_then(|(start, end)| {
+        (start..end).find(|&p| {
+            let after_eols = bytes[p] == b'\n' && {
+                let mut q = p;
+                while q < end && bytes[q] == b'\n' {
+                    q += 1;
+                }
+                (p + 1..=q).rev().any(|k| line_end(blanks_end(k)))
+            };
+            let blank_line = with_blanks
+                && (p == 0 || bytes[p - 1] == b'\n')
+                && blank(bytes[p])
+                && line_end(blanks_end(p));
+            after_eols || blank_line
+        })
+    });
+    if let Some(at) = found {
+        // Back to the document's offsets: past every deletion that starts at or before it.
+        let mut old = at;
+        for range in &deleted {
+            if range.start <= old {
+                old += range.len();
+            }
+        }
+        deleted.push(old..doc.text.len());
+    }
+    deleted.sort_by_key(|range| range.start);
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for range in deleted {
+        match edits.last_mut() {
+            Some((last, _)) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => edits.push((range, String::new())),
+        }
+    }
+    (!edits.is_empty()).then_some(Change { edits, sels: None })
 }
 
 /// IDM_EDIT_JOIN_LINES (NppCommands.cpp:2135): `SCI_LINESJOIN` over the selection's lines.
@@ -1999,6 +2086,23 @@ mod tests {
         // (Notepad_plus.cpp:1791-1800); the selection ends at a line start, so the last-line
         // pass returns.
         ("IDM_EDIT_REMOVEEMPTYLINES", "a\n«\n\nˇ»b", "a\nb"),
+        // The regex cannot match past the selection (FindReplaceDlg.cpp:3576), and the last-line
+        // pass returns unless the selection reaches the end (Notepad_plus.cpp:1812): one selected
+        // space of a blank line removes nothing; one selected EOL goes alone.
+        (
+            "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
+            "a\n« ˇ» \nb",
+            "a\n« ˇ» \nb",
+        ),
+        (
+            "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
+            "a\n«  \n\t\nˇ»b",
+            "a\nb",
+        ),
+        ("IDM_EDIT_REMOVEEMPTYLINES", "a\n«\nˇ»\nb", "a\n\nb"),
+        // A selection reaching the end takes the last-line pass: a trailing blank line goes with
+        // the EOL before it.
+        ("IDM_EDIT_REMOVEEMPTYLINESWITHBLANK", "x\n«a\n  ˇ»", "x\na"),
         (
             "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
             "aˇ\n  \n\t\nb\n \t",
