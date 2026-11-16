@@ -24,6 +24,11 @@ buffer's snapshot and format in the same synchronous turn as Zed's `version`, en
 `write_file`'s tail (`worktree.rs:1885-1917`) to return the `File`. Unset, upstream's call stands.
 It is a `Global`, not a static, because tests share a process.
 
+- A second `Global`, `BufferLoads`, is called in `LocalBufferStore::open_buffer` before
+  `worktree.load_file` with the file's absolute path; what it returns lives until the load has
+  added the buffer or failed (Codex m1h). Tessera claims the file for that long, so a write cannot
+  land between an open's read and its document, while a project search, which reads through the
+  same `Fs::open_sync` (`project_search.rs:838`) and builds no buffer, claims nothing.
 - `vendor/zed/project/` is upstream at the pinned tag byte for byte, without the `LICENSE-GPL`
   symlink, plus `vendor/zed/project.patch`; `tools/vendor_zed.py` builds both vendored crates the
   way ADR 0016 describes for `language`, and `--check` fails on any difference.

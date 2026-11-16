@@ -284,10 +284,13 @@ impl TesseraFs {
                     return Err(error);
                 }
             };
-            Ok(match door {
+            let decoded = match door {
                 ReadDoor::Open => documents.open(&target, &bytes),
                 ReadDoor::Load => documents.reload(&target, bytes),
-            })
+            };
+            #[cfg(test)]
+            documents.1.read();
+            Ok(decoded)
         })
         .await
     }

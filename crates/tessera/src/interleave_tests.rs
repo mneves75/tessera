@@ -1618,12 +1618,12 @@ async fn raw_write_between_a_save_as_landing_and_its_adoption_is_refused(cx: &mu
     assert_eq!(cx.update(|cx| abs_path(&a, cx)), Some(q));
 }
 
-/// Codex m1h P1: B's open of P has read the file and waits for its buffer when A's Save As onto
-/// P, decided while no tab had P, comes to write. The pending open claims P, so A is refused and
-/// B adopts the text it read, which is still what P holds.
+/// Codex m1h P1: B's open of P waits at its read when A's Save As onto P, decided while no tab
+/// had P, comes to write. The load claims P from before its read (`BufferLoads`), so A is refused
+/// and B reads P as it was. B holds P by the time the load's claim goes.
 #[gpui::test]
 async fn save_as_onto_a_file_being_opened_is_refused(cx: &mut TestAppContext) {
-    let (app_state, _window, project) = window(cx).await;
+    let (_, _window, project) = window(cx).await;
     let documents = registry(cx);
     let folder = tempfile::tempdir().expect("temporary folder");
     let dir = folder.path().canonicalize().expect("canonical");
@@ -1634,11 +1634,14 @@ async fn save_as_onto_a_file_being_opened_is_refused(cx: &mut TestAppContext) {
     let saving = gate::hold_writes(&p);
     let a_save = save_as_path(&project, &a, &p, cx).await;
     run_until(cx, |_| saving.reached() >= 1);
-    // B's open, through the open door, before Zed builds B's buffer.
-    app_state.fs.open_sync(&p).await.expect("B reads P");
+    let reading = gate::hold(&p);
+    let b_open = project.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| reading.reached() >= 1);
     let before = documents.1.handled();
     saving.open();
     door_handled(&documents, before, 1);
+    reading.open();
+    let b = b_open.await.expect("B opens P");
     let refused = a_save.await.expect_err("A's Save As is refused");
     assert!(
         format!("{refused:#}").contains("already open in another tab"),
@@ -1650,6 +1653,83 @@ async fn save_as_onto_a_file_being_opened_is_refused(cx: &mut TestAppContext) {
         b"twin\n",
         "P is as B read it"
     );
+    assert_eq!(b.read_with(cx, |b, _| b.text()), "twin\n");
+    assert_eq!(documents.waiting_claims(), 0, "the load's claim went");
+    assert!(documents.claimant(&p, None).is_some(), "B holds P");
+}
+
+/// A project search reads a file through the open door (`project_search.rs:838`) and builds no
+/// buffer, so it claims nothing: a Save As onto that file goes ahead.
+#[gpui::test]
+async fn save_as_onto_a_file_a_search_read_goes_ahead(cx: &mut TestAppContext) {
+    let (app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (a_path, p) = (dir.join("a.txt"), dir.join("p.txt"));
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    std::fs::write(&p, b"twin\n").expect("write");
+    let a = open(&project, &a_path, cx).await;
+    app_state
+        .fs
+        .open_sync(&p)
+        .await
+        .expect("the search reads P");
+    save_as_path(&project, &a, &p, cx)
+        .await
+        .await
+        .expect("A's Save As");
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&p).expect("read"), utf16_twin());
+    assert_eq!(documents.waiting_claims(), 0);
+}
+
+/// An open whose read fails, and one dropped while it waits at its read, so no buffer is ever
+/// built, end their load's claim with the load: another document's Save As onto the file then
+/// goes ahead.
+#[gpui::test]
+async fn opens_that_build_no_document_leave_no_claim(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let a_path = dir.join("a.txt");
+    std::fs::write(&a_path, utf16_twin()).expect("write");
+    let a = open(&project, &a_path, cx).await;
+    let unreadable = dir.join("unreadable.txt");
+    std::fs::write(&unreadable, b"u\n").expect("write");
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    project
+        .update(cx, |project, cx| project.open_local_buffer(&unreadable, cx))
+        .await
+        .expect_err("the read fails");
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).expect("mode");
+    let dropped = dir.join("dropped.txt");
+    std::fs::write(&dropped, b"d\n").expect("write");
+    let reading = gate::hold(&dropped);
+    let open = project.update(cx, |project, cx| project.open_local_buffer(&dropped, cx));
+    run_until(cx, |_| reading.reached() >= 1);
+    drop(open);
+    cx.run_until_parked();
+    let before = documents.1.reads();
+    reading.open();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while documents.1.reads() == before {
+        assert!(std::time::Instant::now() < deadline, "the read never ran");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    settle_answering(cx);
+    assert_eq!(documents.waiting_claims(), 0);
+    for file in [&unreadable, &dropped] {
+        assert_eq!(documents.claimant(file, None), None, "{file:?}");
+        save_as_path(&project, &a, file, cx)
+            .await
+            .await
+            .unwrap_or_else(|error| panic!("Save As onto {file:?}: {error:#}"));
+        settle_answering(cx);
+        assert_eq!(std::fs::read(file).expect("read"), utf16_twin());
+    }
 }
 
 /// Codex m1h P1: A's two Save As writes land on Q and then on R before Zed gives A either file.

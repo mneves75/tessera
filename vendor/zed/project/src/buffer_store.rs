@@ -404,6 +404,14 @@ pub struct BufferWriter(
 
 impl gpui::Global for BufferWriter {}
 
+/// Tessera (ADR 0018): when set, called as a local buffer starts loading, with its file's absolute
+/// path. What it returns is kept until the load has added the buffer or failed, so the file is
+/// claimed for the document being opened, and for nothing that only reads it.
+#[allow(clippy::type_complexity)]
+pub struct BufferLoads(pub Arc<dyn Fn(&std::path::Path) -> Box<dyn std::any::Any>>);
+
+impl gpui::Global for BufferLoads {}
+
 impl LocalBufferStore {
     /// `old_file` is given when saving the buffer to a new path, holding the file the buffer had
     /// before, if any.
@@ -716,8 +724,13 @@ impl LocalBufferStore {
         worktree: Entity<Worktree>,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<Entity<Buffer>>> {
+        // Tessera (ADR 0018): the file is claimed from before its read until the load ends.
+        let loading = cx
+            .try_global::<BufferLoads>()
+            .map(|loads| (loads.0)(&worktree.read(cx).absolutize(&path)));
         let load_file = worktree.update(cx, |worktree, cx| worktree.load_file(path.as_ref(), cx));
         cx.spawn(async move |this, cx| {
+            let _loading = loading;
             let path = path.clone();
             let buffer = match load_file.await {
                 Ok(loaded) => {

@@ -25,7 +25,7 @@ use npp_core::{
     codepage::CodePage,
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
 };
-use project::buffer_store::{BufferStore, BufferStoreEvent};
+use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
 use safe_save::FileId;
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
@@ -109,6 +109,7 @@ pub(crate) struct Journal {
     next: std::sync::atomic::AtomicUsize,
     pub(crate) landed: Mutex<Vec<Landed>>,
     refused: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -121,6 +122,16 @@ impl Journal {
     /// The number `next` gives next, without taking it.
     pub(crate) fn peek(&self) -> usize {
         self.next.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The open door finished a read.
+    pub(crate) fn read(&self) {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many reads the open door has finished.
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The door refused a write.
@@ -378,6 +389,8 @@ impl std::fmt::Display for Refusal {
 struct State {
     reads: VecDeque<Read>,
     documents: HashMap<EntityId, Document>,
+    /// Files Zed is loading a buffer for (`BufferLoads`), one entry per load.
+    loading: Vec<PathBuf>,
     /// Documents a character set or Encode in is reading again: an editor opened meanwhile
     /// starts locked (`run_encoding`).
     reinterpreting: HashSet<EntityId>,
@@ -386,12 +399,14 @@ struct State {
 impl State {
     /// The reservation table (Codex m1h): every claim on a file, with the document holding it.
     /// A document claims its path and each Save As write of it that landed and is not adopted
-    /// yet; a read waiting for its buffer is claimed by nobody yet.
+    /// yet; a file Zed is loading a buffer for is claimed by nobody yet. A read that builds no
+    /// buffer (a project search) claims nothing.
     ///
-    /// Claims are added only under the door's lock (the open door's read, a landing write) and
-    /// dropped under this registry's lock alone (adoption, release, a failed save), so a check
-    /// made under the door's lock never misses a claim that a change it allows could break. The
-    /// main thread never takes the door's lock.
+    /// A Save As claim is added under the door's lock, as its write lands. A load's claim is
+    /// added on the main thread without it, before the load's read: safe because that read takes
+    /// the door's lock, so a write let through before the claim lands before the read and is what
+    /// the document reads. Claims are dropped under this registry's lock alone (adoption, a load
+    /// ending, a release, an abandoned save). The main thread never takes the door's lock.
     fn claims(&self) -> impl Iterator<Item = (Option<EntityId>, &Path)> {
         let documents = self.documents.iter().flat_map(|(&id, document)| {
             document
@@ -400,8 +415,8 @@ impl State {
                 .chain(&document.saved_as)
                 .map(move |path| (Some(id), path.as_path()))
         });
-        let reads = self.reads.iter().map(|read| (None, read.path.as_path()));
-        documents.chain(reads)
+        let loading = self.loading.iter().map(|path| (None, path.as_path()));
+        documents.chain(loading)
     }
 
     /// A claimed file that `path` is, or that lies inside the folder `path`, unless `asking`
@@ -419,6 +434,22 @@ impl State {
             return None;
         }
         touched.first().map(|(_, claim)| claim.to_path_buf())
+    }
+}
+
+/// A file claimed while Zed loads a buffer for it, released when the load ends however it ends:
+/// the buffer added, the read failed, no buffer built (a binary file) or the load dropped.
+struct Loading {
+    documents: Arc<Documents>,
+    path: PathBuf,
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        let mut state = self.documents.lock();
+        if let Some(at) = state.loading.iter().position(|path| *path == self.path) {
+            state.loading.remove(at);
+        }
     }
 }
 
@@ -608,6 +639,27 @@ impl Documents {
         {
             document.saved_as.remove(at);
         }
+    }
+
+    /// The file at `path` is claimed until what this returns is dropped (`BufferLoads`).
+    fn loading(self: &Arc<Self>, path: &Path) -> Loading {
+        self.lock().loading.push(path.to_path_buf());
+        Loading {
+            documents: self.clone(),
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// The claims that wait on Zed: loads and Save As writes not adopted yet.
+    #[cfg(test)]
+    pub(crate) fn waiting_claims(&self) -> usize {
+        let state = self.lock();
+        state.loading.len()
+            + state
+                .documents
+                .values()
+                .map(|document| document.saved_as.len())
+                .sum::<usize>()
     }
 
     /// Who else claims `path`'s file, or a file inside the folder `path`: the claim, if anyone
@@ -1240,6 +1292,10 @@ impl Global for GlobalDocuments {}
 /// Every buffer a project adds adopts its read, and keeps its snapshots while it lives.
 pub fn init(documents: Arc<Documents>, cx: &mut App) {
     cx.set_global(GlobalDocuments(documents.clone()));
+    let loads = documents.clone();
+    cx.set_global(BufferLoads(Arc::new(move |path| {
+        Box::new(loads.loading(path))
+    })));
     let titles = documents.clone();
     cx.observe_new(move |editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
