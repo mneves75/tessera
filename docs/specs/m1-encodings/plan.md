@@ -127,3 +127,16 @@ and run beside ticket 1; tickets 5–9 wait for it.
 - `set_title_names_the_tab`: refuted in part. The tab shows the file name after Save As without a
   re-set; `title()` and the suggested file name keep "new 1", so the re-set on
   `FileHandleChanged` stays, for `title()` readers.
+
+## Tickets 2-3 results and decisions (main session, 2026-11-16)
+
+- Exceptions are the breaks that differ from the EOL mode (the first break), so an inserted line
+  break takes the EOL mode as in Notepad++; a CR LF split by the 131,076-byte block boundary is
+  read as Notepad++ reads it.
+- Ticket 4 gives `doc::decode` a way to be told "UTF-8" (uchardet's answer, ENC-EX-5).
+- Ticket 5: a file whose bytes Rust text cannot hold (invalid UTF-8 after a BOM or after the first
+  block, malformed UTF-16) opens read-only with its reason in the status bar, and its save is
+  refused; it is never rewritten silently. Notepad++ opens and rewrites such files; this is a
+  documented exception (ENC-EX-7, data safety) in chapter 05.
+- `doc.rs` keeps the Utf8_16 notice and credits Wine's statistics test (LGPL 2.1+), each with a
+  portability-ledger row.
