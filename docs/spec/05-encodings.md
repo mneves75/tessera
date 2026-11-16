@@ -260,10 +260,16 @@ and the unlock enumerates the editors again however the command ends, so a split
 - A save is never written in another document's format. While a document claims a path, its
   buffer is UTF-16LE with a BOM to Zed, which writes it that way (`file_content.rs:127-133`); a
   document's own saves carry a UTF-8 BOM. Tessera strips either tag before encoding in the
-  document's format, so a write says whether it is a Save As. A Save As write goes to the claims
-  on its path, or to the tagged buffer's own file once its claim has ended. An own save goes only
-  to the path's own documents. A Save As and the file's own document therefore never take each
-  other's bytes, whichever writes first. Opening the file does not end a claim, because Zed may
+  document's format, so a write says whether it is a Save As. Only one buffer carries the tag at
+  a time, so a tagged write names it: to its claim it is the Save As, to its own file an ordinary
+  save, anywhere else nobody's. A second document's Save As while one is written is not started
+  ("Another document is still being saved under a new name"), as Notepad++'s modal Save As allows
+  only one; the same document may start it again. The slot frees where the tag comes off, on the
+  main thread: after the file is adopted, after a refused Save As write, or when the buffer
+  closes. An own save goes only to the path's own documents. A Save As and the file's own
+  document therefore never take each other's bytes, whichever writes first. Residual: one
+  document running two Save As onto one path at once from two windows, the first refused after
+  another document claimed that path, could still match the second claim. Opening the file does not end a claim, because Zed may
   still write it after the panel closed (`pane.rs:2491`), and neither does a reload. The tag is
   put back after every buffer event: a reload re-detects the encoding (`buffer.rs:1747`), and
   undo can restore an older one (`3473`). The document takes the path when Zed gives its buffer
@@ -277,7 +283,7 @@ and the unlock enumerates the editors again however the command ends, so a split
   `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
   `ended_save_as_releases_its_path`,
   `owner_and_save_as_never_take_each_others_bytes`, `save_as_tag_survives_reload_and_ends_with_the_file`,
-  `second_encoding_command_waits_for_the_first`,
+  `second_encoding_command_waits_for_the_first`, `one_save_as_at_a_time_names_its_writer`,
   `save_as_onto_a_file_open_in_another_window_shows_it`.
 
 ## Documented exceptions (M1)

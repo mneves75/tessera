@@ -35,6 +35,10 @@ use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
+/// Said when a Save As starts while another document's Save As is still being written.
+const SAVE_AS_BUSY: &str =
+    "Another document is still being saved under a new name, so this Save As was not started.";
+
 /// A Save As's tag: from its claim until Zed gives the buffer its new file, the buffer is
 /// UTF-16LE with a BOM to Zed, so the bytes Zed writes for it (`file_content.rs:127-133`) say
 /// they are that Save As's and never another document's of the same path (plan, "Save identity").
@@ -141,9 +145,6 @@ struct Document {
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
     watched: bool,
-    /// The buffer carries the Save As tag to Zed ([`SAVE_AS_TAG`]); [`Documents::retag`] keeps
-    /// this true exactly while `save_as` is set, at the next event after a change.
-    tagged: bool,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -310,6 +311,21 @@ struct State {
     /// Documents a character set or Encode in is reading again: an editor opened meanwhile
     /// starts locked (`run_encoding`).
     reinterpreting: HashSet<EntityId>,
+    /// The one buffer that carries the Save As tag to Zed ([`SAVE_AS_TAG`]), so a tagged write is
+    /// that buffer's: a Save As onto its claim, or a save of its own file. Taken by a claim, given
+    /// back only where the tag comes off (`retag`), on the main thread.
+    tagged: Option<(EntityId, gpui::WeakEntity<Buffer>)>,
+    /// Asks the main thread to take the tag off the slot's buffer, after a claim ended off it.
+    untag: Option<futures::channel::mpsc::UnboundedSender<()>>,
+}
+
+/// Why Save As cannot claim a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unclaimable {
+    /// Another document has the file open (`NppIO.cpp:2048-2053`).
+    Open(EntityId),
+    /// Another document's Save As holds the tag: Notepad++'s Save As is modal, one at a time.
+    Busy,
 }
 
 /// The registry, shared by `TesseraFs` (its doors run on background threads) and the app.
@@ -425,10 +441,17 @@ impl Documents {
         let mut state = self.lock();
         let owns = |document: &Document| document.path.as_deref() == Some(path);
         let claims_it = |document: &Document| document.save_as.as_deref() == Some(path);
+        let held = |state: &State| {
+            state
+                .documents
+                .values()
+                .any(|document| owns(document) || claims_it(document))
+        };
         let (text, save_as) = if let Some(tagged) = bytes.strip_prefix(BOM) {
             (String::from_utf8_lossy(tagged).into_owned(), false)
         } else if let Some(tagged) = bytes.strip_prefix(SAVE_AS_TAG)
             && tagged.len() % 2 == 0
+            && (state.tagged.is_some() || held(&state))
         {
             let units: Vec<u16> = tagged
                 .as_chunks::<2>()
@@ -438,33 +461,23 @@ impl Documents {
                 .collect();
             (String::from_utf16_lossy(&units), true)
         } else {
-            return match state
-                .documents
-                .values()
-                .any(|document| owns(document) || claims_it(document))
-            {
+            return match held(&state) {
                 true => Err(Refusal::Untagged(path.to_path_buf())),
                 false => Ok((bytes, None)),
             };
         };
-        // A document's own save is its path's documents'; a Save As's is the claims' on the path,
-        // or, once its claim ended before the tag was taken off, the tagged buffer's own path. An
-        // owner without the tag never takes a Save As's bytes (Codex review m1d, item 1).
-        let mut claims: Vec<_> = state
+        // A tagged write is the slot's buffer's: its Save As when it goes to the claim, a save of
+        // its own file when it goes there, nobody's otherwise (Codex reviews m1d and m1e). An own
+        // save is its path's documents'.
+        let slot = state.tagged.as_ref().map(|(buffer, _)| *buffer);
+        let claims: Vec<_> = state
             .documents
             .iter_mut()
-            .filter(|(_, document)| match save_as {
+            .filter(|(buffer, document)| match save_as {
                 false => owns(document),
-                true => claims_it(document),
+                true => Some(**buffer) == slot && (claims_it(document) || owns(document)),
             })
             .collect();
-        if save_as && claims.is_empty() {
-            claims = state
-                .documents
-                .iter_mut()
-                .filter(|(_, document)| document.tagged && owns(document))
-                .collect();
-        }
         if claims.is_empty() {
             return Err(Refusal::Unclaimed(path.to_path_buf()));
         }
@@ -482,8 +495,8 @@ impl Documents {
                 continue;
             };
             let format = document.format_at(snapshot);
-            // A second document of the same kind holding this text (two windows' Save As onto
-            // one path): the bytes are true for both or written for neither.
+            // A second document of the file holding this text (two windows on one file): the bytes
+            // are true for both or written for neither.
             if let Some((encoded, written)) = &mut chosen {
                 match format.filter(|format| {
                     doc::encode(&text, format).is_ok_and(|other| other == *encoded)
@@ -599,7 +612,6 @@ impl Documents {
         let written = previous.and_then(|document| document.written.clone());
         // A reload never ends the document's own Save As: Zed may yet write it (`pane.rs:2491`).
         let save_as = previous.and_then(|document| document.save_as.clone());
-        let tagged = previous.is_some_and(|document| document.tagged);
         let base = match previous {
             Some(document) => document.base,
             None => (!snapshot.is_empty()).then(|| snapshot.anchor_after(0)),
@@ -626,7 +638,6 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
-                tagged,
             },
         );
         drop(state);
@@ -670,7 +681,15 @@ impl Documents {
     }
 
     fn released(&self, buffer: EntityId) {
-        self.lock().documents.remove(&buffer);
+        let mut state = self.lock();
+        state.documents.remove(&buffer);
+        if state
+            .tagged
+            .as_ref()
+            .is_some_and(|(holder, _)| *holder == buffer)
+        {
+            state.tagged = None;
+        }
     }
 
     /// A buffer with no file is a new document in the New Document format: UTF-8 without BOM
@@ -703,7 +722,6 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
-                tagged: false,
             },
         );
         drop(state);
@@ -731,11 +749,19 @@ impl Documents {
 
     /// Save As chose `path` for `buffer`'s document.
     /// Claims `path` for the Save As of `buffer`, unless another document has that file open
-    /// (`NppIO.cpp:2048-2053`): that document is returned instead. Another window's Save As may
-    /// claim the same path; `outgoing` refuses a write their documents contest, and a refused or
-    /// written save ends every claim on the path.
-    fn claim_save_as(&self, buffer: EntityId, path: PathBuf) -> Result<(), EntityId> {
+    /// (`NppIO.cpp:2048-2053`), or another document's Save As holds the tag: Notepad++'s Save As
+    /// is modal, so one runs at a time. The buffer's own earlier claim is replaced, so a Save As
+    /// Zed abandoned without writing never blocks that document; another document waits until
+    /// the claim ends (a write, a refusal) or its buffer closes.
+    fn claim_save_as(&self, buffer: EntityId, path: PathBuf) -> Result<(), Unclaimable> {
         let mut state = self.lock();
+        if state
+            .tagged
+            .as_ref()
+            .is_some_and(|(holder, _)| *holder != buffer)
+        {
+            return Err(Unclaimable::Busy);
+        }
         let canonical = std::fs::canonicalize(&path).ok();
         let same = |other: &Path| {
             other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
@@ -745,7 +771,7 @@ impl Documents {
             .iter()
             .find(|&(&id, document)| id != buffer && document.path.as_deref().is_some_and(same))
         {
-            return Err(other);
+            return Err(Unclaimable::Open(other));
         }
         if let Some(document) = state.documents.get_mut(&buffer) {
             document.save_as = Some(path);
@@ -755,10 +781,16 @@ impl Documents {
 
     /// A Save As's write to `path` was refused: the Save As is over and frees the path.
     pub fn release_save_as(&self, path: &Path) {
-        for document in self.lock().documents.values_mut() {
+        let mut state = self.lock();
+        let mut ended = false;
+        for document in state.documents.values_mut() {
             if document.save_as.as_deref() == Some(path) {
                 document.save_as = None;
+                ended = true;
             }
+        }
+        if ended && let Some(untag) = &state.untag {
+            untag.unbounded_send(()).ok();
         }
     }
 
@@ -769,11 +801,21 @@ impl Documents {
     fn retag(&self, buffer: &Entity<Buffer>, cx: &mut App) {
         let claimed = {
             let mut state = self.lock();
-            let Some(document) = state.documents.get_mut(&buffer.entity_id()) else {
+            let id = buffer.entity_id();
+            let Some(document) = state.documents.get(&id) else {
                 return;
             };
-            document.tagged = document.save_as.is_some();
-            document.tagged
+            let claimed = document.save_as.is_some();
+            if claimed {
+                state.tagged = Some((id, buffer.downgrade()));
+            } else if state
+                .tagged
+                .as_ref()
+                .is_some_and(|(holder, _)| *holder == id)
+            {
+                state.tagged = None;
+            }
+            claimed
         };
         let encoding = match claimed {
             true => encoding_rs::UTF_16LE,
@@ -1206,6 +1248,23 @@ impl Global for GlobalDocuments {}
 /// Every buffer a project adds adopts its read, and keeps its snapshots while it lives.
 pub fn init(documents: Arc<Documents>, cx: &mut App) {
     cx.set_global(GlobalDocuments(documents.clone()));
+    let (untag, mut untags) = futures::channel::mpsc::unbounded::<()>();
+    documents.lock().untag = Some(untag);
+    let slot = documents.clone();
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        while untags.next().await.is_some() {
+            let holder = slot
+                .lock()
+                .tagged
+                .as_ref()
+                .map(|(_, buffer)| buffer.clone());
+            if let Some(buffer) = holder.and_then(|buffer| buffer.upgrade()) {
+                cx.update(|cx| slot.retag(&buffer, cx));
+            }
+        }
+    })
+    .detach();
     let titles = documents.clone();
     cx.observe_new(move |editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
@@ -1510,7 +1569,7 @@ pub fn register(workspace: &mut Workspace) {
             let path = chosen.await.ok().and_then(Result::ok).flatten();
             if let (Some(buffer), Some(chosen)) = (&buffer, &path)
                 && let Some(documents) = cx.update(|_, cx| global(cx)).ok().flatten()
-                && let Err(other) = cx
+                && let Err(unclaimable) = cx
                     .update(|_, cx| {
                         let claimed = documents.claim_save_as(buffer.entity_id(), chosen.clone());
                         documents.retag(buffer, cx);
@@ -1518,6 +1577,16 @@ pub fn register(workspace: &mut Workspace) {
                     })
                     .unwrap_or(Ok(()))
             {
+                let Unclaimable::Open(other) = unclaimable else {
+                    let said = cx.update(|window, cx| {
+                        window.prompt(PromptLevel::Critical, SAVE_AS_BUSY, None, &["OK"], cx)
+                    });
+                    answer.send(None).ok();
+                    if let Ok(said) = said {
+                        said.await.ok();
+                    }
+                    return;
+                };
                 // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
                 let said = cx.update(|window, cx| {
                     window.prompt(
@@ -2872,6 +2941,87 @@ mod tests {
         save(&project, &b, cx).await;
         assert_eq!(std::fs::read(&target).expect("read"), b"twin\n");
         assert_eq!(std::fs::read(dir.join("a.txt")).expect("read"), utf16);
+    }
+
+    /// One buffer carries the Save As tag at a time, so a tagged write names its buffer (Codex
+    /// review m1e): a second Save As onto the same path, or one from the file's own document
+    /// while A's is written, is not started; the owner's saves meanwhile stay in its format and
+    /// give A nothing; an owner's refused save leaves A's claim; and once A's claim ends the slot
+    /// is free for the next Save As.
+    #[gpui::test]
+    async fn one_save_as_at_a_time_names_its_writer(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, _window, project) = window(cx).await;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("twin\n".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("a.txt"), &utf16).expect("write");
+        std::fs::write(dir.join("c.txt"), "twin\n").expect("write");
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).expect("folder");
+        let target = locked.join("p.txt");
+        let a = open(&project, &dir.join("a.txt"), cx).await;
+        let c = open(&project, &dir.join("c.txt"), cx).await;
+        let documents = registry(cx);
+        let claim = |buffer: &Entity<Buffer>, path: &Path, cx: &mut TestAppContext| {
+            let claimed = documents.claim_save_as(buffer.entity_id(), path.to_path_buf());
+            cx.update(|cx| documents.retag(buffer, cx));
+            claimed
+        };
+        claim(&a, &target, cx).expect("P is free");
+        assert_eq!(
+            claim(&c, &target, cx),
+            Err(Unclaimable::Busy),
+            "a second Save As onto P waits"
+        );
+        std::fs::write(&target, "twin\n").expect("write");
+        let b = open(&project, &target, cx).await;
+        assert_eq!(
+            claim(&b, &dir.join("q.txt"), cx),
+            Err(Unclaimable::Busy),
+            "the owner's Save As elsewhere waits too, so its saves stay untagged"
+        );
+        let held = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| buffer.encoding())
+        };
+        assert_eq!(held(&b, cx), encoding_rs::UTF_8);
+        edit(&b, 0, "b ", cx);
+        save(&project, &b, cx).await;
+        assert_eq!(std::fs::read(&target).expect("read"), b"b twin\n");
+        let a_document = |cx: &mut TestAppContext| {
+            let _ = cx;
+            let state = documents.lock();
+            let document = &state.documents[&a.entity_id()];
+            (document.path.clone(), document.save_as.clone())
+        };
+        assert_eq!(
+            a_document(cx),
+            (Some(dir.join("a.txt")), Some(target.clone())),
+            "the owner's write gives A nothing"
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        edit(&b, 0, "x", cx);
+        let refused = project
+            .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
+            .await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert!(refused.is_err(), "the locked folder refuses the write");
+        assert_eq!(a_document(cx).1, Some(target.clone()), "A still claims P");
+        let (bytes, _) = documents
+            .outgoing(&target, utf16.clone())
+            .expect("A's Save As");
+        assert_eq!(bytes, utf16, "in A's format");
+        documents.release_save_as(&target);
+        cx.run_until_parked();
+        assert_eq!(held(&a, cx), encoding_rs::UTF_8, "A's tag came off");
+        claim(&c, &dir.join("r.txt"), cx).expect("the slot is free");
+        assert_eq!(held(&c, cx), encoding_rs::UTF_16LE);
+        assert_eq!(
+            documents.outgoing(&target, utf16).err(),
+            Some(Refusal::Unclaimed(target.clone())),
+            "a tagged write to P is now nobody's"
+        );
     }
 
     /// Zed writes a buffer in the encoding it holds when the save starts (`buffer_store.rs:404`),
