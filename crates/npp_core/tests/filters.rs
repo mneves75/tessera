@@ -81,6 +81,23 @@ fn path_match_spec_follows_the_windows_model() {
 }
 
 #[test]
+fn a_supplementary_character_takes_two_question_marks() {
+    // Wine's mask walk steps by WCHAR (`dlls/kernelbase/path.c`, `path_match_maskW`): U+1F600 is
+    // two UTF-16 units, so two `?`. Unverified until a Windows oracle runs.
+    assert!(path_match_spec("\u{1F600}.txt", "??.txt"));
+    assert!(!path_match_spec("\u{1F600}.txt", "?.txt"));
+    assert!(path_match_spec("a\u{1F600}", "a\u{1F600}"));
+    assert!(path_match_spec("a\u{1F600}b", "a*b"));
+    let inclusion = Filters::parse("??.txt");
+    assert!(inclusion.matches_file("\u{1F600}.txt"));
+    assert!(!Filters::parse("?.txt").matches_file("\u{1F600}.txt"));
+    let exclusion = Filters::parse("*.txt !??.txt");
+    assert!(!exclusion.matches_file("\u{1F600}.txt"));
+    assert!(exclusion.matches_file("ab\u{1F600}.txt"));
+    assert!(Filters::parse("*.txt !?.txt").matches_file("\u{1F600}.txt"));
+}
+
+#[test]
 fn a_long_pattern_against_a_long_name_ends() {
     // Backtracking over 30 stars would not end; the answer itself is plain: no 'b' in the name.
     let name = "a".repeat(250);

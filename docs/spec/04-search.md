@@ -383,7 +383,8 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   the macOS meaning of hidden (open points for ticket 9).
 - `PathMatchSpec` is Windows', not Notepad++'s. Tessera models it on Wine's `PathMatchSpecW`:
   `*.*` matches every name; otherwise a `;`-separated list of masks, leading spaces dropped,
-  `*` any run, `?` one character, other characters compared after simple upper-casing. Its
+  `*` any run, `?` one UTF-16 unit (a supplementary character takes two, as in Wine's
+  `path_match_maskW`), other characters compared after simple upper-casing. Its
   case folding, `*.*` and `;` handling, and which non-ASCII white space `isspace` splits on are
   unverified until a Windows oracle runs.
 - Fixture: `filters_exclude` and its neighbours in `crates/npp_core/tests/filters.rs`

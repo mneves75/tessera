@@ -69,46 +69,49 @@ fn units(text: &str) -> usize {
 }
 
 /// Windows' `PathMatchSpec`, which Notepad++ calls but does not contain. Modelled on Wine's
-/// `PathMatchSpecW` (unverified until a Windows oracle runs): `*.*` matches every name; otherwise
-/// the spec is a `;`-separated list, each mask after leading spaces, where `*` matches any run,
-/// `?` one character, and the rest compares case-insensitively.
+/// `PathMatchSpecW` and `path_match_maskW` (`dlls/kernelbase/path.c`; unverified until a Windows
+/// oracle runs): `*.*` matches every name; otherwise the spec is a `;`-separated list, each mask
+/// after leading spaces, read by UTF-16 unit as Windows does: `*` matches any run of units, `?`
+/// one unit (so a supplementary character takes two), and the rest compares after upper-casing.
 pub fn path_match_spec(name: &str, spec: &str) -> bool {
     if spec == "*.*" {
         return true;
     }
-    let name: Vec<char> = name.chars().map(upper).collect();
+    let name: Vec<u16> = name.encode_utf16().map(upper).collect();
     spec.split(';')
         .any(|mask| matches_mask(&name, mask.trim_start_matches(' ')))
 }
 
-fn upper(c: char) -> char {
+/// A unit's simple upper case: a surrogate, or a character whose upper case is not one BMP
+/// character, stays as it is.
+fn upper(unit: u16) -> u16 {
+    let Some(c) = char::from_u32(unit as u32) else {
+        return unit;
+    };
     let mut upper = c.to_uppercase();
     match (upper.next(), upper.next()) {
-        (Some(single), None) => single,
-        _ => c,
+        (Some(single), None) if (single as u32) <= 0xFFFF => single as u16,
+        _ => unit,
     }
 }
 
 /// One mask against an upper-cased name, by dynamic programming rather than Wine's
 /// backtracking, which gives the same answer but can take exponential time.
-fn matches_mask(name: &[char], mask: &str) -> bool {
+fn matches_mask(name: &[u16], mask: &str) -> bool {
     // reach[i]: the mask read so far matches name[..i].
     let mut reach = vec![false; name.len() + 1];
     reach[0] = true;
-    for m in mask.chars() {
-        match m {
-            '*' => {
-                for i in 1..=name.len() {
-                    reach[i] |= reach[i - 1];
-                }
+    for m in mask.encode_utf16() {
+        if m == u16::from(b'*') {
+            for i in 1..=name.len() {
+                reach[i] |= reach[i - 1];
             }
-            _ => {
-                let m = upper(m);
-                for i in (1..=name.len()).rev() {
-                    reach[i] = reach[i - 1] && (m == '?' || name[i - 1] == m);
-                }
-                reach[0] = false;
+        } else {
+            let m = upper(m);
+            for i in (1..=name.len()).rev() {
+                reach[i] = reach[i - 1] && (m == u16::from(b'?') || name[i - 1] == m);
             }
+            reach[0] = false;
         }
     }
     reach[name.len()]
