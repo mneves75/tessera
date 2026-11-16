@@ -430,9 +430,12 @@ impl State {
     /// swaps a new inode in.
     fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
         let target = FileId::of(path);
+        // An unresolvable target fails closed. An unresolvable claim (a dangling link, a
+        // folder without permission) still names its own spelling, never every other file.
         let touches = |claim: &Path| match (&target, FileId::of(claim)) {
             (Some(target), Some(claim)) => target.is(&claim) || target.holds(&claim),
-            _ => true,
+            (Some(_), None) => claim == path,
+            (None, _) => true,
         };
         let touched: Vec<_> = self.claims().filter(|(_, claim)| touches(claim)).collect();
         // A pending load has no document yet. Even an existing owner must wait until its
@@ -1249,10 +1252,11 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
         .find(|&(&id, document)| {
             id != buffer
                 && document.path.as_deref().is_some_and(|open| {
-                    target
-                        .as_ref()
-                        .zip(FileId::of(open))
-                        .is_none_or(|(target, open)| target.is(&open))
+                    match (&target, FileId::of(open)) {
+                        (Some(target), Some(open)) => target.is(&open),
+                        (Some(_), None) => open == path,
+                        (None, _) => true,
+                    }
                 })
         })
         .map(|(&id, _)| id)

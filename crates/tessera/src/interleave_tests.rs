@@ -2006,6 +2006,34 @@ async fn m1i_deleted_unicode_and_parent_aliases_stay_claimed(cx: &mut TestAppCon
     }
 }
 
+/// Review of 076f689, P2: an open file that no longer resolves (here a dangling link) is one
+/// claim, not a lock on every other file. Writing an unrelated file still succeeds; writing the
+/// unresolvable name itself still fails closed.
+#[gpui::test]
+async fn m1i_unresolvable_claim_blocks_only_its_own_name(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let a_path = dir.join("a.txt");
+    std::fs::write(&a_path, b"a\n").expect("seed");
+    let b_path = dir.join("b.txt");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let _a = open(&project, &a_path, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    std::fs::remove_file(&a_path).expect("delete");
+    std::os::unix::fs::symlink(dir.join("nowhere"), &a_path).expect("dangling link");
+    let c_path = dir.join("c.txt");
+    save_as_path(&project, &b, &c_path, cx)
+        .await
+        .await
+        .expect("an unrelated Save As is not blocked by A's dangling name");
+    assert_eq!(std::fs::read(&c_path).expect("read"), b"b\n");
+    save_as_path(&project, &b, &a_path, cx)
+        .await
+        .await
+        .expect_err("A's own name stays claimed");
+}
+
 /// Hold successful writer results before Zed's continuation can adopt them.
 // BufferWriter requires Arc but is called only on the main thread, as in record_requests.
 #[allow(clippy::arc_with_non_send_sync)]
