@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::FormatError;
-use super::xml::{Tree, pugi_int, pugi_llong, pugi_ullong};
+use super::xml::{Limits, Tree, pugi_int, pugi_llong, pugi_ullong};
 
 /// `SESSION_BACKUP_EXT` (`Parameters.cpp:654`): `session.xml` is copied to this name before each
 /// write.
@@ -23,6 +23,13 @@ pub const BACKUP_SUFFIX: &str = ".inCaseOfCorruption.bak";
 
 /// A written file that failed its check is moved to this name (`Parameters.cpp:4996`).
 pub const FAILED_SUFFIX: &str = ".fail2Load";
+
+/// The reader's bounds for `session.xml` (SES-WRITE-3): very large sessions, about 140,000 tabs,
+/// stay readable. The per-element, depth and namespace bounds are the other formats'.
+const LIMITS: Limits = Limits {
+    attributes: 4_000_000,
+    nodes: 4_000_000,
+};
 
 /// `MapPosition::_maxPeekLenInKB` (`Parameters.h:102`), the default of `mapKByteInDoc`.
 const MAX_PEEK_LEN_IN_KB: i64 = 512;
@@ -285,7 +292,7 @@ impl SessionFile {
     /// `NppXml::loadFile` then `getSessionFromXmlTree`. A file without `<NotepadPlus>` or without
     /// its `<Session>` is refused, as upstream returns false (`Parameters.cpp:3421-3427`).
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
-        let tree = Tree::parse(bytes)?;
+        let tree = Tree::parse_with(bytes, LIMITS)?;
         let id = NEXT_FILE_ID.fetch_add(1, Ordering::Relaxed);
         let session = read(&tree, id)?;
         Ok(Self {
@@ -297,9 +304,37 @@ impl SessionFile {
 
     /// `writeSession`'s document (`Parameters.cpp:4863-4959`) saved by pugixml (`NppXml.h:47-48`),
     /// with the unknown attributes and elements of the file it was read from (SES-WRITE-2).
-    pub fn to_bytes(&self) -> Vec<u8> {
-        write(&self.session, self.tree.as_ref(), self.id).to_bytes()
+    ///
+    /// SES-WRITE-3: what the reader could not take back is left out and listed in
+    /// [`Written::skipped`]; a number past the reader's range is [`FormatError::OutOfRange`], and
+    /// output past the reader's bounds is the bound's error, so the caller keeps the session it
+    /// has. Whatever this returns, [`load`] reads back.
+    pub fn to_bytes(&self) -> Result<Written, FormatError> {
+        let (session, skipped) = writable(&self.session)?;
+        let bytes = write(&session, self.tree.as_ref(), self.id).to_bytes();
+        read(&Tree::parse_with(&bytes, LIMITS)?, 0)?;
+        Ok(Written { bytes, skipped })
     }
+}
+
+/// What [`SessionFile::to_bytes`] wrote, and what it left out (SES-WRITE-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub bytes: Vec<u8>,
+    pub skipped: Vec<Skipped>,
+}
+
+/// A part of the session left out of the file, by its place in the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// `files[index]` of view `view` (0 main, 1 sub).
+    File { view: usize, index: usize },
+    /// `file_browser.roots[index]`.
+    Root { index: usize },
+    /// `file_browser.roots[root].expanded[index]`.
+    Expanded { root: usize, index: usize },
+    /// `file_browser.selected_item`, written empty.
+    SelectedItem,
 }
 
 /// Which file [`load`] read.
@@ -492,16 +527,15 @@ fn read(tree: &Tree, id: u64) -> Result<Session, FormatError> {
             if folder.is_empty() {
                 continue;
             }
-            let lower_root = folder.to_lowercase();
-            let mut seen = std::collections::HashSet::new();
-            let expanded = tree
+            let paths: Vec<&str> = tree
                 .children_named(root, "expanded")
-                .filter_map(|e| tree.attribute(e, "path"))
-                .filter(|path| {
-                    let lower = path.to_lowercase();
-                    !path.is_empty() && lower.starts_with(&lower_root) && seen.insert(lower)
-                })
-                .map(str::to_owned)
+                .map(|e| tree.attribute(e, "path").unwrap_or(""))
+                .collect();
+            let expanded = kept_paths(folder, &paths)
+                .into_iter()
+                .zip(paths)
+                .filter(|&(kept, _)| kept)
+                .map(|(_, path)| path.to_owned())
                 .collect();
             browser.roots.push(BrowserRoot {
                 folder: folder.to_owned(),
@@ -512,6 +546,111 @@ fn read(tree: &Tree, id: u64) -> Result<Session, FormatError> {
         session.file_browser = Some(browser);
     }
     Ok(session)
+}
+
+/// The expanded paths of a root the reader keeps (`Parameters.cpp:3725-3743`): non-empty, under
+/// the root and not seen before, ignoring case.
+fn kept_paths(folder: &str, paths: &[&str]) -> Vec<bool> {
+    let root = folder.to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .iter()
+        .map(|path| {
+            let lower = path.to_lowercase();
+            !path.is_empty() && lower.starts_with(&root) && seen.insert(lower)
+        })
+        .collect()
+}
+
+/// Whether XML 1.0 can carry `text` (`Char`, XML 1.0 section 2.2). pugixml writes any character
+/// (`pugixml.cpp:4018-4073`), so Notepad++ writes a file it then reads but other readers,
+/// Tessera's included, refuse.
+fn is_xml_text(text: &str) -> bool {
+    text.chars().all(|c| {
+        matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+    })
+}
+
+/// `session` less what the reader could not take back (SES-WRITE-3): an entry with a string XML
+/// cannot carry (Tessera deviation: upstream writes it), a root the reader would skip, an
+/// expanded path it would drop. A view's active index moves down by the entries left out before
+/// it.
+fn writable(session: &Session) -> Result<(Session, Vec<Skipped>), FormatError> {
+    let int = |value: usize, field| {
+        if value > i32::MAX as usize {
+            Err(FormatError::OutOfRange(field))
+        } else {
+            Ok(())
+        }
+    };
+    int(session.active_view, "activeView")?;
+    let mut out = session.clone();
+    let mut skipped = Vec::new();
+    for (k, view) in [&mut out.main_view, &mut out.sub_view]
+        .into_iter()
+        .enumerate()
+    {
+        int(view.active_index, "activeIndex")?;
+        let mut before_active = 0;
+        let mut kept = Vec::with_capacity(view.files.len());
+        for (index, entry) in std::mem::take(&mut view.files).into_iter().enumerate() {
+            if entry
+                .marks
+                .iter()
+                .chain(&entry.folds)
+                .any(|&line| line > i64::MAX as u64)
+            {
+                return Err(FormatError::OutOfRange("line"));
+            }
+            if [&entry.file_name, &entry.lang, &entry.backup_file_path]
+                .iter()
+                .all(|text| is_xml_text(text))
+            {
+                kept.push(entry);
+            } else {
+                skipped.push(Skipped::File { view: k, index });
+                if index < view.active_index {
+                    before_active += 1;
+                }
+            }
+        }
+        view.files = kept;
+        view.active_index -= before_active;
+    }
+    if let Some(browser) = &mut out.file_browser {
+        if !is_xml_text(&browser.selected_item) {
+            browser.selected_item.clear();
+            skipped.push(Skipped::SelectedItem);
+        }
+        let mut roots = Vec::with_capacity(browser.roots.len());
+        for (r, mut root) in std::mem::take(&mut browser.roots).into_iter().enumerate() {
+            if root.folder.is_empty() || !is_xml_text(&root.folder) {
+                skipped.push(Skipped::Root { index: r });
+                continue;
+            }
+            // An unwritable path is dropped as an empty one would be.
+            let paths: Vec<&str> = root
+                .expanded
+                .iter()
+                .map(|path| if is_xml_text(path) { path.as_str() } else { "" })
+                .collect();
+            let kept = kept_paths(&root.folder, &paths);
+            let mut index = 0;
+            root.expanded.retain(|_| {
+                index += 1;
+                if !kept[index - 1] {
+                    skipped.push(Skipped::Expanded {
+                        root: r,
+                        index: index - 1,
+                    });
+                }
+                kept[index - 1]
+            });
+            roots.push(root);
+        }
+        browser.roots = roots;
+    }
+    Ok((out, skipped))
 }
 
 /// The attributes `writeSession` writes on each element (`Parameters.cpp:4863-4959`); every

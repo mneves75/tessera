@@ -29,18 +29,26 @@ pub(crate) const MAX_DEPTH: usize = 64;
 /// element, so 100,000 cost about 5e9 comparisons. The shipped files have at most eight.
 pub(crate) const MAX_ELEMENT_ATTRIBUTES: usize = 256;
 
-/// Attributes in the whole file; the largest shipped file has 13,327.
-pub(crate) const MAX_ATTRIBUTES: usize = 1_000_000;
+/// The bounds that depend on the file type: attributes and nodes in the whole file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub(crate) attributes: usize,
+    pub(crate) nodes: usize,
+}
+
+impl Limits {
+    /// `langs.xml`, `stylers.xml` and the themes: the largest shipped file has 13,327 attributes
+    /// and about 4,000 nodes.
+    pub(crate) const FORMATS: Self = Self {
+        attributes: 1_000_000,
+        nodes: 1_000_000,
+    };
+}
 
 /// Namespace declarations (`xmlns` and `xmlns:` attributes) in the whole file: roxmltree inserts
 /// each distinct one into a sorted vector (`lib.rs:721-733`), which is quadratic in their number.
 /// The shipped files declare none.
 pub(crate) const MAX_NAMESPACE_DECLARATIONS: usize = 1_024;
-
-/// Nodes roxmltree may build before giving up. The shipped files have about 4,000; a file with
-/// a million is not one Notepad++ wrote, and refusing it bounds memory (Tessera deviation:
-/// pugixml has no limit).
-const NODES_LIMIT: u32 = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -78,15 +86,22 @@ impl Tree {
     /// Tessera deviations, all of which make a file pugixml would accept an error: the text must be
     /// UTF-8, a DTD or an undeclared entity is refused, and there must be one root element.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        Self::parse_with(bytes, Limits::FORMATS)
+    }
+
+    /// [`Tree::parse`] with the attribute and node bounds of `limits`. Nodes roxmltree may build
+    /// bound memory (Tessera deviation: pugixml has no limit); a whitespace run between elements
+    /// counts as one.
+    pub(crate) fn parse_with(bytes: &[u8], limits: Limits) -> Result<Self, FormatError> {
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         if bytes.len() > super::MAX_FILE_BYTES {
             return Err(FormatError::TooLarge(bytes.len()));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
-        prescan(text.as_bytes())?;
+        prescan(text.as_bytes(), limits.attributes)?;
         let options = roxmltree::ParsingOptions {
             allow_dtd: false,
-            nodes_limit: NODES_LIMIT,
+            nodes_limit: u32::try_from(limits.nodes).unwrap_or(u32::MAX),
             entity_resolver: None,
         };
         let document =
@@ -126,7 +141,7 @@ impl Tree {
                         .parent()
                         .and_then(|p| elements.get(p.id().get_usize()).copied().flatten());
                     // Each part is a node of its own, counted against the same limit.
-                    let budget = (NODES_LIMIT as usize).saturating_sub(tree.nodes.len());
+                    let budget = limits.nodes.saturating_sub(tree.nodes.len());
                     for kind in text_run(text, node.range().start, budget)? {
                         let index = tree.push(kind);
                         match parent {
@@ -439,12 +454,12 @@ impl Tree {
 }
 
 /// The bounds roxmltree needs, checked in one pass with no recursion: nesting depth
-/// ([`MAX_DEPTH`]), attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], [`MAX_ATTRIBUTES`]) and namespace
+/// ([`MAX_DEPTH`]), attribute counts ([`MAX_ELEMENT_ATTRIBUTES`], `max_attributes`) and namespace
 /// declarations ([`MAX_NAMESPACE_DECLARATIONS`]). Each count
 /// is an upper bound on what roxmltree would build: every start tag it descends into and every
 /// quoted value it reads is counted here (comments, processing instructions, CDATA and
 /// declarations are skipped; a `>` inside a quoted attribute value does not end a tag).
-fn prescan(text: &[u8]) -> Result<(), FormatError> {
+fn prescan(text: &[u8], max_attributes: usize) -> Result<(), FormatError> {
     let mut total_attributes = 0usize;
     let mut namespaces = 0usize;
     let skip_to = |from: usize, end: &[u8]| {
@@ -503,7 +518,7 @@ fn prescan(text: &[u8]) -> Result<(), FormatError> {
             // Counted before the end is checked: roxmltree reads every attribute of a tag that
             // never ends before it reports the error.
             total_attributes += attributes;
-            if attributes > MAX_ELEMENT_ATTRIBUTES || total_attributes > MAX_ATTRIBUTES {
+            if attributes > MAX_ELEMENT_ATTRIBUTES || total_attributes > max_attributes {
                 return Err(FormatError::TooManyAttributes);
             }
             if j >= text.len() {

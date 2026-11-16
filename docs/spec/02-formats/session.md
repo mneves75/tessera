@@ -189,19 +189,30 @@ next rewrite's unknown XML.
   `116444736000000000` (`EPOCH_DIFF`, `ScintillaComponent/Buffer.cpp:96`). The halves are stored
   as read, whatever their value.
 
-- Reader bounds. [stylers.md](stylers.md) STYLE-READ-4 to STYLE-READ-6 apply to `session.xml`:
-  64 MiB, 64 levels, 256 attributes on one element and a million in all, 1,024 namespace
-  declarations, a million nodes. A `<File>` is 28 attributes (29 for a renamed untitled tab) and each `<Mark>` and `<Fold>` one
-  more, so about 35,000 tabs without bookmarks or folds reach the attribute bound; Tessera's own
-  40,000-tab output is refused. Through `load` and `before_write` such a file counts as corrupt:
-  it is quarantined and the backup restored. Open, for the coordinator: whether the bounds stay
-  shared or `session.xml` gets its own.
-- Open, for the coordinator: a name holding a character XML 1.0 cannot carry (U+0001 to U+0008,
-  U+000B, U+000C, U+000E to U+001F, U+FFFE, U+FFFF; all legal in macOS file names) is written as
-  pugixml writes it (`&#01;`, or the raw character), and Tessera's reader refuses the result, so
-  SES-WRITE-1's step 3 check would fail on every write of that session. Notepad++'s pugixml
-  reads `&#01;` back. Options: refuse such an entry when writing with a typed error, or accept
-  those references in the reader as a recorded deviation.
+- Reader bounds. [stylers.md](stylers.md) STYLE-READ-4 to STYLE-READ-6 apply to `session.xml`,
+  except the totals: 4,000,000 attributes and 4,000,000 nodes in all (the other formats: a
+  million each). A `<File>` is 28 attributes (29 for a renamed untitled tab) and each `<Mark>`
+  and `<Fold>` one more, so about 140,000 tabs stay readable; 64 MiB, 64 levels, 256 attributes
+  on one element and 1,024 namespace declarations are unchanged. Decided by the coordinator,
+  2026-11-16.
+- SES-WRITE-3 (Tessera deviation, data safety; decided by the coordinator, 2026-11-16). Whatever
+  `SessionFile::to_bytes` returns, `load` reads back to the same session less what it reports
+  in `Written::skipped`:
+  - an entry whose `filename`, `lang` or `backupFilePath` holds a character XML 1.0 cannot
+    carry (U+0000 to U+0008, U+000B, U+000C, U+000E to U+001F, U+FFFE, U+FFFF; all legal in
+    macOS file names) is left out and listed, and its view's active index moves down by the
+    entries left out before it. Notepad++'s pugixml writes it (`&#01;` for a control character, U+FFFF raw,
+    `pugixml.cpp:4018-4073`) and reads `&#01;` back; Tessera's reader refuses it;
+  - a File Browser root with an empty or unwritable folder, and an expanded path the reader
+    would drop (empty, unwritable, not under its root, or repeated ignoring case,
+    `Parameters.cpp:3725-3743`), are left out and listed; an unwritable `latestSelectedItem` is
+    written empty and listed;
+  - `activeView` or `activeIndex` above `i32::MAX`, or a `<Mark>` or `<Fold>` line above
+    `i64::MAX`, is `FormatError::OutOfRange`, since the reader reads them as `int` and
+    `int64` (SES-READ-2);
+  - the writer parses its own output with the reader before returning it; output past a bound
+    is that bound's error (`TooLarge`, `TooManyAttributes`, …), and the caller keeps the session
+    it has.
 
 Tests: `crates/npp_core/tests/session.rs`. No `session.xml` captured from Notepad++ is in the
 repository; the expected bytes are written by hand from the writer and pugixml's layout.

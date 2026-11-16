@@ -33,6 +33,9 @@ pub enum FormatError {
     TooManyAttributes,
     /// There is no `<NotepadPlus>` root element (`NppXml::firstChildElement(doc, "NotepadPlus")`).
     WrongRoot,
+    /// A value the writer would store but the reader could not read back; the field is named
+    /// (`activeView` and `activeIndex` are read as `int`, `line` as a 64-bit signed integer).
+    OutOfRange(&'static str),
     /// `<NotepadPlus>` has no `<Session>` child (`Parameters.cpp:3425-3427`).
     NoSession,
     /// A character reference names a surrogate or a value above U+10FFFF, which no Rust string
@@ -59,6 +62,7 @@ impl fmt::Display for FormatError {
             Self::TooDeep => f.write_str("elements nest too deeply"),
             Self::TooManyAttributes => f.write_str("too many attributes"),
             Self::WrongRoot => f.write_str("no <NotepadPlus> root element"),
+            Self::OutOfRange(field) => write!(f, "{field} is out of the reader's range"),
             Self::NoSession => f.write_str("no <Session> in <NotepadPlus>"),
             Self::InvalidCharacterReference(at) => {
                 write!(
