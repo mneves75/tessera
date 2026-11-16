@@ -85,6 +85,25 @@ The model has 96 `<Language>` elements.
   (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). Tessera has no language menu until M5; a
   language restored from `session.xml` counts as picked.
 
+## The Language menu (`npp_core::lang_menu`, M4 ticket 4)
+
+- LANG-MENU-1. A Language-menu command sets the language `menuID2LangType` gives
+  (`Notepad_plus.cpp:4153–4352`): `IDM_LANG_X` sets `L_X`, except `IDM_LANG_JS`, which sets
+  `L_JAVASCRIPT`. "User-Defined" (`IDM_LANG_USER`) sets `L_USER` with no UDL name. The pick counts
+  as made from the menu (LANG-USER-1, `NppCommands.cpp:4010–4015`). Tessera has no external
+  lexers, so `IDM_LANG_EXTERNAL` items do not exist.
+- LANG-MENU-2. The UDLs are items `IDM_LANG_USER + 1 + i`, in load order (`Notepad_plus.cpp:674`).
+  One sets `L_USER` with that UDL's name, but only below `IDM_LANG_USER_LIMIT`
+  (`NppCommands.cpp:4312`): the 30th UDL's item, 46210, does nothing in Notepad++, and Tessera keeps
+  that.
+- LANG-MENU-3. The checked item is `langTypeToCommandID` (`Parameters.cpp:8548–8760`): `L_X` to
+  `IDM_LANG_X`, `L_JS_EMBEDDED` and `L_JAVASCRIPT` both to `IDM_LANG_JS`, and none for
+  `L_SEARCHRESULT`. For `L_USER` with a UDL name, it is the UDL item whose label equals that name,
+  case-sensitive (`lstrcmp`), searched up to `IDM_LANG_USER_LIMIT` inclusive; with no match,
+  "User-Defined" (`checkLangsMenu`, `Notepad_plus.cpp:2978–3009`).
+- LANG-MENU-4. The status bar shows the language's long name, then, for a UDL, ` - ` and its name
+  (`getLangDesc`, `:3010–3036`).
+
 ## Names of a language
 
 A language has four names, and they are not interchangeable:
@@ -92,8 +111,8 @@ A language has four names, and they are not interchangeable:
 | Name | Example | Used for |
 |---|---|---|
 | `langs.xml` name (`_langName`) | `cpp`, `normal` | the key of a `<Language>` and of a `<LexerType>` |
-| short name (`_shortName`) | `C++`, `Normal text` | the status bar (`Notepad_plus.cpp:3025`) |
-| long name (`_longName`) | `C++ source file` | file-type descriptions |
+| short name (`_shortName`) | `C++`, `Normal text` | `getLangDesc(…, true)` (`Notepad_plus.cpp:3025`): the UDL save filter, `NPPM_GETLANGUAGENAME` |
+| long name (`_longName`) | `C++ source file` | the status bar (`setLangStatus`, `:3253–3256`, `getLangDesc`'s default `getName = false`, `Notepad_plus.h:534`), file-type descriptions |
 | Language menu text | `C++`, `None (Normal Text)` | the `lang` attribute of `session.xml` (`Notepad_plus::getLangFromMenu`, `Notepad_plus.cpp:7387–7404`, read back by `getLangFromMenuName`, `:7360`) |
 
 The menu text comes from `Notepad_plus.rc` through `NppParameters::langTypeToCommandID`

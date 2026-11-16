@@ -11,6 +11,7 @@ pub mod codepage;
 pub mod comment;
 pub mod doc;
 pub mod formats;
+pub mod lang_menu;
 pub mod lexer_setup;
 pub mod udl;
 pub mod view_style;
