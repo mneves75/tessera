@@ -120,6 +120,11 @@ impl Journal {
         self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// The number `next` gives next, without taking it.
+    pub(crate) fn peek(&self) -> usize {
+        self.next.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The landed writes; the door holds this while it writes, so what the disk holds is here.
     pub(crate) fn lock(&self) -> MutexGuard<'_, Vec<Landed>> {
         self.landed
@@ -128,14 +133,14 @@ impl Journal {
     }
 }
 
-/// One write that landed: the sequence number its save started at, the buffer it was for (None
-/// for a write through `Fs`), the path and the bytes. What the save captured is not kept: the
-/// tests' oracle works out what the bytes should be from what it sampled itself.
+/// One write that landed: the sequence number its save started at (None for a write through
+/// `Fs`), the path and the bytes. Neither the writer nor what the save captured is kept: the
+/// tests' oracle learns the writer from the buffer Zed handed the hook, and works out the bytes
+/// from what it sampled itself.
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct Landed {
-    pub(crate) seq: usize,
-    pub(crate) writer: Option<EntityId>,
+    pub(crate) seq: Option<usize>,
     pub(crate) path: PathBuf,
     pub(crate) bytes: Vec<u8>,
 }

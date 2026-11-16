@@ -147,8 +147,7 @@ impl Door {
         self.documents.landed(path, ticket);
         #[cfg(test)]
         journal.push(crate::documents::Landed {
-            seq: ticket.map_or_else(|| self.documents.1.next(), |ticket| ticket.seq),
-            writer: ticket.map(Ticket::buffer),
+            seq: ticket.map(|ticket| ticket.seq),
             path: path.to_path_buf(),
             bytes: bytes.to_vec(),
         });

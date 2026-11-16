@@ -124,6 +124,35 @@ impl Observed {
     }
 }
 
+/// The buffer each save was for, keyed by the number its save started at.
+type Requests = Arc<Mutex<HashMap<usize, EntityId>>>;
+
+/// Wraps the installed writer so the test learns, from the buffer Zed hands it, which document
+/// each save is for. Saves start on the main thread, and only a save that is not refused takes a
+/// number, so a call that took one took exactly the number before it ran.
+fn record_requests(documents: Arc<Documents>, cx: &mut TestAppContext) -> Requests {
+    use project::buffer_store::BufferWriter;
+    let requests: Requests = Arc::default();
+    let record = requests.clone();
+    cx.update(|cx| {
+        let inner = cx.global::<BufferWriter>().0.clone();
+        cx.set_global(BufferWriter(Arc::new(
+            move |buffer, worktree, path, save_as, cx| {
+                let before = documents.1.peek();
+                let task = inner(buffer, worktree, path, save_as, cx);
+                if documents.1.peek() == before + 1 {
+                    record
+                        .lock()
+                        .expect("requests")
+                        .insert(before, buffer.entity_id());
+                }
+                task
+            },
+        )));
+    });
+    requests
+}
+
 /// A task's end: None while it runs, then whether it succeeded.
 type Done = Arc<Mutex<Option<bool>>>;
 
@@ -200,6 +229,8 @@ fn first_button(message: &str) -> &'static str {
 
 struct Run {
     documents: Arc<Documents>,
+    /// The buffer Zed handed the writer for each save, by the number the save started at.
+    requests: Requests,
     observed: Arc<Mutex<Observed>>,
     windows: Vec<Win>,
     docs: HashMap<EntityId, Doc>,
@@ -356,14 +387,20 @@ impl Run {
         // them before the save started; a write through `Fs` reaches no document's file.
         for landed in journal.iter().skip(self.landed_checked) {
             let observed = self.observed.lock().expect("observed");
-            let verdict = match landed.writer {
-                Some(id) => observed.expected(id, landed.seq).and_then(|expected| {
-                    match expected == landed.bytes {
-                        true => Ok(()),
-                        false => Err(format!("expected {expected:02X?}")),
-                    }
-                }),
-                None => match observed.owners.get(&landed.path) {
+            let writer = landed
+                .seq
+                .map(|seq| self.requests.lock().expect("requests").get(&seq).copied());
+            let verdict = match (landed.seq, writer) {
+                (Some(seq), Some(Some(id))) => {
+                    observed
+                        .expected(id, seq)
+                        .and_then(|expected| match expected == landed.bytes {
+                            true => Ok(()),
+                            false => Err(format!("expected {expected:02X?}")),
+                        })
+                }
+                (Some(_), _) => Err("no save Zed handed the writer started there".to_string()),
+                (None, _) => match observed.owners.get(&landed.path) {
                     Some(owners) if !owners.is_empty() => {
                         Err(format!("a raw write over {owners:?}'s file"))
                     }
@@ -373,15 +410,15 @@ impl Run {
             let Err(why) = verdict else {
                 continue;
             };
-            let samples = landed
-                .writer
+            let samples = writer
+                .flatten()
                 .map(|id| format!("{:#?}", observed.samples.get(&id)))
                 .unwrap_or_default();
             drop(observed);
             self.fail(format!(
-                "step {step}: a write by {:?} (seq {}) to {} landed as {:02X?}: {why}\n  \
+                "step {step}: a write by {:?} (seq {:?}) to {} landed as {:02X?}: {why}\n  \
                  samples: {samples}",
-                landed.writer,
+                writer.flatten(),
                 landed.seq,
                 landed.path.display(),
                 landed.bytes
@@ -913,6 +950,9 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
     let app_state = crate::tests::real_app_state(cx);
     cx.update(crate::add_search_bars);
     let documents = registry(cx);
+    let requests = record_requests(documents.clone(), cx);
+    // Document writes that landed, over every seed: refusals alone must not pass the run.
+    let mut landed_saves = 0;
     let seeds: Vec<u64> = match std::env::var("TESSERA_INTERLEAVE_SEED") {
         Ok(seed) => {
             let seed = seed.trim_start_matches("0x");
@@ -939,6 +979,7 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
         ("c.txt", b"caf\xE9\n".to_vec()),
         ("d.txt", b"\xEF\xBB\xBFtwin\n".to_vec()),
     ];
+    let seed_count = seeds.len();
     for seed in seeds {
         let folder = tempfile::tempdir().expect("temporary folder");
         let dir = folder.path().canonicalize().expect("canonical");
@@ -948,6 +989,7 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             initial.insert(dir.join(file), bytes.clone());
         }
         documents.1.landed.lock().expect("journal").clear();
+        requests.lock().expect("requests").clear();
         let windows = vec![
             open_window(vec![dir.join("a.txt"), dir.join("b.txt")], &app_state, cx).await,
             open_window(vec![dir.join("c.txt"), dir.join("d.txt")], &app_state, cx).await,
@@ -963,6 +1005,7 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
             tasks: Vec::new(),
             held: Vec::new(),
             landed_checked: 0,
+            requests: requests.clone(),
             chosen: HashMap::new(),
             log: Log {
                 seed,
@@ -993,9 +1036,19 @@ async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
                 .update(cx, |_, window, _| window.remove_window())
                 .ok();
         }
+        landed_saves += documents
+            .1
+            .lock()
+            .iter()
+            .filter(|landed| landed.seq.is_some())
+            .count();
         drop(run);
         cx.run_until_parked();
     }
+    assert!(
+        landed_saves >= seed_count,
+        "{landed_saves} document writes landed over {seed_count} seeds"
+    );
 }
 
 /// UTF-16LE with a BOM: "twin\n" in A's format in the tests below.
