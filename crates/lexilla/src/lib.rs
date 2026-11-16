@@ -13,7 +13,6 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt;
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// The bridge's `TesseraLexilla`: a lexer and its document, opaque to Rust.
@@ -146,9 +145,31 @@ const RESERVED_PROPERTIES: [&str; 3] = [
 /// one document at a time.
 static USER_LEXER: Mutex<()> = Mutex::new(());
 
-/// Unique values for LexUser's cache keys, one pair per document. Notepad++ passes pointer values
-/// cut to `int` (ScintillaEditView.cpp:1185-1189); distinct small integers key the same maps.
-static NEXT_USER_ID: AtomicI32 = AtomicI32::new(1);
+/// LexUser's cache keys (`userDefine.udlName`, `userDefine.currentBufferID`): one per live
+/// document, used for both. LexUser never removes a key's entries (LexUser.cxx:1282-1292), so a
+/// dropped document's key goes back here and the next UDL document takes it: the maps hold as
+/// many entries as the most UDL documents alive at once, and never shrink. Reuse is safe because
+/// LexUser rebuilds both entries whenever it lexes from 0 (LexUser.cxx:818-824, 1340-1460), which
+/// a user document's first lex always does; Notepad++'s keys are `Buffer` and
+/// `UserLangContainer` pointers cut to `int` (ScintillaEditView.cpp:1185-1189), reused the same way.
+struct UserKeys {
+    issued: c_int,
+    free: Vec<c_int>,
+}
+
+static USER_KEYS: Mutex<UserKeys> = Mutex::new(UserKeys {
+    issued: 0,
+    free: Vec::new(),
+});
+
+fn take_user_key() -> c_int {
+    let mut keys = USER_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+    keys.free.pop().unwrap_or_else(|| {
+        // 0 is LexUser's value for an unset key.
+        keys.issued += 1;
+        keys.issued
+    })
+}
 
 fn check(status: c_int) -> Result<(), Error> {
     if status == 0 {
@@ -199,8 +220,11 @@ pub fn lexer_names() -> Vec<&'static str> {
 /// a lead byte cut off by the end of the text reported as [`Error::Lexilla`]).
 pub struct Document {
     handle: NonNull<Handle>,
-    /// LexUser shares process-wide state; its lexing takes [`USER_LEXER`].
-    user: bool,
+    /// LexUser's cache key ([`USER_KEYS`]) for a `user` document. LexUser shares process-wide
+    /// state; its lexing takes [`USER_LEXER`].
+    user: Option<c_int>,
+    /// A `user` document's caches are built by its first lex, which must start at 0.
+    user_built: bool,
 }
 
 // SAFETY: the handle is owned by this value alone and its C++ objects have no thread affinity.
@@ -212,6 +236,13 @@ impl Drop for Document {
     fn drop(&mut self) {
         // SAFETY: the handle came from `tl_new` and is freed exactly once, here.
         unsafe { tl_free(self.handle.as_ptr()) }
+        if let Some(key) = self.user {
+            USER_KEYS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .free
+                .push(key);
+        }
     }
 }
 
@@ -233,12 +264,14 @@ impl Document {
         let handle = NonNull::new(handle).ok_or_else(|| Error::Lexilla("no handle".to_owned()))?;
         let mut document = Document {
             handle,
-            user: lexer == "user",
+            user: None,
+            user_built: false,
         };
-        if document.user {
-            for key in ["userDefine.udlName", "userDefine.currentBufferID"] {
-                let id = NEXT_USER_ID.fetch_add(1, Ordering::Relaxed);
-                document.property_set(key, &id.to_string())?;
+        if lexer == "user" {
+            let key = take_user_key();
+            document.user = Some(key);
+            for property in ["userDefine.udlName", "userDefine.currentBufferID"] {
+                document.property_set(property, &key.to_string())?;
             }
         }
         Ok(document)
@@ -387,16 +420,24 @@ impl Document {
     /// not written for other ends: LexTOML loops forever on a range that ends inside a closing
     /// triple quote (LexTOML.cxx:290, since past its end `StyleContext` keeps `ch == chNext`,
     /// StyleContext.h:84-89).
-    pub fn colourise(&mut self, range: Range<usize>) -> Result<(), Error> {
+    ///
+    /// A `user` document's first call lexes from 0 whatever `range.start` is: LexUser builds its
+    /// keyword caches only when it starts there (LexUser.cxx:1340), and a reused key still holds
+    /// the previous document's.
+    pub fn colourise(&mut self, mut range: Range<usize>) -> Result<(), Error> {
         self.check_range(&range)?;
         for position in [range.start, range.end] {
             if !self.is_line_boundary(position)? {
                 return Err(Error::NotLineBoundary(position));
             }
         }
-        let _user = self
-            .user
-            .then(|| USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner));
+        let _user = self.user.map(|_| {
+            if !self.user_built {
+                range.start = 0;
+                self.user_built = true;
+            }
+            USER_LEXER.lock().unwrap_or_else(PoisonError::into_inner)
+        });
         // SAFETY: `0 <= start <= end <= len` was checked above, which is the range
         // `TestDocument` and `ILexer5::Lex` accept.
         check(unsafe { tl_colourise(self.raw(), sci(range.start), sci(range.end)) })
@@ -505,5 +546,65 @@ impl Document {
         // SAFETY: `line` is a line of the document; `state` is a valid out-pointer.
         check(unsafe { tl_line_state(self.raw(), sci(line), &mut state) })?;
         Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn udl(text: &[u8], keywords: &str) -> Document {
+        let mut doc = Document::new("user", text).expect("lexer");
+        doc.set_keywords(7, keywords).expect("KEYWORDS1");
+        doc.style_to(doc.len()).expect("lex");
+        doc
+    }
+
+    fn keys_issued() -> c_int {
+        USER_KEYS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .issued
+    }
+
+    /// LexUser never removes a key's map entries (LexUser.cxx:1282-1292), so a dropped
+    /// document's key is handed to the next one and the maps stay as large as the most UDL
+    /// documents alive at once. The only test in this binary that makes UDL documents.
+    #[test]
+    fn dropped_udl_documents_give_their_keys_back() {
+        drop(udl(b"if x", "if"));
+        let issued = keys_issued();
+        for _ in 0..1_000 {
+            drop(udl(b"if x", "if"));
+        }
+        assert_eq!(keys_issued(), issued);
+
+        // A reused key holds the previous document's comment delimiters until LexUser rebuilds
+        // its entry, which it does only when lexing from 0 (LexUser.cxx:1340-1460); a user
+        // document's first lex starts there even when asked for a later line.
+        let text = b"x\n// a\n# b\n";
+        let commented = |comments: &str| {
+            let mut doc = Document::new("user", text).expect("lexer");
+            doc.set_property("userDefine.comments", comments)
+                .expect("property");
+            doc.colourise(2..text.len()).expect("lex");
+            doc
+        };
+        let first = commented("00//");
+        assert_eq!(
+            first.styles(2..4).expect("styles"),
+            [2, 2],
+            "SCE_USER_STYLE_COMMENTLINE"
+        );
+        let key = first.user;
+        drop(first);
+        let second = commented("00#");
+        assert_eq!(second.user, key, "the key was reused");
+        assert_eq!(
+            second.styles(7..8).expect("styles"),
+            [2],
+            "# opens a comment"
+        );
+        assert_ne!(second.styles(2..3).expect("styles"), [2], "// does not");
     }
 }
