@@ -342,9 +342,11 @@ Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
   is no setting for it. Uncomment matches the symbol without regard to case, and removes the space
   if there is one. BaanC gets no space, comments at line start and comments empty lines; Fortran 77
   comments at line start (`:5655-5658`).
-- **No line symbol:** toggle and comment wrap each line in the stream symbols. Uncomment goes to
-  the stream uncomment (`:5578-5604`). So does an uncomment that finds no line comment
-  (`:5827-5831`).
+- **No line symbol, stream symbols present** (`:5578-5604`): toggle and comment do not call
+  `doStreamComment`. They wrap each selected line in `start` + space and space + `end`, and
+  toggle unwraps a line that is already wrapped. Uncomment delegates to
+  `undoStreamComment(false)`. An uncomment that finds no line comment delegates the same way
+  (`:5827-5831`). With neither symbol, nothing happens.
 - **Stream comment** (`doStreamComment`, `:5836-5928`): wraps the selection, or the line from its
   indent when nothing is selected. With no stream symbols it makes a line comment.
 - **Stream uncomment** (`undoStreamComment`, `:9008-9217`): removes the stream comment around the
