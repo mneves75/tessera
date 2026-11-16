@@ -1,6 +1,6 @@
 # 04 — Search and replace (M3)
 
-Sources at tag `v8.9.9` (paths under `PowerEditor/src/` unless they start with `boostregex/` or
+Sources at tag `v8.9.9` (paths under `PowerEditor/src/` unless they start with `boostregex/`, `lexilla/` or
 `scintilla/`): `ScintillaComponent/FindReplaceDlg.cpp/.h`, `ScintillaComponent/ScintillaEditView.cpp`,
 `NppCommands.cpp`, `Parameters.cpp/.h`, `boostregex/BoostRegExSearch.cxx`,
 `boostregex/UTF8DocumentIterator.cxx`, `scintilla/include/BoostRegexSearch.h`. Unless this chapter
@@ -337,7 +337,7 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   number right-aligned to the document's line count (`nbDigitsFromNbLines`,
   `MISC/Common/Common.cpp:1549-1569`), `: `, the line's text without its line end. Lines are cut
   by Scintilla's default line ends (CR LF, CR, LF).
-- Long lines: the line is read up to 2044 bytes (`:3623-3627`); a result line of 2048 bytes or
+- Long lines: the line is read up to 2044 bytes (`:3623-3627`; its UTF-16 length is the converted length, `getSizeW`, `MISC/Common/Common.h:71`, `:100-120`); a result line of 2048 bytes or
   more is cut at 2041, backed off to a character start, and ends ` ...` (`:5949-5959`).
 - Segments (the lexer's `SearchResultMarkingLine`): the hit's byte ends are converted to UTF-16
   only when both fall in the part read (`Common.cpp:502`), moved past the prefix, and converted
@@ -347,7 +347,7 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
 - One entry per found line (`showOnlyOneEntryPerFoundLine`, default on, `Parameters.h:744`): a
   further hit on the same line adds its segment to that line's entry, unless the line was cut
   and the segment ends at or past 2048, which writes the line again (`:5934-5943`).
-- Styles (`ColouriseSearchResultLine`, `lexilla/lexers/LexSearchResult.cxx`): a line starting
+- Styles (`ColouriseSearchResultLine`, `lexilla/lexers/LexSearchResult.cxx:58-107`): a line starting
   with a space is a file title, with a tab a found line, else the search header. A found line is
   default up to its first digit, line number up to `:`, then each segment that starts inside the
   line is a hit (to the line's end if it ends past it), the rest default.

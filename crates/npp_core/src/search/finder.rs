@@ -1,7 +1,7 @@
 //! The search results panel's text (SRCH-FINDER-1): one search's block as Notepad++ v8.9.9's
 //! `Finder` writes it (`ScintillaComponent/FindReplaceDlg.cpp:5735-5966`, the Find All branch
 //! of `processRange`, `:3602-3649`), with the segments its `searchResult` lexer paints
-//! (`lexilla/lexers/LexSearchResult.cxx`). Each new search's block goes in front of the
+//! (`lexilla/lexers/LexSearchResult.cxx:58-107`). Each new search's block goes in front of the
 //! panel's earlier text (`beginNewFilesSearch` puts the caret at 0, `:6106-6124`).
 
 use std::ops::Range;
@@ -215,9 +215,9 @@ fn add_file(body: &mut String, lines: &mut Vec<Line>, file: &FileHits, one_entry
         let (start, end) = spans[index];
         let number = index + 1;
 
-        // The read (`:3614-3632`, `ScintillaEditView::getGenericText`, `:2754-2778`): at most
+        // The read (`:3614-3632`, `getGenericText`, `ScintillaEditView.cpp:2754-2778`): at most
         // 2044 bytes, the hit's ends converted to UTF-16 only when both fall in what was read
-        // (`Common.cpp:502-510`).
+        // (`Common.cpp:502-510`); its length is the converted one (`getSizeW`, `Common.h:71`).
         let mut read = end - start;
         if read > LINE_BUFFER - 3 {
             read = LINE_BUFFER - 4;

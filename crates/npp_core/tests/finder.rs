@@ -3,7 +3,7 @@
 //! `addSearchResultInfo`, `foundLine` (`ScintillaComponent/FindReplaceDlg.cpp:5735-5966`), the
 //! Find All branch of `processRange` (`:3602-3649`), `WcharMbcsConvertor::char2wchar` and
 //! `wchar2char` (`MISC/Common/Common.cpp:476-600`), `nbDigitsFromNbLines` (`:1549-1569`) and
-//! `ColouriseSearchResultLine` (`lexilla/lexers/LexSearchResult.cxx`): provenance source-derived.
+//! `ColouriseSearchResultLine` (`lexilla/lexers/LexSearchResult.cxx:58-107`): provenance source-derived.
 
 // Hit lists of one range are lists, not ranges to expand.
 #![allow(clippy::single_range_in_vec_init)]
