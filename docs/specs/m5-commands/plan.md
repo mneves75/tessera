@@ -79,6 +79,9 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
 6. **Keymap, funnel, menu rebuild** (`keymap.rs`, `menus.rs`, `main.rs`; `Coverage` gains a reason). Tests:
    `keymap_holds_no_zed_binding`, `no_base_binding_shadows_a_default`, `every_missing_row_has_a_reason`,
    `window_menu_lists_open_tabs`. 4 rows.
+   Results (2026-11-16): Zed's keymap is cleared; base layer `keymap-base.json`, then the defaults,
+   which include the Scintilla keys linked to a menu command that carry ⌘ (Undo, Redo, Select All).
+   No `shortcuts.xml` layer until ticket 4. The four rows are performed; the app was not run live.
 7. **Trust.** Tests: `imported_file_blocked_until_validated`, `outside_edit_blocks`, `validate_unblocks`. 1 row.
 8. **Macros** (5 rows). Tests: `recording_matches_fixture`, `cut_copy_paste_record_as_sci`,
    `search_bar_typing_not_recorded`, `unmapped_step_refuses_macro`, `run_to_eof_stops_as_notepad`
