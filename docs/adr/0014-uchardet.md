@@ -1,7 +1,6 @@
 # ADR 0014 — Charset detection with Notepad++'s uchardet
 
-Status: proposed, 2026-11-16 (M1, ticket 4 of [the M1 plan](../specs/m1-encodings/plan.md));
-acceptance is the main session's.
+Status: accepted, 2026-11-16 (M1, ticket 4 of [the M1 plan](../specs/m1-encodings/plan.md)).
 
 ## Context
 
