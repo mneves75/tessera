@@ -23,6 +23,16 @@ Notepad++ does after its named cases (`NppCommands.cpp:4330-4416`):
 | `ID_USER_CMD` 21000 … `ID_USER_CMD_LIMIT` | Run commands, by position | `resource.h:445`, `NppCommands.cpp:4388-4396` |
 | `IDM_WINDOW_MRU_FIRST` … `IDM_WINDOW_MRU_LIMIT` | Window menu's open documents | `NppCommands.cpp:4408-4411` |
 
+Performing a command a Zed action does means dispatching that action to the focused element
+(`Window::dispatch_action`), as its own key would, so Paste in the search bar pastes there; the
+menu item keeps the action's `OsAction`, so Cut, Copy and Paste still reach native text fields.
+With no workspace window, a global handler sends the Zed action to Zed's global handlers (File ›
+New, Open). GPUI enables a menu item by its action's type (`Z/gpui/src/platform/app_menu.rs:341`),
+so every performed item is enabled while any handler exists, whatever the focus; only `NppMissing`
+items stay disabled. Tests `zed_commands_go_through_the_funnel`,
+`missing_commands_carry_an_action_nothing_handles`. Trust and recording (steps 1 and 3) come
+with tickets 7 and 8.
+
 Plugin ranges (`ID_PLUGINS_CMD`, the dynamic range) have no performer (no Windows plugins,
 [00-overview.md](00-overview.md)); their ids stay valid in `shortcuts.xml`.
 

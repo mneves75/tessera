@@ -267,14 +267,17 @@ fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
             MenuEntry::Popup(name, items) => {
                 MenuItem::submenu(Menu::new(label(name)).items(menu_items(items)))
             }
-            MenuEntry::Item(name, id) => match zed_action(id.name) {
-                Some((action, os_action)) => item(label(name), action, os_action),
-                // The same test the coverage table counts with, so the two cannot disagree.
-                None if coverage(*id) == Coverage::Missing => {
-                    item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
-                }
-                None => item(label(name), Box::new(NppCommand { id: *id }), None),
-            },
+            // The same test the coverage table counts with, so the two cannot disagree.
+            MenuEntry::Item(name, id) if coverage(*id) == Coverage::Missing => {
+                item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
+            }
+            // Every performed command goes through the funnel (CMD-FUNNEL-1); a Zed-performed
+            // one keeps its OS action, so Cut, Copy and Paste still reach native text fields.
+            MenuEntry::Item(name, id) => item(
+                label(name),
+                Box::new(NppCommand { id: *id }),
+                zed_action(id.name).and_then(|(_, os_action)| os_action),
+            ),
         })
         .collect()
 }
@@ -318,7 +321,15 @@ pub fn app_menus() -> Vec<Menu> {
     menus
 }
 
-/// Tessera's handlers for the Notepad++ commands no Zed action performs.
+/// The funnel with no workspace window to reach (File › New or Open with every window closed):
+/// a Zed-performed command goes to Zed's own global handlers.
+pub fn perform_without_a_window(action: &NppCommand, cx: &mut App) {
+    if let Some((action, _)) = zed_action(action.id.name) {
+        cx.dispatch_action(&*action);
+    }
+}
+
+/// Tessera's handlers for the Notepad++ commands, through the funnel (CMD-FUNNEL-1).
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, action: &NppCommand, window, cx| {
         run(workspace, action.id, window, cx);
@@ -392,6 +403,12 @@ fn run(
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
+    // A Zed-performed command goes to the focused element, as its own key would send it, so
+    // Paste in the search bar pastes there.
+    if let Some((action, _)) = zed_action(id.name) {
+        window.dispatch_action(action, cx);
+        return;
+    }
     if crate::commands::run(id.name, workspace, window, cx) {
         return;
     }
@@ -521,7 +538,7 @@ mod tests {
     use gpui::Focusable as _;
 
     /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
-    /// missing, and `NppCommand` exactly for Tessera's own.
+    /// missing, and `NppCommand` for every other one, Zed-performed ones included (CMD-FUNNEL-1).
     #[test]
     fn missing_commands_carry_an_action_nothing_handles() {
         fn walk(items: &[MenuItem], names: &mut Vec<&'static str>) {
@@ -545,7 +562,10 @@ mod tests {
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
         assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing));
-        assert_eq!(named("tessera::NppCommand"), count(Coverage::Tessera));
+        assert_eq!(
+            named("tessera::NppCommand"),
+            count(Coverage::Tessera) + count(Coverage::Zed)
+        );
     }
 
     #[test]
@@ -694,6 +714,35 @@ mod tests {
                 .collect();
             assert!(unhandled.is_empty(), "no handler for {unhandled:?}");
         });
+    }
+
+    /// A Zed-performed command sent as `NppCommand`, as its menu item and key send it, reaches the
+    /// focused editor (CMD-FUNNEL-1).
+    #[gpui::test]
+    async fn zed_commands_go_through_the_funnel(cx: &mut gpui::TestAppContext) {
+        let (window, _, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("abc", window, cx);
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        let id = npp_core::menu::commands()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .find(|id| id.name == "IDM_EDIT_SELECTALL")
+            .expect("Select All");
+        assert_eq!(coverage(id), Coverage::Zed);
+        cx.update(|window, cx| window.dispatch_action(Box::new(NppCommand { id }), cx));
+        cx.run_until_parked();
+        let selected = editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor
+                .selections
+                .newest::<editor::MultiBufferOffset>(&snapshot)
+                .range()
+        });
+        assert_eq!(selected.start.0..selected.end.0, 0..3);
     }
 
     #[test]

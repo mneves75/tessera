@@ -210,6 +210,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::Hide, cx| cx.hide());
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
+        cx.on_action(menus::perform_without_a_window);
         load_keymap(cx);
         cx.set_menus(menus::app_menus());
 
