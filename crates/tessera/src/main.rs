@@ -3,6 +3,7 @@
 mod ai_panel;
 mod commands;
 mod fs;
+mod keymap;
 mod menus;
 #[allow(dead_code)] // ticket 8 plays recorded macros through it
 mod playback;
@@ -16,14 +17,12 @@ use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
-use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, KeyBinding, PromptLevel, Window, WindowHandle,
-};
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, PromptLevel, Window, WindowHandle};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
-use settings::{KeymapFile, KeymapFileLoadResult, SettingsStore};
+use settings::SettingsStore;
 use workspace::{
     AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Pane, Workspace, WorkspaceStore,
 };
@@ -211,7 +210,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         cx.on_action(menus::perform_without_a_window);
-        load_keymap(cx);
+        keymap::load(cx);
         cx.set_menus(menus::app_menus());
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
@@ -282,28 +281,6 @@ fn add_search_bars(cx: &mut gpui::App) {
         .detach();
     })
     .detach();
-}
-
-/// Zed's macOS keymap, with Tessera's own app commands bound after it so they take precedence.
-fn load_keymap(cx: &mut gpui::App) {
-    let keymap = util::asset_str::<settings::SettingsAssets>(settings::DEFAULT_KEYMAP_PATH);
-    match KeymapFile::load(&keymap, cx) {
-        KeymapFileLoadResult::Success { key_bindings } => cx.bind_keys(key_bindings),
-        KeymapFileLoadResult::SomeFailedToLoad {
-            key_bindings,
-            error_message,
-        } => {
-            log::warn!("keymap: some bindings were skipped: {}", error_message.0);
-            cx.bind_keys(key_bindings)
-        }
-        KeymapFileLoadResult::JsonParseFailure { error } => log::error!("keymap: {error:#}"),
-    }
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", menus::Quit, None),
-        KeyBinding::new("cmd-alt-s", menus::SaveAllDocuments, Some("Workspace")),
-        KeyBinding::new("cmd-h", menus::Hide, None),
-        KeyBinding::new("alt-cmd-h", menus::HideOthers, None),
-    ]);
 }
 
 /// A Finder "Open With" that starts the app delivers its files before the first window exists:

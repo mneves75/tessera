@@ -73,6 +73,13 @@ GPUI keystroke text (`Chord::keystroke`). GPUI reports a keypad key as its chara
 types the same character. Tests `default_bindings_give_a_chord_to_its_first_row`,
 `chords_read_as_gpui_keystrokes`.
 
+The layers are loaded by `crates/tessera/src/keymap.rs` after `clear_key_bindings`; the base is
+`crates/tessera/src/keymap-base.json`, copied from Zed's `default-macos.json` (each group cites
+its lines) minus every chord a default takes: ⌘↩ (also in the replace field), ⌃H, ⇧⌘↑ and
+⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke. No
+`shortcuts.xml` layer yet (ticket 4). Tests `keymap_holds_no_zed_binding` (exactly the two layers,
+no chord, ⌘C ⌘V ⌘X ⌘Z ⌘A ⌘S ⌘F ⌘W bound), `no_base_binding_shadows_a_default`.
+
 **Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line
 start and so on, the Windows conventions. On macOS the same motions are ⌥← and ⌘←. Tessera keeps
 macOS-native navigation from its base layer; a `ScintillaKeys` entry the user's file changes is
