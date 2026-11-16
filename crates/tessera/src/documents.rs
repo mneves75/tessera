@@ -1255,24 +1255,20 @@ pub fn run_encoding(
     // so nothing typed can be lost to the reload; here every editor of the document refuses typing
     // until the command ends. The lock is the editor's own flag: a buffer capability changed
     // around a reload stays in the multibuffer's snapshot and keeps refusing edits afterwards.
-    let locked: Vec<Entity<Editor>> = workspace
+    // This workspace's editors lock now, every other window's when the task starts.
+    let in_workspace: Vec<Entity<Editor>> = workspace
         .items_of_type::<Editor>(cx)
-        .filter(|editor| {
-            let editor = editor.read(cx);
-            editor.buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
-                && editor.capability(cx) != Capability::ReadOnly
-        })
+        .filter(|editor| shows(editor.read(cx), buffer.entity_id(), cx))
         .collect();
-    for editor in &locked {
-        editor.update(cx, |editor, cx| {
-            editor.set_read_only(true);
-            cx.notify();
-        });
-    }
+    lock(&in_workspace, true, cx);
     let workspace = cx.weak_entity();
     window
         .spawn(cx, async move |cx| {
-            let result = async {
+            // Unlocks every editor of the document, a split made meanwhile included, however
+            // the task ends.
+            let _unlock = Unlock(buffer.entity_id(), gpui::AsyncApp::clone(cx));
+            cx.update(|_, cx| lock(&editors_of(buffer.entity_id(), cx), true, cx))?;
+            async {
                 let ask = async |cx: &mut gpui::AsyncWindowContext, title: &str| {
                     let answer = cx.update(|window, cx| {
                         window.prompt(
@@ -1334,16 +1330,7 @@ pub fn run_encoding(
                 cx.update(|_, cx| forget_history(&buffer, cx))?;
                 anyhow::Ok(())
             }
-            .await;
-            cx.update(|_, cx| {
-                for editor in &locked {
-                    editor.update(cx, |editor, cx| {
-                        editor.set_read_only(false);
-                        cx.notify();
-                    });
-                }
-            })?;
-            result
+            .await
         })
         .detach_and_prompt_err("Failed to change the encoding", window, cx, |_, _, _| None);
 }
@@ -1420,6 +1407,65 @@ pub fn register(workspace: &mut Workspace) {
         .detach();
         answered
     }));
+}
+
+/// Whether `editor` is a full editor of the document `buffer`.
+fn shows(editor: &Editor, buffer: EntityId, cx: &App) -> bool {
+    editor.mode().is_full()
+        && editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|shown| shown.entity_id() == buffer)
+}
+
+/// Every editor of the document `buffer`, in every window.
+fn editors_of(buffer: EntityId, cx: &App) -> Vec<Entity<Editor>> {
+    let mut editors = Vec::new();
+    for handle in cx.windows() {
+        let Some(multi) = handle
+            .downcast::<workspace::MultiWorkspace>()
+            .and_then(|handle| handle.read(cx).ok())
+        else {
+            continue;
+        };
+        for workspace in multi.workspaces() {
+            editors.extend(
+                workspace
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .filter(|editor| shows(editor.read(cx), buffer, cx)),
+            );
+        }
+    }
+    editors
+}
+
+/// Locks or unlocks typing in `editors`. A local buffer is never a read-only replica, so an
+/// editor whose capability is `ReadOnly` has its own flag set.
+fn lock(editors: &[Entity<Editor>], locked: bool, cx: &mut App) {
+    for editor in editors {
+        let flagged = editor.read(cx).capability(cx) == Capability::ReadOnly;
+        if flagged != locked {
+            editor.update(cx, |editor, cx| {
+                editor.set_read_only(locked);
+                cx.notify();
+            });
+        }
+    }
+}
+
+/// Unlocks every editor of a document when dropped, from a task of its own: the drop may come
+/// while the app is borrowed (a cancelled task).
+struct Unlock(EntityId, gpui::AsyncApp);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        let buffer = self.0;
+        self.1
+            .spawn(async move |cx| cx.update(|cx| lock(&editors_of(buffer, cx), false, cx)))
+            .detach();
+    }
 }
 
 /// Brings forward the window and tab of a document, in whichever window has it
@@ -2963,44 +3009,42 @@ mod tests {
     #[gpui::test]
     async fn typing_during_reinterpretation_is_refused_not_lost(cx: &mut TestAppContext) {
         let (_folder, path) = copy("cyrillic.txt", b"\xC0\xC1\xC2\n");
-        let (window, workspace, buffer) = window_with(path, cx).await;
-        let editor = workspace
-            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
-            .expect("an editor");
-        let (_, _, id) = npp_core::menu::commands()
-            .into_iter()
-            .find(|(_, _, id)| id.name == "IDM_FORMAT_WIN_1251")
-            .expect("a menu command");
-        window
-            .update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    crate::menus::run(workspace, id, window, cx)
-                });
-            })
-            .expect("window");
-        // A keystroke arrives in its own turn, after the command's.
-        window
-            .update(cx, |_, window, cx| {
-                editor.update(cx, |editor, cx| editor.insert("x", window, cx))
-            })
-            .expect("window");
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let editor = active_editor(&workspace, cx);
+        let type_x = |editor: &Entity<Editor>, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert("x", window, cx))
+                })
+                .expect("window");
+        };
+        let door = crate::fs::gate::hold(&path);
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        run_until(cx, |_| door.reached() >= 1);
+        // The reload is held at the door: a keystroke now is refused, not queued.
+        type_x(&editor, cx);
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ÀÁÂ\n");
+        // A split made now clones the locked editor (`editor/src/items.rs:880-889`).
+        cx.dispatch_action(window.into(), workspace::pane::SplitRight::default());
+        cx.run_until_parked();
+        let split = active_editor(&workspace, cx);
+        assert_ne!(split, editor, "the split is a new editor");
+        type_x(&split, cx);
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ÀÁÂ\n");
+        door.open();
         run_until(cx, |cx| {
             buffer.read_with(cx, |buffer, _| buffer.text() == "АБВ\n")
         });
-        buffer.read_with(cx, |buffer, _| {
-            assert!(
-                !buffer.is_dirty(),
-                "the keystroke during the command was refused"
-            );
-        });
         cx.run_until_parked();
-        window
-            .update(cx, |_, window, cx| {
-                editor.update(cx, |editor, cx| editor.insert("x", window, cx))
-            })
-            .expect("window");
+        assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
+        type_x(&split, cx);
+        type_x(&editor, cx);
         let text = buffer.read_with(cx, |buffer, _| buffer.text());
-        assert_eq!(text.matches('x').count(), 1, "typing works again: {text:?}");
+        assert_eq!(
+            text.matches('x').count(),
+            2,
+            "both editors type again: {text:?}"
+        );
         assert_eq!(text.replace('x', ""), "АБВ\n");
     }
 

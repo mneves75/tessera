@@ -231,7 +231,9 @@ undo never reaches it; *Encode in* and *Character sets* forget all undo after th
 Notepad++ asks on a dirty document and empties undo after saving (`3040–3056`), then reloads on
 its UI thread (`3085`), so nothing typed reaches the reload. Zed reloads in the background and its
 reload replaces an edit typed meanwhile (`reload_in_flight_replaces_typed_edit`), so Tessera makes
-every editor of the document read-only from the command until its reload ends. Test:
+every editor of the document, in every window, read-only from the command until it ends; the
+unlock enumerates the editors again when the command ends, however it ends, so a split made
+meanwhile (which copies the flag, `editor/src/items.rs:880-889`) is editable too. Test:
 `typing_during_reinterpretation_is_refused_not_lost`.
 
 ## Save As and new documents (ENC-SAVEAS-1)
