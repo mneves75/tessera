@@ -101,3 +101,16 @@ fn the_status_names_the_language() {
         "User Defined language file"
     );
 }
+
+// Each row's language follows from its name (menuID2LangType returns L_X for IDM_LANG_X), with one
+// exception, IDM_LANG_JS: L_JAVASCRIPT (Notepad_plus.cpp:4169-4170).
+#[test]
+fn each_row_names_its_language() {
+    for (name, _, lang) in TABLE {
+        let expected = match name {
+            "IDM_LANG_JS" => "javascript".to_owned(),
+            _ => name["IDM_LANG_".len()..].replace('_', "").to_lowercase(),
+        };
+        assert_eq!(format!("{lang:?}").to_lowercase(), expected, "{name}");
+    }
+}
