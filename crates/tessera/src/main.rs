@@ -645,7 +645,9 @@ mod tests {
 
     /// Tessera's app state on its own file system, `TesseraFs` over `RealFs`, with the
     /// workspace, its menus and the trust store set up as `main` does.
-    fn real_app_state(cx: &mut gpui::TestAppContext) -> std::sync::Arc<workspace::AppState> {
+    pub(crate) fn real_app_state(
+        cx: &mut gpui::TestAppContext,
+    ) -> std::sync::Arc<workspace::AppState> {
         use gpui::BorrowAppContext as _;
         use std::sync::Arc;
         use workspace::{AppState, Workspace};

@@ -12,7 +12,7 @@ use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
     CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent,
-    SplitDirection, Workspace, pane::CloseActiveItem,
+    SplitDirection, Workspace, pane, pane::CloseActiveItem,
 };
 
 actions!(
@@ -111,6 +111,83 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             clone: true,
         })),
         "IDM_ABOUT" => plain(Box::new(About)),
+        // The command wave's ZED rows (docs/specs/command-wave/map.md): each cites its
+        // NppCommands.cpp line there, with what still differs.
+        "IDM_FILE_OPEN_FOLDER" => plain(Box::new(zed_actions::editor::RevealInFileManager)),
+        "IDM_FILE_CLOSEALL_BUT_CURRENT" => plain(Box::new(workspace::CloseInactiveTabsAndPanes {
+            save_intent: None,
+        })),
+        "IDM_FILE_CLOSEALL_BUT_PINNED" => plain(Box::new(pane::CloseAllItems {
+            save_intent: None,
+            close_pinned: false,
+        })),
+        "IDM_FILE_CLOSEALL_TOLEFT" => {
+            plain(Box::new(pane::CloseItemsToTheLeft { close_pinned: true }))
+        }
+        "IDM_FILE_CLOSEALL_TORIGHT" => {
+            plain(Box::new(pane::CloseItemsToTheRight { close_pinned: true }))
+        }
+        "IDM_FILE_CLOSEALL_UNCHANGED" => {
+            plain(Box::new(pane::CloseCleanItems { close_pinned: true }))
+        }
+        "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
+        "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
+        "IDM_EDIT_INS_TAB" => plain(Box::new(editor_actions::Indent)),
+        "IDM_EDIT_RMV_TAB" => plain(Box::new(editor_actions::Outdent)),
+        "IDM_EDIT_UPPERCASE" => plain(Box::new(editor_actions::ConvertToUpperCase)),
+        "IDM_EDIT_LOWERCASE" => plain(Box::new(editor_actions::ConvertToLowerCase)),
+        "IDM_EDIT_INVERTCASE" => plain(Box::new(editor_actions::ConvertToOppositeCase)),
+        "IDM_EDIT_DUP_LINE" => plain(Box::new(editor_actions::DuplicateLineDown)),
+        "IDM_EDIT_LINE_UP" => plain(Box::new(editor_actions::MoveLineUp)),
+        "IDM_EDIT_LINE_DOWN" => plain(Box::new(editor_actions::MoveLineDown)),
+        "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
+        "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
+        "IDM_EDIT_MULTISELECTALL" => plain(Box::new(editor_actions::SelectAllMatches)),
+        "IDM_EDIT_MULTISELECTNEXT" => plain(Box::new(editor_actions::SelectNext {
+            replace_newest: false,
+        })),
+        "IDM_EDIT_MULTISELECTUNDO" => plain(Box::new(editor_actions::UndoSelection)),
+        "IDM_EDIT_MULTISELECTSSKIP" => plain(Box::new(editor_actions::SelectNext {
+            replace_newest: true,
+        })),
+        "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
+        "IDM_SEARCH_VOLATILE_FINDNEXT" => plain(Box::new(editor_actions::FindNextMatch)),
+        "IDM_SEARCH_VOLATILE_FINDPREV" => plain(Box::new(editor_actions::FindPreviousMatch)),
+        "IDM_SEARCH_GOTOMATCHINGBRACE" => plain(Box::new(editor_actions::MoveToEnclosingBracket)),
+        "IDM_SEARCH_SELECTMATCHINGBRACES" => {
+            plain(Box::new(editor_actions::SelectAroundDelimiters))
+        }
+        "IDM_SEARCH_TOGGLE_BOOKMARK" => plain(Box::new(editor_actions::ToggleBookmark)),
+        "IDM_SEARCH_NEXT_BOOKMARK" => plain(Box::new(editor_actions::GoToNextBookmark)),
+        "IDM_SEARCH_PREV_BOOKMARK" => plain(Box::new(editor_actions::GoToPreviousBookmark)),
+        "IDM_VIEW_INDENT_GUIDE" => plain(Box::new(editor_actions::ToggleIndentGuides)),
+        "IDM_VIEW_TAB1" | "IDM_VIEW_TAB_START" => plain(Box::new(pane::ActivateItem(0))),
+        "IDM_VIEW_TAB2" => plain(Box::new(pane::ActivateItem(1))),
+        "IDM_VIEW_TAB3" => plain(Box::new(pane::ActivateItem(2))),
+        "IDM_VIEW_TAB4" => plain(Box::new(pane::ActivateItem(3))),
+        "IDM_VIEW_TAB5" => plain(Box::new(pane::ActivateItem(4))),
+        "IDM_VIEW_TAB6" => plain(Box::new(pane::ActivateItem(5))),
+        "IDM_VIEW_TAB7" => plain(Box::new(pane::ActivateItem(6))),
+        "IDM_VIEW_TAB8" => plain(Box::new(pane::ActivateItem(7))),
+        "IDM_VIEW_TAB9" => plain(Box::new(pane::ActivateItem(8))),
+        "IDM_VIEW_TAB_END" => plain(Box::new(pane::ActivateLastItem)),
+        "IDM_VIEW_TAB_NEXT" => plain(Box::new(pane::ActivateNextItem { wrap_around: true })),
+        "IDM_VIEW_TAB_PREV" => plain(Box::new(pane::ActivatePreviousItem { wrap_around: true })),
+        "IDM_VIEW_TAB_MOVEFORWARD" => plain(Box::new(pane::SwapItemRight)),
+        "IDM_VIEW_TAB_MOVEBACKWARD" => plain(Box::new(pane::SwapItemLeft)),
+        "IDM_VIEW_SWITCHTO_OTHER_VIEW" => plain(Box::new(workspace::ActivateNextPane)),
+        "IDM_VIEW_FOLDALL" => plain(Box::new(editor_actions::FoldAll)),
+        "IDM_VIEW_UNFOLDALL" => plain(Box::new(editor_actions::UnfoldAll)),
+        "IDM_VIEW_FOLD_CURRENT" => plain(Box::new(editor_actions::Fold)),
+        "IDM_VIEW_UNFOLD_CURRENT" => plain(Box::new(editor_actions::UnfoldLines)),
+        "IDM_VIEW_FOLD_1" => plain(Box::new(editor_actions::FoldAtLevel1)),
+        "IDM_VIEW_FOLD_2" => plain(Box::new(editor_actions::FoldAtLevel2)),
+        "IDM_VIEW_FOLD_3" => plain(Box::new(editor_actions::FoldAtLevel3)),
+        "IDM_VIEW_FOLD_4" => plain(Box::new(editor_actions::FoldAtLevel4)),
+        "IDM_VIEW_FOLD_5" => plain(Box::new(editor_actions::FoldAtLevel5)),
+        "IDM_VIEW_FOLD_6" => plain(Box::new(editor_actions::FoldAtLevel6)),
+        "IDM_VIEW_FOLD_7" => plain(Box::new(editor_actions::FoldAtLevel7)),
+        "IDM_VIEW_FOLD_8" => plain(Box::new(editor_actions::FoldAtLevel8)),
         _ => None,
     }
 }
@@ -429,6 +506,7 @@ pub fn quit(_: &Quit, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Focusable as _;
 
     /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
     /// missing, and `NppCommand` exactly for Tessera's own.
@@ -528,6 +606,143 @@ mod tests {
     fn labels_never_name_the_app_notepad_plus_plus() {
         assert_eq!(label("About Notepad++"), "About Tessera");
         assert_eq!(label("Read-Only in Notepad++"), "Read-Only in Tessera");
+    }
+
+    /// A workspace window set up as `main` sets Tessera up, holding one untitled editor.
+    async fn window_with_an_editor(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        gpui::Entity<Workspace>,
+        gpui::Entity<Editor>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let window =
+            cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an untitled editor");
+        (window, workspace, editor)
+    }
+
+    /// The ZED rows whose effect is text, as (IDM, text before, Notepad++'s text after). `ˇ` is the
+    /// caret and `«…»` a selection. Each "after" is what the cited Notepad++ v8.9.9 code does.
+    /// Indentation is Tessera's: 4 columns of spaces, as Notepad++ with "Replace by space".
+    const TEXT_CASES: &[(&str, &str, &str)] = &[
+        // NppCommands.cpp:2062: a caret indents its line by one tab width.
+        ("IDM_EDIT_INS_TAB", "abˇc\ndef", "    abc\ndef"),
+        // NppCommands.cpp:2074: a multi-line selection takes SCI_TAB, which indents every line.
+        (
+            "IDM_EDIT_INS_TAB",
+            "«abc\ndefˇ»\nghi",
+            "    abc\n    def\nghi",
+        ),
+        // NppCommands.cpp:2063: one tab width less.
+        ("IDM_EDIT_RMV_TAB", "        abˇc", "    abc"),
+        ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "abc\ndef"),
+        // NppCommands.cpp:2169, 2173: the selection only (convertSelectedTextTo).
+        ("IDM_EDIT_UPPERCASE", "«helloˇ» world", "HELLO world"),
+        ("IDM_EDIT_LOWERCASE", "«HELLOˇ» World", "hello World"),
+        // NppCommands.cpp:2193: INVERTCASE swaps letters; other characters pass through.
+        ("IDM_EDIT_INVERTCASE", "«Hello, Worldˇ»!", "hELLO, wORLD!"),
+        // NppCommands.cpp:2088: SCI_LINEDUPLICATE copies the caret's line below it.
+        (
+            "IDM_EDIT_DUP_LINE",
+            "one\ntwˇo\nthree",
+            "one\ntwo\ntwo\nthree",
+        ),
+        // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN.
+        ("IDM_EDIT_LINE_UP", "one\ntwˇo\nthree", "two\none\nthree"),
+        ("IDM_EDIT_LINE_DOWN", "one\ntwˇo\nthree", "one\nthree\ntwo"),
+        (
+            "IDM_EDIT_LINE_DOWN",
+            "«one\ntwˇ»o\nthree",
+            "three\none\ntwo",
+        ),
+    ];
+
+    /// Each text command, sent as the menu sends it, edits the text as Notepad++ does.
+    #[gpui::test]
+    async fn text_commands_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
+        let (window, _, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for (idm, before, after) in TEXT_CASES {
+            let (action, _) = zed_action(idm).unwrap_or_else(|| panic!("{idm} has no action"));
+            let (text, ranges) = util::test::marked_text_ranges(before, true);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text(text, window, cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges(ranges.into_iter().map(|range| {
+                        editor::MultiBufferOffset(range.start)..editor::MultiBufferOffset(range.end)
+                    }))
+                });
+                window.focus(&editor.focus_handle(cx), cx);
+            });
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+            cx.run_until_parked();
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, *after, "{idm} on {before:?}");
+        }
+    }
+
+    /// Every other command a Zed action performs has a handler in a workspace window with an
+    /// editor focused, so its menu item is enabled and does something. Only checked, never sent:
+    /// Reveal in Finder would open Finder.
+    #[gpui::test]
+    async fn every_zed_mapped_command_is_handled_in_a_workspace_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Handled outside the workspace by `main` (`cx.on_action`, the search bar, Go to Line),
+        // and checked by the tests of those paths.
+        const OUTSIDE_THE_WORKSPACE: &[&str] = &[
+            "IDM_FILE_EXIT",
+            "IDM_ABOUT",
+            "IDM_SEARCH_FIND",
+            "IDM_SEARCH_REPLACE",
+            "IDM_SEARCH_FINDNEXT",
+            "IDM_SEARCH_FINDPREV",
+            "IDM_SEARCH_GOTOLINE",
+        ];
+        let (window, _, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        let commands = npp_core::menu::commands();
+        let missing = commands
+            .iter()
+            .find(|(_, _, id)| coverage(*id) == Coverage::Missing)
+            .expect("a missing command")
+            .2;
+        cx.update(|window, cx| {
+            assert!(
+                !window.is_action_available(&NppMissing { id: missing }, cx),
+                "a missing command has no handler"
+            );
+            let unhandled: Vec<_> = commands
+                .iter()
+                .map(|(_, _, id)| id.name)
+                .filter(|name| !TEXT_CASES.iter().any(|(idm, _, _)| idm == name))
+                .filter(|name| !OUTSIDE_THE_WORKSPACE.contains(name))
+                .filter_map(|name| zed_action(name).map(|(action, _)| (name, action)))
+                .filter(|(_, action)| !window.is_action_available(&**action, cx))
+                .map(|(name, _)| name)
+                .collect();
+            assert!(unhandled.is_empty(), "no handler for {unhandled:?}");
+        });
     }
 
     #[test]
