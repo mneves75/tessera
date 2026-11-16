@@ -120,7 +120,8 @@ The goldens that check the Rust lexer-setup table come from `tools/gen_lexer_gol
     no setup message: `:1096-1240` and `:1880-1886` (`setUserLexer`, `setExternalLexer`, `L_USER`);
     `:1816-1827` (isCJK); `:1925-1930` (the code page 437 reload); `:2146-2149` (external lexers);
     `:1701` and `:1746` (redraw); `:2337` (the lexer comes through the host); `:3050-3057`; `:3243`.
-  - `setUserLexer` has no golden: it is ported from upstream with hand-derived tests.
+  - `setUserLexer` has no golden: it is ported from upstream with hand-derived tests
+    (stylers.md, STYLE-LEX-8).
 
 ## Consequences
 

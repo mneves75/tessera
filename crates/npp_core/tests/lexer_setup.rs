@@ -330,7 +330,7 @@ fn lexer_setup_matches_extract_goldens() {
                     .and_then(|rest| rest.rsplit_once(" -> "))
                     .map(|(_, first)| first.parse::<i64>().expect("an answer"))
             });
-            let actual = render(&define_doc_type(lang, &langs, stylers), &mut answers);
+            let actual = render(&define_doc_type(lang, &langs, stylers, None), &mut answers);
             if actual != section.setup {
                 let at = actual
                     .iter()

@@ -10,6 +10,7 @@
 
 use crate::formats::langs::{LangType, Langs, NB_LIST};
 use crate::formats::stylers::{COLORSTYLE_ALL, Colour, STYLE_NOT_USED, Style, Stylers};
+use crate::udl::{STYLE_NAMES, UserLang};
 
 /// One step of the setup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,10 +26,7 @@ pub enum Call {
     /// language `langs.xml` does not have.
     Keywords { set: usize, words: Option<String> },
     /// `SCI_SETPROPERTY`.
-    Property {
-        key: &'static str,
-        value: &'static str,
-    },
+    Property { key: String, value: String },
     /// `populateSubStyleKeywords` (`:1508-1522`): `SCI_ALLOCATESUBSTYLES` on `base` for as many
     /// substyles as `identifiers` has, then `SCI_SETIDENTIFIERS` on the answer's low byte plus
     /// `i` for each.
@@ -127,10 +125,17 @@ const FOLD_CPP: [(&str, &str); 5] = [
 ];
 
 /// The calls `defineDocType(lang)` makes with `langs` and `stylers` loaded.
-pub fn define_doc_type(lang: LangType, langs: &Langs, stylers: &Stylers) -> Vec<Call> {
+/// `user` is the buffer's user-defined language, for [`LangType::User`] only.
+pub fn define_doc_type(
+    lang: LangType,
+    langs: &Langs,
+    stylers: &Stylers,
+    user: Option<&UserLang>,
+) -> Vec<Call> {
     let mut setup = Setup {
         langs,
         stylers,
+        user,
         calls: Vec::new(),
     };
     setup.define_doc_type(lang);
@@ -143,6 +148,7 @@ type OwnWords = [Option<String>; NB_LIST];
 struct Setup<'a> {
     langs: &'a Langs,
     stylers: &'a Stylers,
+    user: Option<&'a UserLang>,
     calls: Vec<Call>,
 }
 
@@ -176,9 +182,7 @@ impl Setup<'_> {
                 self.lexer(lang, LIST_NONE, None);
                 self.calls.push(Call::EolFilled(SCE_PROPS_SECTION));
             }
-            L::User => {
-                // :1880-1886: setUserLexer, `udl` (M4 ticket 8).
-            }
+            L::User => self.user(),
             L::Ascii => self.nfo(),
             L::Sql => {
                 self.lexer(L::Sql, lists(2) | 1 << 4, None);
@@ -406,8 +410,11 @@ impl Setup<'_> {
         self.calls.push(Call::Keywords { set, words });
     }
 
-    fn property(&mut self, key: &'static str, value: &'static str) {
-        self.calls.push(Call::Property { key, value });
+    fn property(&mut self, key: &str, value: &str) {
+        self.calls.push(Call::Property {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        });
     }
 
     /// `setLexerFromLangID` (`:2331-2339`).
@@ -737,6 +744,65 @@ impl Setup<'_> {
         }
     }
 
+    /// `setUserLexer` (`:1096-1208`) with the buffer's UDL, as the `L_USER` case resolves it
+    /// (`:1880-1886`). `userDefine.udlName` and `userDefine.currentBufferID` (`:1185-1189`) are
+    /// pointers in Notepad++; the lexilla crate sets them, one key per document.
+    fn user(&mut self) {
+        self.lexer_from_lang(LangType::User);
+        let Some(udl) = self.user else {
+            return;
+        };
+        let flag = |on: bool| if on { "1" } else { "0" };
+        self.property("fold", "1");
+        self.property("userDefine.isCaseIgnored", flag(udl.case_ignored));
+        self.property(
+            "userDefine.allowFoldOfComments",
+            flag(udl.allow_fold_of_comments),
+        );
+        self.property("userDefine.foldCompact", flag(udl.fold_compact));
+        for (i, prefix) in udl.prefix.iter().enumerate() {
+            self.property(
+                &format!("userDefine.prefixKeywords{}", i + 1),
+                flag(*prefix),
+            );
+        }
+        let mut set = 0;
+        for (i, list) in udl.lists.iter().enumerate() {
+            match LEXER_MAPPER.iter().find(|(index, _)| *index == i) {
+                Some((_, key)) => self.property(key, list),
+                None => {
+                    self.keywords(set, Some(unquote(list)));
+                    set += 1;
+                }
+            }
+        }
+        self.property("userDefine.forcePureLC", &udl.force_pure_lc.to_string());
+        self.property(
+            "userDefine.decimalSeparator",
+            &udl.decimal_separator.to_string(),
+        );
+        // No UDL style is STYLE_NOT_USED (:1193): udl::read gives every one an id of 0-23.
+        for style in &udl.styles {
+            self.property(
+                &format!("userDefine.nesting.{:02}", style.id),
+                &style.nesting.to_string(),
+            );
+            self.calls.push(Call::Style(Style {
+                id: i32::from(style.id),
+                name: STYLE_NAMES[usize::from(style.id)].to_owned(),
+                fg: colorref(style.fg),
+                bg: colorref(style.bg),
+                colour_style: style.color_style,
+                font_name: Some(style.font_name.clone()).filter(|f| !f.is_empty()),
+                font_style: style.font_style,
+                font_size: style.font_size,
+                nesting: 0,
+                keyword_class: None,
+                keywords: String::new(),
+            }));
+        }
+    }
+
     /// The `L_ASCII` case (`:1888-1922`, STYLE-VIEW-5): a style on `STYLE_DEFAULT`, then
     /// `SCI_STYLECLEARALL`. No lexer is created: the view keeps the one it had.
     fn nfo(&mut self) {
@@ -771,3 +837,72 @@ impl Setup<'_> {
         self.calls.push(Call::ClearAll);
     }
 }
+
+/// `GlobalMappers::setLexerMapper` (`UserDefineDialog.h:227-239`): the lists sent as properties,
+/// by `SCE_USER_KWLIST_*` index.
+const LEXER_MAPPER: [(usize, &str); 13] = [
+    (0, "userDefine.comments"),
+    (27, "userDefine.delimiters"),
+    (8, "userDefine.operators1"),
+    (1, "userDefine.numberPrefix1"),
+    (2, "userDefine.numberPrefix2"),
+    (3, "userDefine.numberExtras1"),
+    (4, "userDefine.numberExtras2"),
+    (5, "userDefine.numberSuffix1"),
+    (6, "userDefine.numberSuffix2"),
+    (7, "userDefine.numberRange"),
+    (10, "userDefine.foldersInCode1Open"),
+    (11, "userDefine.foldersInCode1Middle"),
+    (12, "userDefine.foldersInCode1Close"),
+];
+
+/// A UDL colour, `0xRRGGBB` with `strtol`'s high byte, as the `COLORREF` `StyleArray::addStyler`
+/// makes of it (`Parameters.cpp:5463-5525`): red and blue swapped, the high byte kept.
+fn colorref(rgb: u32) -> Colour {
+    Colour((rgb & 0xFF00_FF00) | ((rgb >> 16) & 0xFF) | ((rgb & 0xFF) << 16))
+}
+
+/// The quoting of a list sent as a keyword set (`:1129-1177`). Quotes group words; inside a
+/// group a run of spaces between two non-space characters becomes one `\v` (double quotes) or
+/// `\b` (single), and other spaces are dropped; `\` escapes `"`, `'` and itself.
+///
+/// Bytes compare as MSVC's signed `char`, so inside a group a byte of 0x80 or more counts as a
+/// space. `nonWSFound` is set once and never reset (`:1133`). The `max_char` bound (`:1135`) never
+/// binds: the output is never longer than the list, which `udl::read` keeps under `max_char`.
+fn unquote(list: &str) -> String {
+    let bytes = list.as_bytes();
+    let at = |j: usize| bytes.get(j).map_or(0, |b| *b as i8);
+    let space = b' ' as i8;
+    let mut out = Vec::with_capacity(bytes.len());
+    let (mut double, mut single, mut non_ws_found) = (false, false, false);
+    let mut j = 0;
+    while j < bytes.len() {
+        let c = bytes[j];
+        if !single && c == b'"' {
+            double = !double;
+        } else if !double && c == b'\'' {
+            single = !single;
+        } else if c == b'\\' && matches!(bytes.get(j + 1), Some(b'"' | b'\'' | b'\\')) {
+            j += 1;
+            out.push(bytes[j]);
+        } else if double || single {
+            if c as i8 > space {
+                out.push(c);
+                non_ws_found = true;
+            } else if non_ws_found
+                && bytes[j - 1] != b'"'
+                && bytes.get(j + 1) != Some(&b'"')
+                && at(j + 1) > space
+            {
+                out.push(if double { 0x0B } else { 0x08 });
+            }
+        } else {
+            out.push(c);
+        }
+        j += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests;

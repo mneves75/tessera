@@ -25,7 +25,7 @@ const DEFAULT: &str = "<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColo
 
 /// `defineDocType(lang)` with no `langs.xml`.
 fn define(stylers: &Stylers, lang: LangType) -> ViewStyles {
-    ViewStyles::from_calls(&define_doc_type(lang, &Langs::default(), stylers))
+    ViewStyles::from_calls(&define_doc_type(lang, &Langs::default(), stylers, None))
 }
 
 fn fixture(name: &str) -> Stylers {
@@ -190,7 +190,7 @@ fn a_built_style_applies_under_its_own_id() {
         .expect("the lexer has DEFAULT")
         .clone();
     remapped.id = 11;
-    let mut calls = define_doc_type(LangType::Text, &Langs::default(), &stylers);
+    let mut calls = define_doc_type(LangType::Text, &Langs::default(), &stylers, None);
     calls.push(Call::Style(remapped));
     let view = ViewStyles::from_calls(&calls);
     assert_eq!(view.style(11).fg, [0, 0, 0xFF]);

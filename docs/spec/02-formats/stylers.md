@@ -94,8 +94,22 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
 
   Checked against goldens recorded from the archived extract for the 96 languages with the light
   model, the dark theme and the model with every keyword class given its own keywords (ADR 0017,
-  `lexer_setup_matches_extract_goldens`). `L_USER` is not among them: `setUserLexer`
-  (`:1096–1208`) is M4 ticket 8.
+  `lexer_setup_matches_extract_goldens`). `L_USER` is not among them.
+- STYLE-LEX-8. `L_USER` (`:1880–1886`, `setUserLexer` `:1096–1208`) creates `user`, then, when the
+  buffer has a UDL:
+  - properties `fold=1`, `userDefine.isCaseIgnored`, `.allowFoldOfComments`, `.foldCompact` and
+    `.prefixKeywords1`…`8`;
+  - each of the 28 lists in order: the 13 with a `setLexerMapper` name
+    (`UserDefineDialog.h:227–239`) raw to that property, the other 15 to keyword sets 0…14 after
+    unquoting (`:1129–1177`). In quotes, a space between two non-space bytes becomes `\v` (double)
+    or `\b` (single) and other spaces drop; `\` escapes `"`, `'` and itself. Bytes compare as
+    MSVC's signed `char`, so a UTF-8 byte inside quotes counts as a space;
+  - `userDefine.forcePureLC` and `.decimalSeparator`;
+  - for each style, `userDefine.nesting.NN`, then the style, its colours as `COLORREF`.
+
+  Tessera leaves out `userDefine.udlName` and `.currentBufferID` (`:1185–1189`), pointer values in
+  Notepad++: the lexilla crate sets one key per document. Tests derived by hand
+  (`lexer_setup::tests`).
 - STYLE-OVR-1. `setStyle` (`:896–969`) applies the *Global override* widget over every style
   according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
   default, so the override does nothing until `config.xml` is read (M7).
