@@ -63,6 +63,8 @@ struct Read {
     format: Option<Format>,
     /// Why the document opens read-only (ENC-EX-7), if it does.
     read_only: Option<String>,
+    /// The bytes are exactly what Tessera last wrote for the document claiming the path.
+    own: bool,
 }
 
 /// A text's length and hash: adoption compares the buffer with what the door decoded without
@@ -336,23 +338,28 @@ impl Documents {
         kept: Option<Format>,
     ) -> Vec<u8> {
         let loaded = doc::load(bytes, &options);
-        let (text, format, read_only) = match loaded {
+        let (text, format, read_only, own) = match loaded {
             Ok(loaded)
                 if kept.as_ref().is_some_and(|kept| {
                     doc::encode(&loaded.text, kept).is_ok_and(|written| written == bytes)
                 }) =>
             {
-                (loaded.text, kept, None)
+                (loaded.text, kept, None, true)
             }
-            Ok(loaded) if loaded.lossless => (loaded.text, Some(loaded.format), None),
+            Ok(loaded) if loaded.lossless => (loaded.text, Some(loaded.format), None, false),
             Ok(loaded) => {
                 let reason = format!(
                     "saving it as {} would change its bytes",
                     encoding_name(&loaded.format)
                 );
-                (loaded.text, Some(loaded.format), Some(reason))
+                (loaded.text, Some(loaded.format), Some(reason), false)
             }
-            Err(error) => (lossy_text(bytes, &error), None, Some(error.to_string())),
+            Err(error) => (
+                lossy_text(bytes, &error),
+                None,
+                Some(error.to_string()),
+                false,
+            ),
         };
         let mut state = self.lock();
         state.reads.retain(|read| read.path != path);
@@ -364,6 +371,7 @@ impl Documents {
             text: TextId::of(&text),
             format,
             read_only,
+            own,
         });
         drop(state);
         [BOM, text.as_bytes()].concat()
@@ -452,6 +460,23 @@ impl Documents {
         };
         let read = state.reads.remove(at).expect("position is in range");
         if read.text != TextId::of_chunks(snapshot.as_rope().chunks()) {
+            return;
+        }
+        // Its own save read back changes nothing: the document keeps its exceptions, conversions
+        // and undo-reachable formats (ENC-EX-8).
+        if read.own
+            && let Some(document) = state.documents.get_mut(&buffer.entity_id())
+        {
+            if document
+                .snapshots
+                .back()
+                .is_none_or(|newest| newest.version() != snapshot.version())
+            {
+                if document.snapshots.len() == SNAPSHOTS {
+                    document.snapshots.pop_front();
+                }
+                document.snapshots.push_back(snapshot);
+            }
             return;
         }
         let exceptions = read
@@ -2039,6 +2064,31 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"a\r\rb\rc\r");
+    }
+
+    /// Zed may reload the bytes Tessera just wrote (a late watcher event). Notepad++ never reloads
+    /// its own save, so the document keeps everything: undoing a saved conversion still brings
+    /// back the old endings and mode, and a mixed file's exception survives (ENC-EX-8).
+    #[gpui::test]
+    async fn reloading_own_save_keeps_the_document(cx: &mut TestAppContext) {
+        let original = fixture("04-mixed-lf-first.txt");
+        let (_folder, path) = copy("mixed.txt", &original);
+        let (window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        menu("IDM_FORMAT_TOMAC", window, &workspace, cx);
+        save(&project, &buffer, cx).await;
+        // As a watcher event reloads (`project.rs:4130-4133`): with history.
+        let reload = project.update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+        });
+        reload.await.expect("reloaded");
+        cx.run_until_parked();
+        assert_eq!(eol_label(&buffer, cx), Some("Macintosh (CR)"));
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(eol_label(&buffer, cx), Some("Unix (LF)"));
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&path).expect("read"), original);
     }
 
     /// Undo takes the conversion back: the endings, the EOL mode and the clean state; redo brings

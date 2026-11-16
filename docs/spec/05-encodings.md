@@ -287,6 +287,9 @@ every editor of the document read-only from the command until its reload ends. T
   Zed marks saved the version it took when Save started (`buffer_store.rs:402-406`, `453`); if a
   conversion in between changed the format written, the document is made unsaved again, so a clean
   document always has its bytes on disk. Test: `save_racing_a_conversion_keeps_clean_true`.
+  Zed may reload Tessera's own save (a late watcher event, `project.rs:4130-4133`); Notepad++
+  never does, so bytes exactly as Tessera last wrote them leave the document as it was: its
+  conversions, exception anchors and undo stay. Test: `reloading_own_save_keeps_the_document`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
