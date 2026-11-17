@@ -1087,7 +1087,7 @@ pub(crate) fn menu_actions_by_type() -> (Vec<Box<dyn Action>>, Vec<&'static str>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use editor::Editor;
     use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
     use npp_core::search::Mode;
@@ -1118,19 +1118,19 @@ mod tests {
         (window, editor, folder)
     }
 
-    fn state(cx: &mut TestAppContext) -> Entity<FindDialog> {
+    pub(crate) fn state(cx: &mut TestAppContext) -> Entity<FindDialog> {
         cx.update(|cx| super::dialog(cx))
             .expect("the dialog was created")
     }
 
-    fn find_window(cx: &mut TestAppContext) -> WindowHandle<FindWindow> {
+    pub(crate) fn find_window(cx: &mut TestAppContext) -> WindowHandle<FindWindow> {
         let state = state(cx);
         cx.read(|cx| state.read(cx).window)
             .expect("the Find window was opened")
     }
 
     /// Types `text` into Find what.
-    fn type_query(text: &str, cx: &mut TestAppContext) {
+    pub(crate) fn type_query(text: &str, cx: &mut TestAppContext) {
         let text = text.to_owned();
         find_window(cx)
             .update(cx, |find, window, cx| {
@@ -1141,7 +1141,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn in_find_window(action: impl gpui::Action, cx: &mut TestAppContext) {
+    pub(crate) fn in_find_window(action: impl gpui::Action, cx: &mut TestAppContext) {
         find_window(cx)
             .update(cx, |_, window, cx| {
                 window.dispatch_action(Box::new(action), cx)

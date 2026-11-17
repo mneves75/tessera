@@ -16,7 +16,7 @@ use gpui::{
 };
 use language::Buffer;
 use npp_core::search::marks::{Indicator, LAYERS, MarkAll, MarkOptions, Marks};
-use npp_core::search::{Direction, Error, Options};
+use npp_core::search::{Direction, Error, Options, word_at};
 use text::{Point, ToOffset as _, ToPoint as _};
 
 use crate::find::{self, Engine, Selections};
@@ -337,12 +337,190 @@ pub(crate) fn jump(
     });
 }
 
+/// Style all occurrences of token (`IDM_SEARCH_MARKALLEXT1`…`5`, `NppCommands.cpp:1721-1745`):
+/// the selected text, a caret's word selected first (`getSelectedTextToWChar(true)`), marked in
+/// `style` everywhere with `_markAllCaseSensitive` off and `_markAllWordOnly` on
+/// (`Parameters.h:775-776`; M7 reads them from `config.xml`).
+pub(crate) fn mark_token(editor: &Entity<Editor>, style: usize, window: &mut Window, cx: &mut App) {
+    with_marks(editor, window, cx, |engine, marks, mut selections, _| {
+        let (text, expanded) = selections.take_text(engine, usize::MAX);
+        if !text.is_empty()
+            && let Err(error) = marks.mark_token(&mut engine.searcher, style, &text, false, true)
+        {
+            log::error!("Style all occurrences of token: {error}");
+        }
+        (expanded.then_some(selections), ())
+    });
+}
+
+/// Style one token (`IDM_SEARCH_MARKONEEXT1`…`5`, `NppCommands.cpp:1748-1779`): the main
+/// selection, or the caret's word, filled in `style`.
+pub(crate) fn mark_one(editor: &Entity<Editor>, style: usize, window: &mut Window, cx: &mut App) {
+    with_marks(editor, window, cx, |engine, marks, selections, caret| {
+        let mut range = selections.main();
+        if range.is_empty() {
+            range = word_at(engine.view.text(), caret);
+        }
+        marks.layers[style].fill(range);
+        (None, ())
+    });
+}
+
+/// Clear style 1 to 5 (`IDM_SEARCH_UNMARKALLEXT1`…`5`, `:1781-1801`), or with None all five
+/// (`IDM_SEARCH_CLEARALLMARKS`, `:1853-1861`), never the Mark tab's layer.
+pub(crate) fn clear_style(
+    editor: &Entity<Editor>,
+    style: Option<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    with_marks(editor, window, cx, |_, marks, _, _| {
+        match style {
+            Some(style) => marks.layers[style].clear_all(),
+            None => marks.clear_styles(),
+        }
+        (None, ())
+    });
+}
+
 #[cfg(test)]
+// A run list of one is what these assertions mean, not a misspelt range.
+#[allow(clippy::single_range_in_vec_init)]
 pub(crate) mod tests {
     use std::ops::Range;
 
+    use editor::MultiBufferOffset;
+    use npp_core::search::marks::FOUND;
+
+    use crate::find::tests::{command, open, select, selection, send};
+
+    fn clipboard(cx: &mut TestAppContext) -> String {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    }
+
+    /// Style all occurrences of token, 1st style (`IDM_SEARCH_MARKALLEXT1`, `NppCommands.cpp:
+    /// 1721-1745`): the caret's word is selected and every whole-word, any-case occurrence fills
+    /// style 1, painted on every editor of the document, one made afterwards too. Style one token
+    /// (`MARKONEEXT2`, `:1748-1779`) fills the selection; Clear 1st Style (`UNMARKALLEXT1`,
+    /// `:1781-1801`) clears style 1 only; Clear all Styles (`CLEARALLMARKS`, `:1853-1861`)
+    /// clears the five and never the Mark tab's layer.
+    #[gpui::test]
+    async fn style_all_token_marks_every_view(cx: &mut TestAppContext) {
+        let (window, workspace, editor, _folder) = open(b"foo bar foo\nfoobar Foo\n", cx).await;
+        let buffer = cx
+            .read(|cx| editor.read(cx).buffer().read(cx).as_singleton())
+            .expect("one document");
+        let project = cx.read(|cx| workspace.read(cx).project().clone());
+        let other = window
+            .update(cx, |_, window, cx| {
+                cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project.clone()), window, cx))
+            })
+            .expect("window");
+        select(window, &editor, 1..1, cx);
+        send(window, command("IDM_SEARCH_MARKALLEXT1"), cx);
+        assert_eq!(selection(&editor, cx), 0..3, "the caret's word is selected");
+        assert_eq!(super::tests::runs(&editor, 1, cx), [0..3, 8..11, 19..22]);
+        let painted = [(0, 0)..(0, 3), (0, 8)..(0, 11), (1, 7)..(1, 10)];
+        assert_eq!(super::tests::painted(window, &editor, 1, cx), painted);
+        assert_eq!(super::tests::painted(window, &other, 1, cx), painted);
+        let later = window
+            .update(cx, |_, window, cx| {
+                cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project), window, cx))
+            })
+            .expect("window");
+        assert_eq!(super::tests::painted(window, &later, 1, cx), painted);
+
+        select(window, &editor, 4..7, cx);
+        send(window, command("IDM_SEARCH_MARKONEEXT2"), cx);
+        assert_eq!(super::tests::runs(&editor, 2, cx), [4..7]);
+        assert_eq!(
+            super::tests::painted(window, &other, 2, cx),
+            [(0, 4)..(0, 7)]
+        );
+        send(window, command("IDM_SEARCH_UNMARKALLEXT1"), cx);
+        assert!(super::tests::painted(window, &other, 1, cx).is_empty());
+        assert_eq!(super::tests::runs(&editor, 2, cx), [4..7], "style 2 stays");
+
+        // A Mark tab mark survives Clear all Styles.
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        crate::find_window::tests::type_query("bar", cx);
+        crate::find_window::tests::in_find_window(crate::find_window::MarkAll, cx);
+        assert_eq!(super::tests::runs(&editor, FOUND, cx), [4..7, 15..18]);
+        send(window, command("IDM_SEARCH_CLEARALLMARKS"), cx);
+        assert!(super::tests::runs(&editor, 2, cx).is_empty());
+        assert!(super::tests::painted(window, &later, 2, cx).is_empty());
+        assert_eq!(super::tests::runs(&editor, FOUND, cx), [4..7, 15..18]);
+    }
+
+    /// Jump Down and Jump Up, 3rd style (`IDM_SEARCH_GONEXTMARKER3`, `GOPREVMARKER3`,
+    /// `NppCommands.cpp:1803-1851`; `goToNextIndicator`, `goToPreviousIndicator`,
+    /// `Notepad_plus.cpp:6045-6143`) select the next and previous run from the caret, wrapping
+    /// at each end; Jump Up leaves the caret at the run's start.
+    #[gpui::test]
+    async fn jump_wraps(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"x a b a\n", cx).await;
+        select(window, &editor, 2..2, cx);
+        send(window, command("IDM_SEARCH_MARKALLEXT3"), cx);
+        assert_eq!(super::tests::runs(&editor, 3, cx), [2..3, 6..7]);
+        select(window, &editor, 0..0, cx);
+        send(window, command("IDM_SEARCH_GONEXTMARKER3"), cx);
+        assert_eq!(selection(&editor, cx), 2..3);
+        send(window, command("IDM_SEARCH_GONEXTMARKER3"), cx);
+        assert_eq!(selection(&editor, cx), 6..7);
+        send(window, command("IDM_SEARCH_GONEXTMARKER3"), cx);
+        assert_eq!(selection(&editor, cx), 2..3, "wrapped to the first");
+        send(window, command("IDM_SEARCH_GOPREVMARKER3"), cx);
+        assert_eq!(selection(&editor, cx), 2..3, "the run the caret ended");
+        assert_eq!(caret(&editor, cx), 2, "the caret at its start");
+        send(window, command("IDM_SEARCH_GOPREVMARKER3"), cx);
+        assert_eq!(selection(&editor, cx), 6..7, "wrapped to the last");
+        // Another style has nothing to jump to.
+        send(window, command("IDM_SEARCH_GONEXTMARKER4"), cx);
+        assert_eq!(selection(&editor, cx), 6..7);
+    }
+
+    fn caret(editor: &Entity<Editor>, cx: &mut TestAppContext) -> usize {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            editor
+                .selections
+                .newest::<MultiBufferOffset>(&display)
+                .head()
+                .0
+        })
+    }
+
+    /// Copy Styled Text (`IDM_SEARCH_STYLE1TOCLIP`…, `ALLSTYLESTOCLIP`, `NppCommands.cpp:
+    /// 1863-1891`; `markedTextToClipboard`, `ScintillaEditView.cpp:4739-4821`) copies the view's
+    /// bytes, CR LF included. One run is copied bare; with all styles the runs come sorted by
+    /// start and, one holding a break, are joined by `\r\n----\r\n` with a final CR LF.
+    #[gpui::test]
+    async fn copy_styled_separators(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"ab\r\ncd\r\n", cx).await;
+        select(window, &editor, 1..4, cx);
+        send(window, command("IDM_SEARCH_MARKONEEXT1"), cx);
+        select(window, &editor, 4..4, cx);
+        send(window, command("IDM_SEARCH_MARKONEEXT2"), cx);
+        assert_eq!(
+            super::tests::runs(&editor, 2, cx),
+            [3..5],
+            "the caret's word"
+        );
+        send(window, command("IDM_SEARCH_STYLE1TOCLIP"), cx);
+        assert_eq!(clipboard(cx), "b\r\nc");
+        send(window, command("IDM_SEARCH_STYLE2TOCLIP"), cx);
+        assert_eq!(clipboard(cx), "cd");
+        send(window, command("IDM_SEARCH_ALLSTYLESTOCLIP"), cx);
+        assert_eq!(clipboard(cx), "b\r\nc\r\n----\r\ncd\r\n");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".to_owned()));
+        send(window, command("IDM_SEARCH_STYLE5TOCLIP"), cx);
+        assert_eq!(clipboard(cx), "kept", "nothing styled, nothing copied");
+    }
+
     use editor::Editor;
-    use gpui::{Entity, TestAppContext, WindowHandle};
+    use gpui::{AppContext as _, Entity, TestAppContext, WindowHandle};
     use workspace::MultiWorkspace;
 
     /// `editor`'s document's runs of `layer` in LF offsets, as stored.

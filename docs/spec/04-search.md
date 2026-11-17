@@ -354,8 +354,11 @@ SRCH-MARK-2:
   `IDM_SEARCH_ALLSTYLESTOCLIP`, `:1863-1891`), uses SRCH-MARK-2's copy. With all styles, the runs
   of the five come sorted by start, and a run in two styles is copied twice.
 - Tests: `jump_wraps`, `token_styles_mark_every_occurrence`, `copy_styled_separators` in
-  `crates/npp_core/src/search/marks.rs`. Still the app's: the word at the caret, painting every
-  editor of the document (`style_all_token_marks_every_view`), the menu commands.
+  `crates/npp_core/src/search/marks.rs`. The app's (`crates/tessera/src/marks.rs`, the 32 menu
+  commands in `commands/search.rs`): `style_all_token_marks_every_view` (the caret's word
+  selected, every editor of the document painted, one opened later too, Clear all Styles leaving
+  indicator 31), `jump_wraps` (both ends, the caret at the run's start after Jump Up) and
+  `copy_styled_separators` (the view's CR LF bytes, all styles sorted with `----`).
 
 ## SRCH-STAT-1 — Status line
 
