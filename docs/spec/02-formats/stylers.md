@@ -357,7 +357,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   a file whose save would land outside its folder in the settings folder (a link at the file or
   a linked `themes` folder leading elsewhere: `Refusal::Outside`, the import's check,
   `themes::write_confined`). Cancel,
-  Escape and a click outside the dialog restore the styles at open, or at the last save, and
+  Escape, a click outside the dialog and closing its window (which Zed does without dismissing
+  the modal, `multi_workspace.rs:555`) restore the styles at open, or at the last save, and
   repaint (`IDCANCEL`, `:338–380`).
 - STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
   a swatch, standing in for the colour picker: text that is not six hexadecimal digits changes

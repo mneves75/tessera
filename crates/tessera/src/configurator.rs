@@ -300,6 +300,19 @@ impl StyleConfigurator {
             dialog: cx.entity().downgrade(),
             window: window.window_handle(),
         });
+        // Closing the window removes it and its modal without a dismissal
+        // (`multi_workspace.rs:555`): that is Cancel too.
+        let dialog = cx.entity().downgrade();
+        let id = window.window_handle().window_id();
+        this._subscriptions
+            .push(cx.on_window_closed(move |cx, closed| {
+                if closed != id {
+                    return;
+                }
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.update(cx, |this, cx| this.dismissed(cx));
+                }
+            }));
         this.fill(window, cx);
         this
     }
@@ -503,7 +516,7 @@ impl StyleConfigurator {
         }
     }
 
-    /// The dialog goes, by Save & Close or Cancel: anything unsaved is
+    /// The dialog goes, by Save & Close, Cancel or its window closing: anything unsaved is
     /// restored (`IDCANCEL`, `:338-380`), and the preview has no owner any more.
     fn dismissed(&mut self, cx: &mut Context<Self>) {
         if !self.saved {
@@ -772,6 +785,11 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The light styles painted now.
+    fn light(cx: &mut TestAppContext) -> Stylers {
+        cx.update(|cx| highlight::current(cx).0.light.clone())
+    }
+
     /// STYLE-CONF-4: there is one Style Configurator, as Notepad++ has one `WordStyleDlg`
     /// (`Notepad_plus.h:363`) that the command shows again (`WordStyleDlg.cpp:1372-1384`). The
     /// command with it open, in its window or another, opens no second one and does not close
@@ -821,6 +839,27 @@ mod tests {
                     .active_modal::<StyleConfigurator>(cx))
                 .is_some(),
             "the first stays open"
+        );
+    }
+
+    /// STYLE-CONF-6: closing the dialog's window, which removes the window without dismissing
+    /// its modal (`multi_workspace.rs:555`), is Cancel: the styles at open come back.
+    #[gpui::test]
+    async fn closing_the_window_cancels_the_preview(cx: &mut TestAppContext) {
+        let (_folder, path) = file("styled.cpp", "int x;\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let before = light(cx);
+        let dialog = open(window, &workspace, cx);
+        edit(&dialog, window, cx);
+        assert!(light(cx) != before, "the edit is previewed");
+        drop(dialog);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("window");
+        cx.run_until_parked();
+        assert!(
+            light(cx) == before,
+            "closing the window restores the styles"
         );
     }
 
