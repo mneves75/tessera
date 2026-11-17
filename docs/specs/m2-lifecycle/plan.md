@@ -143,3 +143,15 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
   K1 no longer refuses overwriting that external version on its own.
 - A rejected reload still fires `Reloaded` and resolves `reload()` as `Canceled` (logged at
   `project.rs:4130`, no dialog, no new reload): Tessera must tell notification from adoption.
+
+## Deferred from M1 (owner, 2026-11-17): claim-table races on loads and reloads
+
+These are from Codex's review of `feat/m1-fix4` at 96ea6be: P1, plausible, source-traced. They are recorded in ADR 0018 as
+limits 3 and 4. Each is owed here as a red-first test that forces the interleaving with a gate, then its fix:
+
+- **`two_loads_keep_their_own_reads`:** window A reads inode I at `p`; another program renames I to `q` and puts J at `p`;
+  window B then reads J. Today `Documents::decode` refreshes every loading claim with that path, and a pending read keyed by
+  path replaces A's. A third document's Save As onto `q` must be refused, and A must register I's bytes.
+- **`a_reload_claims_the_file_it_read`:** A's reload reads J; another program moves J to `q` and puts K at A's path. Until
+  adoption, a Save As onto `q` must be refused. Today reloads skip the door lock (`fs.rs`), and the remembered id moves only
+  at adoption.
