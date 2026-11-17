@@ -154,6 +154,11 @@ list together (deviation).
   ScintillaKeys, after every comment and unknown element the root holds. Those survive; comments
   inside the sections are lost, as in Notepad++. Tessera writes when the model differs from the
   one it read, which a change undone before saving is not.
+- Deviation: a section made again keeps the `xmlns` and `xmlns:` declarations the old one had.
+  Notepad++'s new element has none, and pugixml does not mind; Tessera's reader refuses an
+  undeclared prefix, so a kept plugin entry or unknown Shortcut with a prefixed attribute would
+  make the rewrite unreadable (test `carried_entries_keep_their_section_namespaces`; M4's
+  carried XML does the same, 02-formats/session.md).
 - Save flags `format_indent | format_save_file_text | format_control_chars_in_hexadecimal` with a
   four-space indent, after every comment's line ends are normalized to LF
   (`saveFileShortcut`, `NppXml.h:67-86`, `normalizeEOL` 283-305): a control character in an

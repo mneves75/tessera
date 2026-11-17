@@ -181,11 +181,27 @@ impl ShortcutsFile {
     pub fn written(&self) -> Vec<u8> {
         let mut tree = self.tree.clone();
         let root = self.root;
+        // The section is made again, but keeps the namespace declarations it was read with, so
+        // a carried entry whose prefix the old section declared still reads back (M4's carried
+        // XML does the same, 02-formats/shortcuts.md SHORT-WRITE-1).
         let section = |tree: &mut Tree, name: &str| {
+            let mut declarations = Vec::new();
             if let Some(old) = tree.first_child_named(root, name) {
+                declarations = tree
+                    .attributes(old)
+                    .iter()
+                    .filter(|(attribute, _)| {
+                        attribute == "xmlns" || attribute.starts_with("xmlns:")
+                    })
+                    .cloned()
+                    .collect();
                 tree.remove_child(Some(root), old);
             }
-            tree.append_element(Some(root), name)
+            let element = tree.append_element(Some(root), name);
+            for (attribute, value) in &declarations {
+                tree.set_attribute(element, attribute, value);
+            }
+            element
         };
         let bool_attribute = |tree: &mut Tree, element: usize, name: &str, value: bool| {
             tree.set_attribute(element, name, if value { "yes" } else { "no" });
@@ -663,6 +679,39 @@ mod tests {
             "</NotepadPlus>\r\n",
         );
         assert_eq!(text, expected);
+    }
+
+    /// A carried entry whose prefix the old section declared keeps that declaration: the section
+    /// is made again, so its `xmlns` attributes go onto the new one, and the rewrite reads back.
+    #[test]
+    fn carried_entries_keep_their_section_namespaces() {
+        let input = concat!(
+            "<NotepadPlus>",
+            "<InternalCommands xmlns:i=\"urn:i\"><Shortcut id=\"99999\" Key=\"70\" i:note=\"x\" /></InternalCommands>",
+            "<PluginCommands xmlns:p=\"urn:p\" xmlns=\"urn:d\">",
+            "<PluginCommand moduleName=\"A.dll\" internalID=\"1\" Key=\"69\" p:note=\"y\" />",
+            "</PluginCommands>",
+            "</NotepadPlus>",
+        );
+        let mut file = ShortcutsFile::parse(input.as_bytes()).expect("parses");
+        file.shortcuts.commands.push(CommandKey {
+            command: 41001,
+            nth: 0,
+            key: combo(true, false, false, 78),
+        });
+        let bytes = file.changed_bytes().expect("changed");
+        let text = String::from_utf8(bytes.clone()).expect("UTF-8");
+        assert!(
+            text.contains("<InternalCommands xmlns:i=\"urn:i\">"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<PluginCommands xmlns:p=\"urn:p\" xmlns=\"urn:d\">"),
+            "{text}"
+        );
+        assert!(text.contains("i:note=\"x\""), "{text}");
+        assert!(text.contains("p:note=\"y\""), "{text}");
+        ShortcutsFile::parse(&bytes).expect("the rewrite reads back");
     }
 
     /// SHORT-PARSE-1: a file Tessera will not read is refused whole, so the caller keeps it and
