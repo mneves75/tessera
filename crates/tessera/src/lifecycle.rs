@@ -590,7 +590,9 @@ mod tests {
         let rig = rig(&[("a.txt", b"one\n")], cx).await;
         let buffer = rig.buffer(0, cx);
         append(&buffer, "two\n", cx);
-        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::ReadOnly, cx));
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_capability(Capability::ReadOnly, cx)
+        });
         assert!(!buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
         snap(cx).await;
         let payloads = rig.payloads();
