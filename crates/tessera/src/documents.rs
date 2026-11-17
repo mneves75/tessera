@@ -44,8 +44,10 @@ const DEFAULT_CODE_PAGE: u32 = 1252;
 /// How many of a buffer's latest texts a save may match (plan, "CR-only, lone CR, mixed").
 const SNAPSHOTS: usize = 8;
 
-/// Decoded reads waiting for a buffer to adopt them. Project search reads through `open_sync`
-/// too and never makes a buffer, so the oldest are dropped past this many.
+/// Decoded reads a load may build a buffer from, at most. A read stays until a buffer adopts it
+/// or every load of its path has ended, never dropped while one may still adopt it (Codex review
+/// of e49ba0b, P2); a load's read past this many is refused instead. Project search reads through
+/// `open_sync` too and never makes a buffer, so its reads are not kept.
 const PENDING_READS: usize = 64;
 
 /// ENC-LOAD-1 with Preferences > MISC > Autodetect character encoding on, as Notepad++ ships.
@@ -748,7 +750,21 @@ struct Loading {
 impl Drop for Loading {
     fn drop(&mut self) {
         let mut state = self.documents.lock();
+        let Some(at) = state.loading.iter().position(|(id, _)| *id == self.id) else {
+            return;
+        };
+        let (_, claim) = state.loading.remove(at);
+        // With the other files it remembers (`Documents::open`).
         state.loading.retain(|(id, _)| *id != self.id);
+        // A load's reads may build its buffer until it ends; once no load of the path waits, no
+        // buffer is built from them.
+        if !state
+            .loading
+            .iter()
+            .any(|(_, other)| other.path == claim.path)
+        {
+            state.reads.retain(|read| read.path != claim.path);
+        }
     }
 }
 
@@ -764,8 +780,9 @@ impl Documents {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `open_sync`: every text read decodes (plan, "Read doors").
-    pub fn open(&self, path: &Path, bytes: &[u8], binding: FileBinding) -> Vec<u8> {
+    /// `open_sync`: every text read decodes (plan, "Read doors"). A read a load waits for is
+    /// refused past [`PENDING_READS`] of them, so none is dropped while a buffer may adopt it.
+    pub fn open(&self, path: &Path, bytes: &[u8], binding: FileBinding) -> anyhow::Result<Vec<u8>> {
         let (decoded, mut read) = self.decode(
             path,
             bytes,
@@ -775,6 +792,16 @@ impl Documents {
         );
         let mut state = self.lock();
         read.load = state.loading.iter().any(|(_, claim)| claim.path == path);
+        // No buffer is built from a read no load waits for (a project search's).
+        if !read.load {
+            return Ok(decoded);
+        }
+        if state.reads.len() >= PENDING_READS {
+            anyhow::bail!(
+                "Tessera is opening too many files at once, so “{}” was not opened. Open it again",
+                path.display()
+            );
+        }
         // `open_sync` names only the path, so a read cannot be told from another load's read of
         // the same path. Each load of it keeps every file read there while it loads: claiming a
         // file too many is safe, losing the one a load read is not (ADR 0018, Claims).
@@ -798,11 +825,8 @@ impl Documents {
             }
         }
         state.loading.extend(also);
-        if state.reads.len() >= PENDING_READS {
-            state.reads.pop_front();
-        }
         state.reads.push_back(read);
-        decoded
+        Ok(decoded)
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
@@ -2790,6 +2814,61 @@ mod one_rule_checker;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finding 4 (Codex review of e49ba0b, P2): a read a load may still adopt is never evicted.
+    /// Past the cap a new load's read is refused with a clear error; a search's read is not kept;
+    /// an ended load frees its reads.
+    #[test]
+    fn reads_waiting_for_a_load_are_kept_and_capped() {
+        let documents = Arc::new(Documents::default());
+        let folder = std::env::temp_dir();
+        let path = |i: usize| folder.join(format!("load-{i}.txt"));
+        let loads: Vec<Loading> = (0..=PENDING_READS)
+            .map(|i| documents.loading(&path(i)))
+            .collect();
+        for i in 0..PENDING_READS {
+            documents
+                .open(&path(i), b"text\n", FileBinding::Unknown)
+                .expect("a read under the cap");
+        }
+        let searched = folder.join("searched.txt");
+        documents
+            .open(&searched, b"text\n", FileBinding::Unknown)
+            .expect("a search read");
+        assert_eq!(
+            documents.lock().reads.len(),
+            PENDING_READS,
+            "the search read is not kept"
+        );
+        let refused = documents
+            .open(&path(PENDING_READS), b"text\n", FileBinding::Unknown)
+            .expect_err("a load's read past the cap");
+        assert!(
+            refused.to_string().contains("too many files at once"),
+            "{refused}"
+        );
+        assert!(
+            documents
+                .lock()
+                .reads
+                .iter()
+                .any(|read| read.path == path(0)),
+            "the oldest waiting read is kept"
+        );
+        let mut loads = loads.into_iter();
+        drop(loads.next());
+        assert!(
+            !documents
+                .lock()
+                .reads
+                .iter()
+                .any(|read| read.path == path(0)),
+            "an ended load's read is dropped"
+        );
+        documents
+            .open(&path(PENDING_READS), b"text\n", FileBinding::Unknown)
+            .expect("room once a load ended");
+    }
 
     #[test]
     fn every_code_page_names_its_character_sets_item() {

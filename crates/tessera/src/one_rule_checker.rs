@@ -1512,6 +1512,12 @@ async fn save_as_never_rebinds_after_its_panel(cx: &mut TestAppContext) {
     );
 }
 
+/// Finding 4 (Codex review of e49ba0b, P2): search reads never evict a read a buffer may adopt.
+#[gpui::test]
+async fn eviction_never_binds_an_unread_replacement(cx: &mut TestAppContext) {
+    check(named(&["eviction of a read waiting for its buffer"]), cx);
+}
+
 #[gpui::test]
 #[ignore = "red until r2 lands"]
 async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {

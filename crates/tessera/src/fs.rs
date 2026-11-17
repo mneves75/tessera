@@ -332,7 +332,7 @@ impl TesseraFs {
             // becomes its new document's, and a reload Zed abandons (ADR 0016) leaves the buffer
             // on the file it read before. A path no document claims (an image) is bound now.
             let decoded = match door {
-                ReadDoor::Open => documents.open(&target, &bytes, binding),
+                ReadDoor::Open => documents.open(&target, &bytes, binding)?,
                 ReadDoor::Load => {
                     let (decoded, unclaimed) = documents.reload(&target, bytes, binding);
                     if let Some(binding) = unclaimed {
