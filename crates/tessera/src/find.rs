@@ -51,15 +51,17 @@ impl Selections {
     }
 
     /// [`Query::Selected`]'s text, the main range expanded to the word at its caret when empty;
-    /// "" when there is none or it is over `limit` characters. Whether it expanded.
+    /// "" when there is none or it is over `limit` characters. Whether it expanded to a word.
     fn take_text(&mut self, engine: &Engine, limit: usize) -> (String, bool) {
         let main = self.main();
-        let expanded = main.is_empty();
-        if expanded {
-            self.ranges[self.main] = word_at(engine.view.text(), main.start);
-        }
-        if self.main().is_empty() {
-            return (String::new(), expanded);
+        let mut expanded = false;
+        if main.is_empty() {
+            let word = word_at(engine.view.text(), main.start);
+            if word.is_empty() {
+                return (String::new(), false);
+            }
+            self.ranges[self.main] = word;
+            expanded = true;
         }
         let text = self.text(engine);
         if text.chars().count() > limit {
@@ -450,6 +452,29 @@ pub(crate) mod tests {
         });
         assert_eq!(all, vec![0..3, 7..10]);
         assert_eq!(selection(&editor, cx), 7..10, "the word is the main one");
+    }
+
+    /// A caret with no word beside it does nothing (`NppCommands.cpp:1696`, the empty text
+    /// returns): the selection is not set again, so the view does not scroll to the caret.
+    #[gpui::test]
+    async fn volatile_without_a_word_does_not_scroll(cx: &mut TestAppContext) {
+        let text = "a\n".repeat(400);
+        let (window, _, editor, _folder) = open(text.as_bytes(), cx).await;
+        select(window, &editor, text.len()..text.len(), cx);
+        let scroll =
+            |cx: &mut TestAppContext| editor.update(cx, |editor, cx| editor.scroll_position(cx).y);
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(scroll(cx), 0.);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(scroll(cx), 0., "the view stays where it was");
+        assert_eq!(selection(&editor, cx), text.len()..text.len());
     }
 
     /// A match inside a fold is shown: the lines of both its ends are unfolded first
