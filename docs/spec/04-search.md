@@ -188,7 +188,10 @@ Tessera runs every search on the document's view (M3 plan, "Coordinates") in `fi
 buffer keeps one search document while its text and format are unchanged, because the regex
 wrapper is stateful (`BoostRegExSearch.cxx:296-330`); an edit or a format change rebuilds it.
 A buffer that is not one document, an undecodable one, or one whose text has no view is not
-searched. Test: `find::tests::find_next_selects_in_crlf_document`.
+searched. Test: `find::tests::find_next_selects_in_crlf_document`. A match inside a fold is
+unfolded before it is selected, as step 4's `displaySectionCentered` does (`SCI_ENSUREVISIBLE` on
+both ends' lines, `:259-261`); Zed would otherwise move the selection to the fold's start. Test:
+`find::tests::find_next_unfolds_the_match`.
 
 ## SRCH-REPL-1 — Replace
 

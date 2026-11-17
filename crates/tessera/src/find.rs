@@ -63,7 +63,7 @@ impl Selections {
 }
 
 /// Runs `search` on the view of `editor`'s document with its selections in view offsets,
-/// then selects the view range it returns, centered as `displaySectionCentered` shows a match
+/// then selects the view range it returns, unfolded and centered as `displaySectionCentered` shows a match
 /// (`FindReplaceDlg.cpp:257-296`). None, with nothing done, for an editor that shows no single
 /// document, a document Tessera could not decode, or one with no view (a lone CR in its text).
 pub(crate) fn with_view<R>(
@@ -101,7 +101,7 @@ pub(crate) fn with_view<R>(
     })?;
     if let Some(range) = select {
         editor.update(cx, |editor, cx| {
-            let effects = SelectionEffects::scroll(Autoscroll::center());
+            let effects = SelectionEffects::scroll(Autoscroll::center()).unfold();
             editor.change_selections(effects, window, cx, |selections| {
                 selections
                     .select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)])
@@ -308,6 +308,35 @@ mod tests {
             .expect("window");
         send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
         assert_eq!(selection(&editor, cx), 11..19);
+    }
+
+    /// A match inside a fold is shown: the lines of both its ends are unfolded first
+    /// (`displaySectionCentered`, `FindReplaceDlg.cpp:259-261`, `SCI_ENSUREVISIBLE`).
+    #[gpui::test]
+    async fn find_next_unfolds_the_match(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"foo\nx\ny foo z\nw\nfoo\n", cx).await;
+        let folded = |editor: &Entity<Editor>, cx: &mut TestAppContext| {
+            editor.update(cx, |editor, cx| {
+                !editor.display_text(cx).contains("y foo z")
+            })
+        };
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.fold_ranges(
+                        vec![MultiBufferOffset(5)..MultiBufferOffset(15)],
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        assert!(folded(&editor, cx), "line 2 starts folded");
+        select(window, &editor, 0..3, cx);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 8..11);
+        assert!(!folded(&editor, cx), "the match's line is unfolded");
     }
 
     #[gpui::test]
