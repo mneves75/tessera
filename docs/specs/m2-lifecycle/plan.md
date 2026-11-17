@@ -156,3 +156,23 @@ limits 3 and 4. Each is owed here as a red-first test that forces the interleavi
 - **`a_reload_claims_the_file_it_read`:** A's reload reads J; another program moves J to `q` and puts K at A's path. Until
   adoption, a Save As onto `q` must be refused. Today reloads skip the door lock (`fs.rs`), and the remembered id moves only
   at adoption.
+
+## Ticket 2 results (2026-11-17, after merging `feat/m1-encodings` at 277a0e6)
+
+Run, not read. `feat/m4-formats` and `feat/command-wave` are not merged on this branch.
+
+- **Closed:** `abandoned_reload_keeps_the_old_binding` (991e494), `a_reload_claims_the_file_it_read`
+  (a0b0788) and `two_loads_keep_their_own_reads` (c155681). ADR 0018 limits 3 and 4 record how.
+- **Probes that pass, so the (R) decisions stand:** `unarmed_load_leaves_buffer_untouched` (Silent
+  reload), `acknowledged_time_silences_zeds_conflict` (Zed's conflict state),
+  `remove_item_discards_without_reload` (Close questions), `clone_shares_text_and_undo` and
+  `emptied_pane_is_removed` (Views), `payload_edit_is_dirty_and_undo_keeps_it` (Restore). All are
+  in `seams.rs`, module `m2`.
+- **Not written:** each one needs the code it probes.
+  - `zed_reload_cannot_consume_an_arm` needs ticket 5's arm.
+  - `zed_close_question_shows_notepad_wording` needs ticket 6's prompt builder.
+  - `rename_rebinds_single_file_worktree` needs ticket 10's rename.
+- **Observed:** under `TestAppContext`, neither `FakeFs::insert_file` nor a real rename over the
+  file changed an open buffer's `disk_state` within 4 s. The conflict probe therefore sets the new
+  time through `Buffer::file_updated`, as `BufferStore` does. This fits the Detection decision:
+  Tessera runs its own `stat`.
