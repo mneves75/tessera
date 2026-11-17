@@ -423,3 +423,45 @@ async fn clicks_of_every_kind_close_the_tip(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// A right-click inside the selection closes the tip too: Scintilla cancels it on every right
+/// button down (`RightButtonDownWithModifiers`, `ScintillaBase.cxx:596-599`), but Zed leaves a
+/// selection that holds the click as it is (`mouse_context_menu.rs:193-199`), so no selection
+/// change reports it.
+#[gpui::test]
+async fn a_right_click_in_the_selection_closes_the_tip(cx: &mut TestAppContext) {
+    // Selected from the start to the caret, which is in a call on the second row.
+    let text = "select 1;\nselect convert(a, ";
+    let (_folder, window, workspace, editor) = editing("x.sql", text, cx).await;
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(text.len())])
+                });
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+    assert!(tip(&editor, cx).is_some(), "the tip shows");
+    let bounds = editor
+        .read_with(cx, |editor, _| editor.last_bounds().copied())
+        .expect("the editor is laid out");
+    // Past the end of the first row, which the selection holds whole.
+    let inside = gpui::point(
+        bounds.origin.x + bounds.size.width * 0.6,
+        bounds.origin.y + gpui::px(4.),
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_mouse_down(inside, gpui::MouseButton::Right, gpui::Modifiers::none());
+    visual.simulate_mouse_up(inside, gpui::MouseButton::Right, gpui::Modifiers::none());
+    visual.run_until_parked();
+    let selected = editor.read_with(visual, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let range = editor.selections.newest_anchor().range();
+        range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0
+    });
+    assert_eq!(selected, 0..text.len(), "the selection is kept");
+    assert_eq!(tip(&editor, cx), None, "the right click closed the tip");
+}
