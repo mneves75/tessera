@@ -82,14 +82,19 @@ The model has 96 `<Language>` elements.
   131,076 bytes and never after them. On save it is the whole document
   (`SCI_GETCHARACTERPOINTER` and the document length, `:1583–1584`, passed at `:1718`).
 - LANG-USER-1. A language the user picked from the menu is not replaced by these rules
-  (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). Tessera has no language menu until M5; a
-  language restored from `session.xml` counts as picked.
+  (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). A language restored from `session.xml` counts
+  as picked. Not yet kept in the app (M4 ticket 4): the registry holds no picked-from-menu flag,
+  so no rename rule (`lang_on_rename`, `lang_on_save`) runs yet, and a Save As keeps whatever
+  language the document had.
 
 - LANG-LOAD-1. In the app (`crates/tessera/src/highlight.rs`, M4 ticket 4) a document's language
   is kept in the per-buffer registry (ADR 0017). A file Zed opens takes LANG-EXT-1..3 and
   LANG-NAME-1 from its path, against the shipped `langs.xml` and the styles file in use; a new
   document is Normal Text. A reload keeps the language: `FileManager::reloadBuffer` hands the
   buffer's language to `loadFileData` and never sets it (`Buffer.cpp:1088-1141`, `:1097`).
+  A Language-menu pick (LANG-MENU-1) sets the document's language and repaints it, and sets
+  Zed's language to the mapped built-in grammar, or Plain Text, for brackets, indentation and
+  outline (ADR 0017); "User-Defined" and the UDL items stay disabled until ticket 8.
   Not yet applied: LANG-HEAD-1 at open, since upstream examines the file's raw first block
   (`Buffer.cpp:2239`, `:2278`) and only M1's read door holds those bytes; decoded text would
   differ for UTF-16 files, whose first bytes no prefix matches upstream.

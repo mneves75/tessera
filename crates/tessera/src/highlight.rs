@@ -13,7 +13,7 @@ use editor::{
 };
 use gpui::{
     App, BorrowAppContext as _, Context, EntityId, FontStyle, FontWeight, Global, HighlightStyle,
-    UnderlineStyle, WeakEntity, px,
+    TaskExt as _, UnderlineStyle, WeakEntity, px,
 };
 use language::Buffer;
 use npp_core::{
@@ -21,6 +21,7 @@ use npp_core::{
         langs::{LangType, Langs, LangsFile, lang_from_path},
         stylers::{Stylers, StylersFile},
     },
+    lang_menu::{self, Pick},
     lexer_setup::{self, Call},
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
@@ -267,12 +268,63 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
     .detach();
 }
 
+/// The language a Language-menu command sets (LANG-MENU-1), for the items Tessera performs: every
+/// built-in language. "User-Defined" and the UDL items (LANG-MENU-2) are M4 ticket 8's.
+pub fn menu_language(command: u32) -> Option<LangType> {
+    match lang_menu::pick(command)? {
+        Pick::Lang(LangType::User) | Pick::User(_) => None,
+        Pick::Lang(lang) => Some(lang),
+    }
+}
+
+/// Zed's built-in language for `lang`, kept for brackets, indentation and outline only
+/// (ADR 0017); Plain Text where Zed has no grammar.
+fn zed_language(lang: LangType) -> &'static str {
+    match lang {
+        LangType::Bash => "Shell Script",
+        LangType::C => "C",
+        LangType::Cpp => "C++",
+        LangType::Css => "CSS",
+        LangType::Diff => "Diff",
+        LangType::Golang => "Go",
+        LangType::Javascript => "JavaScript",
+        LangType::Json => "JSON",
+        LangType::Python => "Python",
+        LangType::Rust => "Rust",
+        LangType::Typescript => "TypeScript",
+        LangType::Yaml => "YAML",
+        _ => "Plain Text",
+    }
+}
+
+/// A Language-menu pick on `buffer` (LANG-MENU-1): the document's language, repainted, and Zed's
+/// mapped built-in language.
+pub fn pick(
+    workspace: &workspace::Workspace,
+    buffer: gpui::Entity<Buffer>,
+    lang: LangType,
+    cx: &mut Context<workspace::Workspace>,
+) {
+    if !set_language(&buffer, lang, cx) {
+        return;
+    }
+    let project = workspace.project().clone();
+    let lookup = workspace
+        .app_state()
+        .languages
+        .language_for_name(zed_language(lang));
+    cx.spawn(async move |_, cx| {
+        let language = lookup.await?;
+        project.update(cx, |project, cx| {
+            project.set_language_for_buffer(&buffer, language, cx)
+        });
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
 /// Sets `buffer`'s document language and repaints every editor showing it. False when the buffer
 /// is no document.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Language menu, M4 ticket 4, is the caller")
-)]
 pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App) -> bool {
     let id = buffer.entity_id();
     let Some(highlighter) = cx.try_global::<Highlighter>() else {
@@ -809,6 +861,126 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(documents.language(buffer.entity_id()), Some(lang), "{name}");
         }
+    }
+
+    fn menu(
+        id: npp_core::menu::CommandId,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn command(name: &str) -> npp_core::menu::CommandId {
+        npp_core::menu::commands()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .find(|id| id.name == name)
+            .expect("a menu command")
+    }
+
+    /// LANG-MENU-1: every Language-menu item that names a built-in language is performed and
+    /// sets that language on the active document. "User-Defined" and the UDL items are M4
+    /// ticket 8's.
+    #[gpui::test]
+    async fn every_idm_lang_sets_language(cx: &mut TestAppContext) {
+        let (_folder, path) = file("any.txt", "x\n");
+        let (window, workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        let mut performed = 0;
+        for (_, _, id) in npp_core::menu::commands() {
+            if !id.name.starts_with("IDM_LANG_") {
+                continue;
+            }
+            let lang = match npp_core::lang_menu::pick(id.value) {
+                Some(npp_core::lang_menu::Pick::Lang(lang)) if lang != LangType::User => lang,
+                _ => {
+                    assert_eq!(
+                        crate::menus::coverage(id),
+                        crate::menus::Coverage::Missing,
+                        "{}: no built-in language, not performed yet",
+                        id.name
+                    );
+                    continue;
+                }
+            };
+            assert_ne!(
+                crate::menus::coverage(id),
+                crate::menus::Coverage::Missing,
+                "{}",
+                id.name
+            );
+            // Start from another language, so each command is seen to change it.
+            let other = if lang == LangType::Text {
+                LangType::Cpp
+            } else {
+                LangType::Text
+            };
+            set(&buffer, other, cx);
+            menu(id, window, &workspace, cx);
+            assert_eq!(
+                documents.language(buffer.entity_id()),
+                Some(lang),
+                "{}",
+                id.name
+            );
+            performed += 1;
+        }
+        assert_eq!(performed, 94);
+    }
+
+    /// LANG-MENU-1, LANG-LOAD-1: a language picked from the menu stays through an edit, a save and
+    /// a reload, and keeps colouring the document.
+    #[gpui::test]
+    async fn menu_pick_survives_save(cx: &mut TestAppContext) {
+        let text = "SELECT a FROM t; -- note\n";
+        let (_folder, path) = file("query.txt", text);
+        let (window, workspace, editor) = window_with(path.clone(), cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        assert_eq!(documents.language(buffer.entity_id()), Some(LangType::Text));
+        menu(command("IDM_LANG_SQL"), window, &workspace, cx);
+        assert_eq!(documents.language(buffer.entity_id()), Some(LangType::Sql));
+        assert_eq!(
+            painted(&editor, cx),
+            whole(LangType::Sql, text, 0..text.len())
+        );
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "-- top\n")], None, cx));
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        project
+            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+            .await
+            .expect("saved");
+        cx.run_until_parked();
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Sql),
+            "after save"
+        );
+        let saved = buffer.read_with(cx, |buffer, _| buffer.text());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), saved);
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        cx.run_until_parked();
+        drop(reload);
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Sql),
+            "after reload"
+        );
+        assert_eq!(
+            painted(&editor, cx),
+            whole(LangType::Sql, &saved, 0..saved.len())
+        );
+        assert!(!painted(&editor, cx).is_empty());
     }
 
     /// ADR 0017: Zed's grammars keep structure and add no colour, since no theme has a syntax

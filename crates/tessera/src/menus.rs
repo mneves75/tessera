@@ -197,26 +197,6 @@ pub(crate) fn zed_performs(name: &str) -> bool {
     zed_action(name).is_some()
 }
 
-/// Notepad++ languages that one of Zed's built-in grammars covers, by Zed's language name.
-fn zed_language(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "IDM_LANG_TEXT" => "Plain Text",
-        "IDM_LANG_BASH" => "Shell Script",
-        "IDM_LANG_C" => "C",
-        "IDM_LANG_CPP" => "C++",
-        "IDM_LANG_CSS" => "CSS",
-        "IDM_LANG_DIFF" => "Diff",
-        "IDM_LANG_GOLANG" => "Go",
-        "IDM_LANG_JS" => "JavaScript",
-        "IDM_LANG_JSON" => "JSON",
-        "IDM_LANG_PYTHON" => "Python",
-        "IDM_LANG_RUST" => "Rust",
-        "IDM_LANG_TYPESCRIPT" => "TypeScript",
-        "IDM_LANG_YAML" => "YAML",
-        _ => return None,
-    })
-}
-
 /// The line ending or encoding a Notepad++ format command sets.
 #[derive(Debug, PartialEq)]
 enum Conversion {
@@ -271,7 +251,7 @@ pub fn coverage(id: CommandId) -> Coverage {
 fn tessera_handles(id: CommandId) -> bool {
     crate::commands::handles(id.name)
         || id.name == "IDM_FILE_OPEN"
-        || zed_language(id.name).is_some()
+        || crate::highlight::menu_language(id.value).is_some()
         || conversion(id.name, id.value).is_some()
 }
 
@@ -435,18 +415,8 @@ pub(crate) fn run(
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    if let Some(name) = zed_language(id.name) {
-        let languages = workspace.app_state().languages.clone();
-        let project = workspace.project().clone();
-        let lookup = languages.language_for_name(name);
-        cx.spawn(async move |_, cx| {
-            let language = lookup.await?;
-            project.update(cx, |project, cx| {
-                project.set_language_for_buffer(&buffer, language, cx)
-            });
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+    if let Some(lang) = crate::highlight::menu_language(id.value) {
+        crate::highlight::pick(workspace, buffer, lang, cx);
         return;
     }
     let Some(conversion) = conversion(id.name, id.value) else {
