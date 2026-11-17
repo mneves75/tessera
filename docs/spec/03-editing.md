@@ -440,7 +440,10 @@ and `sql.xml`.
     `FunctionCallTip.cpp:108-125`). Closing it puts the overload back to the first (`:127-135`).
   - It closes on Escape and on any key bound to an action other than the sideways arrows and
     Backspace (`ScintillaBase.cxx:186-201`), on a caret that leaves its row or goes before where
-    it opened, and when the caret is no longer in a call.
+    it opened, and when the caret is no longer in a call. A language change closes it and
+    forgets the loaded function, also for a language with no file, so Previous and Next have
+    nothing left to cycle (`setLanguageXML`, `FunctionCallTip.cpp:77-87`, from
+    `AutoCompletion.cpp:1180-1186`; `a_language_change_closes_the_tip`).
   - Tessera deviations. Zed's menu selects its first row and cannot select another, so the
     keyword list starts at the first keyword the word starts, which Scintilla selects
     (`AutoComplete.cxx:189-245`); with none, there is no list (`autoHide`). The rows above it

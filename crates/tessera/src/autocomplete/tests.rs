@@ -277,3 +277,19 @@ async fn typing_shows_tips_and_lists(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(shown(cx), None, "a move up closes it");
 }
+
+/// A language change closes the call tip and forgets the loaded function
+/// (`setLanguageXML`, `FunctionCallTip.cpp:77-87`, called from `AutoCompletion.cpp:1180-1186`
+/// even for a language with no file): after Language > Normal Text, Next cycles nothing.
+#[gpui::test]
+async fn a_language_change_closes_the_tip(cx: &mut TestAppContext) {
+    let (_folder, window, workspace, editor) = editing("x.sql", "select convert(x, ", cx).await;
+    menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+    assert!(tip(&editor, cx).is_some(), "the tip shows");
+    menu(command("IDM_LANG_TEXT"), window, &workspace, cx);
+    assert_eq!(tip(&editor, cx), None, "the tip is closed");
+    menu(command("IDM_EDIT_FUNCCALLTIP_NEXT"), window, &workspace, cx);
+    assert_eq!(tip(&editor, cx), None, "Next has no tip to cycle");
+    let loaded = cx.update(|cx| state(editor.entity_id(), cx).borrow().loaded.clone());
+    assert_eq!(loaded, None, "the loaded function is forgotten");
+}

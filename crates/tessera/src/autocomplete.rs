@@ -267,6 +267,7 @@ pub fn init(cx: &mut App) {
         .detach();
     })
     .detach();
+    crate::highlight::on_language_change(cx, language_changed);
     cx.observe_keystrokes(|event, window, cx| {
         // Escape is Scintilla's SCI_CANCEL; Zed reports no action when the editor had nothing
         // of its own to cancel.
@@ -296,6 +297,45 @@ pub fn init(cx: &mut App) {
         close_focused(window, cx);
     })
     .detach();
+}
+
+/// `setLanguageXML` (`FunctionCallTip.cpp:77-87`, from `AutoCompletion.cpp:1180-1186` also for a
+/// language with no file): each editor whose document's file is no longer the one its function
+/// was loaded from closes its tip and forgets the function.
+fn language_changed(cx: &mut App) {
+    let editors: Vec<gpui::Entity<Editor>> = cx
+        .try_global::<States>()
+        .map(|states| {
+            states
+                .0
+                .values()
+                .filter_map(|state| {
+                    let state = state.borrow();
+                    state.api.as_ref()?;
+                    state.editor.as_ref()?.upgrade()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for editor in editors {
+        editor.update(cx, |editor, cx| {
+            let Some(buffer) = singleton(editor, cx) else {
+                return;
+            };
+            let (_, api) = buffer_api(buffer.entity_id(), cx);
+            let state = state(cx.entity_id(), cx);
+            let same = matches!(
+                (&state.borrow().api, &api),
+                (Some(old), Some(new)) if Arc::ptr_eq(old, new)
+            );
+            if !same {
+                close(editor, cx);
+                let mut state = state.borrow_mut();
+                state.api = None;
+                state.loaded = None;
+            }
+        });
+    }
 }
 
 /// Closes the call tip of the focused editor of `window`, if it shows one.

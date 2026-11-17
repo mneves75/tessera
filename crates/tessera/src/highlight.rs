@@ -475,6 +475,15 @@ fn zed_grammar(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+/// Calls `f` after every document language change, once its effects have flushed.
+pub(crate) fn on_language_change(cx: &mut App, mut f: impl FnMut(&mut App) + 'static) {
+    let Some(highlighter) = cx.try_global::<Highlighter>() else {
+        return;
+    };
+    let changes = highlighter.changes.clone();
+    cx.observe(&changes, move |_, cx| f(cx)).detach();
+}
+
 /// Sets `buffer`'s document language and repaints every editor showing it. False when the buffer
 /// is no document.
 pub fn set_language(
