@@ -29,28 +29,40 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// One call through a door that carries document bytes.
 #[derive(Clone, Debug, PartialEq)]
-struct Call {
-    door: &'static str,
-    path: PathBuf,
-    bytes: Vec<u8>,
+pub(crate) struct Call {
+    pub(crate) door: &'static str,
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Tessera's file system (`TesseraFs` over `RealFs`) with every document door recorded.
-struct Recorder {
-    inner: Arc<dyn Fs>,
-    calls: Mutex<Vec<Call>>,
+pub(crate) struct Recorder {
+    pub(crate) inner: Arc<dyn Fs>,
+    pub(crate) calls: Mutex<Vec<Call>>,
+    /// Each save or write that returned: its call's index, and the file's bytes read right after
+    /// it succeeded (None when it was refused).
+    pub(crate) landed: Mutex<Vec<(usize, Option<Vec<u8>>)>>,
 }
 
 impl Recorder {
-    fn record(&self, door: &'static str, path: &Path, bytes: &[u8]) {
-        self.calls.lock().expect("calls").push(Call {
+    fn record(&self, door: &'static str, path: &Path, bytes: &[u8]) -> usize {
+        let mut calls = self.calls.lock().expect("calls");
+        calls.push(Call {
             door,
             path: path.to_path_buf(),
             bytes: bytes.to_vec(),
         });
+        calls.len() - 1
     }
 
-    fn calls(&self) -> Vec<Call> {
+    fn landed(&self, index: usize, path: &Path, result: &Result<()>) {
+        let disk = result
+            .is_ok()
+            .then(|| std::fs::read(path).unwrap_or_default());
+        self.landed.lock().expect("landed").push((index, disk));
+    }
+
+    pub(crate) fn calls(&self) -> Vec<Call> {
         self.calls.lock().expect("calls").clone()
     }
 }
@@ -62,15 +74,21 @@ impl Fs for Recorder {
         for chunk in text::chunks_with_line_ending(text, line_ending) {
             bytes.extend_from_slice(chunk.as_bytes());
         }
-        self.record("save", path, &bytes);
-        self.inner.save(path, text, line_ending).await
+        let index = self.record("save", path, &bytes);
+        let result = self.inner.save(path, text, line_ending).await;
+        self.landed(index, path, &result);
+        result
     }
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
-        self.record("write", path, content);
-        self.inner.write(path, content).await
+        let index = self.record("write", path, content);
+        let result = self.inner.write(path, content).await;
+        self.landed(index, path, &result);
+        result
     }
     async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
-        let bytes = self.inner.load_bytes(path).await?;
+        // Through the inner open door, which `TesseraFs` decodes at (the interleaving test).
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut self.inner.open_sync(path).await?, &mut bytes)?;
         self.record("open_sync", path, &bytes);
         Ok(Box::new(Cursor::new(bytes)))
     }
@@ -215,15 +233,17 @@ impl Fs for Recorder {
 /// Tessera's app state (isolated Zed folders, Tessera's settings) on a recorded file system,
 /// with Zed's built-in path prompts (`use_system_path_prompts` off), as the plan's Save As needs.
 ///
-/// The recorder wraps a plain `RealFs`, not `TesseraFs`: these probes watch Zed's own seams, and
-/// since ticket 5 `TesseraFs` decodes at `open_sync` and refuses unclaimed BOM-tagged writes,
-/// which would hide what Zed does with raw bytes.
+/// The recorder wraps a plain `RealFs`, not `TesseraFs`, and Tessera's document writer is unset:
+/// these probes watch Zed's own seams, and `TesseraFs` decodes at `open_sync` and writes documents
+/// itself (ADR 0018), which would hide what Zed does with raw bytes.
 fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
     let real = crate::tests::real_app_state(cx);
+    cx.update(|cx| cx.remove_global::<project::buffer_store::BufferWriter>());
     let raw: Arc<dyn Fs> = cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
     let recorder = Arc::new(Recorder {
         inner: raw,
         calls: Mutex::default(),
+        landed: Mutex::default(),
     });
     let app_state = Arc::new(AppState {
         fs: recorder.clone(),
@@ -316,39 +336,39 @@ fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) 
 }
 
 /// Plan, "Detection bypass, NUL, binary": bytes that start with a UTF-8 BOM skip Zed's binary and
-/// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`),
-/// and the buffer keeps `has_bom`, so its save arrives BOM-tagged at `Fs::write`, not `Fs::save`.
+/// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`).
+/// Saves no longer pass `Fs` (ADR 0018), so the BOM matters only on the way in.
 #[gpui::test]
-async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
+async fn bom_prefixed_text_bypasses_detection(cx: &mut TestAppContext) {
     let (app_state, recorder) = recorded_app_state(cx);
     let (_folder, dir) = canonical_folder();
     // A PNG signature as UTF-8 (U+0089 "PNG" CR LF SUB LF) first, then NUL, ESC and a non-ASCII
     // letter that a chardetng re-decode would change.
     let text = "\u{89}PNG\r\n\x1a\ncaf\u{e9}\0\x1b[0m\nend";
-    let tagged = [BOM, text.as_bytes()].concat();
+    let prefixed = [BOM, text.as_bytes()].concat();
 
-    // Control: the same bytes untagged are refused as binary, so the fixture trips the gate the tag
-    // bypasses. (With the PNG signature mid-text instead, Zed misread them as UTF-16LE.)
-    let untagged = dir.join("untagged.txt");
-    std::fs::write(&untagged, text).expect("write");
+    // Control: the same bytes without the BOM are refused as binary, so the fixture trips the gate
+    // the BOM bypasses. (With the PNG signature mid-text instead, Zed misread them as UTF-16LE.)
+    let bare = dir.join("bare.txt");
+    std::fs::write(&bare, text).expect("write");
     let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
     let project =
         workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
     let refused = project
-        .update(cx, |project, cx| project.open_local_buffer(&untagged, cx))
+        .update(cx, |project, cx| project.open_local_buffer(&bare, cx))
         .await
-        .expect_err("untagged bytes are refused");
+        .expect_err("bytes without the BOM are refused");
     assert!(
         format!("{refused:#}").contains("Binary files are not supported"),
         "{refused:#}"
     );
 
-    let path = dir.join("tagged.txt");
-    std::fs::write(&path, &tagged).expect("write");
+    let path = dir.join("prefixed.txt");
+    std::fs::write(&path, &prefixed).expect("write");
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(&path, cx))
         .await
-        .expect("tagged bytes open as text");
+        .expect("BOM-prefixed bytes open as text");
     buffer.read_with(cx, |buffer, _| {
         assert_eq!(buffer.text(), "\u{89}PNG\n\x1a\ncaf\u{e9}\0\x1b[0m\nend");
         assert_eq!(buffer.line_ending(), LineEnding::Windows);
@@ -359,11 +379,11 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
         recorder
             .calls()
             .iter()
-            .any(|call| call.door == "open_sync" && call.path == path && call.bytes == tagged),
+            .any(|call| call.door == "open_sync" && call.path == path && call.bytes == prefixed),
         "the open read through open_sync"
     );
 
-    // Reload: other tagged bytes on disk come in through `load_bytes`, undetected.
+    // Reload: other BOM-prefixed bytes on disk come in through `load_bytes`, undetected.
     let reloaded = "second\n\0\x1b\u{89}PNG\u{e9}";
     std::fs::write(&path, [BOM, reloaded.as_bytes()].concat()).expect("rewrite");
     let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
@@ -382,30 +402,6 @@ async fn bom_tagged_text_bypasses_detection(cx: &mut TestAppContext) {
             .any(|call| call.door == "load_bytes" && call.path == path),
         "the reload read through load_bytes"
     );
-
-    // Save: the buffer's text, BOM-tagged, at `Fs::write`; no untagged `Fs::save`.
-    buffer.update(cx, |buffer, cx| {
-        buffer.edit([(buffer.len()..buffer.len(), "!")], None, cx);
-    });
-    project
-        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-        .await
-        .expect("saved");
-    let saves: Vec<_> = recorder
-        .calls()
-        .into_iter()
-        .filter(|call| call.path == path && matches!(call.door, "save" | "write"))
-        .collect();
-    let expected = [BOM, b"second\n\0\x1b\xC2\x89PNG\xC3\xA9!"].concat();
-    assert_eq!(
-        saves,
-        [Call {
-            door: "write",
-            path: path.clone(),
-            bytes: expected.clone(),
-        }]
-    );
-    assert_eq!(std::fs::read(&path).expect("read back"), expected);
 }
 
 /// Plan, "Conversions dirty": dirty is structural, so replacing one non-break character with
@@ -498,7 +494,7 @@ struct Asked {
 /// symlinked path, not its target: a claim must be keyed by the path the callback returned.
 #[gpui::test]
 async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
-    let (app_state, recorder) = recorded_app_state(cx);
+    let (app_state, _) = recorded_app_state(cx);
     let (_folder, dir) = canonical_folder();
     std::fs::create_dir(dir.join("real")).expect("folder");
     std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).expect("symlink");
@@ -610,27 +606,15 @@ async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
             .abs_path(cx)
     });
     // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both with the path
-    // the callback returned. Tessera tags an untitled buffer (`has_bom`, `documents.rs`), so both
-    // reach `Fs::write` BOM-tagged, as an opened document's saves do; this plain `RealFs` writes the
-    // tag as it is.
-    let written: Vec<_> = recorder
-        .calls()
-        .into_iter()
-        .filter(|call| matches!(call.door, "save" | "write"))
-        .collect();
-    let once = Call {
-        door: "write",
-        path: chosen.clone(),
-        bytes: b"\xEF\xBB\xBFsaved text".to_vec(),
-    };
-    assert_eq!(written, [once.clone(), once]);
+    // the callback returned. Saves no longer pass `Fs` (ADR 0018); this raw app state has no
+    // Tessera writer, so upstream's `write_file` writes them.
     assert_eq!(
         file_path, chosen,
         "the buffer's file keeps the symlinked path"
     );
     assert_eq!(
         std::fs::read(dir.join("real").join("saved.txt")).expect("on disk"),
-        b"\xEF\xBB\xBFsaved text"
+        b"saved text"
     );
 }
 
@@ -707,17 +691,13 @@ async fn set_title_names_the_tab(cx: &mut TestAppContext) {
 
 /// Ticket 5 follow-up A: an edit typed while a reload's read is in flight, the buffer clean.
 ///
-/// FINDING (Zed, not Tessera): `Buffer::reload_impl` (`language/src/buffer.rs:1685-1774`) takes
-/// the bytes, then diffs the buffer's *current* text against them and applies the diff whenever no
-/// edit landed during the diff itself (`1740`); nothing compares with the version the reload
-/// started from (`prev_version`, `1691`, is used only when the diff is skipped, `1767`). `did_reload`
-/// (`1777-1790`) then makes that the saved version. `LocalBufferStore::reload_buffers`
-/// (`project/src/buffer_store.rs:812-830`), which `BufferEvent::ReloadNeeded` reaches
-/// (`project/src/project.rs:4130-4134`), adds no check. So the typed text is replaced by the disk's
-/// and the buffer reads clean; only undo brings it back. The same happens on plain `RealFs` and on
-/// `TesseraFs`, so Tessera neither causes nor prevents it. When this probe fails, Zed has fixed it.
+/// Upstream Zed v1.28.1's `Buffer::reload_impl` diffed the buffer's *current* text against the
+/// bytes and applied it whenever no edit landed during the diff itself, so the typed text was
+/// replaced and the buffer read clean. Tessera's vendored `language` (ADR 0016) adopts the file
+/// only if nothing was typed since the reload began: the typed text stays, unsaved, on plain
+/// `RealFs` and on `TesseraFs` alike.
 #[gpui::test]
-async fn reload_in_flight_replaces_typed_edit(cx: &mut TestAppContext) {
+async fn reload_in_flight_keeps_typed_edit(cx: &mut TestAppContext) {
     let (recorded, _) = recorded_app_state(cx);
     let tessera = crate::tests::real_app_state(cx);
     let (window, _) = window_with_editors(Vec::new(), 1, recorded, cx).await;
@@ -745,17 +725,16 @@ async fn reload_in_flight_replaces_typed_edit(cx: &mut TestAppContext) {
         // returns.
         let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
         buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "typed ")], None, cx));
-        run_until(cx, |cx| {
-            buffer.read_with(cx, |buffer, _| buffer.text().starts_with("disk two"))
-        });
-        drop(reload);
+        let abandoned = reload.await;
+        cx.run_until_parked();
+        assert!(abandoned.is_err(), "{name}: the reload is abandoned");
         buffer.read_with(cx, |buffer, _| {
             assert_eq!(
                 buffer.text(),
-                "disk two\n",
-                "{name}: the typed text is gone"
+                "typed disk one\n",
+                "{name}: the typed text stays"
             );
-            assert!(!buffer.is_dirty(), "{name}: and the buffer reads clean");
+            assert!(buffer.is_dirty(), "{name}: unsaved");
         });
     }
 }
@@ -793,4 +772,167 @@ fn forgetting_every_transaction_empties_undo(cx: &mut TestAppContext) {
         assert_eq!(buffer.text(), "xaybc\n");
         assert!(buffer.is_dirty(), "the forgotten marker stays applied");
     });
+}
+
+/// A new window's project on `app_state`'s file system, with `folder` as a folder worktree.
+async fn project_on(
+    folder: &Path,
+    app_state: Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> Entity<project::Project> {
+    let before = cx.update(|cx| cx.windows());
+    cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+        .await
+        .expect("window");
+    let window = cx
+        .update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find(|window| !before.contains(window))?
+                .downcast::<MultiWorkspace>()
+        })
+        .expect("a new workspace window");
+    let project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(folder, true, cx)
+        })
+        .await
+        .expect("a folder worktree");
+    cx.run_until_parked();
+    project
+}
+
+/// What a save leaves: the file Zed gave the buffer and the buffer's own state, with absolute
+/// paths made relative to `root`.
+fn after_save(buffer: &Entity<Buffer>, root: &Path, cx: &mut TestAppContext) -> String {
+    buffer.read_with(cx, |buffer, cx| {
+        let file = buffer.file().expect("a file");
+        let local = file.as_local().expect("a local file");
+        let abs = local.abs_path(cx);
+        let disk = match file.disk_state() {
+            language::DiskState::Present { size, .. } => format!("present {size}"),
+            other => format!("{other:?}"),
+        };
+        format!(
+            "{} rel {:?} disk {disk} entry {} private {} local {} dirty {} conflict {} saved {}",
+            abs.strip_prefix(root).unwrap_or(&abs).display(),
+            file.path().as_unix_str(),
+            project::File::from_dyn(Some(file))
+                .and_then(|file| file.project_entry_id())
+                .is_some(),
+            file.is_private(),
+            file.is_local(),
+            buffer.is_dirty(),
+            buffer.has_conflict(),
+            *buffer.saved_version() == buffer.version(),
+        )
+    })
+}
+
+/// ADR 0018: Tessera's writer ends a save as `Worktree::write_file` does (`worktree.rs:1885-1917`).
+/// The same edits are saved once through the writer on `TesseraFs` and once through upstream on a
+/// plain `RealFs`, in a folder worktree, for a path the worktree excludes (`.DS_Store`, which
+/// `refresh_entry` leaves without an entry), in a single-file worktree, as a Save As, and as a Save
+/// As into folders that do not exist yet; the file each gives the buffer, the buffer's state and
+/// the bytes match.
+#[gpui::test]
+async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
+    use project::buffer_store::BufferWriter;
+    let real = crate::tests::real_app_state(cx);
+    let raw_fs: Arc<dyn Fs> =
+        cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
+    let raw = Arc::new(AppState {
+        fs: raw_fs,
+        languages: real.languages.clone(),
+        client: real.client.clone(),
+        user_store: real.user_store.clone(),
+        workspace_store: real.workspace_store.clone(),
+        build_window_options: real.build_window_options,
+        node_runtime: real.node_runtime.clone(),
+        session: real.session.clone(),
+    });
+    let (_hooked_folder, hooked_root) = canonical_folder();
+    let (_raw_folder, raw_root) = canonical_folder();
+    for root in [&hooked_root, &raw_root] {
+        std::fs::create_dir(root.join("tree")).expect("folder");
+        std::fs::write(root.join("tree/a.txt"), "a\n").expect("write");
+        std::fs::write(root.join("tree/.DS_Store"), "d\n").expect("write");
+        std::fs::write(root.join("single.txt"), "s\n").expect("write");
+    }
+    let hooked = project_on(&hooked_root.join("tree"), real, cx).await;
+    let raw_project = project_on(&raw_root.join("tree"), raw, cx).await;
+    let save = async |project: &Entity<project::Project>,
+                      root: &Path,
+                      name: &str,
+                      save_as: Option<&str>,
+                      hook: bool,
+                      cx: &mut TestAppContext| {
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(root.join(name), cx)
+            })
+            .await
+            .expect("opened");
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        let writer = (!hook).then(|| cx.update(|cx| cx.remove_global::<BufferWriter>()));
+        let saved = match save_as {
+            None => {
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                    .await
+            }
+            Some(target) => {
+                let worktree_id = buffer
+                    .read_with(cx, |buffer, cx| {
+                        buffer.file().map(|file| file.worktree_id(cx))
+                    })
+                    .expect("a worktree");
+                let path = util::rel_path::RelPath::from_unix_str(target)
+                    .expect("relative")
+                    .into();
+                project
+                    .update(cx, |project, cx| {
+                        project.save_buffer_as(
+                            buffer.clone(),
+                            project::ProjectPath { worktree_id, path },
+                            cx,
+                        )
+                    })
+                    .await
+            }
+        };
+        if let Some(writer) = writer {
+            cx.update(|cx| cx.set_global(writer));
+        }
+        saved.expect("saved");
+        cx.run_until_parked();
+        let written = save_as.map_or_else(
+            || root.join(name),
+            |target| root.join(name).parent().expect("a folder").join(target),
+        );
+        (
+            after_save(&buffer, root, cx),
+            std::fs::read(written).expect("read back"),
+        )
+    };
+    for (name, save_as) in [
+        ("tree/a.txt", None),
+        ("tree/.DS_Store", None),
+        ("single.txt", None),
+        ("tree/a.txt", Some("b.txt")),
+        // A Save As into a folder that does not exist yet: upstream creates it (`fs.rs:1027`).
+        ("tree/b.txt", Some("new/deeper/c.txt")),
+    ] {
+        let ours = save(&hooked, &hooked_root, name, save_as, true, cx).await;
+        let upstream = save(&raw_project, &raw_root, name, save_as, false, cx).await;
+        assert_eq!(ours, upstream, "{name} saved as {save_as:?}");
+    }
+    let excluded = save(&hooked, &hooked_root, "tree/.DS_Store", None, true, cx).await;
+    assert!(
+        excluded.0.contains("entry false"),
+        "the excluded path has no entry: {}",
+        excluded.0
+    );
 }

@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
             cx.background_executor().clone(),
         ));
         documents::init(tessera_fs.documents(), cx);
+        tessera_fs.install(cx);
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
 
@@ -396,7 +397,7 @@ mod tests {
     /// Points Zed's folders at one temporary folder for this test process, before anything reads
     /// them: Zed creates its telemetry log as it starts, and the user's own Zed folders are never
     /// written (spec R1). Every test that starts Zed code calls this first.
-    fn isolate_zed_folders() {
+    pub(crate) fn isolate_zed_folders() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let folder = tempfile::tempdir().expect("temporary folder").keep();
@@ -663,6 +664,7 @@ mod tests {
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
             crate::documents::init(tessera_fs.documents(), cx);
+            tessera_fs.install(cx);
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
                 fs,
