@@ -67,6 +67,9 @@ pub(crate) struct FindDialog {
     pub(crate) text: String,
     /// Find what's history, newest first (SRCH-HIST-1).
     pub(crate) history: Vec<String>,
+    /// Replace with, as the field shows it: kept when the window closes, which only hides
+    /// Notepad++'s dialog (`:2087-2090`).
+    pub(crate) replacement: String,
     /// Replace with's history, newest first (SRCH-HIST-1).
     pub(crate) replace_history: Vec<String>,
     /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
@@ -93,6 +96,7 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         dialog: Dialog::new(History::default(), false),
         text: String::new(),
         history: Vec::new(),
+        replacement: String::new(),
         replace_history: Vec::new(),
         status: None,
         owner: None,
@@ -395,13 +399,24 @@ pub(crate) struct FindWindow {
 impl FindWindow {
     fn new(state: Entity<FindDialog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find_what = cx.new(|cx| Editor::single_line(window, cx));
-        let replace_with = cx.new(|cx| Editor::single_line(window, cx));
+        let replacement = state.read(cx).replacement.clone();
+        let replace_with = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            field.set_text(replacement, window, cx);
+            field
+        });
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe(&find_what, |this, field, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
                     let text = field.read(cx).text(cx);
                     this.state.update(cx, |state, _| state.text = text);
+                }
+            }),
+            cx.subscribe(&replace_with, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.replacement = text);
                 }
             }),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -1264,6 +1279,25 @@ mod tests {
             .expect("canonical")
             .join("a.txt");
         assert_eq!(std::fs::read(path).expect("read"), b"a\r\nb\nc\r\n");
+    }
+
+    /// Closing the window only hides Notepad++'s dialog (`IDCANCEL`, `display(false)`,
+    /// `:2087-2090`), so Replace with keeps what was typed: a reopened window shows it, and the
+    /// next Replace All writes it instead of deleting the matches.
+    #[gpui::test]
+    async fn replace_with_survives_close(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"foo x foo\n", cx).await;
+        open_replace(window, cx);
+        type_query("foo", cx);
+        type_replacement("bar", cx);
+        in_find_window(super::Close, cx);
+        open_replace(window, cx);
+        let field = find_window(cx)
+            .read_with(cx, |find, cx| find.replace_with.read(cx).text(cx))
+            .expect("window");
+        assert_eq!(field, "bar", "the reopened window shows Replace with");
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(text_of(&editor, cx), "bar x bar\n");
     }
 
     /// A read-only document is refused before anything is searched (`:2549-2554`): the status
