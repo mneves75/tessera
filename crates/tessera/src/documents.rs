@@ -148,6 +148,8 @@ enum Approved {
 pub(crate) struct Unmade {
     ancestor: PathBuf,
     folder: NodeIdentity,
+    /// The folders to make under it, as the panel's path names them.
+    missing: PathBuf,
 }
 
 impl Unmade {
@@ -161,6 +163,7 @@ impl Unmade {
                     return Some(Unmade {
                         ancestor: at.to_path_buf(),
                         folder: NodeIdentity::of_metadata(&found),
+                        missing: parent.strip_prefix(at).ok()?.to_path_buf(),
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => at = at.parent()?,
@@ -175,23 +178,19 @@ impl Unmade {
             .is_ok_and(|found| found.is_dir() && NodeIdentity::of_metadata(&found) == self.folder)
     }
 
-    /// Makes every folder between the one above and `path`, each one new, and binds `path` to no
-    /// file in the last of them. Anything already at one of their names, a link included, refuses
-    /// the write: no folder Tessera did not make here is written into. Call it under the door's
-    /// lock.
+    /// Makes every missing folder under the one above, each one new, and binds `path` to no file
+    /// in the last of them; the writer then refuses `path` unless its folder is that one, however
+    /// Zed spells it. Anything already at one of their names, a link included, refuses the write:
+    /// no folder Tessera did not make here is written into. Call it under the door's lock.
     pub(crate) fn make(&self, path: &Path) -> Result<FileBinding, SaveError> {
         let changed = || SaveError::FileChangedOnDisk {
             path: path.to_path_buf(),
         };
-        let rest = path
-            .parent()
-            .and_then(|parent| parent.strip_prefix(&self.ancestor).ok())
-            .ok_or_else(changed)?;
         if !self.holds() {
             return Err(changed());
         }
         let mut at = self.ancestor.clone();
-        for name in rest.components() {
+        for name in self.missing.components() {
             at.push(name);
             std::fs::create_dir(&at).map_err(|error| match error.kind() {
                 std::io::ErrorKind::AlreadyExists => changed(),
@@ -2814,6 +2813,48 @@ mod one_rule_checker;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finding 3 (Codex review of e49ba0b, P2): a Save As into folders not made yet makes them
+    /// under the folder the panel saw, however Zed spells the path, and refuses a name someone
+    /// else took, a link included.
+    #[test]
+    fn unmade_folders_are_made_new_under_the_approved_folder() {
+        let folder = tempfile::tempdir().expect("folder");
+        let real = folder.path().canonicalize().expect("canonical");
+        // Another spelling of the folder: a link to it.
+        let spelled = real.join("alias");
+        std::os::unix::fs::symlink(&real, &spelled).expect("an alias");
+        let unmade = Unmade::of(&spelled.join("new/deeper/q.txt")).expect("folders to make");
+        let made = unmade
+            .make(&real.join("new/deeper/q.txt"))
+            .expect("made under the approved folder");
+        let FileBinding::Absent {
+            folder: Some(identity),
+            ..
+        } = made
+        else {
+            panic!("bound to no file in a folder: {made:?}");
+        };
+        let deeper = std::fs::metadata(real.join("new/deeper")).expect("made");
+        assert_eq!(identity, NodeIdentity::of_metadata(&deeper));
+        assert!(matches!(
+            unmade.make(&real.join("new/deeper/q.txt")),
+            Err(SaveError::FileChangedOnDisk { .. })
+        ));
+        let linked = Unmade::of(&real.join("link/q.txt")).expect("a folder to make");
+        std::fs::create_dir(real.join("other")).expect("other");
+        std::os::unix::fs::symlink("other", real.join("link")).expect("a link");
+        assert!(matches!(
+            linked.make(&real.join("link/q.txt")),
+            Err(SaveError::FileChangedOnDisk { .. })
+        ));
+        assert_eq!(
+            std::fs::read_dir(real.join("other"))
+                .expect("other")
+                .count(),
+            0
+        );
+    }
 
     /// Finding 4 (Codex review of e49ba0b, P2): a read a load may still adopt is never evicted.
     /// Past the cap a new load's read is refused with a clear error; a search's read is not kept;
