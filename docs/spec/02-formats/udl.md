@@ -17,14 +17,17 @@ highlights with them (`setUserLexer`, LexUser) in `tessera::highlight`.
 
 - UDL-LOC-1. Tessera reads `userDefineLang.xml`, then each `*.xml` of `userDefineLangs/` sorted
   by name (Explorer's order), from its settings folder, at most 30 languages in all
-  (`NB_MAX_USER_LANG`). A file that is not a UDL file, not a regular file, or over 16 MiB
-  (counted while reading, `themes::read_limited`, which opens without waiting and judges the
-  handle, so a FIFO is never waited on) is logged and skipped.
+  (`NB_MAX_USER_LANG`). Every file is read through the settings door (`03-editing.md`, "The
+  settings door"), which opens without waiting and judges the handle, so a FIFO is never waited
+  on. A file that is not a UDL file is logged and skipped. One the door refuses is skipped and
+  named in the first window's notice (`udl_reads_are_bounded`): a link, a file that is not
+  regular, or one over 16 MiB (counted while reading).
   `md_coloured_by_udl`, `udl_extension_wins` and `udl_items_set_their_language` are the app's
   tests.
 - UDL-LOC-2. When `userDefineLangs/` does not exist it is made with the two shipped Markdown
   UDLs in it, as Notepad++'s installer puts them in the user folder; a file the user deletes
-  later stays deleted.
+  later stays deleted. They are seeded only into a folder start-up made, and only where no
+  entry is, by the settings door's seed (`seeding_needs_a_folder_it_made`).
 - UDL-LOC-3. Language > User Defined Language > Open User Defined Language folder...
   (`IDM_LANG_OPENUDLDIR`, `NppCommands.cpp:4024–4029`) opens that folder in the Finder, as
   `ShellExecute(L"open")` opens it in Explorer.

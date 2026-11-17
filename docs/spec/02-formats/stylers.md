@@ -276,18 +276,19 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   app bundle is read-only, replacing a file of the same name, and first refuses a file
   `StylersFile::parse` rejects (blank, malformed, or over 64 MB), naming each refused file in a warning (`themes::import`, `themes::import_command`).
   A file that is already the one it would replace (picked from the user `themes` folder, by any
-  spelling or hard link) is left untouched, not rewritten: it keeps its inode.
-  Every styles file Tessera reads (`stylers.xml`, a theme, an import) must be a regular file,
-  opened without waiting (`O_NONBLOCK`) and checked on that handle, then read from it to at most
-  the limit (`themes::read_limited`, which the UDL reader shares), so a link to `/dev/zero` or a
-  FIFO, there at the start or swapped in before the open, is refused at once, never read to its
-  end or waited on (`a_fifo_swapped_in_before_the_open_is_refused_at_once`).
-  The bytes are written atomically through `safe_save`, never through a link: a target that is
-  a link, or a linked `themes` folder, is refused (`Refusal::Outside` when it leads out of the
-  user `themes` folder), so an import never writes a file elsewhere. The target is bound first
-  with nothing followed (`FileBinding::unfollowed`, the safe_save addition in
-  `03-editing.md`), so a link swapped in before the bytes land fails the write too
-  (`a_link_swapped_in_after_the_check_is_not_written_through`).
+  spelling) is left untouched, not rewritten: it keeps its inode. The door judges this on the
+  entry, not followed (`Root::holds`).
+  Every styles file Tessera reads in its settings folder (`stylers.xml`, a theme) goes through
+  the settings door (`03-editing.md`, "The settings door"). It must be a regular file with one
+  name, opened without waiting (`O_NONBLOCK`) and never through a link, checked on that handle,
+  and read from it to at most the limit. A link to `/dev/zero` or a FIFO is refused at once,
+  never read to its end or waited on (`styles_reads_are_bounded`; the door's checker covers
+  swaps). The file the user picks to import, outside the folder, is an ordinary bounded read of
+  a regular file (`safe_save::settings::read_source`).
+  The copy goes in through the door's write, so a target that is a link (even one leading to
+  the very file imported), or a linked `themes` folder, is refused (`Refusal::Settings`), and an
+  import never writes a file elsewhere. A link swapped in before the bytes land is replaced as
+  an entry, never followed (`import_never_writes_through_a_link_in_themes`).
   Only an `.xml` file is imported (`Refusal::NotXml`), the rule start-up lists themes by and
   the filter of upstream's import panel (`NppCommands.cpp:3452`), so an imported theme is still
   listed after a restart; Zed's panel has no filter.
@@ -297,11 +298,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   the light appearance, and `themes/DarkModeDefault.xml`, when the user has one, for the dark;
   the shipped files otherwise. A file that cannot be read or does not parse leaves the shipped
   styles and is logged: upstream shows a message box and keeps none of the file
-  (`Parameters.cpp:1539-1557`), and Tessera has no window yet. `themes/` is made at start-up.
-  Tessera deviation (data safety): the copy is made only where no entry is, and through the
-  confined writer (`themes::write_confined`), so a `stylers.xml` that is a link leading nowhere
-  is left alone and its target is never created; the shipped styles are then used
-  (`seeding_never_follows_a_dangling_link`). Upstream checks `doesFileExist`, then
+  (`Parameters.cpp:1539-1557`), and Tessera has no window yet. A file the settings door
+  refuses (a link, no regular file, too large) is shown instead: the first window names it in
+  a notice, once (`refused_settings_files_are_noticed_once`). `themes/` is made at start-up.
+  Tessera deviation (data safety): the copy is made only where no entry is, by the door's seed,
+  so a `stylers.xml` that is a link leading nowhere is left alone and its target is never
+  created. The shipped styles are then used (`seeding_never_follows_a_dangling_link`). Upstream checks `doesFileExist`, then
   `CopyFile` with `bFailIfExists` (`Parameters.cpp:1526-1530`).
 - STYLE-ZED-1. Each appearance's styles become a Zed theme, *Tessera Light* and *Tessera Dark*,
   selected by the system appearance (ADR 0017): Zed's own theme of that appearance with an
@@ -365,8 +367,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   (`Notepad_plus_Window.cpp:261–273`, `Parameters.cpp:8932–8937`). Tessera deviation (data
   safety): a user file that failed to load is not saved over, and the failure is shown; nor is
   a file whose save would go through a link (a link at the file or a linked `themes` folder,
-  `Refusal::Outside` when it leads elsewhere), whether it is there at the start or swapped in
-  before the bytes land: the import's check, `themes::write_confined`. Cancel,
+  `Refusal::Settings`), whether it is there at the start or swapped in before the bytes land.
+  The save goes through the settings door's write, as the import does. Cancel,
   Escape, a click outside the dialog and closing its window (which Zed does without dismissing
   the modal, `multi_workspace.rs:555`) restore the styles at open, or at the last save, and
   repaint (`IDCANCEL`, `:338–380`).

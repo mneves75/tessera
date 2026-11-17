@@ -220,6 +220,7 @@ fn main() -> anyhow::Result<()> {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
+            themes::show_notices(window, cx);
         })
         .detach();
 
@@ -671,7 +672,12 @@ mod tests {
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
             crate::documents::init(tessera_fs.documents(), cx);
-            let settings = tempfile::tempdir().expect("settings folder").keep();
+            // By its real path: the settings door refuses `/var`, a link.
+            let settings = tempfile::tempdir()
+                .expect("settings folder")
+                .keep()
+                .canonicalize()
+                .expect("real");
             crate::highlight::init(
                 tessera_fs.documents(),
                 test.languages.clone(),

@@ -597,8 +597,7 @@ fn the_door_refuses_links_and_names() {
     ));
     assert!(
         root.read(Path::new("missing.xml"), LIMIT)
-            .unwrap_err()
-            .is_not_found()
+            .is_err_and(|error| error.is_not_found())
     );
     std::fs::create_dir(settings.join("sub")).expect("sub");
     let listing = root.list(Path::new("")).err();
