@@ -1,15 +1,21 @@
 //! Tessera's keymap (docs/spec/06-commands.md, CMD-KEY-1): Zed's bindings are cleared, then
-//! Tessera's base layer (`keymap-base.json`) and Notepad++'s default keys, each bound to its
-//! command's `NppCommand`, are loaded in that order. The user's `shortcuts.xml` layer comes with
-//! ticket 4.
+//! Tessera's base layer (`keymap-base.json`) and Notepad++'s menu keys, each bound to its
+//! command's `NppCommand`, are loaded in that order. The menu keys are the defaults with the
+//! changes of the user's `shortcuts.xml` ([`UserShortcuts`]) applied.
 
-use gpui::{App, KeyBinding};
-use npp_core::keys::{OptionLayout, default_bindings};
+use gpui::{App, Global, KeyBinding};
+use npp_core::formats::shortcuts::ShortcutsFile;
+use npp_core::keys::{OptionLayout, bindings};
 use settings::{KeymapFile, KeymapFileLoadResult};
 
 use crate::menus::{Coverage, NppCommand, coverage};
 
 const BASE: &str = include_str!("keymap-base.json");
+
+/// The user's `shortcuts.xml` as read at launch; without it the keys are Notepad++'s defaults.
+pub struct UserShortcuts(pub ShortcutsFile);
+
+impl Global for UserShortcuts {}
 
 /// Replaces every binding with Tessera's layers.
 pub fn load(cx: &mut App) {
@@ -42,10 +48,14 @@ fn load_base(cx: &App) -> KeymapFileLoadResult {
     KeymapFile::load(BASE, cx)
 }
 
-/// Notepad++'s defaults for the commands Tessera performs; a missing command's key stays free, so
-/// it never swallows a keystroke for nothing.
+/// Notepad++'s menu keys, with the user's `shortcuts.xml` applied, for the commands Tessera
+/// performs; a missing command's key stays free, so it never swallows a keystroke for nothing.
 fn defaults(cx: &App) -> Vec<KeyBinding> {
-    default_bindings(OptionLayout::TypesCharacters)
+    let file = cx
+        .try_global::<UserShortcuts>()
+        .map(|user| user.0.shortcuts.clone())
+        .unwrap_or_default();
+    bindings(OptionLayout::TypesCharacters, &file)
         .into_iter()
         .filter(|(id, _)| coverage(*id) != Coverage::Missing)
         .filter_map(|(id, chord)| {
@@ -139,6 +149,49 @@ mod tests {
                     .iter()
                     .any(|binding| binding.action().name() == "workspace::ToggleLeftDock")
             );
+        });
+    }
+
+    /// A `shortcuts.xml` key replaces the default it names (SHORT-CMD-1): New moves from ⌘N to
+    /// ⌥⌘N, and ⌘N is bound to nothing.
+    #[gpui::test]
+    fn shortcuts_xml_layer_replaces_a_default_key(cx: &mut TestAppContext) {
+        crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            let file = ShortcutsFile::parse(
+                b"<NotepadPlus><InternalCommands>\
+                  <Shortcut id=\"41001\" Ctrl=\"yes\" Alt=\"yes\" Shift=\"no\" Key=\"78\" />\
+                  </InternalCommands></NotepadPlus>",
+            )
+            .expect("parses");
+            cx.set_global(UserShortcuts(file));
+            load(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let keys_of = |name: &str| -> Vec<String> {
+                keymap
+                    .bindings()
+                    .filter(|binding| {
+                        binding
+                            .action()
+                            .as_any()
+                            .downcast_ref::<NppCommand>()
+                            .is_some_and(|command| command.id.name == name)
+                    })
+                    .map(|binding| {
+                        binding.keystrokes()[0]
+                            .inner()
+                            .unparse(gpui::OperatingSystem::Mac)
+                    })
+                    .collect()
+            };
+            assert_eq!(keys_of("IDM_FILE_NEW"), ["alt-cmd-n"]);
+            assert!(keymap.bindings().all(|binding| {
+                binding.keystrokes()[0]
+                    .inner()
+                    .unparse(gpui::OperatingSystem::Mac)
+                    != "cmd-n"
+            }));
         });
     }
 

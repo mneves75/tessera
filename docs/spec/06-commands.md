@@ -85,7 +85,7 @@ loaded: Tessera's base (pickers, the search bar, native text editing; no multi-k
 Notepad++ defaults through CMD-MAC-1, then the user's `shortcuts.xml` through CMD-MAC-1. The menus
 show the resulting keys.
 
-The default layer is `npp_core::keys::default_bindings`: `winKeyDefs` in accelerator order through
+The menu-key layer is `npp_core::keys::bindings`: `winKeyDefs` in accelerator order through
 CMD-MAC-1 with the ⌥ rule of `OptionLayout::TypesCharacters`, the class every Apple Latin layout
 falls in (no layout detection), followed by every key of a `scintKeyDefs` row linked to a menu
 command (its last column, `Parameters.cpp:535-646`), bound to that menu command: Undo, Redo and
@@ -95,14 +95,20 @@ does, so the menu's rows come first. Only a Scintilla key that maps to a ⌘ cho
 navigation keys do (below). A chord two rows reach goes to the first. Each chord is written as
 GPUI keystroke text (`Chord::keystroke`). GPUI reports a keypad key as its character
 (`gpui_macos/src/events.rs:360-420`), so a keypad chord (Ctrl+Numpad+, zoom) binds the main key that
-types the same character. Tests `default_bindings_give_a_chord_to_its_first_row`,
+types the same character. The user's `shortcuts.xml` changes the keys before they are mapped: an
+`InternalCommands` row replaces the key of the row it names, so the default key is gone
+(SHORT-CMD-1), and a `ScintillaKeys` entry replaces the keys of a Scintilla command linked to a
+menu command (SHORT-SCI-1), still through the ⌘-only rule above. A `ScintillaKeys` entry for a
+command with no menu link is kept in the file but not bound yet: it needs the Scintilla→Zed action
+table at the keymap. The parsed file is the app's `keymap::UserShortcuts`; until it is read from
+the settings folder at launch the keys are the defaults. Tests `file_keys_replace_their_rows`,
+`shortcuts_xml_layer_replaces_a_default_key`, `default_bindings_give_a_chord_to_its_first_row`,
 `chords_read_as_gpui_keystrokes`.
 
 The layers are loaded by `crates/tessera/src/keymap.rs` after `clear_key_bindings`; the base is
 `crates/tessera/src/keymap-base.json`, copied from Zed's `default-macos.json` (each group cites
 its lines) minus every chord a default takes: ⌘↩ (also in the replace field), ⌃H, ⇧⌘↑ and
-⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke. No
-`shortcuts.xml` layer yet (ticket 4). The base also keeps Zed's popup contexts (an inline input,
+⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke. The base also keeps Zed's popup contexts (an inline input,
 the completion and code-action menus; `default-macos.json:894-956`), so Enter accepts a completion
 rather than inserting a newline (`Editor::newline` would run, `Z/editor/src/input.rs:543-548`;
 test `enter_accepts_a_completion`).

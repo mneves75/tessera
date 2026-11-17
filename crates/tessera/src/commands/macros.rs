@@ -1066,11 +1066,14 @@ mod tests {
 
     /// Tessera's key for a Notepad++ command, as the keymap binds it.
     fn key(name: &str) -> String {
-        npp_core::keys::default_bindings(npp_core::keys::OptionLayout::TypesCharacters)
-            .into_iter()
-            .find(|(id, _)| id.name == name)
-            .map(|(_, chord)| chord.keystroke())
-            .expect("a default key")
+        npp_core::keys::bindings(
+            npp_core::keys::OptionLayout::TypesCharacters,
+            &npp_core::formats::shortcuts::Shortcuts::default(),
+        )
+        .into_iter()
+        .find(|(id, _)| id.name == name)
+        .map(|(_, chord)| chord.keystroke())
+        .expect("a default key")
     }
 
     /// A window set up as `main` sets Tessera up, with its keymap, the search bar, and one

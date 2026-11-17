@@ -682,25 +682,44 @@ impl Chord {
     }
 }
 
-/// Notepad++'s menu defaults (`DEFAULT_SHORTCUTS`) as macOS chords, in accelerator order
-/// (`Accelerator::updateShortcuts`, `shortcut.cpp:709-784`), then every key of a Scintilla
-/// command linked to a menu command (`scintKeyDefs`' last column, `Parameters.cpp:535-646`), as
-/// that menu command: Undo, Redo and Select All have their keys only there. The accelerator table
+/// Notepad++'s menu keys as macOS chords, in accelerator order (`Accelerator::updateShortcuts`,
+/// `shortcut.cpp:709-784`): each row of `DEFAULT_SHORTCUTS` with the key `file` gives it
+/// (SHORT-CMD-1), then every key of a Scintilla command linked to a menu command (`scintKeyDefs`'
+/// last column, `Parameters.cpp:535-646`), as that menu command, with the keys `file` gives it
+/// (SHORT-SCI-1): Undo, Redo and Select All have their keys only there. The accelerator table
 /// sees a key before the editor does, so the menu's rows come first. A Scintilla key without ⌘ is
-/// an editing key (Delete, ⌥⌫ for Alt+Backspace's Undo) and stays with macOS's own editing keys. A chord two rows reach goes
-/// to the first one (CMD-MAC-1, step 5); a row with no chord is left out, as `map` reports it.
-pub fn default_bindings(layout: OptionLayout) -> Vec<(crate::menu::CommandId, Chord)> {
+/// an editing key (Delete, ⌥⌫ for Alt+Backspace's Undo) and stays with macOS's own editing keys.
+/// A chord two rows reach goes to the first one (CMD-MAC-1, step 5); a row with no chord is left
+/// out, as `map` reports it. `Shortcuts::default()` gives Notepad++'s defaults.
+pub fn bindings(
+    layout: OptionLayout,
+    file: &crate::formats::shortcuts::Shortcuts,
+) -> Vec<(crate::menu::CommandId, Chord)> {
     let menu: std::collections::HashMap<u32, crate::menu::CommandId> = crate::menu::commands()
         .into_iter()
         .map(|(_, _, id)| (id.value, id))
         .collect();
     let scintilla = crate::shortcuts::SCINTILLA_COMMANDS
         .iter()
-        .filter_map(|command| Some((*menu.get(&command.menu_command)?, command.keys)))
+        .filter_map(|command| {
+            let keys = file
+                .scintilla_keys
+                .iter()
+                .find(|k| k.message == command.message && k.menu_command == command.menu_command)
+                .map_or(command.keys, |k| k.keys.as_slice());
+            Some((*menu.get(&command.menu_command)?, keys))
+        })
         .flat_map(|(id, keys)| keys.iter().map(move |key| (id, *key)));
     let menu_rows = crate::shortcuts::DEFAULT_SHORTCUTS
         .iter()
-        .filter_map(|row| Some((row.command, map(row.key, layout).bound()?)));
+        .filter_map(|row| {
+            let key = file
+                .commands
+                .iter()
+                .find(|c| c.command == row.command.value && c.nth == row.nth)
+                .map_or(row.key, |c| c.key);
+            Some((row.command, map(key, layout).bound()?))
+        });
     // A Scintilla key without ⌘ (Delete, ⌥⌫) is an editing key, which stays macOS's own
     // (plan, open question 3).
     let scintilla = scintilla
@@ -1220,7 +1239,10 @@ mod binding_tests {
 
     #[test]
     fn default_bindings_give_a_chord_to_its_first_row() {
-        let bindings = default_bindings(OptionLayout::TypesCharacters);
+        let bindings = bindings(
+            OptionLayout::TypesCharacters,
+            &crate::formats::shortcuts::Shortcuts::default(),
+        );
         let find = |name: &str| {
             bindings
                 .iter()
@@ -1267,5 +1289,56 @@ mod binding_tests {
             .filter(|key| map(*key, OptionLayout::TypesCharacters).bound().is_some())
             .count();
         assert!(count > 100 && count <= bound, "{count} of {bound}");
+    }
+
+    /// The file's keys replace the rows they name (SHORT-CMD-1, SHORT-SCI-1): the old key is
+    /// gone, the new one is the command's, and a key given to nothing frees the chord.
+    #[test]
+    fn file_keys_replace_their_rows() {
+        use crate::formats::shortcuts::{CommandKey, ScintillaKey, Shortcuts};
+        let combo = |ctrl, alt, shift, key| KeyCombo {
+            ctrl,
+            alt,
+            shift,
+            key,
+        };
+        let file = Shortcuts {
+            commands: vec![
+                // New: Ctrl+N becomes Ctrl+Alt+N.
+                CommandKey {
+                    command: 41001,
+                    nth: 0,
+                    key: combo(true, true, false, b'N'),
+                },
+                // Save: no key.
+                CommandKey {
+                    command: 41006,
+                    nth: 0,
+                    key: combo(false, false, false, 0),
+                },
+            ],
+            // Select All (SCI_SELECTALL, linked to IDM_EDIT_SELECTALL): Ctrl+A becomes Ctrl+Shift+A.
+            scintilla_keys: vec![ScintillaKey {
+                message: 2013,
+                menu_command: 42007,
+                keys: vec![combo(true, false, true, b'A')],
+            }],
+            ..Shortcuts::default()
+        };
+        let bound = bindings(OptionLayout::TypesCharacters, &file);
+        let find = |name: &str| {
+            bound
+                .iter()
+                .filter(|(id, _)| id.name == name)
+                .map(|(_, chord)| chord.keystroke())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find("IDM_FILE_NEW"), ["alt-cmd-n"]);
+        assert!(find("IDM_FILE_SAVE").is_empty());
+        assert_eq!(find("IDM_EDIT_SELECTALL"), ["shift-cmd-a"]);
+        assert!(bound.iter().all(|(_, chord)| {
+            let key = chord.keystroke();
+            key != "cmd-n" && key != "cmd-s" && key != "cmd-a"
+        }));
     }
 }
