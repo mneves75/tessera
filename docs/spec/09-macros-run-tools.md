@@ -471,15 +471,12 @@ Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
   detected by uchardet as it is by default (`Buffer.cpp:2262-2266`, `Parameters.h:763`), which
   Notepad++ converts to UTF-8 on load (`Buffer.cpp:2284-2295`), so "é" under Windows-1252 hashes
   C3 A9 (`commands/tools.rs`; tests `selection_digest_goes_to_the_clipboard`,
-  `a_code_page_hashes_as_utf8`), with the document's own line ending, which Zed
-  normalizes to LF on load (`Z/worktree/src/worktree.rs:7400`; test
-  `selection_digest_keeps_the_documents_line_endings`). Notepad++'s default ANSI
-  mode holds and hashes the file's own bytes (`Buffer.cpp:2306-2312`); Tessera has no such mode
-  until M1's registry lands (Zed's detector always names a code page).
-  Two known differences wait on M1's byte fidelity (Codex m5g, P2):
-  - A selection over mixed line endings or a lone CR is rebuilt with the buffer's one line
-    ending, so its bytes, and digest, differ from Notepad++'s, which hashes each break as stored.
-  - A raw ANSI file with encoding detection off (`Buffer.cpp:2262-2266`) is held as its own
-    bytes by Notepad++ and hashed so, "é" as E9; Tessera hashes UTF-8 (C3 A9).
+  `a_code_page_hashes_as_utf8`). Each break is hashed as the bytes it really has, CR LF, LF or a
+  lone CR, from M1's registry (`commands::document_view`), not Zed's LF (tests
+  `selection_hash_uses_document_bytes_and_stops_at_nul`,
+  `selection_digest_keeps_the_documents_line_endings`). One known difference remains: a raw ANSI
+  file with encoding detection off (`Buffer.cpp:2262-2266`, `2306-2312`) is held as its own bytes
+  by Notepad++ and hashed so, "é" as E9; M1 always names a code page for a file that is not UTF-8
+  (ENC-SYS-1), so Tessera hashes its UTF-8 (C3 A9).
 - Digests use the locked `md-5`, `sha1`, `sha2` crates (plan, Decisions › Libraries), checked
   against the published vectors (`digests_match_vectors`).

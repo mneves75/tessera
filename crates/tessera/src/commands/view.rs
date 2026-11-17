@@ -77,8 +77,7 @@ fn summary_text(
     commafy: impl Fn(usize) -> String,
     cx: &mut App,
 ) -> Option<String> {
-    use npp_core::doc::{Eol, UniMode};
-    let (lf, selections, buffer) = editor.update(cx, |editor, cx| {
+    let (selections, buffer) = editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?;
         let snapshot = editor.display_snapshot(cx);
         let mut selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
@@ -88,30 +87,14 @@ fn summary_text(
             .iter()
             .map(|selection| (selection.start.0, selection.end.0))
             .collect();
-        Some((buffer.read(cx).text(), selections, buffer))
+        Some((selections, buffer))
     })?;
-    let format = crate::documents::global(cx)
-        .and_then(|documents| documents.format_of(&buffer, cx))
-        .and_then(|(format, _)| format);
-    let (mode, eol, exceptions) = match format {
-        Some(format) => (format.mode, format.eol, format.exceptions),
-        // A buffer the registry does not hold: UTF-8 with Zed's one line ending.
-        None => (
-            UniMode::Utf8NoBom,
-            Some(match buffer.read(cx).line_ending() {
-                text::LineEnding::Windows => Eol::Windows,
-                text::LineEnding::Unix => Eol::Unix,
-            }),
-            Vec::new(),
-        ),
-    };
-    let marks = npp_core::symbols::eol_marks(&lf, eol, &exceptions);
-    let (view, to_view) = npp_core::summary::view(&lf, &marks);
+    let (mode, eol, view, to_view) = super::document_view(&buffer, cx);
     let selections: Vec<_> = selections
         .into_iter()
         .map(|(start, end)| (to_view(start), to_view(end)))
         .collect();
-    let counts = npp_core::summary::counts(&view, mode, eol.unwrap_or(Eol::Unix), &selections);
+    let counts = npp_core::summary::counts(&view, mode, eol, &selections);
     let path = buffer
         .read(cx)
         .file()

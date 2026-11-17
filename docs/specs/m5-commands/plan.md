@@ -98,6 +98,9 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
     `conflict_shown_not_bound`.
 11. **Hashing** (12 rows). Tests: `digests_match_vectors`, `selection_hash_uses_document_bytes_and_stops_at_nul`
     (`N/NppCommands.cpp:3598-3679`), `file_hash_streams`.
+    Results (2026-11-17, after the M1 merge): the four "into clipboard" rows hash each break's own
+    bytes (`commands::document_view`); the eight dialog rows (Generate..., Generate from files...)
+    are not started.
 12. **Sorts and Column Editor** (9 rows; `Sorters.h`). Tests: `integer_sort_matches`, `decimal_sorts`,
     `locale_sort` (unverified until a Windows fixture exists), `column_number_sequences`.
 13. **Window and view** (10 rows: Always on Top, Post-It, Distraction Free, Hide Lines, Summary, Debug Info,

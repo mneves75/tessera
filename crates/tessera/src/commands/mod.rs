@@ -28,26 +28,69 @@ pub(crate) fn done() -> Done {
     gpui::Task::ready(Ok(()))
 }
 
-/// The document's EOL mode, the ending Scintilla gives a new break (ENC-EOL-1): M1's registry
-/// holds it, since Zed's buffer keeps `\n` and reports `LineEnding::Unix` for every document
-/// Tessera decoded. A buffer the registry does not hold (one on Zed's fake file system in tests)
-/// keeps Zed's own. A mixed document's exceptions are not this mode.
-pub(crate) fn document_eol(
+/// How `buffer`'s document is held: its Unicode mode, EOL mode and the breaks that differ from it
+/// (`npp_core::doc::Format`). M1's registry holds them, since Zed's buffer keeps `\n` and reports
+/// `LineEnding::Unix` for every document Tessera decoded. A buffer the registry does not hold (one
+/// on Zed's fake file system in tests) or cannot decode is UTF-8 with Zed's one line ending.
+pub(crate) fn document_format(
     buffer: &gpui::Entity<language::Buffer>,
     cx: &gpui::App,
-) -> &'static str {
-    use npp_core::doc::Eol;
+) -> (
+    npp_core::doc::UniMode,
+    npp_core::doc::Eol,
+    Vec<(usize, npp_core::doc::Eol)>,
+) {
+    use npp_core::doc::{Eol, UniMode};
     let format = crate::documents::global(cx)
         .and_then(|documents| documents.format_of(buffer, cx))
         .and_then(|(format, _)| format);
     match format {
-        Some(format) => match format.eol.unwrap_or(Eol::Unix) {
-            Eol::Windows => "\r\n",
-            Eol::Mac => "\r",
-            Eol::Unix => "\n",
-        },
-        None => buffer.read(cx).line_ending().as_str(),
+        // No break: written as Unix (`Format::eol`).
+        Some(format) => (
+            format.mode,
+            format.eol.unwrap_or(Eol::Unix),
+            format.exceptions,
+        ),
+        None => (
+            UniMode::Utf8NoBom,
+            match buffer.read(cx).line_ending() {
+                text::LineEnding::Windows => Eol::Windows,
+                text::LineEnding::Unix => Eol::Unix,
+            },
+            Vec::new(),
+        ),
     }
+}
+
+/// The document's EOL mode, the ending Scintilla gives a new break (ENC-EOL-1); a mixed
+/// document's exceptions are not this mode.
+pub(crate) fn document_eol(
+    buffer: &gpui::Entity<language::Buffer>,
+    cx: &gpui::App,
+) -> &'static str {
+    match document_format(buffer, cx).1 {
+        npp_core::doc::Eol::Windows => "\r\n",
+        npp_core::doc::Eol::Mac => "\r",
+        npp_core::doc::Eol::Unix => "\n",
+    }
+}
+
+/// The document as Scintilla holds it, every break as its own bytes (`npp_core::summary::view`),
+/// with its Unicode and EOL modes and a map from a Zed offset to a view offset.
+pub(crate) fn document_view(
+    buffer: &gpui::Entity<language::Buffer>,
+    cx: &gpui::App,
+) -> (
+    npp_core::doc::UniMode,
+    npp_core::doc::Eol,
+    String,
+    impl Fn(usize) -> usize + use<>,
+) {
+    let (mode, eol, exceptions) = document_format(buffer, cx);
+    let text = buffer.read(cx).text();
+    let marks = npp_core::symbols::eol_marks(&text, Some(eol), &exceptions);
+    let (view, to_view) = npp_core::summary::view(&text, &marks);
+    (mode, eol, view, to_view)
 }
 
 type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;

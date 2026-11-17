@@ -139,21 +139,8 @@ fn sync(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let mut wanted: HashMap<usize, Eol> = HashMap::new();
     if end_of_line_shown(cx) {
-        let format = crate::documents::global(cx)
-            .and_then(|documents| documents.format_of(&buffer, cx))
-            .and_then(|(format, _)| format);
-        let (mode, exceptions) = match format {
-            Some(format) => (format.eol, format.exceptions),
-            // A buffer the registry does not hold: Zed's one ending for every break.
-            None => (
-                Some(match buffer.read(cx).line_ending() {
-                    text::LineEnding::Windows => Eol::Windows,
-                    text::LineEnding::Unix => Eol::Unix,
-                }),
-                Vec::new(),
-            ),
-        };
-        wanted.extend(eol_marks(&buffer.read(cx).text(), mode, &exceptions));
+        let (_, mode, exceptions) = super::document_format(&buffer, cx);
+        wanted.extend(eol_marks(&buffer.read(cx).text(), Some(mode), &exceptions));
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let mut kept = Vec::new();

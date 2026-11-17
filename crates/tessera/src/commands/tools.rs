@@ -50,34 +50,24 @@ fn perform(
     }
 }
 
-/// Each selection's bytes as Scintilla holds them, which `SCI_GETSELTEXT` returns: UTF-8 for a
-/// Unicode document (Notepad++ edits UTF-16 files as UTF-8) and for a document in a named code
-/// page, which Notepad++ converts to UTF-8 on load (`Buffer.cpp:2284-2295`). Notepad++ names one
-/// when the user chooses it or when uchardet detects it, which it does by default
-/// (`Buffer.cpp:2262-2266`, `Parameters.h:763`); Zed's detector always names one, so every buffer
-/// here is one of those. Notepad++'s
-/// default ANSI mode, which holds the file's own bytes (`Buffer.cpp:2306-2312`), waits on M1's
-/// registry (`format.code_page == None` on `feat/m1-encodings`).
+/// Each selection's bytes as Scintilla holds them, which `SCI_GETSELTEXT` returns: UTF-8 with
+/// every break as its own bytes (`super::document_view`). Notepad++ edits UTF-16 files as UTF-8,
+/// converts a code-page file to UTF-8 on load (`Buffer.cpp:2284-2295`), and on the UTF-8 system
+/// code page Tessera runs (ADR 0006) holds an ANSI file's own bytes, which are its UTF-8 text.
 fn selection_bytes(
     editor: &gpui::Entity<Editor>,
     cx: &mut Context<Workspace>,
 ) -> Option<Vec<Vec<u8>>> {
     editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?;
-        // Zed keeps LF; Scintilla holds the document's own line ending (NppCommands.cpp:3610).
-        let line_ending = super::document_eol(&buffer, cx);
-        let buffer = buffer.read(cx).snapshot();
+        let (_, _, view, to_view) = super::document_view(&buffer, cx);
         let snapshot = editor.display_snapshot(cx);
         let selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
         Some(
             selections
                 .iter()
                 .map(|selection| {
-                    buffer
-                        .text_for_range(selection.start.0..selection.end.0)
-                        .collect::<String>()
-                        .replace('\n', line_ending)
-                        .into_bytes()
+                    view.as_bytes()[to_view(selection.start.0)..to_view(selection.end.0)].to_vec()
                 })
                 .collect(),
         )
@@ -124,6 +114,37 @@ mod tests {
         assert!(
             clipboard(cx).is_some_and(|text| text.starts_with("ba7816bf")),
             "an empty selection copies nothing"
+        );
+    }
+
+    /// The digest covers the bytes Scintilla holds for the selection, each break as it really
+    /// ends, up to the first NUL, since `SCI_GETSELTEXT`'s buffer goes to `strlen`
+    /// (`NppCommands.cpp:3598-3620`, 3677-3730): all of "a\r\nb\nc\0d" read through M1 hashes
+    /// "a\r\nb\nc", not the EOL mode's "a\r\nb\r\nc".
+    #[gpui::test]
+    async fn selection_hash_uses_document_bytes_and_stops_at_nul(cx: &mut gpui::TestAppContext) {
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("nul.txt", b"a\r\nb\nc\0d", cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.select_all(&editor::actions::SelectAll, window, cx)
+        });
+        send("IDM_TOOL_MD5_GENERATEINTOCLIPBOARD", &workspace, cx);
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("1560896e820ec84caa27cc6813cf2bcf"),
+            "md5 of a CR LF b LF c"
+        );
+        send("IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD", &workspace, cx);
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("5aecdf775ccf109670b2a18c5b43105ca48df3fedc2a6e707aa90cdfefe74843")
         );
     }
 
