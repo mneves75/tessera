@@ -108,6 +108,8 @@ struct Door {
     /// One write at a time from the disk to the record, so the registry's last write is the one
     /// on disk.
     saving: Arc<Mutex<()>>,
+    /// The last save this door refused, for the quit.
+    refused: RefusedSave,
 }
 
 impl Door {
@@ -220,6 +222,11 @@ impl TesseraFs {
         }
     }
 
+    /// The last save this file system refused; `main` makes it the app's global.
+    pub fn refused_save(&self) -> RefusedSave {
+        self.door.refused.clone()
+    }
+
     /// The registry the doors decode and encode with; the app adopts buffers into it.
     pub fn documents(&self) -> Arc<Documents> {
         self.door.documents.clone()
@@ -305,7 +312,7 @@ impl TesseraFs {
         let target = path.to_path_buf();
         smol::unblock(move || door.write(&target, &bytes, None))
             .await
-            .map_err(refused_save)
+            .map_err(|refused| self.door.refuse(refused))
     }
 }
 
@@ -348,14 +355,15 @@ fn write_buffer(
     let fs = local.fs().clone();
     let ticket = match door.documents.begin_save(buffer, save_as, &abs_path, cx) {
         Ok(ticket) => ticket,
-        Err(refusal) => return Task::ready(Err(refused_save(Refused::Document(refusal)))),
+        Err(refusal) => return Task::ready(Err(door.refuse(Refused::Document(refusal)))),
     };
     let claim = door.documents.claim_of(&ticket);
+    let door_after = door.clone();
     let door = door.clone();
     let write = smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket)));
     let worktree = worktree.downgrade();
     cx.spawn(async move |cx| {
-        write.await.map_err(refused_save)?;
+        write.await.map_err(|refused| door_after.refuse(refused))?;
         let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await?;
         Ok((file, Box::new(claim) as Box<dyn std::any::Any>))
     })
@@ -406,23 +414,33 @@ async fn finish_write(
     }))
 }
 
-/// Records a refused save for the quit (`take_refused_save`) and words it for Zed's prompt.
-fn refused_save(refused: Refused) -> anyhow::Error {
-    let error = for_prompt(refused);
-    *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
-    error
+impl Door {
+    /// Records a refused save for the quit ([`RefusedSave`]) and words it for Zed's prompt.
+    fn refuse(&self, refused: Refused) -> anyhow::Error {
+        let error = for_prompt(refused);
+        *self
+            .refused
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+        error
+    }
 }
 
-/// The last save Tessera refused. Zed's quit reports a refused save and a Cancel alike, so the quit
-/// reads this to name the refusal (`menus::quit`).
-static REFUSED_SAVE: Mutex<Option<String>> = Mutex::new(None);
+/// The last save a `TesseraFs` refused. Zed's quit reports a refused save and a Cancel alike, so
+/// the quit reads this to name the refusal (`menus::quit`). It belongs to one file system, and so
+/// to one app, never to the process: two apps in one process (the tests) cannot read each other's
+/// (ported from 8d4626b on `feat/m5-commands`).
+#[derive(Clone, Default)]
+pub struct RefusedSave(Arc<Mutex<Option<String>>>);
 
-/// Takes the last refused save's message, leaving none.
-pub fn take_refused_save() -> Option<String> {
-    REFUSED_SAVE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
+impl gpui::Global for RefusedSave {}
+
+impl RefusedSave {
+    /// Takes the last refused save's message, leaving none.
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 /// Zed shows a failed save as "Failed to save" over the error's text plus a period, so the writer's
@@ -807,6 +825,28 @@ mod tests {
 
     fn on_disk(path: &Path) -> Vec<u8> {
         std::fs::read(path).expect("read back")
+    }
+
+    /// A refusal is read back from the file system that made it, never from another one in the
+    /// same process: two apps in one process (the tests) cannot read each other's. Run 1 of the
+    /// final M2 proof showed `quit_asks_about_a_read_only_edit` naming the `foo.txt` another
+    /// test's raw write was refused on (the class 8d4626b fixed on `feat/m5-commands`).
+    #[gpui::test]
+    async fn a_refusal_stays_with_its_file_system(cx: &mut gpui::TestAppContext) {
+        crate::tests::isolate_zed_folders();
+        cx.executor().allow_parking();
+        let dir = folder();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"old").expect("seed");
+        let one = TesseraFs::new(RealFs::new(None, cx.executor()));
+        let other = TesseraFs::new(RealFs::new(None, cx.executor()));
+        one.read_bytes(&path, ReadDoor::Open).await.expect("read");
+        replace(&path, b"theirs");
+        assert!(one.save_bytes(&path, b"mine".to_vec()).await.is_err());
+        assert_eq!(other.refused_save().take(), None, "another app's refusal");
+        let message = one.refused_save().take().expect("the refusal");
+        assert!(message.contains("a.txt"), "{message}");
+        assert_eq!(one.refused_save().take(), None);
     }
 
     /// Another program's atomic save: a new file renamed over the path.
