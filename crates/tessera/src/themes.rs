@@ -28,6 +28,8 @@ pub enum Refusal {
     Format(FormatError),
     /// The file it would replace is a link out of the user `themes` folder, to this place.
     Outside(PathBuf),
+    /// Its extension is not `.xml`, so start-up would not list it.
+    NotXml,
     /// The atomic write failed.
     Save(safe_save::SaveError),
 }
@@ -45,6 +47,7 @@ impl std::fmt::Display for Refusal {
                 )
             }
             Refusal::Save(error) => write!(f, "{error}"),
+            Refusal::NotXml => write!(f, "not an .xml file"),
         }
     }
 }
@@ -117,6 +120,9 @@ fn parse_bytes(path: &Path) -> Result<(Vec<u8>, StylersFile), Refusal> {
 /// target is left as it is. The bytes go in through `safe_save`, and never through a link out of
 /// `themes`.
 pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
+    if !is_theme_file(source) {
+        return Err(Refusal::NotXml);
+    }
     let (bytes, _) = parse_bytes(source)?;
     let name = source.file_name().ok_or_else(|| {
         Refusal::Io(std::io::Error::new(
@@ -153,6 +159,13 @@ pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
     Ok(target)
 }
 
+/// A file the theme list takes: an `.xml` one (`Notepad_plus_Window.cpp:215-240`), which is also
+/// what the import panel filters to (`NppCommands.cpp:3452`).
+fn is_theme_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+}
+
 /// The settings folder and the theme list (STYLE-THEME-2) for the app.
 pub struct Themes {
     folder: PathBuf,
@@ -172,10 +185,7 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
         .map(|entries| {
             entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| {
-                    path.extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
-                })
+                .filter(|path| is_theme_file(path))
                 .collect()
         })
         .unwrap_or_default();
@@ -451,6 +461,21 @@ mod tests {
             Err(Refusal::Outside(_))
         ));
         assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
+    }
+
+    /// STYLE-THEME-3: only an `.xml` file is imported, the files start-up lists
+    /// (`NppCommands.cpp:3452`), so an imported theme is still listed after a restart.
+    #[test]
+    fn import_takes_xml_only() {
+        let folder = tempfile::tempdir().expect("folder");
+        let sources = tempfile::tempdir().expect("sources");
+        let text = sources.path().join("Mine.txt");
+        std::fs::write(&text, MODEL).expect("text");
+        assert!(matches!(import(folder.path(), &text), Err(Refusal::NotXml)));
+        assert!(!folder.path().join("themes/Mine.txt").exists());
+        let upper = sources.path().join("Mine.XML");
+        std::fs::write(&upper, MODEL).expect("upper");
+        import(folder.path(), &upper).expect("an XML file in any case");
     }
 
     /// STYLE-USER-1: a missing `stylers.xml` is the model, copied (`Parameters.cpp:1525-1530`);

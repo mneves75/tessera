@@ -281,6 +281,9 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   The bytes are written atomically through `safe_save`; a target that is a link resolving out
   of the user `themes` folder is refused (`Refusal::Outside`), so an import never writes a
   file elsewhere.
+  Only an `.xml` file is imported (`Refusal::NotXml`), the rule start-up lists themes by and
+  the filter of upstream's import panel (`NppCommands.cpp:3452`), so an imported theme is still
+  listed after a restart; Zed's panel has no filter.
   The list holds no installed themes: the bundle ships no `themes` folder yet.
 - STYLE-USER-1. Tessera's styles come from its settings folder (`01-architecture.md`):
   `stylers.xml`, copied from the shipped model when missing (`Parameters.cpp:1525-1530`), for
