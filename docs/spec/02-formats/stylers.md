@@ -188,7 +188,9 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   grows without scrolling is painted only within that margin until the next edit or scroll.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`): a first paint at the end of
   a 1,000,000-line, 52 MB C++ file styles all of it, 1.07 s on the main thread, as Scintilla
-  styles it on its UI thread; an edit at the top and its first screen take 2.6 ms.
+  styles it on its UI thread; an edit at the top and its first screen take 2.6 ms. Panes share
+  the buffer's document, so with a second pane scrolled far below, each edit above it styles
+  everything down to that pane again (an edit moves the styled mark back to itself).
 - STYLE-PAINT-5. Zed's grammars add no colour: every theme Zed registers gets an empty syntax
   table at start-up (ADR 0017), so a built-in grammar keeps brackets, indentation and outline
   only. Which styles a view paints follows the system appearance (STYLE-APPEAR-1), read when Zed
