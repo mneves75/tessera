@@ -36,7 +36,8 @@ use crate::documents::Documents;
 /// The files Notepad++ ships (`PowerEditor/src/langs.model.xml`, `stylers.model.xml`,
 /// `installer/themes/DarkModeDefault.xml` at v8.9.9), unchanged; user copies are ticket 5's.
 const LANGS: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/langs.model.xml");
-const STYLERS: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
+pub(crate) const STYLERS: &[u8] =
+    include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
 const DARK: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/themes/DarkModeDefault.xml");
 
 /// Rows painted while an editor has not been laid out, so its height is not known yet
@@ -222,7 +223,7 @@ struct Mirror {
 
 struct Highlighter {
     documents: Arc<Documents>,
-    defaults: Defaults,
+    defaults: Arc<Defaults>,
     /// The system appearance is dark: STYLE-APPEAR-1's choice of styles.
     dark: bool,
     mirrors: HashMap<EntityId, Mirror>,
@@ -262,12 +263,17 @@ impl Global for Highlighter {}
 
 /// Every full editor over one buffer is painted from that buffer's document language, after each
 /// edit and scroll, in the styles of the system appearance. Call it once the themes are loaded.
-pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mut App) {
+pub fn init(
+    documents: Arc<Documents>,
+    languages: Arc<LanguageRegistry>,
+    defaults: Defaults,
+    cx: &mut App,
+) {
     empty_syntax(cx);
     let changes = cx.new(|_| Changes);
     cx.set_global(Highlighter {
         documents,
-        defaults: Defaults::shipped(),
+        defaults: Arc::new(defaults),
         dark: theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark,
         mirrors: HashMap::new(),
         editors: HashMap::new(),
@@ -277,6 +283,11 @@ pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mu
         changes,
         languages,
     });
+    let (defaults, dark) = {
+        let highlighter = cx.global::<Highlighter>();
+        (highlighter.defaults.clone(), highlighter.dark)
+    };
+    crate::themes::apply(&defaults, dark, cx);
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
     cx.observe_global::<theme::GlobalTheme>(|cx| {
@@ -284,8 +295,11 @@ pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mu
         if cx.global::<Highlighter>().dark == dark {
             return;
         }
+        cx.global_mut::<Highlighter>().dark = dark;
+        // The buffer font is the appearance's Default Style's (STYLE-FONT-1).
+        let defaults = cx.global::<Highlighter>().defaults.clone();
+        crate::themes::apply(&defaults, dark, cx);
         let highlighter = cx.global_mut::<Highlighter>();
-        highlighter.dark = dark;
         let buffers: Vec<EntityId> = highlighter.editors.keys().copied().collect();
         for buffer in buffers {
             repaint(buffer, cx);
@@ -547,6 +561,30 @@ fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     let lang = lang_on_save(current, buffer.read(cx).text().as_bytes());
     if lang != current {
         set_language(buffer, lang, cx);
+    }
+}
+
+/// Paints with new styles: Zed's theme and buffer font follow them (`themes::apply`), and every
+/// editor is set up and painted again. Dropping the mirrors and the paint records is what lets
+/// the repaint through the guard `refresh` keeps against unchanged inputs.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Style Configurator (M4 ticket 6) is the caller"
+    )
+)]
+pub fn set_styles(defaults: Defaults, cx: &mut App) {
+    let dark = cx.global::<Highlighter>().dark;
+    crate::themes::apply(&defaults, dark, cx);
+    let highlighter = cx.global_mut::<Highlighter>();
+    highlighter.defaults = Arc::new(defaults);
+    highlighter.mirrors.clear();
+    highlighter.painted.clear();
+    highlighter.idle.clear();
+    let buffers: Vec<EntityId> = highlighter.editors.keys().copied().collect();
+    for buffer in buffers {
+        repaint(buffer, cx);
     }
 }
 
@@ -1629,6 +1667,98 @@ mod tests {
         let runs = painted(&editor, cx);
         let end = runs.last().expect("a run").0.end;
         assert_eq!(runs, whole(LangType::Cpp, &text, 0..end));
+    }
+
+    /// STYLE-GLOBAL-4 and the plan's themes: new styles reach Zed's theme (Default Style's
+    /// colours, the line-number margin, the caret line, the selection) and the buffer font
+    /// (STYLE-FONT-1/2), and every editor is painted again with them, past the paint guard.
+    #[gpui::test]
+    async fn global_styles_reach_theme(cx: &mut TestAppContext) {
+        use npp_core::formats::stylers::Colour;
+        let text = "int main() { return 0; }\n";
+        let (_folder, path) = file("styled.cpp", text);
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        let mut defaults = Defaults::shipped();
+        let set = |defaults: &mut Defaults,
+                   name: &str,
+                   edit: &dyn Fn(&mut npp_core::formats::stylers::Style)| {
+            let style = defaults
+                .light
+                .widgets
+                .iter_mut()
+                .find(|style| style.name == name)
+                .expect("a widget");
+            edit(style);
+        };
+        assert_eq!(
+            defaults
+                .light
+                .widget("Default Style")
+                .expect("default")
+                .font_size,
+            10
+        );
+        set(&mut defaults, "Default Style", &|s| {
+            s.bg = Colour::from_attribute("123456")
+        });
+        set(&mut defaults, "Line number margin", &|s| {
+            s.fg = Colour::from_attribute("654321")
+        });
+        set(&mut defaults, "Current line background colour", &|s| {
+            s.bg = Colour::from_attribute("ABCDEF")
+        });
+        let cpp = defaults
+            .light
+            .lexers
+            .iter_mut()
+            .find(|lexer| lexer.name == "cpp")
+            .expect("cpp");
+        let word = cpp
+            .styles
+            .iter_mut()
+            .find(|style| style.name == "INSTRUCTION WORD")
+            .expect("instre1");
+        word.fg = Colour::from_attribute("0000AB");
+        cx.update(|cx| {
+            *theme::SystemAppearance::global_mut(cx) =
+                theme::SystemAppearance(theme::Appearance::Light);
+            theme_settings::reload_theme(cx);
+            set_styles(defaults, cx)
+        });
+        cx.run_until_parked();
+        let hsla = |rgb: u32| -> gpui::Hsla { gpui::rgb(rgb).into() };
+        cx.update(|cx| {
+            let theme = theme::ActiveTheme::theme(cx);
+            assert_eq!(theme.colors().editor_background, hsla(0x123456));
+            assert_eq!(theme.colors().editor_line_number, hsla(0x654321));
+            assert_eq!(theme.colors().editor_active_line_background, hsla(0xABCDEF));
+            assert_eq!(
+                theme.syntax().highlight_id("keyword"),
+                None,
+                "no syntax colours"
+            );
+            let font = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+            assert_eq!(
+                font.buffer_font.family.as_ref(),
+                "Menlo",
+                "Courier New maps to Menlo"
+            );
+            assert_eq!(f32::from(font.buffer_font_size(cx)), 13., "10 pt is 13");
+        });
+        assert!(
+            painted(&editor, cx).contains(&(13..19, 5)),
+            "return is an instruction word"
+        );
+        let colour = editor.update(cx, |editor, cx| {
+            editor
+                .text_highlights(HighlightKey::ConsoleAnsiHighlight(5), cx)
+                .map(|(style, _)| style.color)
+        });
+        assert_eq!(
+            colour,
+            Some(Some(hsla(0x0000AB))),
+            "the new keyword colour is painted"
+        );
     }
 
     /// The checked items of the menu bar, by label.

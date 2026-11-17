@@ -11,6 +11,7 @@ mod quit_event;
 mod scale;
 #[cfg(test)]
 mod seams;
+mod themes;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -69,9 +70,18 @@ fn main() -> anyhow::Result<()> {
 
     // Before anything reads a Zed path: Zed's state lives under Tessera's folder, so the user's
     // own Zed settings, keymap and database are never read or written (ADR 0011).
-    let data_dir = match std::env::var_os("TESSERA_DATA_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => paths::home_dir().join("Library/Application Support/Tessera/zed"),
+    // Tessera's settings folder holds Notepad++'s file tree (`stylers.xml`, `themes/`); a
+    // throwaway data folder gets its own, inside it.
+    let (data_dir, settings_dir) = match std::env::var_os("TESSERA_DATA_DIR") {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            let settings = dir.join("settings");
+            (dir, settings)
+        }
+        None => {
+            let tessera = paths::home_dir().join("Library/Application Support/Tessera");
+            (tessera.join("zed"), tessera)
+        }
     };
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
 
@@ -126,7 +136,7 @@ fn main() -> anyhow::Result<()> {
         let client = Client::production(cx);
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
-        highlight::init(registry, languages.clone(), cx);
+        highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
@@ -653,7 +663,13 @@ mod tests {
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
             crate::documents::init(tessera_fs.documents(), cx);
-            crate::highlight::init(tessera_fs.documents(), test.languages.clone(), cx);
+            let settings = tempfile::tempdir().expect("settings folder").keep();
+            crate::highlight::init(
+                tessera_fs.documents(),
+                test.languages.clone(),
+                crate::themes::init(&settings, cx),
+                cx,
+            );
             tessera_fs.install(cx);
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {

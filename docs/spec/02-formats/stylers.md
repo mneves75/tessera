@@ -272,8 +272,27 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 - STYLE-THEME-3. An imported file joins the list only when its name is new
   (`IDM_SETTING_IMPORTSTYLETHEMES`, `NppCommands.cpp:3449–3472`). Upstream copies it into the
   install `themes` folder, overwriting, and never parses it (`addNppComponents`,
-  `Notepad_plus.cpp:7261–7300`). Where Tessera copies it, and whether it refuses a file
-  `StylersFile::parse` rejects (blank, malformed, over 64 MB), is the app's (ticket 5).
+  `Notepad_plus.cpp:7261–7300`). Tessera copies it into the user `themes` folder, since the
+  app bundle is read-only, replacing a file of the same name, and first refuses a file
+  `StylersFile::parse` rejects (blank, malformed, or over 64 MB, the size read before the
+  bytes), naming each refused file in a warning (`themes::import`, `themes::import_command`).
+  The list holds no installed themes: the bundle ships no `themes` folder yet.
+- STYLE-USER-1. Tessera's styles come from its settings folder (`01-architecture.md`):
+  `stylers.xml`, copied from the shipped model when missing (`Parameters.cpp:1525-1530`), for
+  the light appearance, and `themes/DarkModeDefault.xml`, when the user has one, for the dark;
+  the shipped files otherwise. A file that cannot be read or does not parse leaves the shipped
+  styles and is logged: upstream shows a message box and keeps none of the file
+  (`Parameters.cpp:1539-1557`), and Tessera has no window yet. `themes/` is made at start-up.
+- STYLE-ZED-1. Each appearance's styles become a Zed theme, *Tessera Light* and *Tessera Dark*,
+  selected by the system appearance (ADR 0017): Zed's own theme of that appearance with an
+  empty syntax table, whose editor colours are Default Style's foreground and background, the
+  line number margin's (style 33) foreground and background, the indent guide's (style 37)
+  foreground, and STYLE-GLOBAL-4's current line, selection, caret, edge and white space.
+  Styles 33 and 37 are set after `SCI_STYLECLEARALL`, so a missing one is Default Style
+  (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`). The buffer font is Default Style's
+  (STYLE-FONT-1/2), with Scintilla's 10 points when the file gives none. New styles repaint
+  every editor (`highlight::set_styles`): the mirrors and paint records are dropped, which lets
+  the repaint past the guard that skips unchanged paints (STYLE-PAINT-3).
 
 ## The Style Configurator's model (`npp_core::style_config`, M4 ticket 6)
 
@@ -361,8 +380,10 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 ## macOS adaptation
 
 - STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses
-  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`). A change of
-  the system appearance re-applies the language to every view. A theme picker is M4.
+  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`), the user's
+  when there is one (STYLE-USER-1). A change of the system appearance re-applies the language
+  to every view and sets the buffer font from that appearance's styles. The theme picker is
+  the Style Configurator's (ticket 6).
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
   (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
   `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and

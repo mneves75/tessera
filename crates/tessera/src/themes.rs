@@ -1,0 +1,456 @@
+//! The user's styles and themes (M4 ticket 5; chapter `docs/spec/02-formats/stylers.md`,
+//! STYLE-USER-1, STYLE-GLOBAL-4, STYLE-THEME-1..3): the styles files read from Tessera's settings
+//! folder, the Zed theme built from their global styles (ADR 0017), and the theme import.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{App, BorrowAppContext as _, Hsla, TaskExt as _};
+use npp_core::{
+    formats::{
+        FormatError, MAX_FILE_BYTES,
+        langs::{LangType, Langs},
+        stylers::{Stylers, StylersFile},
+    },
+    lexer_setup,
+    theme::global_colours,
+    view_style::{STYLE_DEFAULT, ViewStyles},
+};
+
+use crate::highlight::Defaults;
+
+/// Why an imported file was refused (STYLE-THEME-3).
+#[derive(Debug)]
+pub enum Refusal {
+    /// The file could not be read or copied.
+    Io(std::io::Error),
+    /// It is not a styles file `StylersFile::parse` accepts: blank, malformed or too large.
+    Format(FormatError),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Io(error) => write!(f, "{error}"),
+            Refusal::Format(error) => write!(f, "not a styles file: {error}"),
+        }
+    }
+}
+
+/// The styles Tessera paints with, read from the settings `folder` (STYLE-USER-1). The light
+/// styles are `stylers.xml`, seeded from the model when missing (`Parameters.cpp:1525-1530`); the
+/// dark are the user's `themes/DarkModeDefault.xml` when there is one (STYLE-APPEAR-1). A file
+/// that cannot be read or does not parse leaves the shipped styles: upstream says so in a message
+/// box and keeps none of it (`:1539-1557`); Tessera, with no window yet, logs it. The `themes`
+/// folder is made too, ahead of M7.
+pub fn load(folder: &Path) -> Defaults {
+    let mut defaults = Defaults::shipped();
+    if let Err(error) = std::fs::create_dir_all(folder.join(THEMES)) {
+        log::error!("making {}: {error}", folder.join(THEMES).display());
+    }
+    let stylers = folder.join("stylers.xml");
+    if !stylers.exists()
+        && let Err(error) = std::fs::write(&stylers, crate::highlight::STYLERS)
+    {
+        log::error!("seeding {}: {error}", stylers.display());
+    }
+    if let Some(file) = read(&stylers) {
+        defaults.light = file.stylers;
+    }
+    let dark = folder.join(THEMES).join("DarkModeDefault.xml");
+    if dark.exists()
+        && let Some(file) = read(&dark)
+    {
+        defaults.dark = file.stylers;
+    }
+    defaults
+}
+
+/// The settings folder's themes, `themes/` as Notepad++ names it.
+const THEMES: &str = "themes";
+
+/// A styles file, or `None` with the reason logged.
+fn read(path: &Path) -> Option<StylersFile> {
+    match parse(path) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            log::error!("Load \"{}\" failed: {error}", path.display());
+            None
+        }
+    }
+}
+
+/// `path` parsed as a styles file, its size checked before it is read.
+fn parse(path: &Path) -> Result<StylersFile, Refusal> {
+    let size = std::fs::metadata(path).map_err(Refusal::Io)?.len();
+    if size > MAX_FILE_BYTES as u64 {
+        return Err(Refusal::Format(FormatError::TooLarge(
+            usize::try_from(size).unwrap_or(usize::MAX),
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(Refusal::Io)?;
+    StylersFile::parse(&bytes).map_err(Refusal::Format)
+}
+
+/// `IDM_SETTING_IMPORTSTYLETHEMES` (STYLE-THEME-3): copies `source` into the settings `folder`'s
+/// `themes`, under its own file name, replacing a file of that name as upstream's `CopyFile`
+/// does (`Notepad_plus.cpp:7261-7300`). Upstream copies without reading; Tessera first refuses a
+/// file that is no styles file, so a theme it lists always loads.
+pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
+    parse(source)?;
+    let name = source.file_name().ok_or_else(|| {
+        Refusal::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no file name",
+        ))
+    })?;
+    let themes = folder.join(THEMES);
+    std::fs::create_dir_all(&themes).map_err(Refusal::Io)?;
+    let target = themes.join(name);
+    std::fs::copy(source, &target).map_err(Refusal::Io)?;
+    Ok(target)
+}
+
+/// The settings folder and the theme list (STYLE-THEME-2) for the app.
+pub struct Themes {
+    folder: PathBuf,
+    pub list: Vec<npp_core::theme::Theme>,
+}
+
+impl gpui::Global for Themes {}
+
+/// Sets the theme list up from the settings `folder` and returns its styles (STYLE-USER-1,
+/// STYLE-THEME-2). The user themes are the folder's `*.xml` files
+/// (`Notepad_plus_Window.cpp:215-240`), by name. No installed themes are listed: the app bundle
+/// ships no `themes` folder yet.
+pub fn init(folder: &Path, cx: &mut App) -> Defaults {
+    let defaults = load(folder);
+    let themes = folder.join(THEMES);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&themes)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let list =
+        npp_core::theme::theme_list(&folder.join("stylers.xml"), Some((&themes, &files)), &[]);
+    cx.set_global(Themes {
+        folder: folder.to_owned(),
+        list,
+    });
+    defaults
+}
+
+/// `IDM_SETTING_IMPORTSTYLETHEMES` for the chosen files (STYLE-THEME-3): each accepted file is
+/// copied, and listed when its name is new (`NppCommands.cpp:3449-3472`). Returns the refused
+/// files and why.
+pub fn import_files(paths: &[PathBuf], cx: &mut App) -> Vec<(PathBuf, Refusal)> {
+    let mut refused = Vec::new();
+    let themes = cx.global_mut::<Themes>();
+    for path in paths {
+        match import(&themes.folder, path) {
+            Ok(copied) => {
+                npp_core::theme::import(&mut themes.list, &copied);
+            }
+            Err(refusal) => refused.push((path.clone(), refusal)),
+        }
+    }
+    refused
+}
+
+/// Settings > Import > Import style theme(s)...: the native panel, files only, several at once
+/// (`addNppComponents`, `Notepad_plus.cpp:7261-7300`), then [`import_files`]. A refused file is
+/// named in a warning; upstream copies without reading, so it has nothing to refuse.
+pub fn import_command(window: &mut gpui::Window, cx: &mut gpui::Context<workspace::Workspace>) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
+    cx.spawn_in(window, async move |_, cx| {
+        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
+            return anyhow::Ok(());
+        };
+        let refused = cx.update(|_, cx| import_files(&paths, cx))?;
+        if refused.is_empty() {
+            return anyhow::Ok(());
+        }
+        let detail = refused
+            .iter()
+            .map(|(path, why)| format!("{}: {why}", path.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Some files are not style themes and were not imported.",
+                Some(&detail),
+                &["OK"],
+                cx,
+            )
+        })?;
+        answer.await.ok();
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Tessera's themes, one per appearance (STYLE-APPEAR-1).
+pub const LIGHT: &str = "Tessera Light";
+pub const DARK: &str = "Tessera Dark";
+
+/// `STYLE_LINENUMBER` and `STYLE_INDENTGUIDE` (`Scintilla.h`), set after `SCI_STYLECLEARALL`
+/// (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`), so a missing one is Default Style.
+const STYLE_LINENUMBER: u8 = 33;
+const STYLE_INDENTGUIDE: u8 = 37;
+
+/// Zed's theme for one appearance's styles (STYLE-GLOBAL-4, ADR 0017): Zed's own theme of that
+/// appearance with the editor's colours replaced and an empty syntax table, so grammars add none.
+fn zed_theme(
+    name: &str,
+    base: &theme::Theme,
+    appearance: theme::Appearance,
+    stylers: &Stylers,
+    langs: &Langs,
+) -> theme::Theme {
+    let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
+        LangType::Text,
+        langs,
+        stylers,
+        None,
+    ));
+    let global = global_colours(stylers);
+    let mut theme = base.clone();
+    theme.id = name.to_owned();
+    theme.name = name.to_owned().into();
+    theme.appearance = appearance;
+    theme.styles.syntax = Arc::new(theme::SyntaxTheme::new([]));
+    let colors = &mut theme.styles.colors;
+    let default = view.style(STYLE_DEFAULT);
+    colors.editor_background = hsla(default.bg);
+    colors.editor_foreground = hsla(default.fg);
+    let numbers = view.style(STYLE_LINENUMBER);
+    colors.editor_gutter_background = hsla(numbers.bg);
+    colors.editor_line_number = hsla(numbers.fg);
+    colors.editor_active_line_number = hsla(numbers.fg);
+    colors.editor_active_line_background = global.caret_line.map_or(hsla(default.bg), hsla);
+    let guide = view.style(STYLE_INDENTGUIDE).fg;
+    colors.editor_indent_guide = hsla(guide);
+    colors.editor_indent_guide_active = hsla(guide);
+    colors.editor_invisible = hsla(global.whitespace);
+    colors.editor_wrap_guide = hsla(global.edge);
+    colors.editor_active_wrap_guide = hsla(global.edge);
+    if let Some(local) = theme.styles.player.0.first_mut() {
+        local.cursor = hsla(global.caret);
+        local.selection = hsla(global.selection_back);
+    }
+    theme
+}
+
+fn hsla([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
+}
+
+/// STYLE-FONT-1 and -2: Default Style's face, Courier New and a face that is not installed
+/// mapped to Menlo, and its size in Windows points times 96/72.
+fn buffer_font(stylers: &Stylers, langs: &Langs, cx: &App) -> (String, f32) {
+    let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
+        LangType::Text,
+        langs,
+        stylers,
+        None,
+    ));
+    let default = view.style(STYLE_DEFAULT);
+    let face = match default.font.as_deref() {
+        None | Some("") | Some("Courier New") => "Menlo".to_owned(),
+        Some(face) if cx.text_system().all_font_names().iter().any(|n| n == face) => {
+            face.to_owned()
+        }
+        Some(_) => "Menlo".to_owned(),
+    };
+    // Scintilla's own default size is 10 points (`Style.h:50`).
+    let points = default.size.filter(|size| *size > 0).unwrap_or(10);
+    (face, (points as f32 * 96. / 72.).round())
+}
+
+/// Puts `defaults`' themes in Zed's registry and selects them by the system appearance, with
+/// the buffer font of the styles `dark` names.
+pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
+    let registry = theme::ThemeRegistry::global(cx);
+    let base = |name: &str| {
+        registry
+            .get(name)
+            .or_else(|_| registry.get(theme::DEFAULT_DARK_THEME))
+            .map(|theme| theme.as_ref().clone())
+    };
+    let (Ok(light_base), Ok(dark_base)) = (base("One Light"), base(theme::DEFAULT_DARK_THEME))
+    else {
+        log::error!("no Zed theme to build Tessera's on");
+        return;
+    };
+    registry.insert_themes([
+        zed_theme(
+            LIGHT,
+            &light_base,
+            theme::Appearance::Light,
+            &defaults.light,
+            &defaults.langs,
+        ),
+        zed_theme(
+            DARK,
+            &dark_base,
+            theme::Appearance::Dark,
+            &defaults.dark,
+            &defaults.langs,
+        ),
+    ]);
+    let stylers = if dark {
+        &defaults.dark
+    } else {
+        &defaults.light
+    };
+    let (face, size) = buffer_font(stylers, &defaults.langs, cx);
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |content| {
+            content.theme.theme = Some(settings::ThemeSelection::Dynamic {
+                mode: settings::ThemeAppearanceMode::System,
+                light: settings::ThemeName(LIGHT.into()),
+                dark: settings::ThemeName(DARK.into()),
+            });
+            content.theme.buffer_font_family = Some(settings::FontFamilyName(face.into()));
+            content.theme.buffer_font_size = Some(settings::FontSize(size));
+        });
+    });
+    theme_settings::reload_theme(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODEL: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
+
+    /// STYLE-THEME-2 and -3: the list starts with the user `stylers.xml` and the user themes;
+    /// an import copies every accepted file and lists the new names only
+    /// (`NppCommands.cpp:3449-3472`), and says which files it refused.
+    #[gpui::test]
+    fn import_lists_new_names(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::create_dir_all(folder.path().join("themes")).expect("themes");
+        std::fs::write(folder.path().join("themes/Old.xml"), MODEL).expect("old");
+        let sources = tempfile::tempdir().expect("sources");
+        let other = tempfile::tempdir().expect("other");
+        let mine = sources.path().join("Mine.xml");
+        let again = other.path().join("Mine.xml");
+        let bad = sources.path().join("Bad.xml");
+        std::fs::write(&mine, MODEL).expect("mine");
+        std::fs::write(&again, MODEL).expect("again");
+        std::fs::write(&bad, b"").expect("bad");
+        let names = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<Themes>()
+                    .list
+                    .iter()
+                    .map(|theme| theme.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        cx.update(|cx| init(folder.path(), cx));
+        assert_eq!(names(cx), [npp_core::theme::DEFAULT_THEME, "Old"]);
+        let refused = cx.update(|cx| import_files(&[mine, bad.clone(), again], cx));
+        assert_eq!(names(cx), [npp_core::theme::DEFAULT_THEME, "Old", "Mine"]);
+        assert_eq!(
+            refused
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+            [bad]
+        );
+        assert!(folder.path().join("themes/Mine.xml").exists());
+    }
+
+    /// STYLE-USER-1: a missing `stylers.xml` is the model, copied (`Parameters.cpp:1525-1530`);
+    /// a present one is read; one that does not parse leaves the shipped styles.
+    #[test]
+    fn user_stylers_are_read_or_seeded() {
+        let folder = tempfile::tempdir().expect("folder");
+        let shipped = Defaults::shipped();
+        let loaded = load(folder.path());
+        assert_eq!(
+            std::fs::read(folder.path().join("stylers.xml")).expect("seeded"),
+            MODEL
+        );
+        assert!(
+            folder.path().join("themes").is_dir(),
+            "the themes folder exists"
+        );
+        assert_eq!(loaded.light, shipped.light);
+
+        let own = String::from_utf8(MODEL.to_vec()).expect("utf-8").replacen(
+            "bgColor=\"FFFFFF\"",
+            "bgColor=\"123456\"",
+            1,
+        );
+        std::fs::write(folder.path().join("stylers.xml"), &own).expect("write");
+        let loaded = load(folder.path());
+        assert_ne!(loaded.light, shipped.light, "the user's file is read");
+        assert_eq!(
+            loaded.light,
+            StylersFile::parse(own.as_bytes()).expect("parses").stylers
+        );
+
+        std::fs::write(folder.path().join("stylers.xml"), b"<NotepadPlus>").expect("write");
+        assert_eq!(
+            load(folder.path()).light,
+            shipped.light,
+            "malformed falls back"
+        );
+    }
+
+    /// STYLE-THEME-3: an import copies a styles file into the user `themes` folder and refuses a
+    /// blank, malformed or oversized one, the size checked before anything is read.
+    #[test]
+    fn import_rejects_blank_malformed_huge() {
+        let folder = tempfile::tempdir().expect("folder");
+        let sources = tempfile::tempdir().expect("sources");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = sources.path().join(name);
+            std::fs::write(&path, bytes).expect("write");
+            path
+        };
+        let good = write("Mine.xml", MODEL);
+        let copied = import(folder.path(), &good).expect("imported");
+        assert_eq!(copied, folder.path().join("themes/Mine.xml"));
+        assert_eq!(std::fs::read(&copied).expect("copied"), MODEL);
+
+        let blank = write("Blank.xml", b"");
+        let malformed = write("Bad.xml", b"<NotepadPlus><LexerStyles>");
+        let huge = sources.path().join("Huge.xml");
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(MAX_FILE_BYTES as u64 + 1))
+            .expect("sparse file");
+        for path in [&blank, &malformed, &huge] {
+            assert!(
+                matches!(import(folder.path(), path), Err(Refusal::Format(_))),
+                "{path:?} refused"
+            );
+            let name = path.file_name().expect("a name");
+            assert!(
+                !folder.path().join("themes").join(name).exists(),
+                "{name:?} not copied"
+            );
+        }
+        let missing = sources.path().join("Missing.xml");
+        assert!(matches!(
+            import(folder.path(), &missing),
+            Err(Refusal::Io(_))
+        ));
+    }
+}

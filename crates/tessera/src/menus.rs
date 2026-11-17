@@ -251,6 +251,7 @@ pub fn coverage(id: CommandId) -> Coverage {
 fn tessera_handles(id: CommandId) -> bool {
     crate::commands::handles(id.name)
         || id.name == "IDM_FILE_OPEN"
+        || id.name == "IDM_SETTING_IMPORTSTYLETHEMES"
         || crate::highlight::menu_language(id.value).is_some()
         || conversion(id.name, id.value).is_some()
 }
@@ -416,6 +417,10 @@ pub(crate) fn run(
     }
     if id.name == "IDM_FILE_OPEN" {
         open_files(window, cx);
+        return;
+    }
+    if id.name == "IDM_SETTING_IMPORTSTYLETHEMES" {
+        crate::themes::import_command(window, cx);
         return;
     }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
