@@ -860,6 +860,17 @@ mod tests {
         (folder, path, window, buffer.expect("a buffer"))
     }
 
+    /// The format a view of `buffer` is built from now.
+    fn format_now(
+        documents: &crate::documents::Documents,
+        buffer: &gpui::Entity<language::Buffer>,
+        cx: &mut gpui::TestAppContext,
+    ) -> npp_core::doc::Format {
+        cx.update(|cx| documents.format_of(buffer, cx))
+            .and_then(|(format, _)| format)
+            .expect("a format")
+    }
+
     /// M3's read (search, ticket 4): the shared registry gives a buffer's format, its exceptions
     /// included, and whether it is read-only, Edit › Read-Only too.
     #[gpui::test]
@@ -895,13 +906,14 @@ mod tests {
         let (_folder, path, window, buffer) = one_document("crlf.txt", original, cx).await;
         let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
         let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
         // The view "a\r\nb\r\nc\r\n" with view range 4..5 (the second CR) replaced by "", as
         // M3's `View::apply` gives it: no LF text changes and the second break is an exception.
         let applied = npp_core::doc::Applied {
             edits: Vec::new(),
             exceptions: vec![(3, npp_core::doc::Eol::Unix)],
         };
-        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &applied, cx))
+        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
             .expect("applied");
         assert!(
             buffer.read_with(cx, |b, _| b.is_dirty()),
@@ -948,12 +960,13 @@ mod tests {
         cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Unix, cx));
         cx.run_until_parked();
         let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
         // The view "a\nb\n" with "a" replaced by "x\r\ny".
         let applied = Applied {
             edits: vec![(0..1, "x\ny".to_string())],
             exceptions: vec![(1, Eol::Windows)],
         };
-        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &applied, cx))
+        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
             .expect("applied");
         let (format, _) = cx.update(|cx| documents.format_of(&buffer, cx).expect("a document"));
         let format = format.expect("a format");
@@ -975,6 +988,38 @@ mod tests {
         panic!("saved {:?}", std::fs::read_to_string(&path));
     }
 
+    /// A replacement computed before an EOL conversion that changed no text is refused: the view
+    /// it was found in is gone (Codex review of f55f134). "\n\n" has no character to carry a
+    /// conversion marker, so the conversion leaves the buffer's version as it was.
+    #[gpui::test]
+    async fn view_edits_refuse_a_format_changed_since(cx: &mut gpui::TestAppContext) {
+        use npp_core::doc::{Applied, Eol};
+        let (_folder, _path, _window, buffer) = one_document("breaks.txt", b"\n\n", cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
+        // The view "\n\n" with all of it replaced by "x".
+        let applied = Applied {
+            edits: vec![(0..2, "x".to_string())],
+            exceptions: Vec::new(),
+        };
+        cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Windows, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.version()),
+            *based_on.version(),
+            "the conversion made no edit"
+        );
+        let refused = cx
+            .update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
+            .expect_err("a changed format is refused");
+        assert!(
+            matches!(refused, crate::documents::Refusal::Stale(_)),
+            "{refused}"
+        );
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "\n\n");
+    }
+
     /// The same edit on a read-only document is refused with `begin_save`'s refusal and changes
     /// nothing; one made against an older text is refused too.
     #[gpui::test]
@@ -987,9 +1032,10 @@ mod tests {
             exceptions: Vec::new(),
         };
         let stale = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let stale_format = format_now(&documents, &buffer, cx);
         buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "z")], None, cx));
         let refused = cx
-            .update(|cx| documents.apply_view_edits(&buffer, &stale, &applied, cx))
+            .update(|cx| documents.apply_view_edits(&buffer, &stale, &stale_format, &applied, cx))
             .expect_err("an older text is refused");
         assert!(
             matches!(refused, crate::documents::Refusal::Stale(_)),
@@ -1000,8 +1046,9 @@ mod tests {
         cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
         cx.run_until_parked();
         let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
         let refused = cx
-            .update(|cx| documents.apply_view_edits(&buffer, &based_on, &applied, cx))
+            .update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
             .expect_err("read-only is refused");
         assert_eq!(
             refused,

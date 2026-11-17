@@ -1276,12 +1276,13 @@ impl Documents {
         ))
     }
 
-    /// Applies `applied`, edits of the Notepad++ view of `based_on` turned into LF edits and
-    /// exceptions (M3 plan, "Coordinates"), to `buffer` as one undoable edit that leaves the
+    /// Applies `applied`, edits of the Notepad++ view of `based_on` in `format` turned into LF
+    /// edits and exceptions (M3 plan, "Coordinates"), to `buffer` as one undoable edit that leaves the
     /// document unsaved. A break whose bytes change but whose `\n` stays is replaced with itself,
     /// so its old ending goes and comes back with Undo, as an edited break's does. Refused, with
     /// the buffer unchanged: a read-only document, as [`Documents::begin_save`] refuses it, a
-    /// buffer that is no document, and one whose text changed since `based_on`.
+    /// buffer that is no document, and one whose text or format changed since: an EOL conversion
+    /// of text no marker can carry changes the format alone (`convert_eol`).
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
@@ -1290,6 +1291,7 @@ impl Documents {
         &self,
         buffer: &Entity<Buffer>,
         based_on: &BufferSnapshot,
+        format: &Format,
         applied: &npp_core::doc::Applied,
         cx: &mut App,
     ) -> Result<(), Refusal> {
@@ -1307,9 +1309,11 @@ impl Documents {
             if buffer.read(cx).version() != *based_on.version() {
                 return Err(Refusal::Stale(path));
             }
-            let format = document
-                .format_at(based_on)
-                .ok_or_else(|| Refusal::Unclaimed(path.clone()))?;
+            // The version is `based_on`'s, so this is the format now.
+            if document.format_at(based_on).as_ref() != Some(format) {
+                return Err(Refusal::Stale(path));
+            }
+            let format = format.clone();
             let mode = format.eol.unwrap_or(Eol::Unix);
             let old: HashMap<usize, Eol> = format.exceptions.into_iter().collect();
             let new: HashMap<usize, Eol> = applied.exceptions.iter().copied().collect();
