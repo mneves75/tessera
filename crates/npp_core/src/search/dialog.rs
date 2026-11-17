@@ -215,6 +215,16 @@ impl Dialog {
         }
     }
 
+    /// Replace All with In selection left an empty selection (`processAll`, `:3449-3456`): a
+    /// non-zero `threshold` unchecks the box, and it is disabled. The option keeps its value,
+    /// as `_options._isInSelection` does until the next activation reads the box (`:1881`).
+    pub fn selection_emptied(&mut self, threshold: usize) {
+        if threshold != 0 {
+            self.set_check(Check::InSelection, false);
+        }
+        self.set_enabled(Control::InSelection, false);
+    }
+
     /// A search mode picked (`:2742-2792`).
     pub fn set_mode(&mut self, mode: Mode) {
         self.options.mode = mode;
@@ -359,5 +369,29 @@ mod tests {
             dialog.options.in_selection,
             "Find in Files leaves the option"
         );
+    }
+
+    #[test]
+    fn replace_all_emptying_the_selection_unchecks_in_selection() {
+        // :3449-3456: with a threshold the box is unchecked, and it is disabled either way; the
+        // option keeps its value until the next activation (:1881) reads the box again.
+        let mut dialog = Dialog::new(History::default(), false);
+        dialog.activate(5, false, 1024);
+        dialog.toggle(Check::InSelection, true);
+        dialog.selection_emptied(1024);
+        assert!(!dialog.checked(Check::InSelection));
+        assert!(!dialog.enabled(Control::InSelection));
+        assert!(dialog.options.in_selection, "until the next activation");
+        dialog.activate(0, false, 1024);
+        assert!(!dialog.options.in_selection);
+
+        dialog.activate(5, false, 0);
+        dialog.toggle(Check::InSelection, true);
+        dialog.selection_emptied(0);
+        assert!(
+            dialog.checked(Check::InSelection),
+            "threshold 0 leaves the check"
+        );
+        assert!(!dialog.enabled(Control::InSelection));
     }
 }

@@ -495,6 +495,7 @@ impl FindWindow {
                 status::add_to_history(&mut state.history, &text);
             });
         }
+        let replaced_some = matches!(replaced, Replaced::Done(count, _) if count > 0);
         let line = match replaced {
             Replaced::ReadOnly => status::replace_read_only(),
             Replaced::Done(_, Some(npp_core::search::Error::InvalidRegex(message)))
@@ -506,6 +507,19 @@ impl FindWindow {
             }
             Replaced::Done(count, None) => status::replace_all(count, &options),
         };
+        if options.in_selection && replaced_some {
+            // `processAll` leaves the replaced range selected; an empty one unchecks and
+            // disables In selection (`:3449-3456`).
+            let mut selection = None;
+            on_owner(&state, cx, |editor, window, cx| {
+                selection = find::selection_size(editor, window, cx);
+            });
+            if selection.is_some_and(|(characters, _)| characters == 0) {
+                state.update(cx, |state, _| {
+                    state.dialog.selection_emptied(IN_SELECTION_THRESHOLD)
+                });
+            }
+        }
         set_status(&state, Some(line), cx);
     }
 
@@ -1298,6 +1312,31 @@ mod tests {
         assert_eq!(field, "bar", "the reopened window shows Replace with");
         in_find_window(super::ReplaceAll, cx);
         assert_eq!(text_of(&editor, cx), "bar x bar\n");
+    }
+
+    /// Replace All that deletes the whole selection unchecks and disables In selection at once
+    /// (`processAll`, `:3449-3456`).
+    #[gpui::test]
+    async fn replace_all_emptying_the_selection_unchecks_in_selection(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"xaaay\n", cx).await;
+        let state = state_after_open(window, &editor, 1..4, cx);
+        state.update(cx, |state, cx| {
+            state.dialog.tab = npp_core::search::dialog::Tab::Replace;
+            state.dialog.toggle(Check::InSelection, true);
+            cx.notify();
+        });
+        type_query("a", cx);
+        type_replacement("", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(text_of(&editor, cx), "xy\n");
+        let boxes = cx.read(|cx| {
+            let dialog = &state.read(cx).dialog;
+            (
+                dialog.checked(Check::InSelection),
+                dialog.enabled(Control::InSelection),
+            )
+        });
+        assert_eq!(boxes, (false, false), "unchecked and disabled");
     }
 
     /// A read-only document is refused before anything is searched (`:2549-2554`): the status

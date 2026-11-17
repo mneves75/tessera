@@ -252,7 +252,10 @@ calls `processAll`:
   document: tab dirty state, the other view of a clone, the status bar.
 - After a Replace All in selection that replaced something, the selection becomes the replaced
   range. If that range is empty, In selection is unchecked (when the threshold is not 0) and
-  disabled (`:3445–3460`).
+  disabled (`:3445–3460`). The option itself (`_options._isInSelection`) keeps its value until
+  the next activation reads the box (`:1881`), so a second Replace All before then still works on
+  the empty range, as in Notepad++. Model: `dialog::Dialog::selection_emptied`; tests
+  `replace_all_emptying_the_selection_unchecks_in_selection` (npp_core and tessera).
 - `processRange` (`:3464–3846`) loops from the range start. Each match is processed. The next
   search starts at match end + replace delta and the range end moves by the delta. A match that ends
   past the range end is not processed and ends the loop; the loop also ends after a match that ends
