@@ -167,9 +167,13 @@ Limits:
    the binding of the bytes it shows (`Documents::save_binding`): its open's read, its
    adopted reload's, its own last write, or the binding a Save As write left with the
    file Zed gives it. A document whose path has no binding is refused. Writes that
-   are no document's save keep the per-path binding. Tests:
+   are no document's save keep the per-path binding. Every read and landed write is
+   stamped from one sequence under the door lock, and adoption never replaces a
+   newer binding or place: a reload read before the document's own save is adopted
+   without its binding (finding 3). Tests:
    `a_twin_adopting_a_reload_leaves_the_other_bound`,
-   `one_file_in_two_windows_saves_from_each`.
+   `one_file_in_two_windows_saves_from_each`,
+   `a_reload_read_before_a_save_does_not_rebind_over_it`.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same

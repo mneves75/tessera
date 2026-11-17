@@ -71,7 +71,26 @@ struct Read {
     /// The file the path named at this read: the remembered place the document claims.
     place: Option<FileId>,
     /// The read's binding (hardening K1): the adopting document's from adoption on.
+    binding: Bound,
+}
+
+/// A K1 binding and when it was taken. Reads and writes take their stamps from one sequence under
+/// the door's lock, so a reload read before a save is never adopted over the save's binding
+/// (Codex review of 0d335d2, finding 3).
+#[derive(Clone)]
+struct Bound {
     binding: FileBinding,
+    stamp: u64,
+}
+
+impl Bound {
+    /// Stamped now: call it under the door's lock.
+    fn now(binding: FileBinding) -> Self {
+        Self {
+            binding,
+            stamp: NEXT_SAVE.fetch_add(1, Ordering::SeqCst),
+        }
+    }
 }
 
 /// A reload's read of a document's file, until its buffer adopts the text or the reload ends
@@ -252,12 +271,12 @@ struct Document {
     /// is the document's from the moment its bytes land (`Documents::landed`) until Zed gives the
     /// buffer the file (`buffer_store.rs:465`, [`Documents::file_changed`]) or the save fails,
     /// with the binding the write left, which becomes the document's with the file.
-    saved_as: Vec<(u64, Claim, FileBinding)>,
+    saved_as: Vec<(u64, Claim, Bound)>,
     /// The binding of the file at `path` whose bytes the buffer shows (hardening K1): its own
     /// read or write, never another document's, so a twin's reload does not rebind it (Codex
     /// review of 0d335d2, finding 1). None for a document with no path, or one whose path Tessera
     /// could not bind: its save is refused.
-    binding: Option<FileBinding>,
+    binding: Option<Bound>,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -728,7 +747,7 @@ impl Documents {
             read_only,
             own,
             place: FileId::bound(path, &binding),
-            binding,
+            binding: Bound::now(binding),
         };
         ([BOM, text.as_bytes()].concat(), read)
     }
@@ -751,8 +770,8 @@ impl Documents {
         if document.path.as_deref() == Some(ticket.path.as_path()) {
             return document
                 .binding
-                .clone()
-                .map(Some)
+                .as_ref()
+                .map(|bound| Some(bound.binding.clone()))
                 .ok_or_else(|| refused("Tessera does not know which file it shows"));
         }
         Ok(document
@@ -760,7 +779,7 @@ impl Documents {
             .iter()
             .rev()
             .find(|(_, claim, _)| claim.path == ticket.path)
-            .map(|(_, _, binding)| binding.clone()))
+            .map(|(_, _, bound)| bound.binding.clone()))
     }
 
     /// The binding a write that is no document's save is checked against (`fs::Bindings`).
@@ -841,6 +860,7 @@ impl Documents {
     /// `written` is the binding of the file the write published, the document's from now on.
     pub fn landed(&self, ticket: &Ticket, written: FileBinding) {
         let place = FileId::bound(&ticket.path, &written).or_else(|| ticket.place.clone());
+        let written = Bound::now(written);
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
@@ -980,8 +1000,10 @@ impl Documents {
         if read.own
             && let Some(document) = state.documents.get_mut(&buffer.entity_id())
         {
-            document.place = read.place;
-            document.binding = Some(read.binding);
+            if newer(document.binding.as_ref(), &read.binding) {
+                document.place = read.place;
+                document.binding = Some(read.binding);
+            }
             if document
                 .snapshots
                 .back()
@@ -1030,6 +1052,13 @@ impl Documents {
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
+        // A save that landed after this read keeps its binding and place.
+        let (place, binding) = match previous {
+            Some(document) if !newer(document.binding.as_ref(), &read.binding) => {
+                (document.place.clone(), document.binding.clone())
+            }
+            _ => (read.place, Some(read.binding)),
+        };
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -1044,7 +1073,7 @@ impl Documents {
             buffer.entity_id(),
             Document {
                 path: Some(path),
-                place: read.place,
+                place,
                 untitled: None,
                 format,
                 exceptions,
@@ -1052,7 +1081,7 @@ impl Documents {
                 snapshots: VecDeque::from([snapshot]),
                 written,
                 saved_as,
-                binding: Some(read.binding),
+                binding,
                 base,
                 conversions: Vec::new(),
                 forced: None,
@@ -1176,8 +1205,11 @@ impl Documents {
                     .rev()
                     .find(|(_, claim, _)| claim.path == path);
                 (document.place, document.binding) = match saved {
-                    Some((_, claim, binding)) => (claim.remembered.clone(), Some(binding.clone())),
-                    None => (FileId::of(&path), FileBinding::destination(&path).ok()),
+                    Some((_, claim, bound)) => (claim.remembered.clone(), Some(bound.clone())),
+                    None => (
+                        FileId::of(&path),
+                        FileBinding::destination(&path).ok().map(Bound::now),
+                    ),
                 };
             }
             document.path = Some(path);
@@ -1651,6 +1683,11 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
         _ => String::from_utf8_lossy(bytes.strip_prefix(BOM).unwrap_or(bytes)).into_owned(),
     };
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Whether `read` was taken after the document's binding, which it may then replace.
+fn newer(binding: Option<&Bound>, read: &Bound) -> bool {
+    binding.is_none_or(|bound| bound.stamp < read.stamp)
 }
 
 /// Whether a write of `target` (spelled `path`) touches a claim on `claim`: the target is, or is a

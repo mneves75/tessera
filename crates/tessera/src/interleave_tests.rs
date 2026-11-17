@@ -2882,3 +2882,48 @@ async fn a_twin_adopting_a_reload_leaves_the_other_bound(cx: &mut TestAppContext
         .expect_err("K1 refuses: A still shows I, not J");
     assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n", "J is kept");
 }
+
+/// Codex review of 0d335d2, finding 3: a reload reads inode I; before it is adopted, a Save of
+/// the clean buffer writes the same bytes as K. The text does not change, so the reload is
+/// adopted, but its binding is older than the save's and must not replace it: the next save
+/// lands.
+#[gpui::test]
+async fn a_reload_read_before_a_save_does_not_rebind_over_it(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    let before = documents.1.handled();
+    let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    // The save's write waits on the door the held read holds; it lands before the main thread
+    // runs again, so before the reload is adopted.
+    decode.open();
+    door_handled(&documents, before, 1);
+    save.await.expect("the save lands as K");
+    reload.await.ok();
+    cx.run_until_parked();
+    assert_eq!(documents.pending_reloads(), 0, "the reload was adopted");
+
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "two\n")], None, cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A's binding is K's, so the next save lands");
+    assert_eq!(std::fs::read(&p).expect("read"), b"one\ntwo\n");
+}
