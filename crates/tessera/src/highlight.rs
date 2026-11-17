@@ -12,10 +12,11 @@ use editor::{
     display_map::DisplayRow,
 };
 use gpui::{
-    App, BorrowAppContext as _, Context, EntityId, FontStyle, FontWeight, Global, HighlightStyle,
-    TaskExt as _, UnderlineStyle, WeakEntity, px,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, FontStyle, FontWeight,
+    Global, HighlightStyle, IntoElement, Render, Subscription, TaskExt as _, UnderlineStyle,
+    WeakEntity, Window, px,
 };
-use language::{Buffer, BufferEvent};
+use language::{Buffer, BufferEvent, LanguageRegistry};
 use npp_core::{
     formats::{
         langs::{LangType, Langs, LangsFile, lang_from_path, lang_on_rename, lang_on_save},
@@ -27,6 +28,8 @@ use npp_core::{
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
 use text::{Bias, BufferSnapshot};
+use ui::{Label, LabelCommon as _, LabelSize};
+use workspace::{StatusItemView, Workspace, item::ItemHandle};
 
 use crate::documents::Documents;
 
@@ -196,7 +199,14 @@ struct Highlighter {
     editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
     /// What each editor last painted, so a notify that changes none of it paints nothing.
     painted: HashMap<EntityId, Painted>,
+    /// Notified on every language change, for the status item and the menu check.
+    changes: Entity<Changes>,
+    /// Zed's grammars, looked up for the mapped built-in of each document's language.
+    languages: Arc<LanguageRegistry>,
 }
+
+/// What [`Highlighter::changes`] notifies about: no data, the registry holds it.
+struct Changes;
 
 /// The inputs of an editor's last paint.
 struct Painted {
@@ -210,8 +220,9 @@ impl Global for Highlighter {}
 
 /// Every full editor over one buffer is painted from that buffer's document language, after each
 /// edit and scroll, in the styles of the system appearance. Call it once the themes are loaded.
-pub fn init(documents: Arc<Documents>, cx: &mut App) {
+pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mut App) {
     empty_syntax(cx);
+    let changes = cx.new(|_| Changes);
     cx.set_global(Highlighter {
         documents,
         defaults: Defaults::shipped(),
@@ -219,6 +230,8 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
+        changes,
+        languages,
     });
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
@@ -243,6 +256,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                 cx.subscribe(buffer, |_, buffer, event: &BufferEvent, cx| match event {
                     BufferEvent::FileHandleChanged => renamed(&buffer, cx),
                     BufferEvent::Saved => saved(&buffer, cx),
+                    BufferEvent::LanguageChanged(_) => zed_grammar(&buffer, cx),
                     _ => {}
                 })
                 .detach();
@@ -325,14 +339,9 @@ fn zed_language(lang: LangType) -> &'static str {
     }
 }
 
-/// A Language-menu pick on `buffer` (LANG-MENU-1): the document's language, repainted, and Zed's
-/// mapped built-in language.
-pub fn pick(
-    workspace: &workspace::Workspace,
-    buffer: gpui::Entity<Buffer>,
-    lang: LangType,
-    cx: &mut Context<workspace::Workspace>,
-) {
+/// A Language-menu pick on `buffer` (LANG-MENU-1): the document's language, repainted, marked as
+/// picked, and Zed's grammar mapped from it.
+pub fn pick(buffer: gpui::Entity<Buffer>, lang: LangType, cx: &mut App) {
     if !set_language(&buffer, lang, cx) {
         return;
     }
@@ -340,15 +349,38 @@ pub fn pick(
     cx.global::<Highlighter>()
         .documents
         .set_picked(buffer.entity_id(), true);
-    let project = workspace.project().clone();
-    let lookup = workspace
-        .app_state()
-        .languages
-        .language_for_name(zed_language(lang));
-    cx.spawn(async move |_, cx| {
+}
+
+/// Puts Zed's grammar back to the built-in mapped from the document's language (ADR 0017): Zed
+/// detects again on a new path or registry change (`lsp_store.rs:5138`, `:5506-5572`) and says
+/// so with `LanguageChanged`, which this answers; setting the same grammar emits nothing more.
+fn zed_grammar(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
+    let id = buffer.entity_id();
+    let highlighter = cx.global::<Highlighter>();
+    let Some(lang) = highlighter.documents.language(id) else {
+        return;
+    };
+    let want = zed_language(lang);
+    if buffer
+        .read(cx)
+        .language()
+        .is_some_and(|language| language.name().as_ref() == want)
+    {
+        return;
+    }
+    let lookup = highlighter.languages.language_for_name(want);
+    let buffer = buffer.downgrade();
+    cx.spawn(async move |cx| {
         let language = lookup.await?;
-        project.update(cx, |project, cx| {
-            project.set_language_for_buffer(&buffer, language, cx)
+        cx.update(|cx| {
+            let Some(buffer) = buffer.upgrade() else {
+                return;
+            };
+            // The document's language may have changed while the grammar loaded.
+            let current = cx.global::<Highlighter>().documents.language(id);
+            if current.map(zed_language) == Some(want) {
+                buffer.update(cx, |buffer, cx| buffer.set_language(Some(language), cx));
+            }
         });
         anyhow::Ok(())
     })
@@ -366,6 +398,9 @@ pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App)
         return false;
     }
     repaint(id, cx);
+    zed_grammar(buffer, cx);
+    let changes = cx.global::<Highlighter>().changes.clone();
+    changes.update(cx, |_, cx| cx.notify());
     true
 }
 
@@ -444,6 +479,91 @@ fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     let lang = lang_on_save(current, buffer.read(cx).text().as_bytes());
     if lang != current {
         set_language(buffer, lang, cx);
+    }
+}
+
+/// Adds the language item to a workspace's status bar.
+pub fn add_status_item(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let item = cx.new(|cx| LanguageStatus::new(window, cx));
+    workspace.status_bar().update(cx, |status_bar, cx| {
+        status_bar.add_right_item(item, window, cx);
+    });
+}
+
+/// The status bar's language item (LANG-MENU-4), which also keeps the Language menu's check on
+/// the active document's language (LANG-MENU-3). GPUI's menu items are checked when the menus
+/// are set (`gpui_macos/src/platform.rs:427`), so a change sets them again, from the active
+/// window only, as Zed does after a keymap change (`zed/src/zed.rs:2326`).
+pub struct LanguageStatus {
+    buffer: Option<gpui::Entity<Buffer>>,
+    _observe: [Subscription; 2],
+}
+
+impl LanguageStatus {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let changes = cx.global::<Highlighter>().changes.clone();
+        Self {
+            buffer: None,
+            _observe: [
+                cx.observe_in(&changes, window, |status, _, window, cx| {
+                    status.changed(window, cx)
+                }),
+                cx.observe_window_activation(window, Self::changed),
+            ],
+        }
+    }
+
+    fn language(&self, cx: &App) -> Option<LangType> {
+        let buffer = self.buffer.as_ref()?;
+        cx.global::<Highlighter>()
+            .documents
+            .language(buffer.entity_id())
+    }
+
+    /// The text shown: `status_text` of the active document's language, empty with none.
+    pub fn label(&self, cx: &App) -> String {
+        self.language(cx)
+            .map(|lang| lang_menu::status_text(lang, ""))
+            .unwrap_or_default()
+    }
+
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            let checked = self
+                .language(cx)
+                .and_then(|lang| lang_menu::checked(lang, "", &[]));
+            cx.set_menus(crate::menus::app_menus(checked));
+        }
+        cx.notify();
+    }
+}
+
+impl Render for LanguageStatus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        Label::new(self.label(cx)).size(LabelSize::Small)
+    }
+}
+
+impl StatusItemView for LanguageStatus {
+    fn set_active_pane_item(
+        &mut self,
+        active_pane_item: Option<&dyn ItemHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer = active_pane_item
+            .and_then(|item| item.act_as::<Editor>(cx))
+            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+        self.changed(window, cx);
+    }
+
+    fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
+        // Notepad++'s status bar always shows the language.
+        None
     }
 }
 
@@ -1211,6 +1331,82 @@ mod tests {
             Some(LangType::Php),
             "save refines"
         );
+    }
+
+    /// ADR 0017: Zed's grammar follows Tessera's language. Zed detects again from a new path
+    /// (`lsp_store.rs:5138`); Tessera puts its mapping back on `LanguageChanged`, so a SQL pick
+    /// saved as `query.rs` keeps Plain Text, not Rust.
+    #[gpui::test]
+    async fn zed_grammar_follows_tessera_language(cx: &mut TestAppContext) {
+        let (_folder, path) = file("notes.txt", "SELECT 1;\n");
+        let (window, workspace, editor) = window_with(path.clone(), cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::rust_lang())
+        });
+        let zed = |cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| {
+                buffer.language().map(|l| l.name().to_string())
+            })
+        };
+        menu(command("IDM_LANG_SQL"), window, &workspace, cx);
+        let folder = path.parent().expect("a folder").to_path_buf();
+        save_as(&project, &buffer, &folder.join("query.rs"), cx).await;
+        assert_eq!(
+            zed(cx).as_deref(),
+            Some("Plain Text"),
+            "SQL keeps Plain Text"
+        );
+        menu(command("IDM_LANG_RUST"), window, &workspace, cx);
+        assert_eq!(zed(cx).as_deref(), Some("Rust"), "a Rust pick maps to Rust");
+    }
+
+    /// The checked items of the menu bar, by label.
+    fn checked_items(cx: &mut TestAppContext) -> Vec<String> {
+        fn walk(items: &[gpui::OwnedMenuItem], out: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    gpui::OwnedMenuItem::Action {
+                        name,
+                        checked: true,
+                        ..
+                    } => out.push(name.clone()),
+                    gpui::OwnedMenuItem::Submenu(menu) => walk(&menu.items, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for menu in cx.update(|cx| cx.get_menus()).unwrap_or_default() {
+            walk(&menu.items, &mut out);
+        }
+        out
+    }
+
+    /// LANG-MENU-3 and LANG-MENU-4: the status bar names the active document's language
+    /// (`setLangStatus`, `Notepad_plus.cpp:3255`) and the Language menu checks its item
+    /// (`checkLangsMenu`, `:2978-3009`); both follow a menu pick.
+    #[gpui::test]
+    async fn status_and_check_follow_the_language(cx: &mut TestAppContext) {
+        let (_folder, path) = file("tool.py", "print(1)\n");
+        let (window, workspace, _editor) = window_with(path, cx).await;
+        let status = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .status_bar()
+                    .read(cx)
+                    .item_of_type::<LanguageStatus>()
+                    .expect("Tessera's language item")
+                    .read(cx)
+                    .label(cx)
+            })
+        };
+        assert_eq!(status(cx), lang_menu::status_text(LangType::Python, ""));
+        assert_eq!(checked_items(cx), ["Python"]);
+        menu(command("IDM_LANG_SQL"), window, &workspace, cx);
+        assert_eq!(status(cx), lang_menu::status_text(LangType::Sql, ""));
+        assert_eq!(checked_items(cx), ["SQL"]);
     }
 
     /// ADR 0017: Zed's grammars keep structure and add no colour, since no theme has a syntax

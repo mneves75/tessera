@@ -126,7 +126,7 @@ fn main() -> anyhow::Result<()> {
         let client = Client::production(cx);
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
-        highlight::init(registry, cx);
+        highlight::init(registry, languages.clone(), cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
@@ -157,7 +157,6 @@ fn main() -> anyhow::Result<()> {
         search::init(cx);
         add_search_bars(cx);
         go_to_line::init(cx);
-        language_selector::init(cx);
 
         // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
         // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
@@ -195,12 +194,9 @@ fn main() -> anyhow::Result<()> {
                 let answer = window.prompt(PromptLevel::Info, "Tessera", Some(&detail), &["OK"], cx);
                 cx.background_spawn(answer).detach();
             });
-            let language = cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
             let cursor_position =
                 cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
-            workspace.status_bar().update(cx, |status_bar, cx| {
-                status_bar.add_right_item(language, window, cx);
-            });
+            highlight::add_status_item(workspace, window, cx);
             documents::add_status_item(workspace, window, cx);
             workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(cursor_position, window, cx);
@@ -214,7 +210,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         load_keymap(cx);
-        cx.set_menus(menus::app_menus());
+        cx.set_menus(menus::app_menus(None));
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
         let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
@@ -657,7 +653,7 @@ mod tests {
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
             crate::documents::init(tessera_fs.documents(), cx);
-            crate::highlight::init(tessera_fs.documents(), cx);
+            crate::highlight::init(tessera_fs.documents(), test.languages.clone(), cx);
             tessera_fs.install(cx);
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
@@ -676,6 +672,7 @@ mod tests {
             cx.observe_new(|workspace: &mut Workspace, window, cx| {
                 crate::menus::register(workspace);
                 if let Some(window) = window {
+                    crate::highlight::add_status_item(workspace, window, cx);
                     crate::documents::add_status_item(workspace, window, cx);
                 }
             })

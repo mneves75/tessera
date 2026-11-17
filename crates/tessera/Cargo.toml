@@ -39,7 +39,6 @@ gpui.workspace = true
 gpui_platform.workspace = true
 http_client.workspace = true
 language.workspace = true
-language_selector.workspace = true
 languages.workspace = true
 menu.workspace = true
 node_runtime.workspace = true

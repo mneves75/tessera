@@ -4859,26 +4859,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "language_selector"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "anyhow",
- "editor",
- "file_icons",
- "fuzzy",
- "gpui",
- "language",
- "open_path_prompt",
- "picker",
- "project",
- "settings",
- "ui",
- "util",
- "workspace",
-]
-
-[[package]]
 name = "languages"
 version = "0.1.0"
 source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
@@ -6421,24 +6401,6 @@ name = "oorandom"
 version = "11.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
-
-[[package]]
-name = "open_path_prompt"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "file_icons",
- "futures",
- "fuzzy",
- "gpui",
- "picker",
- "project",
- "serde",
- "settings",
- "ui",
- "util",
- "workspace",
-]
 
 [[package]]
 name = "openssl"
@@ -9834,7 +9796,6 @@ dependencies = [
  "gpui_platform",
  "http_client",
  "language",
- "language_selector",
  "languages",
  "lexilla",
  "log",

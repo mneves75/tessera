@@ -99,9 +99,11 @@ The model has 96 `<Language>` elements.
   from content" settings that gate the sniff (`:2275`) arrive with `config.xml`. A reload keeps
   the language: `FileManager::reloadBuffer` hands the
   buffer's language to `loadFileData` and never sets it (`Buffer.cpp:1088-1141`, `:1097`).
-  A Language-menu pick (LANG-MENU-1) sets the document's language and repaints it, and sets
-  Zed's language to the mapped built-in grammar, or Plain Text, for brackets, indentation and
-  outline (ADR 0017); "User-Defined" and the UDL items stay disabled until ticket 8.
+  A Language-menu pick (LANG-MENU-1) sets the document's language and repaints it. Every
+  language change sets Zed's language to the mapped built-in grammar, or Plain Text, for
+  brackets, indentation and outline (ADR 0017), and Zed's own detection on a new path or a
+  registry change (`lsp_store.rs:5138`, `:5506-5572`) is answered on `LanguageChanged` by
+  setting the mapping back; "User-Defined" and the UDL items stay disabled until ticket 8.
 
 ## The Language menu (`npp_core::lang_menu`, M4 ticket 4)
 
@@ -121,6 +123,12 @@ The model has 96 `<Language>` elements.
   "User-Defined" (`checkLangsMenu`, `Notepad_plus.cpp:2978–3009`).
 - LANG-MENU-4. The status bar shows the language's long name, then, for a UDL, ` - ` and its name
   (`getLangDesc`, `:3010–3036`).
+
+In the app (`highlight::LanguageStatus`) the status item replaces Zed's language selector, which
+is removed, and keeps LANG-MENU-3's check on the active document's item. GPUI checks menu items
+only when the menus are set (`gpui_macos/src/platform.rs:427`), so every language change and
+every activation of a document or a window sets the menu bar again, from the active window, as
+Zed does after a keymap change (`zed/src/zed.rs:2326`).
 
 ## Names of a language
 

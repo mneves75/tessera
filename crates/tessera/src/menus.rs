@@ -255,13 +255,14 @@ fn tessera_handles(id: CommandId) -> bool {
         || conversion(id.name, id.value).is_some()
 }
 
-fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
+/// The items of `entries`, with the command `checked` checked.
+fn menu_items(entries: &'static [MenuEntry], checked: Option<u32>) -> Vec<MenuItem> {
     entries
         .iter()
         .map(|entry| match entry {
             MenuEntry::Separator => MenuItem::separator(),
             MenuEntry::Popup(name, items) => {
-                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items)))
+                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items, checked)))
             }
             MenuEntry::Item(name, id) => match zed_action(id.name) {
                 Some((action, os_action)) => item(label(name), action, os_action),
@@ -269,7 +270,13 @@ fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
                 None if coverage(*id) == Coverage::Missing => {
                     item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
                 }
-                None => item(label(name), Box::new(NppCommand { id: *id }), None),
+                None => MenuItem::Action {
+                    name: label(name).into(),
+                    action: Box::new(NppCommand { id: *id }),
+                    os_action: None,
+                    checked: checked == Some(id.value),
+                    disabled: false,
+                },
             },
         })
         .collect()
@@ -285,7 +292,9 @@ fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>
     }
 }
 
-pub fn app_menus() -> Vec<Menu> {
+/// The menu bar, with the command `checked` checked: the Language menu's item for the active
+/// document (LANG-MENU-3).
+pub fn app_menus(checked: Option<u32>) -> Vec<Menu> {
     let mut menus = vec![Menu::new("Tessera").items([
         item("About Tessera", Box::new(About), None),
         MenuItem::separator(),
@@ -299,7 +308,7 @@ pub fn app_menus() -> Vec<Menu> {
     ])];
     for entry in MAIN_MENU {
         if let MenuEntry::Popup(name, items) = entry {
-            let mut items = menu_items(items);
+            let mut items = menu_items(items, checked);
             if *name == "Plugins" {
                 items.push(MenuItem::separator());
                 items.push(MenuItem::submenu(Menu::new("AI").items([item(
@@ -416,7 +425,7 @@ pub(crate) fn run(
         return;
     };
     if let Some(lang) = crate::highlight::menu_language(id.value) {
-        crate::highlight::pick(workspace, buffer, lang, cx);
+        crate::highlight::pick(buffer, lang, cx);
         return;
     }
     let Some(conversion) = conversion(id.name, id.value) else {
@@ -519,7 +528,7 @@ mod tests {
             }
         }
         let mut names = Vec::new();
-        for menu in app_menus() {
+        for menu in app_menus(None) {
             walk(&menu.items, &mut names);
         }
         let count = |kind| {
