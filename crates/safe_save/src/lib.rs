@@ -674,22 +674,20 @@ pub fn remove_bound<T>(
         code => return Err(failure(code)),
     }
     let aside = folder.path.join(&stage_name).join(&folder.name);
-    let put_back = |stage: &mut Stage<'_>, reason: String, refusal: SaveError| {
-        match sys::renameatx(
-            stage.fd.raw(),
-            &name,
-            folder.fd.raw(),
-            &name,
-            libc::RENAME_EXCL,
-        ) {
-            0 => refusal,
-            _ => {
-                stage.keep = true;
-                SaveError::NotPutBack {
-                    path: path.to_path_buf(),
-                    kept_at: aside.clone(),
-                    reason,
-                }
+    let put_back = |stage: &mut Stage<'_>, reason: String, refusal: SaveError| match sys::renameatx(
+        stage.fd.raw(),
+        &name,
+        folder.fd.raw(),
+        &name,
+        libc::RENAME_EXCL,
+    ) {
+        0 => refusal,
+        _ => {
+            stage.keep = true;
+            SaveError::NotPutBack {
+                path: path.to_path_buf(),
+                kept_at: aside.clone(),
+                reason,
             }
         }
     };

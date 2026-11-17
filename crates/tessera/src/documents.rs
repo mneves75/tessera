@@ -801,7 +801,8 @@ impl Documents {
         destination: &Path,
         bound: Option<FileId>,
     ) -> Option<PathBuf> {
-        self.lock().claimant_of(destination, bound, Some(copy.buffer))
+        self.lock()
+            .claimant_of(destination, bound, Some(copy.buffer))
     }
 
     /// A copy landed, under the door's lock, and `rebound` are the names that now name the file
@@ -4940,7 +4941,7 @@ mod tests {
             .await
             .expect("trashed");
         let gone = !path.exists();
-        assert_eq!(restorer.restore(), [path.clone()]);
+        assert_eq!(restorer.restore(), std::slice::from_ref(&path));
         assert!(gone, "the file left its folder");
         assert!(path.exists(), "and came back from the Trash");
         run_until(cx, |cx| {

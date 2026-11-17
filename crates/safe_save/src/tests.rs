@@ -2387,7 +2387,9 @@ fn a_failed_removal_puts_the_file_back_or_says_where_it_is() {
     let dir = temp();
     let path = write(dir.path(), "a.txt", "a");
     let binding = load(&path);
-    let failed = remove_bound(&path, &binding, |_| -> Result<(), String> { Err("no".into()) });
+    let failed = remove_bound(&path, &binding, |_| -> Result<(), String> {
+        Err("no".into())
+    });
     assert_eq!(
         failed,
         Err(SaveError::WriteFailed {

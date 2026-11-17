@@ -234,8 +234,8 @@ impl Door {
         gate::pass(path, gate::Call::Checked);
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        let written = safe_save::write_atomically(path, &copy.bytes, &binding)
-            .map_err(Refused::Writer)?;
+        let written =
+            safe_save::write_atomically(path, &copy.bytes, &binding).map_err(Refused::Writer)?;
         let rebound = self.bindings.rebind(path, &binding, &written);
         self.documents.copied(copy, &rebound, &written);
         #[cfg(test)]
