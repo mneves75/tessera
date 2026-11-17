@@ -21,7 +21,8 @@ spec.loader.exec_module(vendor_zed)
 
 TAG, REV = vendor_zed.pinned_zed()
 CHECKOUT = vendor_zed.checkout(REV)
-SOURCE_FILE = f"crates/{vendor_zed.CRATE}/src/text_diff.rs"
+# One committed source file of each vendored crate, for the tests that change one.
+SOURCES = {"language": "src/text_diff.rs", "project": "src/buffer_store.rs"}
 
 
 def git(*args, cwd):
@@ -39,79 +40,96 @@ class VendorZedTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = pathlib.Path(scratch.name)
 
-    def expected(self, zed_root=CHECKOUT, rev=REV):
-        built = self.scratch / "expected"
-        built.mkdir()
-        vendor_zed.build(built, zed_root, TAG, rev)
+    def expected(self, crate, zed_root=CHECKOUT, rev=REV):
+        built = self.scratch / "expected" / crate
+        built.mkdir(parents=True)
+        vendor_zed.build(crate, built, zed_root, TAG, rev)
         return built
 
-    def vendored_copy(self):
-        copy = self.scratch / "vendored"
-        shutil.copytree(vendor_zed.TARGET, copy, symlinks=True)
+    def vendored_copy(self, crate):
+        copy = self.scratch / "vendored" / crate
+        shutil.copytree(vendor_zed.target(crate), copy, symlinks=True)
         return copy
 
-    def refused(self, zed_root, rev=REV):
+    def refused(self, crate, zed_root, rev=REV):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
-            self.expected(zed_root, rev)
+            self.expected(crate, zed_root, rev)
         return err.getvalue()
 
-    def clone(self):
+    def clone(self, crate):
         """A shared clone of cargo's checkout with only the vendored crate checked out."""
-        clone = self.scratch / "zed"
+        clone = self.scratch / "zed" / crate
         git("clone", "--quiet", "--shared", "--no-checkout", str(CHECKOUT), str(clone), cwd=self.scratch)
-        git("sparse-checkout", "set", "--no-cone", f"/crates/{vendor_zed.CRATE}/", cwd=clone)
+        git("sparse-checkout", "set", "--no-cone", f"/crates/{crate}/", cwd=clone)
         git("checkout", "--quiet", "--detach", REV, cwd=clone)
         return clone
 
+    def committed(self, clone, message):
+        git("add", "-A", cwd=clone)
+        git("commit", "--quiet", "-m", message, cwd=clone)
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=clone, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def each_crate(self):
+        for crate in vendor_zed.CRATES:
+            with self.subTest(crate=crate):
+                yield crate, SOURCES[crate]
+
+    def test_language_and_project_are_vendored(self):
+        self.assertEqual(sorted(vendor_zed.CRATES), ["language", "project"])
+
     def test_the_vendored_tree_matches(self):
-        self.assertEqual(vendor_zed.differences(self.expected(), vendor_zed.TARGET), [])
+        for crate, _ in self.each_crate():
+            self.assertEqual(vendor_zed.differences(self.expected(crate), vendor_zed.target(crate)), [])
 
     def test_a_mode_flip_is_found(self):
-        copy = self.vendored_copy()
-        (copy / "src/text_diff.rs").chmod(0o755)
-        self.assertEqual(vendor_zed.differences(self.expected(), copy), ["mode src/text_diff.rs"])
+        for crate, source in self.each_crate():
+            copy = self.vendored_copy(crate)
+            (copy / source).chmod(0o755)
+            self.assertEqual(vendor_zed.differences(self.expected(crate), copy), [f"mode {source}"])
 
     def test_an_extra_symlink_is_found(self):
-        copy = self.vendored_copy()
-        (copy / "src/link.rs").symlink_to("text_diff.rs")
-        self.assertEqual(vendor_zed.differences(self.expected(), copy), ["extra src/link.rs"])
+        for crate, source in self.each_crate():
+            copy = self.vendored_copy(crate)
+            (copy / "src/link.rs").symlink_to(pathlib.Path(source).name)
+            self.assertEqual(vendor_zed.differences(self.expected(crate), copy), ["extra src/link.rs"])
 
     def test_an_empty_folder_is_found(self):
-        copy = self.vendored_copy()
-        (copy / "src/empty").mkdir()
-        self.assertEqual(vendor_zed.differences(self.expected(), copy), ["extra folder src/empty"])
+        for crate, _ in self.each_crate():
+            copy = self.vendored_copy(crate)
+            (copy / "src/empty").mkdir()
+            self.assertEqual(
+                vendor_zed.differences(self.expected(crate), copy), ["extra folder src/empty"]
+            )
 
     def test_a_modified_checkout_is_refused(self):
-        clone = self.clone()
-        with open(clone / SOURCE_FILE, "a", encoding="utf-8") as file:
-            file.write("// local change\n")
-        self.assertIn("local changes", self.refused(clone))
+        for crate, source in self.each_crate():
+            clone = self.clone(crate)
+            with open(clone / f"crates/{crate}" / source, "a", encoding="utf-8") as file:
+                file.write("// local change\n")
+            self.assertIn("local changes", self.refused(crate, clone))
 
     def test_an_untracked_file_in_the_checkout_is_refused(self):
-        clone = self.clone()
-        (clone / f"crates/{vendor_zed.CRATE}/src/untracked.rs").write_text("", encoding="utf-8")
-        self.assertIn("local changes", self.refused(clone))
+        for crate, _ in self.each_crate():
+            clone = self.clone(crate)
+            (clone / f"crates/{crate}/src/untracked.rs").write_text("", encoding="utf-8")
+            self.assertIn("local changes", self.refused(crate, clone))
 
     def test_the_committed_mode_is_vendored(self):
-        clone = self.clone()
-        os.chmod(clone / SOURCE_FILE, 0o755)
-        git("update-index", "--chmod=+x", SOURCE_FILE, cwd=clone)
-        git("commit", "--quiet", "-m", "exec bit", cwd=clone)
-        rev = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=clone, check=True, capture_output=True, text=True
-        ).stdout.strip()
-        built = self.expected(clone, rev)
-        self.assertTrue(os.access(built / "src/text_diff.rs", os.X_OK), "the committed mode is kept")
+        for crate, source in self.each_crate():
+            clone = self.clone(crate)
+            committed = f"crates/{crate}/{source}"
+            os.chmod(clone / committed, 0o755)
+            git("update-index", "--chmod=+x", committed, cwd=clone)
+            built = self.expected(crate, clone, self.committed(clone, "exec bit"))
+            self.assertTrue(os.access(built / source, os.X_OK), "the committed mode is kept")
 
     def test_an_unexpected_upstream_symlink_is_refused(self):
-        clone = self.clone()
-        (clone / f"crates/{vendor_zed.CRATE}/src/link.rs").symlink_to("text_diff.rs")
-        git("add", "-A", cwd=clone)
-        git("commit", "--quiet", "-m", "symlink", cwd=clone)
-        rev = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=clone, check=True, capture_output=True, text=True
-        ).stdout.strip()
-        self.assertIn("src/link.rs", self.refused(clone, rev))
+        for crate, source in self.each_crate():
+            clone = self.clone(crate)
+            (clone / f"crates/{crate}/src/link.rs").symlink_to(pathlib.Path(source).name)
+            self.assertIn("src/link.rs", self.refused(crate, clone, self.committed(clone, "symlink")))
 
 
 if __name__ == "__main__":

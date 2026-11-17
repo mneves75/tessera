@@ -1,7 +1,11 @@
-//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1).
+//! Zed's file system with Tessera's save path (ADR 0011, ENC-SAVE-1, ADR 0018).
 //!
-//! Zed's `RealFs::save` and `RealFs::write` truncate the file and write in place. Every other call
-//! goes to `RealFs` unchanged; those two go to `safe_save`, bound to the file the buffer read.
+//! Raw Zed mutations are confined to Tessera state and the system temp folder. Document saves
+//! carry their buffer identity and go through `safe_save`, bound to the file the buffer read.
+//! Document text comes in decoded by the registry in `documents` (docs/specs/m1-encodings/plan.md,
+//! "Read doors"). A document's save never reaches `Fs`: Zed hands it, with its buffer, to the
+//! writer [`TesseraFs::install`] sets (`project::buffer_store::BufferWriter`), which encodes it
+//! from the buffer and writes it through the same door.
 
 use std::{
     collections::HashMap,
@@ -12,17 +16,23 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use async_tar::Archive;
 use fs::{
     CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
     RealFs, RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
 };
-use futures::{AsyncRead, Stream};
+use futures::{AsyncRead, AsyncReadExt as _, Stream};
 use git::repository::GitRepository;
+use gpui::{App, Entity, Task};
+use language::{Buffer, DiskState};
+use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
-use safe_save::{FileBinding, SaveError};
+use safe_save::{FileBinding, FileId, SaveError};
 use text::LineEnding;
+use util::rel_path::RelPath;
+
+use crate::documents::{Documents, Refusal, Ticket};
 
 /// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
 /// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
@@ -30,13 +40,15 @@ use text::LineEnding;
 pub(crate) struct Bindings(Mutex<HashMap<PathBuf, FileBinding>>);
 
 impl Bindings {
-    /// Reads `path` and binds it to the very file read. A path Tessera cannot bind (missing, a
-    /// folder, unreadable) gets the `io::Error` a plain read gives, whose kind Zed's callers check.
-    fn read(&self, path: &Path) -> Result<Vec<u8>> {
+    /// Reads `path` and binds it to the very file read, which the bytes come back with. A path
+    /// Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives,
+    /// whose kind Zed's callers check.
+    fn read(&self, path: &Path) -> Result<(Vec<u8>, Option<FileId>)> {
         match safe_save::read_bound(path) {
             Ok((bytes, binding)) => {
+                let read = FileId::bound(path, &binding);
                 self.lock().insert(path.to_path_buf(), binding);
-                Ok(bytes)
+                Ok((bytes, read))
             }
             Err(refused) => match std::fs::metadata(path) {
                 Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
@@ -45,12 +57,13 @@ impl Bindings {
         }
     }
 
-    /// Writes `bytes` to `path` through the bound writer and binds the file written.
-    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    /// Writes `bytes` to `path` through the bound writer and binds the file written, which it
+    /// returns.
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<FileBinding, SaveError> {
         let binding = self.binding_for(path)?;
         let written = safe_save::write_atomically(path, bytes, &binding)?;
-        self.lock().insert(path.to_path_buf(), written);
-        Ok(())
+        self.lock().insert(path.to_path_buf(), written.clone());
+        Ok(written)
     }
 
     fn binding_for(&self, path: &Path) -> Result<FileBinding, SaveError> {
@@ -83,38 +96,321 @@ impl Bindings {
 
 pub struct TesseraFs {
     inner: Arc<RealFs>,
+    door: Door,
+}
+
+/// The one door every byte Tessera writes goes through (ENC-SAVE-1), shared by `Fs` and the
+/// document writer.
+#[derive(Clone, Default)]
+struct Door {
     bindings: Arc<Bindings>,
+    documents: Arc<Documents>,
+    /// One write at a time from the disk to the record, so the registry's last write is the one
+    /// on disk.
+    saving: Arc<Mutex<()>>,
+}
+
+impl Door {
+    /// Writes `bytes` to `path` through the bound writer, then records them for the ticket's
+    /// document. Synchronous: callers run it on a blocking thread.
+    ///
+    /// Claims are checked here, under the lock every claim is added under (`State::claims`), so
+    /// no write decided on before someone claimed the file lands after (Codex m1g, m1h): a write
+    /// that is no document's save (`Fs::save`, `Fs::write`) is refused on any claimed file, and a
+    /// document's save on a file someone else claims.
+    fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), Refused> {
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Write);
+        let _one_at_a_time = self.lock();
+        // Checked against every claim (`State::claims`): a save, decided while the file was its
+        // own or free, lands only while no one else claims the file.
+        if let Some(ticket) = ticket
+            && ticket.abandoned()
+        {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return Err(Refused::Writer(SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: "its save was cancelled".into(),
+            }));
+        }
+        if ticket.is_none() {
+            check_raw_path(path).map_err(|error| {
+                #[cfg(test)]
+                self.documents.1.refused();
+                Refused::Writer(SaveError::WriteFailed {
+                    path: path.to_path_buf(),
+                    reason: error.to_string(),
+                })
+            })?;
+        }
+        let claimed = self.documents.claimant(path, ticket.map(Ticket::buffer));
+        let refusal = claimed.map(|_| match ticket {
+            None => Refusal::Raw(path.to_path_buf()),
+            Some(_) => Refusal::Open(path.to_path_buf()),
+        });
+        if let Some(refusal) = refusal {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return Err(Refused::Document(refusal));
+        }
+        // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
+        // safe_save then writes the file itself in the folder as it finds it.
+        if let Some(folder) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(folder)
+        {
+            return Err(Refused::Writer(SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: format!("its folder could not be created: {error}"),
+            }));
+        }
+        // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
+        #[cfg(test)]
+        let mut journal = self.documents.1.lock();
+        let written = self.bindings.write(path, bytes).map_err(Refused::Writer)?;
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Landing);
+        if let Some(ticket) = ticket {
+            self.documents.landed(ticket, FileId::bound(path, &written));
+        }
+        #[cfg(test)]
+        journal.push(crate::documents::Landed {
+            seq: ticket.map(|ticket| ticket.seq),
+            path: path.to_path_buf(),
+            bytes: bytes.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Why a save did not reach the disk: the registry's refusal or the writer's.
+#[derive(Debug)]
+enum Refused {
+    Document(Refusal),
+    Writer(SaveError),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Document(refusal) => refusal.fmt(f),
+            Refused::Writer(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Which door a read came through.
+#[derive(Clone, Copy)]
+enum ReadDoor {
+    /// `open_sync`: text reads only, always decoded.
+    Open,
+    /// `load_bytes`: reloads and images, decoded only for a path a document claims.
+    Load,
 }
 
 impl TesseraFs {
     pub fn new(inner: Arc<RealFs>) -> Self {
         Self {
             inner,
-            bindings: Arc::default(),
+            door: Door::default(),
         }
+    }
+
+    /// The registry the doors decode and encode with; the app adopts buffers into it.
+    pub fn documents(&self) -> Arc<Documents> {
+        self.door.documents.clone()
+    }
+
+    /// Makes this file system's door the writer of every document save Zed starts (ADR 0018).
+    pub fn install(&self, cx: &mut App) {
+        let door = self.door.clone();
+        cx.set_global(BufferWriter(Arc::new(
+            move |buffer, worktree, path, save_as, cx| {
+                write_buffer(&door, buffer, worktree, path, save_as, cx)
+            },
+        )));
     }
 
     /// The single door document text comes in through: Zed opens a buffer with `open_sync` and
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
-    async fn read_bytes(&self, path: &Path) -> Result<Vec<u8>> {
-        let bindings = self.bindings.clone();
+    async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
+        let door_lock = self.door.clone();
+        let bindings = self.door.bindings.clone();
+        let documents = self.door.documents.clone();
         let target = path.to_path_buf();
-        smol::unblock(move || bindings.read(&target)).await
+        smol::unblock(move || {
+            #[cfg(test)]
+            gate::pass(&target, gate::Call::Read);
+            // An open's read is recorded as the path's pending owner before any later write is
+            // decided (`Door::write`); a reload's path is already owned.
+            let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
+            let (bytes, read) = match bindings.read(&target) {
+                Ok(read) => read,
+                Err(error) => {
+                    if let ReadDoor::Load = door {
+                        documents.read_failed(&target);
+                    }
+                    return Err(error);
+                }
+            };
+            #[cfg(test)]
+            gate::pass(&target, gate::Call::Decode);
+            let decoded = match door {
+                ReadDoor::Open => documents.open(&target, &bytes, read),
+                ReadDoor::Load => documents.reload(&target, bytes, read),
+            };
+            #[cfg(test)]
+            documents.1.read();
+            Ok(decoded)
+        })
+        .await
     }
 
-    /// The single door every document save goes through.
-    async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
-        let bindings = self.bindings.clone();
-        let target = path.to_path_buf();
-        smol::unblock(move || bindings.write(&target, &bytes))
-            .await
-            .map_err(|refused| {
-                let error = for_prompt(refused);
-                *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(error.to_string());
-                error
-            })
+    /// The single boundary for Zed's raw mutations. The check and operation share the save
+    /// door; user files are never eligible, even when no document claims them.
+    async fn raw_change<T, F>(
+        &self,
+        paths: Vec<PathBuf>,
+        change: impl FnOnce(Arc<RealFs>) -> F + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T>>,
+    {
+        let door = self.door.clone();
+        let inner = self.inner.clone();
+        smol::unblock(move || {
+            #[cfg(test)]
+            if let Some(path) = paths.first() {
+                gate::pass(path, gate::Call::Write);
+            }
+            let _saving = door.lock();
+            for path in &paths {
+                check_raw_path(path)?;
+                if let Some(open) = door.documents.claimant(path, None) {
+                    return Err(for_prompt(Refusal::Raw(open)));
+                }
+            }
+            smol::block_on(change(inner))
+        })
+        .await
     }
+
+    async fn save_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
+        let door = self.door.clone();
+        let target = path.to_path_buf();
+        smol::unblock(move || door.write(&target, &bytes, None))
+            .await
+            .map_err(refused_save)
+    }
+}
+
+/// Only Tessera's state and system temporary files may be mutated without a document save.
+fn check_raw_path(path: &Path) -> Result<()> {
+    let resolved = safe_save::identity_path(path);
+    let allowed = resolved.as_ref().is_some_and(|path| {
+        [paths::data_dir().as_path(), std::env::temp_dir().as_path()]
+            .iter()
+            .any(|root| safe_save::identity_path(root).is_some_and(|root| path.starts_with(root)))
+    });
+    anyhow::ensure!(
+        allowed,
+        "{}: Tessera doesn't let Zed change user files",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Zed's save of one document, in place of `Worktree::write_file` (ADR 0018): the buffer's bytes
+/// are taken now, in the turn Zed takes the version it marks saved (`buffer_store.rs:402-406`),
+/// written through the door, and the file is made as `write_file` makes it.
+type WrittenBuffer = (Arc<File>, Box<dyn std::any::Any>);
+
+fn write_buffer(
+    door: &Door,
+    buffer: &Entity<Buffer>,
+    worktree: &Entity<Worktree>,
+    path: Arc<RelPath>,
+    save_as: bool,
+    cx: &mut App,
+) -> Task<Result<WrittenBuffer>> {
+    let Some(local) = worktree.read(cx).as_local() else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "remote worktree can't yet write files"
+        )));
+    };
+    let abs_path = local.absolutize(&path);
+    let is_private = local.is_path_private(&path);
+    let fs = local.fs().clone();
+    let ticket = match door.documents.begin_save(buffer, save_as, &abs_path, cx) {
+        Ok(ticket) => ticket,
+        Err(refusal) => return Task::ready(Err(refused_save(Refused::Document(refusal)))),
+    };
+    let claim = door.documents.claim_of(&ticket);
+    let door = door.clone();
+    let write = smol::unblock(move || door.write(ticket.path(), &ticket.bytes, Some(&ticket)));
+    let worktree = worktree.downgrade();
+    cx.spawn(async move |cx| {
+        write.await.map_err(refused_save)?;
+        let file = finish_write(worktree, path, abs_path, is_private, fs, cx).await?;
+        Ok((file, Box::new(claim) as Box<dyn std::any::Any>))
+    })
+}
+
+/// `Worktree::write_file`'s tail (`worktree.rs:1885-1917`), once the bytes landed.
+async fn finish_write(
+    worktree: gpui::WeakEntity<Worktree>,
+    path: Arc<RelPath>,
+    abs_path: PathBuf,
+    is_private: bool,
+    fs: Arc<dyn Fs>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Arc<File>> {
+    #[cfg(test)]
+    if gate::fails(&abs_path) {
+        anyhow::bail!("the save of {abs_path:?} failed after its write");
+    }
+    let refresh = worktree
+        .update(cx, |worktree, cx| {
+            worktree
+                .as_local_mut()
+                .map(|local| local.refresh_entry(path.clone(), None, cx))
+        })?
+        .context("not a local worktree")?;
+    let entry = refresh.await?;
+    let worktree = worktree.upgrade().context("worktree dropped")?;
+    if let Some(entry) = entry {
+        return Ok(File::for_entry(entry, worktree));
+    }
+    let metadata = fs
+        .metadata(&abs_path)
+        .await
+        .with_context(|| {
+            format!("Fetching metadata after saving the excluded buffer {abs_path:?}")
+        })?
+        .with_context(|| format!("Excluded buffer {path:?} got removed during saving"))?;
+    Ok(Arc::new(File {
+        worktree,
+        path,
+        disk_state: DiskState::Present {
+            mtime: metadata.mtime,
+            size: metadata.len,
+        },
+        entry_id: None,
+        is_local: true,
+        is_private,
+    }))
+}
+
+/// Records a refused save for the quit (`take_refused_save`) and words it for Zed's prompt.
+fn refused_save(refused: Refused) -> anyhow::Error {
+    let error = for_prompt(refused);
+    *REFUSED_SAVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+    error
 }
 
 /// The last save Tessera refused. Zed's quit reports a refused save and a Cancel alike, so the quit
@@ -131,7 +427,7 @@ pub fn take_refused_save() -> Option<String> {
 
 /// Zed shows a failed save as "Failed to save" over the error's text plus a period, so the writer's
 /// message, which names the path, goes alone and without its own final period.
-fn for_prompt(error: SaveError) -> anyhow::Error {
+fn for_prompt(error: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{}", error.to_string().trim_end_matches('.'))
 }
 
@@ -150,50 +446,95 @@ impl Fs for TesseraFs {
     }
 
     async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
-        Ok(Box::new(Cursor::new(self.read_bytes(path).await?)))
+        Ok(Box::new(Cursor::new(
+            self.read_bytes(path, ReadDoor::Open).await?,
+        )))
     }
 
     async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
-        self.read_bytes(path).await
+        self.read_bytes(path, ReadDoor::Load).await
     }
 
     async fn create_dir(&self, path: &Path) -> Result<()> {
-        self.inner.create_dir(path).await
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.create_dir(&path).await
+        })
+        .await
     }
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
-        self.inner.create_symlink(path, target).await
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.create_symlink(&path, target).await
+        })
+        .await
     }
     async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
-        self.inner.create_file(path, options).await
+        if options.overwrite {
+            return self.save_bytes(path, Vec::new()).await;
+        }
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.create_file(&path, options).await
+        })
+        .await
     }
     async fn create_file_with(
         &self,
         path: &Path,
-        content: Pin<&mut (dyn AsyncRead + Send)>,
+        mut content: Pin<&mut (dyn AsyncRead + Send)>,
     ) -> Result<()> {
-        self.inner.create_file_with(path, content).await
+        check_raw_path(path)?;
+        let mut bytes = Vec::new();
+        content.read_to_end(&mut bytes).await?;
+        self.save_bytes(path, bytes).await
     }
+    /// Refused. An archive unpacks while its reader waits on input, so no check made first holds
+    /// for its entries. Only Zed's extension and dev-container downloads call this
+    /// (`extension_host/src/wasm_host/wit/since_v0_1_0.rs:574`, `since_v0_8_0.rs:1134`,
+    /// `dev_container/src/oci.rs:138`), and Tessera stays off the network.
     async fn extract_tar_file(
         &self,
         path: &Path,
-        content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
+        _content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
     ) -> Result<()> {
-        self.inner.extract_tar_file(path, content).await
+        check_raw_path(path)?;
+        anyhow::bail!("Tessera does not unpack archives into {path:?}")
     }
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
-        self.inner.copy_file(source, target, options).await
+        let (source, target) = (source.to_path_buf(), target.to_path_buf());
+        self.raw_change(vec![target.clone()], move |fs| async move {
+            fs.copy_file(&source, &target, options).await
+        })
+        .await
     }
     async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
-        self.inner.rename(source, target, options).await
+        let (source, target) = (source.to_path_buf(), target.to_path_buf());
+        self.raw_change(vec![source.clone(), target.clone()], move |fs| async move {
+            fs.rename(&source, &target, options).await
+        })
+        .await
     }
     async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
-        self.inner.remove_dir(path, options).await
+        let folder = path.to_path_buf();
+        self.raw_change(vec![folder.clone()], move |fs| async move {
+            fs.remove_dir(&folder, options).await
+        })
+        .await
     }
     async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
-        self.inner.trash(path, options).await
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.trash(&path, options).await
+        })
+        .await
     }
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
-        self.inner.remove_file(path, options).await
+        let file = path.to_path_buf();
+        self.raw_change(vec![file.clone()], move |fs| async move {
+            fs.remove_file(&file, options).await
+        })
+        .await
     }
     async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
         self.inner.open_handle(path).await
@@ -202,7 +543,7 @@ impl Fs for TesseraFs {
         self.inner.load(path).await
     }
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
-        self.inner.atomic_write(path, text).await
+        self.save_bytes(&path, text.into_bytes()).await
     }
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         self.inner.canonicalize(path).await
@@ -262,15 +603,26 @@ impl Fs for TesseraFs {
         abs_work_directory: &Path,
         fallback_branch_name: String,
     ) -> Result<()> {
-        self.inner
-            .git_init(abs_work_directory, fallback_branch_name)
-            .await
+        let path = abs_work_directory.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.git_init(&path, fallback_branch_name).await
+        })
+        .await
     }
     async fn git_clone(&self, abs_work_directory: &Path, repo_url: &str) -> Result<()> {
-        self.inner.git_clone(abs_work_directory, repo_url).await
+        let path = abs_work_directory.to_path_buf();
+        let url = repo_url.to_owned();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.git_clone(&path, &url).await
+        })
+        .await
     }
     async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
-        self.inner.git_config(abs_work_directory, args).await
+        let path = abs_work_directory.to_path_buf();
+        self.raw_change(vec![path.clone()], move |fs| async move {
+            fs.git_config(&path, args).await
+        })
+        .await
     }
     fn is_fake(&self) -> bool {
         self.inner.is_fake()
@@ -284,8 +636,162 @@ impl Fs for TesseraFs {
     fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
         self.inner.original_path_for_trash_id(trash_id)
     }
+    /// Fails on anything at the path (`RestoreCollision`, Zed's trash-rs 41c6c80
+    /// `src/macos/mod.rs:310-318`); put where an open document's file was deleted, the read
+    /// binding refuses to save over it.
     async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
-        self.inner.restore(trash_id).await
+        let path = self
+            .inner
+            .original_path_for_trash_id(trash_id)
+            .ok_or(TrashRestoreError::AlreadyRestored)?;
+        self.raw_change(vec![path], move |fs| async move {
+            fs.restore(trash_id).await.map_err(anyhow::Error::new)
+        })
+        .await
+        .map_err(|error| TrashRestoreError::Unknown {
+            description: error.to_string(),
+        })
+    }
+}
+
+/// Tests hold a door shut on one path, so a read or a save can be caught between Zed starting it
+/// and Tessera handling it. The doors run on blocking threads, so waiting there is safe.
+#[cfg(test)]
+pub(crate) mod gate {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Condvar, Mutex, PoisonError},
+    };
+
+    #[derive(Default)]
+    struct Door {
+        open: bool,
+        arrived: usize,
+    }
+
+    type Shared = Arc<(Mutex<Door>, Condvar)>;
+
+    /// Which door a call comes through. `Decode` is a read that has read its bytes and not yet
+    /// handed them to the registry; `Landing`, a write published and not yet recorded.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Call {
+        Read,
+        Write,
+        Decode,
+        Landing,
+    }
+
+    /// Each hold's path, the calls it holds, and its door.
+    static HELD: Mutex<Vec<(PathBuf, &'static [Call], Shared)>> = Mutex::new(Vec::new());
+
+    /// The door for one path, shut until [`Held::open`] or drop.
+    pub struct Held(Shared);
+
+    /// Holds every read and write of `path`.
+    pub fn hold(path: &Path) -> Held {
+        held(path, &[Call::Read, Call::Write])
+    }
+
+    /// Holds only the writes of `path`: another document can still open the file meanwhile.
+    pub fn hold_writes(path: &Path) -> Held {
+        held(path, &[Call::Write])
+    }
+
+    /// Holds reads of `path` after their bytes are read and before the registry decodes them.
+    pub fn hold_decodes(path: &Path) -> Held {
+        held(path, &[Call::Decode])
+    }
+
+    /// Holds writes of `path` after they are published and before the registry records them.
+    pub fn hold_landings(path: &Path) -> Held {
+        held(path, &[Call::Landing])
+    }
+
+    fn held(path: &Path, calls: &'static [Call]) -> Held {
+        let shared: Shared = Arc::default();
+        HELD.lock().unwrap_or_else(PoisonError::into_inner).push((
+            path.to_path_buf(),
+            calls,
+            shared.clone(),
+        ));
+        Held(shared)
+    }
+
+    impl Held {
+        /// How many calls have reached the door. Zed starts them on the test's executor, so a
+        /// test polls this while running it.
+        pub fn reached(&self) -> usize {
+            self.0
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .arrived
+        }
+
+        pub fn open(self) {}
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            HELD.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|(_, _, shared)| !Arc::ptr_eq(shared, &self.0));
+            let (door, signal) = &*self.0;
+            door.lock().unwrap_or_else(PoisonError::into_inner).open = true;
+            signal.notify_all();
+        }
+    }
+
+    /// Paths whose next saves fail once their bytes landed, in the rest of Zed's save.
+    static FAILING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Saves of `path` fail after their write lands, until the result is dropped.
+    pub fn fail_after_landing(path: &Path) -> Failing {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_path_buf());
+        Failing(path.to_path_buf())
+    }
+
+    pub struct Failing(PathBuf);
+
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            FAILING
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|path| *path != self.0);
+        }
+    }
+
+    pub(crate) fn fails(path: &Path) -> bool {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|failing| failing == path)
+    }
+
+    pub(crate) fn pass(path: &Path, call: Call) {
+        let shared = HELD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            // The newest hold on a path takes the calls that arrive from now on; calls already
+            // at an older door stay there until it opens.
+            .rfind(|(held, calls, _)| held == path && calls.contains(&call))
+            .map(|(_, _, shared)| shared.clone());
+        let Some(shared) = shared else {
+            return;
+        };
+        let (door, signal) = &*shared;
+        let mut door = door.lock().unwrap_or_else(PoisonError::into_inner);
+        door.arrived += 1;
+        signal.notify_all();
+        while !door.open {
+            door = signal.wait(door).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
@@ -316,7 +822,7 @@ mod tests {
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
         let bindings = Bindings::default();
-        assert_eq!(bindings.read(&path).expect("read"), b"old");
+        assert_eq!(bindings.read(&path).expect("read").0, b"old");
         bindings.write(&path, b"new").expect("save");
         assert_eq!(on_disk(&path), b"new");
     }
@@ -336,7 +842,7 @@ mod tests {
             Err(SaveError::FileChangedOnDisk { .. })
         ));
         assert_eq!(on_disk(&path), b"theirs");
-        assert_eq!(bindings.read(&path).expect("reload"), b"theirs");
+        assert_eq!(bindings.read(&path).expect("reload").0, b"theirs");
         bindings
             .write(&path, b"mine")
             .expect("save after the reload");

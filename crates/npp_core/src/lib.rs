@@ -3,3 +3,5 @@
 pub mod menu;
 #[rustfmt::skip]
 mod menu_table;
+pub mod codepage;
+pub mod doc;

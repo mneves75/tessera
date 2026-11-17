@@ -2080,7 +2080,7 @@ fn the_error_messages_are_the_archived_ones() {
         ),
         (
             SaveError::NotWritable { path: path.clone() },
-            "“/tmp/doc.txt” cannot be saved: the file is read-only.",
+            "“/tmp/doc.txt”\nThe file is read-only and cannot be saved.\nPlease remove read-only then save your file.",
         ),
         (
             SaveError::NotEnoughRoom {
@@ -2129,14 +2129,8 @@ fn k1_read_bound_binds_the_file_it_read() {
     assert_eq!(
         binding,
         FileBinding::File {
-            folder: NodeIdentity {
-                dev: folder.dev(),
-                ino: folder.ino()
-            },
-            file: NodeIdentity {
-                dev: info.dev(),
-                ino: info.ino()
-            },
+            folder: NodeIdentity::of_metadata(&folder),
+            file: NodeIdentity::of_metadata(&info),
             name: OsString::from("doc.txt"),
             permissions: FilePermissions {
                 mode: 0o640,
@@ -2185,5 +2179,168 @@ fn after_deletion_keeps_the_folder_and_the_last_permissions() {
             folder: None,
             previous: None
         }
+    );
+}
+
+/// `FileId` (Codex m1h): a hard link and another spelling are one file, a gone file's name in
+/// another case is the same place where the volume ignores case, and a folder holds what is in
+/// it under any spelling.
+#[test]
+fn file_ids_compare_files_not_spellings() {
+    use crate::FileId;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path();
+    let file = dir.join("P.txt");
+    std::fs::write(&file, b"p").expect("write");
+    let other = dir.join("other.txt");
+    std::fs::write(&other, b"o").expect("write");
+    let link = dir.join("H.txt");
+    std::fs::hard_link(&file, &link).expect("hard link");
+    let id = |path: &std::path::Path| FileId::of(path).expect("an id");
+    assert!(id(&file).is(&id(&link)), "a hard link is the same file");
+    assert!(!id(&file).is(&id(&other)), "two files are two");
+    let sub = dir.join("Sub");
+    std::fs::create_dir(&sub).expect("folder");
+    let inside = sub.join("inside.txt");
+    std::fs::write(&inside, b"i").expect("write");
+    assert!(id(dir).holds(&id(&inside)));
+    assert!(!id(&sub).holds(&id(&file)));
+    std::fs::remove_file(&inside).expect("remove");
+    assert!(
+        id(&sub).holds(&id(&inside)),
+        "a gone file is still in its folder"
+    );
+    let ignores_case = std::fs::metadata(dir.join("p.TXT")).is_ok();
+    if ignores_case {
+        assert!(
+            id(&dir.join("sub")).holds(&id(&inside)),
+            "another case of the folder"
+        );
+        let gone = sub.join("Gone.txt");
+        assert!(
+            id(&gone).is(&id(&sub.join("gone.txt"))),
+            "a gone name in another case"
+        );
+    } else {
+        assert!(!id(&sub.join("Gone.txt")).is(&id(&sub.join("gone.txt"))));
+    }
+    // Unicode normalization (05-encodings.md, ENC-SAVEAS-1): an existing file's NFD name reaches
+    // its NFC file where the volume ignores normalization (APFS). A deleted file keeps that
+    // identity through NFC comparison too (m1i).
+    let (nfc, nfd) = (sub.join("caf\u{e9}.txt"), sub.join("cafe\u{301}.txt"));
+    std::fs::write(&nfc, b"c").expect("write");
+    if std::fs::metadata(&nfd).is_ok() {
+        assert!(id(&nfc).is(&id(&nfd)), "one file under both normalizations");
+    }
+    std::fs::remove_file(&nfc).expect("remove");
+    assert!(
+        id(&nfc).is(&id(&nfd)),
+        "deleted names keep their NFC identity"
+    );
+}
+
+#[test]
+fn deleted_unicode_names_and_parents_keep_file_identity() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let parent = dir.join("Parent");
+    std::fs::create_dir(&parent).expect("parent");
+    let nfc = parent.join("café.txt");
+    let nfd = parent.join("cafe\u{301}.txt");
+    std::fs::write(&nfc, b"a").expect("seed");
+    let insensitive = std::fs::metadata(parent.join("CAFÉ.TXT")).is_ok();
+    std::fs::remove_file(&nfc).expect("delete");
+    assert!(
+        FileId::of(&nfc)
+            .expect("NFC")
+            .is(&FileId::of(&nfd).expect("NFD"))
+    );
+    std::fs::remove_dir(&parent).expect("delete parent");
+    let other = if insensitive {
+        dir.join("parent/CAFÉ.TXT")
+    } else {
+        nfd
+    };
+    assert!(
+        FileId::of(&nfc)
+            .expect("deleted parent")
+            .is(&FileId::of(&other).expect("alias"))
+    );
+}
+
+#[test]
+fn deleted_names_use_unicode_case_folding_on_case_insensitive_volumes() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let name = dir.join("Σ.txt");
+    std::fs::write(&name, b"a").expect("seed");
+    let insensitive = std::fs::metadata(dir.join("σ.TXT")).is_ok();
+    std::fs::remove_file(&name).expect("delete");
+    let same = FileId::of(&name)
+        .expect("name")
+        .is(&FileId::of(&dir.join("ς.txt")).expect("alias"));
+    assert_eq!(
+        same, insensitive,
+        "final sigma shares its case-folded identity only on insensitive volumes"
+    );
+}
+
+#[test]
+fn case_folding_keeps_real_ancestor_identity() {
+    let folder = tempfile::tempdir().expect("folder");
+    let parent = folder.path().join("Straße");
+    std::fs::create_dir(&parent).expect("parent");
+    let file = parent.join("a.txt");
+    std::fs::write(&file, b"a").expect("seed");
+    assert!(
+        FileId::of(&parent)
+            .expect("parent")
+            .holds(&FileId::of(&file).expect("file"))
+    );
+    std::fs::remove_file(&file).expect("delete");
+    assert!(
+        FileId::of(&parent)
+            .expect("parent")
+            .holds(&FileId::of(&file).expect("deleted file"))
+    );
+}
+
+/// A bound read's id is the file the read read, even when the name moved on before it was taken:
+/// renamed away, it is still that file by its inode; the new file at the name is not, but by place.
+#[test]
+fn bound_id_is_the_file_read() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let path = dir.join("a.txt");
+    std::fs::write(&path, b"a").expect("seed");
+    let (_, binding) = read_bound(&path).expect("read");
+    let renamed = dir.join("renamed.txt");
+    std::fs::rename(&path, &renamed).expect("rename");
+    std::fs::write(&path, b"new").expect("a new file at the name");
+    let read = FileId::bound(&path, &binding).expect("an id");
+    assert!(
+        read.is(&FileId::of(&renamed).expect("renamed")),
+        "the file read, by inode"
+    );
+    std::fs::remove_file(&path).expect("delete the new file");
+    std::fs::write(dir.join("other.txt"), b"o").expect("other");
+    assert!(
+        !read.is(&FileId::of(&dir.join("other.txt")).expect("other")),
+        "another file is not it"
+    );
+}
+
+/// Codex on d99e3c9, P2: `dev_t` is a signed 32-bit number on macOS. `MetadataExt::dev` widens it
+/// with its sign, `fstat`'s caller without; both must give one identity, or a volume whose device
+/// number has the high bit set never matches its own folders.
+#[test]
+fn a_negative_dev_t_is_one_identity() {
+    let raw: i32 = -2;
+    let sign_extended = i64::from(raw) as u64;
+    let zero_extended = u64::from(raw as u32);
+    assert_ne!(sign_extended, zero_extended);
+    assert_eq!(
+        NodeIdentity::from_raw(sign_extended, 9),
+        NodeIdentity::from_raw(zero_extended, 9)
     );
 }

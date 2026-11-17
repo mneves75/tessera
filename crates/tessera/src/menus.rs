@@ -2,17 +2,18 @@
 //! under the macOS application menu. A command Tessera does not perform yet stays visible and
 //! disabled (docs/specs/rust-zed/spec.md, R5).
 
+use crate::documents::EncodingCommand;
 use editor::{Editor, actions as editor_actions};
 use gpui::{
     Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
     actions,
 };
-use language::LineEnding;
+use npp_core::doc::{Eol, UniMode};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
     CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent,
-    SplitDirection, Workspace, pane::CloseActiveItem,
+    SplitDirection, Workspace, pane, pane::CloseActiveItem,
 };
 
 actions!(
@@ -111,8 +112,89 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             clone: true,
         })),
         "IDM_ABOUT" => plain(Box::new(About)),
+        // The command wave's ZED rows (docs/specs/command-wave/map.md): each cites its
+        // NppCommands.cpp line there, with what still differs.
+        "IDM_FILE_OPEN_FOLDER" => plain(Box::new(zed_actions::editor::RevealInFileManager)),
+        "IDM_FILE_CLOSEALL_BUT_CURRENT" => plain(Box::new(workspace::CloseInactiveTabsAndPanes {
+            save_intent: None,
+        })),
+        "IDM_FILE_CLOSEALL_BUT_PINNED" => plain(Box::new(pane::CloseAllItems {
+            save_intent: None,
+            close_pinned: false,
+        })),
+        "IDM_FILE_CLOSEALL_TOLEFT" => {
+            plain(Box::new(pane::CloseItemsToTheLeft { close_pinned: true }))
+        }
+        "IDM_FILE_CLOSEALL_TORIGHT" => {
+            plain(Box::new(pane::CloseItemsToTheRight { close_pinned: true }))
+        }
+        "IDM_FILE_CLOSEALL_UNCHANGED" => {
+            plain(Box::new(pane::CloseCleanItems { close_pinned: true }))
+        }
+        "IDM_EDIT_FULLPATHTOCLIP" => plain(Box::new(zed_actions::workspace::CopyPath)),
+        "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
+        "IDM_EDIT_RMV_TAB" => plain(Box::new(editor_actions::Outdent)),
+        "IDM_EDIT_UPPERCASE" => plain(Box::new(editor_actions::ConvertToUpperCase)),
+        "IDM_EDIT_LOWERCASE" => plain(Box::new(editor_actions::ConvertToLowerCase)),
+        "IDM_EDIT_INVERTCASE" => plain(Box::new(editor_actions::ConvertToOppositeCase)),
+        "IDM_EDIT_DUP_LINE" => plain(Box::new(editor_actions::DuplicateLineDown)),
+        "IDM_EDIT_LINE_UP" => plain(Box::new(editor_actions::MoveLineUp)),
+        "IDM_EDIT_LINE_DOWN" => plain(Box::new(editor_actions::MoveLineDown)),
+        "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
+        "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
+        "IDM_EDIT_MULTISELECTALL" => plain(Box::new(editor_actions::SelectAllMatches)),
+        "IDM_EDIT_MULTISELECTNEXT" => plain(Box::new(editor_actions::SelectNext {
+            replace_newest: false,
+        })),
+        "IDM_EDIT_MULTISELECTUNDO" => plain(Box::new(editor_actions::UndoSelection)),
+        "IDM_EDIT_MULTISELECTSSKIP" => plain(Box::new(editor_actions::SelectNext {
+            replace_newest: true,
+        })),
+        "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
+        "IDM_SEARCH_VOLATILE_FINDNEXT" => plain(Box::new(editor_actions::FindNextMatch)),
+        "IDM_SEARCH_VOLATILE_FINDPREV" => plain(Box::new(editor_actions::FindPreviousMatch)),
+        "IDM_SEARCH_GOTOMATCHINGBRACE" => plain(Box::new(editor_actions::MoveToEnclosingBracket)),
+        "IDM_SEARCH_SELECTMATCHINGBRACES" => {
+            plain(Box::new(editor_actions::SelectAroundDelimiters))
+        }
+        "IDM_SEARCH_TOGGLE_BOOKMARK" => plain(Box::new(editor_actions::ToggleBookmark)),
+        "IDM_SEARCH_NEXT_BOOKMARK" => plain(Box::new(editor_actions::GoToNextBookmark)),
+        "IDM_SEARCH_PREV_BOOKMARK" => plain(Box::new(editor_actions::GoToPreviousBookmark)),
+        "IDM_VIEW_INDENT_GUIDE" => plain(Box::new(editor_actions::ToggleIndentGuides)),
+        "IDM_VIEW_TAB1" | "IDM_VIEW_TAB_START" => plain(Box::new(pane::ActivateItem(0))),
+        "IDM_VIEW_TAB2" => plain(Box::new(pane::ActivateItem(1))),
+        "IDM_VIEW_TAB3" => plain(Box::new(pane::ActivateItem(2))),
+        "IDM_VIEW_TAB4" => plain(Box::new(pane::ActivateItem(3))),
+        "IDM_VIEW_TAB5" => plain(Box::new(pane::ActivateItem(4))),
+        "IDM_VIEW_TAB6" => plain(Box::new(pane::ActivateItem(5))),
+        "IDM_VIEW_TAB7" => plain(Box::new(pane::ActivateItem(6))),
+        "IDM_VIEW_TAB8" => plain(Box::new(pane::ActivateItem(7))),
+        "IDM_VIEW_TAB9" => plain(Box::new(pane::ActivateItem(8))),
+        "IDM_VIEW_TAB_END" => plain(Box::new(pane::ActivateLastItem)),
+        "IDM_VIEW_TAB_NEXT" => plain(Box::new(pane::ActivateNextItem { wrap_around: true })),
+        "IDM_VIEW_TAB_PREV" => plain(Box::new(pane::ActivatePreviousItem { wrap_around: true })),
+        "IDM_VIEW_TAB_MOVEFORWARD" => plain(Box::new(pane::SwapItemRight)),
+        "IDM_VIEW_TAB_MOVEBACKWARD" => plain(Box::new(pane::SwapItemLeft)),
+        "IDM_VIEW_SWITCHTO_OTHER_VIEW" => plain(Box::new(workspace::ActivateNextPane)),
+        "IDM_VIEW_FOLDALL" => plain(Box::new(editor_actions::FoldAll)),
+        "IDM_VIEW_UNFOLDALL" => plain(Box::new(editor_actions::UnfoldAll)),
+        "IDM_VIEW_FOLD_CURRENT" => plain(Box::new(editor_actions::Fold)),
+        "IDM_VIEW_UNFOLD_CURRENT" => plain(Box::new(editor_actions::UnfoldLines)),
+        "IDM_VIEW_FOLD_1" => plain(Box::new(editor_actions::FoldAtLevel1)),
+        "IDM_VIEW_FOLD_2" => plain(Box::new(editor_actions::FoldAtLevel2)),
+        "IDM_VIEW_FOLD_3" => plain(Box::new(editor_actions::FoldAtLevel3)),
+        "IDM_VIEW_FOLD_4" => plain(Box::new(editor_actions::FoldAtLevel4)),
+        "IDM_VIEW_FOLD_5" => plain(Box::new(editor_actions::FoldAtLevel5)),
+        "IDM_VIEW_FOLD_6" => plain(Box::new(editor_actions::FoldAtLevel6)),
+        "IDM_VIEW_FOLD_7" => plain(Box::new(editor_actions::FoldAtLevel7)),
+        "IDM_VIEW_FOLD_8" => plain(Box::new(editor_actions::FoldAtLevel8)),
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn zed_performs(name: &str) -> bool {
+    zed_action(name).is_some()
 }
 
 /// Notepad++ languages that one of Zed's built-in grammars covers, by Zed's language name.
@@ -135,25 +217,33 @@ fn zed_language(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The line ending or encoding a Notepad++ conversion command sets.
+/// The line ending or encoding a Notepad++ format command sets.
+#[derive(Debug, PartialEq)]
 enum Conversion {
-    LineEnding(LineEnding),
-    Encoding {
-        encoding: &'static encoding_rs::Encoding,
-        bom: bool,
-    },
+    /// Edit > EOL Conversion (`NppCommands.cpp:2974-2992`).
+    Eol(Eol),
+    /// The Encoding menu (ENC-MENU-1).
+    Encoding(EncodingCommand),
 }
 
-fn conversion(name: &str) -> Option<Conversion> {
-    let encoding = |encoding, bom| Some(Conversion::Encoding { encoding, bom });
+fn conversion(name: &str, value: u32) -> Option<Conversion> {
+    use EncodingCommand::{ConvertTo, EncodeIn};
+    let encoding = |command| Some(Conversion::Encoding(command));
     match name {
-        "IDM_FORMAT_TODOS" => Some(Conversion::LineEnding(LineEnding::Windows)),
-        "IDM_FORMAT_TOUNIX" => Some(Conversion::LineEnding(LineEnding::Unix)),
-        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(encoding_rs::UTF_8, false),
-        "IDM_FORMAT_CONV2_UTF_8" => encoding(encoding_rs::UTF_8, true),
-        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(encoding_rs::UTF_16BE, true),
-        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(encoding_rs::UTF_16LE, true),
-        _ => None,
+        "IDM_FORMAT_TODOS" => Some(Conversion::Eol(Eol::Windows)),
+        "IDM_FORMAT_TOUNIX" => Some(Conversion::Eol(Eol::Unix)),
+        "IDM_FORMAT_TOMAC" => Some(Conversion::Eol(Eol::Mac)),
+        // Encode in ANSI and Convert to ANSI stay disabled: every document is UTF-8 (ENC-SYS-1).
+        "IDM_FORMAT_AS_UTF_8" => encoding(EncodeIn(UniMode::Utf8NoBom)),
+        "IDM_FORMAT_UTF_8" => encoding(EncodeIn(UniMode::Utf8)),
+        "IDM_FORMAT_UTF_16BE" => encoding(EncodeIn(UniMode::Utf16Be)),
+        "IDM_FORMAT_UTF_16LE" => encoding(EncodeIn(UniMode::Utf16Le)),
+        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(ConvertTo(UniMode::Utf8NoBom)),
+        "IDM_FORMAT_CONV2_UTF_8" => encoding(ConvertTo(UniMode::Utf8)),
+        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(ConvertTo(UniMode::Utf16Be)),
+        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(ConvertTo(UniMode::Utf16Le)),
+        _ => crate::documents::character_set(value)
+            .and_then(|page| encoding(EncodingCommand::CharacterSet(page))),
     }
 }
 
@@ -179,7 +269,10 @@ pub fn coverage(id: CommandId) -> Coverage {
 }
 
 fn tessera_handles(id: CommandId) -> bool {
-    id.name == "IDM_FILE_OPEN" || zed_language(id.name).is_some() || conversion(id.name).is_some()
+    crate::commands::handles(id.name)
+        || id.name == "IDM_FILE_OPEN"
+        || zed_language(id.name).is_some()
+        || conversion(id.name, id.value).is_some()
 }
 
 fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
@@ -247,6 +340,7 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    crate::documents::register(workspace);
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
         theme_settings::increase_buffer_font_size(cx);
     });
@@ -259,8 +353,9 @@ pub fn register(workspace: &mut Workspace) {
 }
 
 /// Save All, as Notepad++'s: every unsaved document is saved in turn, and each one that cannot be
-/// (the K1 refusal of a replaced file, a full disk) is named in one prompt, as a single Save names
-/// it. Zed's own Save All only logs the failure.
+/// (the K1 refusal of a replaced file, a full disk, a read-only document) is named in one prompt,
+/// as a single Save names it. Zed's own Save All only logs the failure, and offers Save As for a
+/// read-only document (`pane.rs:2474-2493`).
 pub(crate) fn save_all(
     workspace: &mut Workspace,
     _: &SaveAllDocuments,
@@ -286,6 +381,18 @@ pub(crate) fn save_all(
             // a refusal never stops the documents after it.
             let mut refused = Vec::new();
             for (pane, item) in unsaved {
+                // `fileSave` refuses a read-only document and Save All goes on (`NppIO.cpp:1777-1787`).
+                let read_only = cx.update(|_, cx| {
+                    item.act_as::<Editor>(cx)
+                        .and_then(|editor| crate::documents::read_only_refusal(&editor, cx))
+                })?;
+                if let Some(refusal) = read_only {
+                    // A document shown in two panes is named once.
+                    if !refused.contains(&refusal) {
+                        refused.push(refusal);
+                    }
+                    continue;
+                }
                 // A document shown in two panes is saved once.
                 if cx.update(|_, cx| item.is_dirty(cx))?
                     && let Err(error) = workspace::Pane::save_item(
@@ -309,14 +416,17 @@ pub(crate) fn save_all(
         .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }
 
-fn run(
+pub(crate) fn run(
     workspace: &mut Workspace,
     id: CommandId,
     window: &mut Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
+    if crate::commands::run(id.name, workspace, window, cx) {
+        return;
+    }
     if id.name == "IDM_FILE_OPEN" {
-        open_files(workspace, window, cx);
+        open_files(window, cx);
         return;
     }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
@@ -339,44 +449,29 @@ fn run(
         .detach_and_log_err(cx);
         return;
     }
-    let Some(conversion) = conversion(id.name) else {
+    let Some(conversion) = conversion(id.name, id.value) else {
         return;
     };
-    // As Zed's own line-ending selector does: set it, then save. Notepad++ makes the change an
-    // unsaved edit instead; that difference is M1's (docs/spec/15-roadmap.md).
-    buffer.update(cx, |buffer, cx| match conversion {
-        Conversion::LineEnding(line_ending) => buffer.set_line_ending(line_ending, cx),
-        Conversion::Encoding { encoding, bom } => {
-            buffer.set_encoding(encoding);
-            buffer.set_has_bom(bom);
+    match conversion {
+        // An unsaved edit, as in Notepad++.
+        Conversion::Eol(eol) => crate::documents::convert_eol(&buffer, eol, cx),
+        Conversion::Encoding(command) => {
+            crate::documents::run_encoding(workspace, buffer, command, window, cx)
         }
-    });
-    if buffer.read(cx).file().is_some() {
-        workspace
-            .project()
-            .update(cx, |project, cx| project.save_buffer(buffer, cx))
-            .detach_and_log_err(cx);
     }
 }
 
 /// File > Open: the chosen files open as tabs in this window, as in Notepad++.
-fn open_files(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-    let paths = workspace.prompt_for_open_path(
-        gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        },
-        project::DirectoryLister::Local(
-            workspace.project().clone(),
-            workspace.app_state().fs.clone(),
-        ),
-        window,
-        cx,
-    );
+fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+    // The native panel, files only (Zed's open prompt, with system prompts off, also offers folders).
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
     cx.spawn_in(window, async move |workspace, cx| {
-        let Some(paths) = paths.await.ok().flatten() else {
+        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());
         };
         workspace
@@ -438,6 +533,7 @@ pub fn quit(_: &Quit, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Focusable as _;
 
     /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
     /// missing, and `NppCommand` exactly for Tessera's own.
@@ -505,7 +601,10 @@ mod tests {
             let status = match coverage(*id) {
                 Coverage::Zed => "Zed",
                 Coverage::Tessera => "Tessera",
-                Coverage::Missing => "missing",
+                Coverage::Missing => match id.name {
+                    "IDM_FORMAT_ANSI" | "IDM_FORMAT_CONV2_ANSI" => "disabled: ENC-SYS-1",
+                    _ => "missing",
+                },
             };
             let menu = path
                 .iter()
@@ -539,9 +638,152 @@ mod tests {
         assert_eq!(label("Read-Only in Notepad++"), "Read-Only in Tessera");
     }
 
+    /// A workspace window set up as `main` sets Tessera up, holding one untitled editor.
+    async fn window_with_an_editor(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        gpui::Entity<Workspace>,
+        gpui::Entity<Editor>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let window =
+            cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let editor = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an untitled editor");
+        (window, workspace, editor)
+    }
+
+    /// The ZED rows whose effect is text, as (IDM, text before, Notepad++'s text after). `ˇ` is the
+    /// caret and `«…»` a selection. Each "after" is what the cited Notepad++ v8.9.9 code does.
+    /// Indentation is Tessera's: 4 columns of spaces, as Notepad++ with "Replace by space".
+    const TEXT_CASES: &[(&str, &str, &str)] = &[
+        // NppCommands.cpp:2063: a caret takes one tab width off its line; a multi-line selection
+        // takes SCI_BACKTAB (NppCommands.cpp:2074), which does so on every line.
+        ("IDM_EDIT_RMV_TAB", "        abˇc", "    abc"),
+        ("IDM_EDIT_RMV_TAB", "«    abc\n    defˇ»", "abc\ndef"),
+        // An empty line has no indent to lose; a tab is one tab width of indent.
+        ("IDM_EDIT_RMV_TAB", "«    abc\n\n\tdefˇ»", "abc\n\ndef"),
+        // NppCommands.cpp:2169, 2173: the selection only (convertSelectedTextTo).
+        ("IDM_EDIT_UPPERCASE", "«helloˇ» world", "HELLO world"),
+        ("IDM_EDIT_LOWERCASE", "«HELLOˇ» World", "hello World"),
+        // NppCommands.cpp:2193: INVERTCASE swaps letters; other characters pass through.
+        ("IDM_EDIT_INVERTCASE", "«Hello, Worldˇ»!", "hELLO, wORLD!"),
+        // NppCommands.cpp:2088: SCI_LINEDUPLICATE copies the caret's line below it.
+        (
+            "IDM_EDIT_DUP_LINE",
+            "one\ntwˇo\nthree",
+            "one\ntwo\ntwo\nthree",
+        ),
+        // NppCommands.cpp:2149, 2153: SCI_MOVESELECTEDLINESUP / DOWN.
+        ("IDM_EDIT_LINE_UP", "one\ntwˇo\nthree", "two\none\nthree"),
+        ("IDM_EDIT_LINE_DOWN", "one\ntwˇo\nthree", "one\nthree\ntwo"),
+        (
+            "IDM_EDIT_LINE_DOWN",
+            "«one\ntwˇ»o\nthree",
+            "three\none\ntwo",
+        ),
+    ];
+
+    /// Each text command, sent as the menu sends it, edits the text as Notepad++ does.
+    #[gpui::test]
+    async fn text_commands_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
+        let (window, _, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for (idm, before, after) in TEXT_CASES {
+            let (action, _) = zed_action(idm).unwrap_or_else(|| panic!("{idm} has no action"));
+            let (text, ranges) = util::test::marked_text_ranges(before, true);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text(text, window, cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges(ranges.into_iter().map(|range| {
+                        editor::MultiBufferOffset(range.start)..editor::MultiBufferOffset(range.end)
+                    }))
+                });
+                window.focus(&editor.focus_handle(cx), cx);
+            });
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+            cx.run_until_parked();
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, *after, "{idm} on {before:?}");
+        }
+    }
+
+    /// Every other command a Zed action performs has a handler in a workspace window with an
+    /// editor focused, so its menu item is enabled and does something. Only checked, never sent:
+    /// Reveal in Finder would open Finder.
+    #[gpui::test]
+    async fn every_zed_mapped_command_is_handled_in_a_workspace_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Handled outside the workspace by `main` (`cx.on_action`, the search bar, Go to Line),
+        // and checked by the tests of those paths.
+        const OUTSIDE_THE_WORKSPACE: &[&str] = &[
+            "IDM_FILE_EXIT",
+            "IDM_ABOUT",
+            "IDM_SEARCH_FIND",
+            "IDM_SEARCH_REPLACE",
+            "IDM_SEARCH_FINDNEXT",
+            "IDM_SEARCH_FINDPREV",
+            "IDM_SEARCH_GOTOLINE",
+        ];
+        let (window, _, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        let commands = npp_core::menu::commands();
+        let missing = commands
+            .iter()
+            .find(|(_, _, id)| coverage(*id) == Coverage::Missing)
+            .expect("a missing command")
+            .2;
+        cx.update(|window, cx| {
+            assert!(
+                !window.is_action_available(&NppMissing { id: missing }, cx),
+                "a missing command has no handler"
+            );
+            let unhandled: Vec<_> = commands
+                .iter()
+                .map(|(_, _, id)| id.name)
+                .filter(|name| !TEXT_CASES.iter().any(|(idm, _, _)| idm == name))
+                .filter(|name| !OUTSIDE_THE_WORKSPACE.contains(name))
+                .filter_map(|name| zed_action(name).map(|(action, _)| (name, action)))
+                .filter(|(_, action)| !window.is_action_available(&**action, cx))
+                .map(|(name, _)| name)
+                .collect();
+            assert!(unhandled.is_empty(), "no handler for {unhandled:?}");
+        });
+    }
+
+    /// Edit > EOL Conversion offers all three of Notepad++'s, Macintosh (CR) included (ENC-EOL-1).
     #[test]
-    fn mac_cr_conversion_stays_missing_until_m1() {
-        // Zed's buffers keep only LF and CRLF (ADR 0011, E2).
-        assert!(conversion("IDM_FORMAT_TOMAC").is_none());
+    fn eol_conversions_cover_windows_unix_and_mac() {
+        assert_eq!(
+            conversion("IDM_FORMAT_TODOS", 0),
+            Some(Conversion::Eol(Eol::Windows))
+        );
+        assert_eq!(
+            conversion("IDM_FORMAT_TOUNIX", 0),
+            Some(Conversion::Eol(Eol::Unix))
+        );
+        assert_eq!(
+            conversion("IDM_FORMAT_TOMAC", 0),
+            Some(Conversion::Eol(Eol::Mac))
+        );
     }
 }
