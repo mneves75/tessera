@@ -191,8 +191,7 @@ pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
     let themes = folder.join(THEMES);
     std::fs::create_dir_all(&themes).map_err(Refusal::Io)?;
     let target = themes.join(name);
-    // A theme imported from `themes` itself is already there; a copy onto itself would
-    // truncate it first.
+    // A theme imported from `themes` itself is already there, and is not rewritten.
     let same = |a: &Path, b: &Path| {
         let (Some(a), Some(b)) = (safe_save::FileId::of(a), safe_save::FileId::of(b)) else {
             return false;
@@ -510,18 +509,22 @@ pub(crate) mod tests {
         assert!(folder.path().join("themes/Mine.xml").exists());
     }
 
-    /// STYLE-THEME-3: importing a theme from the user `themes` folder itself names the file it
-    /// would replace; the import leaves it as it is instead of truncating it first.
+    /// STYLE-THEME-3: importing a theme from the user `themes` folder itself, by any spelling,
+    /// names the file it would replace; the import leaves that file as it is, not rewritten: the
+    /// same inode, so a hard link to it still shares it.
     #[test]
     fn reimporting_an_installed_theme_keeps_it() {
+        use std::os::unix::fs::MetadataExt as _;
         let folder = tempfile::tempdir().expect("folder");
         std::fs::create_dir_all(folder.path().join("themes")).expect("themes");
         let mine = folder.path().join("themes/Mine.xml");
         std::fs::write(&mine, MODEL).expect("mine");
+        let inode = |path: &Path| std::fs::metadata(path).expect("there").ino();
+        let before = inode(&mine);
         assert_eq!(import(folder.path(), &mine).expect("imported"), mine);
-        assert_eq!(std::fs::read(&mine).expect("still there"), MODEL);
         let spelled = folder.path().join("themes/../themes/Mine.xml");
         import(folder.path(), &spelled).expect("imported");
+        assert_eq!(inode(&mine), before, "not rewritten");
         assert_eq!(std::fs::read(&mine).expect("still there"), MODEL);
     }
 
