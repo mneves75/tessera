@@ -4,12 +4,11 @@
 use std::path::PathBuf;
 
 use editor::Editor;
-use fs::RemoveOptions;
 use gpui::{Entity, PromptLevel, Window};
 use language::Buffer;
 use project::DirectoryLister;
 use workspace::notifications::DetachAndPromptErr as _;
-use workspace::{Item as _, SaveIntent, Workspace};
+use workspace::{Item as _, Workspace};
 
 type Context<'a> = gpui::Context<'a, Workspace>;
 
@@ -99,10 +98,10 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
 }
 
 /// NppCommands.cpp:453 (`fileSaveAs(BUFFER_INVALID, true)`, NppIO.cpp:1994): the document's text,
-/// in its encoding, byte order mark and line ending, is written to a chosen path through the
-/// project's file system (Tessera's `safe_save`, by Zed's own `Worktree::write_file`). The
-/// document keeps its path and its unsaved state. A path open in another tab is refused, and that
-/// tab is shown, as Notepad++ does (NppIO.cpp:2076).
+/// encoded as Save encodes it, is written to a chosen path through M1's document door
+/// (`crate::fs::save_copy`, `safe_save`; ADR 0018), never Zed's raw `Fs`. The document keeps its
+/// path and its unsaved state (Buffer.cpp:1706-1710). A path open in another tab is refused, and
+/// that tab is shown, as Notepad++ does (NppIO.cpp:2076); the door refuses any other claim.
 fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
         return super::done();
@@ -151,37 +150,8 @@ fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
             answer.await.ok();
             return Ok(());
         }
-        let known = project.read_with(cx, |project, cx| {
-            project
-                .worktrees(cx)
-                .map(|worktree| worktree.read(cx).id())
-                .collect::<Vec<_>>()
-        });
-        let (worktree, relative) = project
-            .update(cx, |project, cx| {
-                project.find_or_create_worktree(&path, false, cx)
-            })
-            .await?;
-        let (text, line_ending, encoding, bom) = buffer.read_with(cx, |buffer, _| {
-            (
-                buffer.as_rope().clone(),
-                buffer.line_ending(),
-                buffer.encoding(),
-                buffer.has_bom(),
-            )
-        });
-        let written = worktree
-            .update(cx, |worktree, cx| {
-                worktree.write_file(relative, text, line_ending, encoding, bom, cx)
-            })
-            .await;
-        // A worktree made only to reach the copy's folder goes again.
-        let id = worktree.read_with(cx, |worktree, _| worktree.id());
-        if !known.contains(&id) {
-            project.update(cx, |project, cx| project.remove_worktree(id, cx));
-        }
-        written?;
-        Ok(())
+        cx.update(|_, cx| crate::fs::save_copy(&buffer, &path, cx))?
+            .await
     });
     let prompted = saved.prompt_err("Failed to save a copy", window, cx, |_, _, _| None);
     cx.spawn(async move |_, _| {
@@ -191,13 +161,14 @@ fn save_a_copy_as(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 }
 
 /// NppCommands.cpp:399 (`fileDelete`, NppIO.cpp:2346): asks (`doDeleteOrNot`,
-/// Notepad_plus.cpp:2681), moves the file to the Trash (windows-mapping: Recycle Bin), then closes
-/// its tabs in every pane without asking to save them (`doClose`).
+/// Notepad_plus.cpp:2681), then M1's document door (`crate::fs::trash`; ADR 0018) moves the file
+/// to the Trash (windows-mapping: Recycle Bin) and closes its tabs in every pane without asking to
+/// save them (`doClose`). A refusal or failure is Notepad++'s "Delete File failed", with the
+/// reason.
 fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
     let Some((_, buffer, path)) = existing_file(workspace, cx) else {
         return super::done();
     };
-    let fs = workspace.project().read(cx).fs().clone();
     let question = format!(
         "The file \"{}\"\nwill be moved to your Trash and this document will be closed.\nContinue?",
         path.display()
@@ -207,42 +178,19 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
         if answer.await? != 0 {
             return anyhow::Ok(());
         }
-        if fs.trash(&path, RemoveOptions::default()).await.is_err() {
+        let trashing = cx.update(|_, cx| crate::fs::trash(&buffer, cx))?;
+        if let Err(error) = trashing.await {
+            let reason = error.to_string();
             let failed = workspace.update_in(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Warning,
                     "Delete File failed",
-                    None,
+                    Some(&reason),
                     &["OK"],
                     cx,
                 )
             })?;
             failed.await.ok();
-            return Ok(());
-        }
-        let closing = workspace.update_in(cx, |workspace, window, cx| {
-            let mut closing = Vec::new();
-            for pane in workspace.panes().to_vec() {
-                let items: Vec<_> = pane
-                    .read(cx)
-                    .items()
-                    .filter(|item| {
-                        item.act_as::<Editor>(cx)
-                            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-                            .is_some_and(|open| open == buffer)
-                    })
-                    .map(|item| item.item_id())
-                    .collect();
-                for item in items {
-                    closing.push(pane.update(cx, |pane, cx| {
-                        pane.close_item_by_id(item, SaveIntent::Skip, window, cx)
-                    }));
-                }
-            }
-            closing
-        })?;
-        for closed in closing {
-            closed.await?;
         }
         Ok(())
     })
@@ -432,92 +380,168 @@ pub(super) mod tests {
         assert!(!dirty(cx, &editor));
     }
 
+    /// A folder outside Tessera's data and temporary folders, where Zed's raw writes are refused
+    /// (ADR 0018): a command that reached `Fs` instead of the document door fails here.
+    fn user_folder() -> (tempfile::TempDir, std::path::PathBuf) {
+        let folder = tempfile::tempdir_in(std::env::current_dir().expect("cwd")).expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        (folder, root)
+    }
+
+    /// Runs the executor until `done` or about four seconds, letting the door's blocking threads
+    /// finish; whether `done` held.
+    fn reached(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) -> bool {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn until(cx: &mut TestAppContext, done: impl FnMut(&mut TestAppContext) -> bool) {
+        assert!(reached(cx, done), "condition never held");
+    }
+
+    /// A window on Tessera's own file system over this Mac's disk, as `main` opens one, with
+    /// `paths` opened as tabs in order, the last one active.
+    async fn window_on_disk(
+        cx: &mut TestAppContext,
+        paths: &[std::path::PathBuf],
+    ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| crate::open_in_new_window(vec![paths[0].clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == 1)
+        });
+        for path in &paths[1..] {
+            let open = window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_abs_path(path.clone(), OpenOptions::default(), window, cx)
+                    })
+                })
+                .expect("window");
+            open.await.expect("opened");
+        }
+        cx.run_until_parked();
+        (window, workspace)
+    }
+
+    fn utf16(text: &str) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    }
+
     /// NppIO.cpp:1994 with isSaveCopy: the copy has the document's encoding, byte order mark and
-    /// line ending; the document keeps its path and stays unsaved.
+    /// line ending; the document keeps its path and stays unsaved. On this Mac's disk, outside
+    /// Tessera's own folders, through the document door (`crate::fs::save_copy`).
     #[gpui::test]
     async fn save_a_copy_writes_the_document_as_it_would_be_saved(cx: &mut TestAppContext) {
-        let fs = fake_fs(cx, &[]).await;
-        let utf16 = |text: &str| {
-            let mut bytes = vec![0xFF, 0xFE];
-            bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-            bytes
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, utf16("one\r\ntwo")).expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let worktrees = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.project().read(cx).worktrees(cx).count()
+            })
         };
-        fs.insert_file("/root/a.txt", utf16("one\r\ntwo")).await;
-        let (window, workspace) = window_on(cx, fs.clone(), &[("a.txt", "")]).await;
+        let before = worktrees(cx);
         let editor = active_editor(cx, &workspace);
+        let titles = tabs(cx, &workspace);
         type_text(cx, window, &editor, "x");
+        let copy = root.join("copy.txt");
         run(cx, window, &workspace, "IDM_FILE_SAVECOPYAS");
-        cx.simulate_new_path_selection(|_| Some("/root/copy.txt".into()));
-        cx.run_until_parked();
-        use fs::Fs as _;
-        let copy = fs
-            .load_bytes("/root/copy.txt".as_ref())
-            .await
-            .expect("the copy");
-        assert_eq!(copy, utf16("xone\r\ntwo"));
-        let original = fs
-            .load_bytes("/root/a.txt".as_ref())
-            .await
-            .expect("original");
-        assert_eq!(original, utf16("one\r\ntwo"));
+        let chosen = copy.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        until(cx, |cx| copy.exists() || cx.has_pending_prompt());
+        assert!(!cx.has_pending_prompt(), "the copy was not refused");
+        assert_eq!(
+            std::fs::read(&copy).expect("the copy"),
+            utf16("xone\r\ntwo")
+        );
+        assert_eq!(std::fs::read(&a).expect("original"), utf16("one\r\ntwo"));
         assert!(dirty(cx, &editor), "the document is still unsaved");
-        assert_eq!(tabs(cx, &workspace), ["a.txt"]);
-        let worktrees = workspace.read_with(cx, |workspace, cx| {
-            workspace.project().read(cx).worktrees(cx).count()
-        });
-        assert_eq!(worktrees, 1, "no worktree is left for the copy");
+        assert_eq!(tabs(cx, &workspace), titles, "one tab, its title unchanged");
 
-        // Outside the project's folder too.
-        fs.create_dir("/elsewhere".as_ref()).await.expect("folder");
+        // Outside the document's folder too, and no worktree is made for it.
+        let (_elsewhere, other) = user_folder();
+        let copy = other.join("copy.txt");
         run(cx, window, &workspace, "IDM_FILE_SAVECOPYAS");
-        cx.simulate_new_path_selection(|_| Some("/elsewhere/copy.txt".into()));
-        cx.run_until_parked();
-        let copy = fs
-            .load_bytes("/elsewhere/copy.txt".as_ref())
-            .await
-            .expect("the copy");
-        assert_eq!(copy, utf16("xone\r\ntwo"));
-        let worktrees = workspace.read_with(cx, |workspace, cx| {
-            workspace.project().read(cx).worktrees(cx).count()
-        });
-        assert_eq!(worktrees, 1, "the copy's worktree went again");
+        let chosen = copy.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        until(cx, |cx| copy.exists() || cx.has_pending_prompt());
+        assert!(!cx.has_pending_prompt(), "the copy was not refused");
+        assert_eq!(
+            std::fs::read(&copy).expect("the copy"),
+            utf16("xone\r\ntwo")
+        );
+        assert_eq!(worktrees(cx), before, "no worktree for the copy");
     }
 
     /// NppIO.cpp:2076: a copy onto a file open in another tab is refused and that tab is shown.
     #[gpui::test]
     async fn save_a_copy_onto_an_open_file_is_refused(cx: &mut TestAppContext) {
-        let (window, workspace) = window_with_files(cx, &[("b.txt", "bee"), ("a.txt", "a")]).await;
+        let (_folder, root) = user_folder();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "a").expect("seed");
+        std::fs::write(&b, "bee").expect("seed");
+        let (window, workspace) = window_on_disk(cx, &[b.clone(), a.clone()]).await;
         run(cx, window, &workspace, "IDM_FILE_SAVECOPYAS");
-        cx.simulate_new_path_selection(|_| Some("/root/b.txt".into()));
-        cx.run_until_parked();
+        let chosen = b.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        until(cx, |cx| cx.has_pending_prompt());
         answer(cx, "OK");
         let editor = active_editor(cx, &workspace);
         assert_eq!(text(cx, &editor), "bee", "b.txt is shown, unchanged");
+        assert_eq!(std::fs::read(&b).expect("read"), b"bee");
     }
 
-    /// NppIO.cpp:2346: Move to Recycle Bin asks; OK moves the file to the Trash and closes its
-    /// tab without asking to save it.
+    /// NppIO.cpp:2346: Move to Recycle Bin asks; OK moves the file to this Mac's Trash through
+    /// the document door (`crate::fs::trash`) and closes its tab without asking to save it.
     #[gpui::test]
     async fn move_to_trash_asks_then_trashes_and_closes(cx: &mut TestAppContext) {
-        let fs = fake_fs(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
-        let (window, workspace) =
-            window_on(cx, fs.clone(), &[("b.txt", "b"), ("a.txt", "a")]).await;
+        let (_folder, root) = user_folder();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "a").expect("seed");
+        std::fs::write(&b, "b").expect("seed");
+        let (window, workspace) = window_on_disk(cx, &[b.clone(), a.clone()]).await;
         let editor = active_editor(cx, &workspace);
         type_text(cx, window, &editor, "unsaved");
         run(cx, window, &workspace, "IDM_FILE_DELETE");
         answer(cx, "Cancel");
-        assert!(fs.trashed_paths().is_empty());
+        assert!(a.exists());
         assert_eq!(tabs(cx, &workspace).len(), 2);
         run(cx, window, &workspace, "IDM_FILE_DELETE");
         answer(cx, "OK");
+        // The tab closes once the door has recorded the trashed file.
+        let closed = reached(cx, |cx| {
+            tabs(cx, &workspace).len() == 1 || cx.has_pending_prompt()
+        });
+        let refused = cx.has_pending_prompt();
+        let gone = !a.exists();
+        let left = tabs(cx, &workspace);
+        // Back out of the Trash before any assertion can fail.
+        let restored = crate::fs::restore_trashed(cx).await;
+        assert!(!refused, "no question about the unsaved edit, no failure");
         assert!(
-            !cx.has_pending_prompt(),
-            "no question about the unsaved edit"
+            closed && gone,
+            "the file left its folder and its tab closed"
         );
-        assert_eq!(
-            fs.trashed_paths(),
-            [std::path::PathBuf::from("/root/a.txt")]
-        );
-        assert_eq!(tabs(cx, &workspace), ["b.txt"]);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].ends_with("b.txt"), "{left:?}");
     }
 }
