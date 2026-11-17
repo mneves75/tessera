@@ -135,6 +135,8 @@ pub struct Ticket {
     snapshot: BufferSnapshot,
     /// This save among all saves, naming its Save As claim.
     save: u64,
+    /// The document's [`Document::adopted`] when the bytes were frozen.
+    adopted: u64,
     /// Set once the save failed or was dropped (`SaveClaim`): its write must claim nothing.
     abandoned: Arc<AtomicBool>,
     #[cfg(test)]
@@ -277,6 +279,10 @@ struct Document {
     /// review of 0d335d2, finding 1). None for a document with no path, or one whose path Tessera
     /// could not bind: its save is refused.
     binding: Option<Bound>,
+    /// How many reads from disk the buffer has taken in place of its text, its open's not
+    /// counted. A save whose bytes were frozen before the latest is refused: they were made from
+    /// a file the document no longer shows (Codex review of 23369d5, finding 1).
+    adopted: u64,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -768,6 +774,9 @@ impl Documents {
             .get(&ticket.buffer)
             .ok_or_else(|| refused("its document was closed"))?;
         if document.path.as_deref() == Some(ticket.path.as_path()) {
+            if document.adopted != ticket.adopted {
+                return Err(refused("the file was reloaded after this save started"));
+            }
             return document
                 .binding
                 .as_ref()
@@ -847,6 +856,7 @@ impl Documents {
             format,
             snapshot,
             save: NEXT_SAVE.fetch_add(1, Ordering::SeqCst),
+            adopted: document.adopted,
             abandoned: Arc::default(),
             #[cfg(test)]
             seq: self.1.next(),
@@ -1059,6 +1069,7 @@ impl Documents {
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
+        let adopted = previous.map_or(0, |document| document.adopted + 1);
         // A save that landed after this read keeps its binding and place.
         let (place, binding) = match previous {
             Some(document) if !newer(document.binding.as_ref(), &read.binding) => {
@@ -1089,6 +1100,7 @@ impl Documents {
                 written,
                 saved_as,
                 binding,
+                adopted,
                 base,
                 conversions: Vec::new(),
                 forced: None,
@@ -1186,6 +1198,7 @@ impl Documents {
                 written: None,
                 saved_as: Vec::new(),
                 binding: None,
+                adopted: 0,
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,

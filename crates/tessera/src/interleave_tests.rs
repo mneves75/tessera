@@ -2981,3 +2981,41 @@ async fn a_reload_files_nothing_for_a_twin_that_never_reloads(cx: &mut TestAppCo
         .expect("C's Save As onto q lands");
     assert_eq!(std::fs::read(&q).expect("read"), b"c\n");
 }
+
+/// Codex review of 23369d5, finding 1: A's Save freezes its bytes and waits before the door's lock;
+/// another program replaces the file I with J, and A reloads and adopts J. The queued bytes were
+/// made from I, so K1 refuses them instead of checking them against J's binding: J survives.
+#[gpui::test]
+async fn a_queued_save_does_not_borrow_a_later_reload(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+
+    let writing = gate::hold_writes(&p);
+    let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    run_until(cx, |_| writing.reached() >= 1);
+    replace(&p, b"theirs\n");
+    project
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+        })
+        .await
+        .expect("A reloads");
+    run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == "theirs\n");
+
+    writing.open();
+    save.await
+        .expect_err("K1 refuses: the bytes were frozen before A adopted J");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n", "J survives");
+}
