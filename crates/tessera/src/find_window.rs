@@ -943,6 +943,38 @@ mod tests {
         );
     }
 
+    /// Not found names the text and the scope, red, the selection staying (`:3115-3141`,
+    /// `:4501-4516`); an invalid regex says so (`:4486-4499`).
+    #[gpui::test]
+    async fn not_found_and_invalid_regex_status(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        select(window, &editor, 4..5, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.text = "zz".to_owned());
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Find: Can't find the text \"zz\" in entire file".to_owned(),
+                Kind::NotFound
+            ))
+        );
+        state.update(cx, |state, _| {
+            state.dialog.set_mode(Mode::Regex);
+            state.text = "(".to_owned();
+        });
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Find: Invalid Regular Expression".to_owned(),
+                Kind::NotFound
+            ))
+        );
+    }
+
     /// Find (Volatile) Next's status goes to the dialog's line while it is open: it always
     /// wraps, so finding the only "x" again reports the end reached.
     #[gpui::test]

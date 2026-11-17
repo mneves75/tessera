@@ -192,7 +192,8 @@ Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`) search for the s
   `:3141-3142`). Test: `find::tests::volatile_not_found_keeps_every_selection`.
 - The search is Normal, ignoring case and whole word, with wrap around, in the command's
   direction; its status goes to the dialog's status line, a not-found one with the dialog's
-  scope. Test: `find_window::tests::volatile_reports_to_the_dialog`.
+  scope. Tests: `find_window::tests::volatile_reports_to_the_dialog` (wrapped) and, for the
+  not-found and invalid-regex lines, `not_found_and_invalid_regex_status`.
 
 Tessera runs every search on the document's view (M3 plan, "Coordinates") in `find.rs`. Each
 buffer keeps one search document while its text and format are unchanged, because the regex
