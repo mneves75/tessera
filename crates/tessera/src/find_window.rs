@@ -1635,10 +1635,11 @@ mod tests {
 
     /// A zero-length match shows the calltip "^ zero length match" at it (`:3161-3166`); the
     /// next Find Next cancels it first (`:3009`), and so do Close (`:2088`) and moving the caret
-    /// (Scintilla's key commands, `ScintillaBase.cxx:185-201`).
+    /// (Scintilla's key commands, `ScintillaBase.cxx:185-201`). Two zero-length matches in a
+    /// row: the second search cancels the first tip and shows its own, one line lower.
     #[gpui::test]
     async fn zero_length_match_shows_the_calltip(cx: &mut TestAppContext) {
-        let (window, editor, _folder) = setup(b"a\n\nb\n", cx).await;
+        let (window, editor, _folder) = setup(b"a\n\n\nb\n", cx).await;
         send(window, command("IDM_SEARCH_FIND"), cx);
         let state = state(cx);
         state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
@@ -1647,9 +1648,17 @@ mod tests {
         in_find_window(super::FindNext, cx);
         assert_eq!(selection(&editor, cx), 2..2);
         assert!(call_tip_shown(window, cx), "the calltip under the match");
+        let first = call_tip_top(window, cx).expect("shown");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 3..3, "the next empty line");
+        let second = call_tip_top(window, cx).expect("the second match has its calltip");
+        assert!(
+            second > first,
+            "under the second match: {second:?} > {first:?}"
+        );
         type_query("b", cx);
         in_find_window(super::FindNext, cx);
-        assert_eq!(selection(&editor, cx), 3..4);
+        assert_eq!(selection(&editor, cx), 4..5);
         assert!(
             !call_tip_shown(window, cx),
             "a match with length cancels it"
@@ -1675,6 +1684,19 @@ mod tests {
         visual.update(|window, _| window.refresh());
         visual.run_until_parked();
         visual.debug_bounds("zero-length-calltip").is_some()
+    }
+
+    fn call_tip_top(
+        window: WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> Option<gpui::Pixels> {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual
+            .debug_bounds("zero-length-calltip")
+            .map(|bounds| bounds.origin.y)
     }
 
     /// The status line's reason is its tooltip (`setStatusbarMessage`, `:4433-4440`): the
