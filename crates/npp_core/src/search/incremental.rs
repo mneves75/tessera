@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use super::{Direction, Error, Incremental, Options, Query, Searcher, Status};
 
-/// What the user did in the bar (`run_dlgProc`'s `WM_COMMAND`, `:6513-6594`).
+/// What the user did in the bar (`run_dlgProc`'s `WM_COMMAND`, `:6516-6650`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The text changed (`EN_CHANGE`).
@@ -21,7 +21,7 @@ pub enum Event {
     Count(bool),
 }
 
-/// How the last search ended (`FindStatus`); not found turns the field red (`:6453-6478`).
+/// How the last search ended (`FindStatus`); not found turns the field red (`:6453-6479`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
     Found,
@@ -90,7 +90,7 @@ impl IncrementalSearch {
         }
     }
 
-    /// Escape (`IDCANCEL`, `:6525-6530`): the counted matches are dropped; the app clears the
+    /// Escape (`IDCANCEL`, `:6535-6540`): the counted matches are dropped; the app clears the
     /// highlight and hides the bar.
     pub fn close(&mut self) {
         self.matches.clear();
@@ -127,7 +127,7 @@ impl IncrementalSearch {
                 (false, true, false, false, false)
             }
         };
-        // `FindOption fo` (:6596-6600): Normal mode, wrapping, never whole word.
+        // `FindOption fo` (:6597-6601): Normal mode, wrapping, never whole word.
         let options = Options {
             match_case: self.match_case,
             wrap: true,
@@ -181,7 +181,7 @@ impl IncrementalSearch {
             match found {
                 Some(found) => current = found.selection,
                 // Match case turned a match into none: the caret goes to the selection's start
-                // (SCI_SETSEL(-1, cpMin), :6630-6635).
+                // (SCI_SETSEL(-1, cpMin), :6638-6642).
                 None if case => current = selection.start..selection.start,
                 None => {}
             }
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn match_case_off_to_on_drops_a_match_to_its_start() {
-        // :6630-6635: the selected "AB" no longer matches "ab"; the caret goes to its start.
+        // :6638-6642: the selected "AB" no longer matches "ab"; the caret goes to its start.
         let mut searcher = Searcher::new("xx AB");
         let mut bar = IncrementalSearch::default();
         let mut selection = 0..0;
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn highlight_all_counts() {
         // Count: "nth/total", the total from processAll over the whole text, kept until the text
-        // changes (:6608-6626, setFindStatus :6701-6764); Highlight all marks the selected text's
+        // changes (:6614-6633, setFindStatus :6701-6764); Highlight all marks the selected text's
         // matches (markSelectedTextInc, :6679-6699).
         let mut searcher = Searcher::new("ab Ab ab");
         let mut bar = IncrementalSearch::new(false, true, true);

@@ -358,14 +358,14 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
 `npp_core::search::incremental`.
 
 - Every search is Normal mode, wrapping, never whole word, with the bar's Match case
-  (`:6596-6600`). Typing searches from the selection start (up: from its end), so each letter
+  (`:6597-6601`). Typing searches from the selection start (up: from its end), so each letter
   lengthens the match in place (`FirstIncremental`, `:3036-3048`). Next and Previous search from
   the selection start + 1, or up from its end − 1 (`NextIncremental`, `:3049-3060`). Return is
-  Next, Shift+Return Previous; F3 and Shift+F3 in the bar too (`:6533-6553`).
+  Next, Shift+Return Previous; F3 and Shift+F3 in the bar too (`:6542-6563`).
 - An empty field finds nothing and reports found, so the status is empty (`:2975-2979`). Not found
-  leaves the selection and turns the field red (`:6453-6478`). When Match case turns the selected
-  match into none, the selection collapses to its start (`:6630-6635`).
-- Count (`:6608-6626`): the matches over the whole text, kept until the text, Match case or Count
+  leaves the selection and turns the field red (`:6453-6479`). When Match case turns the selected
+  match into none, the selection collapses to its start (`:6638-6642`).
+- Count (`:6614-6633`): the matches over the whole text, kept until the text, Match case or Count
   changes, and the found match's number among them. The status (`setFindStatus`, `:6701-6764`)
   is "nth/total" with the user's digit grouping. Wrapping adds " - Reached end of page, continued
   from top" or " - Reached top of page, continued from bottom" (alone without counts). Not found
@@ -373,7 +373,7 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
 - Highlight all (`markSelectedTextInc`, `:6679-6699`) is repainted on typing, on Match case and on
   its own toggle. It marks the selected text's matches over the whole text
   (`markAllInc`, `:3335-3339`), not the typed text's, and clears when the field is empty or the box
-  is off. Next and Previous leave it. Escape clears it and the counts (`:6525-6530`).
+  is off. Next and Previous leave it. Escape clears it and the counts (`:6535-6540`).
 - Tests: `typing_moves_selection`, `highlight_all_counts`,
   `match_case_off_to_on_drops_a_match_to_its_start`. Still the app's: the bar itself
   (`ToolbarItemView`), the red field, FINDINCREMENT.
