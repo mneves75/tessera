@@ -2581,3 +2581,91 @@ async fn m1i_raw_mutations_are_confined_to_internal_folders(cx: &mut TestAppCont
         .expect_err("resolved user path refused");
     assert!(!user.path().join("escape.txt").exists());
 }
+
+/// Another program's atomic save: a new file renamed over the path.
+fn replace(path: &Path, bytes: &[u8]) {
+    let incoming = path.with_extension("incoming");
+    std::fs::write(&incoming, bytes).expect("write the replacement");
+    std::fs::rename(&incoming, path).expect("rename it over the path");
+}
+
+/// M2 (plan, review of ticket 1): a reload Zed abandons for text typed while it read (ADR 0016)
+/// leaves the buffer showing the file it read before, so K1 still refuses a save over the external
+/// change the buffer never took.
+#[gpui::test]
+async fn abandoned_reload_keeps_the_old_binding(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    replace(&p, b"theirs\n");
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "typed")], None, cx);
+    });
+    decode.open();
+    reload.await.ok();
+    cx.run_until_parked();
+    assert_eq!(
+        a.read_with(cx, |a, _| a.text()),
+        "one\ntyped",
+        "the reload was abandoned"
+    );
+
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("K1 refuses: the file on disk is not the one A shows");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n");
+    assert_eq!(
+        registry(cx).pending_reloads(),
+        0,
+        "the abandoned reload left nothing"
+    );
+}
+
+/// Control: a reload Zed takes binds the buffer to the file it read, so the next save lands.
+#[gpui::test]
+async fn adopted_reload_rebinds_so_the_next_save_lands(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+
+    replace(&p, b"theirs\n");
+    project
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+        })
+        .await
+        .expect("A reloads");
+    run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == "theirs\n");
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A saves over the file it reloaded");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\nmine\n");
+    assert_eq!(registry(cx).pending_reloads(), 0, "the reload left nothing");
+}

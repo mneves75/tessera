@@ -8,7 +8,6 @@
 //! from the buffer and writes it through the same door.
 
 use std::{
-    collections::HashMap,
     io::Cursor,
     path::{Path, PathBuf},
     pin::Pin,
@@ -35,26 +34,28 @@ use util::rel_path::RelPath;
 use crate::documents::{Documents, Refusal, Ticket};
 
 /// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
-/// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
-#[derive(Default)]
-pub(crate) struct Bindings(Mutex<HashMap<PathBuf, FileBinding>>);
+/// made from it. The map lives in the registry, so a reload's binding takes effect when its buffer
+/// adopts the text ([`Documents::reload`]). Synchronous: `TesseraFs` runs it on a blocking thread.
+#[derive(Clone, Default)]
+pub(crate) struct Bindings(Arc<Documents>);
 
 impl Bindings {
     /// Reads `path` and binds it to the very file read, which the bytes come back with. A path
     /// Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives,
     /// whose kind Zed's callers check.
     fn read(&self, path: &Path) -> Result<(Vec<u8>, Option<FileId>)> {
-        match safe_save::read_bound(path) {
-            Ok((bytes, binding)) => {
-                let read = FileId::bound(path, &binding);
-                self.lock().insert(path.to_path_buf(), binding);
-                Ok((bytes, read))
-            }
-            Err(refused) => match std::fs::metadata(path) {
-                Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
-                Ok(_) => Err(anyhow::Error::new(refused)),
-            },
-        }
+        let (bytes, binding) = Self::read_unbound(path)?;
+        let read = FileId::bound(path, &binding);
+        self.0.bind(path, binding);
+        Ok((bytes, read))
+    }
+
+    /// Reads `path` and returns the binding of the file read without installing it.
+    fn read_unbound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
+        safe_save::read_bound(path).map_err(|refused| match std::fs::metadata(path) {
+            Err(io) => anyhow::Error::new(io).context(format!("reading {path:?}")),
+            Ok(_) => anyhow::Error::new(refused),
+        })
     }
 
     /// Writes `bytes` to `path` through the bound writer and binds the file written, which it
@@ -62,12 +63,12 @@ impl Bindings {
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<FileBinding, SaveError> {
         let binding = self.binding_for(path)?;
         let written = safe_save::write_atomically(path, bytes, &binding)?;
-        self.lock().insert(path.to_path_buf(), written.clone());
+        self.0.bind(path, written.clone());
         Ok(written)
     }
 
     fn binding_for(&self, path: &Path) -> Result<FileBinding, SaveError> {
-        let known = self.lock().get(path).cloned();
+        let known = self.0.binding(path);
         let Some(known) = known else {
             // A path Tessera never read (Save As, a new file): bound to what is there now.
             return FileBinding::destination(path);
@@ -85,13 +86,6 @@ impl Bindings {
             _ => Ok(known),
         }
     }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileBinding>> {
-        // The map is only inserted into and read; a panic elsewhere leaves it whole.
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 }
 
 pub struct TesseraFs {
@@ -101,13 +95,25 @@ pub struct TesseraFs {
 
 /// The one door every byte Tessera writes goes through (ENC-SAVE-1), shared by `Fs` and the
 /// document writer.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Door {
-    bindings: Arc<Bindings>,
+    /// Over `documents`, which holds the map.
+    bindings: Bindings,
     documents: Arc<Documents>,
     /// One write at a time from the disk to the record, so the registry's last write is the one
     /// on disk.
     saving: Arc<Mutex<()>>,
+}
+
+impl Default for Door {
+    fn default() -> Self {
+        let documents = Arc::<Documents>::default();
+        Self {
+            bindings: Bindings(documents.clone()),
+            documents,
+            saving: Arc::default(),
+        }
+    }
 }
 
 impl Door {
@@ -248,7 +254,15 @@ impl TesseraFs {
             // An open's read is recorded as the path's pending owner before any later write is
             // decided (`Door::write`); a reload's path is already owned.
             let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
-            let (bytes, read) = match bindings.read(&target) {
+            let read = match door {
+                ReadDoor::Open => bindings
+                    .read(&target)
+                    .map(|(bytes, read)| (bytes, read, None)),
+                ReadDoor::Load => Bindings::read_unbound(&target).map(|(bytes, binding)| {
+                    (bytes, FileId::bound(&target, &binding), Some(binding))
+                }),
+            };
+            let (bytes, read, binding) = match read {
                 Ok(read) => read,
                 Err(error) => {
                     if let ReadDoor::Load = door {
@@ -259,9 +273,18 @@ impl TesseraFs {
             };
             #[cfg(test)]
             gate::pass(&target, gate::Call::Decode);
-            let decoded = match door {
-                ReadDoor::Open => documents.open(&target, &bytes, read),
-                ReadDoor::Load => documents.reload(&target, bytes, read),
+            let decoded = match binding {
+                None => documents.open(&target, &bytes, read),
+                // A reload's binding waits for its buffer to adopt the text (ADR 0016): one Zed
+                // abandons leaves the buffer on the file it read before. A path no document
+                // claims (an image) is bound now.
+                Some(binding) => {
+                    let (decoded, unclaimed) = documents.reload(&target, bytes, read, binding);
+                    if let Some(binding) = unclaimed {
+                        documents.bind(&target, binding);
+                    }
+                    decoded
+                }
             };
             #[cfg(test)]
             documents.1.read();

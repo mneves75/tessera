@@ -29,7 +29,7 @@ use npp_core::{
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::FileId;
+use safe_save::{FileBinding, FileId};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -69,6 +69,15 @@ struct Read {
     own: bool,
     /// The file the path named at this read: the remembered place the document claims.
     place: Option<FileId>,
+}
+
+/// A reload's read of a document's file, until its buffer adopts the text or the reload ends
+/// without it (ADR 0016): the file's binding takes effect only on adoption, so an abandoned reload
+/// leaves K1 bound to the file the buffer still shows.
+struct Reload {
+    buffer: EntityId,
+    read: Read,
+    binding: FileBinding,
 }
 
 /// What Tessera last wrote for a document: the path, the bytes, the format, exceptions placed,
@@ -436,6 +445,10 @@ struct State {
     /// Documents a character set or Encode in is reading again: an editor opened meanwhile
     /// starts locked (`run_encoding`).
     reinterpreting: HashSet<EntityId>,
+    /// Reloads read and not yet adopted, kept apart from `reads` so no search read evicts one.
+    reloads: Vec<Reload>,
+    /// What each path named when Tessera last read or wrote it (`fs::Bindings`, hardening K1).
+    bound: HashMap<PathBuf, FileBinding>,
 }
 
 impl State {
@@ -556,7 +569,20 @@ impl Documents {
 
     /// `open_sync`: every text read decodes (plan, "Read doors").
     pub fn open(&self, path: &Path, bytes: &[u8], read: Option<FileId>) -> Vec<u8> {
-        self.decode(path, bytes, read, load_options(Encoding::Undecided), None)
+        let (decoded, read) =
+            self.decode(path, bytes, read, load_options(Encoding::Undecided), None);
+        let mut state = self.lock();
+        for (_, claim) in &mut state.loading {
+            if claim.path == path {
+                claim.remembered = read.place.clone();
+            }
+        }
+        state.reads.retain(|pending| pending.path != path);
+        if state.reads.len() >= PENDING_READS {
+            state.reads.pop_front();
+        }
+        state.reads.push_back(read);
+        decoded
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
@@ -566,15 +592,24 @@ impl Documents {
     /// later save). Notepad++ never reloads its own save, so bytes that are exactly what Tessera
     /// last wrote keep the format that wrote them instead of being detected again (an EOL mode
     /// re-read from a file whose first break is an exception would change).
-    pub fn reload(&self, path: &Path, bytes: Vec<u8>, read: Option<FileId>) -> Vec<u8> {
+    ///
+    /// The read's `binding` waits with the decoded read for the buffer to adopt it
+    /// ([`Documents::adopt`]); it comes back when no document claims the path.
+    pub fn reload(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        read: Option<FileId>,
+        binding: FileBinding,
+    ) -> (Vec<u8>, Option<FileBinding>) {
         let claimed = self
             .lock()
             .documents
-            .values_mut()
-            .find(|document| document.path.as_deref() == Some(path))
-            .map(|document| {
+            .iter_mut()
+            .find(|(_, document)| document.path.as_deref() == Some(path))
+            .map(|(&id, document)| {
                 if let Some(forced) = document.forced.take() {
-                    return (forced, None);
+                    return (id, forced, None);
                 }
                 // File > Reload and a close's Discard read the format from disk (`Buffer.cpp:1094-1137`).
                 let watched = std::mem::take(&mut document.watched);
@@ -587,12 +622,18 @@ impl Documents {
                     .map(|written| written.format.clone());
                 let code_page = document.format.as_ref().and_then(|format| format.code_page);
                 let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
-                (load_options(encoding), kept)
+                (id, load_options(encoding), kept)
             });
-        match claimed {
-            None => bytes,
-            Some((options, kept)) => self.decode(path, &bytes, read, options, kept),
-        }
+        let Some((buffer, options, kept)) = claimed else {
+            return (bytes, Some(binding));
+        };
+        let (decoded, read) = self.decode(path, &bytes, read, options, kept);
+        self.lock().reloads.push(Reload {
+            buffer,
+            read,
+            binding,
+        });
+        (decoded, None)
     }
 
     /// `place` is the file the bound read read (`FileId::bound`): the place a claim remembers.
@@ -603,7 +644,7 @@ impl Documents {
         place: Option<FileId>,
         options: LoadOptions,
         kept: Option<Format>,
-    ) -> Vec<u8> {
+    ) -> (Vec<u8>, Read) {
         let loaded = doc::load(bytes, &options);
         let (text, format, read_only, own) = match loaded {
             Ok(loaded)
@@ -628,26 +669,24 @@ impl Documents {
                 false,
             ),
         };
-        let mut state = self.lock();
-        for (_, claim) in &mut state.loading {
-            if claim.path == path {
-                claim.remembered = place.clone();
-            }
-        }
-        state.reads.retain(|read| read.path != path);
-        if state.reads.len() >= PENDING_READS {
-            state.reads.pop_front();
-        }
-        state.reads.push_back(Read {
+        let read = Read {
             path: path.to_path_buf(),
             text: TextId::of(&text),
             format,
             read_only,
             own,
             place,
-        });
-        drop(state);
-        [BOM, text.as_bytes()].concat()
+        };
+        ([BOM, text.as_bytes()].concat(), read)
+    }
+
+    /// The binding K1 checks a write of `path` against (`fs::Bindings`).
+    pub(crate) fn binding(&self, path: &Path) -> Option<FileBinding> {
+        self.lock().bound.get(path).cloned()
+    }
+
+    pub(crate) fn bind(&self, path: &Path, binding: FileBinding) {
+        self.lock().bound.insert(path.to_path_buf(), binding);
     }
 
     /// A save starts: the buffer's text and format now, encoded, or why it is not written. Refused
@@ -790,6 +829,12 @@ impl Documents {
                 .sum::<usize>()
     }
 
+    /// Reloads read and not yet adopted or ended.
+    #[cfg(test)]
+    pub(crate) fn pending_reloads(&self) -> usize {
+        self.lock().reloads.len()
+    }
+
     /// Sets the file `buffer`'s document remembers, as an inode reused by the file system would.
     #[cfg(test)]
     pub(crate) fn remember(&self, buffer: EntityId, place: Option<FileId>) {
@@ -817,11 +862,32 @@ impl Documents {
             return;
         };
         let snapshot = buffer.read(cx).text_snapshot();
+        let id = buffer.entity_id();
         let mut state = self.lock();
-        let Some(at) = state.reads.iter().position(|read| read.path == path) else {
-            return;
+        // A reload of this buffer first: its newest read is the one Zed applied, and any older one
+        // was superseded, so every reload of the buffer ends here.
+        let reload = state
+            .reloads
+            .iter()
+            .rposition(|reload| reload.buffer == id && reload.read.path == path);
+        let read = match reload {
+            Some(at) => {
+                let reload = state.reloads.remove(at);
+                state.reloads.retain(|reload| reload.buffer != id);
+                (reload.read, Some(reload.binding))
+            }
+            None => {
+                let Some(at) = state.reads.iter().position(|read| read.path == path) else {
+                    return;
+                };
+                (state.reads.remove(at).expect("position is in range"), None)
+            }
         };
-        let read = state.reads.remove(at).expect("position is in range");
+        let (read, binding) = read;
+        // Only a reload Zed took reaches here with one: the buffer now shows that file.
+        if let Some(binding) = binding {
+            state.bound.insert(path.clone(), binding);
+        }
         if read.text != TextId::of_chunks(snapshot.as_rope().chunks()) {
             return;
         }
@@ -925,8 +991,9 @@ impl Documents {
         };
         if taken {
             self.adopt(buffer, cx);
-        } else if let Some(path) = abs_path(buffer, cx) {
-            self.lock().reads.retain(|read| read.path != path);
+        } else {
+            let id = buffer.entity_id();
+            self.lock().reloads.retain(|reload| reload.buffer != id);
         }
     }
 
@@ -950,7 +1017,9 @@ impl Documents {
     }
 
     fn released(&self, buffer: EntityId) {
-        self.lock().documents.remove(&buffer);
+        let mut state = self.lock();
+        state.documents.remove(&buffer);
+        state.reloads.retain(|reload| reload.buffer != buffer);
     }
 
     /// A buffer with no file is a new document in the New Document format: UTF-8 without BOM
