@@ -251,9 +251,10 @@ impl TesseraFs {
         smol::unblock(move || {
             #[cfg(test)]
             gate::pass(&target, gate::Call::Read);
-            // An open's read is recorded as the path's pending owner before any later write is
-            // decided (`Door::write`); a reload's path is already owned.
-            let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
+            // A read is recorded before any later write is decided (`Door::write`): an open's as
+            // its load's remembered file, a reload's as a claim of its document until the buffer
+            // adopts it or the reload ends (ADR 0018, limit 4).
+            let _ownership = door_lock.lock();
             let read = match door {
                 ReadDoor::Open => bindings
                     .read(&target)

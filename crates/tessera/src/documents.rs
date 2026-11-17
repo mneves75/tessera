@@ -454,10 +454,12 @@ struct State {
 impl State {
     /// The reservation table (Codex m1h): every claim on a file, with the document holding it.
     /// A document claims its path and each Save As write of it that landed and is not adopted
-    /// yet; a file Zed is loading a buffer for is claimed by nobody yet. A read that builds no
-    /// buffer (a project search) claims nothing.
+    /// yet, and the file each reload of it read until the buffer adopts it or the reload ends; a
+    /// file Zed is loading a buffer for is claimed by nobody yet. A read that builds no buffer (a
+    /// project search) claims nothing.
     ///
-    /// A Save As claim is added under the door's lock, as its write lands. A load's claim is
+    /// A Save As claim is added under the door's lock, as its write lands, and a reload's claim
+    /// as its read is decoded. A load's claim is
     /// added on the main thread without it, before the load's read: safe because that read takes
     /// the door's lock, so a write let through before the claim lands before the read and is what
     /// the document reads. Claims are dropped under this registry's lock alone (adoption, a load
@@ -474,11 +476,18 @@ impl State {
                 .map(move |(_, claim)| (Some(id), claim.path.as_path(), claim.remembered.as_ref()));
             path.into_iter().chain(saved_as)
         });
+        let reloads = self.reloads.iter().map(|reload| {
+            (
+                Some(reload.buffer),
+                reload.read.path.as_path(),
+                reload.read.place.as_ref(),
+            )
+        });
         let loading = self
             .loading
             .iter()
             .map(|(_, claim)| (None, claim.path.as_path(), claim.remembered.as_ref()));
-        documents.chain(loading)
+        documents.chain(reloads).chain(loading)
     }
 
     /// A claimed file that `path` is, or that lies inside the folder `path`, unless `asking`

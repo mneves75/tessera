@@ -2669,3 +2669,65 @@ async fn adopted_reload_rebinds_so_the_next_save_lands(cx: &mut TestAppContext) 
     assert_eq!(std::fs::read(&p).expect("read"), b"theirs\nmine\n");
     assert_eq!(registry(cx).pending_reloads(), 0, "the reload left nothing");
 }
+
+/// Waits off the executor, so no Zed task (an adoption, a save's start) runs meanwhile.
+fn wait_off(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} never happened"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// ADR 0018 limit 4 (Codex review of 96ea6be, owed by M2): A's reload reads J; another program
+/// moves J to q and puts K at A's name. Until A adopts J, a Save As onto q is refused: the reload
+/// claims the file it read from its read on, under the door's lock.
+#[gpui::test]
+async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, b_path, q) = (dir.join("p.txt"), dir.join("b.txt"), dir.join("q.txt"));
+    std::fs::write(&p, b"one\n").expect("seed");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    replace(&p, b"theirs\n");
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    std::fs::rename(&p, &q).expect("move J away");
+    std::fs::write(&p, b"k\n").expect("put K at A's name");
+    let writing = gate::hold_writes(&q);
+    let b_save = save_as_path(&project, &b, &q, cx).await;
+    run_until(cx, |_| writing.reached() >= 1);
+
+    // Every read held so far decodes; the main thread does not run, so A adopts nothing yet.
+    let (reads, held) = (documents.1.reads(), decode.reached());
+    decode.open();
+    wait_off("the held decodes", || documents.1.reads() >= reads + held);
+    let before = documents.1.handled();
+    writing.open();
+    door_handled(&documents, before, 1);
+    assert_eq!(
+        std::fs::read(&q).expect("read"),
+        b"theirs\n",
+        "J is as A read it"
+    );
+
+    b_save
+        .await
+        .expect_err("B's Save As onto the file A's reload read is refused");
+    reload.await.ok();
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&q).expect("read"), b"theirs\n");
+    run_until(cx, |_| documents.pending_reloads() == 0);
+}
