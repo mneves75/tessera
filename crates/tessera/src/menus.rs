@@ -494,7 +494,11 @@ fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
 /// Quits after asking about every unsaved document. If a document the user chose to save cannot be
 /// saved, the app stays open and the refusal is named, as Save names it.
 pub fn quit(_: &Quit, cx: &mut App) {
-    crate::fs::take_refused_save();
+    let refused = cx
+        .try_global::<crate::fs::RefusedSave>()
+        .cloned()
+        .unwrap_or_default();
+    refused.take();
     cx.spawn(async move |cx| {
         let windows: Vec<_> = cx.update(|cx| {
             cx.windows()
@@ -504,7 +508,7 @@ pub fn quit(_: &Quit, cx: &mut App) {
         });
         if workspace::prepare_windows_to_quit(&windows, cx).await {
             cx.update(|cx| cx.quit());
-        } else if let Some(message) = crate::fs::take_refused_save() {
+        } else if let Some(message) = refused.take() {
             let front = cx.update(|cx| {
                 cx.windows()
                     .into_iter()
