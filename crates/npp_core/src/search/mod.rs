@@ -11,6 +11,7 @@ pub mod chars_in_range;
 mod extended;
 pub mod filters;
 pub mod finder;
+pub mod incremental;
 pub mod marks;
 mod plain;
 #[rustfmt::skip]
@@ -51,6 +52,21 @@ pub struct Options {
     pub direction: Direction,
     pub dot_matches_newline: bool,
     pub in_selection: bool,
+    /// Set only by the incremental search bar (`FindOption::_incrementalType`).
+    pub incremental: Incremental,
+}
+
+/// Which incremental search runs (`SearchIncrementalType`, `FindReplaceDlg.h:81`): it moves Find Next's
+/// start (`processFindNext`, `FindReplaceDlg.cpp:3036-3061`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Incremental {
+    #[default]
+    Not,
+    /// The text changed: search again from the selection start (up: from its end), so typing
+    /// lengthens the match in place.
+    First,
+    /// Next or Previous on the same text: from the selection start + 1 (up: its end − 1).
+    Next,
 }
 
 /// Which of Notepad++'s searches runs: each adds its own regex flags (`FindReplaceDlg.cpp:3063-3077`,
@@ -432,9 +448,14 @@ impl Searcher {
             return Ok(None);
         };
         let len = self.len() as isize;
-        let (start, end) = match options.direction {
-            Direction::Down => (selection.end as isize, len),
-            Direction::Up => (selection.end as isize - 1, 0),
+        let (start, end) = match (options.incremental, options.direction) {
+            (Incremental::Not, Direction::Down) => (selection.end as isize, len),
+            (Incremental::Not | Incremental::Next, Direction::Up) => {
+                (selection.end as isize - 1, 0)
+            }
+            (Incremental::First, Direction::Down) => (selection.start as isize, len),
+            (Incremental::First, Direction::Up) => (selection.end as isize, 0),
+            (Incremental::Next, Direction::Down) => (selection.start as isize + 1, len),
         };
         let mut flags = flags(options, Operation::FindNext);
         // SRCH-CRLF-1 (:3080-3087): never a zero-length match inside a line break.

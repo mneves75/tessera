@@ -6,7 +6,9 @@ use std::path::Path;
 
 use npp_core::doc::{Eol, Format, UniMode, encode, view};
 use npp_core::search::marks::{FOUND, Indicator, MarkOptions, Marks, copy_marked};
-use npp_core::search::{Direction, Error, Mode, Options, Searcher, Status, convert_extended};
+use npp_core::search::{
+    Direction, Error, Incremental, Mode, Options, Searcher, Status, convert_extended,
+};
 use serde_json::Value;
 
 /// The fixtures the M3 tickets deliver; a missing or extra one fails the replay.
@@ -359,6 +361,7 @@ fn options(value: &Value) -> Options {
         },
         dot_matches_newline: flag("dot_matches_newline"),
         in_selection: flag("in_selection"),
+        ..Options::default()
     }
 }
 
@@ -519,6 +522,8 @@ fn random_searches() {
             },
             dot_matches_newline: bits & 64 != 0,
             in_selection: bits & 128 != 0,
+            incremental: [Incremental::Not, Incremental::First, Incremental::Next]
+                [((bits >> 8) % 3) as usize],
         };
         let edges: Vec<usize> = (0..=text.len())
             .filter(|&at| text.is_char_boundary(at))
