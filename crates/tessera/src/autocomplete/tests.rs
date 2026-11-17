@@ -332,3 +332,78 @@ async fn a_click_closes_the_tip(cx: &mut TestAppContext) {
         "the click closed the tip"
     );
 }
+
+/// Every button down closes the tip, also one that leaves the caret where it is: the left
+/// button, with Shift too, and the right one (`RightButtonDownWithModifiers`,
+/// `ScintillaBase.cxx:595-598`). A click leaves nothing behind that closes a tip shown after it:
+/// a move sideways still keeps that one.
+#[gpui::test]
+async fn clicks_of_every_kind_close_the_tip(cx: &mut TestAppContext) {
+    let text = "select convert(a, ";
+    let (_folder, window, workspace, editor) = editing("x.sql", text, cx).await;
+    cx.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("escape", editor::actions::Cancel, Some("Editor")),
+            KeyBinding::new("right", editor::actions::MoveRight, Some("Editor")),
+        ])
+    });
+    let open = "select convert(".len();
+    let place = |offset: usize, cx: &mut TestAppContext| {
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let at = MultiBufferOffset(offset);
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([at..at])
+                    });
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    };
+    let bounds = editor
+        .read_with(cx, |editor, _| editor.last_bounds().copied())
+        .expect("the editor is laid out");
+    // Past the end of the row, where the caret already is.
+    let past_the_end = gpui::point(
+        bounds.origin.x + bounds.size.width * 0.6,
+        bounds.origin.y + gpui::px(4.),
+    );
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| state(editor.entity_id(), cx).borrow().shown.is_some())
+    };
+    let kinds = [
+        ("left", gpui::MouseButton::Left, gpui::Modifiers::none()),
+        ("shift", gpui::MouseButton::Left, gpui::Modifiers::shift()),
+        ("right", gpui::MouseButton::Right, gpui::Modifiers::none()),
+    ];
+    for (kind, button, modifiers) in kinds {
+        menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+        assert!(shown(cx), "{kind}: the tip shows");
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_mouse_down(past_the_end, button, modifiers);
+        visual.simulate_mouse_up(past_the_end, button, modifiers);
+        visual.run_until_parked();
+        let at = editor.read_with(visual, caret);
+        assert_eq!(at, text.len(), "{kind}: the caret stayed");
+        assert!(!shown(cx), "{kind}: the click closed the tip");
+        if button == gpui::MouseButton::Left {
+            // The click's selection ended with the button: a tip shown after it lives on
+            // through a move sideways. (The right button opens a context menu, which takes keys.)
+            // Opened just after `(`, so a move right stays after where it opened.
+            place(open, cx);
+            menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+            let visual = &mut VisualTestContext::from_window(window.into(), cx);
+            visual.simulate_keystrokes("right");
+            visual.run_until_parked();
+            assert!(
+                shown(cx),
+                "{kind}: a move sideways after the click keeps the tip"
+            );
+            let visual = &mut VisualTestContext::from_window(window.into(), cx);
+            visual.simulate_keystrokes("escape");
+            visual.run_until_parked();
+            place(text.len(), cx);
+        }
+    }
+}
