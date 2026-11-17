@@ -1519,7 +1519,6 @@ async fn eviction_never_binds_an_unread_replacement(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "red until r2 lands"]
 async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {
     check(r2_scenarios(), cx);
 }

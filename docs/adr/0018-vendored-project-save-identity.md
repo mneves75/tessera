@@ -112,14 +112,28 @@ permissions it recreates a deleted file with (K9).
 - **Base.** It is frozen with the bytes, in `Documents::begin_save` (`Ticket::base`). For
   a Save it is the document's binding: the file the document last read and took (its
   open, or a reload Zed applied) or last wrote itself, whichever the door stamped later.
-  For a Save As it is the destination as the panel left it: no file, which must still be
-  absent at the write, or the file the user chose to replace. A Save As onto a file
-  another document has open is still refused by the claims below.
-- **Chaining.** When a save of document D lands, every queued save of D based on the file
-  it replaced at that path moves onto the file it wrote (`Document::queued`,
-  `Documents::landed`). Two queued saves of one document then land in turn and never
-  refuse each other. Another document's write is never chained: a twin bound to the file
-  D replaced is refused until it reads the new one.
+  For a Save As it is what the user approved: the destination taken in the panel's own
+  turn, before Zed's worktree lookup awaits (`Documents::approve`): no file in that
+  folder, or the file the user chose to replace. `begin_save` refuses a Save As whose
+  destination is no longer that entry (`Refusal::Unapproved`), and the writer refuses
+  one that changes after. A Save As never recreates a destination deleted after its
+  panel; only a Save of the document's own file recreates it (K9). When the folder did
+  not exist at the panel, the approval holds the nearest existing folder above by
+  identity, and the door makes each missing folder itself (`Unmade::make`) and writes
+  only into the folder it made: a folder or a link put there meanwhile is refused, never
+  followed. A Save As onto a file another document has open is still refused by the
+  claims below.
+- **Chaining.** When a save of document D lands, every queued save of D based on the
+  entry it replaced at that path (folder, final name and file) moves onto the file it
+  wrote (`Document::queued`, `Documents::landed`). Two queued saves of one document then
+  land in turn and never refuse each other. A hard link of the same file under another
+  name is another entry, so a chain never moves a save onto it. Another document's write
+  is never chained: a twin bound to the file D replaced is refused until it reads the new
+  one.
+- **Reads wait for their load.** A read a load may build a buffer from stays until a
+  buffer adopts it or every load of its path ends; it is never evicted. Reads no load
+  waits for (project search's) are not kept. Past 64 waiting reads a new load's read is
+  refused with an error that says to open the file again.
 - **Unbound.** A document whose base is unknown has no binding, and its Save is refused
   with `Refusal::Unbound`, which says Save As still works. That covers ambiguous reads
   and a rename Zed reports (`file_changed`) whose new name is another file than the bound
@@ -143,14 +157,20 @@ path, and when a reload ends only documents with a reload in flight keep theirs 
 review of 23369d5, finding 4).
 
 The checker is `crates/tessera/src/one_rule_checker.rs`. It enumerates every interleaving
-of fourteen scenarios (881 orderings). It drives the real `Documents`, `TesseraFs`'s door
+of 22 scenarios (1137 orderings at e8f2080: fourteen first-round scenarios, 1009, and eight
+from the Codex review of e49ba0b, 128). It drives the real `Documents`, `TesseraFs`'s door
 and safe_save, with Zed's own `Buffer::reload`, in a fresh temporary folder per ordering.
-A model kept apart from the product judges each step:
+A Save As starts at its panel's return; each write is two steps, its decision and its
+landing, with only another program acting between them; that program replaces, rewrites,
+renames, hard-links, re-points a symbolic link to, or deletes a file, swaps a link in for
+a folder, and project search can push reads through the queue. A model kept apart from
+the product judges each step:
 
-- a landed write replaced its ticket's base, its own chained write, or the Save As
-  destination as it was frozen;
+- a landed write replaced its ticket's base entry, its own chained write, or what the Save
+  As panel approved;
 - a refused write changes nothing;
-- no document is bound to a file it never read and took, nor wrote.
+- each document's binding is exactly the entry its own latest adopted read or landed write
+  produced, never one it saw earlier.
 
 Case-only scenarios run only where the volume ignores case, and the test prints which it
 skips. At 2521491 four scenarios failed: the queued Save after a Save As, both case-only
@@ -180,26 +200,37 @@ every file read there while it loads (a claim too many is safe, a lost one is no
 `two_loads_keep_their_own_reads`). Tessera does not follow dangling links to guess where
 a name would lead.
 
+Guaranteed: another program that replaces a file between Tessera's read, or the Save As
+panel, and the write, by an atomic save, a rename, a hard link, a re-pointed symbolic link
+or a delete and create, gives the entry another file or none, and the save is refused
+(`a_queued_save_does_not_borrow_a_later_reload`,
+`a_rename_does_not_bind_an_unread_replacement`, and the checker's
+`save_as_replaces_only_what_the_panel_approved`, `chained_saves_stay_on_their_entry`,
+`save_as_never_rebinds_after_its_panel`, `eviction_never_binds_an_unread_replacement`).
+A name another program redirects after Tessera's read to a file Tessera then writes for
+another document leaves the first document's next save refused, because its base is not
+the file there.
+
 Limits:
 
 1. **A rewrite in place.** Another program that rewrites a file in place keeps its inode,
    so identity cannot see it, and the save overwrites that program's bytes. Ticket 5's
    modification-time check owns this limit. The checker counts such writes and passes
    them.
-2. **A replacement is caught.** Another program that replaces a file between Tessera's
-   read and the user's save, by an atomic save, a rename or a delete and create, gives it
-   a new inode, and the save is refused (`a_queued_save_does_not_borrow_a_later_reload`,
-   `a_rename_does_not_bind_an_unread_replacement`).
-3. **The write's own syscall window.** The bound writer resolves the path once and opens
-   the folder with `O_NOFOLLOW_ANY`, so a link changed after resolution fails the write.
-   It checks the entry by descriptor, then swaps with `RENAME_SWAP` and verifies the
-   entry it swapped out, undoing the swap if that is not the bound file. What remains: on
-   a volume without `RENAME_SWAP`, safe_save checks once more and then calls `renameat`,
-   and a file another program swaps in between those two calls is replaced. The door lock
-   serializes only Tessera's own operations.
-4. **A redirect after the read.** Another program can still redirect a document's name,
-   after Tessera's read, to a file Tessera then writes for another document. The
-   document's next save is refused, because its base is not the file there.
+2. **The window before `renameat` without `RENAME_SWAP`.** The bound writer resolves the
+   path once and opens the folder with `O_NOFOLLOW_ANY`, so a link changed after
+   resolution fails the write. It checks the entry by descriptor, then swaps with
+   `RENAME_SWAP` and verifies the entry it swapped out, undoing the swap if that is not
+   the bound file. On a volume without `RENAME_SWAP`, safe_save checks once more and then
+   calls `renameat`, and a file another program swaps in between those two calls is
+   replaced. The door lock serializes only Tessera's own operations. The folders a Save
+   As makes are made by path, one `create_dir` at a time: the last one is bound by
+   identity, so a link swapped in for it before the write is refused, but with two or
+   more to make, a link swapped in for one just made, before the next `create_dir`, is
+   followed.
+3. **Inode reuse.** Identity is device and inode. A file deleted and another created
+   that the file system gives the same inode (and, for an entry, the same folder and
+   name) is the same file to every check here.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same
