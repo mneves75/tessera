@@ -13,7 +13,7 @@ use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
 use gpui::{App, BorrowAppContext, Entity, EntityId, Global, WeakEntity, Window};
 use language::Buffer;
 use npp_core::doc::{self, Format, View};
-use npp_core::search::{Direction, Options, Searcher, Status, word_at};
+use npp_core::search::{Direction, Error, Options, Searcher, Status, word_at};
 
 /// A buffer's view and search document, valid while the buffer is at `based_on` in `format`.
 pub(crate) struct Engine {
@@ -31,6 +31,7 @@ impl Global for Engines {}
 
 /// The editor's selections in view offsets: every range in the order it was made, as Scintilla
 /// keeps them (`Selection::RangesCopy`), and which of them is the main one, where searches start.
+#[derive(Clone)]
 pub(crate) struct Selections {
     pub(crate) ranges: Vec<Range<usize>>,
     pub(crate) main: usize,
@@ -47,6 +48,24 @@ impl Selections {
 
     pub(crate) fn main(&self) -> Range<usize> {
         self.ranges[self.main].clone()
+    }
+
+    /// [`Query::Selected`]'s text, the main range expanded to the word at its caret when empty;
+    /// "" when there is none or it is over `limit` characters. Whether it expanded.
+    fn take_text(&mut self, engine: &Engine, limit: usize) -> (String, bool) {
+        let main = self.main();
+        let expanded = main.is_empty();
+        if expanded {
+            self.ranges[self.main] = word_at(engine.view.text(), main.start);
+        }
+        if self.main().is_empty() {
+            return (String::new(), expanded);
+        }
+        let text = self.text(engine);
+        if text.chars().count() > limit {
+            return (String::new(), expanded);
+        }
+        (text, expanded)
     }
 
     /// `SCI_GETSELTEXT` (`Editor::CopySelectionRange`, `Editor.cxx:4493-4514`): one range's text,
@@ -156,51 +175,123 @@ impl Engines {
     }
 }
 
-/// Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`): the selected text (every
-/// selection, joined as `SCI_GETSELTEXT` joins them), searched from the main one; with an empty
-/// main selection the word at its caret, which becomes the selection (`getSelectedTextToWChar`,
-/// `ScintillaEditView.cpp:2862-2872`), searched for as Normal text, ignoring case and whole word,
-/// wrapping. Nothing happens with no word at the caret. The status goes to the Find dialog's
-/// status line, shown only while the dialog is (SRCH-STAT-1), so it is returned for that.
+/// The text a Find Next searches for.
+pub(crate) enum Query {
+    Text(String),
+    /// The selected text as `getSelectedTextToWChar` takes it (`ScintillaEditView.cpp:2862-2872`,
+    /// `expand = true`): every selection joined as `SCI_GETSELTEXT` joins them; with an empty
+    /// main selection the word at its caret, which becomes the main selection
+    /// (`SCI_SETSELECTIONSTART` sets the main range only, `Editor.cxx:6900-6909`). Over `limit`
+    /// characters it is not searched for (`fillFindWhatThreshold`, `FindReplaceDlg.cpp:5707`).
+    Selected {
+        limit: usize,
+    },
+}
+
+/// What a Find Next did, for the Find dialog's status line (SRCH-STAT-1).
+pub(crate) enum Outcome {
+    Found(Status),
+    NotFound,
+    Failed(Error),
+}
+
+/// `processFindNext` (`FindReplaceDlg.cpp:2972-3179`) on `editor`'s document from its main
+/// selection: the match is selected; when none is found every range stays (`:3141-3142`). None,
+/// with nothing searched, for an empty query (`:2983`) or a document `with_view` cannot search.
+/// Returns the text searched for, with what happened.
+pub(crate) fn find_next(
+    editor: &Entity<Editor>,
+    query: Query,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(String, Outcome)> {
+    with_view(editor, window, cx, |engine, mut selections| {
+        let (text, expanded) = match query {
+            Query::Text(text) => (text, false),
+            Query::Selected { limit } => selections.take_text(engine, limit),
+        };
+        let kept = expanded.then_some(selections.clone());
+        if text.is_empty() {
+            return (kept, None);
+        }
+        let outcome = match engine.searcher.find_next(&text, options, selections.main()) {
+            Ok(Some(found)) => {
+                return (
+                    Some(Selections::one(found.selection)),
+                    Some((text, Outcome::Found(found.status))),
+                );
+            }
+            Ok(None) => Outcome::NotFound,
+            Err(error) => Outcome::Failed(error),
+        };
+        (kept, Some((text, outcome)))
+    })
+    .flatten()
+}
+
+/// `getSelectedTextToWChar` with `expand` (`ScintillaEditView.cpp:2862-2872`): the selected text,
+/// a caret's word selected first, at most `limit` characters ("" past that or with nothing).
+pub(crate) fn selected_text(
+    editor: &Entity<Editor>,
+    limit: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<String> {
+    with_view(editor, window, cx, |engine, mut selections| {
+        let (text, expanded) = selections.take_text(engine, limit);
+        (expanded.then_some(selections), text)
+    })
+}
+
+/// The selection's size as the Find dialog's activation reads it (SRCH-INSEL-1): the main
+/// range's characters in the view (`SCI_COUNTCHARACTERS`, a CR LF counting two) and whether
+/// there are several ranges.
+pub(crate) fn selection_size(
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(usize, bool)> {
+    with_view(editor, window, cx, |engine, selections| {
+        let characters = engine.view.text()[selections.main()].chars().count();
+        (None, (characters, selections.ranges.len() > 1))
+    })
+}
+
+/// Count (`processAll(ProcessCountAll)`) of `query` from the main selection.
+pub(crate) fn count(
+    editor: &Entity<Editor>,
+    query: &str,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<npp_core::search::Count, Error>> {
+    with_view(editor, window, cx, |engine, selections| {
+        let count = engine.searcher.count(query, options, selections.main());
+        (None, count)
+    })
+}
+
+/// Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`): the selected text searched
+/// for as Normal text, ignoring case and whole word, wrapping, in `direction`. Nothing happens
+/// with no word at the caret.
 pub(crate) fn volatile(
     editor: &Entity<Editor>,
     direction: Direction,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Status> {
-    with_view(editor, window, cx, |engine, mut selections| {
-        // An empty main range becomes the word at its caret; the others stay
-        // (`SCI_SETSELECTIONSTART` sets the main range only, `Editor.cxx:6900-6909`).
-        let main = selections.main();
-        let expanded = main.is_empty();
-        if expanded {
-            selections.ranges[selections.main] = word_at(engine.view.text(), main.start);
-        }
-        let selection = selections.main();
-        if selection.is_empty() {
-            return (None, None);
-        }
-        let text = selections.text(engine);
-        let options = Options {
-            wrap: true,
-            direction,
-            ..Options::default()
-        };
-        match engine
-            .searcher
-            .find_next(&text, &options, selection.clone())
-        {
-            Ok(Some(found)) => (Some(Selections::one(found.selection)), Some(found.status)),
-            // Not found, or a failure Normal text cannot cause: every range stays, the word
-            // taken at a caret selected as the main one (`FindReplaceDlg.cpp:3141-3142`).
-            Ok(None) | Err(_) => (expanded.then_some(selections), None),
-        }
-    })
-    .flatten()
+) -> Option<(String, Outcome)> {
+    let options = Options {
+        wrap: true,
+        direction,
+        ..Options::default()
+    };
+    let query = Query::Selected { limit: usize::MAX };
+    find_next(editor, query, &options, window, cx)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use editor::{Editor, MultiBufferOffset};
     use gpui::{Entity, TestAppContext};
     use npp_core::menu::CommandId;

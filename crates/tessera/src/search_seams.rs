@@ -2,18 +2,16 @@
 //! design reads but had not run. They stay as canaries for each Zed bump: a failing probe means a
 //! seam moved and the plan's fallback for it applies.
 
-use std::{any::TypeId, collections::HashMap, time::Duration};
+use std::time::Duration;
 
-use editor::{Editor, HighlightKey, MultiBufferOffset, actions::SelectNext};
+use editor::{Editor, HighlightKey, MultiBufferOffset};
 use gpui::{
-    Action, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, MenuItem, ParentElement as _, Render, Styled as _,
-    TestAppContext, Window, WindowKind, WindowOptions, div, hsla,
+    Action, AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+    Window, WindowKind, WindowOptions, div, hsla,
 };
 use language::Buffer;
-use util::ResultExt as _;
-use workspace::{MoveItemToPaneInDirection, MultiWorkspace, Workspace, pane::ActivateItem};
-use zed_actions::buffer_search::Deploy;
+use workspace::{MultiWorkspace, Workspace};
 
 use crate::menus::{NppCommand, NppMissing};
 
@@ -137,99 +135,30 @@ fn edit_batch_is_one_undo(cx: &mut TestAppContext) {
 }
 
 /// The probe's Find window: its root forwards the menu bar's actions to the workspace window that
-/// owns it. A focused field inside it would handle Edit's actions first, being deeper on the path.
+/// owns it, through the Find window's own forwarding (`find_window::forward_menu_actions`). A
+/// focused field inside it would handle Edit's actions first, being deeper on the path.
 struct FindProbe {
     owner: AnyWindowHandle,
     focus: FocusHandle,
-    /// One action per type the menu bar sends with a single value, forwarded as that value.
     menu_actions: Vec<Box<dyn Action>>,
-}
-
-/// The menu bar's action types that carry several values. GPUI hands an action listener the
-/// action only as `&dyn Any`, so a type-wide listener (`on_boxed_action`) sends the one value it
-/// was built with; these are forwarded by their concrete type instead, value and all.
-fn typed_forwards() -> [TypeId; 5] {
-    [
-        TypeId::of::<NppCommand>(),
-        TypeId::of::<SelectNext>(),
-        TypeId::of::<Deploy>(),
-        TypeId::of::<ActivateItem>(),
-        TypeId::of::<MoveItemToPaneInDirection>(),
-    ]
-}
-
-/// Forwards every `A` the root sees, as the value it was sent with.
-fn forward_typed<A: Action + Clone>(root: gpui::Div, owner: AnyWindowHandle) -> gpui::Div {
-    root.on_action(move |action: &A, _, cx| forward(owner, action.boxed_clone(), cx))
-}
-
-fn forward(owner: AnyWindowHandle, action: Box<dyn Action>, cx: &mut App) {
-    cx.defer(move |cx| {
-        owner
-            .update(cx, |_, window, cx| window.dispatch_action(action, cx))
-            .log_err();
-    });
 }
 
 impl Render for FindProbe {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let owner = self.owner;
-        let mut root = div().track_focus(&self.focus).size_full();
-        root = forward_typed::<NppCommand>(root, owner);
-        root = forward_typed::<SelectNext>(root, owner);
-        root = forward_typed::<Deploy>(root, owner);
-        root = forward_typed::<ActivateItem>(root, owner);
-        root = forward_typed::<MoveItemToPaneInDirection>(root, owner);
-        for action in &self.menu_actions {
-            root = root.on_boxed_action(&**action, move |action, _, cx| {
-                forward(owner, action.boxed_clone(), cx)
-            });
-        }
-        root.child("Find")
+        let root = div().track_focus(&self.focus).size_full();
+        crate::find_window::forward_menu_actions(root, self.owner, &self.menu_actions).child("Find")
     }
 }
 
-/// Every action of the menu bar with a single value, one per type. `NppMissing` is left out, so
-/// its items stay disabled. Panics when a type carries two values and is not forwarded typed.
+/// Every action of the menu bar with a single value, one per type. Panics when a type carries
+/// several values and is not forwarded typed.
 fn menu_actions_by_type() -> Vec<Box<dyn Action>> {
-    fn walk(
-        items: &[MenuItem],
-        found: &mut HashMap<TypeId, Box<dyn Action>>,
-        several: &mut Vec<&'static str>,
-    ) {
-        for item in items {
-            match item {
-                MenuItem::Action { action, .. } => {
-                    let type_id = action.as_any().type_id();
-                    if type_id == TypeId::of::<NppMissing>() || typed_forwards().contains(&type_id)
-                    {
-                        continue;
-                    }
-                    match found.get(&type_id) {
-                        Some(seen) if !seen.partial_eq(&**action) => several.push(action.name()),
-                        Some(_) => {}
-                        None => {
-                            found.insert(type_id, action.boxed_clone());
-                        }
-                    }
-                }
-                MenuItem::Submenu(menu) => walk(&menu.items, found, several),
-                _ => {}
-            }
-        }
-    }
-    let mut found = HashMap::new();
-    let mut several = Vec::new();
-    for menu in crate::menus::app_menus() {
-        walk(&menu.items, &mut found, &mut several);
-    }
-    several.sort_unstable();
-    several.dedup();
+    let (actions, several) = crate::find_window::menu_actions_by_type();
     assert!(
         several.is_empty(),
         "carry several values in the menu bar, so forward them typed: {several:?}"
     );
-    found.into_values().collect()
+    actions
 }
 
 /// Plan, "Find UI": with Tessera's floating Find window active, the menu bar's actions (sent to

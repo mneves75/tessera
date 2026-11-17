@@ -1,0 +1,957 @@
+//! Tessera's Find window (SRCH-MAC-1): one floating window per app, acting on the active
+//! document of the workspace window that last opened it. Its state, the dialog's options, the
+//! Find what text and history and the status line, lives in [`FindDialog`] for the session, so
+//! closing the window keeps it and Find Next keeps working (`NppCommands.cpp:1601-1634`).
+//! M3 ticket 4 shows the Find tab: Find Next, Count and the options; Replace stays on Zed's
+//! search bar until ticket 5.
+
+use std::any::TypeId;
+use std::collections::HashMap;
+
+use editor::{Editor, EditorEvent, actions::SelectNext};
+use gpui::{
+    Action, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable,
+    Global, IntoElement, MenuItem, ParentElement as _, Render, Styled as _, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div,
+    px, size,
+};
+use npp_core::search::dialog::{Check, Control, Dialog, History};
+use npp_core::search::status::{self, Kind, Line};
+use npp_core::search::{Direction, Mode};
+use ui::{Button, Checkbox, Color, Label, LabelSize, ToggleState, h_flex, prelude::*, v_flex};
+use util::ResultExt as _;
+use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
+use zed_actions::buffer_search::Deploy;
+
+use crate::find::{self, Outcome, Query};
+use crate::menus::{NppCommand, NppMissing};
+
+actions!(
+    find_window,
+    [
+        /// The default button: the dialog's direction, reversed with Shift (`IDOK`, `:2127-2137`).
+        FindNext,
+        /// Shift+Return: the default button with the direction reversed.
+        FindNextReversed,
+        /// Find Next inside the dialog: down (`IDC_FINDNEXT`, `:2123-2126`).
+        FindDown,
+        /// Find Previous inside the dialog: up (`IDC_FINDPREV`, `:2119-2122`).
+        FindUp,
+        /// Count (`IDCCOUNTALL`, `:2605-2645`).
+        Count,
+        /// Close (`IDCANCEL`, `:2086-2090`): hides the dialog, clearing its status line.
+        Close,
+    ]
+);
+
+/// `FINDREPLACE_MAXLENGTH` (`NppConstants.h:295`): Find what holds at most this many UTF-16 units.
+const MAX_LENGTH: usize = 16383;
+
+/// `fillFindWhatThreshold` and `inSelectionAutocheckThreshold` (SRCH-CFG-1 defaults; M7 reads
+/// them from `config.xml`).
+const FILL_THRESHOLD: usize = 1024;
+const IN_SELECTION_THRESHOLD: usize = 1024;
+
+/// The dialog's state for the session.
+pub(crate) struct FindDialog {
+    pub(crate) dialog: Dialog,
+    /// Find what, as the field shows it.
+    pub(crate) text: String,
+    /// Find what's history, newest first (SRCH-HIST-1).
+    pub(crate) history: Vec<String>,
+    /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
+    pub(crate) status: Option<Line>,
+    /// The workspace window the dialog acts on.
+    owner: Option<AnyWindowHandle>,
+    window: Option<WindowHandle<FindWindow>>,
+}
+
+struct Global_(Entity<FindDialog>);
+
+impl Global for Global_ {}
+
+/// The dialog's state, once it was opened this session (`isCreated`).
+pub(crate) fn dialog(cx: &App) -> Option<Entity<FindDialog>> {
+    cx.try_global::<Global_>().map(|global| global.0.clone())
+}
+
+fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
+    if let Some(dialog) = dialog(cx) {
+        return dialog;
+    }
+    let state = cx.new(|_| FindDialog {
+        dialog: Dialog::new(History::default(), false),
+        text: String::new(),
+        history: Vec::new(),
+        status: None,
+        owner: None,
+        window: None,
+    });
+    cx.set_global(Global_(state.clone()));
+    state
+}
+
+impl FindDialog {
+    fn is_open(&self, cx: &App) -> bool {
+        self.window
+            .is_some_and(|window| cx.windows().contains(&window.into()))
+    }
+}
+
+/// Find… (`IDM_SEARCH_FIND`, `NppCommands.cpp:1556-1575`): opens the dialog on the Find tab for
+/// `owner`, the workspace window, and fills Find what from `editor`'s selection
+/// (`setSearchTextWithSettings`, `:5718-5733`, SRCH-FILL-1).
+pub(crate) fn open(editor: Option<Entity<Editor>>, owner: &mut Window, cx: &mut App) {
+    let fill = editor.and_then(|editor| {
+        find::selected_text(&editor, FILL_THRESHOLD, owner, cx).filter(|text| !text.is_empty())
+    });
+    let state = dialog_or_create(cx);
+    let handle = owner.window_handle();
+    state.update(cx, |state, _| {
+        state.owner = Some(handle);
+        if let Some(text) = &fill {
+            state.text = text.clone();
+        }
+    });
+    cx.defer(move |cx| show(&state, cx));
+}
+
+/// Shows the window, opening it when it is not, with Find what's text selected and focused.
+fn show(state: &Entity<FindDialog>, cx: &mut App) {
+    if !state.read(cx).is_open(cx) {
+        let options = WindowOptions {
+            kind: WindowKind::Floating,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Find".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(560.), px(260.)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        let state = state.clone();
+        let window = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| FindWindow::new(state.clone(), window, cx))
+            })
+            .log_err();
+        state.update(cx, |state, _| {
+            state.window = window;
+            state.status = None;
+        });
+    }
+    let Some(window) = state.read(cx).window else {
+        return;
+    };
+    window
+        .update(cx, |find, window, cx| {
+            let text = find.state.read(cx).text.clone();
+            find.find_what.update(cx, |field, cx| {
+                if field.text(cx) != text {
+                    field.set_text(text, window, cx);
+                }
+                field.select_all(&editor::actions::SelectAll, window, cx);
+            });
+            window.focus(&find.find_what.focus_handle(cx), cx);
+            window.activate_window();
+            find.activate(cx);
+        })
+        .log_err();
+}
+
+/// Find Next and Find Previous from the menu (`NppCommands.cpp:1601-1634`): nothing until the
+/// dialog was opened this session; Find what with the dialog's options in `direction`, neither
+/// clearing the status line nor adding to the history. Up with Regex is refused.
+pub(crate) fn find_next_from_menu(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(state) = dialog(cx) else {
+        return;
+    };
+    let (text, mut options, regex_backward) = {
+        let state = state.read(cx);
+        (
+            state.text.clone(),
+            state.dialog.options.clone(),
+            state.dialog.regex_backward(),
+        )
+    };
+    if direction == Direction::Up && options.mode == Mode::Regex && !regex_backward {
+        regex_backward_refused(&state, window, cx);
+        return;
+    }
+    options.direction = direction;
+    let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
+    report(&state, outcome, cx);
+}
+
+/// Select and Find Next and Previous (`NppCommands.cpp:1636-1670`): the dialog is created if it
+/// was not, without being shown; the selected text (the word at a caret, at most
+/// `fillFindWhatThreshold` characters) becomes Find what and is searched for as Normal text with
+/// the dialog's other options, in `direction`.
+pub(crate) fn set_and_find(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = dialog_or_create(cx);
+    let handle = window.window_handle();
+    let mut options = state.update(cx, |state, _| {
+        state.owner.get_or_insert(handle);
+        state.dialog.options.clone()
+    });
+    options.mode = Mode::Normal;
+    options.direction = direction;
+    let query = Query::Selected {
+        limit: FILL_THRESHOLD,
+    };
+    let outcome = find::find_next(editor, query, &options, window, cx);
+    if let Some((text, _)) = &outcome {
+        state.update(cx, |state, _| state.text = text.clone());
+        if let Some(window) = state.read(cx).window {
+            let text = text.clone();
+            window
+                .update(cx, |find, window, cx| {
+                    find.find_what
+                        .update(cx, |field, cx| field.set_text(text, window, cx))
+                })
+                .log_err();
+        }
+    }
+    report(&state, outcome, cx);
+}
+
+/// Find (Volatile) Next and Previous: the status goes to the dialog's line, with the dialog's
+/// scope (`setStatusMessageNotFound` reads `_options`, `:4514`).
+pub(crate) fn volatile(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let outcome = find::volatile(editor, direction, window, cx);
+    if let Some(state) = dialog(cx) {
+        report(&state, outcome, cx);
+    }
+}
+
+/// The status line a Find Next leaves (`processFindNext`, `:3091-3156`, and the callers'
+/// wrap messages): wrapped, not found or an invalid regex; a plain match clears it.
+fn report(state: &Entity<FindDialog>, outcome: Option<(String, Outcome)>, cx: &mut App) {
+    let Some((text, outcome)) = outcome else {
+        return;
+    };
+    let line = match outcome {
+        Outcome::Found(found) => status::found(found),
+        Outcome::NotFound => Some(status::not_found(&text, &state.read(cx).dialog.options)),
+        Outcome::Failed(npp_core::search::Error::InvalidRegex(message)) => {
+            Some(status::invalid_regex(&message))
+        }
+        Outcome::Failed(error) => Some(status::invalid_regex(&error.to_string())),
+    };
+    set_status(state, line, cx);
+}
+
+/// `setStatusbarMessage` (`:4433-4484`): shown only while the dialog is; `FSNotFound` beeps.
+fn set_status(state: &Entity<FindDialog>, line: Option<Line>, cx: &mut App) {
+    if line
+        .as_ref()
+        .is_some_and(|line| line.kind == Kind::NotFound)
+    {
+        beep();
+    }
+    state.update(cx, |state, cx| {
+        if state.is_open(cx) {
+            state.status = line;
+            cx.notify();
+        }
+    });
+}
+
+/// `NSBeep`: `FSNotFound`'s `MessageBeep` (`muteSounds` is M7's; off by default). Silent in tests.
+fn beep() {
+    #[cfg(not(test))]
+    {
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        // SAFETY: NSBeep takes nothing and only plays the system alert sound.
+        unsafe { NSBeep() }
+    }
+}
+
+/// The user's digit group separator (`Locale.current`, SRCH-MAC-1): `std::locale("")` in an app
+/// started from Finder reads no `LANG`.
+fn grouping_separator() -> String {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    // SAFETY: class methods of NSLocale and NSString that return autoreleased objects or a C
+    // string they own; each is checked for null before use and copied at once.
+    unsafe {
+        let locale: *mut AnyObject = msg_send![class!(NSLocale), currentLocale];
+        if locale.is_null() {
+            return String::new();
+        }
+        let separator: *mut AnyObject = msg_send![locale, groupingSeparator];
+        if separator.is_null() {
+            return String::new();
+        }
+        let utf8: *const std::ffi::c_char = msg_send![separator, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(utf8)
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+/// `regexBackwardMsgBox` (`:4142-4170`): OK shows the dialog on its Find tab.
+fn regex_backward_refused(state: &Entity<FindDialog>, window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Info,
+        "Regex backward search disabled",
+        Some(
+            "By default, backward regex searching is disabled due to potentially unexpected \
+             results. To perform a backward search, open the Find dialog and select either normal \
+             or extended search mode instead of regular expression.\nPress the OK button to open \
+             the Find dialog or set focus on it.\n\nIf you require the backward regex searching \
+             feature, consult the user manual for instructions on enabling it.",
+        ),
+        &["OK", "Cancel"],
+        cx,
+    );
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| show(&state, cx));
+        }
+    })
+    .detach();
+}
+
+/// Runs `f` on the active editor of the dialog's workspace window.
+fn on_owner(
+    state: &Entity<FindDialog>,
+    cx: &mut App,
+    f: impl FnOnce(&Entity<Editor>, &mut Window, &mut App),
+) {
+    let Some(owner) = state
+        .read(cx)
+        .owner
+        .and_then(|owner| owner.downcast::<MultiWorkspace>())
+    else {
+        return;
+    };
+    owner
+        .update(cx, |multi, window, cx| {
+            let workspace = multi.workspace().clone();
+            if let Some(editor) = workspace.read(cx).active_item_as::<Editor>(cx) {
+                f(&editor, window, cx);
+            }
+        })
+        .log_err();
+}
+
+/// The Find window: a view of [`FindDialog`].
+pub(crate) struct FindWindow {
+    state: Entity<FindDialog>,
+    find_what: Entity<Editor>,
+    focus: FocusHandle,
+    menu_actions: Vec<Box<dyn Action>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FindWindow {
+    fn new(state: Entity<FindDialog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find_what = cx.new(|cx| Editor::single_line(window, cx));
+        let subscriptions = vec![
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe(&find_what, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.text = text);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.activate(cx);
+                }
+            }),
+        ];
+        let (menu_actions, several) = menu_actions_by_type();
+        if !several.is_empty() {
+            log::error!("menu actions with several values are not forwarded: {several:?}");
+        }
+        FindWindow {
+            state,
+            find_what,
+            focus: cx.focus_handle(),
+            menu_actions,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The dialog became active (`WM_ACTIVATE`, `:1826-1905`, SRCH-INSEL-1): In selection follows
+    /// the owner's selection.
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let mut selection = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            selection = find::selection_size(editor, window, cx);
+        });
+        let (characters, multiple) = selection.unwrap_or((0, false));
+        state.update(cx, |state, cx| {
+            state
+                .dialog
+                .activate(characters, multiple, IN_SELECTION_THRESHOLD);
+            cx.notify();
+        });
+    }
+
+    /// Find what as typed, at most `FINDREPLACE_MAXLENGTH` units, added to the history
+    /// (`getTextFromCombo` and `updateCombo`, `:2111-2113`), with the status line cleared.
+    fn take_query(&mut self, cx: &mut Context<Self>) -> String {
+        let mut text = self.find_what.read(cx).text(cx);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        if units.len() > MAX_LENGTH {
+            text = String::from_utf16_lossy(&units[..MAX_LENGTH]);
+        }
+        self.state.update(cx, |state, cx| {
+            state.text = text.clone();
+            status::add_to_history(&mut state.history, &text);
+            state.status = None;
+            cx.notify();
+        });
+        text
+    }
+
+    /// The dialog's Find Next (`:2107-2175`): `direction`, or the dialog's own reversed when
+    /// `reverse`; up with Regex is refused.
+    fn find(&mut self, direction: Option<Direction>, reverse: bool, cx: &mut Context<Self>) {
+        let text = self.take_query(cx);
+        let state = self.state.clone();
+        let (mut options, regex_backward) = {
+            let state = state.read(cx);
+            (state.dialog.options.clone(), state.dialog.regex_backward())
+        };
+        options.direction = match (direction, reverse, options.direction) {
+            (Some(direction), _, _) => direction,
+            (None, true, Direction::Down) => Direction::Up,
+            (None, true, Direction::Up) => Direction::Down,
+            (None, false, direction) => direction,
+        };
+        on_owner(&state, cx, |editor, window, cx| {
+            if options.direction == Direction::Up && options.mode == Mode::Regex && !regex_backward
+            {
+                regex_backward_refused(&state, window, cx);
+                return;
+            }
+            let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
+            report(&state, outcome, cx);
+        });
+    }
+
+    /// Count (`:2605-2645`).
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let text = self.take_query(cx);
+        let state = self.state.clone();
+        let options = state.read(cx).dialog.options.clone();
+        let mut counted = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            counted = find::count(editor, &text, &options, window, cx);
+        });
+        let Some(counted) = counted else {
+            return;
+        };
+        let line = match counted {
+            Ok(count) => {
+                let empty_found = state.update(cx, |state, _| {
+                    state.dialog.regex_empty_found |= count.empty_found;
+                    state.dialog.regex_empty_found
+                });
+                status::count(count.matches, &options, &grouping_separator(), empty_found)
+            }
+            Err(npp_core::search::Error::InvalidRegex(message)) => status::invalid_regex(&message),
+            Err(error) => status::invalid_regex(&error.to_string()),
+        };
+        set_status(&state, Some(line), cx);
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| state.status = None);
+        window.remove_window();
+    }
+
+    fn check(&self, id: &'static str, label: &'static str, check: Check, cx: &App) -> Checkbox {
+        let dialog = &self.state.read(cx).dialog;
+        let control = match check {
+            Check::WholeWord => Some(Control::WholeWord),
+            Check::Backward => Some(Control::Backward),
+            Check::DotMatchesNewline => Some(Control::DotMatchesNewline),
+            Check::InSelection => Some(Control::InSelection),
+            _ => None,
+        };
+        let state = self.state.clone();
+        Checkbox::new(id, ToggleState::from(dialog.checked(check)))
+            .label(label)
+            .disabled(control.is_some_and(|control| !dialog.enabled(control)))
+            .on_click(move |toggled, _, cx| {
+                let on = *toggled == ToggleState::Selected;
+                state.update(cx, |state, cx| {
+                    state.dialog.toggle(check, on);
+                    cx.notify();
+                });
+            })
+    }
+
+    fn mode(&self, id: &'static str, label: &'static str, mode: Mode, cx: &App) -> Checkbox {
+        let state = self.state.clone();
+        let current = self.state.read(cx).dialog.options.mode;
+        Checkbox::new(id, ToggleState::from(current == mode))
+            .label(label)
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.dialog.set_mode(mode);
+                    cx.notify();
+                });
+            })
+    }
+}
+
+impl Render for FindWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = self.state.read(cx).owner;
+        let mut root = v_flex()
+            .key_context("FindWindow")
+            .track_focus(&self.focus)
+            .size_full()
+            .p_3()
+            .gap_2()
+            .bg(cx.theme().colors().background)
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find(None, false, cx)))
+            .on_action(cx.listener(|this, _: &FindNextReversed, _, cx| this.find(None, true, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindDown, _, cx| {
+                    this.find(Some(Direction::Down), false, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindUp, _, cx| this.find(Some(Direction::Up), false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Count, _, cx| this.count(cx)))
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)));
+        if let Some(owner) = owner {
+            root = forward_menu_actions(root, owner, &self.menu_actions);
+        }
+        let dialog = &self.state.read(cx).dialog;
+        let find_previous = dialog.enabled(Control::FindPrevious);
+        let status = self.state.read(cx).status.clone();
+        root.child(
+            h_flex().gap_2().child(Label::new("Find what:")).child(
+                div()
+                    .flex_1()
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
+                    .rounded_sm()
+                    .px_2()
+                    .py_1()
+                    .child(self.find_what.clone()),
+            ),
+        )
+        .child(
+            h_flex()
+                .gap_4()
+                .items_start()
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(self.check("backward", "Backward direction", Check::Backward, cx))
+                        .child(self.check(
+                            "whole-word",
+                            "Match whole word only",
+                            Check::WholeWord,
+                            cx,
+                        ))
+                        .child(self.check("match-case", "Match case", Check::MatchCase, cx))
+                        .child(self.check("wrap", "Wrap around", Check::Wrap, cx))
+                        .child(self.check("in-selection", "In selection", Check::InSelection, cx)),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(Label::new("Search Mode").size(LabelSize::Small))
+                        .child(self.mode("normal", "Normal", Mode::Normal, cx))
+                        .child(self.mode(
+                            "extended",
+                            "Extended (\\n, \\r, \\t, \\0, \\x...)",
+                            Mode::Extended,
+                            cx,
+                        ))
+                        .child(self.mode("regex", "Regular expression", Mode::Regex, cx))
+                        .child(self.check(
+                            "dot-newline",
+                            ". matches newline",
+                            Check::DotMatchesNewline,
+                            cx,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("find-next", "Find Next")
+                                .on_click(cx.listener(|this, _, _, cx| this.find(None, false, cx))),
+                        )
+                        .child(
+                            Button::new("find-previous", "Find Previous")
+                                .disabled(!find_previous)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.find(Some(Direction::Up), false, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("count", "Count")
+                                .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
+                        )
+                        .child(
+                            Button::new("close", "Close").on_click(
+                                cx.listener(|this, _, window, cx| this.close(window, cx)),
+                            ),
+                        ),
+                ),
+        )
+        .when_some(status, |this, line| {
+            let color = match line.kind {
+                Kind::NotFound => Color::Error,
+                Kind::Message => Color::Accent,
+                Kind::Reached => Color::Success,
+            };
+            this.child(Label::new(format!(" {}", line.text)).color(color))
+        })
+    }
+}
+
+/// The menu bar's action types that carry several values. GPUI hands an action listener the
+/// action only as `&dyn Any`, so a type-wide listener (`on_boxed_action`) sends the one value it
+/// was built with; these are forwarded by their concrete type instead, value and all.
+pub(crate) fn typed_forwards() -> [TypeId; 5] {
+    [
+        TypeId::of::<NppCommand>(),
+        TypeId::of::<SelectNext>(),
+        TypeId::of::<Deploy>(),
+        TypeId::of::<ActivateItem>(),
+        TypeId::of::<MoveItemToPaneInDirection>(),
+    ]
+}
+
+fn forward_typed<A: Action + Clone>(root: gpui::Div, owner: AnyWindowHandle) -> gpui::Div {
+    root.on_action(move |action: &A, _, cx| forward(owner, action.boxed_clone(), cx))
+}
+
+fn forward(owner: AnyWindowHandle, action: Box<dyn Action>, cx: &mut App) {
+    cx.defer(move |cx| {
+        owner
+            .update(cx, |_, window, cx| window.dispatch_action(action, cx))
+            .log_err();
+    });
+}
+
+/// While the Find window is key, the menu bar sends its actions there (`app_menu.rs:351-357`,
+/// `app.rs:2942`): `root` forwards them to `owner`, the typed ones value and all, the rest as
+/// the one value of `menu_actions`. `NppMissing` is never forwarded, so its items stay disabled.
+pub(crate) fn forward_menu_actions(
+    mut root: gpui::Div,
+    owner: AnyWindowHandle,
+    menu_actions: &[Box<dyn Action>],
+) -> gpui::Div {
+    root = forward_typed::<NppCommand>(root, owner);
+    root = forward_typed::<SelectNext>(root, owner);
+    root = forward_typed::<Deploy>(root, owner);
+    root = forward_typed::<ActivateItem>(root, owner);
+    root = forward_typed::<MoveItemToPaneInDirection>(root, owner);
+    for action in menu_actions {
+        root = root.on_boxed_action(&**action, move |action, _, cx| {
+            forward(owner, action.boxed_clone(), cx)
+        });
+    }
+    root
+}
+
+/// Every action of the menu bar with a single value, one per type, and the names of the types
+/// that carry several values but are not forwarded typed (empty unless a menu change adds one).
+pub(crate) fn menu_actions_by_type() -> (Vec<Box<dyn Action>>, Vec<&'static str>) {
+    fn walk(
+        items: &[MenuItem],
+        found: &mut HashMap<TypeId, Box<dyn Action>>,
+        several: &mut Vec<&'static str>,
+    ) {
+        for item in items {
+            match item {
+                MenuItem::Action { action, .. } => {
+                    let type_id = action.as_any().type_id();
+                    if type_id == TypeId::of::<NppMissing>() || typed_forwards().contains(&type_id)
+                    {
+                        continue;
+                    }
+                    match found.get(&type_id) {
+                        Some(seen) if !seen.partial_eq(&**action) => several.push(action.name()),
+                        Some(_) => {}
+                        None => {
+                            found.insert(type_id, action.boxed_clone());
+                        }
+                    }
+                }
+                MenuItem::Submenu(menu) => walk(&menu.items, found, several),
+                _ => {}
+            }
+        }
+    }
+    let mut found = HashMap::new();
+    let mut several = Vec::new();
+    for menu in crate::menus::app_menus() {
+        walk(&menu.items, &mut found, &mut several);
+    }
+    several.sort_unstable();
+    several.dedup();
+    (found.into_values().collect(), several)
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::Editor;
+    use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
+    use npp_core::search::Mode;
+    use npp_core::search::dialog::Check;
+    use npp_core::search::status::Kind;
+    use workspace::MultiWorkspace;
+
+    use super::{FindDialog, FindWindow};
+    use crate::find::tests::{command, open, select, selection, send};
+
+    /// The workspace window with `bytes` open and Tessera's keymap bound over Zed's.
+    async fn setup(
+        bytes: &[u8],
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<Editor>,
+        tempfile::TempDir,
+    ) {
+        let (window, _, editor, folder) = open(bytes, cx).await;
+        cx.update(crate::load_keymap);
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+        (window, editor, folder)
+    }
+
+    fn state(cx: &mut TestAppContext) -> Entity<FindDialog> {
+        cx.update(|cx| super::dialog(cx))
+            .expect("the dialog was created")
+    }
+
+    fn find_window(cx: &mut TestAppContext) -> WindowHandle<FindWindow> {
+        let state = state(cx);
+        cx.read(|cx| state.read(cx).window)
+            .expect("the Find window was opened")
+    }
+
+    /// Types `text` into Find what.
+    fn type_query(text: &str, cx: &mut TestAppContext) {
+        let text = text.to_owned();
+        find_window(cx)
+            .update(cx, |find, window, cx| {
+                find.find_what
+                    .update(cx, |field, cx| field.set_text(text, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn in_find_window(action: impl gpui::Action, cx: &mut TestAppContext) {
+        find_window(cx)
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn status(cx: &mut TestAppContext) -> Option<(String, Kind)> {
+        let state = state(cx);
+        cx.read(|cx| {
+            state
+                .read(cx)
+                .status
+                .clone()
+                .map(|line| (line.text, line.kind))
+        })
+    }
+
+    /// ⌘F in the document, bound over Zed's search bar, opens the Find window, active, with the
+    /// word at the caret selected and put in Find what (SRCH-FILL-1). Return in the window finds
+    /// it in the owner's document, adding it to the history; the third wraps with the status.
+    #[gpui::test]
+    async fn cmd_f_opens_the_find_window_and_return_finds(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\r\n", cx).await;
+        select(window, &editor, 1..1, cx);
+        cx.simulate_keystrokes(window.into(), "cmd-f");
+        cx.run_until_parked();
+        let find = find_window(cx);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(find.into()));
+        assert_eq!(selection(&editor, cx), 0..3, "the caret's word is selected");
+        let field = find
+            .read_with(cx, |find, cx| find.find_what.read(cx).text(cx))
+            .expect("window");
+        assert_eq!(field, "bar");
+
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9);
+        assert_eq!(status(cx), None, "a plain match clears the line");
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).history.clone()), ["bar"]);
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 0..3);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Find: Reached document end, first occurrence from the top found.".to_owned(),
+                Kind::Reached
+            ))
+        );
+        // Shift+Return reverses the dialog's direction for that search only.
+        cx.simulate_keystrokes(find.into(), "shift-enter");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9);
+    }
+
+    /// Count names its scope (SRCH-STAT-1, `:2605-2645`): the whole file with Wrap around, from
+    /// the caret down without it; "Count: 1 match" in the singular.
+    #[gpui::test]
+    async fn count_names_scope(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx),
+            Some(("Count: 2 matches in entire file".to_owned(), Kind::Message))
+        );
+        select(window, &editor, 4..4, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::Wrap, false));
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 1 match from caret to end-of-file".to_owned())
+        );
+        assert_eq!(selection(&editor, cx), 4..4, "Count selects nothing");
+    }
+
+    /// Find Previous with Regex shows the message box and does not search (`NppCommands.cpp:1608-
+    /// 1614`, `:2139-2146`), from the menu and from the window alike.
+    #[gpui::test]
+    async fn regex_backward_refused(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("b.r", cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        select(window, &editor, 6..9, cx);
+        send(window, command("IDM_SEARCH_FINDPREV"), cx);
+        assert!(cx.has_pending_prompt(), "the message box");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9, "nothing searched");
+        in_find_window(super::FindUp, cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9);
+        // Down is allowed.
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 0..3);
+    }
+
+    /// ⌘G does nothing before the dialog was opened this session (`NppCommands.cpp:1604`); once
+    /// it was, it finds Find what with the dialog's options, after the window closed too,
+    /// leaving no status (the line is shown only with the dialog).
+    #[gpui::test]
+    async fn find_next_waits_for_the_dialog_and_outlives_its_window(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        select(window, &editor, 0..0, cx);
+        cx.simulate_keystrokes(window.into(), "cmd-g");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 0..0);
+        assert!(cx.update(|cx| super::dialog(cx)).is_none());
+
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("x", cx);
+        in_find_window(super::Close, cx);
+        select(window, &editor, 0..0, cx);
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.simulate_keystrokes(window.into(), "cmd-g");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 4..5);
+        let state = state(cx);
+        let open = cx.read(|cx| state.read(cx).is_open(cx));
+        assert!(!open, "the window stays closed");
+        // Not found: the selection stays, and no status is kept while the dialog is closed.
+        state.update(cx, |state, _| state.text = "zz".to_owned());
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(status(cx), None, "not shown while the dialog is closed");
+    }
+
+    /// Select and Find Next (`NppCommands.cpp:1636-1670`) creates the dialog without showing it,
+    /// takes the word at the caret as Find what and finds it as Normal text, whatever the
+    /// dialog's mode.
+    #[gpui::test]
+    async fn set_and_find_takes_the_selection(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a.c x abc a.c\n", cx).await;
+        select(window, &editor, 0..3, cx);
+        send(window, command("IDM_SEARCH_SETANDFINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 10..13, "Normal: the dot is literal");
+        let state = state(cx);
+        let (text, open) = cx.read(|cx| (state.read(cx).text.clone(), state.read(cx).is_open(cx)));
+        assert_eq!(text, "a.c");
+        assert!(!open, "the dialog is created, not shown");
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        send(window, command("IDM_SEARCH_SETANDFINDPREV"), cx);
+        assert_eq!(
+            selection(&editor, cx),
+            0..3,
+            "up, Normal, though the dialog is Regex"
+        );
+    }
+
+    /// Find (Volatile) Next's status goes to the dialog's line while it is open: it always
+    /// wraps, so finding the only "x" again reports the end reached.
+    #[gpui::test]
+    async fn volatile_reports_to_the_dialog(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        select(window, &editor, 4..5, cx);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(status(cx).map(|(_, kind)| kind), Some(Kind::Reached));
+    }
+}

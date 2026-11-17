@@ -8,6 +8,11 @@ use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_SEARCH_FIND",
+    "IDM_SEARCH_FINDNEXT",
+    "IDM_SEARCH_FINDPREV",
+    "IDM_SEARCH_SETANDFINDNEXT",
+    "IDM_SEARCH_SETANDFINDPREV",
     "IDM_SEARCH_VOLATILE_FINDNEXT",
     "IDM_SEARCH_VOLATILE_FINDPREV",
 ];
@@ -18,16 +23,36 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+    let editor = workspace.active_item_as::<Editor>(cx);
+    if name == "IDM_SEARCH_FIND" {
+        // NppCommands.cpp:1556-1575.
+        crate::find_window::open(editor, window, cx);
+        return;
+    }
+    let Some(editor) = editor else {
         return;
     };
     match name {
+        // NppCommands.cpp:1601-1634.
+        "IDM_SEARCH_FINDNEXT" => {
+            crate::find_window::find_next_from_menu(&editor, Direction::Down, window, cx);
+        }
+        "IDM_SEARCH_FINDPREV" => {
+            crate::find_window::find_next_from_menu(&editor, Direction::Up, window, cx);
+        }
+        // NppCommands.cpp:1636-1670.
+        "IDM_SEARCH_SETANDFINDNEXT" => {
+            crate::find_window::set_and_find(&editor, Direction::Down, window, cx);
+        }
+        "IDM_SEARCH_SETANDFINDPREV" => {
+            crate::find_window::set_and_find(&editor, Direction::Up, window, cx);
+        }
         // NppCommands.cpp:1691-1712.
         "IDM_SEARCH_VOLATILE_FINDNEXT" => {
-            crate::find::volatile(&editor, Direction::Down, window, cx);
+            crate::find_window::volatile(&editor, Direction::Down, window, cx);
         }
         "IDM_SEARCH_VOLATILE_FINDPREV" => {
-            crate::find::volatile(&editor, Direction::Up, window, cx);
+            crate::find_window::volatile(&editor, Direction::Up, window, cx);
         }
         _ => {}
     }

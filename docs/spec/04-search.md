@@ -133,7 +133,13 @@ Find, Replace and Mark (`NppCommands.cpp:1556–1572`) open the dialog on that t
   (`setSearchText`, `:4174–4188`).
 
 Find Next and Find Previous do nothing until the dialog has been opened once this session
-(`NppCommands.cpp:1604`).
+(`NppCommands.cpp:1604`). Test: `find_window::tests::find_next_waits_for_the_dialog_and_outlives_its_window`.
+
+Select and Find Next and Previous (`NppCommands.cpp:1636-1670`) create the dialog without showing
+it, put the selected text (`setSearchText()`, `:5701-5713`: the word at a caret, at most
+`fillFindWhatThreshold` characters) in Find what and search for it as Normal text with the
+dialog's other options, in the command's direction; nothing happens without such text. Test:
+`set_and_find_takes_the_selection`.
 
 ## SRCH-FIND-1 — Find Next / Find Previous
 
@@ -169,7 +175,8 @@ disabled", OK and Cancel, information icon:
 > If you require the backward regex searching feature, consult the user manual for instructions on
 > enabling it.
 
-OK opens the Find tab and focuses the Regular expression radio button.
+OK opens the Find tab and focuses the Regular expression radio button (SRCH-MAC-1 exception).
+Test: `find_window::tests::regex_backward_refused`.
 
 Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`) search for the selected text
 (`getSelectedTextToWChar` with its default `expand = true`, `ScintillaEditView.h:306`,
@@ -184,7 +191,8 @@ Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`) search for the s
   stays selected, the expanded word as the main one (a failed search returns before selecting,
   `:3141-3142`). Test: `find::tests::volatile_not_found_keeps_every_selection`.
 - The search is Normal, ignoring case and whole word, with wrap around, in the command's
-  direction; its status goes to the dialog's status line.
+  direction; its status goes to the dialog's status line, a not-found one with the dialog's
+  scope. Test: `find_window::tests::volatile_reports_to_the_dialog`.
 
 Tessera runs every search on the document's view (M3 plan, "Coordinates") in `find.rs`. Each
 buffer keeps one search document while its text and format are unchanged, because the regex
@@ -332,7 +340,8 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   for 0 outside the most lax options, else the empty-string one once a Count or Mark All of the
   session found a zero-length Regex match (`:3785-3788`). Invalid regex: "Find: Invalid Regular
   Expression" as `FSNotFound`, Boost's message as the tooltip (`:4486-4499`). Model:
-  `npp_core::search::status`, tests there; `Searcher::count` reports the zero-length match.
+  `npp_core::search::status`, tests there; `Searcher::count` reports the zero-length match. App
+  test: `find_window::tests::count_names_scope`.
 
 ## SRCH-HIST-1 — History
 
@@ -515,10 +524,15 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 
 ## SRCH-MAC-1 — macOS adaptation
 
-- The dialog is one floating `NSPanel` per app, hosting SwiftUI, acting on the active view of the
-  workspace window (ADR 0004). Its title follows the selected tab. M3a shows the Find, Replace and
-  Mark tabs. Find in Files and Find in Projects arrive in M3b, in Notepad++'s tab order. It is not
-  modal, and closing it keeps its state for the session.
+- The dialog is one floating GPUI window per app (`WindowKind::Floating`, `find_window.rs`),
+  acting on the active document of the workspace window that last opened it. Its state (options,
+  Find what, history) is the session's, held apart from the window, so closing the window keeps
+  it and Find Next works with the window closed; the status line is set only while the window is
+  open. Ticket 4 shows the Find tab (Find Next, Find Previous, Count, the options); Replace stays
+  on Zed's search bar until ticket 5, Mark until ticket 6. It is not modal. Tests:
+  `find_window::tests::*`.
+- Regex backward message box: OK shows the Find window but does not focus the Regular expression
+  radio, which the GPUI window does not have as a focusable control (an exception).
 - Menus from the Find window: GPUI sends a menu item's action to the active window
   (`gpui/src/platform/app_menu.rs:351-357`, `gpui/src/app.rs:2942`), so while the Find window is
   key its root forwards the menu bar's actions to the workspace window that owns it; `NppMissing`
@@ -534,7 +548,10 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   `search_seams::borrowed_keys_paint_six_layers`. One `Buffer::edit` call over many ranges between
   finalized transactions is one Undo: `search_seams::edit_batch_is_one_undo`.
 - Return activates the default button. Shift+Return reverses the direction for that search
-  (SRCH-FIND-1 step 2).
+  (SRCH-FIND-1 step 2). Inside the window ⌘G/F3 are Find Next (down) and ⇧⌘G/⇧F3 Find Previous
+  (up), adding to the history as the buttons do (`:2092-2105`); Escape closes it. ⌘F, ⌘G, F3,
+  ⇧⌘G and ⇧F3 in a document are bound over Zed's search bar keys (`find_bindings` in
+  `main.rs`). Test: `cmd_f_opens_the_find_window_and_return_finds`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
   loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
   changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).

@@ -4,6 +4,7 @@ mod ai_panel;
 mod commands;
 mod documents;
 mod find;
+mod find_window;
 mod fs;
 mod menus;
 mod quit_event;
@@ -263,7 +264,7 @@ fn color_syntax(languages: Arc<LanguageRegistry>, cx: &mut gpui::App) {
 }
 
 /// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
-/// Search > Find and Replace open (spec R2, R5). Zed adds it in its `zed` crate, which Tessera
+/// Search > Replace opens until M3 ticket 5 (spec R2, R5). Zed adds it in its `zed` crate, which Tessera
 /// does not link.
 fn add_search_bars(cx: &mut gpui::App) {
     fn add(workspace: &Workspace, pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::App) {
@@ -308,6 +309,43 @@ fn load_keymap(cx: &mut gpui::App) {
         KeyBinding::new("cmd-h", menus::Hide, None),
         KeyBinding::new("alt-cmd-h", menus::HideOthers, None),
     ]);
+    cx.bind_keys(find_bindings());
+}
+
+/// Find's keys (SRCH-MAC-1): ⌘F opens Tessera's Find window, ⌘G and F3 find next, ⇧⌘G and ⇧F3
+/// previous, in place of Zed's search bar (`Editor && mode == full` is where Zed binds them,
+/// so these, bound later at the same depth, win). In the Find window, Return is the default
+/// button, Shift+Return reverses it, and Escape closes the window.
+fn find_bindings() -> Vec<KeyBinding> {
+    let command = |name: &str| {
+        let id = npp_core::menu::commands()
+            .iter()
+            .find(|(_, _, id)| id.name == name)
+            .unwrap_or_else(|| panic!("{name} is a command"))
+            .2;
+        menus::NppCommand { id }
+    };
+    let editor = Some("Editor && mode == full");
+    let mut bindings = vec![
+        KeyBinding::new("cmd-f", command("IDM_SEARCH_FIND"), editor),
+        KeyBinding::new("cmd-g", command("IDM_SEARCH_FINDNEXT"), editor),
+        KeyBinding::new("f3", command("IDM_SEARCH_FINDNEXT"), editor),
+        KeyBinding::new("cmd-shift-g", command("IDM_SEARCH_FINDPREV"), editor),
+        KeyBinding::new("shift-f3", command("IDM_SEARCH_FINDPREV"), editor),
+    ];
+    for context in ["FindWindow", "FindWindow > Editor"] {
+        let context = Some(context);
+        bindings.extend([
+            KeyBinding::new("enter", find_window::FindNext, context),
+            KeyBinding::new("shift-enter", find_window::FindNextReversed, context),
+            KeyBinding::new("cmd-g", find_window::FindDown, context),
+            KeyBinding::new("f3", find_window::FindDown, context),
+            KeyBinding::new("cmd-shift-g", find_window::FindUp, context),
+            KeyBinding::new("shift-f3", find_window::FindUp, context),
+            KeyBinding::new("escape", find_window::Close, context),
+        ]);
+    }
+    bindings
 }
 
 /// A Finder "Open With" that starts the app delivers its files before the first window exists:
@@ -488,9 +526,10 @@ mod tests {
         assert_eq!(rx.try_recv().ok(), Some(vec![PathBuf::from("/f/d.txt")]));
     }
 
-    /// Search > Find opens Zed's in-document search bar, and a split pane has one too (spec R2).
+    /// Search > Replace opens Zed's in-document search bar, and a split pane has one too (spec
+    /// R2); Find has Tessera's Find window (`find_window`), Replace moves there in M3 ticket 5.
     #[gpui::test]
-    async fn find_opens_a_search_bar_in_every_pane(cx: &mut gpui::TestAppContext) {
+    async fn replace_opens_a_search_bar_in_every_pane(cx: &mut gpui::TestAppContext) {
         isolate_zed_folders();
         use gpui::VisualTestContext;
         use search::BufferSearchBar;
@@ -516,7 +555,7 @@ mod tests {
             editor::Editor::new_file(workspace, &NewFile, window, cx)
         });
         cx.run_until_parked();
-        cx.dispatch_action(zed_actions::buffer_search::Deploy::find());
+        cx.dispatch_action(zed_actions::buffer_search::Deploy::replace());
         cx.run_until_parked();
         workspace.update_in(cx, |workspace, window, cx| {
             let bar = workspace
@@ -526,7 +565,10 @@ mod tests {
                 .read(cx)
                 .item_of_type::<BufferSearchBar>()
                 .expect("the first pane has a search bar");
-            assert!(!bar.read(cx).is_dismissed(), "Find opened the search bar");
+            assert!(
+                !bar.read(cx).is_dismissed(),
+                "Replace opened the search bar"
+            );
             workspace.split_pane(
                 workspace.active_pane().clone(),
                 SplitDirection::Right,

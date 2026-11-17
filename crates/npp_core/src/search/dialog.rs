@@ -140,6 +140,11 @@ impl Dialog {
         dialog
     }
 
+    /// `regexBackward4PowerUser`: Find Previous with Regex is allowed.
+    pub fn regex_backward(&self) -> bool {
+        self.regex_backward
+    }
+
     pub fn checked(&self, check: Check) -> bool {
         self.checks[check as usize]
     }

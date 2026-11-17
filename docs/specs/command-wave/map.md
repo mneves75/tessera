@@ -139,8 +139,8 @@ Counts: ZED 56, SMALL 107, MILESTONE 265 (M1 56, M2 10, M3 44, M4 90, M5 47, M6 
 | Edit | Column Mode... | `IDM_EDIT_COLUMNMODETIP` | SMALL | info prompt with Notepad++'s column-mode text (⌥-drag on macOS) | NppCommands.cpp:1917 | — |
 | Edit › Read-Only in Tessera | Read-Only for All Documents | `IDM_EDIT_SETREADONLYFORALLDOCS` | SMALL | set every open buffer's capability to `Read` | NppCommands.cpp:2289 | — |
 | Edit › Read-Only in Tessera | Clear Read-Only for All Documents | `IDM_EDIT_CLEARREADONLYFORALLDOCS` | SMALL | set every `Read` buffer back to `ReadWrite` | NppCommands.cpp:2295 | — |
-| Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | SMALL | dispatch `buffer_search::UseSelectionForFind`, then `search::SelectNextMatch` | NppCommands.cpp:1636 | — |
-| Search | Select and Find Previous | `IDM_SEARCH_SETANDFINDPREV` | SMALL | same, then `search::SelectPreviousMatch` | NppCommands.cpp:1637 | — |
+| Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | MILESTONE M3 | `find_window::set_and_find`: the selection (a caret's word) becomes Find what, searched as Normal with the dialog's other options (was planned as Zed's search bar) | NppCommands.cpp:1636 | — |
+| Search | Select and Find Previous | `IDM_SEARCH_SETANDFINDPREV` | MILESTONE M3 | same, up | NppCommands.cpp:1637 | — |
 | Search › Bookmark | Clear All Bookmarks | `IDM_SEARCH_CLEAR_BOOKMARKS` | SMALL | toggle off each of `BookmarkStore::bookmarks_for_buffer(active)`; `workspace::ClearBookmarks` clears every file | NppCommands.cpp:1977 | — |
 | Search › Bookmark | Cut Bookmarked Lines | `IDM_SEARCH_CUTMARKEDLINES` | SMALL | rows from `bookmarks_for_buffer`; copy their lines to clipboard and delete them, one transaction | NppCommands.cpp:2388 | — |
 | Search › Bookmark | Copy Bookmarked Lines | `IDM_SEARCH_COPYMARKEDLINES` | SMALL | same rows, copy only | NppCommands.cpp:2392 | — |

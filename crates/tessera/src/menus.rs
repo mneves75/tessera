@@ -86,10 +86,7 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             Box::new(editor_actions::SelectAll),
             Some(OsAction::SelectAll),
         )),
-        "IDM_SEARCH_FIND" => plain(Box::new(zed_actions::buffer_search::Deploy::find())),
         "IDM_SEARCH_REPLACE" => plain(Box::new(zed_actions::buffer_search::Deploy::replace())),
-        "IDM_SEARCH_FINDNEXT" => plain(Box::new(search::SelectNextMatch)),
-        "IDM_SEARCH_FINDPREV" => plain(Box::new(search::SelectPreviousMatch)),
         "IDM_SEARCH_GOTOLINE" => plain(Box::new(editor_actions::ToggleGoToLine)),
         "IDM_VIEW_WRAP" => plain(Box::new(editor_actions::ToggleSoftWrap)),
         "IDM_VIEW_ZOOMIN" => plain(Box::new(zed_actions::IncreaseBufferFontSize {
@@ -736,10 +733,7 @@ mod tests {
         const OUTSIDE_THE_WORKSPACE: &[&str] = &[
             "IDM_FILE_EXIT",
             "IDM_ABOUT",
-            "IDM_SEARCH_FIND",
             "IDM_SEARCH_REPLACE",
-            "IDM_SEARCH_FINDNEXT",
-            "IDM_SEARCH_FINDPREV",
             "IDM_SEARCH_GOTOLINE",
         ];
         let (window, _, editor) = window_with_an_editor(cx).await;
