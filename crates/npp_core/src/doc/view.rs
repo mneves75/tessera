@@ -6,7 +6,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use super::{EncodeError, Eol, Format};
+use super::{Applied, EncodeError, Eol, Format};
 
 /// A document's view text and the map between its offsets and the LF text's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,16 +16,6 @@ pub struct View {
     two_byte: Vec<usize>,
     base: Eol,
     exceptions: Vec<(usize, Eol)>,
-}
-
-/// Edits of the LF text and the exceptions after them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Applied {
-    /// Ranges of the LF text before the edits, ascending and disjoint, with their new text. An
-    /// edit that changes only break bytes changes no LF text and is left out.
-    pub edits: Vec<(Range<usize>, String)>,
-    /// `Format::exceptions` for the edited text, against the same EOL mode.
-    pub exceptions: Vec<(usize, Eol)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
