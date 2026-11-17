@@ -315,7 +315,7 @@ fn close_focused(window: &mut Window, cx: &mut App) {
         .unwrap_or_default();
     for editor in shown {
         if editor.focus_handle(cx).is_focused(window) {
-            editor.update(cx, |editor, cx| close(editor, cx));
+            editor.update(cx, close);
         }
     }
 }
