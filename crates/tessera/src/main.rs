@@ -10,6 +10,8 @@ mod quit_event;
 mod scale;
 #[cfg(test)]
 mod seams;
+#[cfg(test)]
+mod search_seams;
 
 use std::{path::PathBuf, sync::Arc};
 

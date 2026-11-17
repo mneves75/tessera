@@ -424,6 +424,20 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   workspace window (ADR 0004). Its title follows the selected tab. M3a shows the Find, Replace and
   Mark tabs. Find in Files and Find in Projects arrive in M3b, in Notepad++'s tab order. It is not
   modal, and closing it keeps its state for the session.
+- Menus from the Find window: GPUI sends a menu item's action to the active window
+  (`gpui/src/platform/app_menu.rs:351-357`, `gpui/src/app.rs:2942`), so while the Find window is
+  key its root forwards the menu bar's actions to the workspace window that owns it; `NppMissing`
+  is never forwarded, so missing commands stay disabled. A listener receives the action only as
+  `&dyn Any`, so a type the menu bar sends with several values (`NppCommand`, `SelectNext`,
+  `buffer_search::Deploy`, `pane::ActivateItem`, `MoveItemToPaneInDirection`) is forwarded by its
+  concrete type, value and all; the others by one stored value. Probe:
+  `search_seams::menu_reaches_workspace_from_find_window`, which fails when a new type carries
+  several values.
+- Marks: six background layers under `HighlightKey::HighlightsTreeView(0..6)` (indicators 31 and
+  25–21) paint together on one editor and are per editor, so every editor of a buffer is painted;
+  `language_tools` and `debugger_ui`, Zed's own users of the key, are not linked. Probe:
+  `search_seams::borrowed_keys_paint_six_layers`. One `Buffer::edit` call over many ranges between
+  finalized transactions is one Undo: `search_seams::edit_batch_is_one_undo`.
 - Return activates the default button. Shift+Return reverses the direction for that search
   (SRCH-FIND-1 step 2).
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
