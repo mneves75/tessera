@@ -126,6 +126,31 @@ pub fn add_to_history(history: &mut Vec<String>, text: &str) {
     history.insert(0, text.to_owned());
 }
 
+/// A step through a history list with the arrow keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Down: the next, older entry.
+    Older,
+    /// Up: the previous, newer entry.
+    Newer,
+}
+
+/// Down and Up in a history field, as in a Win32 drop-down combo box (SRCH-MAC-1): the entry
+/// after or before the one equal to `text` ignoring case (`CB_FINDSTRINGEXACT`), the newest when
+/// none is; `None` when the list is empty or the step passes either end, leaving the field.
+pub fn recall<'a>(history: &'a [String], text: &str, step: Step) -> Option<&'a str> {
+    let folded = text.to_lowercase();
+    let at = history
+        .iter()
+        .position(|entry| entry.to_lowercase() == folded);
+    let index = match (at, step) {
+        (None, _) => 0,
+        (Some(at), Step::Older) => at + 1,
+        (Some(at), Step::Newer) => at.checked_sub(1)?,
+    };
+    history.get(index).map(String::as_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +251,17 @@ mod tests {
         assert_eq!(history, ["bar", "foo"]);
         add_to_history(&mut history, "Foo");
         assert_eq!(history, ["Foo", "bar"]);
+    }
+
+    #[test]
+    fn recall_steps_through_the_history() {
+        let history = ["b".to_owned(), "a".to_owned()];
+        assert_eq!(recall(&history, "B", Step::Older), Some("a"));
+        assert_eq!(recall(&history, "a", Step::Older), None, "past the oldest");
+        assert_eq!(recall(&history, "a", Step::Newer), Some("b"));
+        assert_eq!(recall(&history, "b", Step::Newer), None, "past the newest");
+        assert_eq!(recall(&history, "typed", Step::Older), Some("b"));
+        assert_eq!(recall(&history, "typed", Step::Newer), Some("b"));
+        assert_eq!(recall(&[], "", Step::Older), None);
     }
 }

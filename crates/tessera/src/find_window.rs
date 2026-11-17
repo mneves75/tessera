@@ -43,6 +43,10 @@ actions!(
         Count,
         /// Close (`IDCANCEL`, `:2086-2090`): hides the dialog, clearing its status line.
         Close,
+        /// Down in Find what: the next, older history entry (SRCH-MAC-1).
+        HistoryOlder,
+        /// Up in Find what: the previous, newer history entry (SRCH-MAC-1).
+        HistoryNewer,
     ]
 );
 
@@ -498,6 +502,20 @@ impl FindWindow {
         set_status(&state, Some(line), cx);
     }
 
+    /// Down or Up in Find what puts the history entry after or before its text there, selected,
+    /// as a drop-down combo box does (`status::recall`); past either end nothing changes.
+    fn recall(&mut self, step: status::Step, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.find_what.read(cx).text(cx);
+        let Some(entry) = status::recall(&self.state.read(cx).history, &text, step) else {
+            return;
+        };
+        let entry = entry.to_owned();
+        self.find_what.update(cx, |field, cx| {
+            field.set_text(entry, window, cx);
+            field.select_all(&editor::actions::SelectAll, window, cx);
+        });
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| state.status = None);
         window.remove_window();
@@ -560,7 +578,13 @@ impl Render for FindWindow {
                 cx.listener(|this, _: &FindUp, _, cx| this.find(Some(Direction::Up), false, cx)),
             )
             .on_action(cx.listener(|this, _: &Count, _, cx| this.count(cx)))
-            .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)));
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
+                this.recall(status::Step::Older, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HistoryNewer, window, cx| {
+                this.recall(status::Step::Newer, window, cx)
+            }));
         if let Some(owner) = owner {
             root = forward_menu_actions(root, owner, &self.menu_actions);
         }
@@ -999,6 +1023,42 @@ mod tests {
                 Kind::NotFound
             ))
         );
+    }
+
+    /// Find what's history is recalled with the arrow keys, as a drop-down combo box steps through
+    /// its list (SRCH-MAC-1, SRCH-HIST-1): after searching "a" and then "b", Down brings "a" back
+    /// without reordering the list, and searching it puts it first (`addText2Combo`, `:74-85`).
+    #[gpui::test]
+    async fn arrows_recall_the_history(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b"a b a b\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("a", cx);
+        in_find_window(super::FindNext, cx);
+        type_query("b", cx);
+        in_find_window(super::FindNext, cx);
+        let state = state(cx);
+        let history = |cx: &mut TestAppContext| cx.read(|cx| state.read(cx).history.clone());
+        assert_eq!(history(cx), ["b", "a"]);
+        let find = find_window(cx);
+        let field = |cx: &mut TestAppContext| {
+            find.read_with(cx, |find, cx| find.find_what.read(cx).text(cx))
+                .expect("window")
+        };
+        cx.simulate_keystrokes(find.into(), "down");
+        cx.run_until_parked();
+        assert_eq!(field(cx), "a");
+        assert_eq!(cx.read(|cx| state.read(cx).text.clone()), "a");
+        assert_eq!(history(cx), ["b", "a"], "recalling does not reorder");
+        cx.simulate_keystrokes(find.into(), "down");
+        cx.run_until_parked();
+        assert_eq!(field(cx), "a", "the oldest stays");
+        cx.simulate_keystrokes(find.into(), "up");
+        cx.run_until_parked();
+        assert_eq!(field(cx), "b");
+        cx.simulate_keystrokes(find.into(), "down");
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(history(cx), ["a", "b"]);
     }
 
     /// The status line's reason is its tooltip (`setStatusbarMessage`, `:4433-4440`): the

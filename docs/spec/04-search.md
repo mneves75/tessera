@@ -356,6 +356,12 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   case-insensitively (`CB_FINDSTRINGEXACT`) is removed, and the new text is inserted first and
   selected, so typing `Foo` replaces `foo`.
 - Model: `npp_core::search::status::add_to_history`, test `history_replaces_ignoring_case`.
+- Recall: Notepad++'s Find what is a drop-down combo box over the list. Tessera's field has no
+  list; Down and Up step to the entry after or before the one equal to the field's text ignoring
+  case, the newest when none is, and stop at either end (Win32 combo-box behavior, a SRCH-MAC-1
+  decision, not Notepad++ source). Recalling does not reorder; the search that follows does.
+  Model: `status::recall`, test `recall_steps_through_the_history`; app test
+  `find_window::tests::arrows_recall_the_history`. A clickable drop-down list is not built.
 - Lists are unbounded in memory. Saving (`saveComboHistory`, `:521–553`) keeps the first
   `nbMaxFindHistory*` entries, skips entries of 2,048 units or more (`FINDREPLACE_MAXLENGTH2SAVE`,
   `FindReplaceDlg.h:50`), and puts an empty first entry for Replace with and Filters when their

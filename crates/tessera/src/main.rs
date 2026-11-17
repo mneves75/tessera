@@ -315,7 +315,8 @@ fn load_keymap(cx: &mut gpui::App) {
 /// Find's keys (SRCH-MAC-1): ⌘F opens Tessera's Find window, ⌘G and F3 find next, ⇧⌘G and ⇧F3
 /// previous, in place of Zed's search bar (`Editor && mode == full` is where Zed binds them,
 /// so these, bound later at the same depth, win). In the Find window, Return is the default
-/// button, Shift+Return reverses it, and Escape closes the window.
+/// button, Shift+Return reverses it, Escape closes the window, and Down and Up step through
+/// Find what's history.
 fn find_bindings() -> Vec<KeyBinding> {
     let command = |name: &str| {
         let id = npp_core::menu::commands()
@@ -343,6 +344,8 @@ fn find_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("cmd-shift-g", find_window::FindUp, context),
             KeyBinding::new("shift-f3", find_window::FindUp, context),
             KeyBinding::new("escape", find_window::Close, context),
+            KeyBinding::new("down", find_window::HistoryOlder, context),
+            KeyBinding::new("up", find_window::HistoryNewer, context),
         ]);
     }
     bindings
