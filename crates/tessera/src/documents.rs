@@ -1196,7 +1196,7 @@ impl Documents {
 
     /// "new N" for an untitled document an editor shows; the number is taken on first call.
     /// Only the project's buffers are documents: a search field's buffer is not.
-    fn untitled_title(&self, buffer: &Entity<Buffer>) -> Option<String> {
+    pub(crate) fn untitled_title(&self, buffer: &Entity<Buffer>) -> Option<String> {
         let mut state = self.lock();
         let used: Vec<usize> = state
             .documents
@@ -1474,10 +1474,6 @@ impl Documents {
     /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
     /// Edit › Read-Only or a file Tessera may not write. None for a buffer that is no document;
     /// an undecodable document has no format.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     pub(crate) fn format_of(
         &self,
         buffer: &Entity<Buffer>,
