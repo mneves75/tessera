@@ -29,7 +29,7 @@ use npp_core::{
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::FileId;
+use safe_save::{FileBinding, FileId};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -804,13 +804,16 @@ impl Documents {
         self.lock().claimant_of(destination, bound, Some(copy.buffer))
     }
 
-    /// A copy landed at `path`, under the door's lock. Written over its own document's file, the
-    /// document now remembers the file written; any other document is untouched.
-    pub(crate) fn copied(&self, copy: &Copy, path: &Path, written: Option<FileId>) {
+    /// A copy landed, under the door's lock, and `rebound` are the names that now name the file
+    /// written (`Bindings::rebind`). Written over its own document's file through any of them, a
+    /// link included, the document now remembers the file written; any other document is
+    /// untouched.
+    pub(crate) fn copied(&self, copy: &Copy, rebound: &[PathBuf], written: &FileBinding) {
         if let Some(document) = self.lock().documents.get_mut(&copy.buffer)
-            && document.path.as_deref() == Some(path)
+            && let Some(path) = document.path.as_deref()
+            && rebound.iter().any(|name| name == path)
         {
-            document.place = written;
+            document.place = FileId::bound(path, written);
         }
     }
 
@@ -4886,6 +4889,35 @@ mod tests {
         door.open();
         copying.await.expect_err("refused");
         assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
+    }
+
+    /// A copy onto the document's own file through another name (a link to it) replaces the file
+    /// the document is bound to, so the document is bound to the file written: its next Save goes
+    /// through (`NppIO.cpp:2053` lets a copy go onto the current file).
+    #[gpui::test]
+    async fn save_a_copy_onto_its_own_file_through_a_link_keeps_save_working(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let alias = a.with_file_name("alias.txt");
+        std::os::unix::fs::symlink(&a, &alias).expect("link");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        edit(&buffer, 0, "x", cx);
+        cx.update(|cx| crate::fs::save_copy(&buffer, &alias, cx))
+            .await
+            .expect("copied onto its own file");
+        assert_eq!(std::fs::read(&a).expect("read"), b"xa\n");
+        edit(&buffer, 0, "y", cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&a).expect("read"), b"yxa\n");
+        assert!(
+            std::fs::symlink_metadata(&alias)
+                .expect("link")
+                .file_type()
+                .is_symlink(),
+            "the link stays a link"
+        );
     }
 
     /// Move to Recycle Bin trashes the file, closes the document's tabs and drops its claim,

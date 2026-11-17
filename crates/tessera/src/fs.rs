@@ -86,6 +86,29 @@ impl Bindings {
         }
     }
 
+    /// `path` was written over `before` and now names `written`. Every other name bound to the
+    /// entry written over (the same file under the same name in the same folder: a link to it, or
+    /// another spelling) names `written` too, and is bound to it. Returns `path` and those names.
+    fn rebind(&self, path: &Path, before: &FileBinding, written: &FileBinding) -> Vec<PathBuf> {
+        let entry = |binding: &FileBinding| match binding {
+            FileBinding::File {
+                folder, file, name, ..
+            } => Some((*folder, *file, name.clone())),
+            _ => None,
+        };
+        let replaced = entry(before);
+        let mut bindings = self.lock();
+        let mut rebound = vec![path.to_path_buf()];
+        for (name, binding) in bindings.iter_mut() {
+            if replaced.is_some() && entry(binding) == replaced && name != path {
+                *binding = written.clone();
+                rebound.push(name.clone());
+            }
+        }
+        bindings.insert(path.to_path_buf(), written.clone());
+        rebound
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileBinding>> {
         // The map is only inserted into and read; a panic elsewhere leaves it whole.
         self.0
@@ -213,9 +236,8 @@ impl Door {
         let mut journal = self.documents.1.lock();
         let written = safe_save::write_atomically(path, &copy.bytes, &binding)
             .map_err(Refused::Writer)?;
-        self.bindings.lock().insert(path.to_path_buf(), written.clone());
-        self.documents
-            .copied(copy, path, FileId::bound(path, &written));
+        let rebound = self.bindings.rebind(path, &binding, &written);
+        self.documents.copied(copy, &rebound, &written);
         #[cfg(test)]
         journal.push(crate::documents::Landed {
             seq: None,
