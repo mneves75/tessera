@@ -356,6 +356,51 @@ impl Marks {
     }
 }
 
+/// The Find dialog's scope suffix (`getScopeInfoForStatusBar`, `FindReplaceDlg.cpp:4536-4560`).
+pub fn scope(options: &Options) -> &'static str {
+    if options.in_selection {
+        "in selected text"
+    } else if options.wrap {
+        "in entire file"
+    } else if options.direction == super::Direction::Up {
+        "from start-of-file to caret"
+    } else {
+        "from caret to end-of-file"
+    }
+}
+
+/// `noFoundPotentialReason` (`FindReplaceDlg.cpp:71`).
+pub const NOT_FOUND_REASON: &str = "The given occurrence cannot be found. You may have forgotten \
+     to check \"Wrap around\" (to ON), \"Match case\" (to OFF), or \"Match whole word only\" (to OFF).";
+
+/// `regexEmptyFoundReason` (`FindReplaceDlg.cpp:72`).
+pub const EMPTY_MATCH_REASON: &str = "The given regular expression matches empty strings.";
+
+/// Mark All's status message and its reason (`:2680-2706`): "Mark: N matches" and the scope,
+/// plain digits. With no match outside the most lax options (Wrap around on, Match case and
+/// Match whole word off) the not-found reason; else, once any search of the session found a
+/// zero-length Regex match (`empty_found_ever`, never cleared, `:3730`), the empty-string one.
+pub fn mark_status(
+    count: usize,
+    options: &Options,
+    empty_found_ever: bool,
+) -> (String, Option<&'static str>) {
+    let matches = if count == 1 {
+        "Mark: 1 match".to_owned()
+    } else {
+        format!("Mark: {count} matches")
+    };
+    let most_lax = options.wrap && !options.match_case && !options.whole_word;
+    let reason = if count == 0 && !most_lax {
+        Some(NOT_FOUND_REASON)
+    } else if empty_found_ever {
+        Some(EMPTY_MATCH_REASON)
+    } else {
+        None
+    };
+    (format!("{matches} {}", scope(options)), reason)
+}
+
 /// The start of every line after the first: after an LF, and after a CR no LF follows, as
 /// Scintilla breaks lines.
 fn line_starts(view: &str) -> Vec<usize> {
@@ -474,6 +519,41 @@ mod tests {
             (marks.start(4), marks.end(4), marks.value_at(4)),
             (0, 0, false)
         );
+    }
+
+    #[test]
+    fn mark_status_names_count_scope_and_reason() {
+        let mut options = Options::default();
+        assert_eq!(
+            mark_status(1, &options, false),
+            ("Mark: 1 match from caret to end-of-file".to_owned(), None)
+        );
+        assert_eq!(
+            mark_status(0, &options, false),
+            (
+                "Mark: 0 matches from caret to end-of-file".to_owned(),
+                Some(NOT_FOUND_REASON)
+            )
+        );
+        options.wrap = true;
+        assert_eq!(mark_status(0, &options, true).1, Some(EMPTY_MATCH_REASON));
+        assert_eq!(
+            mark_status(0, &options, false).1,
+            None,
+            "the most lax options"
+        );
+        options.direction = super::super::Direction::Up;
+        options.wrap = false;
+        assert_eq!(
+            mark_status(1234, &options, false).0,
+            "Mark: 1234 matches from start-of-file to caret"
+        );
+        options.in_selection = true;
+        assert_eq!(
+            mark_status(2, &options, true).0,
+            "Mark: 2 matches in selected text"
+        );
+        assert!(NOT_FOUND_REASON.contains("check \"Wrap around\" (to ON), \"Match case\""));
     }
 
     #[test]

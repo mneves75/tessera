@@ -231,6 +231,7 @@ calls `processAll`:
   add the not-found reason. Otherwise, for Count and Mark, a set "matches empty strings" flag adds
   "The given regular expression matches empty strings." The flag is never cleared during the
   session (`:3730`, `:3788`), and Tessera keeps that.
+  Model: `marks::mark_status` and `marks::scope`; the flag is `dialog::Dialog::regex_empty_found`.
 
 SRCH-MARK-2:
 

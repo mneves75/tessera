@@ -75,6 +75,9 @@ pub struct Dialog {
     pub options: Options,
     pub purge: bool,
     pub bookmark_line: bool,
+    /// `_regexEmptyStringFound`: set once Count or Mark All finds a zero-length Regex match, and
+    /// never cleared during the session (`FindReplaceDlg.cpp:3728-3731`, `:3787-3788`).
+    pub regex_empty_found: bool,
     /// `FindHistory`: what is persisted.
     pub history: History,
     /// `regexBackward4PowerUser` (`Parameters.h:1198`, off by default).
@@ -93,6 +96,7 @@ impl Dialog {
             options: Options::default(),
             purge: false,
             bookmark_line: false,
+            regex_empty_found: false,
             regex_backward,
             checks: [false; 8],
             enabled: [true; 5],
