@@ -261,6 +261,15 @@ pub fn init(cx: &mut App) {
             _ => {}
         })
         .detach();
+        // A right button down closes the tip (`RightButtonDownWithModifiers`,
+        // `ScintillaBase.cxx:596-599`). Inside the selection, Zed changes no selection for it
+        // (`mouse_context_menu.rs:193-199`), but it always opens the context menu.
+        cx.observe_self(|editor, cx| {
+            if editor.has_mouse_context_menu() {
+                close(editor, cx);
+            }
+        })
+        .detach();
         let id = cx.entity_id();
         cx.on_release(move |_, cx| {
             if cx.has_global::<States>() {

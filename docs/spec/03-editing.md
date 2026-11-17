@@ -483,7 +483,10 @@ and `sql.xml`.
     `RightButtonDownWithModifiers`, `CancelModes`, `ScintillaBase.cxx:585-598`): a selection
     change that begins Zed's pending mouse selection is a click, and the selection ends with the
     button, so a tip shown after a click still lives through a move sideways
-    (`a_click_closes_the_tip`, `clicks_of_every_kind_close_the_tip`). A language change closes it and
+    (`a_click_closes_the_tip`, `clicks_of_every_kind_close_the_tip`). A right-click inside the
+    selection changes no selection in Zed (`mouse_context_menu.rs:193-199`), so the editor's
+    context menu opening closes it instead (`a_right_click_in_the_selection_closes_the_tip`).
+    A language change closes it and
     forgets the loaded function, also for a language with no file, so Previous and Next have
     nothing left to cycle (`setLanguageXML`, `FunctionCallTip.cpp:77-87`, from
     `AutoCompletion.cpp:1180-1186`; `a_language_change_closes_the_tip`). A change to another
