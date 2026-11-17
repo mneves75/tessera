@@ -26,13 +26,16 @@ pub enum Refusal {
     Io(std::io::Error),
     /// It is not a styles file `StylersFile::parse` accepts: blank, malformed or too large.
     Format(FormatError),
-    /// The file it would replace is a link out of the user `themes` folder, to this place.
+    /// The file it would replace is a link out of its folder in the settings folder, to this
+    /// place.
     Outside(PathBuf),
     /// Its extension is not `.xml`, so start-up would not list it.
     NotXml,
     /// The atomic write failed.
     Save(safe_save::SaveError),
 }
+
+impl std::error::Error for Refusal {}
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,7 +45,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Outside(place) => {
                 write!(
                     f,
-                    "the theme there leads out of the themes folder, to {}",
+                    "the file there leads out of the settings folder, to {}",
                     place.display()
                 )
             }
@@ -175,19 +178,41 @@ pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
     if same(source, &target) {
         return Ok(target);
     }
-    // A save follows a link at the target; one leading out of `themes` is refused.
-    let place = safe_save::resolved(&target).ok_or_else(|| {
+    write_confined(folder, &target, &bytes)?;
+    Ok(target)
+}
+
+/// The Style Configurator's save (STYLE-CONF-6): `bytes` written to the appearance's styles file
+/// in the settings `folder` ([`save_path`]), never through a link out of its folder.
+pub fn save_styles(folder: &Path, dark: bool, bytes: &[u8]) -> Result<PathBuf, Refusal> {
+    let target = save_path(folder, dark);
+    write_confined(folder, &target, bytes)?;
+    Ok(target)
+}
+
+/// Writes `bytes` to `target`, a file of the settings `folder`, through `safe_save`. A save
+/// follows a link at the target (`safe_save::resolved`), so the write is refused when the place
+/// it would land is not in `target`'s own folder under `folder`: a link at the file, or a linked
+/// folder on the way, leading elsewhere.
+fn write_confined(folder: &Path, target: &Path, bytes: &[u8]) -> Result<(), Refusal> {
+    let unresolved = || {
         Refusal::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            "the themes folder cannot be resolved",
+            "the settings folder cannot be resolved",
         ))
-    })?;
-    if place.parent() != Some(themes.canonicalize().map_err(Refusal::Io)?.as_path()) {
+    };
+    let expected = target
+        .parent()
+        .and_then(|parent| parent.strip_prefix(folder).ok())
+        .ok_or_else(unresolved)?;
+    let expected = folder.canonicalize().map_err(Refusal::Io)?.join(expected);
+    let place = safe_save::resolved(target).ok_or_else(unresolved)?;
+    if place.parent() != Some(expected.as_path()) {
         return Err(Refusal::Outside(place));
     }
-    let binding = safe_save::FileBinding::destination(&target).map_err(Refusal::Save)?;
-    safe_save::write_atomically(&target, &bytes, &binding).map_err(Refusal::Save)?;
-    Ok(target)
+    let binding = safe_save::FileBinding::destination(target).map_err(Refusal::Save)?;
+    safe_save::write_atomically(target, bytes, &binding).map_err(Refusal::Save)?;
+    Ok(())
 }
 
 /// A file the theme list takes: an `.xml` one (`Notepad_plus_Window.cpp:215-240`), which is also
@@ -494,6 +519,35 @@ mod tests {
             Err(Refusal::Outside(_))
         ));
         assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
+    }
+
+    /// STYLE-CONF-6: a styles file that is a link out of the settings folder, or sits in a linked
+    /// `themes` folder that leads out, is not written through: the save is refused and the
+    /// link's target keeps its bytes.
+    #[test]
+    fn save_never_writes_through_a_link_out_of_the_settings_folder() {
+        let folder = tempfile::tempdir().expect("folder");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let victim = elsewhere.path().join("victim.xml");
+        std::fs::write(&victim, b"keep").expect("victim");
+        std::os::unix::fs::symlink(&victim, folder.path().join("stylers.xml")).expect("link");
+        std::os::unix::fs::symlink(elsewhere.path(), folder.path().join("themes")).expect("link");
+        let dark = elsewhere.path().join("DarkModeDefault.xml");
+        std::fs::write(&dark, b"keep").expect("dark");
+        for appearance in [false, true] {
+            assert!(matches!(
+                save_styles(folder.path(), appearance, MODEL),
+                Err(Refusal::Outside(_))
+            ));
+        }
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
+        assert_eq!(std::fs::read(&dark).expect("dark"), b"keep");
+        let plain = tempfile::tempdir().expect("plain");
+        std::fs::create_dir_all(plain.path().join("themes")).expect("themes");
+        for appearance in [false, true] {
+            let path = save_styles(plain.path(), appearance, MODEL).expect("saved");
+            assert_eq!(std::fs::read(path).expect("saved"), MODEL);
+        }
     }
 
     /// STYLE-THEME-3: only an `.xml` file is imported, the files start-up lists

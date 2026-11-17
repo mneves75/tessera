@@ -178,7 +178,8 @@ impl Session {
     /// A file that failed to load is not saved over (Tessera deviation, STYLE-CONF-6).
     fn save(&mut self, cx: &mut App) -> anyhow::Result<PathBuf> {
         let themes = cx.global::<Themes>();
-        let path = themes::save_path(&themes.folder, self.dark);
+        let folder = themes.folder.clone();
+        let path = themes::save_path(&folder, self.dark);
         let file = if self.dark {
             &themes.files.dark
         } else {
@@ -191,9 +192,7 @@ impl Session {
             );
         };
         file.stylers = self.working.clone();
-        let bytes = file.to_bytes();
-        let binding = safe_save::FileBinding::destination(&path)?;
-        safe_save::write_atomically(&path, &bytes, &binding)?;
+        themes::save_styles(&folder, self.dark, &file.to_bytes())?;
         let files = &mut cx.global_mut::<Themes>().files;
         if self.dark {
             files.dark = Some(file);

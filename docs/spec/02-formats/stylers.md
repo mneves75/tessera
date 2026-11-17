@@ -348,7 +348,10 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   `stylers.xml`, the dark to the user's `themes/DarkModeDefault.xml`, also when they came from
   the shipped theme, as an installed theme saves to the user's themes folder
   (`Notepad_plus_Window.cpp:261–273`, `Parameters.cpp:8932–8937`). Tessera deviation (data
-  safety): a user file that failed to load is not saved over, and the failure is shown. Cancel,
+  safety): a user file that failed to load is not saved over, and the failure is shown; nor is
+  a file whose save would land outside its folder in the settings folder (a link at the file or
+  a linked `themes` folder leading elsewhere: `Refusal::Outside`, the import's check,
+  `themes::write_confined`). Cancel,
   Escape and a click outside the dialog restore the styles at open, or at the last save, and
   repaint (`IDCANCEL`, `:338–380`).
 - STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
