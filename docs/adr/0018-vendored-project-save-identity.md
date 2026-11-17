@@ -138,6 +138,27 @@ Limits:
    refuses because its binding no longer matches.
 2. Another program can retarget a link between the claim check and the write. The
    door lock serializes only Tessera's own operations.
+3. Open, for M2 (Codex review of 96ea6be, P1, traced and not run): two loads of
+   the same path share one remembered id. `Documents::decode` refreshes every
+   loading claim with that path, and a pending read keyed by path replaces the
+   earlier one.
+   - Scenario: window A reads inode I, then another program renames I and puts J
+     at the name before window B reads J.
+   - Result: A's pending claim then remembers J, and I is unprotected until A's
+     buffer registers.
+   - Owed by M2: each load remembers its own read.
+4. Open, for M2 (same review): a reload's newly read inode is unclaimed until
+   adoption. Reloads skip the door lock (`fs.rs`), and the document's remembered
+   id moves only at adoption.
+   - Scenario: another program moves the file a reload just read and puts a new
+     file at the name.
+   - Result: the file read is unprotected until the reload completes, and A
+     adopts that file's bytes.
+   - Owed by M2: a reload claims the file it read until it completes.
+
+   Both need another program to rename and replace the file in a sub-second window.
+   The owner deferred them to M2, which owns external changes and reloads
+   (VIEW-EXT-1), on 2026-11-17.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same
