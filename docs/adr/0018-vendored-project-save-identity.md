@@ -156,7 +156,13 @@ Limits:
    finishes after its successor's end keeps its claim until the buffer's next
    reload or release. `load_bytes` also names only the path, so the read goes to
    every document on it, and each adopts the newest read with its own text; one
-   with no read of its text keeps the old binding, so its save is refused. Tests:
+   with no read of its text keeps the old binding, so its save is refused. A read
+   serves one reload, so its adoption ends every document's copy of it, and an
+   abandoned reload whose buffer held one record ends that read's copies too (Codex
+   review of 0d335d2, finding 2): a twin that never reloads keeps none. Left: when
+   the abandoning buffer held several records, which was its own is unknown, and a
+   twin keeps its copy until its own reload or release; that only claims a file too
+   many. Tests: `a_reload_files_nothing_for_a_twin_that_never_reloads`,
    `a_reload_claims_the_file_it_read`, `abandoned_reload_keeps_the_old_binding`,
    `adopted_reload_rebinds_so_the_next_save_lands`,
    `one_file_in_two_windows_reloads_into_both`.

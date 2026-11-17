@@ -2927,3 +2927,57 @@ async fn a_reload_read_before_a_save_does_not_rebind_over_it(cx: &mut TestAppCon
         .expect("A's binding is K's, so the next save lands");
     assert_eq!(std::fs::read(&p).expect("read"), b"one\ntwo\n");
 }
+
+/// Codex review of 0d335d2, finding 2: p is open in A and in a dirty B, which never reloads.
+/// A's reloads leave no record behind, so once A moved on and J moved to q, a Save As onto q
+/// lands.
+#[gpui::test]
+async fn a_reload_files_nothing_for_a_twin_that_never_reloads(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, r, c_path) = (
+        dir.join("p.txt"),
+        dir.join("q.txt"),
+        dir.join("r.txt"),
+        dir.join("c.txt"),
+    );
+    std::fs::write(&p, b"one\n").expect("seed");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path.clone(), p.clone()], vec![p.clone()], cx).await;
+    let documents = registry(cx);
+    let (a, b, c) = (
+        buffer_in(&one, &p, cx),
+        buffer_in(&two, &p, cx),
+        buffer_in(&one, &c_path, cx),
+    );
+    b.update(cx, |b, cx| b.edit([(0..0, "dirty ")], None, cx));
+    cx.run_until_parked();
+
+    for text in ["theirs\n", "again\n"] {
+        replace(&p, text.as_bytes());
+        project_of(&one, cx)
+            .update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+            })
+            .await
+            .expect("A reloads");
+        run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == text);
+    }
+    cx.run_until_parked();
+    assert_eq!(documents.pending_reloads(), 0, "no record waits for B");
+
+    // A moves to r, so nothing but a stale record could claim the file at p.
+    save_as_path(&project_of(&one, cx), &a, &r, cx)
+        .await
+        .await
+        .expect("A's Save As");
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&a, cx)).as_deref() == Some(r.as_path())
+    });
+    std::fs::rename(&p, &q).expect("move J to q");
+    save_as_path(&project_of(&one, cx), &c, &q, cx)
+        .await
+        .await
+        .expect("C's Save As onto q lands");
+    assert_eq!(std::fs::read(&q).expect("read"), b"c\n");
+}

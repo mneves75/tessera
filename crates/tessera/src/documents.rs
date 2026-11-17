@@ -982,6 +982,13 @@ impl Documents {
             let Some(taken) = taken else {
                 return;
             };
+            // The read served this buffer's reload, so no other document waits for it: a twin
+            // that never reloads (a dirty one) would otherwise keep its copy, and its claim,
+            // for good (Codex review of 0d335d2, finding 2).
+            let stamp = taken.read.binding.stamp;
+            state
+                .reloads
+                .retain(|reload| reload.read.binding.stamp != stamp);
             taken.read
         } else {
             // An open: the newest read of the path with the buffer's text is the one it was
@@ -1108,7 +1115,22 @@ impl Documents {
             self.adopt(buffer, cx);
         } else {
             let id = buffer.entity_id();
-            self.lock().reloads.retain(|reload| reload.buffer != id);
+            let mut state = self.lock();
+            let own: Vec<u64> = state
+                .reloads
+                .iter()
+                .filter(|reload| reload.buffer == id)
+                .map(|reload| reload.read.binding.stamp)
+                .collect();
+            state.reloads.retain(|reload| reload.buffer != id);
+            // With one record, that read was this reload's own: the twins' copies of it go too.
+            // With more, which was its own is unknown, and a twin's copy is kept (it only claims
+            // a file too many).
+            if let [stamp] = own[..] {
+                state
+                    .reloads
+                    .retain(|reload| reload.read.binding.stamp != stamp);
+            }
         }
     }
 
