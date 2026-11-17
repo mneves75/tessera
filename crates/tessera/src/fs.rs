@@ -288,10 +288,6 @@ fn file_door(cx: &App) -> Result<FileDoor> {
 /// `Buffer.cpp:1706-1710`): writes `buffer`'s text, encoded as Save encodes it, to `destination`
 /// through `safe_save`. The document keeps its path, file, unsaved state and title. Refused when
 /// another document claims the destination.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "feat/m5-commands' File commands call it")
-)]
 pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> Task<Result<()>> {
     let door = match file_door(cx) {
         Ok(found) => found.door,
@@ -311,10 +307,6 @@ pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> T
 /// `RealFs::trash` calls trash-rs, whose macOS default is `NSFileManager trashItemAtURL`
 /// (trash-rs 41c6c80 `src/macos/mod.rs:46-55`). Refused unless the document is the file's sole
 /// claimant and the file is the one it is bound to ([`Door::trash`]). Returns the Trash entry.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "feat/m5-commands' File commands call it")
-)]
 pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
     let FileDoor { door, inner } = match file_door(cx) {
         Ok(found) => found,
