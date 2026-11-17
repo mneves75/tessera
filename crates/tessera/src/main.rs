@@ -2,9 +2,12 @@
 
 mod ai_panel;
 mod commands;
+mod documents;
 mod fs;
 mod menus;
 mod quit_event;
+#[cfg(test)]
+mod scale;
 #[cfg(test)]
 mod seams;
 
@@ -29,8 +32,9 @@ use workspace::{
 /// Tessera's defaults on top of Zed's. Nothing reaches the network unless the user asks (spec R7;
 /// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
 /// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
-/// because Tessera does not restore Zed's sessions. The status bar always shows the line ending and
-/// the encoding, as Notepad++'s does (spec R4).
+/// because Tessera does not restore Zed's sessions. The status bar's line ending and encoding are
+/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. The path panels are Tessera's
+/// (`documents::register`), so Save As can claim its path for the document it saves.
 const TESSERA_SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
   "auto_update": false,
@@ -46,9 +50,9 @@ const TESSERA_SETTINGS: &str = r#"{
   "ensure_final_newline_on_save": false,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
+  "use_system_path_prompts": false,
   "on_last_window_closed": "quit_app",
-  "auto_install_extensions": {},
-  "status_bar": { "line_endings_button": true, "active_encoding_button": "enabled" }
+  "auto_install_extensions": {}
 }"#;
 
 fn main() -> anyhow::Result<()> {
@@ -98,10 +102,13 @@ fn main() -> anyhow::Result<()> {
         }
         cx.set_http_client(Arc::new(BlockedHttpClient::new()));
 
-        let fs: Arc<dyn ::fs::Fs> = Arc::new(fs::TesseraFs::new(::fs::RealFs::new(
+        let tessera_fs = fs::TesseraFs::new(::fs::RealFs::new(
             None,
             cx.background_executor().clone(),
-        )));
+        ));
+        documents::init(tessera_fs.documents(), cx);
+        tessera_fs.install(cx);
+        let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
 
         settings::init(cx);
@@ -149,8 +156,6 @@ fn main() -> anyhow::Result<()> {
         add_search_bars(cx);
         go_to_line::init(cx);
         language_selector::init(cx);
-        encoding_selector::init(cx);
-        line_ending_selector::init(cx);
 
         // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
         // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
@@ -189,14 +194,13 @@ fn main() -> anyhow::Result<()> {
                 cx.background_spawn(answer).detach();
             });
             let language = cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
-            let encoding = cx.new(|_| encoding_selector::ActiveBufferEncoding::new(workspace));
-            let line_ending = cx.new(|_| line_ending_selector::LineEndingIndicator::default());
             let cursor_position =
                 cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
             workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(language, window, cx);
-                status_bar.add_right_item(encoding, window, cx);
-                status_bar.add_right_item(line_ending, window, cx);
+            });
+            documents::add_status_item(workspace, window, cx);
+            workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
@@ -386,14 +390,14 @@ fn trust_no_folder(cx: &mut gpui::App) {
 mod tests {
     use std::path::PathBuf;
 
-    use settings::{EncodingDisplayOptions, SettingsContent};
+    use settings::SettingsContent;
 
     use super::TESSERA_SETTINGS;
 
     /// Points Zed's folders at one temporary folder for this test process, before anything reads
     /// them: Zed creates its telemetry log as it starts, and the user's own Zed folders are never
     /// written (spec R1). Every test that starts Zed code calls this first.
-    fn isolate_zed_folders() {
+    pub(crate) fn isolate_zed_folders() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let folder = tempfile::tempdir().expect("temporary folder").keep();
@@ -430,17 +434,11 @@ mod tests {
     }
 
     #[test]
-    fn tessera_settings_keep_the_quit_prompt_and_show_eol_and_encoding() {
+    fn tessera_settings_keep_the_quit_prompt() {
         let content: SettingsContent =
             serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
         let session = content.session.expect("session");
         assert_eq!(session.restore_unsaved_buffers, Some(false));
-        let status_bar = content.status_bar.expect("status_bar");
-        assert_eq!(status_bar.line_endings_button, Some(true));
-        assert_eq!(
-            status_bar.active_encoding_button,
-            Some(EncodingDisplayOptions::Enabled)
-        );
     }
 
     /// Notepad++ saves the bytes it holds: no trailing whitespace is trimmed and no final newline
@@ -664,7 +662,10 @@ mod tests {
                 assert!(result.parse_error().is_none(), "Tessera's settings parse");
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
-            let fs: Arc<dyn ::fs::Fs> = Arc::new(crate::fs::TesseraFs::new(real));
+            let tessera_fs = crate::fs::TesseraFs::new(real);
+            crate::documents::init(tessera_fs.documents(), cx);
+            tessera_fs.install(cx);
+            let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
                 fs,
                 languages: test.languages.clone(),
@@ -678,26 +679,34 @@ mod tests {
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
             super::trust_no_folder(cx);
-            cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
-                .detach();
+            cx.observe_new(|workspace: &mut Workspace, window, cx| {
+                crate::menus::register(workspace);
+                if let Some(window) = window {
+                    crate::documents::add_status_item(workspace, window, cx);
+                }
+            })
+            .detach();
             app_state
         })
     }
 
     /// Opens `a.txt` and `b.txt` from a temporary folder in a new window, types into both, then
     /// replaces `b.txt` on disk with another file, so saving `b.txt` is refused (K1).
-    async fn two_edits_and_a_replaced_file(
+    async fn edits_and_replaced_files(
         cx: &mut gpui::TestAppContext,
+        names: &[&str],
+        replaced: &[&str],
     ) -> (
         tempfile::TempDir,
         gpui::WindowHandle<workspace::MultiWorkspace>,
     ) {
         let app_state = real_app_state(cx);
         let folder = tempfile::tempdir().expect("temporary folder");
-        let (a, b) = (folder.path().join("a.txt"), folder.path().join("b.txt"));
-        std::fs::write(&a, "a\n").expect("write a");
-        std::fs::write(&b, "b\n").expect("write b");
-        cx.update(|cx| super::open_in_new_window(vec![a, b.clone()], app_state, cx))
+        let paths: Vec<_> = names.iter().map(|name| folder.path().join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        cx.update(|cx| super::open_in_new_window(paths.clone(), app_state, cx))
             .await
             .expect("window");
         let window = cx
@@ -716,12 +725,12 @@ mod tests {
                         .collect::<Vec<_>>()
                 })
                 .expect("window");
-            if editors.len() == 2 {
+            if editors.len() == names.len() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(editors.len(), 2, "both files open");
+        assert_eq!(editors.len(), names.len(), "every file open");
         for editor in editors {
             window
                 .update(cx, |_, window, cx| {
@@ -729,9 +738,11 @@ mod tests {
                 })
                 .expect("window");
         }
-        let replacement = folder.path().join("b.new");
-        std::fs::write(&replacement, "other\n").expect("write replacement");
-        std::fs::rename(&replacement, &b).expect("replace b");
+        for name in replaced {
+            let replacement = folder.path().join("replacement.new");
+            std::fs::write(&replacement, "other\n").expect("write replacement");
+            std::fs::rename(&replacement, folder.path().join(name)).expect("replace");
+        }
         (folder, window)
     }
 
@@ -758,10 +769,12 @@ mod tests {
         None
     }
 
-    /// Save All saves what it can and names the replaced file it refused, as Save does.
+    /// Save All saves every document it can, past the ones it cannot, and names each refused file,
+    /// as Notepad++'s `fileSaveAll` saves every tab in turn (NppIO.cpp:1972-1988).
     #[gpui::test]
-    async fn save_all_names_a_file_it_refused(cx: &mut gpui::TestAppContext) {
-        let (folder, window) = two_edits_and_a_replaced_file(cx).await;
+    async fn save_all_saves_past_refusals_and_names_each(cx: &mut gpui::TestAppContext) {
+        let (folder, window) =
+            edits_and_replaced_files(cx, &["a.txt", "b.txt", "c.txt"], &["a.txt", "b.txt"]).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         window
             .update(cx, |multi, window, cx| {
@@ -771,22 +784,25 @@ mod tests {
             })
             .expect("window");
         let named = failed_save_after(cx, "Cancel");
+        let read = |name: &str| std::fs::read(folder.path().join(name)).expect("read");
         assert_eq!(
-            std::fs::read(folder.path().join("a.txt")).expect("a"),
-            b"xa\n"
+            read("c.txt"),
+            b"xa\n",
+            "the saveable document after the refusals is saved"
         );
-        assert_eq!(
-            std::fs::read(folder.path().join("b.txt")).expect("b"),
-            b"other\n"
+        assert_eq!(read("a.txt"), b"other\n");
+        assert_eq!(read("b.txt"), b"other\n");
+        let named = named.expect("a prompt names the refused saves");
+        assert!(
+            named.contains("a.txt") && named.contains("b.txt"),
+            "{named}"
         );
-        let named = named.expect("a prompt names the refused save");
-        assert!(named.contains("b.txt"), "{named}");
     }
 
     /// Quit with Save chosen for a file that was replaced: the app stays and names the refusal.
     #[gpui::test]
     async fn quit_names_a_save_it_refused(cx: &mut gpui::TestAppContext) {
-        let (folder, window) = two_edits_and_a_replaced_file(cx).await;
+        let (folder, window) = edits_and_replaced_files(cx, &["a.txt", "b.txt"], &["b.txt"]).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|_, cx| crate::menus::quit(&crate::menus::Quit, cx));
         let named = failed_save_after(cx, "Save all");

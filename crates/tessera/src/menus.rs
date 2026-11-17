@@ -2,12 +2,13 @@
 //! under the macOS application menu. A command Tessera does not perform yet stays visible and
 //! disabled (docs/specs/rust-zed/spec.md, R5).
 
+use crate::documents::EncodingCommand;
 use editor::{Editor, actions as editor_actions};
 use gpui::{
     Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
     actions,
 };
-use language::LineEnding;
+use npp_core::doc::{Eol, UniMode};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
@@ -216,25 +217,33 @@ fn zed_language(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The line ending or encoding a Notepad++ conversion command sets.
+/// The line ending or encoding a Notepad++ format command sets.
+#[derive(Debug, PartialEq)]
 enum Conversion {
-    LineEnding(LineEnding),
-    Encoding {
-        encoding: &'static encoding_rs::Encoding,
-        bom: bool,
-    },
+    /// Edit > EOL Conversion (`NppCommands.cpp:2974-2992`).
+    Eol(Eol),
+    /// The Encoding menu (ENC-MENU-1).
+    Encoding(EncodingCommand),
 }
 
-fn conversion(name: &str) -> Option<Conversion> {
-    let encoding = |encoding, bom| Some(Conversion::Encoding { encoding, bom });
+fn conversion(name: &str, value: u32) -> Option<Conversion> {
+    use EncodingCommand::{ConvertTo, EncodeIn};
+    let encoding = |command| Some(Conversion::Encoding(command));
     match name {
-        "IDM_FORMAT_TODOS" => Some(Conversion::LineEnding(LineEnding::Windows)),
-        "IDM_FORMAT_TOUNIX" => Some(Conversion::LineEnding(LineEnding::Unix)),
-        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(encoding_rs::UTF_8, false),
-        "IDM_FORMAT_CONV2_UTF_8" => encoding(encoding_rs::UTF_8, true),
-        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(encoding_rs::UTF_16BE, true),
-        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(encoding_rs::UTF_16LE, true),
-        _ => None,
+        "IDM_FORMAT_TODOS" => Some(Conversion::Eol(Eol::Windows)),
+        "IDM_FORMAT_TOUNIX" => Some(Conversion::Eol(Eol::Unix)),
+        "IDM_FORMAT_TOMAC" => Some(Conversion::Eol(Eol::Mac)),
+        // Encode in ANSI and Convert to ANSI stay disabled: every document is UTF-8 (ENC-SYS-1).
+        "IDM_FORMAT_AS_UTF_8" => encoding(EncodeIn(UniMode::Utf8NoBom)),
+        "IDM_FORMAT_UTF_8" => encoding(EncodeIn(UniMode::Utf8)),
+        "IDM_FORMAT_UTF_16BE" => encoding(EncodeIn(UniMode::Utf16Be)),
+        "IDM_FORMAT_UTF_16LE" => encoding(EncodeIn(UniMode::Utf16Le)),
+        "IDM_FORMAT_CONV2_AS_UTF_8" => encoding(ConvertTo(UniMode::Utf8NoBom)),
+        "IDM_FORMAT_CONV2_UTF_8" => encoding(ConvertTo(UniMode::Utf8)),
+        "IDM_FORMAT_CONV2_UTF_16BE" => encoding(ConvertTo(UniMode::Utf16Be)),
+        "IDM_FORMAT_CONV2_UTF_16LE" => encoding(ConvertTo(UniMode::Utf16Le)),
+        _ => crate::documents::character_set(value)
+            .and_then(|page| encoding(EncodingCommand::CharacterSet(page))),
     }
 }
 
@@ -263,7 +272,7 @@ fn tessera_handles(id: CommandId) -> bool {
     crate::commands::handles(id.name)
         || id.name == "IDM_FILE_OPEN"
         || zed_language(id.name).is_some()
-        || conversion(id.name).is_some()
+        || conversion(id.name, id.value).is_some()
 }
 
 fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
@@ -331,6 +340,7 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    crate::documents::register(workspace);
     workspace.register_action(|_, _: &zed_actions::IncreaseBufferFontSize, _, cx| {
         theme_settings::increase_buffer_font_size(cx);
     });
@@ -342,9 +352,10 @@ pub fn register(workspace: &mut Workspace) {
     });
 }
 
-/// Save All, as Notepad++'s: each unsaved document is saved in turn, and the first that cannot be
-/// (the K1 refusal of a replaced file, a full disk) is named in a prompt, as a single Save names
-/// it. Zed's own Save All only logs the failure.
+/// Save All, as Notepad++'s: every unsaved document is saved in turn, and each one that cannot be
+/// (the K1 refusal of a replaced file, a full disk, a read-only document) is named in one prompt,
+/// as a single Save names it. Zed's own Save All only logs the failure, and offers Save As for a
+/// read-only document (`pane.rs:2474-2493`).
 pub(crate) fn save_all(
     workspace: &mut Workspace,
     _: &SaveAllDocuments,
@@ -366,25 +377,46 @@ pub(crate) fn save_all(
         .collect();
     window
         .spawn(cx, async move |cx| {
+            // Every document is tried, as Notepad++ saves every tab in turn (NppIO.cpp:1972-1988);
+            // a refusal never stops the documents after it.
+            let mut refused = Vec::new();
             for (pane, item) in unsaved {
+                // `fileSave` refuses a read-only document and Save All goes on (`NppIO.cpp:1777-1787`).
+                let read_only = cx.update(|_, cx| {
+                    item.act_as::<Editor>(cx)
+                        .and_then(|editor| crate::documents::read_only_refusal(&editor, cx))
+                })?;
+                if let Some(refusal) = read_only {
+                    // A document shown in two panes is named once.
+                    if !refused.contains(&refusal) {
+                        refused.push(refusal);
+                    }
+                    continue;
+                }
                 // A document shown in two panes is saved once.
-                if cx.update(|_, cx| item.is_dirty(cx))? {
-                    workspace::Pane::save_item(
+                if cx.update(|_, cx| item.is_dirty(cx))?
+                    && let Err(error) = workspace::Pane::save_item(
                         project.clone(),
                         pane,
                         &*item,
                         SaveIntent::SaveAll,
                         cx,
                     )
-                    .await?;
+                    .await
+                {
+                    refused.push(format!("{error:#}"));
                 }
             }
-            anyhow::Ok(())
+            if refused.is_empty() {
+                anyhow::Ok(())
+            } else {
+                Err(anyhow::anyhow!(refused.join("\n\n")))
+            }
         })
         .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
 }
 
-fn run(
+pub(crate) fn run(
     workspace: &mut Workspace,
     id: CommandId,
     window: &mut Window,
@@ -394,7 +426,7 @@ fn run(
         return;
     }
     if id.name == "IDM_FILE_OPEN" {
-        open_files(workspace, window, cx);
+        open_files(window, cx);
         return;
     }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
@@ -417,44 +449,29 @@ fn run(
         .detach_and_log_err(cx);
         return;
     }
-    let Some(conversion) = conversion(id.name) else {
+    let Some(conversion) = conversion(id.name, id.value) else {
         return;
     };
-    // As Zed's own line-ending selector does: set it, then save. Notepad++ makes the change an
-    // unsaved edit instead; that difference is M1's (docs/spec/15-roadmap.md).
-    buffer.update(cx, |buffer, cx| match conversion {
-        Conversion::LineEnding(line_ending) => buffer.set_line_ending(line_ending, cx),
-        Conversion::Encoding { encoding, bom } => {
-            buffer.set_encoding(encoding);
-            buffer.set_has_bom(bom);
+    match conversion {
+        // An unsaved edit, as in Notepad++.
+        Conversion::Eol(eol) => crate::documents::convert_eol(&buffer, eol, cx),
+        Conversion::Encoding(command) => {
+            crate::documents::run_encoding(workspace, buffer, command, window, cx)
         }
-    });
-    if buffer.read(cx).file().is_some() {
-        workspace
-            .project()
-            .update(cx, |project, cx| project.save_buffer(buffer, cx))
-            .detach_and_log_err(cx);
     }
 }
 
 /// File > Open: the chosen files open as tabs in this window, as in Notepad++.
-fn open_files(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-    let paths = workspace.prompt_for_open_path(
-        gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        },
-        project::DirectoryLister::Local(
-            workspace.project().clone(),
-            workspace.app_state().fs.clone(),
-        ),
-        window,
-        cx,
-    );
+fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
+    // The native panel, files only (Zed's open prompt, with system prompts off, also offers folders).
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
     cx.spawn_in(window, async move |workspace, cx| {
-        let Some(paths) = paths.await.ok().flatten() else {
+        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());
         };
         workspace
@@ -584,7 +601,10 @@ mod tests {
             let status = match coverage(*id) {
                 Coverage::Zed => "Zed",
                 Coverage::Tessera => "Tessera",
-                Coverage::Missing => "missing",
+                Coverage::Missing => match id.name {
+                    "IDM_FORMAT_ANSI" | "IDM_FORMAT_CONV2_ANSI" => "disabled: ENC-SYS-1",
+                    _ => "missing",
+                },
             };
             let menu = path
                 .iter()
@@ -750,9 +770,20 @@ mod tests {
         });
     }
 
+    /// Edit > EOL Conversion offers all three of Notepad++'s, Macintosh (CR) included (ENC-EOL-1).
     #[test]
-    fn mac_cr_conversion_stays_missing_until_m1() {
-        // Zed's buffers keep only LF and CRLF (ADR 0011, E2).
-        assert!(conversion("IDM_FORMAT_TOMAC").is_none());
+    fn eol_conversions_cover_windows_unix_and_mac() {
+        assert_eq!(
+            conversion("IDM_FORMAT_TODOS", 0),
+            Some(Conversion::Eol(Eol::Windows))
+        );
+        assert_eq!(
+            conversion("IDM_FORMAT_TOUNIX", 0),
+            Some(Conversion::Eol(Eol::Unix))
+        );
+        assert_eq!(
+            conversion("IDM_FORMAT_TOMAC", 0),
+            Some(Conversion::Eol(Eol::Mac))
+        );
     }
 }

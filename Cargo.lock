@@ -2472,23 +2472,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "encoding_selector"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "editor",
- "encoding_rs",
- "fuzzy",
- "gpui",
- "language",
- "picker",
- "project",
- "ui",
- "util",
- "workspace",
-]
-
-[[package]]
 name = "endi"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4744,7 +4727,6 @@ checksum = "884f3e747ed2dcee867cda1b0c31a048f9e20de2d916a248949319921a2e666e"
 [[package]]
 name = "language"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5056,20 +5038,6 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
-]
-
-[[package]]
-name = "line_ending_selector"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "editor",
- "gpui",
- "language",
- "picker",
- "project",
- "ui",
- "workspace",
 ]
 
 [[package]]
@@ -7638,7 +7606,6 @@ dependencies = [
 [[package]]
 name = "project"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -8673,6 +8640,8 @@ dependencies = [
  "libc",
  "tempfile",
  "thiserror 2.0.17",
+ "unicase",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -9855,7 +9824,6 @@ dependencies = [
  "db",
  "editor",
  "encoding_rs",
- "encoding_selector",
  "env_logger 0.11.8",
  "fs",
  "futures",
@@ -9868,7 +9836,6 @@ dependencies = [
  "language",
  "language_selector",
  "languages",
- "line_ending_selector",
  "log",
  "menu",
  "node_runtime",
