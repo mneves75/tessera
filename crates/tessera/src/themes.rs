@@ -74,6 +74,7 @@ pub fn load(folder: &Path) -> (Defaults, Files) {
     {
         log::error!("seeding {}: {error}", stylers.display());
     }
+    defaults.udls = crate::udls::load(folder);
     files.light = read(&stylers);
     if let Some(file) = &files.light {
         defaults.light = file.stylers.clone();

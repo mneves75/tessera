@@ -5,8 +5,8 @@ Owner of the format in Notepad++ v8.9.9: `NppParameters::feedUserLang` and the f
 (`Parameters.cpp:9046–9142`) driven by `writeDefaultUDL` and `writeNonDefaultUDL` (`:4619–4712`;
 writer), and `NppXml::loadFileUDL` and `saveFileUDL` (`NppXml.h:101–125`). The model is
 `UserLangContainer` (`Parameters.h:1032–1130`). Tessera's port is `npp_core::udl`; the cited
-tests are in `crates/npp_core/src/udl/tests.rs`. Highlighting with the result (`setUserLexer`,
-LexUser) is a later part of ticket 8.
+tests are in `crates/npp_core/src/udl/tests.rs`. The app reads them (`tessera::udls`) and
+highlights with them (`setUserLexer`, LexUser) in `tessera::highlight`.
 
 ## Location
 
@@ -14,6 +14,22 @@ LexUser) is a later part of ticket 8.
 (`Parameters.cpp:1570–1615`). The two shipped files are `markdown._preinstalled.udl.xml` and
 `markdown._preinstalled_DM.udl.xml` (`PowerEditor/bin/userDefineLangs/`). No default
 `userDefineLang.xml` ships.
+
+- UDL-LOC-1. Tessera reads `userDefineLang.xml`, then each `*.xml` of `userDefineLangs/` sorted
+  by name (Explorer's order), from its settings folder, at most 30 languages in all
+  (`NB_MAX_USER_LANG`). A file that is not a UDL file, or over 16 MiB, is logged and skipped.
+  `md_coloured_by_udl`, `udl_extension_wins` and `udl_items_set_their_language` are the app's
+  tests.
+- UDL-LOC-2. When `userDefineLangs/` does not exist it is made with the two shipped Markdown
+  UDLs in it, as Notepad++'s installer puts them in the user folder; a file the user deletes
+  later stays deleted.
+- UDL-LOC-3. Language > User Defined Language > Open User Defined Language folder...
+  (`IDM_LANG_OPENUDLDIR`, `NppCommands.cpp:4024–4029`) opens that folder in the Finder, as
+  `ShellExecute(L"open")` opens it in Explorer.
+- UDL-LEX-1. A document whose language is `L_USER` with a UDL name is lexed by LexUser set up
+  from the first UDL of that name (`setUserLexer`, `ScintillaEditView.cpp:1096–1208`, as the
+  `L_USER` case resolves it, `:1880–1886`); the document keeps the name beside its language
+  (`Buffer::_userLangExt`). "User-Defined" with no name lexes nothing.
 
 ## Schema (as v8.9.9 writes it)
 

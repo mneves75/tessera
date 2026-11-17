@@ -120,6 +120,10 @@ The model has 96 `<Language>` elements.
   One sets `L_USER` with that UDL's name, but only below `IDM_LANG_USER_LIMIT`
   (`NppCommands.cpp:4312`): the 30th UDL's item, 46210, does nothing in Notepad++, and Tessera keeps
   that.
+  The items come before "User-Defined", the menu's last item (`udlpos`,
+  `Notepad_plus.cpp:668–675`). A UDL item does not mark the language as picked from the menu
+  (`NppCommands.cpp:4312–4320` calls `setLangType` directly); "User-Defined" (`IDM_LANG_USER`,
+  `:4008–4022`) does, with no UDL name.
 - LANG-MENU-3. The checked item is `langTypeToCommandID` (`Parameters.cpp:8548–8760`): `L_X` to
   `IDM_LANG_X`, `L_JS_EMBEDDED` and `L_JAVASCRIPT` both to `IDM_LANG_JS`, and none for
   `L_SEARCHRESULT`. For `L_USER` with a UDL name, it is the UDL item whose label equals that name,

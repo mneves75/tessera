@@ -13,6 +13,7 @@ mod scale;
 #[cfg(test)]
 mod seams;
 mod themes;
+mod udls;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -221,7 +222,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         load_keymap(cx);
-        cx.set_menus(menus::app_menus(None));
+        cx.set_menus(menus::app_menus(None, &highlight::udl_names(cx)));
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
         let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();

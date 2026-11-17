@@ -22,8 +22,9 @@ use npp_core::{
         langs::{LangType, Langs, LangsFile, lang_from_path, lang_on_rename, lang_on_save},
         stylers::{Stylers, StylersFile},
     },
-    lang_menu::{self, Pick},
+    lang_menu,
     lexer_setup::{self, Call},
+    udl::{self, UserLang},
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
@@ -50,6 +51,8 @@ pub struct Defaults {
     pub langs: Langs,
     pub light: Stylers,
     pub dark: Stylers,
+    /// The user-defined languages, in load order (UDL-LOC-1).
+    pub udls: Vec<UserLang>,
 }
 
 impl Defaults {
@@ -65,6 +68,7 @@ impl Defaults {
                 .langs,
             light: stylers(STYLERS),
             dark: stylers(DARK),
+            udls: crate::udls::shipped(),
         }
     }
 }
@@ -84,8 +88,9 @@ impl Lexed {
         text: &[u8],
         langs: &Langs,
         stylers: &Stylers,
+        user: Option<&UserLang>,
     ) -> Result<Lexed, lexilla::Error> {
-        let calls = lexer_setup::define_doc_type(lang, langs, stylers, None);
+        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user);
         let view = ViewStyles::from_calls(&calls);
         let mut document = None;
         for call in &calls {
@@ -214,9 +219,17 @@ fn highlight_style(highlight: Highlight) -> HighlightStyle {
     }
 }
 
+/// A document's language and, for `LangType::User`, its UDL name.
+type DocLang = (LangType, String);
+
+/// A document's [`DocLang`]; None when the buffer is no document.
+fn doc_lang(documents: &Documents, id: EntityId) -> Option<DocLang> {
+    Some((documents.language(id)?, documents.user_name(id)?))
+}
+
 /// A buffer's mirror: the language and styles it was set up with, and the text it last took.
 struct Mirror {
-    lang: LangType,
+    lang: DocLang,
     dark: bool,
     lexed: Lexed,
     synced: BufferSnapshot,
@@ -250,7 +263,7 @@ struct Changes;
 /// The inputs of an editor's last paint.
 struct Painted {
     range: Range<usize>,
-    lang: Option<LangType>,
+    lang: Option<DocLang>,
     dark: bool,
     text: BufferSnapshot,
     /// The window was styled to its end; until then the same inputs paint again.
@@ -378,13 +391,14 @@ pub fn init(
     .detach();
 }
 
-/// The language a Language-menu command sets (LANG-MENU-1), for the items Tessera performs: every
-/// built-in language. "User-Defined" and the UDL items (LANG-MENU-2) are M4 ticket 8's.
-pub fn menu_language(command: u32) -> Option<LangType> {
-    match lang_menu::pick(command)? {
-        Pick::Lang(LangType::User) | Pick::User(_) => None,
-        Pick::Lang(lang) => Some(lang),
-    }
+/// The loaded user-defined languages' names, in load order (LANG-MENU-2).
+pub fn udl_names(cx: &App) -> Vec<String> {
+    cx.global::<Highlighter>()
+        .defaults
+        .udls
+        .iter()
+        .map(|udl| udl.name.clone())
+        .collect()
 }
 
 /// Zed's built-in language for `lang`, kept for brackets, indentation and outline only
@@ -410,7 +424,7 @@ fn zed_language(lang: LangType) -> &'static str {
 /// A Language-menu pick on `buffer` (LANG-MENU-1): the document's language, repainted, marked as
 /// picked, and Zed's grammar mapped from it.
 pub fn pick(buffer: gpui::Entity<Buffer>, lang: LangType, cx: &mut App) {
-    if !set_language(&buffer, lang, cx) {
+    if !set_language(&buffer, lang, "", cx) {
         return;
     }
     // LANG-USER-1: a menu pick is kept through renames (`NppCommands.cpp:4010-4015`).
@@ -457,12 +471,17 @@ fn zed_grammar(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
 
 /// Sets `buffer`'s document language and repaints every editor showing it. False when the buffer
 /// is no document.
-pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App) -> bool {
+pub fn set_language(
+    buffer: &gpui::Entity<Buffer>,
+    lang: LangType,
+    user_name: &str,
+    cx: &mut App,
+) -> bool {
     let id = buffer.entity_id();
     let Some(highlighter) = cx.try_global::<Highlighter>() else {
         return false;
     };
-    if !highlighter.documents.set_language(id, lang) {
+    if !highlighter.documents.set_language(id, lang, user_name) {
         return false;
     }
     repaint(id, cx);
@@ -494,18 +513,37 @@ fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     } else {
         &highlighter.defaults.light
     };
-    let lang = lang_from_path(
-        &path.to_string_lossy(),
-        &highlighter.defaults.langs,
-        Some(stylers),
-    );
-    if lang != LangType::Text {
-        highlighter.documents.set_language(buffer.entity_id(), lang);
+    if let Some(name) = user_lang_for(&path, highlighter) {
+        highlighter
+            .documents
+            .set_language(buffer.entity_id(), LangType::User, &name);
+    } else {
+        let lang = lang_from_path(
+            &path.to_string_lossy(),
+            &highlighter.defaults.langs,
+            Some(stylers),
+        );
+        if lang != LangType::Text {
+            highlighter
+                .documents
+                .set_language(buffer.entity_id(), lang, "");
+        }
     }
     // Zed decides its grammar from the path and first physical line only, and when that finds
     // nothing it emits `LanguageDetected`, not `LanguageChanged` (`lsp_store.rs:5700`), so a
     // language from the content is mapped here.
     zed_grammar(buffer, cx);
+}
+
+/// The UDL a path's extension or file name claims (UDL-EXT-1, `Buffer.cpp:316-322`), by name:
+/// LANG-EXT-1's first step, before langs.xml's extensions.
+fn user_lang_for(path: &std::path::Path, highlighter: &Highlighter) -> Option<String> {
+    let file_name = path.file_name()?.to_string_lossy();
+    let udls = &highlighter.defaults.udls;
+    match udl::detect(&file_name, udls, highlighter.dark, |_| None::<()>) {
+        udl::Detected::User(index) => Some(udls[index].name.clone()),
+        _ => None,
+    }
 }
 
 /// The language after a new name, a Save As's or a rename's (`Buffer::setFileName`,
@@ -538,6 +576,11 @@ fn renamed(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     } else {
         &highlighter.defaults.light
     };
+    // UDL-EXT-1: a user-defined language claiming the extension comes first.
+    if !picked && let Some(name) = user_lang_for(&path, highlighter) {
+        set_language(buffer, LangType::User, &name, cx);
+        return;
+    }
     let lang = lang_on_rename(
         current,
         picked,
@@ -545,8 +588,8 @@ fn renamed(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
         &highlighter.defaults.langs,
         Some(stylers),
     );
-    if lang != current {
-        set_language(buffer, lang, cx);
+    if lang != current || (!picked && current == LangType::User) {
+        set_language(buffer, lang, "", cx);
     }
 }
 
@@ -561,7 +604,7 @@ fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     let current = LangType::Text;
     let lang = lang_on_save(current, buffer.read(cx).text().as_bytes());
     if lang != current {
-        set_language(buffer, lang, cx);
+        set_language(buffer, lang, "", cx);
     }
 }
 
@@ -623,26 +666,26 @@ impl LanguageStatus {
         }
     }
 
-    fn language(&self, cx: &App) -> Option<LangType> {
+    fn language(&self, cx: &App) -> Option<DocLang> {
         let buffer = self.buffer.as_ref()?;
-        cx.global::<Highlighter>()
-            .documents
-            .language(buffer.entity_id())
+        doc_lang(&cx.global::<Highlighter>().documents, buffer.entity_id())
     }
 
     /// The text shown: `status_text` of the active document's language, empty with none.
     pub fn label(&self, cx: &App) -> String {
         self.language(cx)
-            .map(|lang| lang_menu::status_text(lang, ""))
+            .map(|(lang, name)| lang_menu::status_text(lang, &name))
             .unwrap_or_default()
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
+            let udls = udl_names(cx);
+            let names: Vec<&str> = udls.iter().map(String::as_str).collect();
             let checked = self
                 .language(cx)
-                .and_then(|lang| lang_menu::checked(lang, "", &[]));
-            cx.set_menus(crate::menus::app_menus(checked));
+                .and_then(|(lang, name)| lang_menu::checked(lang, &name, &names));
+            cx.set_menus(crate::menus::app_menus(checked, &udls));
         }
         cx.notify();
     }
@@ -744,7 +787,7 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let range = painted_range(editor, cx);
     let editor_id = cx.entity_id();
     let runs = cx.update_global::<Highlighter, _>(|highlighter, _| {
-        let lang = highlighter.documents.language(id);
+        let lang = doc_lang(&highlighter.documents, id);
         let unchanged = highlighter.painted.get(&editor_id).is_some_and(|last| {
             last.range == range
                 && last.lang == lang
@@ -759,7 +802,7 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             editor_id,
             Painted {
                 range: range.clone(),
-                lang,
+                lang: lang.clone(),
                 dark: highlighter.dark,
                 text: snapshot.clone(),
                 complete: true,
@@ -770,7 +813,7 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         let Some(lang) = lang else {
             return Ok(None);
         };
-        Ok(match highlighter.runs(id, lang, snapshot, range) {
+        Ok(match highlighter.runs(id, &lang, snapshot, range) {
             Ok((runs, complete)) => {
                 if let Some(last) = highlighter.painted.get_mut(&editor_id) {
                     last.complete = complete;
@@ -779,7 +822,7 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 Some((runs, complete))
             }
             Err(error) => {
-                log::error!("colouring {}: {error:?}", lang.lang_name());
+                log::error!("colouring {}: {error:?}", lang.0.lang_name());
                 highlighter.mirrors.remove(&id);
                 None
             }
@@ -841,7 +884,7 @@ impl Highlighter {
     fn runs(
         &mut self,
         id: EntityId,
-        lang: LangType,
+        lang: &DocLang,
         snapshot: BufferSnapshot,
         range: Range<usize>,
     ) -> Result<(Vec<Run>, bool), lexilla::Error> {
@@ -849,7 +892,7 @@ impl Highlighter {
         let current = self
             .mirrors
             .get(&id)
-            .is_some_and(|mirror| mirror.lang == lang && mirror.dark == dark);
+            .is_some_and(|mirror| mirror.lang == *lang && mirror.dark == dark);
         if current {
             let mirror = self.mirrors.get_mut(&id).expect("checked");
             // Edits come in order; each one's new start is where it lies in the mirror once the
@@ -868,16 +911,21 @@ impl Highlighter {
             } else {
                 &self.defaults.light
             };
+            // `setUserLexer`'s UDL (`ScintillaEditView.cpp:1880-1886`): the buffer's by name.
+            let user = (lang.0 == LangType::User)
+                .then(|| udl::find(&self.defaults.udls, &lang.1))
+                .flatten();
             let lexed = Lexed::new(
-                lang,
+                lang.0,
                 snapshot.text().as_bytes(),
                 &self.defaults.langs,
                 stylers,
+                user,
             )?;
             self.mirrors.insert(
                 id,
                 Mirror {
-                    lang,
+                    lang: lang.clone(),
                     dark,
                     lexed,
                     synced: snapshot,
@@ -1001,7 +1049,10 @@ pub(crate) mod tests {
     }
 
     fn set(buffer: &Entity<Buffer>, lang: LangType, cx: &mut TestAppContext) {
-        assert!(cx.update(|cx| set_language(buffer, lang, cx)), "a document");
+        assert!(
+            cx.update(|cx| set_language(buffer, lang, "", cx)),
+            "a document"
+        );
         cx.run_until_parked();
     }
 
@@ -1031,8 +1082,14 @@ pub(crate) mod tests {
     /// What a fresh lex of all of `text` paints, cut to `range`: the oracle for an edited mirror.
     fn whole(lang: LangType, text: &str, range: Range<usize>) -> Vec<(Range<usize>, u8)> {
         let defaults = Defaults::shipped();
-        let mut lexed =
-            Lexed::new(lang, text.as_bytes(), &defaults.langs, &defaults.light).expect("a lexer");
+        let mut lexed = Lexed::new(
+            lang,
+            text.as_bytes(),
+            &defaults.langs,
+            &defaults.light,
+            None,
+        )
+        .expect("a lexer");
         lexed
             .runs(0..text.len())
             .expect("runs")
@@ -1173,6 +1230,7 @@ pub(crate) mod tests {
             text.as_bytes(),
             &defaults.langs,
             &defaults.light,
+            None,
         )
         .expect("a lexer");
         let built = started.elapsed();
@@ -1271,9 +1329,9 @@ pub(crate) mod tests {
             .expect("a menu command")
     }
 
-    /// LANG-MENU-1: every Language-menu item that names a built-in language is performed and
-    /// sets that language on the active document. "User-Defined" and the UDL items are M4
-    /// ticket 8's.
+    /// LANG-MENU-1: every Language-menu item that names a language is performed and sets that
+    /// language on the active document, "User-Defined" (`IDM_LANG_USER`) included. The UDL items
+    /// are `udl_items_set_their_language`'s.
     #[gpui::test]
     async fn every_idm_lang_sets_language(cx: &mut TestAppContext) {
         let (_folder, path) = file("any.txt", "x\n");
@@ -1286,7 +1344,8 @@ pub(crate) mod tests {
                 continue;
             }
             let lang = match npp_core::lang_menu::pick(id.value) {
-                Some(npp_core::lang_menu::Pick::Lang(lang)) if lang != LangType::User => lang,
+                Some(npp_core::lang_menu::Pick::Lang(lang)) => lang,
+                _ if crate::commands::handles(id.name) => continue,
                 _ => {
                     assert_eq!(
                         crate::menus::coverage(id),
@@ -1319,7 +1378,194 @@ pub(crate) mod tests {
             );
             performed += 1;
         }
-        assert_eq!(performed, 94);
+        assert_eq!(performed, 95);
+    }
+
+    /// A settings-like `Defaults` with `udls` as the user-defined languages, painted at once.
+    fn with_udls(udls: Vec<npp_core::udl::UserLang>, cx: &mut TestAppContext) {
+        let mut defaults = Defaults::shipped();
+        defaults.udls = udls;
+        cx.update(|cx| set_styles(defaults, cx));
+        cx.run_until_parked();
+    }
+
+    fn udl(xml: &str) -> npp_core::udl::UserLang {
+        npp_core::udl::read(xml.as_bytes(), 0)
+            .expect("a UDL file")
+            .langs
+            .remove(0)
+    }
+
+    fn appearance(dark: bool, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(if dark {
+                theme::Appearance::Dark
+            } else {
+                theme::Appearance::Light
+            });
+            theme_settings::reload_theme(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// UDL-LOC-1 and UDL-EXT-1: a `.md` file opens in the shipped Markdown UDL of the current
+    /// appearance (`darkModeTheme`), and is painted with LexUser set up from it
+    /// (`setUserLexer`); the status bar names it (LANG-MENU-4).
+    #[gpui::test]
+    async fn md_coloured_by_udl(cx: &mut TestAppContext) {
+        let text = "# Title\n\n**bold** and *italic* `code`\n";
+        for (dark, name) in [
+            (false, "Markdown (preinstalled)"),
+            (true, "Markdown (preinstalled dark mode)"),
+        ] {
+            let (_folder, path) = file("notes.md", text);
+            let (_window, workspace, editor) = window_with(path, cx).await;
+            appearance(dark, cx);
+            let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+            let other = _folder
+                .path()
+                .canonicalize()
+                .expect("canonical")
+                .join("other.md");
+            std::fs::write(&other, text).expect("write");
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(&other, cx))
+                .await
+                .expect("opened");
+            cx.run_until_parked();
+            let documents = documents(cx);
+            assert_eq!(documents.language(buffer.entity_id()), Some(LangType::User));
+            assert_eq!(
+                documents.user_name(buffer.entity_id()).as_deref(),
+                Some(name)
+            );
+            if dark {
+                continue;
+            }
+            let shown = buffer_of(&editor, cx);
+            assert_eq!(
+                documents.user_name(shown.entity_id()).as_deref(),
+                Some(name)
+            );
+            let defaults = Defaults::shipped();
+            let udl = npp_core::udl::find(&defaults.udls, name).expect("shipped");
+            let mut lexed = Lexed::new(
+                LangType::User,
+                text.as_bytes(),
+                &defaults.langs,
+                &defaults.light,
+                Some(udl),
+            )
+            .expect("LexUser");
+            let runs = lexed.runs(0..text.len()).expect("runs");
+            assert!(runs.len() > 2, "the UDL styles the sample: {runs:?}");
+            assert_eq!(painted(&editor, cx), runs);
+            let label = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .status_bar()
+                    .read(cx)
+                    .item_of_type::<LanguageStatus>()
+                    .map(|item| item.read(cx).label(cx))
+            });
+            assert_eq!(
+                label.as_deref(),
+                Some(lang_menu::status_text(LangType::User, name).as_str())
+            );
+        }
+        appearance(false, cx);
+    }
+
+    /// UDL-EXT-1: a UDL claiming an extension wins over langs.xml's, by its name; a rename away
+    /// from it decides the language from langs.xml again.
+    #[gpui::test]
+    async fn udl_extension_wins(cx: &mut TestAppContext) {
+        let (folder, path) = file("seed.txt", "x\n");
+        let (_window, workspace, _editor) = window_with(path, cx).await;
+        with_udls(
+            vec![udl(
+                "<NotepadPlus><UserLang name=\"Mine\" ext=\"py\" udlVersion=\"2.1\">\
+                 <Settings/><KeywordLists/><Styles/></UserLang></NotepadPlus>",
+            )],
+            cx,
+        );
+        let folder = folder.path().canonicalize().expect("canonical");
+        let script = folder.join("script.py");
+        std::fs::write(&script, "x = 1\n").expect("write");
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(&script, cx))
+            .await
+            .expect("opened");
+        cx.run_until_parked();
+        let documents = documents(cx);
+        let id = buffer.entity_id();
+        assert_eq!(documents.language(id), Some(LangType::User));
+        assert_eq!(documents.user_name(id).as_deref(), Some("Mine"));
+        let renamed = folder.join("script.cpp");
+        save_as(&project, &buffer, &renamed, cx).await;
+        cx.run_until_parked();
+        assert_eq!(documents.language(id), Some(LangType::Cpp));
+        assert_eq!(documents.user_name(id).as_deref(), Some(""));
+        with_udls(Defaults::shipped().udls, cx);
+    }
+
+    /// LANG-MENU-2, -3: the UDLs are listed before "User-Defined", in load order; one sets the
+    /// language and the UDL's name, and is the checked item.
+    #[gpui::test]
+    async fn udl_items_set_their_language(cx: &mut TestAppContext) {
+        let (_folder, path) = file("any.txt", "x\n");
+        let (window, workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let names = cx.update(|cx| udl_names(cx));
+        assert_eq!(
+            names,
+            [
+                "Markdown (preinstalled)",
+                "Markdown (preinstalled dark mode)"
+            ]
+        );
+        let language = crate::menus::app_menus(None, &names)
+            .into_iter()
+            .find(|menu| menu.name.as_ref() == "Language")
+            .expect("a Language menu");
+        let labels: Vec<String> = language
+            .items
+            .iter()
+            .rev()
+            .take(3)
+            .filter_map(|item| match item {
+                gpui::MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "User-Defined",
+                "Markdown (preinstalled dark mode)",
+                "Markdown (preinstalled)"
+            ]
+        );
+        let item = npp_core::menu::CommandId {
+            name: "IDM_LANG_USER",
+            value: lang_menu::IDM_LANG_USER + 2,
+        };
+        menu(item, window, &workspace, cx);
+        let documents = documents(cx);
+        assert_eq!(documents.language(buffer.entity_id()), Some(LangType::User));
+        assert_eq!(
+            documents.user_name(buffer.entity_id()).as_deref(),
+            Some("Markdown (preinstalled dark mode)")
+        );
+        assert_eq!(documents.picked(buffer.entity_id()), Some(false));
+        assert_eq!(
+            lang_menu::checked(
+                LangType::User,
+                "Markdown (preinstalled dark mode)",
+                &names.iter().map(String::as_str).collect::<Vec<_>>()
+            ),
+            Some(item.value)
+        );
     }
 
     /// LANG-MENU-1, LANG-LOAD-1: a language picked from the menu stays through an edit, a save and
@@ -1873,8 +2119,14 @@ pub(crate) mod tests {
         };
         let expected = |stylers: &Stylers| {
             let defaults = Defaults::shipped();
-            let mut lexed = Lexed::new(LangType::Cpp, text.as_bytes(), &defaults.langs, stylers)
-                .expect("lexer");
+            let mut lexed = Lexed::new(
+                LangType::Cpp,
+                text.as_bytes(),
+                &defaults.langs,
+                stylers,
+                None,
+            )
+            .expect("lexer");
             let mut ids: Vec<u8> = lexed
                 .runs(0..text.len())
                 .expect("runs")

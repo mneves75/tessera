@@ -260,6 +260,9 @@ struct Document {
     /// Notepad++'s language for the document (ADR 0017), which decides its colours; Zed's
     /// `Language` is only the mapped built-in. A reload keeps it (`Buffer.cpp:1097`).
     language: LangType,
+    /// The user-defined language's name when `language` is `LangType::User`, else empty
+    /// (`Buffer::_userLangExt`, `Buffer.cpp:319-327`). A reload keeps it.
+    user_name: String,
     /// The language was picked from the Language menu, so a new name does not decide it again
     /// (LANG-USER-1, `_hasLangBeenSetFromMenu`, `Buffer.cpp:349`).
     picked: bool,
@@ -864,6 +867,7 @@ impl Documents {
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
         let language = previous.map_or(read.sniffed, |document| document.language);
         let picked = previous.is_some_and(|document| document.picked);
+        let user_name = previous.map_or_else(String::new, |document| document.user_name.clone());
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -892,6 +896,7 @@ impl Documents {
                 lossy_confirmed: None,
                 watched: false,
                 language,
+                user_name,
                 picked,
             },
         );
@@ -971,6 +976,7 @@ impl Documents {
                 lossy_confirmed: None,
                 watched: false,
                 language: LangType::Text,
+                user_name: String::new(),
                 picked: false,
             },
         );
@@ -1256,11 +1262,23 @@ impl Documents {
         Some(self.lock().documents.get(&buffer)?.language)
     }
 
-    /// Sets the document's language; false when the buffer is no document.
-    pub fn set_language(&self, buffer: EntityId, language: LangType) -> bool {
+    /// The document's user-defined language name, empty unless its language is
+    /// `LangType::User` with one; None when the buffer is no document.
+    pub fn user_name(&self, buffer: EntityId) -> Option<String> {
+        Some(self.lock().documents.get(&buffer)?.user_name.clone())
+    }
+
+    /// Sets the document's language and, for `LangType::User`, its UDL name (`user_name`, empty
+    /// for another language); false when the buffer is no document.
+    pub fn set_language(&self, buffer: EntityId, language: LangType, user_name: &str) -> bool {
         match self.lock().documents.get_mut(&buffer) {
             Some(document) => {
                 document.language = language;
+                document.user_name = if language == LangType::User {
+                    user_name.to_owned()
+                } else {
+                    String::new()
+                };
                 true
             }
             None => false,
@@ -2420,7 +2438,7 @@ mod tests {
         let documents = registry(cx);
         let id = buffer.entity_id();
         assert_eq!(documents.language(id), Some(LangType::Text));
-        assert!(documents.set_language(id, LangType::Php));
+        assert!(documents.set_language(id, LangType::Php, ""));
         std::fs::write(&path, b"plain\n").expect("rewrite");
         let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
         run_until(cx, |cx| {
@@ -2447,7 +2465,7 @@ mod tests {
         );
         let loose = cx.new(|cx| Buffer::local("x", cx));
         assert_eq!(documents.language(loose.entity_id()), None);
-        assert!(!documents.set_language(loose.entity_id(), LangType::Php));
+        assert!(!documents.set_language(loose.entity_id(), LangType::Php, ""));
     }
 
     /// Notepad++ never reloads its own save. When Zed does, the bytes Tessera wrote keep the format

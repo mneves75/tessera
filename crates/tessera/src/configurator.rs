@@ -151,6 +151,7 @@ impl Session {
             langs: current.langs.clone(),
             light,
             dark,
+            udls: current.udls.clone(),
         }
     }
 
