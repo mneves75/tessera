@@ -1,438 +1,938 @@
-//! Ticket 1 of docs/specs/m5-commands/plan.md: probes of the Zed seams the M5 design rests on.
-//! Each test states what it shows. A probe that fails is a finding: the design falls back to the
-//! plan's rejected alternative (Decisions table), and the probe stays to say so.
+//! Seam probes for M1 (docs/specs/m1-encodings/plan.md, ticket 1): the Zed behaviors the encoding
+//! design reads but had not run. They stay as canaries for each Zed bump: a failing probe means a
+//! seam moved and the plan's fallback for it applies.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::time::Instant;
-
-use editor::actions::{HandleInput, MoveLeft, MoveRight, MoveToEnd, Newline};
-use editor::{Editor, EditorEvent, Inlay, MultiBufferOffset};
-use gpui::{
-    Entity, Focusable as _, KeyBinding, MenuItem, TestAppContext, VisualTestContext, WindowHandle,
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
-use workspace::{MultiWorkspace, NewFile, Save, Workspace, pane::CloseActiveItem};
 
-use crate::menus::NppCommand;
+use anyhow::Result;
+use async_tar::Archive;
+use editor::Editor;
+use fs::{
+    CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, Metadata, PathEvent, ReadSeek,
+    RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
+};
+use futures::{AsyncRead, Stream};
+use git::repository::GitRepository;
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, WindowHandle};
+use language::Buffer;
+use rope::Rope;
+use text::LineEnding;
+use workspace::{AppState, MultiWorkspace, Pane, SaveIntent, Workspace, item::Item as _};
 
-/// What the keystroke observer saw: the key, the action's name, whether a pane editor had focus.
-type Seen = Rc<RefCell<Vec<(String, Option<&'static str>, bool)>>>;
+const BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// A workspace window set up as `main` sets Tessera up, holding one untitled editor.
-async fn editor_window(
-    cx: &mut TestAppContext,
-) -> (
-    WindowHandle<MultiWorkspace>,
-    Entity<Workspace>,
-    Entity<Editor>,
-) {
-    let app_state = crate::tests::real_app_state(cx);
-    let project = project::Project::test(app_state.fs.clone(), [], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi, _| multi.workspace().clone())
-        .expect("window");
-    new_file(&window, &workspace, cx);
-    let editor = workspace
-        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
-        .expect("an untitled editor");
-    (window, workspace, editor)
+/// One call through a door that carries document bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Call {
+    pub(crate) door: &'static str,
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
 }
 
-fn new_file(
-    window: &WindowHandle<MultiWorkspace>,
-    workspace: &Entity<Workspace>,
-    cx: &mut TestAppContext,
-) {
-    window
-        .update(cx, |_, window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                Editor::new_file(workspace, &NewFile, window, cx)
-            })
-        })
-        .expect("window");
-    cx.run_until_parked();
+/// Tessera's file system (`TesseraFs` over `RealFs`) with every document door recorded.
+pub(crate) struct Recorder {
+    pub(crate) inner: Arc<dyn Fs>,
+    pub(crate) calls: Mutex<Vec<Call>>,
+    /// Each save or write that returned: its call's index, and the file's bytes read right after
+    /// it succeeded (None when it was refused).
+    pub(crate) landed: Mutex<Vec<(usize, Option<Vec<u8>>)>>,
 }
 
-/// Sets the text, puts the caret at `caret` and focuses the editor.
-fn set_text(editor: &Entity<Editor>, text: &str, caret: usize, cx: &mut VisualTestContext) {
-    editor.update_in(cx, |editor, window, cx| {
-        editor.set_text(text, window, cx);
-        editor.change_selections(Default::default(), window, cx, |s| {
-            s.select_ranges([MultiBufferOffset(caret)..MultiBufferOffset(caret)])
+impl Recorder {
+    fn record(&self, door: &'static str, path: &Path, bytes: &[u8]) -> usize {
+        let mut calls = self.calls.lock().expect("calls");
+        calls.push(Call {
+            door,
+            path: path.to_path_buf(),
+            bytes: bytes.to_vec(),
         });
-        editor
-            .buffer()
-            .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
-        window.focus(&editor.focus_handle(cx), cx);
-    });
-    cx.run_until_parked();
-}
-
-fn caret(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
-    editor.update(cx, |editor, cx| {
-        let snapshot = editor.display_snapshot(cx);
-        editor
-            .selections
-            .newest::<MultiBufferOffset>(&snapshot)
-            .head()
-            .0
-    })
-}
-
-fn text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
-    editor.read_with(cx, |editor, cx| editor.text(cx))
-}
-
-fn command(name: &str) -> npp_core::menu::CommandId {
-    npp_core::menu::commands()
-        .into_iter()
-        .map(|(_, _, id)| id)
-        .find(|id| id.name == name)
-        .expect("a menu command")
-}
-
-fn find_action(items: &[MenuItem], wanted: &NppCommand) -> Option<Box<dyn gpui::Action>> {
-    items.iter().find_map(|item| match item {
-        MenuItem::Action { action, .. } if action.partial_eq(wanted) => Some(action.boxed_clone()),
-        MenuItem::Submenu(menu) => find_action(&menu.items, wanted),
-        _ => None,
-    })
-}
-
-/// Shows: a binding of `NppCommand { id }` is the one GPUI finds for that menu item's action
-/// (`Keymap::bindings_for_action` compares actions with `partial_eq`, so the id counts, as the
-/// macOS menu's key-equivalent lookup needs, `gpui_macos/src/platform.rs:346`), another id's
-/// binding is not, and the chord performs the command through Tessera's funnel.
-/// Fallback if it fails: `capture_action` per Zed type at the workspace root.
-#[gpui::test]
-async fn funnel_binding_is_found_for_its_menu_item(cx: &mut TestAppContext) {
-    let (window, _workspace, editor) = editor_window(cx).await;
-    let reverse = NppCommand {
-        id: command("IDM_EDIT_SORTLINES_REVERSE_ORDER"),
-    };
-    let randomly = NppCommand {
-        id: command("IDM_EDIT_SORTLINES_RANDOMLY"),
-    };
-    let menu_action = crate::menus::app_menus(&crate::menus::MenuState::default())
-        .iter()
-        .find_map(|menu| find_action(&menu.items, &reverse))
-        .expect("Reverse Line Order is a menu item");
-    cx.update(|cx| {
-        cx.bind_keys([
-            KeyBinding::new("cmd-shift-9", reverse.clone(), Some("Editor")),
-            KeyBinding::new("cmd-shift-8", randomly, Some("Editor")),
-        ])
-    });
-    let found: Vec<String> = cx.update(|cx| {
-        cx.key_bindings()
-            .borrow()
-            .bindings_for_action(menu_action.as_ref())
-            .flat_map(|binding| binding.keystrokes().to_vec())
-            .map(|keystroke| keystroke.inner().unparse(gpui::OperatingSystem::Mac))
-            .collect()
-    });
-    assert_eq!(found, ["cmd-shift-9"]);
-
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&editor, "a\nb\nc", 0, cx);
-    cx.simulate_keystrokes("cmd-shift-9");
-    assert_eq!(text(&editor, cx), "c\nb\na", "the chord reached the funnel");
-}
-
-/// Shows: `App::observe_keystrokes` (`gpui/src/app.rs:2705`) reports a motion key in a pane
-/// editor with the action it resolved to (`editor::MoveDown`) while the pane editor holds
-/// focus, and a typed character with no action at all: the observer gives motion, not text.
-/// Fallback if it fails: record keystrokes, which is not Notepad++'s file format.
-#[gpui::test]
-async fn observer_sees_pane_editor_motion_only(cx: &mut TestAppContext) {
-    let (window, workspace, editor) = editor_window(cx).await;
-    cx.update(|cx| {
-        cx.bind_keys([KeyBinding::new(
-            "down",
-            zed_actions::editor::MoveDown,
-            Some("Editor"),
-        )])
-    });
-    let seen: Seen = Rc::default();
-    let _observer = cx.update({
-        let seen = seen.clone();
-        let workspace = workspace.clone();
-        move |cx| {
-            cx.observe_keystrokes(move |event, window, cx| {
-                // `simulate_input` splits on "", which also sends empty keystrokes.
-                if event.keystroke.key.is_empty() {
-                    return;
-                }
-                let in_pane_editor = workspace
-                    .read(cx)
-                    .active_item_as::<Editor>(cx)
-                    .is_some_and(|editor| editor.focus_handle(cx).contains_focused(window, cx));
-                seen.borrow_mut().push((
-                    event.keystroke.key.clone(),
-                    event.action.as_ref().map(|action| action.name()),
-                    in_pane_editor,
-                ));
-            })
-        }
-    });
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&editor, "one\ntwo", 0, cx);
-    cx.simulate_keystrokes("down");
-    cx.simulate_input("x");
-    assert_eq!(
-        *seen.borrow(),
-        [
-            ("down".to_string(), Some("editor::MoveDown"), true),
-            ("x".to_string(), None, true),
-        ]
-    );
-    assert_eq!(text(&editor, cx), "one\nxtwo");
-}
-
-/// Shows: text typed into a pane editor arrives as `EditorEvent::InputHandled` with the typed
-/// text (`editor/src/input.rs:2917`), one event per character, as Zed's vim records it
-/// (`vim/src/state.rs:761`). Fallback if it fails: record keystrokes.
-#[gpui::test]
-async fn typed_text_arrives_as_input_handled(cx: &mut TestAppContext) {
-    let (window, _workspace, editor) = editor_window(cx).await;
-    let typed: Rc<RefCell<Vec<String>>> = Rc::default();
-    cx.update({
-        let typed = typed.clone();
-        let editor = editor.clone();
-        move |cx| {
-            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
-                if let EditorEvent::InputHandled { text, .. } = event {
-                    typed.borrow_mut().push(text.to_string());
-                }
-            })
-            .detach()
-        }
-    });
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&editor, "", 0, cx);
-    cx.simulate_input("ab");
-    assert_eq!(*typed.borrow(), ["a", "b"]);
-    assert_eq!(text(&editor, cx), "ab");
-}
-
-/// Shows: `FocusHandle::dispatch_action` (`gpui/src/window.rs:637`) runs an action on the
-/// active pane editor while nothing holds focus, synchronously (the edit is there before the
-/// call returns), and does not move focus. An editor in a background tab is not in the rendered
-/// frame, so the same call does nothing there: playback acts on the active editor only.
-/// Fallback if it fails: `Window::dispatch_action`, deferred and focus-dependent.
-#[gpui::test]
-async fn dispatch_reaches_unfocused_editor(cx: &mut TestAppContext) {
-    let (window, workspace, editor) = editor_window(cx).await;
-    {
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        set_text(&editor, "ab", 0, cx);
-        let (synchronous, focused) = cx.update(|window, cx| {
-            window.blur(cx);
-            let handle = editor.focus_handle(cx);
-            handle.dispatch_action(&MoveToEnd, window, cx);
-            handle.dispatch_action(&HandleInput("x".into()), window, cx);
-            (
-                editor.read(cx).text(cx),
-                handle.contains_focused(window, cx),
-            )
-        });
-        assert_eq!(synchronous, "abx");
-        assert!(!focused, "dispatching does not focus the editor");
+        calls.len() - 1
     }
-    new_file(&window, &workspace, cx);
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        editor
-            .focus_handle(cx)
-            .dispatch_action(&HandleInput("y".into()), window, cx)
-    });
-    assert_eq!(text(&editor, cx), "abx", "a background tab is not reached");
+
+    fn landed(&self, index: usize, path: &Path, result: &Result<()>) {
+        let disk = result
+            .is_ok()
+            .then(|| std::fs::read(path).unwrap_or_default());
+        self.landed.lock().expect("landed").push((index, disk));
+    }
+
+    pub(crate) fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("calls").clone()
+    }
 }
 
-/// Shows: inside one update, with no frame drawn between, a tab switch and then a dispatch to the
-/// newly active editor's focus handle drop the step. The pane changes its active item at once
-/// (`workspace/src/pane.rs:1495-1516`) but the dispatch walks the frame drawn before the switch,
-/// where the new editor has no node, and skips it without a word (`gpui/src/window.rs:637-644`).
-/// Tests draw after every update, which hid this; a macro's steps run back to back. Playback
-/// therefore draws a frame before an editor step whenever the active editor may have changed
-/// (`playback.rs`, `playback_follows_a_tab_switch`).
-#[gpui::test]
-async fn dispatch_after_a_tab_switch_misses_the_new_editor(cx: &mut TestAppContext) {
-    let (window, workspace, first) = editor_window(cx).await;
-    new_file(&window, &workspace, cx);
-    let second = workspace
-        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
-        .expect("a second editor");
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&first, "", 0, cx);
-    set_text(&second, "", 0, cx);
-    cx.update(|window, cx| {
-        let pane = workspace.read(cx).active_pane().clone();
-        pane.focus_handle(cx).dispatch_action(
-            &workspace::pane::ActivateNextItem { wrap_around: true },
-            window,
-            cx,
-        );
-        let active = workspace
-            .read(cx)
-            .active_item_as::<Editor>(cx)
-            .expect("an active editor");
-        assert_eq!(active, first, "the pane switched at once");
-        active
-            .focus_handle(cx)
-            .dispatch_action(&HandleInput("x".into()), window, cx);
-    });
-    assert_eq!(text(&first, cx), "", "the insert was dropped");
-    assert_eq!(text(&second, cx), "");
+#[async_trait::async_trait]
+impl Fs for Recorder {
+    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+        let mut bytes = Vec::new();
+        for chunk in text::chunks_with_line_ending(text, line_ending) {
+            bytes.extend_from_slice(chunk.as_bytes());
+        }
+        let index = self.record("save", path, &bytes);
+        let result = self.inner.save(path, text, line_ending).await;
+        self.landed(index, path, &result);
+        result
+    }
+    async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
+        let index = self.record("write", path, content);
+        let result = self.inner.write(path, content).await;
+        self.landed(index, path, &result);
+        result
+    }
+    async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
+        // Through the inner open door, which `TesseraFs` decodes at (the interleaving test).
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut self.inner.open_sync(path).await?, &mut bytes)?;
+        self.record("open_sync", path, &bytes);
+        Ok(Box::new(Cursor::new(bytes)))
+    }
+    async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        let bytes = self.inner.load_bytes(path).await?;
+        self.record("load_bytes", path, &bytes);
+        Ok(bytes)
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<()> {
+        self.inner.create_dir(path).await
+    }
+    async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
+        self.inner.create_symlink(path, target).await
+    }
+    async fn create_file(&self, path: &Path, options: CreateOptions) -> Result<()> {
+        self.inner.create_file(path, options).await
+    }
+    async fn create_file_with(
+        &self,
+        path: &Path,
+        content: Pin<&mut (dyn AsyncRead + Send)>,
+    ) -> Result<()> {
+        self.inner.create_file_with(path, content).await
+    }
+    async fn extract_tar_file(
+        &self,
+        path: &Path,
+        content: Archive<Pin<&mut (dyn AsyncRead + Send)>>,
+    ) -> Result<()> {
+        self.inner.extract_tar_file(path, content).await
+    }
+    async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
+        self.inner.copy_file(source, target, options).await
+    }
+    async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
+        self.inner.rename(source, target, options).await
+    }
+    async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        self.inner.remove_dir(path, options).await
+    }
+    async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
+        self.inner.trash(path, options).await
+    }
+    async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        self.inner.remove_file(path, options).await
+    }
+    async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
+        self.inner.open_handle(path).await
+    }
+    async fn load(&self, path: &Path) -> Result<String> {
+        self.inner.load(path).await
+    }
+    async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()> {
+        self.inner.atomic_write(path, text).await
+    }
+    async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.canonicalize(path).await
+    }
+    async fn is_file(&self, path: &Path) -> bool {
+        self.inner.is_file(path).await
+    }
+    async fn is_dir(&self, path: &Path) -> bool {
+        self.inner.is_dir(path).await
+    }
+    async fn metadata(&self, path: &Path) -> Result<Option<Metadata>> {
+        self.inner.metadata(path).await
+    }
+    async fn read_link(&self, path: &Path) -> Result<PathBuf> {
+        self.inner.read_link(path).await
+    }
+    async fn read_dir(
+        &self,
+        path: &Path,
+    ) -> Result<Pin<Box<dyn Send + Stream<Item = Result<PathBuf>>>>> {
+        self.inner.read_dir(path).await
+    }
+    fn start_native_watcher(&self) -> Result<()> {
+        self.inner.start_native_watcher()
+    }
+    fn record_watcher_diagnostics(&self) -> Option<fs::fs_watcher::WatchRecording> {
+        self.inner.record_watcher_diagnostics()
+    }
+    fn path_exists(&self, path: &Path) -> bool {
+        self.inner.path_exists(path)
+    }
+    fn is_path_case_sensitive(&self, path: &Path) -> bool {
+        self.inner.is_path_case_sensitive(path)
+    }
+    fn requires_poll_watcher(&self, path: &Path) -> bool {
+        self.inner.requires_poll_watcher(path)
+    }
+    async fn watch(
+        &self,
+        path: &Path,
+        latency: Duration,
+    ) -> (
+        Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>,
+        Arc<dyn Watcher>,
+    ) {
+        self.inner.watch(path, latency).await
+    }
+    fn open_repo(
+        &self,
+        abs_dot_git: &Path,
+        system_git_binary_path: Option<&Path>,
+    ) -> Result<Arc<dyn GitRepository>> {
+        self.inner.open_repo(abs_dot_git, system_git_binary_path)
+    }
+    async fn git_init(
+        &self,
+        abs_work_directory: &Path,
+        fallback_branch_name: String,
+    ) -> Result<()> {
+        self.inner
+            .git_init(abs_work_directory, fallback_branch_name)
+            .await
+    }
+    async fn git_clone(&self, abs_work_directory: &Path, repo_url: &str) -> Result<()> {
+        self.inner.git_clone(abs_work_directory, repo_url).await
+    }
+    async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
+        self.inner.git_config(abs_work_directory, args).await
+    }
+    fn is_fake(&self) -> bool {
+        self.inner.is_fake()
+    }
+    async fn is_case_sensitive(&self) -> bool {
+        self.inner.is_case_sensitive().await
+    }
+    fn subscribe_to_jobs(&self) -> JobEventReceiver {
+        self.inner.subscribe_to_jobs()
+    }
+    fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
+        self.inner.original_path_for_trash_id(trash_id)
+    }
+    async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
+        self.inner.restore(trash_id).await
+    }
 }
 
-/// Shows: steps dispatched between `Editor::start_transaction_at` and `end_transaction_at` undo
-/// as one step, as Notepad++ wraps a playback in one undo action per document
-/// (`NppCommands.cpp:83-153`); without the wrapper, one Undo reverts only the last step.
-/// Fallback if it fails: replay each step inside `Editor::transact` as one edit.
+/// Tessera's app state (isolated Zed folders, Tessera's settings) on a recorded file system,
+/// with Zed's built-in path prompts (`use_system_path_prompts` off), as the plan's Save As needs.
 ///
-/// Test buffers group nothing (`text/src/text.rs:225-230`), so this shows the wrapper only.
-/// Isolation from typing just before and after under the real 300 ms grouping is
-/// `playback::tests::playback_undo_stands_alone_with_real_grouping`.
-#[gpui::test]
-async fn playback_is_one_undo_per_document(cx: &mut TestAppContext) {
-    let (window, _workspace, editor) = editor_window(cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    let steps = |wrapped: bool, cx: &mut VisualTestContext| {
-        set_text(&editor, "one", 3, cx);
-        if wrapped {
-            editor.update_in(cx, |editor, window, cx| {
-                editor.start_transaction_at(Instant::now(), window, cx);
+/// The recorder wraps a plain `RealFs`, not `TesseraFs`, and Tessera's document writer is unset:
+/// these probes watch Zed's own seams, and `TesseraFs` decodes at `open_sync` and writes documents
+/// itself (ADR 0018), which would hide what Zed does with raw bytes.
+fn recorded_app_state(cx: &mut TestAppContext) -> (Arc<AppState>, Arc<Recorder>) {
+    let real = crate::tests::real_app_state(cx);
+    cx.update(|cx| cx.remove_global::<project::buffer_store::BufferWriter>());
+    let raw: Arc<dyn Fs> = cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
+    let recorder = Arc::new(Recorder {
+        inner: raw,
+        calls: Mutex::default(),
+        landed: Mutex::default(),
+    });
+    let app_state = Arc::new(AppState {
+        fs: recorder.clone(),
+        languages: real.languages.clone(),
+        client: real.client.clone(),
+        user_store: real.user_store.clone(),
+        workspace_store: real.workspace_store.clone(),
+        build_window_options: real.build_window_options,
+        node_runtime: real.node_runtime.clone(),
+        session: real.session.clone(),
+    });
+    cx.update(|cx| {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workspace.use_system_path_prompts = Some(false);
             });
-        }
-        for step in [
-            Box::new(Newline) as Box<dyn gpui::Action>,
-            Box::new(HandleInput("two".into())),
-            Box::new(Newline),
-            Box::new(HandleInput("three".into())),
-        ] {
-            cx.update(|window, cx| {
-                editor
-                    .focus_handle(cx)
-                    .dispatch_action(step.as_ref(), window, cx);
-                if !wrapped {
-                    editor.update(cx, |editor, cx| {
-                        editor
-                            .buffer()
-                            .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx))
-                    });
-                }
-            });
-        }
-        if wrapped {
-            editor.update(cx, |editor, cx| {
-                editor.end_transaction_at(Instant::now(), cx)
-            });
-        }
-        assert_eq!(text(&editor, cx), "one\ntwo\nthree");
-        editor.update_in(cx, |editor, window, cx| {
-            editor.undo(&editor::actions::Undo, window, cx);
-            editor.text(cx)
-        })
-    };
-    assert_eq!(steps(true, cx), "one", "one Undo reverts the playback");
-    assert_eq!(
-        steps(false, cx),
-        "one\ntwo\n",
-        "unwrapped, one Undo reverts one step"
-    );
+        });
+    });
+    (app_state, recorder)
 }
 
-/// Shows: Save then Close dispatched back to back, as the shipped macro "Trim Trailing Space and
-/// Save" followed by Close would run them (41006, then 41003), close the saved document without
-/// asking whether to save it. Fallback if it fails: playback waits for each file command's task
-/// before the next step.
-///
-/// Finding (2026-11-16): it fails. Zed's close runs before the asynchronous save has cleared the
-/// dirty flag and asks "This buffer contains unsaved edits. Do you want to save it?". Playback
-/// takes the fallback; the probe stays, ignored, to show when Zed changes.
-#[gpui::test]
-#[ignore = "finding: Close after Save prompts; playback awaits file commands (plan, ticket 1)"]
-async fn save_then_close_does_not_prompt(cx: &mut TestAppContext) {
-    let app_state = crate::tests::real_app_state(cx);
+/// A canonical temporary folder: macOS's `/var` is itself a symlink, which would hide the one a
+/// probe makes on purpose.
+fn canonical_folder() -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::tempdir().expect("temporary folder");
-    let path = folder.path().join("a.txt");
-    std::fs::write(&path, "a\n").expect("write");
-    cx.update(|cx| crate::open_in_new_window(vec![path.clone()], app_state, cx))
+    let path = folder.path().canonicalize().expect("canonical");
+    (folder, path)
+}
+
+/// Opens `paths` in a new window (as a launch does) and waits until `count` editors are open.
+async fn window_with_editors(
+    paths: Vec<PathBuf>,
+    count: usize,
+    app_state: Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<MultiWorkspace>, Vec<Entity<Editor>>) {
+    cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
         .await
         .expect("window");
     let window = cx
         .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
         .expect("a workspace window");
-    let workspace = window
-        .read_with(cx, |multi, _| multi.workspace().clone())
-        .expect("window");
-    let mut editor = None;
-    for _ in 0..200 {
-        cx.run_until_parked();
-        editor = workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
-        if editor.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let editor = editor.expect("a.txt open");
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&editor, "xa\n", 0, cx);
-    cx.update(|window, cx| {
-        let handle = editor.focus_handle(cx);
-        handle.dispatch_action(&Save { save_intent: None }, window, cx);
-        handle.dispatch_action(
-            &CloseActiveItem {
-                save_intent: None,
-                close_pinned: false,
-            },
-            window,
-            cx,
-        );
-    });
-    let mut prompt = None;
-    let mut open = 1;
+    let mut editors = Vec::new();
     for _ in 0..400 {
         cx.run_until_parked();
-        prompt = cx.pending_prompt();
-        open = workspace.read_with(cx, |workspace, cx| workspace.items(cx).count());
-        if prompt.is_some() || open == 0 {
+        editors = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .items(cx)
+                    .filter_map(|item| item.act_as::<Editor>(cx))
+                    .collect::<Vec<_>>()
+            })
+            .expect("window");
+        if editors.len() == count {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(prompt, None, "no question about saving");
-    assert_eq!(open, 0, "the document closed");
-    assert_eq!(std::fs::read_to_string(&path).expect("read"), "xa\n");
+    assert_eq!(editors.len(), count, "editors open");
+    (window, editors)
 }
 
-/// Shows: an end-of-line mark drawn as an inlay (`Editor::splice_inlays`,
-/// `editor/src/inlays.rs:153`) is in the display text but not in the document, and the caret
-/// steps over it: Right at a line's end lands on the next line's start, Left comes back to the
-/// line's end. Fallback if it fails: no Show End of Line (a recorded reason).
+fn workspace_of(
+    window: WindowHandle<MultiWorkspace>,
+    cx: &mut TestAppContext,
+) -> Entity<Workspace> {
+    window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window")
+}
+
+fn singleton(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<Buffer> {
+    editor.read_with(cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().expect("one buffer")
+    })
+}
+
+/// Runs the app until `done` holds, letting real file system threads finish.
+fn run_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("condition never held");
+}
+
+/// Plan, "Detection bypass, NUL, binary": bytes that start with a UTF-8 BOM skip Zed's binary and
+/// UTF-16 gate, its ESC bail and chardetng, on open (`open_sync`) and on reload (`load_bytes`).
+/// Saves no longer pass `Fs` (ADR 0018), so the BOM matters only on the way in.
 #[gpui::test]
-async fn eol_inlays_do_not_take_the_caret(cx: &mut TestAppContext) {
-    let (window, _workspace, editor) = editor_window(cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    set_text(&editor, "ab\ncd", 2, cx);
-    editor.update(cx, |editor, cx| {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let position = snapshot.anchor_after(MultiBufferOffset(2));
-        editor.splice_inlays(&[], vec![Inlay::repl_result(0, position, "LF")], cx);
+async fn bom_prefixed_text_bypasses_detection(cx: &mut TestAppContext) {
+    let (app_state, recorder) = recorded_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    // A PNG signature as UTF-8 (U+0089 "PNG" CR LF SUB LF) first, then NUL, ESC and a non-ASCII
+    // letter that a chardetng re-decode would change.
+    let text = "\u{89}PNG\r\n\x1a\ncaf\u{e9}\0\x1b[0m\nend";
+    let prefixed = [BOM, text.as_bytes()].concat();
+
+    // Control: the same bytes without the BOM are refused as binary, so the fixture trips the gate
+    // the BOM bypasses. (With the PNG signature mid-text instead, Zed misread them as UTF-16LE.)
+    let bare = dir.join("bare.txt");
+    std::fs::write(&bare, text).expect("write");
+    let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    let refused = project
+        .update(cx, |project, cx| project.open_local_buffer(&bare, cx))
+        .await
+        .expect_err("bytes without the BOM are refused");
+    assert!(
+        format!("{refused:#}").contains("Binary files are not supported"),
+        "{refused:#}"
+    );
+
+    let path = dir.join("prefixed.txt");
+    std::fs::write(&path, &prefixed).expect("write");
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+        .await
+        .expect("BOM-prefixed bytes open as text");
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "\u{89}PNG\n\x1a\ncaf\u{e9}\0\x1b[0m\nend");
+        assert_eq!(buffer.line_ending(), LineEnding::Windows);
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+        assert!(buffer.has_bom());
     });
+    assert!(
+        recorder
+            .calls()
+            .iter()
+            .any(|call| call.door == "open_sync" && call.path == path && call.bytes == prefixed),
+        "the open read through open_sync"
+    );
+
+    // Reload: other BOM-prefixed bytes on disk come in through `load_bytes`, undetected.
+    let reloaded = "second\n\0\x1b\u{89}PNG\u{e9}";
+    std::fs::write(&path, [BOM, reloaded.as_bytes()].concat()).expect("rewrite");
+    let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+    run_until(cx, |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == reloaded)
+    });
+    drop(reload);
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.encoding(), encoding_rs::UTF_8);
+        assert!(buffer.has_bom());
+    });
+    assert!(
+        recorder
+            .calls()
+            .iter()
+            .any(|call| call.door == "load_bytes" && call.path == path),
+        "the reload read through load_bytes"
+    );
+}
+
+/// Plan, "Conversions dirty": dirty is structural, so replacing one non-break character with
+/// itself dirties a clean buffer; undo cleans it and redo dirties it again; `forget_transaction`
+/// takes it out of undo.
+#[gpui::test]
+fn noop_replace_dirties_undo_cleans(cx: &mut TestAppContext) {
+    crate::tests::real_app_state(cx);
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        assert!(!buffer.is_dirty());
+        let marker = mark(buffer, cx).expect("the no-op replace is a transaction");
+        assert_eq!(buffer.text(), "abc\n");
+        assert!(buffer.is_dirty(), "the marker dirties");
+        assert_eq!(buffer.undo(cx), Some(marker));
+        assert!(!buffer.is_dirty(), "undo cleans");
+        assert_eq!(buffer.redo(cx), Some(marker));
+        assert!(buffer.is_dirty(), "redo dirties");
+        assert!(buffer.forget_transaction(marker).is_some());
+        assert_eq!(buffer.undo(cx), None, "the marker left undo");
+        assert!(buffer.is_dirty(), "a forgotten marker stays applied");
+    });
+
+    // Forgetting the marker does not empty undo, and what stays there is damaged: the marker
+    // replaced the character an earlier edit typed, so undoing that edit hides a fragment that is
+    // already hidden and the text does not change. ENC-MENU-1's "empty undo" needs more than
+    // `forget_transaction`: every earlier transaction must go too.
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "z")], None, cx);
+        buffer.finalize_last_transaction();
+        let marker = mark(buffer, cx).expect("marker");
+        buffer.forget_transaction(marker);
+        assert!(
+            buffer.undo(cx).is_some(),
+            "the earlier edit is still in undo"
+        );
+        assert_eq!(
+            buffer.text(),
+            "zabc\n",
+            "but undoing it no longer removes its text"
+        );
+        assert!(buffer.is_dirty());
+        assert_eq!(buffer.undo(cx), None);
+    });
+
+    // Away from the marker, forgetting it leaves an earlier edit undoable as usual; the buffer stays
+    // dirty because the forgotten marker remains applied.
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(3..3, "z")], None, cx);
+        buffer.finalize_last_transaction();
+        let marker = mark(buffer, cx).expect("marker");
+        buffer.forget_transaction(marker);
+        assert!(buffer.undo(cx).is_some());
+        assert_eq!(buffer.text(), "abc\n");
+        assert!(buffer.is_dirty());
+        assert_eq!(buffer.undo(cx), None);
+    });
+}
+
+/// The conversion marker: the first character replaced with itself, in its own transaction.
+fn mark(buffer: &mut Buffer, cx: &mut gpui::Context<Buffer>) -> Option<text::TransactionId> {
+    buffer.finalize_last_transaction();
+    buffer.start_transaction();
+    let first = buffer.text()[..1].to_string();
+    buffer.edit([(0..1, first)], None, cx);
+    let id = buffer.end_transaction(cx);
+    buffer.finalize_last_transaction();
+    id
+}
+
+/// What Tessera's new-path callback saw when Zed called it.
+#[derive(Debug, Default)]
+struct Asked {
+    suggested_name: Option<String>,
+    /// Reading the pane Zed is saving from inside the callback panics (a double lease).
+    pane_read_panicked: bool,
+    /// The active item, read once Zed's pane update has returned.
+    deferred_active_item: Option<gpui::EntityId>,
+}
+
+/// Plan, "Save identity": with `use_system_path_prompts` off, Save As on an untitled buffer calls
+/// a new-path callback Tessera installs (`workspace.rs:3439`), and `pane.rs:2478` has activated
+/// the item being saved, so the callback can claim the chosen path for that item.
+///
+/// The callback runs inside Zed's `pane.update_in`, so it cannot read that pane (the active pane)
+/// synchronously: it learns the item by reading the active item after the update returns, as a
+/// deferred step. A path through a symlinked folder reaches `Fs::save` and the buffer's file as the
+/// symlinked path, not its target: a claim must be keyed by the path the callback returned.
+#[gpui::test]
+async fn path_prompts_reach_tessera(cx: &mut TestAppContext) {
+    let (app_state, _) = recorded_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    std::fs::create_dir(dir.join("real")).expect("folder");
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).expect("symlink");
+    let chosen = dir.join("link").join("saved.txt");
+
+    let (window, _) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let workspace = workspace_of(window, cx);
+    // A second untitled tab, made active; the first is the one saved.
+    window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                Editor::new_file(workspace, &workspace::NewFile, window, cx)
+            });
+        })
+        .expect("window");
     cx.run_until_parked();
-    let display = editor.update(cx, |editor, cx| editor.display_text(cx));
-    assert_eq!(display, "abLF\ncd");
-    assert_eq!(text(&editor, cx), "ab\ncd");
-    editor.update_in(cx, |editor, window, cx| {
-        editor.move_right(&MoveRight, window, cx)
+    let (first, second) = workspace.read_with(cx, |workspace, cx| {
+        let items: Vec<_> = workspace.items(cx).map(|item| item.boxed_clone()).collect();
+        assert_eq!(items.len(), 2);
+        (items[0].boxed_clone(), items[1].boxed_clone())
     });
-    assert_eq!(caret(&editor, cx), 3, "Right goes to the next line");
-    editor.update_in(cx, |editor, window, cx| {
-        editor.move_left(&MoveLeft, window, cx)
+    let first_editor = cx.update(|cx| first.act_as::<Editor>(cx)).expect("editor");
+    workspace.read_with(cx, |workspace, cx| {
+        let active = workspace.active_item(cx).expect("active");
+        assert_eq!(
+            active.item_id(),
+            second.item_id(),
+            "the second tab is active"
+        );
     });
-    assert_eq!(caret(&editor, cx), 2, "Left comes back to the line's end");
+    window
+        .update(cx, |_, window, cx| {
+            first_editor.update(cx, |editor, cx| editor.insert("saved text", window, cx));
+        })
+        .expect("window");
+
+    let asked = Arc::new(Mutex::new(None::<Asked>));
+    workspace.update(cx, |workspace, _| {
+        let asked = asked.clone();
+        let chosen = chosen.clone();
+        workspace.set_prompt_for_new_path(Box::new(
+            move |workspace, _lister, suggested_name, window, cx| {
+                let pane = workspace.active_pane().clone();
+                let pane_read_panicked =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        pane.read(cx).active_item().map(|item| item.item_id())
+                    }))
+                    .is_err();
+                *asked.lock().expect("asked") = Some(Asked {
+                    suggested_name,
+                    pane_read_panicked,
+                    deferred_active_item: None,
+                });
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let asked = asked.clone();
+                let chosen = chosen.clone();
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let active = workspace
+                        .read_with(cx, |workspace, cx| {
+                            workspace.active_item(cx).map(|item| item.item_id())
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(asked) = asked.lock().expect("asked").as_mut() {
+                        asked.deferred_active_item = active;
+                    }
+                    tx.send(Some(vec![chosen])).ok();
+                })
+                .detach();
+                rx
+            },
+        ));
+    });
+
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let save = window
+        .update(cx, |_, window, cx| {
+            let item = first.boxed_clone();
+            window.spawn(cx, async move |cx| {
+                Pane::save_item(project, pane, item.as_ref(), SaveIntent::SaveAs, cx).await
+            })
+        })
+        .expect("window");
+    run_until(cx, |_| chosen.exists());
+    let saved = save.await.expect("Save As");
+    assert!(saved);
+
+    let asked = asked
+        .lock()
+        .expect("asked")
+        .take()
+        .expect("the callback ran");
+    assert!(
+        asked.pane_read_panicked,
+        "the pane is leased during the call"
+    );
+    // Tessera names the untitled tab "new 1" (`documents::init`), which Zed suggests first, as
+    // Notepad++'s Save As does with its tab name.
+    assert_eq!(asked.suggested_name.as_deref(), Some("new 1"));
+    assert_eq!(asked.deferred_active_item, Some(first.item_id()));
+
+    let buffer = singleton(&first_editor, cx);
+    let file_path = buffer.read_with(cx, |buffer, cx| {
+        buffer
+            .file()
+            .and_then(|file| file.as_local())
+            .expect("a local file")
+            .abs_path(cx)
+    });
+    // Save As saves twice: `save_as`, then a formatting `save` (`pane.rs:2520`), both with the path
+    // the callback returned. Saves no longer pass `Fs` (ADR 0018); this raw app state has no
+    // Tessera writer, so upstream's `write_file` writes them.
+    assert_eq!(
+        file_path, chosen,
+        "the buffer's file keeps the symlinked path"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("real").join("saved.txt")).expect("on disk"),
+        b"saved text"
+    );
+}
+
+/// Plan, "\"new N\"": `MultiBuffer::set_title` names an untitled editor's tab.
+///
+/// REFUTES plan ("`MultiBuffer::set_title` (`multi_buffer.rs:2257`) outranks the file name
+/// (`2199`) and cannot be cleared, so Tessera re-sets it on `FileHandleChanged`"): the title
+/// outranks the file name only in `MultiBuffer::title`. The tab text (`Editor::tab_content_text`,
+/// `editor/src/items.rs:732`) asks `path_for_buffer` first, so after Save As the tab shows the
+/// file name on its own while `title()` and `suggested_filename` still say "new 1". Fallback: the
+/// tab needs no re-set, but Tessera must still re-set the title to the file name on
+/// `FileHandleChanged`, or every reader of `title()` (a later Save As's suggested name among them)
+/// keeps "new 1".
+///
+/// Since ticket 6 Tessera does that re-set (`documents::init`), and this probe, which runs with it,
+/// checks that all three name the file after Save As.
+#[gpui::test]
+async fn set_title_names_the_tab(cx: &mut TestAppContext) {
+    let (app_state, _) = recorded_app_state(cx);
+    let (_folder, dir) = canonical_folder();
+    let chosen = dir.join("named.txt");
+    let (window, editors) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+    let editor = editors[0].clone();
+    let workspace = workspace_of(window, cx);
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.insert("body", window, cx);
+                editor
+                    .buffer()
+                    .update(cx, |buffer, cx| buffer.set_title("new 1".into(), cx));
+            });
+        })
+        .expect("window");
+    let names = |cx: &mut TestAppContext| {
+        editor.read_with(cx, |editor, cx| {
+            (
+                editor.tab_content_text(0, cx).to_string(),
+                editor.buffer().read(cx).title(cx).to_string(),
+                editor.suggested_filename(cx).to_string(),
+            )
+        })
+    };
+    assert_eq!(
+        names(cx),
+        ("new 1".into(), "new 1".into(), "new 1".into()),
+        "the title names an untitled tab"
+    );
+
+    workspace.update(cx, |workspace, _| {
+        let chosen = chosen.clone();
+        workspace.set_prompt_for_new_path(Box::new(move |_, _, _, _, _| {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            tx.send(Some(vec![chosen.clone()])).ok();
+            rx
+        }));
+    });
+    let save = window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.save_active_item(SaveIntent::SaveAs, window, cx)
+            })
+        })
+        .expect("window");
+    run_until(cx, |_| chosen.exists());
+    save.await.expect("Save As");
+    // Tessera's re-set on `FileHandleChanged` (`documents::init`) names the title too.
+    assert_eq!(
+        names(cx),
+        ("named.txt".into(), "named.txt".into(), "named.txt".into()),
+        "after Save As the tab, the title and the suggested name are the file's"
+    );
+}
+
+/// Ticket 5 follow-up A: an edit typed while a reload's read is in flight, the buffer clean.
+///
+/// Upstream Zed v1.28.1's `Buffer::reload_impl` diffed the buffer's *current* text against the
+/// bytes and applied it whenever no edit landed during the diff itself, so the typed text was
+/// replaced and the buffer read clean. Tessera's vendored `language` (ADR 0016) adopts the file
+/// only if nothing was typed since the reload began: the typed text stays, unsaved, on plain
+/// `RealFs` and on `TesseraFs` alike.
+#[gpui::test]
+async fn reload_in_flight_keeps_typed_edit(cx: &mut TestAppContext) {
+    let (recorded, _) = recorded_app_state(cx);
+    let tessera = crate::tests::real_app_state(cx);
+    let (window, _) = window_with_editors(Vec::new(), 1, recorded, cx).await;
+    let raw_project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    cx.update(|cx| crate::open_in_new_window(Vec::new(), tessera, cx))
+        .await
+        .expect("window");
+    let tessera_window = cx
+        .update(|cx| cx.windows()[1].downcast::<MultiWorkspace>())
+        .expect("a second window");
+    let tessera_project =
+        workspace_of(tessera_window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+
+    for (name, project) in [("RealFs", raw_project), ("TesseraFs", tessera_project)] {
+        let (_folder, dir) = canonical_folder();
+        let path = dir.join("doc.txt");
+        std::fs::write(&path, "disk one\n").expect("write");
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+            .await
+            .expect("opened");
+        std::fs::write(&path, "disk two\n").expect("rewrite");
+        // The reload starts (as `ReloadNeeded` starts it), and a key is typed before its read
+        // returns.
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "typed ")], None, cx));
+        let abandoned = reload.await;
+        cx.run_until_parked();
+        assert!(abandoned.is_err(), "{name}: the reload is abandoned");
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(
+                buffer.text(),
+                "typed disk one\n",
+                "{name}: the typed text stays"
+            );
+            assert!(buffer.is_dirty(), "{name}: unsaved");
+        });
+    }
+}
+
+/// Ticket 8: ENC-MENU-1's "empty undo" (`SCI_EMPTYUNDOBUFFER`) without a Zed patch. Forgetting
+/// every transaction on the undo and redo stacks empties both and leaves the text and the dirty
+/// state as they are; the probe in `noop_replace_dirties_undo_cleans` showed that forgetting only
+/// the marker is not enough.
+#[gpui::test]
+fn forgetting_every_transaction_empties_undo(cx: &mut TestAppContext) {
+    crate::tests::real_app_state(cx);
+    let buffer = cx.new(|cx| Buffer::local("abc\n", cx));
+    buffer.update(cx, |buffer, cx| {
+        for (at, text) in [(0, "x"), (2, "y"), (5, "z")] {
+            buffer.edit([(at..at, text)], None, cx);
+            buffer.finalize_last_transaction();
+        }
+        buffer.undo(cx);
+        assert!(buffer.peek_redo_stack().is_some());
+        let marker = mark(buffer, cx).expect("marker");
+        assert!(
+            buffer
+                .peek_undo_stack()
+                .is_some_and(|entry| entry.transaction_id() == marker)
+        );
+        while let Some(id) = buffer
+            .peek_undo_stack()
+            .or_else(|| buffer.peek_redo_stack())
+            .map(|entry| entry.transaction_id())
+        {
+            buffer.forget_transaction(id);
+        }
+        assert_eq!(buffer.undo(cx), None, "undo is empty");
+        assert_eq!(buffer.redo(cx), None, "redo is empty");
+        assert_eq!(buffer.text(), "xaybc\n");
+        assert!(buffer.is_dirty(), "the forgotten marker stays applied");
+    });
+}
+
+/// A new window's project on `app_state`'s file system, with `folder` as a folder worktree.
+async fn project_on(
+    folder: &Path,
+    app_state: Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> Entity<project::Project> {
+    let before = cx.update(|cx| cx.windows());
+    cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+        .await
+        .expect("window");
+    let window = cx
+        .update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find(|window| !before.contains(window))?
+                .downcast::<MultiWorkspace>()
+        })
+        .expect("a new workspace window");
+    let project =
+        workspace_of(window, cx).read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(folder, true, cx)
+        })
+        .await
+        .expect("a folder worktree");
+    cx.run_until_parked();
+    project
+}
+
+/// What a save leaves: the file Zed gave the buffer and the buffer's own state, with absolute
+/// paths made relative to `root`.
+fn after_save(buffer: &Entity<Buffer>, root: &Path, cx: &mut TestAppContext) -> String {
+    buffer.read_with(cx, |buffer, cx| {
+        let file = buffer.file().expect("a file");
+        let local = file.as_local().expect("a local file");
+        let abs = local.abs_path(cx);
+        let disk = match file.disk_state() {
+            language::DiskState::Present { size, .. } => format!("present {size}"),
+            other => format!("{other:?}"),
+        };
+        format!(
+            "{} rel {:?} disk {disk} entry {} private {} local {} dirty {} conflict {} saved {}",
+            abs.strip_prefix(root).unwrap_or(&abs).display(),
+            file.path().as_unix_str(),
+            project::File::from_dyn(Some(file))
+                .and_then(|file| file.project_entry_id())
+                .is_some(),
+            file.is_private(),
+            file.is_local(),
+            buffer.is_dirty(),
+            buffer.has_conflict(),
+            *buffer.saved_version() == buffer.version(),
+        )
+    })
+}
+
+/// ADR 0018: Tessera's writer ends a save as `Worktree::write_file` does (`worktree.rs:1885-1917`).
+/// The same edits are saved once through the writer on `TesseraFs` and once through upstream on a
+/// plain `RealFs`, in a folder worktree, for a path the worktree excludes (`.DS_Store`, which
+/// `refresh_entry` leaves without an entry), in a single-file worktree, as a Save As, and as a Save
+/// As into folders that do not exist yet; the file each gives the buffer, the buffer's state and
+/// the bytes match.
+#[gpui::test]
+async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
+    use project::buffer_store::BufferWriter;
+    let real = crate::tests::real_app_state(cx);
+    let raw_fs: Arc<dyn Fs> =
+        cx.update(|cx| fs::RealFs::new(None, cx.background_executor().clone()));
+    let raw = Arc::new(AppState {
+        fs: raw_fs,
+        languages: real.languages.clone(),
+        client: real.client.clone(),
+        user_store: real.user_store.clone(),
+        workspace_store: real.workspace_store.clone(),
+        build_window_options: real.build_window_options,
+        node_runtime: real.node_runtime.clone(),
+        session: real.session.clone(),
+    });
+    let (_hooked_folder, hooked_root) = canonical_folder();
+    let (_raw_folder, raw_root) = canonical_folder();
+    for root in [&hooked_root, &raw_root] {
+        std::fs::create_dir(root.join("tree")).expect("folder");
+        std::fs::write(root.join("tree/a.txt"), "a\n").expect("write");
+        std::fs::write(root.join("tree/.DS_Store"), "d\n").expect("write");
+        std::fs::write(root.join("single.txt"), "s\n").expect("write");
+    }
+    let hooked = project_on(&hooked_root.join("tree"), real, cx).await;
+    let raw_project = project_on(&raw_root.join("tree"), raw, cx).await;
+    let save = async |project: &Entity<project::Project>,
+                      root: &Path,
+                      name: &str,
+                      save_as: Option<&str>,
+                      hook: bool,
+                      cx: &mut TestAppContext| {
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(root.join(name), cx)
+            })
+            .await
+            .expect("opened");
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        let writer = (!hook).then(|| cx.update(|cx| cx.remove_global::<BufferWriter>()));
+        let saved = match save_as {
+            None => {
+                project
+                    .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+                    .await
+            }
+            Some(target) => {
+                let worktree_id = buffer
+                    .read_with(cx, |buffer, cx| {
+                        buffer.file().map(|file| file.worktree_id(cx))
+                    })
+                    .expect("a worktree");
+                let path = util::rel_path::RelPath::from_unix_str(target)
+                    .expect("relative")
+                    .into();
+                project
+                    .update(cx, |project, cx| {
+                        project.save_buffer_as(
+                            buffer.clone(),
+                            project::ProjectPath { worktree_id, path },
+                            cx,
+                        )
+                    })
+                    .await
+            }
+        };
+        if let Some(writer) = writer {
+            cx.update(|cx| cx.set_global(writer));
+        }
+        saved.expect("saved");
+        cx.run_until_parked();
+        let written = save_as.map_or_else(
+            || root.join(name),
+            |target| root.join(name).parent().expect("a folder").join(target),
+        );
+        (
+            after_save(&buffer, root, cx),
+            std::fs::read(written).expect("read back"),
+        )
+    };
+    for (name, save_as) in [
+        ("tree/a.txt", None),
+        ("tree/.DS_Store", None),
+        ("single.txt", None),
+        ("tree/a.txt", Some("b.txt")),
+        // A Save As into a folder that does not exist yet: upstream creates it (`fs.rs:1027`).
+        ("tree/b.txt", Some("new/deeper/c.txt")),
+    ] {
+        let ours = save(&hooked, &hooked_root, name, save_as, true, cx).await;
+        let upstream = save(&raw_project, &raw_root, name, save_as, false, cx).await;
+        assert_eq!(ours, upstream, "{name} saved as {save_as:?}");
+    }
+    let excluded = save(&hooked, &hooked_root, "tree/.DS_Store", None, true, cx).await;
+    assert!(
+        excluded.0.contains("entry false"),
+        "the excluded path has no entry: {}",
+        excluded.0
+    );
 }

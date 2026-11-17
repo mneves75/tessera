@@ -29,10 +29,21 @@ pub struct NodeIdentity {
 
 impl NodeIdentity {
     fn of(info: &libc::stat) -> NodeIdentity {
-        // `dev_t` is a signed 32-bit number on macOS; its bits are the identity.
+        NodeIdentity::from_raw(info.st_dev as u64, info.st_ino)
+    }
+
+    /// As `std::fs::Metadata` reports it.
+    pub(crate) fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
+        use std::os::unix::fs::MetadataExt as _;
+        NodeIdentity::from_raw(found.dev(), found.ino())
+    }
+
+    /// Every device number goes through here. `dev_t` is a signed 32-bit number on macOS: its low
+    /// 32 bits are the identity, whether the caller widened it with its sign or without.
+    pub(crate) fn from_raw(dev: u64, ino: u64) -> NodeIdentity {
         NodeIdentity {
-            dev: u64::from(info.st_dev as u32),
-            ino: info.st_ino,
+            dev: u64::from(dev as u32),
+            ino,
         }
     }
 }
@@ -140,8 +151,12 @@ impl FileBinding {
 pub enum SaveError {
     #[error("“{}” could not be read: {reason}", path.display())]
     NotReadable { path: PathBuf, reason: String },
-    /// The file exists and its permissions refuse a write.
-    #[error("“{}” cannot be saved: the file is read-only.", path.display())]
+    /// The file exists and its permissions refuse a write. Notepad++'s words
+    /// (`ReadOnlyFileCannotBeSaved`, `english.xml:1639-1641`).
+    #[error(
+        "“{}”\nThe file is read-only and cannot be saved.\nPlease remove read-only then save your file.",
+        path.display()
+    )]
     NotWritable { path: PathBuf },
     /// The volume's free space is below the bytes to write (ENC-SAVE-1).
     #[error("“{}” cannot be saved: {needed} bytes are needed and {available} are free.", path.display())]
@@ -608,14 +623,145 @@ struct OpenedFolder {
 /// the open (ELOOP) instead of being followed. `following` is false for a kept deletion: the name
 /// is then taken as written, so an entry planted there is a change, never a link to follow. A name
 /// that resolves to nothing is taken as written too.
-fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<OpenedFolder, c_int> {
-    let resolved = if following { real(path).ok() } else { None };
-    let (folder_path, name) = match resolved {
+/// The file a save to `path` writes, as the writer resolves it: the path's real target when it
+/// leads somewhere (a link followed), otherwise its real folder plus its name. Two spellings name
+/// the same file exactly when they resolve alike. `None` when the folder cannot be resolved.
+pub fn resolved(path: &Path) -> Option<PathBuf> {
+    let (folder, name) = resolve(path, true).ok()?;
+    Some(folder.join(name))
+}
+
+/// Which file a path names, for telling whether two paths are one file: the file's device and
+/// inode while it exists, and the place a save to it writes ([`resolved`]), case-folded on a
+/// volume that ignores case. Every save swaps a new inode in (`write_atomically`), and so do other
+/// editors, so a kept id is its file by inode only while that inode exists, and by place.
+#[derive(Debug, Clone)]
+pub struct FileId {
+    node: Option<NodeIdentity>,
+    place: PathBuf,
+    location: PathBuf,
+    folder: bool,
+}
+
+impl FileId {
+    /// `None` when even the nearest existing ancestor cannot be resolved.
+    pub fn of(path: &Path) -> Option<Self> {
+        let place = identity_path(path)?;
+        let metadata = std::fs::metadata(&place).ok();
+        Some(Self {
+            node: metadata.as_ref().map(NodeIdentity::of_metadata),
+            folder: metadata.is_some_and(|found| found.is_dir()),
+            place: folded(place.clone()),
+            location: place,
+        })
+    }
+
+    /// The file a bound read of `path` read: its inode from the read itself, so a rename after
+    /// the read cannot make this name another file, and the place `path` resolves to now (its
+    /// spelling when it no longer resolves). Without a file read, what `path` names now.
+    pub fn bound(path: &Path, binding: &FileBinding) -> Option<Self> {
+        let FileBinding::File { file, .. } = binding else {
+            return Self::of(path);
+        };
+        let place = identity_path(path).unwrap_or_else(|| path.to_path_buf());
+        Some(Self {
+            node: Some(*file),
+            folder: false,
+            place: folded(place.clone()),
+            location: place,
+        })
+    }
+
+    /// One file: the same inode (a hard link, another spelling), or the same place (a name
+    /// whose file is gone, spelled in another case where the volume ignores case).
+    pub fn is(&self, other: &Self) -> bool {
+        self.node.is_some() && self.node == other.node || self.place == other.place
+    }
+
+    /// Whether `other` lies inside this folder: one of the folders it is in is this one.
+    pub fn holds(&self, other: &Self) -> bool {
+        let Some(node) = self.node.filter(|_| self.folder) else {
+            return false;
+        };
+        other.location.ancestors().skip(1).any(|folder| {
+            std::fs::metadata(folder).is_ok_and(|found| NodeIdentity::of_metadata(&found) == node)
+        })
+    }
+}
+
+/// Resolve existing ancestors, including links, even after a document's parent was deleted.
+/// This is for identity and raw-write confinement, never a replacement for the save binding.
+pub fn identity_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    // Resolve components in order: lexical `..` before resolving a link could escape a root.
+    let mut place = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                place.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                place.push(other.as_os_str());
+                match std::fs::canonicalize(&place) {
+                    Ok(real) => place = real,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        // A dangling link is not an absent name: its destination is unknown.
+                        if std::fs::symlink_metadata(&place).is_ok() {
+                            return None;
+                        }
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    Some(place)
+}
+
+/// Normalize Unicode to NFC, and fold case only on a volume that ignores it. Probe the
+/// closest existing ancestor so deleting a parent cannot change the comparison rule.
+fn folded(place: PathBuf) -> PathBuf {
+    use unicode_normalization::UnicodeNormalization as _;
+    let ignores_case = place
+        .ancestors()
+        .find_map(|folder| {
+            let folder = sys::c_path(folder).ok()?;
+            // SAFETY: `folder` is NUL-terminated; pathconf only queries its volume.
+            let sensitive = unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+            (sensitive >= 0).then_some(sensitive == 0)
+        })
+        .unwrap_or(false);
+    let Some(text) = place.to_str() else {
+        return place;
+    };
+    let normalized: String = text.nfc().collect();
+    if ignores_case {
+        PathBuf::from(
+            unicase::UniCase::new(normalized)
+                .to_folded_case()
+                .nfc()
+                .collect::<String>(),
+        )
+    } else {
+        PathBuf::from(normalized)
+    }
+}
+
+/// The real folder and final name a save to `path` goes to; links are followed only when asked.
+fn resolve(path: &Path, following: bool) -> Result<(PathBuf, OsString), c_int> {
+    let target = if following { real(path).ok() } else { None };
+    match target {
         Some(target) => {
             let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
                 return Err(libc::EINVAL);
             };
-            (folder.to_path_buf(), name.to_os_string())
+            Ok((folder.to_path_buf(), name.to_os_string()))
         }
         None => {
             let Some(name) = path.file_name() else {
@@ -625,9 +771,13 @@ fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<Op
                 Some(parent) if !parent.as_os_str().is_empty() => parent,
                 _ => Path::new("."),
             };
-            (real(parent)?, name.to_os_string())
+            Ok((real(parent)?, name.to_os_string()))
         }
-    };
+    }
+}
+
+fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<OpenedFolder, c_int> {
+    let (folder_path, name) = resolve(path, following)?;
     seams.at(Step::FolderResolved)?;
     let fd = Fd::open(
         &sys::c_path(&folder_path)?,

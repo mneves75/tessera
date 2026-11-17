@@ -31,6 +31,9 @@ struct Recorder {
     steps: Vec<Step>,
     /// Why the current recording cannot be played back, when it cannot.
     refused: Option<&'static str>,
+    /// Playbacks started and not yet ended, so tests wait for the end instead of a fixed time.
+    #[cfg(test)]
+    playing: usize,
 }
 
 /// Marks the current recording as one playback refuses, saying why.
@@ -504,7 +507,7 @@ fn command_step(id: CommandId) -> Result<crate::playback::Step, String> {
                 Play::Workspace(action)
             }
         }
-        name if !crate::menus::zed_performs(name) && crate::menus::performs_own(name) => {
+        name if !crate::menus::zed_performs(name) && crate::menus::performs_own(id) => {
             Play::Command(Box::new(move |workspace, window, cx| {
                 crate::menus::perform_own(workspace, id, window, cx)
             }))
@@ -598,11 +601,19 @@ fn play(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
             );
             cx.background_executor().spawn(answer).detach();
         }
-        Ok(steps) => cx
-            .spawn_in(window, async move |workspace, cx| {
-                crate::playback::play(steps, workspace, cx).await
+        Ok(steps) => {
+            #[cfg(test)]
+            {
+                cx.default_global::<Recorder>().playing += 1;
+            }
+            cx.spawn_in(window, async move |workspace, cx| {
+                let played = crate::playback::play(steps, workspace, cx).await;
+                #[cfg(test)]
+                cx.update(|_, cx| cx.default_global::<Recorder>().playing -= 1)?;
+                played
             })
-            .detach_and_log_err(cx),
+            .detach_and_log_err(cx)
+        }
     }
 }
 
@@ -1211,6 +1222,19 @@ mod tests {
         cx.update(|_, cx| super::set_macro(steps, cx));
         perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
         for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // A playback waiting on the disk (a save, a reload) ends later under load; one stopped
+        // at a prompt waits for the test's answer.
+        let started = std::time::Instant::now();
+        while cx.update(|_, cx| cx.global::<super::Recorder>().playing) > 0
+            && !cx.has_pending_prompt()
+        {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "playback did not end"
+            );
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -2656,7 +2680,7 @@ mod tests {
             );
             if reason.contains("does not perform it yet") {
                 assert!(!crate::menus::zed_performs(id.name));
-                assert!(!crate::menus::performs_own(id.name));
+                assert!(!crate::menus::performs_own(*id));
                 unperformed += 1;
             } else {
                 detached.push(id.name);
@@ -2675,7 +2699,7 @@ mod tests {
                 "IDM_SEARCH_FINDPREV",
             ]
         );
-        assert_eq!(unperformed, 55, "commands Tessera does not perform yet");
+        assert_eq!(unperformed, 54, "commands Tessera does not perform yet");
         for name in super::IMMEDIATE {
             assert!(crate::menus::zed_performs(name), "{name}");
             assert!(

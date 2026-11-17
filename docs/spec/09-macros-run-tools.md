@@ -4,7 +4,7 @@ Sources at tag `v8.9.9`, paths under `PowerEditor/src/`. Every rule is unverifie
 exists ([14-conformance.md](14-conformance.md)). Storage is
 [02-formats/shortcuts.md](02-formats/shortcuts.md) (SHORT-MACRO-1, SHORT-RUN-1, SHORT-TRUST-1);
 command dispatch is [06-commands.md](06-commands.md). Child processes and the Keychain key are
-[ADR 0018](../adr/0018-run-processes-and-keychain-key.md).
+[ADR 0019](../adr/0019-run-processes-and-keychain-key.md).
 
 ## Macro steps (MACRO-STEP-1)
 
@@ -381,7 +381,7 @@ the macro to the Macro menu with id `ID_MACRO + n`, rebuilds the accelerators an
    in the browser, a document in its application, a program runs. A return value ≤ 32 shows an
    error with the command and arguments (244-257).
 
-Tessera (ADR 0018):
+Tessera (ADR 0019):
 
 - Steps 1 and 3 as above. Step 2 expands `%NAME%` from Tessera's environment, so a Windows command
   that uses `%USERPROFILE%` fails visibly rather than silently.

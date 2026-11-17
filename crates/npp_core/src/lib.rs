@@ -2,7 +2,9 @@
 
 pub mod about;
 pub mod char_class;
+pub mod codepage;
 pub mod column_editor;
+pub mod doc;
 pub mod hash;
 pub mod keys;
 pub mod macros;

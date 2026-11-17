@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Runs the repository's checks and records each result in a JSON file.
 #
-#   ./init.sh               format, lints, tests, release build, menu and shortcut tables, sign args,
-#                           diff check
+#   ./init.sh               format, lints, tests, release build, menu and shortcut tables,
+#                           vendored Zed, sign args, diff check
 #   ./init.sh --app         also ./build.sh (assembles Tessera.app under the build root; no install)
 #   ./init.sh --archive     also the archived Swift build's own checks (archive/swift/init.sh)
 #   ./init.sh --json PATH   writes the results to PATH instead of the default
@@ -91,6 +91,8 @@ check test           "${cargo[@]}" test --workspace
 check release-build  "${cargo[@]}" build --release -p tessera
 check menu-table     generated_table gen_menu.py "menu table matches Notepad_plus.rc v8.9.9"
 check shortcut-table generated_table gen_shortcuts.py "shortcut and macro tables match Parameters.cpp, NppCommands.cpp, shortcut.cpp and Editor.cxx v8.9.9"
+check vendor-zed     python3 -I tools/vendor_zed.py --check
+check vendor-zed-test python3 -I tools/vendor_zed_test.py
 check sign-args      ./build.sh --print-sign-args
 check scripts        python3 -I tests/scripts_test.py
 check diff-check     git diff --check

@@ -1,6 +1,6 @@
-# ADR 0018 — Run commands as child processes, and the `shortcuts.xml` key in the Keychain
+# ADR 0019 — Run commands as child processes, and the `shortcuts.xml` key in the Keychain
 
-Status: proposed, 2026-11-16 (M5 plan, Decisions › Run and Trust). Numbered 0018 because 0014–0017
+Status: proposed, 2026-11-16 (M5 plan, Decisions › Run and Trust). Numbered 0019 because 0014–0018
 are taken or reserved on other branches.
 
 ## Context

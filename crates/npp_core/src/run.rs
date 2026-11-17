@@ -350,7 +350,7 @@ pub fn split_args(arguments: &str) -> Vec<String> {
 }
 
 /// How Tessera carries out a Run command where Notepad++ calls `ShellExecute(…, "open", …)`
-/// (`RunDlg.cpp:238`; ADR 0018).
+/// (`RunDlg.cpp:238`; ADR 0019).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
     /// A URL or an existing document, opened and never executed; the arguments are not passed.
@@ -362,7 +362,7 @@ pub enum Launch {
 }
 
 /// Classifies the expanded program ([`expand_command`]); `document` tells whether a path is an
-/// existing document, not a program (ADR 0018: "an existing document path is opened").
+/// existing document, not a program (ADR 0019: "an existing document path is opened").
 pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
     let target = program.to_string();
     // A scheme of two or more characters, so a drive letter (`C:\x.exe`) is not a URL.

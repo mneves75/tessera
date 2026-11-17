@@ -37,9 +37,9 @@ Tessera keeps both behaviors: record what Scintilla records, play what `isMacroa
 
 | Stream | Source in Tessera | Proven by |
 |---|---|---|
-| Menu commands | The `NppCommand` funnel (`crates/tessera/src/menus.rs`, `run`): after the command performs, a recordable id is appended. Covers the menu bar and every Notepad++ shortcut, since both dispatch `NppCommand`. | `funnel_binding_is_found_for_its_menu_item` (seams) |
-| Editor keys | `App::observe_keystrokes` (`Z/gpui/src/app.rs:2705`): a keystroke whose resolved action is a Zed editor action in the table below, while a pane editor holds focus, becomes that action's SCI step. These are the base layer's keys (`keymap-base.json`: arrows, Home/End, Backspace, Delete, Enter, Tab), which dispatch Zed actions without `NppCommand`. | `observer_sees_pane_editor_motion_only` (seams) |
-| Typed text | `EditorEvent::InputHandled` (`Z/editor/src/input.rs:2917`) on a pane editor becomes `SCI_REPLACESEL`, and a lone `\n`/`\r` becomes `SCI_NEWLINE` as Notepad++ does. | `typed_text_arrives_as_input_handled` (seams) |
+| Menu commands | The `NppCommand` funnel (`crates/tessera/src/menus.rs`, `run`): after the command performs, a recordable id is appended. Covers the menu bar and every Notepad++ shortcut, since both dispatch `NppCommand`. | `funnel_binding_is_found_for_its_menu_item` (command_seams) |
+| Editor keys | `App::observe_keystrokes` (`Z/gpui/src/app.rs:2705`): a keystroke whose resolved action is a Zed editor action in the table below, while a pane editor holds focus, becomes that action's SCI step. These are the base layer's keys (`keymap-base.json`: arrows, Home/End, Backspace, Delete, Enter, Tab), which dispatch Zed actions without `NppCommand`. | `observer_sees_pane_editor_motion_only` (command_seams) |
+| Typed text | `EditorEvent::InputHandled` (`Z/editor/src/input.rs:2917`) on a pane editor becomes `SCI_REPLACESEL`, and a lone `\n`/`\r` becomes `SCI_NEWLINE` as Notepad++ does. | `typed_text_arrives_as_input_handled` (command_seams) |
 
 The streams cannot double-record. A key bound to `NppCommand` is recorded by the funnel only, even
 when a Zed action performs it, because the observer ignores `NppCommand`. Typed text has no

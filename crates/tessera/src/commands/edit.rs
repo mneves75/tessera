@@ -2947,8 +2947,8 @@ pub(super) mod tests {
     }
 
     /// The Copy to Clipboard rows (NppCommands.cpp:1511, 1532; buf2Clipboard): every document's
-    /// name or path once, each followed by CRLF; an untitled tab gives its name (Zed's
-    /// "untitled" until M1's "new N").
+    /// name or path once, each followed by CRLF; an untitled tab gives its name, "new N" as
+    /// Notepad++ names it.
     #[gpui::test]
     async fn copy_to_clipboard_copies_names_and_paths(cx: &mut gpui::TestAppContext) {
         let (window, workspace, _) = editor_window(cx).await;
@@ -2962,11 +2962,11 @@ pub(super) mod tests {
         send("IDM_EDIT_COPY_ALL_NAMES", &workspace, cx);
         assert_eq!(
             clipboard(cx).as_deref(),
-            Some("untitled\r\na.txt\r\nb.txt\r\n")
+            Some("new 1\r\na.txt\r\nb.txt\r\n")
         );
         send("IDM_EDIT_COPY_ALL_PATHS", &workspace, cx);
         let paths = format!(
-            "untitled\r\n{}\r\n{}\r\n",
+            "new 1\r\n{}\r\n{}\r\n",
             root.join("a.txt").display(),
             root.join("b.txt").display()
         );

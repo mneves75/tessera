@@ -1,12 +1,17 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
 mod ai_panel;
+#[cfg(test)]
+mod command_seams;
 mod commands;
+mod documents;
 mod fs;
 mod keymap;
 mod menus;
 mod playback;
 mod quit_event;
+#[cfg(test)]
+mod scale;
 #[cfg(test)]
 mod seams;
 
@@ -29,8 +34,9 @@ use workspace::{
 /// Tessera's defaults on top of Zed's. Nothing reaches the network unless the user asks (spec R7;
 /// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
 /// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
-/// because Tessera does not restore Zed's sessions. The status bar always shows the line ending and
-/// the encoding, as Notepad++'s does (spec R4).
+/// because Tessera does not restore Zed's sessions. The status bar's line ending and encoding are
+/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. The path panels are Tessera's
+/// (`documents::register`), so Save As can claim its path for the document it saves.
 const TESSERA_SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
   "auto_update": false,
@@ -47,9 +53,9 @@ const TESSERA_SETTINGS: &str = r#"{
   "ensure_final_newline_on_save": false,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
+  "use_system_path_prompts": false,
   "on_last_window_closed": "quit_app",
-  "auto_install_extensions": {},
-  "status_bar": { "line_endings_button": true, "active_encoding_button": "enabled" }
+  "auto_install_extensions": {}
 }"#;
 
 fn main() -> anyhow::Result<()> {
@@ -103,6 +109,8 @@ fn main() -> anyhow::Result<()> {
             None,
             cx.background_executor().clone(),
         ));
+        documents::init(tessera_fs.documents(), cx);
+        tessera_fs.install(cx);
         cx.set_global(tessera_fs.refused_save());
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
@@ -152,8 +160,6 @@ fn main() -> anyhow::Result<()> {
         add_search_bars(cx);
         go_to_line::init(cx);
         language_selector::init(cx);
-        encoding_selector::init(cx);
-        line_ending_selector::init(cx);
 
         // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
         // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
@@ -194,14 +200,13 @@ fn main() -> anyhow::Result<()> {
                 cx.background_spawn(answer).detach();
             });
             let language = cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
-            let encoding = cx.new(|_| encoding_selector::ActiveBufferEncoding::new(workspace));
-            let line_ending = cx.new(|_| line_ending_selector::LineEndingIndicator::default());
             let cursor_position =
                 cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
             workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(language, window, cx);
-                status_bar.add_right_item(encoding, window, cx);
-                status_bar.add_right_item(line_ending, window, cx);
+            });
+            documents::add_status_item(workspace, window, cx);
+            workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
@@ -370,14 +375,14 @@ fn trust_no_folder(cx: &mut gpui::App) {
 mod tests {
     use std::path::PathBuf;
 
-    use settings::{EncodingDisplayOptions, SettingsContent};
+    use settings::SettingsContent;
 
     use super::TESSERA_SETTINGS;
 
     /// Points Zed's folders at one temporary folder for this test process, before anything reads
     /// them: Zed creates its telemetry log as it starts, and the user's own Zed folders are never
     /// written (spec R1). Every test that starts Zed code calls this first.
-    fn isolate_zed_folders() {
+    pub(crate) fn isolate_zed_folders() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let folder = tempfile::tempdir().expect("temporary folder").keep();
@@ -414,17 +419,11 @@ mod tests {
     }
 
     #[test]
-    fn tessera_settings_keep_the_quit_prompt_and_show_eol_and_encoding() {
+    fn tessera_settings_keep_the_quit_prompt() {
         let content: SettingsContent =
             serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
         let session = content.session.expect("session");
         assert_eq!(session.restore_unsaved_buffers, Some(false));
-        let status_bar = content.status_bar.expect("status_bar");
-        assert_eq!(status_bar.line_endings_button, Some(true));
-        assert_eq!(
-            status_bar.active_encoding_button,
-            Some(EncodingDisplayOptions::Enabled)
-        );
     }
 
     /// Whitespace is hidden until View > Show Symbol > Show Space and Tab, as in Notepad++
@@ -661,6 +660,8 @@ mod tests {
             });
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
+            crate::documents::init(tessera_fs.documents(), cx);
+            tessera_fs.install(cx);
             cx.set_global(tessera_fs.refused_save());
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {
@@ -676,8 +677,13 @@ mod tests {
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
             super::trust_no_folder(cx);
-            cx.observe_new(|workspace: &mut Workspace, _, _| crate::menus::register(workspace))
-                .detach();
+            cx.observe_new(|workspace: &mut Workspace, window, cx| {
+                crate::menus::register(workspace);
+                if let Some(window) = window {
+                    crate::documents::add_status_item(workspace, window, cx);
+                }
+            })
+            .detach();
             crate::commands::init(cx);
             app_state
         })
@@ -805,6 +811,258 @@ mod tests {
         );
         let named = named.expect("a prompt names the refused save");
         assert!(named.contains("b.txt"), "{named}");
+    }
+
+    /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.
+    async fn one_document(
+        name: &str,
+        bytes: &[u8],
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        gpui::Entity<language::Buffer>,
+    ) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().canonicalize().expect("canonical").join(name);
+        std::fs::write(&path, bytes).expect("write");
+        cx.update(|cx| super::open_in_new_window(vec![path.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let mut buffer = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            buffer = window
+                .read_with(cx, |multi, cx| {
+                    let editor = multi
+                        .workspace()
+                        .read(cx)
+                        .active_item_as::<editor::Editor>(cx)?;
+                    editor.read(cx).buffer().read(cx).as_singleton()
+                })
+                .expect("window");
+            if let Some(buffer) = &buffer
+                && cx.update(|cx| {
+                    crate::documents::global(cx)
+                        .is_some_and(|documents| documents.format_of(buffer, cx).is_some())
+                })
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (folder, path, window, buffer.expect("a buffer"))
+    }
+
+    /// The format a view of `buffer` is built from now.
+    fn format_now(
+        documents: &crate::documents::Documents,
+        buffer: &gpui::Entity<language::Buffer>,
+        cx: &mut gpui::TestAppContext,
+    ) -> npp_core::doc::Format {
+        cx.update(|cx| documents.format_of(buffer, cx))
+            .and_then(|(format, _)| format)
+            .expect("a format")
+    }
+
+    /// M3's read (search, ticket 4): the shared registry gives a buffer's format, its exceptions
+    /// included, and whether it is read-only, Edit › Read-Only too.
+    #[gpui::test]
+    async fn the_registry_reads_a_documents_format(cx: &mut gpui::TestAppContext) {
+        use npp_core::doc::{Eol, UniMode};
+        let (_folder, _path, window, buffer) =
+            one_document("mixed.txt", b"a\r\nb\nc\r\n", cx).await;
+        let read = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                crate::documents::global(cx)
+                    .expect("the registry")
+                    .format_of(&buffer, cx)
+                    .expect("a document")
+            })
+        };
+        let (format, read_only) = read(cx);
+        let format = format.expect("a format");
+        assert_eq!(format.mode, UniMode::Utf8NoBom);
+        assert_eq!(format.eol, Some(Eol::Windows));
+        assert_eq!(format.exceptions, vec![(3, Eol::Unix)]);
+        assert!(!read_only);
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert!(read(cx).1, "Edit › Read-Only reads as read-only");
+    }
+
+    /// M3's Replace (search, ticket 5): view edits applied to a CR LF document. Replacing the CR of
+    /// one break with nothing saves a lone LF there and nothing else changes; the document is
+    /// unsaved; one Undo brings back the CR LF and the clean state, and Redo the LF.
+    #[gpui::test]
+    async fn view_edits_save_byte_exact_and_undo_as_one(cx: &mut gpui::TestAppContext) {
+        let original: &[u8] = b"a\r\nb\r\nc\r\n";
+        let (_folder, path, window, buffer) = one_document("crlf.txt", original, cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
+        // The view "a\r\nb\r\nc\r\n" with view range 4..5 (the second CR) replaced by "", as
+        // M3's `View::apply` gives it: no LF text changes and the second break is an exception.
+        let applied = npp_core::doc::Applied {
+            edits: Vec::new(),
+            exceptions: vec![(3, npp_core::doc::Eol::Unix)],
+        };
+        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
+            .expect("applied");
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "the replacement is unsaved"
+        );
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let save = |cx: &mut gpui::TestAppContext| {
+            let task = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+            for _ in 0..400 {
+                cx.run_until_parked();
+                if !buffer.read_with(cx, |b, _| b.is_dirty()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            drop(task);
+        };
+        save(cx);
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r\nb\nc\r\n");
+
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "undo is unsaved against the save"
+        );
+        save(cx);
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+        buffer.update(cx, |buffer, cx| buffer.redo(cx));
+        cx.run_until_parked();
+        save(cx);
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r\nb\nc\r\n");
+    }
+
+    /// After Edit › EOL Conversion › Unix, a view edit that writes a CR LF keeps it: the
+    /// conversion overrides only the endings placed before it.
+    #[gpui::test]
+    async fn view_edits_keep_their_endings_after_an_eol_conversion(cx: &mut gpui::TestAppContext) {
+        use npp_core::doc::{Applied, Eol};
+        let (_folder, path, window, buffer) = one_document("crlf.txt", b"a\r\nb\r\n", cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Unix, cx));
+        cx.run_until_parked();
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
+        // The view "a\nb\n" with "a" replaced by "x\r\ny".
+        let applied = Applied {
+            edits: vec![(0..1, "x\ny".to_string())],
+            exceptions: vec![(1, Eol::Windows)],
+        };
+        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
+            .expect("applied");
+        let (format, _) = cx.update(|cx| documents.format_of(&buffer, cx).expect("a document"));
+        let format = format.expect("a format");
+        assert_eq!(
+            (format.eol, format.exceptions),
+            (Some(Eol::Unix), vec![(1, Eol::Windows)])
+        );
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let _save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if std::fs::read(&path).expect("read") == b"x\r\ny\nb\n" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("saved {:?}", std::fs::read_to_string(&path));
+    }
+
+    /// A replacement computed before an EOL conversion that changed no text is refused: the view
+    /// it was found in is gone (Codex review of f55f134). "\n\n" has no character to carry a
+    /// conversion marker, so the conversion leaves the buffer's version as it was.
+    #[gpui::test]
+    async fn view_edits_refuse_a_format_changed_since(cx: &mut gpui::TestAppContext) {
+        use npp_core::doc::{Applied, Eol};
+        let (_folder, _path, _window, buffer) = one_document("breaks.txt", b"\n\n", cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
+        // The view "\n\n" with all of it replaced by "x".
+        let applied = Applied {
+            edits: vec![(0..2, "x".to_string())],
+            exceptions: Vec::new(),
+        };
+        cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Windows, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.version()),
+            *based_on.version(),
+            "the conversion made no edit"
+        );
+        let refused = cx
+            .update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
+            .expect_err("a changed format is refused");
+        assert!(
+            matches!(refused, crate::documents::Refusal::Stale(_)),
+            "{refused}"
+        );
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "\n\n");
+    }
+
+    /// The same edit on a read-only document is refused with `begin_save`'s refusal and changes
+    /// nothing; one made against an older text is refused too.
+    #[gpui::test]
+    async fn view_edits_refuse_a_read_only_or_changed_document(cx: &mut gpui::TestAppContext) {
+        let original: &[u8] = b"a\r\nb\r\n";
+        let (_folder, path, window, buffer) = one_document("crlf.txt", original, cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        let applied = npp_core::doc::Applied {
+            edits: vec![(0..1, "x".to_string())],
+            exceptions: Vec::new(),
+        };
+        let stale = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let stale_format = format_now(&documents, &buffer, cx);
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "z")], None, cx));
+        let refused = cx
+            .update(|cx| documents.apply_view_edits(&buffer, &stale, &stale_format, &applied, cx))
+            .expect_err("an older text is refused");
+        assert!(
+            matches!(refused, crate::documents::Refusal::Stale(_)),
+            "{refused}"
+        );
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let format = format_now(&documents, &buffer, cx);
+        let refused = cx
+            .update(|cx| documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx))
+            .expect_err("read-only is refused");
+        assert_eq!(
+            refused,
+            crate::documents::Refusal::ReadOnlyFile(path.clone()),
+            "{refused}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("read-only and cannot be saved"),
+            "{refused}"
+        );
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nb\n");
+        assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
+        assert_eq!(std::fs::read(&path).expect("read"), original);
     }
 
     /// A language gets the theme's syntax colours (a Rust keyword has a highlight), so source is

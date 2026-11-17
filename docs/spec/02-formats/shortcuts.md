@@ -158,7 +158,7 @@ macro or a Run command first compares the two values (`NppCommands.cpp:4330-4375
 warning and nothing runs.
 
 Tessera: the same flow, with a 32-byte key generated on first use and kept in the login Keychain
-([ADR 0018](../../adr/0018-run-processes-and-keychain-key.md)). A Windows HMAC cannot be checked,
+([ADR 0019](../../adr/0019-run-processes-and-keychain-key.md)). A Windows HMAC cannot be checked,
 so a `config.xml` imported from Windows leaves macros and Run commands blocked until the user
 validates the file ([windows-mapping.md](../windows-mapping.md)). The HMAC is over the bytes that
 were parsed, read once, so the file cannot change between check and use.

@@ -1,4 +1,4 @@
-//! Run commands as child processes (docs/spec/09-macros-run-tools.md, RUN-EXEC-1; ADR 0018).
+//! Run commands as child processes (docs/spec/09-macros-run-tools.md, RUN-EXEC-1; ADR 0019).
 //! `npp_core::run` decides what a command line means; this module reads the variables from the
 //! active editor and carries the command out through a [`Host`]. No shell is involved: the
 //! program gets its arguments as an argv, so a value can move argument boundaries, as in
@@ -14,7 +14,7 @@ use gpui::{App, Context};
 use npp_core::run::{self as rules, Launch};
 use workspace::Workspace;
 
-/// How much of a child's stdout and stderr, together, reaches Tessera's log (ADR 0018).
+/// How much of a child's stdout and stderr, together, reaches Tessera's log (ADR 0019).
 pub(crate) const LOG_CAP: usize = 1 << 20;
 
 /// A Run command's process: `program` with `args` as its argv, in `cwd`.
@@ -140,7 +140,7 @@ pub(crate) fn run_line(
     let env = |name: &str| host.env(name);
     // Expanded as text in Notepad++'s order: split, `%NAME%`, then `$(NAME)` (RunDlg.cpp:219-233).
     let rules::Split { program, arguments } = rules::expand_command(line, env, &values);
-    // The active document's folder, else the home folder (ADR 0018); a relative program is
+    // The active document's folder, else the home folder (ADR 0019); a relative program is
     // looked for there.
     let cwd = Path::new(&values.path)
         .parent()

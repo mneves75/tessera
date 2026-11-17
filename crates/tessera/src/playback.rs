@@ -6,7 +6,7 @@
 //! - **The active editor is resolved before each step**, as Notepad++ reads
 //!   `getCurrentBuffer()` per step (`NppCommands.cpp:104`). Dispatch walks the last drawn frame
 //!   (`gpui/src/window.rs:637-644`), so after a step that may change the active editor a frame is
-//!   drawn first; without it the step is dropped (`seams.rs`,
+//!   drawn first; without it the step is dropped (`command_seams.rs`,
 //!   `dispatch_after_a_tab_switch_misses_the_new_editor`).
 //! - **Commands are awaited.** A command step returns a task that resolves when its effect is
 //!   done, and the steps after it wait for it. Zed's actions detach theirs: the `Save` action's
