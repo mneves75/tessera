@@ -936,3 +936,253 @@ async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
         excluded.0
     );
 }
+
+/// Seam probes for M2 (docs/specs/m2-lifecycle/plan.md, ticket 2; ADR 0015): the Zed behaviors
+/// the lifecycle design reads but had not run. A failing probe selects the plan's fallback.
+mod m2 {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use ::fs::{FakeFs, Fs as _, MTime};
+    use gpui::{Entity, TestAppContext};
+    use language::{Buffer, BufferEvent, DiskState};
+    use workspace::{SplitDirection, item::ItemHandle as _};
+
+    use super::{canonical_folder, recorded_app_state, singleton, window_with_editors};
+
+    const PATH: &str = "/f/a.txt";
+
+    /// A buffer open on "disk one\n" over Zed's fake file system.
+    async fn fake_buffer(cx: &mut TestAppContext) -> (Arc<FakeFs>, Entity<Buffer>) {
+        crate::tests::isolate_zed_folders();
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/f", serde_json::json!({ "a.txt": "disk one\n" }))
+            .await;
+        let project = project::Project::test(fs.clone(), ["/f".as_ref()], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
+            .await
+            .expect("open");
+        cx.run_until_parked();
+        (fs, buffer)
+    }
+
+    fn count_reloads(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> Arc<AtomicUsize> {
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let counted = reloads.clone();
+        cx.update(|cx| {
+            cx.subscribe(buffer, move |_, event: &BufferEvent, _| {
+                if matches!(event, BufferEvent::Reloaded) {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .detach()
+        });
+        reloads
+    }
+
+    /// Plan, "Silent reload (R)": a reload whose read fails ends at `load_bytes_task.await?`
+    /// (`buffer.rs:1711`) with the buffer untouched: its text, versions and conflict state, and no
+    /// `Reloaded`. Tessera's load door can therefore refuse a reload it did not arm.
+    #[gpui::test]
+    async fn unarmed_load_leaves_buffer_untouched(cx: &mut TestAppContext) {
+        let (fs, buffer) = fake_buffer(cx).await;
+        let reloads = count_reloads(&buffer, cx);
+        fs.pause_events();
+        fs.remove_file(PATH.as_ref(), Default::default())
+            .await
+            .expect("remove");
+        let (version, saved) = buffer.read_with(cx, |buffer, _| {
+            (buffer.version(), buffer.saved_version().clone())
+        });
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        cx.run_until_parked();
+        assert!(reload.await.is_err(), "the reload ended without a result");
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "disk one\n");
+            assert_eq!(buffer.version(), version);
+            assert_eq!(*buffer.saved_version(), saved);
+            assert!(!buffer.is_dirty());
+            assert!(!buffer.has_conflict());
+        });
+        assert_eq!(reloads.load(Ordering::SeqCst), 0, "no Reloaded");
+    }
+
+    /// Plan, "Zed's conflict state (R)": a dirty buffer whose file changed is in conflict
+    /// (`buffer.rs:2558-2572`). `did_reload` with the saved version kept and the file's new time
+    /// acknowledges the change: no conflict, and the edits stay unsaved. The file's new time is
+    /// set as `BufferStore` sets it on a worktree change (`Buffer::file_updated`), since Tessera
+    /// detects changes with its own `stat`, not Zed's watcher.
+    #[gpui::test]
+    async fn acknowledged_time_silences_zeds_conflict(cx: &mut TestAppContext) {
+        let (_fs, buffer) = fake_buffer(cx).await;
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "mine ")], None, cx);
+            let file = project::File::from_dyn(buffer.file()).expect("a local file");
+            let changed = project::File {
+                worktree: file.worktree.clone(),
+                path: file.path.clone(),
+                disk_state: DiskState::Present {
+                    mtime: MTime::from_seconds_and_nanos(4_000_000_000, 0),
+                    size: 9,
+                },
+                entry_id: file.entry_id,
+                is_local: true,
+                is_private: file.is_private,
+            };
+            buffer.file_updated(Arc::new(changed), cx);
+            assert!(buffer.has_conflict(), "the file changed under the edits");
+        });
+        buffer.update(cx, |buffer, cx| {
+            let saved = buffer.saved_version().clone();
+            let mtime = buffer.file().and_then(|file| file.disk_state().mtime());
+            let line_ending = buffer.line_ending();
+            buffer.did_reload(saved, line_ending, mtime, cx);
+        });
+        cx.run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert!(!buffer.has_conflict(), "the new time is acknowledged");
+            assert!(buffer.has_unsaved_edits(), "the edits stay unsaved");
+            assert_eq!(buffer.text(), "mine disk one\n");
+        });
+    }
+
+    /// Plan, "Restore (R)": a snapshot's payload applied over the file's text as one forgotten
+    /// transaction leaves the buffer dirty, and undo cannot take the payload away.
+    #[gpui::test]
+    async fn payload_edit_is_dirty_and_undo_keeps_it(cx: &mut TestAppContext) {
+        let (_fs, buffer) = fake_buffer(cx).await;
+        buffer.update(cx, |buffer, cx| {
+            buffer.start_transaction();
+            let end = buffer.len();
+            buffer.edit([(0..end, "payload\n")], None, cx);
+            let id = buffer.end_transaction(cx).expect("a transaction");
+            buffer.forget_transaction(id);
+            assert!(buffer.undo(cx).is_none(), "nothing to undo");
+        });
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "payload\n");
+            assert!(buffer.is_dirty());
+            assert!(buffer.has_unsaved_edits());
+        });
+    }
+
+    /// Plan, "Close questions (R)": `Pane::remove_item` (`pane.rs:2106`) closes a dirty tab without
+    /// a question and without reading the file again, so No discards without a reload.
+    #[gpui::test]
+    async fn remove_item_discards_without_reload(cx: &mut TestAppContext) {
+        let (app_state, recorder) = recorded_app_state(cx);
+        let (_folder, dir) = canonical_folder();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, b"disk\n").expect("write");
+        let (window, editors) = window_with_editors(vec![path.clone()], 1, app_state, cx).await;
+        let editor = editors[0].clone();
+        let buffer = singleton(&editor, cx);
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "unsaved ")], None, cx));
+        let workspace = super::workspace_of(window, cx);
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let id = editor.item_id();
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| pane.remove_item(id, false, true, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "nothing was asked");
+        assert_eq!(pane.read_with(cx, |pane, _| pane.items_len()), 0);
+        assert!(
+            !recorder
+                .calls()
+                .iter()
+                .any(|call| call.door == "load_bytes"),
+            "no reload"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            b"disk\n",
+            "nothing saved"
+        );
+    }
+
+    /// Plan, "Views (R)": Clone to Other View is Zed's split and clone (`editor/src/items.rs:880`),
+    /// whose editor shows the same buffer, so the two share text and undo; and a pane emptied by
+    /// `remove_item` with `close_pane_if_empty` goes, so the session never has an empty view.
+    #[gpui::test]
+    async fn clone_shares_text_and_undo(cx: &mut TestAppContext) {
+        let (_folder, window, workspace, original, clone) = cloned(cx).await;
+        let (one, two) = (singleton(&original, cx), singleton(&clone, cx));
+        assert_eq!(one.entity_id(), two.entity_id(), "one buffer");
+        two.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        assert_eq!(one.read_with(cx, |buffer, _| buffer.text()), "xdisk\n");
+        one.update(cx, |buffer, cx| buffer.undo(cx));
+        assert_eq!(two.read_with(cx, |buffer, _| buffer.text()), "disk\n");
+        drop((window, workspace));
+    }
+
+    #[gpui::test]
+    async fn emptied_pane_is_removed(cx: &mut TestAppContext) {
+        let (_folder, window, workspace, _original, clone) = cloned(cx).await;
+        let pane = workspace
+            .read_with(cx, |workspace, _| {
+                workspace.pane_for(&clone).map(|pane| pane.downgrade())
+            })
+            .and_then(|pane| pane.upgrade())
+            .expect("the clone's pane");
+        let id = clone.item_id();
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| pane.remove_item(id, false, true, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.panes().len()),
+            1
+        );
+    }
+
+    /// A window on one file, split and cloned into a second pane.
+    async fn cloned(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        Entity<workspace::Workspace>,
+        Entity<editor::Editor>,
+        Entity<editor::Editor>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let (folder, dir) = canonical_folder();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, b"disk\n").expect("write");
+        let (window, editors) = window_with_editors(vec![path], 1, app_state, cx).await;
+        let workspace = super::workspace_of(window, cx);
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let split = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.split_and_clone(pane, SplitDirection::Right, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let new_pane = split.await.expect("a second pane");
+        let clone = new_pane
+            .read_with(cx, |pane, cx| {
+                pane.active_item()
+                    .and_then(|item| item.act_as::<editor::Editor>(cx))
+            })
+            .expect("the clone");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.panes().len()),
+            2
+        );
+        (folder, window, workspace, editors[0].clone(), clone)
+    }
+}
