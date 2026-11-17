@@ -58,6 +58,8 @@ enum Name {
     CaseP,
     /// `q.txt`
     Q,
+    /// `new/q.txt`, in a folder that does not exist until something is written there.
+    Deep,
 }
 
 impl Name {
@@ -66,6 +68,7 @@ impl Name {
             Name::P => "p.txt",
             Name::CaseP => "P.txt",
             Name::Q => "q.txt",
+            Name::Deep => "new/q.txt",
         }
     }
 }
@@ -111,6 +114,8 @@ enum Op {
     Save(Doc),
     /// Save As to the name, start to finish.
     SaveAs(Doc, Name),
+    /// A Save As's start to the name: its bytes and its destination are frozen.
+    FreezeAs(Doc, Name, usize),
     /// Another program replaces the file atomically: a new inode.
     Replace(Name, Content),
     /// Another program rewrites the file in place: the same inode, new bytes.
@@ -279,7 +284,7 @@ fn scenarios() -> Vec<Scenario> {
                 vec![ReloadRead(A), Adopt(A)],
             ],
             after: vec![],
-            live: false,
+            live: true,
             case_only: false,
         },
         Scenario {
@@ -289,6 +294,30 @@ fn scenarios() -> Vec<Scenario> {
                 vec![Freeze(B, 0), Close(B), Run(0)],
                 vec![ReloadRead(A), Adopt(A), Freeze(A, 1), Run(1)],
                 vec![Replace(P, Theirs)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // A Save As's destination is the one frozen with its bytes: no file, which must still
+        // be absent at the write, or the file the user chose to replace.
+        Scenario {
+            name: "save as against a replaced destination",
+            setup: a_dirty(),
+            threads: vec![
+                vec![FreezeAs(A, Q, 0), Run(0)],
+                vec![Replace(Q, Theirs), Replace(Q, Twin16)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        Scenario {
+            name: "save as into a folder not made yet",
+            setup: a_dirty(),
+            threads: vec![
+                vec![FreezeAs(A, Deep, 0), Run(0)],
+                vec![Replace(Deep, Theirs), Replace(Deep, Twin16)],
             ],
             after: vec![],
             live: false,
@@ -313,9 +342,9 @@ fn scenarios() -> Vec<Scenario> {
 /// after the file system made it.
 fn enabled(op: Op, done: &[Op]) -> bool {
     match op {
-        Op::Run(k) => done
-            .iter()
-            .any(|op| matches!(op, Op::Freeze(_, frozen) if *frozen == k)),
+        Op::Run(k) => done.iter().any(
+            |op| matches!(op, Op::Freeze(_, frozen) | Op::FreezeAs(_, _, frozen) if *frozen == k),
+        ),
         Op::Deliver(_, to) => done
             .iter()
             .any(|op| matches!(op, Op::Rename(_, renamed) if *renamed == to)),
@@ -491,7 +520,8 @@ impl World {
     }
 
     fn file(&self, doc: Doc, path: &Path) -> Arc<DiskFile> {
-        let name = path.file_name().expect("a name").to_str().expect("UTF-8");
+        let name = path.strip_prefix(&self.root).expect("in the folder");
+        let name = name.to_str().expect("UTF-8");
         Arc::new(DiskFile {
             root: self.root.clone(),
             rel: RelPath::from_unix_str(name).expect("relative").into_arc(),
@@ -507,18 +537,26 @@ impl World {
         })
     }
 
-    /// Every file in the folder, by name.
+    /// Every file in the folder and its subfolders, by path inside it.
     fn snapshot(&self) -> BTreeMap<String, Entry> {
-        std::fs::read_dir(&self.root)
-            .expect("the folder")
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let name = entry.file_name().into_string().ok()?;
-                (!name.ends_with(".incoming"))
-                    .then(|| Self::look(&entry.path()).map(|found| (name, found)))
-                    .flatten()
-            })
-            .collect()
+        fn walk(folder: &Path, prefix: &str, out: &mut BTreeMap<String, Entry>) {
+            for entry in std::fs::read_dir(folder).expect("the folder").flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, &format!("{prefix}{name}/"), out);
+                } else if !name.ends_with(".incoming")
+                    && let Some(found) = World::look(&path)
+                {
+                    out.insert(format!("{prefix}{name}"), found);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.root, "", &mut out);
+        out
     }
 
     fn buffer(&self, doc: Doc) -> Option<Entity<Buffer>> {
@@ -602,6 +640,11 @@ impl World {
                 }
                 None => {}
             },
+            Op::FreezeAs(doc, name, k) => {
+                let path = self.path(name);
+                let frozen = self.freeze(doc, Some(path), cx);
+                self.tickets.insert(k, frozen);
+            }
             Op::SaveAs(doc, name) => {
                 let path = self.path(name);
                 if let Some(frozen) = self.freeze(doc, Some(path), cx) {
@@ -611,6 +654,7 @@ impl World {
             Op::Replace(name, content) => {
                 let path = self.path(name);
                 let incoming = self.root.join(format!("{}.incoming", name.file()));
+                std::fs::create_dir_all(incoming.parent().expect("a folder")).expect("folder");
                 std::fs::write(&incoming, content.bytes()).expect("write the replacement");
                 std::fs::rename(&incoming, &path).expect("rename it over the path");
             }
@@ -777,7 +821,8 @@ impl World {
             ));
         }
         if let Some(replaced) = &replaced
-            && self.content.get(&replaced.node) != Some(&replaced.bytes)
+            && let Some(known) = self.content.get(&replaced.node)
+            && *known != replaced.bytes
         {
             self.limit += 1;
         }
