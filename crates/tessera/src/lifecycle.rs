@@ -374,11 +374,18 @@ fn write_payload(
     // An earlier run may have left the folder wider (MAC-REST-1).
     std::fs::set_permissions(backup, std::fs::Permissions::from_mode(0o700))
         .with_context(|| format!("restricting {backup:?}"))?;
-    let path = match existing {
-        Some(path) => path,
-        None => reserve(backup, file_name)?,
+    let (path, reserved) = match existing {
+        Some(path) => (path, false),
+        None => (reserve(backup, file_name)?, true),
     };
-    write_file(&path, bytes)?;
+    if let Err(error) = write_file(&path, bytes) {
+        // A failed first write leaves no empty reservation behind, or a full disk would add one
+        // each moment.
+        if reserved {
+            std::fs::remove_file(&path).ok();
+        }
+        return Err(error);
+    }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .with_context(|| format!("restricting {path:?}"))?;
     Ok(path)
@@ -455,6 +462,7 @@ mod tests {
             .iter()
             .map(|(name, bytes)| {
                 let path = dir.join(name);
+                std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
                 std::fs::write(&path, bytes).expect("seed");
                 path
             })
@@ -604,6 +612,12 @@ mod tests {
     #[gpui::test]
     async fn backup_is_0700_files_0600(cx: &mut TestAppContext) {
         let rig = rig(&[("a.txt", b"one\n"), ("b.txt", b"b\n")], cx).await;
+        let chmod = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod")
+        };
+        // An earlier run left the folder wider.
+        std::fs::create_dir(rig.backup()).expect("backup");
+        chmod(&rig.backup(), 0o755);
         append(&rig.buffer(0, cx), "two\n", cx);
         append(&rig.buffer(1, cx), "c\n", cx);
         snap(cx).await;
@@ -612,9 +626,35 @@ mod tests {
         assert_eq!(mode(&rig.backup()), 0o700);
         let payloads = rig.payloads();
         assert_eq!(payloads.len(), 2, "SES-EX-3: both dirty documents");
-        for payload in payloads {
-            assert_eq!(mode(&payload), 0o600, "{payload:?}");
+        for payload in &payloads {
+            assert_eq!(mode(payload), 0o600, "{payload:?}");
         }
+        // A payload made wider keeps 0600 at its next write, which copies the old mode.
+        chmod(&payloads[0], 0o644);
+        append(&rig.buffer(0, cx), "three\n", cx);
+        append(&rig.buffer(1, cx), "d\n", cx);
+        snap(cx).await;
+        for payload in &payloads {
+            assert_eq!(mode(payload), 0o600, "{payload:?}");
+        }
+    }
+
+    /// SES-EX-1: two `report.txt` from two folders, snapshotted in one moment, get two payloads,
+    /// each with its own document's bytes.
+    #[gpui::test]
+    async fn ses_ex_1_two_same_names_keep_two_payloads(cx: &mut TestAppContext) {
+        let rig = rig(&[("x/report.txt", b"x\n"), ("y/report.txt", b"y\n")], cx).await;
+        append(&rig.buffer(0, cx), "1", cx);
+        append(&rig.buffer(1, cx), "2", cx);
+        snap(cx).await;
+        let payloads = rig.payloads();
+        assert_eq!(payloads.len(), 2, "{payloads:?}");
+        let mut bytes: Vec<Vec<u8>> = payloads
+            .iter()
+            .map(|payload| std::fs::read(payload).expect("read"))
+            .collect();
+        bytes.sort();
+        assert_eq!(bytes, [b"x\n1".to_vec(), b"y\n2".to_vec()]);
     }
 
     /// SES-SNAP-1: a payload holds the document in its own UniMode and line endings.

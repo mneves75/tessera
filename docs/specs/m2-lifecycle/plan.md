@@ -194,3 +194,28 @@ Run, not read. `feat/m4-formats` and `feat/command-wave` are not merged on this 
   rename over the file changed an open buffer's `disk_state` within 4 s, although M1's tests rely
   on watcher-driven reloads of real files. The conflict probe sets the new time through
   `Buffer::file_updated`, as `BufferStore` does.
+
+## Codex review of 5d021cc..0d335d2 and ticket 4 results (2026-11-17)
+
+- **Codex findings, fixed after the m4-formats merge (6138c65) and 62f774b:** finding 4
+  (29c6f76, the reload test now releases the writer while the decode is held), finding 1
+  (8bb782d, a K1 binding per document; ADR 0018 limit 5 closed), finding 3 (12b640a, stamped
+  bindings: an adoption never replaces a newer save's), finding 2 (23369d5, a read's copies end
+  with the reload it served; residual in ADR 0018 limit 4).
+- **Behavior change:** with one file in two windows, a dirty twin's save after the other window
+  saved is refused by K1: its edits were made on the text before that save.
+- **Ticket 4:** `npp_core::snapshot` and `crates/tessera/src/lifecycle.rs` (session.md,
+  "Snapshots"). Tessera now takes the workspace's `libc` for `localtime_r`: already in the lock
+  through `safe_save`, but a new dependency of the `tessera` crate.
+- **Carried to ticket 6:** a dirty tab closed with Don't Save, or saved and closed between two
+  moments, keeps its payload and map entry, and `session.xml` is not rewritten. Upstream deletes
+  the payload at close (`FileManager::deleteBufferBackup`, `Buffer.cpp:1436`). Fix it at the
+  close, not by sweeping buffers no window shows: a moment during quit would delete payloads
+  snapshot mode needs. `Lifecycle::busy` stays set if a snapshot task is dropped: make it a drop
+  guard before quit awaits or cancels one.
+- **Carried to tickets 5 and 8:** a document with a path and no binding is refused
+  (`Documents::save_binding`). One made for a missing file needs the `Absent` binding
+  `FileBinding::destination` gives.
+- **Not reproduced:** `pi_rpc`'s `drop_without_shutdown_stops_the_child` failed once at load
+  average 17. Likely cause, from the code: `stop` sends SIGTERM a third of `DROP_GRACE` (about
+  166 ms) after closing stdin, before the script's `echo eof` ran.
