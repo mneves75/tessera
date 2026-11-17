@@ -29,7 +29,40 @@ struct Engines(HashMap<EntityId, Engine>);
 
 impl Global for Engines {}
 
-/// Runs `search` on the view of `editor`'s document with the newest selection in view offsets,
+/// The editor's selections in view offsets: every range in the order it was made, as Scintilla
+/// keeps them (`Selection::RangesCopy`), and which of them is the main one, where searches start.
+pub(crate) struct Selections {
+    pub(crate) ranges: Vec<Range<usize>>,
+    pub(crate) main: usize,
+}
+
+impl Selections {
+    pub(crate) fn main(&self) -> Range<usize> {
+        self.ranges[self.main].clone()
+    }
+
+    /// `SCI_GETSELTEXT` (`Editor::CopySelectionRange`, `Editor.cxx:4493-4514`): one range's text,
+    /// or with several each range followed by the document's EOL.
+    pub(crate) fn text(&self, engine: &Engine) -> String {
+        let view = engine.view.text();
+        if let [range] = self.ranges.as_slice() {
+            return view[range.clone()].to_owned();
+        }
+        let eol = match engine.format.eol {
+            Some(doc::Eol::Windows) => "\r\n",
+            Some(doc::Eol::Mac) => "\r",
+            Some(doc::Eol::Unix) | None => "\n",
+        };
+        let mut text = String::new();
+        for range in &self.ranges {
+            text.push_str(&view[range.clone()]);
+            text.push_str(eol);
+        }
+        text
+    }
+}
+
+/// Runs `search` on the view of `editor`'s document with its selections in view offsets,
 /// then selects the view range it returns, centered as `displaySectionCentered` shows a match
 /// (`FindReplaceDlg.cpp:257-296`). None, with nothing done, for an editor that shows no single
 /// document, a document Tessera could not decode, or one with no view (a lone CR in its text).
@@ -37,13 +70,20 @@ pub(crate) fn with_view<R>(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
-    search: impl FnOnce(&mut Engine, Range<usize>) -> (Option<Range<usize>>, R),
+    search: impl FnOnce(&mut Engine, Selections) -> (Option<Range<usize>>, R),
 ) -> Option<R> {
-    let (buffer, selection) = editor.update(cx, |editor, cx| {
+    let (buffer, mut selections) = editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?;
         let display = editor.display_snapshot(cx);
-        let selection = editor.selections.newest::<MultiBufferOffset>(&display);
-        Some((buffer, selection.start.0..selection.end.0))
+        let newest = editor.selections.newest_anchor().id;
+        let mut all = editor.selections.all::<MultiBufferOffset>(&display);
+        all.sort_by_key(|selection| selection.id);
+        let main = all.iter().position(|selection| selection.id == newest)?;
+        let ranges: Vec<Range<usize>> = all
+            .iter()
+            .map(|selection| selection.start.0..selection.end.0)
+            .collect();
+        Some((buffer, Selections { ranges, main }))
     })?;
     let (Some(format), _) = crate::documents::global(cx)?.format_of(&buffer, cx)? else {
         return None;
@@ -51,8 +91,10 @@ pub(crate) fn with_view<R>(
     cx.default_global::<Engines>();
     let (select, result) = cx.update_global(|engines: &mut Engines, cx| {
         let engine = engines.engine(&buffer, format, cx)?;
-        let selection = engine.view.to_view(selection.start)..engine.view.to_view(selection.end);
-        let (select, result) = search(engine, selection);
+        for range in &mut selections.ranges {
+            *range = engine.view.to_view(range.start)..engine.view.to_view(range.end);
+        }
+        let (select, result) = search(engine, selections);
         let select =
             select.map(|range| engine.view.to_lf(range.start)..engine.view.to_lf(range.end));
         Some((select, result))
@@ -96,8 +138,9 @@ impl Engines {
     }
 }
 
-/// Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`): the selection, or with none
-/// the word at the caret, which becomes the selection (`getSelectedTextToWChar`,
+/// Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`): the selected text (every
+/// selection, joined as `SCI_GETSELTEXT` joins them), searched from the main one; with an empty
+/// main selection the word at its caret, which becomes the selection (`getSelectedTextToWChar`,
 /// `ScintillaEditView.cpp:2862-2872`), searched for as Normal text, ignoring case and whole word,
 /// wrapping. Nothing happens with no word at the caret. The status goes to the Find dialog's
 /// status line, shown only while the dialog is (SRCH-STAT-1), so it is returned for that.
@@ -107,16 +150,19 @@ pub(crate) fn volatile(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Status> {
-    with_view(editor, window, cx, |engine, selection| {
-        let selection = if selection.is_empty() {
-            word_at(engine.view.text(), selection.start)
-        } else {
-            selection
-        };
+    with_view(editor, window, cx, |engine, mut selections| {
+        // An empty main range becomes the word at its caret; the others stay
+        // (`SCI_SETSELECTIONSTART` sets the main range only, `Editor.cxx:6900-6909`).
+        let main = selections.main();
+        let expanded = main.is_empty();
+        if expanded {
+            selections.ranges[selections.main] = word_at(engine.view.text(), main.start);
+        }
+        let selection = selections.main();
         if selection.is_empty() {
             return (None, None);
         }
-        let text = engine.view.text()[selection.clone()].to_owned();
+        let text = selections.text(engine);
         let options = Options {
             wrap: true,
             direction,
@@ -127,8 +173,9 @@ pub(crate) fn volatile(
             .find_next(&text, &options, selection.clone())
         {
             Ok(Some(found)) => (Some(found.selection), Some(found.status)),
-            // Not found, or a failure Normal text cannot cause: the expanded selection stays.
-            Ok(None) | Err(_) => (Some(selection), None),
+            // Not found, or a failure Normal text cannot cause: the selections stay, the word
+            // taken at a caret selected (Tessera keeps no other range beside it then).
+            Ok(None) | Err(_) => (expanded.then_some(selection), None),
         }
     })
     .flatten()
@@ -242,6 +289,27 @@ mod tests {
     /// The match is found in the view, with each break's real bytes, and selected in the
     /// editor's LF text. In "foo\r\nx\nfoo\nfoo\r\n" (buffer "foo\nx\nfoo\nfoo\n"), "foo" with
     /// its CR LF matches the last line only: a search of the LF text would take the third.
+    /// Several selections search for their texts joined, each followed by the document's EOL
+    /// (`SCI_GETSELTEXT`), from the main (newest) one: "foo\nbar\n" from 7..10.
+    #[gpui::test]
+    async fn volatile_joins_every_selection(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"foo xx bar\nfoo\nbar\nbar\n", cx).await;
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            MultiBufferOffset(0)..MultiBufferOffset(3),
+                            MultiBufferOffset(7)..MultiBufferOffset(10),
+                        ])
+                    })
+                })
+            })
+            .expect("window");
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 11..19);
+    }
+
     #[gpui::test]
     async fn find_next_selects_in_crlf_document(cx: &mut TestAppContext) {
         let (window, _, editor, _folder) = open(b"foo\r\nx\nfoo\nfoo\r\n", cx).await;
