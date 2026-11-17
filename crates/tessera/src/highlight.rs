@@ -145,9 +145,26 @@ impl Lexed {
     }
 
     /// The runs of `range` that paint differently from Default Style (STYLE-PAINT-2), styled
-    /// first as far as the range's end, as Scintilla styles what it paints (STYLE-PAINT-3).
+    /// first as far as the range's end: the whole lex the tests compare paints with.
+    #[cfg(test)]
     pub fn runs(&mut self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         self.document.style_to(range.end)?;
+        self.styled_runs(range)
+    }
+
+    /// Styles towards `end`, at most [`STYLE_BUDGET`] bytes past what is styled, as Scintilla's
+    /// `StyleAreaBounded` does (`Editor.cxx:5428-5440`). Returns whether `end` was reached.
+    pub fn style_bounded(&mut self, end: usize) -> Result<bool, lexilla::Error> {
+        let goal = end.min(self.document.end_styled() + STYLE_BUDGET);
+        self.document.style_to(goal)?;
+        // A lexer may leave the styled end short of the goal it was given (a partial last line);
+        // asked for `end` itself, it has done what it will.
+        Ok(goal == end || self.document.end_styled() >= end)
+    }
+
+    /// [`Lexed::runs`] without styling: past the styled end each cell keeps the style it last
+    /// had, shifted by the edits since, as Scintilla's cells do until they are styled again.
+    fn styled_runs(&self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
         let styles = self.document.styles(range.clone())?;
         let default = self.view.highlight(STYLE_DEFAULT);
         Ok(view_style::runs(&styles, range.start)
@@ -156,11 +173,24 @@ impl Lexed {
             .collect())
     }
 
+    /// How far the document is styled.
+    #[cfg(test)]
+    pub fn end_styled(&self) -> usize {
+        self.document.end_styled()
+    }
+
     /// What style `id` paints (STYLE-VIEW-7).
     pub fn highlight(&self, id: u8) -> Highlight {
         self.view.highlight(id)
     }
 }
+
+/// The most bytes one paint styles beyond what is styled (STYLE-PAINT-3): about Scintilla's 20 ms
+/// allowance (`Editor.cxx:5400`) at the measured 50 MB/s of an optimised build.
+const STYLE_BUDGET: usize = 1 << 20;
+
+/// A painted run: its bytes, its style and what that style paints.
+type Run = (Range<usize>, u8, Highlight);
 
 /// A style's overlay in Zed's terms.
 fn highlight_style(highlight: Highlight) -> HighlightStyle {
@@ -199,6 +229,9 @@ struct Highlighter {
     editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
     /// What each editor last painted, so a notify that changes none of it paints nothing.
     painted: HashMap<EntityId, Painted>,
+    /// Each editor's next paint, while its window is not styled yet (`Editor::IdleStyle`,
+    /// `Editor.cxx:5442-5450`); dropping it cancels it.
+    idle: HashMap<EntityId, gpui::Task<()>>,
     /// Notified on every language change, for the status item and the menu check.
     changes: Entity<Changes>,
     /// Zed's grammars, looked up for the mapped built-in of each document's language.
@@ -214,6 +247,11 @@ struct Painted {
     lang: Option<LangType>,
     dark: bool,
     text: BufferSnapshot,
+    /// The window was styled to its end; until then the same inputs paint again.
+    complete: bool,
+    /// A later turn will paint again, so the same inputs wait for it rather than style twice in
+    /// one turn.
+    pending: bool,
 }
 
 impl Global for Highlighter {}
@@ -230,6 +268,7 @@ pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mu
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
+        idle: HashMap::new(),
         changes,
         languages,
     });
@@ -301,7 +340,9 @@ pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mu
         let editor_id = cx.entity_id();
         cx.on_release(move |_, cx| {
             if cx.has_global::<Highlighter>() {
-                cx.global_mut::<Highlighter>().painted.remove(&editor_id);
+                let highlighter = cx.global_mut::<Highlighter>();
+                highlighter.painted.remove(&editor_id);
+                highlighter.idle.remove(&editor_id);
             }
         })
         .detach();
@@ -646,6 +687,7 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 && last.lang == lang
                 && last.dark == highlighter.dark
                 && last.text.version() == snapshot.version()
+                && (last.complete || last.pending)
         });
         if unchanged {
             return Err(());
@@ -657,13 +699,22 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 lang,
                 dark: highlighter.dark,
                 text: snapshot.clone(),
+                complete: true,
+                pending: false,
             },
         );
+        highlighter.idle.remove(&editor_id);
         let Some(lang) = lang else {
             return Ok(None);
         };
         Ok(match highlighter.runs(id, lang, snapshot, range) {
-            Ok(runs) => Some(runs),
+            Ok((runs, complete)) => {
+                if let Some(last) = highlighter.painted.get_mut(&editor_id) {
+                    last.complete = complete;
+                    last.pending = !complete;
+                }
+                Some((runs, complete))
+            }
             Err(error) => {
                 log::error!("colouring {}: {error:?}", lang.lang_name());
                 highlighter.mirrors.remove(&id);
@@ -674,7 +725,22 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Ok(runs) = runs else {
         return;
     };
-    let runs = runs.unwrap_or_default();
+    let (runs, complete) = runs.unwrap_or_default();
+    if !complete {
+        // Styles the next stretch on a later turn, after any input queued meanwhile.
+        let next = cx.spawn(async move |editor, cx| {
+            editor
+                .update(cx, |editor, cx| {
+                    let highlighter = cx.global_mut::<Highlighter>();
+                    if let Some(last) = highlighter.painted.get_mut(&editor_id) {
+                        last.pending = false;
+                    }
+                    refresh(editor, cx)
+                })
+                .ok();
+        });
+        cx.global_mut::<Highlighter>().idle.insert(editor_id, next);
+    }
     let multi = editor.buffer().read(cx).snapshot(cx);
     let mut keys: HashMap<u8, (HighlightStyle, Vec<Range<Anchor>>)> = HashMap::new();
     for (range, style, highlight) in runs {
@@ -715,7 +781,7 @@ impl Highlighter {
         lang: LangType,
         snapshot: BufferSnapshot,
         range: Range<usize>,
-    ) -> Result<Vec<(Range<usize>, u8, Highlight)>, lexilla::Error> {
+    ) -> Result<(Vec<Run>, bool), lexilla::Error> {
         let dark = self.dark;
         let current = self
             .mirrors
@@ -757,11 +823,13 @@ impl Highlighter {
         }
         let mirror = self.mirrors.get_mut(&id).expect("set above");
         let end = range.end.min(mirror.lexed.text().len());
-        let runs = mirror.lexed.runs(range.start.min(end)..end)?;
-        Ok(runs
+        let complete = mirror.lexed.style_bounded(end)?;
+        let runs = mirror.lexed.styled_runs(range.start.min(end)..end)?;
+        let runs = runs
             .into_iter()
             .map(|(range, style)| (range, style, mirror.lexed.highlight(style)))
-            .collect())
+            .collect();
+        Ok((runs, complete))
     }
 }
 
@@ -1056,6 +1124,16 @@ mod tests {
              at the end {:?}",
             text.len() / 1_000_000,
             far.elapsed()
+        );
+        // What the app does instead (STYLE-PAINT-3): one bounded step per turn.
+        lexed.edit(10..10, b"y").expect("edit");
+        let step = std::time::Instant::now();
+        let complete = lexed.style_bounded(end).expect("step");
+        lexed.styled_runs(end - 90 * line.len()..end).expect("runs");
+        eprintln!(
+            "after another edit at the top, one bounded step towards the end and its paint {:?} \
+             (window reached: {complete})",
+            step.elapsed()
         );
     }
 
@@ -1370,6 +1448,52 @@ mod tests {
         );
         menu(command("IDM_LANG_RUST"), window, &workspace, cx);
         assert_eq!(zed(cx).as_deref(), Some("Rust"), "a Rust pick maps to Rust");
+    }
+
+    /// STYLE-PAINT-3, bounded as Scintilla's `SC_IDLESTYLING_ALL` (`ScintillaEditView.cpp:396`,
+    /// `Editor.cxx:5428-5450`): a scroll to the end of a long file styles at most
+    /// [`STYLE_BUDGET`] bytes before it returns; the rest is styled in later turns, and the
+    /// window ends up painted as a whole lex paints it.
+    #[gpui::test]
+    async fn far_scroll_styles_in_bounded_steps(cx: &mut TestAppContext) {
+        let line = "int main() { return 0; } /* a comment */ // note\n";
+        let text = line.repeat(STYLE_BUDGET * 7 / 2 / line.len());
+        let (_folder, path) = file("long.cpp", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx).entity_id();
+        let styled = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<Highlighter>().mirrors[&buffer]
+                    .lexed
+                    .end_styled()
+            })
+        };
+        let rows = editor.update(cx, |editor, cx| {
+            editor.display_snapshot(cx).max_point().row().0
+        });
+        let before = styled(cx);
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., f64::from(rows - 30)), window, cx)
+                })
+            })
+            .expect("window");
+        let after = styled(cx);
+        // A lexer finishes the line it is in, as Scintilla's do.
+        assert!(
+            after <= before + STYLE_BUDGET + line.len(),
+            "one turn styled {} bytes",
+            after - before
+        );
+        cx.run_until_parked();
+        let runs = painted(&editor, cx);
+        let (start, end) = (runs[0].0.start, runs.last().expect("a run").0.end);
+        assert!(
+            end > text.len() - 10 * line.len(),
+            "the end is painted: {end}"
+        );
+        assert_eq!(runs, whole(LangType::Cpp, &text, start..end));
     }
 
     /// The checked items of the menu bar, by label.

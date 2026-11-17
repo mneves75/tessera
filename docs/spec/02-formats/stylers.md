@@ -189,14 +189,19 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   `editor/src/fold.rs:589-601`, `scroll.rs:401-410`); a notify that changes neither the range,
   the text, the language nor the appearance paints nothing. Before its first layout, when its
   height is not known, it paints 100 rows.
-  Cost, measured optimised (`million_lines_first_paint_at_the_end`): a first paint at the end of
-  a 1,000,000-line, 52 MB C++ file styles all of it, 1.07 s on the main thread, as Scintilla
-  styles it on its UI thread (1.09 and 1.21 s in two later runs); an edit at the top and its
-  first screen take 2.6-2.9 ms. Panes share the buffer's document, so with a second pane
-  scrolled far below, each edit above it styles everything down to that pane again (an edit
-  moves the styled mark back to itself): 1.04 and 1.12 s on the same file. Both far cases are
-  over the 100 ms the review set; `docs/specs/m4-languages/issues/01-bounded-lexing.md` takes
-  them off the main thread or bounds them.
+  Styling is bounded as Notepad++'s is: it sets `SC_IDLESTYLING_ALL`
+  (`ScintillaEditView.cpp:396`), so Scintilla styles at most about 20 ms past the styled end per
+  paint (`StyleAreaBounded`, `scintilla/src/Editor.cxx:5428-5440`, `:5400`) and the rest in idle
+  time (`IdleStyle`, `:5442-5450`). Tessera styles at most 1 MiB (`STYLE_BUDGET`) per paint, then
+  paints again on a later turn of the main thread, after queued input, until the window is
+  styled. Past the styled end a cell keeps its last style, shifted by the edits since, as
+  Scintilla's cells do, so a far pane keeps its colours until the styling reaches it; a region
+  never styled paints as Default Style. Deviation: idle styling stops at the window's end, not
+  the document's.
+  Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
+  C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
+  first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about
+  50 such steps.
 - STYLE-PAINT-5. Zed's grammars add no colour: every theme Zed registers gets an empty syntax
   table at start-up (ADR 0017), so a built-in grammar keeps brackets, indentation and outline
   only. Which styles a view paints follows the system appearance (STYLE-APPEAR-1), read when Zed

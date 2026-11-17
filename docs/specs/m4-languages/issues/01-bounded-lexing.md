@@ -1,8 +1,8 @@
 # 01 — Lexing a far window must not block the main thread
 
-Status: open
+Status: resolved
 Type: performance
-Owner: unassigned
+Owner: M4 executor
 Blocked by: ticket 4 of the M4 plan (finish it first)
 
 ## Problem
@@ -28,3 +28,9 @@ Both far cases are ten times the ~100 ms the review set as the limit (Codex revi
   painted after an edit lands during a background lex.
 
 ## Comments
+
+- 2026-11-17, M4 executor: resolved by bounding, after Scintilla's `SC_IDLESTYLING_ALL`, which
+  Notepad++ sets (`ScintillaEditView.cpp:396`): 1 MiB per paint, continued on later turns.
+  `far_scroll_styles_in_bounded_steps` was red (3.66 MB styled in one turn) and is green; one
+  step measures 18.7 and 20.1 ms optimised. Off-thread lexing was rejected: `lexilla::Document`
+  is not `Send`, and a background lex races edits. STYLE-PAINT-3 records it.
