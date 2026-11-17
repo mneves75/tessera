@@ -1354,6 +1354,22 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
         .map(|(&id, _)| id)
 }
 
+/// Notepad++'s refusal to save a read-only document with unsaved edits (`fileSave`,
+/// `NppIO.cpp:1775-1787`, `Buffer.h:238`): Edit › Read-Only, or a file Tessera may not write.
+/// It names the file, or the tab of an untitled one, and has no final period, as Zed's prompt adds
+/// one. A clean document is never refused: `fileSave` does nothing for it (`1775`).
+pub fn read_only_refusal(editor: &Entity<Editor>, cx: &App) -> Option<String> {
+    let multi = editor.read(cx).buffer().read(cx);
+    let buffer = multi.as_singleton()?;
+    let read = buffer.read(cx);
+    if read.capability() == Capability::ReadWrite || !read.is_dirty() {
+        return None;
+    }
+    let path = abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref()));
+    let refusal = safe_save::SaveError::NotWritable { path }.to_string();
+    Some(refusal.trim_end_matches('.').to_string())
+}
+
 fn abs_path(buffer: &Entity<Buffer>, cx: &App) -> Option<PathBuf> {
     let buffer = buffer.read(cx);
     Some(buffer.file()?.as_local()?.abs_path(cx))
@@ -1697,7 +1713,7 @@ pub fn run_encoding(
 /// (`NppIO.cpp:2048-2088`).
 pub fn register(workspace: &mut Workspace) {
     // Ahead of Zed's own Save, which it lets run when there is nothing to ask.
-    workspace.register_action(ask_before_lossy_save);
+    workspace.register_action(ask_before_save);
     workspace.set_prompt_for_new_path(Box::new(|_, _, suggested_name, window, cx| {
         let (answer, answered) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workspace, cx| {
@@ -1878,18 +1894,34 @@ fn global(cx: &App) -> Option<Arc<Documents>> {
         .map(|global| global.0.clone())
 }
 
-/// MAC-SAVE-1: before Save writes text its code page cannot hold, ask. Registered ahead of Zed's
-/// own Save, which runs when there is nothing to ask.
-fn ask_before_lossy_save(
+/// Save's own messages, registered ahead of Zed's Save, which runs when there is nothing to say: a
+/// read-only document with unsaved edits is refused in Notepad++'s words (`NppIO.cpp:1777-1787`),
+/// where Zed's Save skips it in silence (`pane.rs:2283-2288`); and MAC-SAVE-1, before Save writes
+/// text its code page cannot hold, asks.
+fn ask_before_save(
     workspace: &mut Workspace,
     save: &workspace::Save,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let editor = workspace.active_item_as::<Editor>(cx);
+    if let Some(refusal) = editor
+        .as_ref()
+        .and_then(|editor| read_only_refusal(editor, cx))
+    {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Save failed - File is Read-Only",
+            Some(&format!("{refusal}.")),
+            &["OK"],
+            cx,
+        );
+        cx.spawn_in(window, async move |_, _| answer.await.map(drop))
+            .detach_and_log_err(cx);
+        return;
+    }
     let documents = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone());
-    let buffer = workspace
-        .active_item_as::<Editor>(cx)
-        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+    let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
     let (Some(documents), Some(buffer)) = (documents, buffer) else {
         cx.propagate();
         return;

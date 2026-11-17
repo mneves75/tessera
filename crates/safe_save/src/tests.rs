@@ -2080,7 +2080,7 @@ fn the_error_messages_are_the_archived_ones() {
         ),
         (
             SaveError::NotWritable { path: path.clone() },
-            "“/tmp/doc.txt” cannot be saved: the file is read-only.",
+            "“/tmp/doc.txt”\nThe file is read-only and cannot be saved.\nPlease remove read-only then save your file.",
         ),
         (
             SaveError::NotEnoughRoom {

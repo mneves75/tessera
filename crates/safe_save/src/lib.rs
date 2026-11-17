@@ -151,8 +151,12 @@ impl FileBinding {
 pub enum SaveError {
     #[error("“{}” could not be read: {reason}", path.display())]
     NotReadable { path: PathBuf, reason: String },
-    /// The file exists and its permissions refuse a write.
-    #[error("“{}” cannot be saved: the file is read-only.", path.display())]
+    /// The file exists and its permissions refuse a write. Notepad++'s words
+    /// (`ReadOnlyFileCannotBeSaved`, `english.xml:1639-1641`).
+    #[error(
+        "“{}”\nThe file is read-only and cannot be saved.\nPlease remove read-only then save your file.",
+        path.display()
+    )]
     NotWritable { path: PathBuf },
     /// The volume's free space is below the bytes to write (ENC-SAVE-1).
     #[error("“{}” cannot be saved: {needed} bytes are needed and {available} are free.", path.display())]
