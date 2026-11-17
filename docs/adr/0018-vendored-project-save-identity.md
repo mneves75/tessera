@@ -154,9 +154,17 @@ Limits:
    abandons (ADR 0016) leaves the old binding. Adoption, an abandoned or superseded
    reload and the buffer's release end the claim; a superseded reload whose read
    finishes after its successor's end keeps its claim until the buffer's next
-   reload or release. Tests: `a_reload_claims_the_file_it_read`,
-   `abandoned_reload_keeps_the_old_binding`,
-   `adopted_reload_rebinds_so_the_next_save_lands`.
+   reload or release. `load_bytes` also names only the path, so the read goes to
+   every document on it, and each adopts the newest read with its own text; one
+   with no read of its text keeps the old binding, so its save is refused. Tests:
+   `a_reload_claims_the_file_it_read`, `abandoned_reload_keeps_the_old_binding`,
+   `adopted_reload_rebinds_so_the_next_save_lands`,
+   `one_file_in_two_windows_reloads_into_both`.
+5. Open: K1 bindings are kept per path, not per document. With one path open in
+   two documents (two windows, or the two loads of limit 3), each save is checked
+   against the file read or written last at that path, whichever document it was
+   for. In limit 3's scenario A's save is checked against J, B's file, and is not
+   refused. A binding per document would close it.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same

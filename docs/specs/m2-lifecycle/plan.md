@@ -162,17 +162,35 @@ limits 3 and 4. Each is owed here as a red-first test that forces the interleavi
 Run, not read. `feat/m4-formats` and `feat/command-wave` are not merged on this branch.
 
 - **Closed:** `abandoned_reload_keeps_the_old_binding` (991e494), `a_reload_claims_the_file_it_read`
-  (a0b0788) and `two_loads_keep_their_own_reads` (c155681). ADR 0018 limits 3 and 4 record how.
-- **Probes that pass, so the (R) decisions stand:** `unarmed_load_leaves_buffer_untouched` (Silent
-  reload), `acknowledged_time_silences_zeds_conflict` (Zed's conflict state),
-  `remove_item_discards_without_reload` (Close questions), `clone_shares_text_and_undo` and
-  `emptied_pane_is_removed` (Views), `payload_edit_is_dirty_and_undo_keeps_it` (Restore). All are
-  in `seams.rs`, module `m2`.
-- **Not written:** each one needs the code it probes.
+  (a0b0788) and `two_loads_keep_their_own_reads` (c155681). Each failed before its fix. ADR 0018
+  limits 3 and 4 record how they closed.
+  - With one file open in two windows, the second window kept its old format, because a reload's
+    read went to one document only. `one_file_in_two_windows_reloads_into_both` (cc7b708) shows
+    the fix.
+- **Probes that pass, so these (R) decisions stand:**
+  - Silent reload: `unarmed_load_leaves_buffer_untouched`.
+  - Close questions: `remove_item_discards_without_reload`, and
+    `zed_close_question_shows_notepad_wording`.
+    - The tab button's close reaches a test-local `set_prompt_builder`, with the closing tab
+      active.
+    - The builder must read the tab after Zed's pane update; reading it while building panics.
+    - The vendored-`workspace` fallback is therefore not needed.
+  - Views: `clone_shares_text_and_undo`, `emptied_pane_is_removed`.
+  - Restore: `payload_edit_is_dirty_and_undo_keeps_it`.
+  - All are in `seams.rs`, module `m2`.
+- **Zed's conflict state holds only in part.**
+  - `acknowledged_time_silences_zeds_conflict`: `did_reload` clears a conflict that comes from a
+    newer file time.
+  - `abandoned_reload_conflict_outlives_an_acknowledged_time`: it does not clear the
+    `has_conflict` flag an abandoned reload sets (`buffer.rs:1766`). Only `did_save` clears that
+    flag, and it emits `Saved`.
+  - Ticket 5 must choose how a "No" acknowledges that case. The options are `did_save` with the
+    saved version, which needs Tessera's `saved` handler to tell it apart from a real save, or a
+    hunk in the vendored `language`, which needs a ledger row first.
+- **Not written:**
   - `zed_reload_cannot_consume_an_arm` needs ticket 5's arm.
-  - `zed_close_question_shows_notepad_wording` needs ticket 6's prompt builder.
   - `rename_rebinds_single_file_worktree` needs ticket 10's rename.
-- **Observed:** under `TestAppContext`, neither `FakeFs::insert_file` nor a real rename over the
-  file changed an open buffer's `disk_state` within 4 s. The conflict probe therefore sets the new
-  time through `Buffer::file_updated`, as `BufferStore` does. This fits the Detection decision:
-  Tessera runs its own `stat`.
+- **Observed, not explained:** under `TestAppContext`, neither `FakeFs::insert_file` nor a real
+  rename over the file changed an open buffer's `disk_state` within 4 s, although M1's tests rely
+  on watcher-driven reloads of real files. The conflict probe sets the new time through
+  `Buffer::file_updated`, as `BufferStore` does.
