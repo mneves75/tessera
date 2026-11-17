@@ -1490,6 +1490,13 @@ async fn save_as_replaces_only_what_the_panel_approved(cx: &mut TestAppContext) 
     );
 }
 
+/// Finding 2 (Codex review of e49ba0b, P2): a chain moves a save only off the entry the earlier
+/// write replaced, never onto another hard link of its file.
+#[gpui::test]
+async fn chained_saves_stay_on_their_entry(cx: &mut TestAppContext) {
+    check(named(&["chained save as through a retargeted link"]), cx);
+}
+
 #[gpui::test]
 #[ignore = "red until r2 lands"]
 async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {

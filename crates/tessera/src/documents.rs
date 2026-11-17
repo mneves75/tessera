@@ -990,17 +990,17 @@ impl Documents {
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
-        // Chaining: the file this write replaced is now the one it wrote, for every queued save
-        // of this document based on it at this path, so they land in turn.
+        // Chaining: the entry this write replaced is now the one it wrote, for every queued save
+        // of this document based on that entry at this path, so they land in turn. An entry is a
+        // folder, a final name and a file: a hard link of the same file under another name is
+        // another entry, which a chain never moves a save onto (Codex review of e49ba0b, P2).
         let at = document
             .queued
             .iter()
             .position(|queued| queued.save == ticket.save);
         if let Some(replaced) = at.map(|at| document.queued.remove(at).base) {
             for queued in &mut document.queued {
-                if queued.path == ticket.path
-                    && (queued.base == replaced || same_node(&queued.base, &replaced))
-                {
+                if queued.path == ticket.path && same_entry(&queued.base, &replaced) {
                     queued.base = written.binding.clone();
                 }
             }
