@@ -587,12 +587,11 @@ impl State {
         if let Some((_, path, _)) = touched.iter().find(|(holder, _, _)| holder.is_none()) {
             return Some(path.to_path_buf());
         }
-        // The asker's own file is the one its name is, literally or by identity now: a match only
-        // through a remembered id never exempts, since the file system reuses inodes, and a
-        // folded name never does either (ADR 0018, the one rule).
-        let own = |claim: &Path| {
-            claim == path || FileId::of(claim).is_some_and(|now| target.same_file(&now))
-        };
+        // The asker's own file is the one its name is (literally or resolved now): a match only
+        // through a remembered id never exempts, since the file system reuses inodes. Passing the
+        // claims only lets the write reach the one rule, which then decides it by identity.
+        let own =
+            |claim: &Path| claim == path || FileId::of(claim).is_some_and(|now| target.is(&now));
         if asking.is_some()
             && touched
                 .iter()
@@ -960,7 +959,9 @@ impl Documents {
             .position(|queued| queued.save == ticket.save);
         if let Some(replaced) = at.map(|at| document.queued.remove(at).base) {
             for queued in &mut document.queued {
-                if queued.path == ticket.path && queued.base == replaced {
+                if queued.path == ticket.path
+                    && (queued.base == replaced || same_node(&queued.base, &replaced))
+                {
                     queued.base = written.binding.clone();
                 }
             }

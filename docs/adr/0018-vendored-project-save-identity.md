@@ -135,14 +135,15 @@ permissions it recreates a deleted file with (K9).
 
 The rule replaced the special cases of four review rounds, which are deleted: the
 adopted-reload counter, `save_binding`'s path-equality branches, read deduplication by
-path and text, and the folded-place match of `FileId::is` wherever it decided a write
-(following a rename, and the asker's own-file exemption in `State::claimant`). The
+path and text, and the folded-place match of `FileId::is` where it decided a write
+(following a rename; the asker's own-file exemption in `State::claimant` only lets a write
+past the claims to the one rule, which decides it). The
 vendored `Buffer::is_reloading` stays: reload records are filed for every document on a
 path, and when a reload ends only documents with a reload in flight keep theirs (Codex
 review of 23369d5, finding 4).
 
 The checker is `crates/tessera/src/one_rule_checker.rs`. It enumerates every interleaving
-of twelve scenarios (869 orderings). It drives the real `Documents`, `TesseraFs`'s door
+of fourteen scenarios (881 orderings). It drives the real `Documents`, `TesseraFs`'s door
 and safe_save, with Zed's own `Buffer::reload`, in a fresh temporary folder per ordering.
 A model kept apart from the product judges each step:
 
@@ -170,11 +171,11 @@ any of these:
 
 A target that cannot be resolved is refused to everyone, its owner included. A document
 writes its own file even while another document claims it too (one file open in two
-windows), but only through (a) or (d): its name, literally or by identity now. A match
+windows), but only through (a) or (d): its name, literally or resolved now. A match
 only through its remembered id never exempts it, since the file system reuses inodes
 (`m1i_a_reused_inode_grants_no_ownership`). A remembered id matches by place, or by
 inode while that inode still exists (`FileId::is`). A folded name may serve a claim,
-because a claim names files, but it never lets a write through. Each load of a path keeps
+because a claim names files; passing the claims never decides a write, the one rule does. Each load of a path keeps
 every file read there while it loads (a claim too many is safe, a lost one is not;
 `two_loads_keep_their_own_reads`). Tessera does not follow dangling links to guess where
 a name would lead.
