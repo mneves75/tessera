@@ -86,27 +86,17 @@ impl Bindings {
         }
     }
 
-    /// `path` was written over `before` and now names `written`. Every other name bound to the
-    /// entry written over (the same file under the same name in the same folder: a link to it, or
-    /// another spelling) names `written` too, and is bound to it. Returns `path` and those names.
-    fn rebind(&self, path: &Path, before: &FileBinding, written: &FileBinding) -> Vec<PathBuf> {
-        let entry = |binding: &FileBinding| match binding {
-            FileBinding::File {
-                folder, file, name, ..
-            } => Some((*folder, *file, name.clone())),
-            _ => None,
-        };
+    /// `path` was written over `before` and now names `written`. Every name bound to the entry
+    /// written over (the same file under the same name in the same folder: a link to it, or
+    /// another spelling), and `path` if it was bound, names `written` and is bound to it. A name
+    /// never bound stays unbound, so no name keeps a binding nothing refreshes.
+    fn rebind(&self, path: &Path, before: &FileBinding, written: &FileBinding) {
         let replaced = entry(before);
-        let mut bindings = self.lock();
-        let mut rebound = vec![path.to_path_buf()];
-        for (name, binding) in bindings.iter_mut() {
-            if replaced.is_some() && entry(binding) == replaced && name != path {
+        for (name, binding) in self.lock().iter_mut() {
+            if name == path || replaced.is_some() && entry(binding) == replaced {
                 *binding = written.clone();
-                rebound.push(name.clone());
             }
         }
-        bindings.insert(path.to_path_buf(), written.clone());
-        rebound
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileBinding>> {
@@ -114,6 +104,36 @@ impl Bindings {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The entry a binding names: its folder, file and final name.
+fn entry(
+    binding: &FileBinding,
+) -> Option<(
+    safe_save::NodeIdentity,
+    safe_save::NodeIdentity,
+    &std::ffi::OsStr,
+)> {
+    match binding {
+        FileBinding::File {
+            folder, file, name, ..
+        } => Some((*folder, *file, name.as_os_str())),
+        _ => None,
+    }
+}
+
+/// Whether `destination`, bound just now at `path`, is the entry `mine` names: the same file under
+/// the same name in the same folder, or that name, found deleted, in that folder.
+fn is_entry(mine: &FileBinding, destination: &FileBinding, path: &Path) -> bool {
+    match (mine, destination) {
+        (
+            FileBinding::File { folder, name, .. },
+            FileBinding::Absent {
+                folder: Some(now), ..
+            },
+        ) => folder == now && path.file_name() == Some(name.as_os_str()),
+        _ => entry(mine).is_some() && entry(mine) == entry(destination),
     }
 }
 
@@ -217,18 +237,27 @@ impl Door {
 
     /// Writes a Save a Copy As through the bound writer, under the lock every claim is checked
     /// under: refused on a file another document claims, as Save As is. The destination is bound
-    /// once, and that binding is both what the claims are checked against (its inode, not the
-    /// path) and what the writer writes to, so a file put at the name after the check is a change
-    /// the writer refuses (K1). Neither a Save As claim nor the document's record of its last
-    /// write comes of it (`Documents::copied`).
+    /// once, afresh (a name copied to before may name another file by now), and that binding is
+    /// what everything is decided on: it is the document's own file only when it is the entry the
+    /// document is bound to ([`is_entry`]), never because a path resolves there; the claims are
+    /// checked against its inode; and the writer writes to it, so a file put at the name after
+    /// the check is a change the writer refuses (K1). Written over the document's own file, the
+    /// document and every name bound to that file are bound to the file written
+    /// (`Bindings::rebind`, `Documents::copied`); no Save As claim comes of it.
     fn write_copy(&self, path: &Path, copy: &Copy) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
         let _one_at_a_time = self.lock();
-        let binding = self.bindings.binding_for(path).map_err(Refused::Writer)?;
+        let binding = FileBinding::destination(path).map_err(Refused::Writer)?;
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Bound);
+        let source = self.documents.copy_source(copy);
+        let own = source.as_deref().is_some_and(|source| {
+            (self.bindings.lock().get(source)).is_some_and(|mine| is_entry(mine, &binding, path))
+        });
         if self
             .documents
-            .copy_claimant(copy, path, FileId::bound(path, &binding))
+            .copy_claimant(copy, path, FileId::bound(path, &binding), own)
             .is_some()
         {
             #[cfg(test)]
@@ -241,8 +270,11 @@ impl Door {
         let mut journal = self.documents.1.lock();
         let written =
             safe_save::write_atomically(path, &copy.bytes, &binding).map_err(Refused::Writer)?;
-        let rebound = self.bindings.rebind(path, &binding, &written);
-        self.documents.copied(copy, &rebound, &written);
+        self.bindings.rebind(path, &binding, &written);
+        if own && let Some(source) = source {
+            self.bindings.lock().insert(source, written.clone());
+            self.documents.copied(copy, &written);
+        }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
             seq: None,
@@ -963,6 +995,8 @@ pub(crate) mod gate {
         Landing,
         /// A Save a Copy As or a Move to Recycle Bin that checked its claims, not yet at the file.
         Checked,
+        /// A Save a Copy As that bound its destination and has not checked its claims.
+        Bound,
     }
 
     /// Each hold's path, the calls it holds, and its door.
@@ -994,6 +1028,11 @@ pub(crate) mod gate {
     /// Holds Save a Copy As and Move to Recycle Bin after their claim checks.
     pub fn hold_checked(path: &Path) -> Held {
         held(path, &[Call::Checked])
+    }
+
+    /// Holds Save a Copy As after it bound its destination, before its claim check.
+    pub fn hold_bound(path: &Path) -> Held {
+        held(path, &[Call::Bound])
     }
 
     fn held(path: &Path, calls: &'static [Call]) -> Held {

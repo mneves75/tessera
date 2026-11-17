@@ -480,15 +480,17 @@ impl State {
     /// (two documents) shares. Files compare as `safe_save::FileId`s taken now, since every save
     /// swaps a new inode in.
     fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
-        self.claimant_of(path, FileId::of(path), asking)
+        self.claimant_of(path, FileId::of(path), asking, None)
     }
 
-    /// [`State::claimant`] for `target`, the file `path` names as the caller found it.
+    /// [`State::claimant`] for `target`, the file `path` names as the caller found it. `own`, when
+    /// given, is the caller's decision that `target` is the asker's own file, in place of its name.
     fn claimant_of(
         &self,
         path: &Path,
         target: Option<FileId>,
         asking: Option<EntityId>,
+        own: Option<bool>,
     ) -> Option<PathBuf> {
         // A target that cannot be resolved is refused, even to its owner: its file is unknown.
         let Some(target) = target else {
@@ -505,13 +507,14 @@ impl State {
         }
         // The asker's own file is the one its name is (literally or resolved now): a match only
         // through a remembered id never exempts, since the file system reuses inodes.
-        let own =
+        let by_name =
             |claim: &Path| claim == path || FileId::of(claim).is_some_and(|now| target.is(&now));
-        if asking.is_some()
-            && touched
+        let own = own.unwrap_or_else(|| {
+            touched
                 .iter()
-                .any(|(holder, claim, _)| *holder == asking && own(claim))
-        {
+                .any(|(holder, claim, _)| *holder == asking && by_name(claim))
+        });
+        if asking.is_some() && own {
             return None;
         }
         // Name another holder's claim when there is one: it is the reason for the refusal.
@@ -792,27 +795,33 @@ impl Documents {
 
     /// Under the door's lock, before a copy is written: refused when another document claims the
     /// destination, as Save As is (`NppIO.cpp:2048-2055`). Its own file is the document's to
-    /// write, as Notepad++ lets a copy go there (`NppIO.cpp:2053`).
-    /// `bound` is the destination's file as the copy bound it, which the claims are checked
-    /// against in place of what the path resolves to now.
+    /// write, as Notepad++ lets a copy go there (`NppIO.cpp:2053`). `bound` is the destination's
+    /// file as the copy bound it, which the claims are checked against in place of what the path
+    /// resolves to now, and `own` says whether that binding is the document's own bound entry:
+    /// the only way the destination is its own file, since a path never decides who owns one.
     pub(crate) fn copy_claimant(
         &self,
         copy: &Copy,
         destination: &Path,
         bound: Option<FileId>,
+        own: bool,
     ) -> Option<PathBuf> {
         self.lock()
-            .claimant_of(destination, bound, Some(copy.buffer))
+            .claimant_of(destination, bound, Some(copy.buffer), Some(own))
     }
 
-    /// A copy landed, under the door's lock, and `rebound` are the names that now name the file
-    /// written (`Bindings::rebind`). Written over its own document's file through any of them, a
-    /// link included, the document now remembers the file written; any other document is
-    /// untouched.
-    pub(crate) fn copied(&self, copy: &Copy, rebound: &[PathBuf], written: &FileBinding) {
+    /// The path of the document a copy is of, whose binding decides whether the destination is
+    /// its own file.
+    pub(crate) fn copy_source(&self, copy: &Copy) -> Option<PathBuf> {
+        let state = self.lock();
+        state.documents.get(&copy.buffer)?.path.clone()
+    }
+
+    /// A copy landed on its own document's file, under the door's lock: the document now
+    /// remembers the file written, so its next Save meets that inode.
+    pub(crate) fn copied(&self, copy: &Copy, written: &FileBinding) {
         if let Some(document) = self.lock().documents.get_mut(&copy.buffer)
             && let Some(path) = document.path.as_deref()
-            && rebound.iter().any(|name| name == path)
         {
             document.place = FileId::bound(path, written);
         }
@@ -4919,6 +4928,77 @@ mod tests {
                 .is_symlink(),
             "the link stays a link"
         );
+    }
+
+    /// Codex on d82a7e1, P1: another program points the destination link at the document's own
+    /// file just while the copy checks its claims, then back at another document's file. The
+    /// claims are checked against the file the copy bound, never a path looked up again, so the
+    /// other document's file stays byte for byte as it was.
+    #[gpui::test]
+    async fn save_a_copy_never_takes_its_own_files_exemption_from_a_flipped_link(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let b = a.with_file_name("b.txt");
+        std::fs::write(&b, b"b\n").expect("seed");
+        let alias = a.with_file_name("alias.txt");
+        std::os::unix::fs::symlink(&b, &alias).expect("link");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let _other = open(&project, &b, cx).await;
+        let point = |target: &Path| {
+            let staged = alias.with_file_name("alias.next");
+            std::os::unix::fs::symlink(target, &staged).expect("a new link");
+            std::fs::rename(&staged, &alias).expect("swapped in");
+        };
+        let bound = crate::fs::gate::hold_bound(&alias);
+        let checked = crate::fs::gate::hold_checked(&alias);
+        let done = Arc::new(AtomicBool::new(false));
+        let copying = {
+            let copy = cx.update(|cx| crate::fs::save_copy(&buffer, &alias, cx));
+            let done = done.clone();
+            cx.spawn(async move |_| {
+                let result = copy.await;
+                done.store(true, Ordering::SeqCst);
+                result
+            })
+        };
+        run_until(cx, |_| bound.reached() >= 1);
+        point(&a);
+        bound.open();
+        run_until(cx, |_| {
+            checked.reached() >= 1 || done.load(Ordering::SeqCst)
+        });
+        point(&b);
+        checked.open();
+        copying.await.expect_err("refused");
+        assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
+    }
+
+    /// Codex on d82a7e1, P2: a copy through a link to the document's own file, a Save, and a
+    /// second copy through the same link: both copies go through, and so does the Save.
+    #[gpui::test]
+    async fn save_a_copy_through_a_link_twice_with_a_save_between(cx: &mut TestAppContext) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let alias = a.with_file_name("alias.txt");
+        std::os::unix::fs::symlink(&a, &alias).expect("link");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        edit(&buffer, 0, "x", cx);
+        cx.update(|cx| crate::fs::save_copy(&buffer, &alias, cx))
+            .await
+            .expect("the first copy");
+        edit(&buffer, 0, "y", cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&a).expect("read"), b"yxa\n");
+        edit(&buffer, 0, "z", cx);
+        cx.update(|cx| crate::fs::save_copy(&buffer, &alias, cx))
+            .await
+            .expect("the second copy");
+        assert_eq!(std::fs::read(&a).expect("read"), b"zyxa\n");
+        edit(&buffer, 0, "w", cx);
+        save(&project, &buffer, cx).await;
+        assert_eq!(std::fs::read(&a).expect("read"), b"wzyxa\n");
     }
 
     /// Move to Recycle Bin trashes the file, closes the document's tabs and drops its claim,
