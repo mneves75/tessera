@@ -57,9 +57,14 @@ impl std::fmt::Display for Refusal {
 /// dark are the user's `themes/DarkModeDefault.xml` when there is one (STYLE-APPEAR-1). A file
 /// that cannot be read or does not parse leaves the shipped styles: upstream says so in a message
 /// box and keeps none of it (`:1539-1557`); Tessera, with no window yet, logs it. The `themes`
-/// folder is made too, ahead of M7.
-pub fn load(folder: &Path) -> Defaults {
+/// folder is made too, ahead of M7. The files read come back too, for the Style Configurator's
+/// save: the dark one is the shipped theme when the user has none.
+pub fn load(folder: &Path) -> (Defaults, Files) {
     let mut defaults = Defaults::shipped();
+    let mut files = Files {
+        light: None,
+        dark: Some(StylersFile::parse(crate::highlight::DARK).expect("shipped theme parses")),
+    };
     if let Err(error) = std::fs::create_dir_all(folder.join(THEMES)) {
         log::error!("making {}: {error}", folder.join(THEMES).display());
     }
@@ -69,16 +74,41 @@ pub fn load(folder: &Path) -> Defaults {
     {
         log::error!("seeding {}: {error}", stylers.display());
     }
-    if let Some(file) = read(&stylers) {
-        defaults.light = file.stylers;
+    files.light = read(&stylers);
+    if let Some(file) = &files.light {
+        defaults.light = file.stylers.clone();
     }
-    let dark = folder.join(THEMES).join("DarkModeDefault.xml");
-    if dark.exists()
-        && let Some(file) = read(&dark)
-    {
-        defaults.dark = file.stylers;
+    let dark = dark_path(folder);
+    if dark.exists() {
+        files.dark = read(&dark);
+        if let Some(file) = &files.dark {
+            defaults.dark = file.stylers.clone();
+        }
     }
-    defaults
+    (defaults, files)
+}
+
+/// The styles files as read, light and dark; `None` for one that failed to load, which the Style
+/// Configurator never saves over.
+pub struct Files {
+    pub light: Option<StylersFile>,
+    pub dark: Option<StylersFile>,
+}
+
+/// Where the dark styles are read and saved: the user's `themes/DarkModeDefault.xml`. An
+/// installed theme saves to the user's themes folder under its own file name
+/// (`Notepad_plus_Window.cpp:261-273`, `Parameters.cpp:8932-8937`).
+fn dark_path(folder: &Path) -> PathBuf {
+    folder.join(THEMES).join("DarkModeDefault.xml")
+}
+
+/// Where an appearance's styles are saved (STYLE-CONF-6).
+pub fn save_path(folder: &Path, dark: bool) -> PathBuf {
+    if dark {
+        dark_path(folder)
+    } else {
+        folder.join("stylers.xml")
+    }
 }
 
 /// The settings folder's themes, `themes/` as Notepad++ names it.
@@ -168,8 +198,9 @@ fn is_theme_file(path: &Path) -> bool {
 
 /// The settings folder and the theme list (STYLE-THEME-2) for the app.
 pub struct Themes {
-    folder: PathBuf,
+    pub folder: PathBuf,
     pub list: Vec<npp_core::theme::Theme>,
+    pub files: Files,
 }
 
 impl gpui::Global for Themes {}
@@ -179,7 +210,7 @@ impl gpui::Global for Themes {}
 /// (`Notepad_plus_Window.cpp:215-240`), by name. No installed themes are listed: the app bundle
 /// ships no `themes` folder yet.
 pub fn init(folder: &Path, cx: &mut App) -> Defaults {
-    let defaults = load(folder);
+    let (defaults, read) = load(folder);
     let themes = folder.join(THEMES);
     let mut files: Vec<PathBuf> = std::fs::read_dir(&themes)
         .map(|entries| {
@@ -195,6 +226,7 @@ pub fn init(folder: &Path, cx: &mut App) -> Defaults {
     cx.set_global(Themes {
         folder: folder.to_owned(),
         list,
+        files: read,
     });
     defaults
 }
@@ -484,7 +516,7 @@ mod tests {
     fn user_stylers_are_read_or_seeded() {
         let folder = tempfile::tempdir().expect("folder");
         let shipped = Defaults::shipped();
-        let loaded = load(folder.path());
+        let (loaded, _) = load(folder.path());
         assert_eq!(
             std::fs::read(folder.path().join("stylers.xml")).expect("seeded"),
             MODEL
@@ -501,7 +533,7 @@ mod tests {
             1,
         );
         std::fs::write(folder.path().join("stylers.xml"), &own).expect("write");
-        let loaded = load(folder.path());
+        let (loaded, _) = load(folder.path());
         assert_ne!(loaded.light, shipped.light, "the user's file is read");
         assert_eq!(
             loaded.light,
@@ -510,7 +542,7 @@ mod tests {
 
         std::fs::write(folder.path().join("stylers.xml"), b"<NotepadPlus>").expect("write");
         assert_eq!(
-            load(folder.path()).light,
+            load(folder.path()).0.light,
             shipped.light,
             "malformed falls back"
         );

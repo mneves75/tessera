@@ -2,6 +2,7 @@
 
 mod ai_panel;
 mod commands;
+mod configurator;
 mod documents;
 mod fs;
 mod highlight;

@@ -330,6 +330,34 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 
   Font names come from the host's font list. Saving is STYLE-WRITE's.
 
+## The Style Configurator (`tessera::configurator`, M4 ticket 6)
+
+- STYLE-CONF-4. Settings > Style Configurator... (`IDM_LANGSTYLE_CONFIG_DLG`,
+  `NppCommands.cpp:3898–3912`) opens a dialog over the current appearance's styles. The language
+  list is *Global Styles*, then every lexer by `desc` in the sorted order
+  (`loadLangListFromNppParam`, `WordStyleDlg.cpp:626–647`); the style list is the selected
+  entry's styles in file order, the first selected (`setStyleListFromLexer`, `:1003–1052`). The
+  user extensions box shows for a lexer only (`:1037–1041`).
+- STYLE-CONF-5. Each edit applies at once (`apply(GENERAL_CHANGE)`, `:285–327`, `:495–508`):
+  every view repaints with the edited styles (`highlight::set_styles`), the user extensions
+  included (upstream applies those with `NO_VISUAL_CHANGE`; the next file opened is detected with
+  them either way). Refilling the boxes from a style is no edit (`:1022–1036`). Save & Close is
+  enabled once a style changed (`:1036`), so an unchanged file is never rewritten.
+- STYLE-CONF-6. Save & Close (`:382–415`) writes the styles through `writeStyles`'s patch of the
+  file they were read from (STYLE-WRITE), atomically through `safe_save`: the light styles to
+  `stylers.xml`, the dark to the user's `themes/DarkModeDefault.xml`, also when they came from
+  the shipped theme, as an installed theme saves to the user's themes folder
+  (`Notepad_plus_Window.cpp:261–273`, `Parameters.cpp:8932–8937`). Tessera deviation (data
+  safety): a user file that failed to load is not saved over, and the failure is shown. Cancel,
+  Escape and a click outside the dialog restore the styles at open, or at the last save, and
+  repaint (`IDCANCEL`, `:338–380`).
+- STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
+  a swatch, standing in for the colour picker: text that is not six hexadecimal digits changes
+  nothing, and a colour typed into an unset well turns its check on. The font name is a text
+  box, the size list a row of buttons. Not built yet: the theme picker (`IDC_SWITCH2THEME_COMBO`,
+  which meets Tessera's two appearances, a product decision), the *Global override* checks
+  (`config.xml`, M7), transparency and the Preferences link.
+
 ## Writing (M4)
 
 Notepad++ never serializes its model. It loads a styles file with pugixml 1.16
@@ -391,7 +419,7 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`), the user's
   when there is one (STYLE-USER-1). A change of the system appearance re-applies the language
   to every view and sets the buffer font from that appearance's styles. The theme picker is
-  the Style Configurator's (ticket 6).
+  the Style Configurator's, not built yet (STYLE-CONF-7).
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
   (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
   `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and

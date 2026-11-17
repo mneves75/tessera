@@ -1,0 +1,823 @@
+//! Settings > Style Configurator... (`IDM_LANGSTYLE_CONFIG_DLG`, M4 ticket 6; chapter
+//! `docs/spec/02-formats/stylers.md`, STYLE-CONF-1..7): the styles of the current appearance,
+//! edited with a live preview, saved to the user's styles file or restored on cancel
+//! (`WinControls/ColourPicker/WordStyleDlg.cpp`). What each control shows and how an edit changes
+//! a style is `npp_core::style_config`'s.
+
+use std::path::PathBuf;
+
+use editor::{Editor, EditorEvent};
+use gpui::{
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Subscription,
+    Window,
+};
+use npp_core::{
+    formats::{
+        langs::Langs,
+        stylers::{Colour, Style, Stylers},
+    },
+    style_config::{self, FONT_SIZES, FontStyle, Panel},
+};
+use ui::{Button, Checkbox, Label, LabelSize, ListItem, ToggleState, prelude::*};
+use workspace::{DismissDecision, ModalView, Workspace};
+
+use crate::highlight::{self, Defaults};
+use crate::themes::{self, Themes};
+
+/// The first entry of the language list (`loadLangListFromNppParam`, `WordStyleDlg.cpp:635`).
+const GLOBAL_STYLES: &str = "Global Styles";
+
+/// The styles being edited, and what Cancel restores (STYLE-CONF-4..6).
+struct Session {
+    langs: Langs,
+    /// The appearance whose styles are edited, fixed at open.
+    dark: bool,
+    /// The styles at open, or at the last save.
+    before: Stylers,
+    working: Stylers,
+    /// `working.lexers` in Notepad++'s order (`LexerStylerArray::sort`).
+    order: Vec<usize>,
+    /// The language list's selection: 0 is the global styles.
+    lexer: usize,
+    style: usize,
+    dirty: bool,
+}
+
+impl Session {
+    fn open(cx: &App) -> Session {
+        let (defaults, dark) = highlight::current(cx);
+        let stylers = if dark {
+            defaults.dark.clone()
+        } else {
+            defaults.light.clone()
+        };
+        let order = stylers
+            .sorted_lexers()
+            .filter_map(|sorted| {
+                stylers
+                    .lexers
+                    .iter()
+                    .position(|lexer| std::ptr::eq(lexer, sorted))
+            })
+            .collect();
+        Session {
+            langs: defaults.langs.clone(),
+            dark,
+            before: stylers.clone(),
+            working: stylers,
+            order,
+            lexer: 0,
+            style: 0,
+            dirty: false,
+        }
+    }
+
+    /// The language list (`:630-650`).
+    fn lexer_names(&self) -> Vec<String> {
+        std::iter::once(GLOBAL_STYLES.to_owned())
+            .chain(
+                self.order
+                    .iter()
+                    .map(|&index| self.working.lexers[index].desc.clone()),
+            )
+            .collect()
+    }
+
+    /// The selected lexer's index in `working.lexers`, `None` for the global styles.
+    fn current_lexer(&self) -> Option<usize> {
+        self.lexer.checked_sub(1).map(|index| self.order[index])
+    }
+
+    /// The style list of the selected entry (`setStyleListFromLexer`, `:1044-1051`).
+    fn styles(&self) -> &[Style] {
+        match self.current_lexer() {
+            Some(index) => &self.working.lexers[index].styles,
+            None => &self.working.widgets,
+        }
+    }
+
+    fn panel(&self) -> Option<Panel> {
+        let style = self.styles().get(self.style)?;
+        let lexer = self
+            .current_lexer()
+            .map(|index| &self.working.lexers[index]);
+        Some(style_config::panel(style, lexer, &self.langs))
+    }
+
+    /// Applies `edit` to the selected style; whether that changed it. A box refilled from the
+    /// style it shows, whose change event comes after the refill, so changes nothing.
+    fn edit(&mut self, edit: impl FnOnce(&mut Style)) -> bool {
+        let index = self.style;
+        let style = match self.current_lexer() {
+            Some(lexer) => self.working.lexers[lexer].styles.get_mut(index),
+            None => self.working.widgets.get_mut(index),
+        };
+        let Some(style) = style else {
+            return false;
+        };
+        let before = style.clone();
+        edit(style);
+        let changed = *style != before;
+        self.dirty |= changed;
+        changed
+    }
+
+    fn user_ext(&self) -> Option<&str> {
+        self.current_lexer()
+            .map(|index| self.working.lexers[index].user_ext.as_str())
+    }
+
+    fn set_user_ext(&mut self, text: &str) -> bool {
+        let Some(index) = self.current_lexer() else {
+            return false;
+        };
+        let lexer = &mut self.working.lexers[index];
+        let before = lexer.user_ext.clone();
+        style_config::set_user_ext(lexer, text);
+        let changed = lexer.user_ext != before;
+        self.dirty |= changed;
+        changed
+    }
+
+    /// The styles painted with `stylers` in the edited appearance's place.
+    fn defaults(&self, stylers: &Stylers, cx: &App) -> Defaults {
+        let (current, _) = highlight::current(cx);
+        let (light, dark) = if self.dark {
+            (current.light.clone(), stylers.clone())
+        } else {
+            (stylers.clone(), current.dark.clone())
+        };
+        Defaults {
+            langs: current.langs.clone(),
+            light,
+            dark,
+        }
+    }
+
+    /// `apply` (`:1356-1380`): every view repaints with the edited styles.
+    fn apply(&self, cx: &mut App) {
+        let defaults = self.defaults(&self.working, cx);
+        highlight::set_styles(defaults, cx);
+    }
+
+    /// `IDCANCEL` (`:338-380`): the styles at open come back, when anything changed.
+    fn restore(&mut self, cx: &mut App) {
+        if !self.dirty {
+            return;
+        }
+        self.working = self.before.clone();
+        self.dirty = false;
+        let defaults = self.defaults(&self.before, cx);
+        highlight::set_styles(defaults, cx);
+    }
+
+    /// `IDC_SAVECLOSE_BUTTON` (`:382-415`) and `writeStyles` (`Parameters.cpp:8847-8941`): the
+    /// file the styles were read from, patched with them, written atomically; the dark styles
+    /// go to the user's `themes/DarkModeDefault.xml` even when they came from the shipped theme.
+    /// A file that failed to load is not saved over (Tessera deviation, STYLE-CONF-6).
+    fn save(&mut self, cx: &mut App) -> anyhow::Result<PathBuf> {
+        let themes = cx.global::<Themes>();
+        let path = themes::save_path(&themes.folder, self.dark);
+        let file = if self.dark {
+            &themes.files.dark
+        } else {
+            &themes.files.light
+        };
+        let Some(mut file) = file.clone() else {
+            anyhow::bail!(
+                "“{}” failed to load, so it is not saved over.",
+                path.display()
+            );
+        };
+        file.stylers = self.working.clone();
+        let bytes = file.to_bytes();
+        let binding = safe_save::FileBinding::destination(&path)?;
+        safe_save::write_atomically(&path, &bytes, &binding)?;
+        let files = &mut cx.global_mut::<Themes>().files;
+        if self.dark {
+            files.dark = Some(file);
+        } else {
+            files.light = Some(file);
+        }
+        self.before = self.working.clone();
+        self.dirty = false;
+        Ok(path)
+    }
+}
+
+/// A text box of the dialog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Fg,
+    Bg,
+    Font,
+    Ext,
+    Keywords,
+}
+
+/// The dialog, a workspace modal. Dismissing it any way but Save & Close is Cancel.
+pub struct StyleConfigurator {
+    focus: FocusHandle,
+    session: Session,
+    pub(crate) fg: Entity<Editor>,
+    pub(crate) bg: Entity<Editor>,
+    pub(crate) font: Entity<Editor>,
+    pub(crate) ext: Entity<Editor>,
+    pub(crate) keywords: Entity<Editor>,
+    saved: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl StyleConfigurator {
+    /// `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp`, `_configStyleDlg.doDialog`).
+    pub fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        workspace.toggle_modal(window, cx, StyleConfigurator::new);
+    }
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subscriptions = Vec::new();
+        let mut field = |which: Field, window: &mut Window, cx: &mut Context<Self>| {
+            let editor = cx.new(|cx| Editor::single_line(window, cx));
+            subscriptions.push(cx.subscribe_in(
+                &editor,
+                window,
+                move |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.edited(which, window, cx);
+                    }
+                },
+            ));
+            editor
+        };
+        let fg = field(Field::Fg, window, cx);
+        let bg = field(Field::Bg, window, cx);
+        let font = field(Field::Font, window, cx);
+        let ext = field(Field::Ext, window, cx);
+        let keywords = field(Field::Keywords, window, cx);
+        let mut this = StyleConfigurator {
+            focus: cx.focus_handle(),
+            session: Session::open(cx),
+            fg,
+            bg,
+            font,
+            ext,
+            keywords,
+            saved: false,
+            _subscriptions: subscriptions,
+        };
+        this.fill(window, cx);
+        this
+    }
+
+    fn editor(&self, which: Field) -> &Entity<Editor> {
+        match which {
+            Field::Fg => &self.fg,
+            Field::Bg => &self.bg,
+            Field::Font => &self.font,
+            Field::Ext => &self.ext,
+            Field::Keywords => &self.keywords,
+        }
+    }
+
+    /// The boxes from the selected style (`setVisualFromStyleList`, `:1198-1354`).
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.session.panel();
+        let style = self.session.styles().get(self.session.style).cloned();
+        let hex = |colour: Option<[u8; 3]>| {
+            colour.map_or(String::new(), |[r, g, b]| format!("{r:02X}{g:02X}{b:02X}"))
+        };
+        let texts = [
+            (
+                Field::Fg,
+                panel.as_ref().map_or(String::new(), |p| hex(p.fg.colour)),
+            ),
+            (
+                Field::Bg,
+                panel.as_ref().map_or(String::new(), |p| hex(p.bg.colour)),
+            ),
+            (
+                Field::Font,
+                style
+                    .as_ref()
+                    .and_then(|s| s.font_name.clone())
+                    .unwrap_or_default(),
+            ),
+            (
+                Field::Ext,
+                self.session.user_ext().unwrap_or_default().to_owned(),
+            ),
+            (
+                Field::Keywords,
+                panel
+                    .as_ref()
+                    .and_then(|p| p.keywords.as_ref())
+                    .map_or(String::new(), |k| k.user.clone()),
+            ),
+        ];
+        // Refilling is no edit (`setStyleListFromLexer`, `:1022-1036`): see `Session::edit`.
+        for (which, text) in texts {
+            let editor = self.editor(which).clone();
+            if editor.read(cx).text(cx) != text {
+                editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// A box's text changed (`EN_CHANGE`, `:285-305`, and the colour picker's
+    /// `WM_COMMAND`, `:526-560`): the style changes and every view repaints.
+    fn edited(&mut self, which: Field, _: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor(which).read(cx).text(cx);
+        let panel = self.session.panel();
+        let changed = match which {
+            Field::Fg | Field::Bg => {
+                let fore = which == Field::Fg;
+                let on = panel
+                    .as_ref()
+                    .is_some_and(|p| if fore { p.fg.on } else { p.bg.on });
+                match parse_hex(&text) {
+                    // A colour typed into an unset well turns it on, as picking one does.
+                    Some(colour) => self.session.edit(|style| {
+                        let was_set = if fore { style.fg } else { style.bg }.rgb().is_some();
+                        style_config::set_colour(style, fore, colour, on || !was_set)
+                    }),
+                    None => false,
+                }
+            }
+            Field::Font => {
+                panel.as_ref().is_some_and(|p| p.font_enabled)
+                    && self
+                        .session
+                        .edit(|style| style_config::set_font_name(style, &text))
+            }
+            Field::Ext => self.session.set_user_ext(&text),
+            Field::Keywords => {
+                panel.as_ref().is_some_and(|p| p.keywords.is_some())
+                    && self
+                        .session
+                        .edit(|style| style_config::set_user_keywords(style, &text))
+            }
+        };
+        if changed {
+            self.session.apply(cx);
+            cx.notify();
+        }
+    }
+
+    /// The language list's selection (`IDC_LANGUAGES_COMBO`, `:509-519`).
+    pub(crate) fn select_lexer(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index > self.session.order.len() {
+            return;
+        }
+        self.session.lexer = index;
+        self.session.style = 0;
+        self.fill(window, cx);
+    }
+
+    /// The style list's selection (`IDC_STYLES_LIST`, `:520-523`).
+    pub(crate) fn select_style(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.session.styles().len() {
+            return;
+        }
+        self.session.style = index;
+        self.fill(window, cx);
+    }
+
+    pub(crate) fn lexer_names(&self) -> Vec<String> {
+        self.session.lexer_names()
+    }
+
+    pub(crate) fn style_names(&self) -> Vec<String> {
+        self.session
+            .styles()
+            .iter()
+            .map(|style| style.name.clone())
+            .collect()
+    }
+
+    /// Save & Close is enabled only once something changed (`:1036`).
+    pub(crate) fn can_save(&self) -> bool {
+        self.session.dirty
+    }
+
+    /// A colour well's check (`IDC_FG_CHECK`, `IDC_BG_CHECK`).
+    fn set_well(&mut self, fore: bool, on: bool, cx: &mut Context<Self>) {
+        let changed = self.session.edit(|style| {
+            let colour = if fore { style.fg } else { style.bg };
+            style_config::set_colour(style, fore, colour, on)
+        });
+        if changed {
+            self.session.apply(cx);
+            cx.notify();
+        }
+    }
+
+    /// Bold, italic or underline (`:311-327`).
+    pub(crate) fn set_font_style(
+        &mut self,
+        which: FontStyle,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .session
+            .edit(|style| style_config::set_font_style(style, which, Some(checked)))
+        {
+            self.session.apply(cx);
+            cx.notify();
+        }
+    }
+
+    /// A size of the size list (`IDC_FONTSIZE_COMBO`, `:504-508`).
+    fn set_size(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self
+            .session
+            .edit(|style| style_config::set_font_size(style, index))
+        {
+            self.session.apply(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session.save(cx) {
+            Ok(_) => {
+                self.saved = true;
+                cx.emit(DismissEvent);
+            }
+            Err(error) => {
+                let answer = window.prompt(
+                    gpui::PromptLevel::Critical,
+                    "The styles could not be saved.",
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                );
+                cx.background_spawn(answer).detach();
+            }
+        }
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+/// Six hexadecimal digits, `RRGGBB`, as the colour Notepad++ holds (Tessera: a text box stands in
+/// for the colour picker, STYLE-CONF-7).
+fn parse_hex(text: &str) -> Option<Colour> {
+    let text = text.trim();
+    if text.len() != 6 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(Colour::from_attribute(text))
+}
+
+impl EventEmitter<DismissEvent> for StyleConfigurator {}
+
+impl Focusable for StyleConfigurator {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ModalView for StyleConfigurator {
+    fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        if !self.saved {
+            self.session.restore(cx);
+        }
+        DismissDecision::Dismiss(true)
+    }
+}
+
+impl Render for StyleConfigurator {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.session.panel();
+        let lexers =
+            self.lexer_names()
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    ListItem::new(("lexer", index))
+                        .toggle_state(index == self.session.lexer)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_lexer(index, window, cx)
+                        }))
+                        .child(Label::new(name).size(LabelSize::Small))
+                })
+                .collect::<Vec<_>>();
+        let styles =
+            self.style_names()
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    ListItem::new(("style", index))
+                        .toggle_state(index == self.session.style)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_style(index, window, cx)
+                        }))
+                        .child(Label::new(name).size(LabelSize::Small))
+                })
+                .collect::<Vec<_>>();
+        let toggle = |on: bool| ToggleState::from(on);
+        let mut controls = v_flex().gap_2().w(px(380.));
+        if let Some(panel) = &panel {
+            let well = |id: &'static str,
+                        label: &'static str,
+                        fore: bool,
+                        well: &style_config::Well,
+                        editor: &Entity<Editor>,
+                        cx: &mut Context<Self>| {
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Checkbox::new(id, toggle(well.on))
+                            .label(label)
+                            .disabled(!well.enabled)
+                            .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
+                                this.set_well(fore, state.selected(), cx)
+                            })),
+                    )
+                    .child(div().w(px(90.)).child(editor.clone()))
+                    .child(div().size_4().bg(
+                        well.colour.map_or(gpui::transparent_black(), |[r, g, b]| {
+                            gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+                        }),
+                    ))
+            };
+            controls = controls
+                .child(well("fg", "Foreground", true, &panel.fg, &self.fg, cx))
+                .child(well("bg", "Background", false, &panel.bg, &self.bg, cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Label::new("Font").size(LabelSize::Small))
+                        .child(div().w(px(200.)).child(self.font.clone())),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(FONT_SIZES.iter().enumerate().map(|(index, size)| {
+                            Button::new(("size", index), if size.is_empty() { "-" } else { size })
+                                .toggle_state(panel.size == Some(index))
+                                .disabled(!panel.font_enabled)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.set_size(index, cx)),
+                                )
+                        })),
+                )
+                .child(
+                    h_flex().gap_2().children(
+                        [
+                            ("bold", "Bold", FontStyle::Bold, panel.bold),
+                            ("italic", "Italic", FontStyle::Italic, panel.italic),
+                            (
+                                "underline",
+                                "Underline",
+                                FontStyle::Underline,
+                                panel.underline,
+                            ),
+                        ]
+                        .map(|(id, label, which, on)| {
+                            Checkbox::new(id, toggle(on))
+                                .label(label)
+                                .disabled(!panel.font_enabled)
+                                .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
+                                    this.set_font_style(which, state.selected(), cx)
+                                }))
+                        }),
+                    ),
+                );
+            if let Some(keywords) = &panel.keywords {
+                controls = controls
+                    .child(
+                        Label::new(keywords.default.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(self.keywords.clone());
+            }
+        }
+        if self.session.current_lexer().is_some() {
+            controls = controls.child(
+                h_flex()
+                    .gap_2()
+                    .child(Label::new("User ext.").size(LabelSize::Small))
+                    .child(div().w(px(200.)).child(self.ext.clone())),
+            );
+        }
+        v_flex()
+            .key_context("StyleConfigurator")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::cancel))
+            .elevation_3(cx)
+            .p_2()
+            .gap_2()
+            .w(px(860.))
+            .h(px(520.))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .id("lexers")
+                            .w(px(200.))
+                            .h_full()
+                            .overflow_y_scroll()
+                            .children(lexers),
+                    )
+                    .child(
+                        v_flex()
+                            .id("styles")
+                            .w(px(240.))
+                            .h_full()
+                            .overflow_y_scroll()
+                            .children(styles),
+                    )
+                    .child(controls),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("save", "Save & Close")
+                            .disabled(!self.can_save())
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                    .child(
+                        Button::new("cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::HighlightKey;
+    use gpui::{Entity, TestAppContext, WindowHandle};
+    use npp_core::formats::{langs::LangType, stylers::StylersFile};
+    use workspace::MultiWorkspace;
+
+    use super::*;
+    use crate::highlight::tests::{command, documents, file, menu, painted, window_with};
+
+    fn open(
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> Entity<StyleConfigurator> {
+        menu(command("IDM_LANGSTYLE_CONFIG_DLG"), window, workspace, cx);
+        workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<StyleConfigurator>(cx)
+            })
+            .expect("the dialog opens")
+    }
+
+    /// Picks C++'s INSTRUCTION WORD and gives it a colour, a keyword of its own and an extension,
+    /// each typed into its box.
+    fn edit(
+        dialog: &Entity<StyleConfigurator>,
+        window: WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    let cpp = dialog
+                        .lexer_names()
+                        .iter()
+                        .position(|name| name == "C++")
+                        .expect("C++ listed");
+                    dialog.select_lexer(cpp, window, cx);
+                    let word = dialog
+                        .style_names()
+                        .iter()
+                        .position(|name| name == "INSTRUCTION WORD")
+                        .expect("a style");
+                    dialog.select_style(word, window, cx);
+                    for (editor, text) in [
+                        (dialog.fg.clone(), "0000AB"),
+                        (dialog.keywords.clone(), "mine"),
+                        (dialog.ext.clone(), "mine"),
+                    ] {
+                        editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+                    }
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// STYLE-CONF-4..6: an edit repaints every view at once; dismissing the dialog restores
+    /// the styles and writes nothing; Save & Close writes the user's styles file, which reads
+    /// back as the styles painted, and the new extension decides a file's language.
+    #[gpui::test]
+    async fn configurator_edit_recolours_and_writes(cx: &mut TestAppContext) {
+        let text = "int x; return mine;\n";
+        let (_folder, path) = file("styled.cpp", text);
+        let (window, workspace, editor) = window_with(path.clone(), cx).await;
+        cx.update(|cx| {
+            *theme::SystemAppearance::global_mut(cx) =
+                theme::SystemAppearance(theme::Appearance::Light);
+            theme_settings::reload_theme(cx);
+        });
+        cx.run_until_parked();
+        let stylers_xml = cx.update(|cx| cx.global::<Themes>().folder.join("stylers.xml"));
+        let seeded = std::fs::read(&stylers_xml).expect("seeded");
+        let colour = |cx: &mut TestAppContext| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .text_highlights(HighlightKey::ConsoleAnsiHighlight(5), cx)
+                    .and_then(|(style, _)| style.color)
+            })
+        };
+        let new: gpui::Hsla = gpui::rgb(0x0000AB).into();
+        let before = painted(&editor, cx);
+        let before_colour = colour(cx);
+        assert!(!before.contains(&(14..18, 5)), "mine is no keyword yet");
+        assert_ne!(before_colour, Some(new));
+
+        let dialog = open(window, &workspace, cx);
+        assert!(
+            dialog.read_with(cx, |dialog, _| !dialog.can_save()),
+            "nothing to save"
+        );
+        edit(&dialog, window, cx);
+        assert_eq!(colour(cx), Some(new), "the new colour is painted at once");
+        assert!(
+            painted(&editor, cx).contains(&(14..18, 5)),
+            "mine is a keyword"
+        );
+        assert!(dialog.read_with(cx, |dialog, _| dialog.can_save()));
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.hide_modal(window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(painted(&editor, cx), before, "cancel restores the runs");
+        assert_eq!(colour(cx), before_colour, "and the colours");
+        assert_eq!(
+            std::fs::read(&stylers_xml).expect("file"),
+            seeded,
+            "nothing written"
+        );
+
+        let dialog = open(window, &workspace, cx);
+        edit(&dialog, window, cx);
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| dialog.save(window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(
+            workspace
+                .read_with(cx, |workspace, cx| workspace
+                    .active_modal::<StyleConfigurator>(cx))
+                .is_none(),
+            "Save & Close closes"
+        );
+        assert_eq!(colour(cx), Some(new), "saved styles stay painted");
+        let written = StylersFile::parse(&std::fs::read(&stylers_xml).expect("file"))
+            .expect("parses")
+            .stylers;
+        let cpp = written.lexer("cpp").expect("cpp");
+        assert_eq!(cpp.user_ext, "mine");
+        let word = cpp.style("INSTRUCTION WORD").expect("a style");
+        assert_eq!(word.fg, Colour::from_attribute("0000AB"));
+        assert_eq!(word.keywords, "mine");
+        assert_eq!(
+            written,
+            cx.update(|cx| highlight::current(cx).0.light.clone()),
+            "the file reads back as the styles painted"
+        );
+
+        let other = path.parent().expect("a folder").join("other.mine");
+        std::fs::write(&other, "x\n").expect("write");
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(&other, cx))
+            .await
+            .expect("opened");
+        cx.run_until_parked();
+        let documents = documents(cx);
+        assert_eq!(documents.language(buffer.entity_id()), Some(LangType::Cpp));
+    }
+}

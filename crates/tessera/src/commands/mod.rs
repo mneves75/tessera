@@ -8,6 +8,7 @@ mod edit;
 mod file;
 mod help;
 mod search;
+mod settings;
 mod view;
 mod window;
 
@@ -18,6 +19,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (file::COMMANDS, file::run),
     (help::COMMANDS, help::run),
     (search::COMMANDS, search::run),
+    (settings::COMMANDS, settings::run),
     (view::COMMANDS, view::run),
     (window::COMMANDS, window::run),
 ];

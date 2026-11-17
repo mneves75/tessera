@@ -38,7 +38,8 @@ use crate::documents::Documents;
 const LANGS: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/langs.model.xml");
 pub(crate) const STYLERS: &[u8] =
     include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
-const DARK: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/themes/DarkModeDefault.xml");
+pub(crate) const DARK: &[u8] =
+    include_bytes!("../../npp_core/tests/fixtures/npp/themes/DarkModeDefault.xml");
 
 /// Rows painted while an editor has not been laid out, so its height is not known yet
 /// (`ScrollManager::visible_line_count` is set by the first layout, which emits no event).
@@ -567,13 +568,12 @@ fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
 /// Paints with new styles: Zed's theme and buffer font follow them (`themes::apply`), and every
 /// editor is set up and painted again. Dropping the mirrors and the paint records is what lets
 /// the repaint through the guard `refresh` keeps against unchanged inputs.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the Style Configurator (M4 ticket 6) is the caller"
-    )
-)]
+/// The styles painted now, and whether they are the dark appearance's (STYLE-APPEAR-1).
+pub fn current(cx: &App) -> (Arc<Defaults>, bool) {
+    let highlighter = cx.global::<Highlighter>();
+    (highlighter.defaults.clone(), highlighter.dark)
+}
+
 pub fn set_styles(defaults: Defaults, cx: &mut App) {
     let dark = cx.global::<Highlighter>().dark;
     crate::themes::apply(&defaults, dark, cx);
@@ -897,7 +897,7 @@ impl Highlighter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use editor::ToOffset as _;
@@ -945,14 +945,14 @@ mod tests {
     }
 
     /// A temporary file named `name` holding `text`, in a canonical folder.
-    fn file(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
+    pub(crate) fn file(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
         let folder = tempfile::tempdir().expect("temporary folder");
         let path = folder.path().canonicalize().expect("canonical").join(name);
         std::fs::write(&path, text).expect("write");
         (folder, path)
     }
 
-    async fn window_with(
+    pub(crate) async fn window_with(
         path: PathBuf,
         cx: &mut TestAppContext,
     ) -> (
@@ -983,13 +983,17 @@ mod tests {
         (window, workspace, editor.expect("an editor"))
     }
 
-    fn buffer_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<Buffer> {
+    pub(crate) fn documents(cx: &mut TestAppContext) -> Arc<Documents> {
+        cx.update(|cx| cx.global::<Highlighter>().documents.clone())
+    }
+
+    pub(crate) fn buffer_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<Buffer> {
         editor
             .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
             .expect("one buffer")
     }
 
-    fn replace_text(buffer: &Entity<Buffer>, text: &str, cx: &mut TestAppContext) {
+    pub(crate) fn replace_text(buffer: &Entity<Buffer>, text: &str, cx: &mut TestAppContext) {
         buffer.update(cx, |buffer, cx| {
             let len = buffer.len();
             buffer.edit([(0..len, text)], None, cx)
@@ -1002,7 +1006,10 @@ mod tests {
     }
 
     /// The editor's painted runs, as byte ranges with their style byte, in text order.
-    fn painted(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<(Range<usize>, u8)> {
+    pub(crate) fn painted(
+        editor: &Entity<Editor>,
+        cx: &mut TestAppContext,
+    ) -> Vec<(Range<usize>, u8)> {
         editor.update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let mut runs = Vec::new();
@@ -1240,7 +1247,7 @@ mod tests {
         }
     }
 
-    fn menu(
+    pub(crate) fn menu(
         id: npp_core::menu::CommandId,
         window: WindowHandle<MultiWorkspace>,
         workspace: &Entity<Workspace>,
@@ -1256,7 +1263,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn command(name: &str) -> npp_core::menu::CommandId {
+    pub(crate) fn command(name: &str) -> npp_core::menu::CommandId {
         npp_core::menu::commands()
             .into_iter()
             .map(|(_, _, id)| id)
