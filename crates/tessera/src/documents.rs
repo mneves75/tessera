@@ -1293,31 +1293,17 @@ impl Documents {
         applied: &npp_core::doc::Applied,
         cx: &mut App,
     ) -> Result<(), Refusal> {
+        if let Some(refusal) = self.read_only(buffer, cx) {
+            return Err(refusal);
+        }
         let (edits, new_breaks) = {
             let state = self.lock();
             let id = buffer.entity_id();
-            let path = state
-                .documents
-                .get(&id)
-                .and_then(|document| {
-                    document.path.clone().or_else(|| {
-                        document
-                            .untitled
-                            .map(|number| PathBuf::from(format!("new {number}")))
-                    })
-                })
-                .or_else(|| abs_path(buffer, cx))
-                .unwrap_or_default();
+            let path = name(state.documents.get(&id), buffer, cx);
             let document = state
                 .documents
                 .get(&id)
                 .ok_or_else(|| Refusal::Unclaimed(path.clone()))?;
-            if let Some(reason) = &document.read_only {
-                return Err(Refusal::ReadOnly(path, reason.clone()));
-            }
-            if buffer.read(cx).capability() != Capability::ReadWrite {
-                return Err(Refusal::ReadOnlyFile(path));
-            }
             if buffer.read(cx).version() != *based_on.version() {
                 return Err(Refusal::Stale(path));
             }
@@ -1386,6 +1372,19 @@ impl Documents {
             );
         }
         Ok(())
+    }
+
+    /// Why `buffer` may be neither changed nor saved but by Save As, as `fileSave` refuses it
+    /// before its untitled branch (`NppIO.cpp:1777-1792`): ENC-EX-7's reason, or Edit › Read-Only
+    /// and a file Tessera may not write.
+    fn read_only(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<Refusal> {
+        let state = self.lock();
+        let document = state.documents.get(&buffer.entity_id());
+        let path = name(document, buffer, cx);
+        if let Some(reason) = document.and_then(|document| document.read_only.clone()) {
+            return Some(Refusal::ReadOnly(path, reason));
+        }
+        (buffer.read(cx).capability() != Capability::ReadWrite).then(|| Refusal::ReadOnlyFile(path))
     }
 
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
@@ -1529,6 +1528,20 @@ pub fn read_only_refusal(editor: &Entity<Editor>, cx: &App) -> Option<String> {
     }
     let path = abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref()));
     Some(Refusal::ReadOnlyFile(path).to_string())
+}
+
+/// The name a refusal gives a document: its path, or "new N" while it is untitled.
+fn name(document: Option<&Document>, buffer: &Entity<Buffer>, cx: &App) -> PathBuf {
+    document
+        .and_then(|document| {
+            document.path.clone().or_else(|| {
+                document
+                    .untitled
+                    .map(|number| PathBuf::from(format!("new {number}")))
+            })
+        })
+        .or_else(|| abs_path(buffer, cx))
+        .unwrap_or_default()
 }
 
 fn abs_path(buffer: &Entity<Buffer>, cx: &App) -> Option<PathBuf> {
@@ -1810,6 +1823,10 @@ pub fn run_encoding(
                 if cx.update(|_, cx| buffer.read(cx).is_dirty())? {
                     if !ask(cx, "Save Current Modification").await? {
                         return Ok(());
+                    }
+                    // `fileSave` refuses a read-only document, untitled or not (`NppIO.cpp:1777-1792`).
+                    if let Some(refusal) = cx.update(|_, cx| documents.read_only(&buffer, cx))? {
+                        return Err(anyhow::anyhow!("{refusal}"));
                     }
                     if cx.update(|_, cx| buffer.read(cx).file().is_some())? {
                         project
@@ -4278,6 +4295,29 @@ mod tests {
         let refused = answer(cx, "read-only and cannot be saved", "OK");
         assert!(refused.contains("a.txt"), "{refused}");
         kept(&buffer, &paths[0], cx);
+    }
+
+    /// The same on an untitled document: `fileSave` refuses read-only before its untitled branch
+    /// would ask for a file (`NppIO.cpp:1777-1792`), so no Save As panel opens.
+    #[gpui::test]
+    async fn character_set_does_not_save_an_untitled_read_only_edit(cx: &mut TestAppContext) {
+        let (window, workspace) = window_on(Vec::new(), cx).await;
+        let editor = active_editor(&workspace, cx);
+        let buffer = buffer_of(&editor, cx);
+        edit(&buffer, 0, "x", cx);
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        answer(cx, "Save Current Modification", "Yes");
+        let refused = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(refused.contains("new 1"), "{refused}");
+        assert!(!cx.did_prompt_for_new_path(), "no Save As panel");
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "x");
+        assert!(buffer.read_with(cx, |b, _| b.is_dirty()));
     }
 
     /// Save chosen at a close, then a file chosen in the Save As panel (ENC-EX-9): the edit is
