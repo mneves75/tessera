@@ -327,7 +327,11 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
 
 - Scope suffix (`getScopeInfoForStatusBar`, `:4536–4560`): "in selected text" (In selection), else
   "in entire file" (Wrap around), else "from start-of-file to caret" (up), else "from caret to
-  end-of-file".
+  end-of-file". It reads `_options`: the dialog's own Find Previous, Find Next and Shift+Return
+  switch its direction for the search (`:2119-2137`, restored at `:2171-2172`), so their failure
+  names the direction searched; Find Next and Previous from the menu search a copy
+  (`NppCommands.cpp:1617`) and name the dialog's direction, as does Find (Volatile). App test:
+  `find_window::tests::not_found_names_the_direction_searched`.
 - Not found (`setStatusMessageNotFound`, `:4501–4516`): "Find: Can't find the text \"…\"" + space +
   scope. Notepad++ doubles `&` (a Win32 label mnemonic escape), then cuts anything longer than 32
   units to its first 28 + "...". Tessera cuts at the same place on the doubled text and displays

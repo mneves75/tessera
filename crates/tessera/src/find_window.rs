@@ -187,8 +187,9 @@ pub(crate) fn find_next_from_menu(
         return;
     }
     options.direction = direction;
+    let scope = state.read(cx).dialog.options.clone();
     let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
-    report(&state, outcome, cx);
+    report(&state, outcome, &scope, cx);
 }
 
 /// Select and Find Next and Previous (`NppCommands.cpp:1636-1670`): the dialog is created if it
@@ -212,6 +213,7 @@ pub(crate) fn set_and_find(
     let query = Query::Selected {
         limit: FILL_THRESHOLD,
     };
+    let scope = state.read(cx).dialog.options.clone();
     let outcome = find::find_next(editor, query, &options, window, cx);
     if let Some((text, _)) = &outcome {
         state.update(cx, |state, _| state.text = text.clone());
@@ -225,7 +227,7 @@ pub(crate) fn set_and_find(
                 .log_err();
         }
     }
-    report(&state, outcome, cx);
+    report(&state, outcome, &scope, cx);
 }
 
 /// Find (Volatile) Next and Previous: the status goes to the dialog's line, with the dialog's
@@ -238,19 +240,27 @@ pub(crate) fn volatile(
 ) {
     let outcome = find::volatile(editor, direction, window, cx);
     if let Some(state) = dialog(cx) {
-        report(&state, outcome, cx);
+        let scope = state.read(cx).dialog.options.clone();
+        report(&state, outcome, &scope, cx);
     }
 }
 
 /// The status line a Find Next leaves (`processFindNext`, `:3091-3156`, and the callers'
-/// wrap messages): wrapped, not found or an invalid regex; a plain match clears it.
-fn report(state: &Entity<FindDialog>, outcome: Option<(String, Outcome)>, cx: &mut App) {
+/// wrap messages): wrapped, not found or an invalid regex; a plain match clears it. A not-found
+/// line names the scope of `scope`, the options `_options` held during the search: the dialog's
+/// own, with the direction its button switched to (`:2119-2137`, read at `:4514`).
+fn report(
+    state: &Entity<FindDialog>,
+    outcome: Option<(String, Outcome)>,
+    scope: &npp_core::search::Options,
+    cx: &mut App,
+) {
     let Some((text, outcome)) = outcome else {
         return;
     };
     let line = match outcome {
         Outcome::Found(found) => status::found(found),
-        Outcome::NotFound => Some(status::not_found(&text, &state.read(cx).dialog.options)),
+        Outcome::NotFound => Some(status::not_found(&text, scope)),
         Outcome::Failed(npp_core::search::Error::InvalidRegex(message)) => {
             Some(status::invalid_regex(&message))
         }
@@ -456,7 +466,7 @@ impl FindWindow {
                 return;
             }
             let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
-            report(&state, outcome, cx);
+            report(&state, outcome, &options, cx);
         });
     }
 
@@ -973,6 +983,38 @@ mod tests {
                 Kind::NotFound
             ))
         );
+    }
+
+    /// The dialog's own Find Previous, Find Next and Shift+Return switch `_options`' direction
+    /// before searching (`:2119-2137`), so a failure names the scope of the direction searched
+    /// (`:4514`, `:4536-4560`). Find Previous from the menu searches a copy (`NppCommands.cpp:
+    /// 1617-1620`) and names the dialog's direction.
+    #[gpui::test]
+    async fn not_found_names_the_direction_searched(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::Wrap, false));
+        select(window, &editor, 4..4, cx);
+        type_query("zz", cx);
+        let text = |cx: &mut TestAppContext| status(cx).map(|(text, _)| text);
+        let up = "Find: Can't find the text \"zz\" from start-of-file to caret".to_owned();
+        let down = "Find: Can't find the text \"zz\" from caret to end-of-file".to_owned();
+        in_find_window(super::FindUp, cx);
+        assert_eq!(text(cx), Some(up.clone()), "Find Previous");
+        in_find_window(super::FindNextReversed, cx);
+        assert_eq!(text(cx), Some(up.clone()), "Shift+Return, Backward off");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(text(cx), Some(down.clone()), "Return, Backward off");
+        send(window, command("IDM_SEARCH_FINDPREV"), cx);
+        assert_eq!(text(cx), Some(down.clone()), "the menu names the dialog's");
+        state.update(cx, |state, _| state.dialog.toggle(Check::Backward, true));
+        in_find_window(super::FindDown, cx);
+        assert_eq!(text(cx), Some(down.clone()), "Find Next, Backward on");
+        in_find_window(super::FindNextReversed, cx);
+        assert_eq!(text(cx), Some(down), "Shift+Return, Backward on");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(text(cx), Some(up), "Return, Backward on");
     }
 
     /// Find (Volatile) Next's status goes to the dialog's line while it is open: it always
