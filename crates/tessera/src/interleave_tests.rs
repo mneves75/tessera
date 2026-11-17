@@ -2731,3 +2731,57 @@ async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&q).expect("read"), b"theirs\n");
     run_until(cx, |_| documents.pending_reloads() == 0);
 }
+
+/// ADR 0018 limit 3 (Codex review of 96ea6be, owed by M2): window A reads inode I at p; another
+/// program renames I to q and puts J at p; window B then reads J. A's load still claims I, so a
+/// third document's Save As onto q is refused, and A registers I's bytes.
+#[gpui::test]
+async fn two_loads_keep_their_own_reads(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q) = (dir.join("p.txt"), dir.join("q.txt"));
+    let (c_path, d_path) = (dir.join("c.txt"), dir.join("d.txt"));
+    std::fs::write(&p, b"i\n").expect("seed");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    std::fs::write(&d_path, b"d\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path.clone()], vec![d_path], cx).await;
+    let documents = registry(cx);
+    let c = buffer_in(&one, &c_path, cx);
+    let (project_one, project_two) = (project_of(&one, cx), project_of(&two, cx));
+
+    let first = gate::hold_decodes(&p);
+    let a_open = project_one.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| first.reached() >= 1);
+    std::fs::rename(&p, &q).expect("rename I to q");
+    std::fs::write(&p, b"j\n").expect("put J at p");
+    let b_read = gate::hold(&p);
+    let second = gate::hold_decodes(&p);
+    let b_open = project_two.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| b_read.reached() >= 1);
+
+    // A decodes I, then B reads J and decodes it, all before the main thread adopts anything.
+    let reads = documents.1.reads();
+    b_read.open();
+    first.open();
+    wait_off("B's read of J", || second.reached() >= 1);
+    second.open();
+    wait_off("both decodes", || documents.1.reads() >= reads + 2);
+    assert!(
+        documents.claimant(&q, Some(c.entity_id())).is_some(),
+        "A's load still claims I"
+    );
+
+    let a = a_open.await.expect("A opens");
+    let b = b_open.await.expect("B opens");
+    cx.run_until_parked();
+    assert_eq!(a.read_with(cx, |a, _| a.text()), "i\n");
+    assert_eq!(b.read_with(cx, |b, _| b.text()), "j\n");
+    assert!(documents.status(a.entity_id()).is_some(), "A registered I");
+    assert!(documents.status(b.entity_id()).is_some(), "B registered J");
+    save_as_path(&project_one, &c, &q, cx)
+        .await
+        .await
+        .expect_err("C's Save As onto the file A shows is refused");
+    assert_eq!(std::fs::read(&q).expect("read"), b"i\n");
+    assert_eq!(documents.waiting_claims(), 0, "both loads' claims went");
+}

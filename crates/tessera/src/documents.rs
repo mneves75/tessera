@@ -581,12 +581,34 @@ impl Documents {
         let (decoded, read) =
             self.decode(path, bytes, read, load_options(Encoding::Undecided), None);
         let mut state = self.lock();
-        for (_, claim) in &mut state.loading {
-            if claim.path == path {
-                claim.remembered = read.place.clone();
+        // `open_sync` names only the path, so a read cannot be told from another load's read of
+        // the same path. Each load of it keeps every file read there while it loads: claiming a
+        // file too many is safe, losing the one a load read is not (ADR 0018, limit 3).
+        let mut also = Vec::new();
+        for (id, claim) in &mut state.loading {
+            if claim.path != path {
+                continue;
+            }
+            match claim.remembered {
+                None => claim.remembered = read.place.clone(),
+                Some(_) if read.place.is_some() && !also.iter().any(|(load, _)| load == id) => {
+                    also.push((
+                        *id,
+                        Claim {
+                            path: path.to_path_buf(),
+                            remembered: read.place.clone(),
+                        },
+                    ));
+                }
+                Some(_) => {}
             }
         }
-        state.reads.retain(|pending| pending.path != path);
+        state.loading.extend(also);
+        // Another load's read of the path waits for its own buffer; only the same text is
+        // superseded.
+        state
+            .reads
+            .retain(|pending| pending.path != path || pending.text != read.text);
         if state.reads.len() >= PENDING_READS {
             state.reads.pop_front();
         }
@@ -885,8 +907,15 @@ impl Documents {
                 state.reloads.retain(|reload| reload.buffer != id);
                 (reload.read, Some(reload.binding))
             }
+            // An open: the newest read of the path with the buffer's text is the one it was
+            // built from, even while another load of the path waits with a different file's.
             None => {
-                let Some(at) = state.reads.iter().position(|read| read.path == path) else {
+                let text = TextId::of_chunks(snapshot.as_rope().chunks());
+                let Some(at) = state
+                    .reads
+                    .iter()
+                    .rposition(|read| read.path == path && read.text == text)
+                else {
                     return;
                 };
                 (state.reads.remove(at).expect("position is in range"), None)
