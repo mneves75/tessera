@@ -338,9 +338,9 @@ pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App)
 }
 
 /// The language a file opens with, from its path (LANG-EXT-1..3, LANG-NAME-1; `Buffer.cpp:311-344`
-/// through `setFileName`). LANG-HEAD-1, the content's first block, is not applied yet: upstream
-/// reads the file's raw bytes, which only M1's read door holds. A reload adds no buffer, so it
-/// keeps the language (`Buffer.cpp:1097`).
+/// through `setFileName`). A path that gives plain text keeps the language the registry took from
+/// the raw first block (LANG-HEAD-1, `Buffer.cpp:1067-1068`). A reload adds no buffer, so it keeps
+/// the language (`Buffer.cpp:1097`).
 fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     let Some(path) = buffer
         .read(cx)
@@ -361,7 +361,9 @@ fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
         &highlighter.defaults.langs,
         Some(stylers),
     );
-    highlighter.documents.set_language(buffer.entity_id(), lang);
+    if lang != LangType::Text {
+        highlighter.documents.set_language(buffer.entity_id(), lang);
+    }
 }
 
 /// Repaints every editor showing buffer `id`.
