@@ -143,26 +143,36 @@ Limits:
    read replaced an earlier one's. `open_sync` carries only a path, so a read still
    cannot be matched to its load without a hook in the vendored `project`. Instead
    each load of a path keeps every file read there while it loads (a claim too many
-   is safe, a lost one is not), a pending read is superseded only by the same text,
-   and an open adopts the newest read with its buffer's text. Two loads whose files
-   hold the same text but different bytes can still swap formats. Test:
-   `two_loads_keep_their_own_reads`.
+   is safe, a lost one is not). A read made while a load of the path waits is a
+   load's read and is never superseded. Any other read (a project search's) is
+   superseded only by the same bytes of the same file, never by the same text
+   alone. An open adopts the newest load's read with its buffer's text. When
+   another load's read of that text has other bytes or another file (I in UTF-8, J
+   in UTF-16), which one built the buffer is unknown. Every such read is then
+   contested, and no document adopting one is bound, so K1 refuses its save (Codex
+   review of 23369d5, finding 3). Their formats are a guess between the
+   candidates; their bindings are not. Tests: `two_loads_keep_their_own_reads`,
+   `opens_of_equal_text_keep_their_own_files`.
 4. Closed in M2 (same review): a reload's newly read file was unclaimed until
    adoption. Load-door reads now take the door lock, as opens do, and each reload
    read and not yet adopted is a claim of its document remembering the file read
    (`State::claims`). Its K1 binding takes effect only on adoption, so a reload Zed
    abandons (ADR 0016) leaves the old binding. Adoption, an abandoned or superseded
    reload and the buffer's release end the claim; a superseded reload whose read
-   finishes after its successor's end keeps its claim until the buffer's next
-   reload or release. `load_bytes` also names only the path, so the read goes to
-   every document on it, and each adopts the newest read with its own text; one
+   finishes after its successor's end keeps its claim until the next reload ends
+   or a buffer is released. `load_bytes` also names only the path, so the read goes
+   to every document on it, and each adopts the newest read with its own text; one
    with no read of its text keeps the old binding, so its save is refused. A read
-   serves one reload, so its adoption ends every document's copy of it, and an
-   abandoned reload whose buffer held one record ends that read's copies too (Codex
-   review of 0d335d2, finding 2): a twin that never reloads keeps none. Left: when
-   the abandoning buffer held several records, which was its own is unknown, and a
-   twin keeps its copy until its own reload or release; that only claims a file too
-   many. Tests: `a_reload_files_nothing_for_a_twin_that_never_reloads`,
+   serves one reload, so its adoption ends every document's copy of it. Only a
+   document whose buffer has a reload in flight (`Buffer::is_reloading`, a hunk of
+   the vendored `language`) can adopt a record. So whenever a reload ends, taken or
+   abandoned, and whenever a buffer is released, every document with no reload in
+   flight drops its records (Codex review of 23369d5, finding 4). A twin that never
+   reloads keeps none, however many reads or superseded reloads came first. A
+   reload that fails after its read stays in flight to Zed until the next one, so
+   its records last until then: a claim too many, never one too few. Tests:
+   `reload_records_end_with_the_reload`,
+   `a_reload_files_nothing_for_a_twin_that_never_reloads`,
    `a_reload_claims_the_file_it_read`, `abandoned_reload_keeps_the_old_binding`,
    `adopted_reload_rebinds_so_the_next_save_lands`,
    `one_file_in_two_windows_reloads_into_both`.
@@ -180,6 +190,19 @@ Limits:
    `a_twin_adopting_a_reload_leaves_the_other_bound`,
    `one_file_in_two_windows_saves_from_each`,
    `a_reload_read_before_a_save_does_not_rebind_over_it`.
+6. Closed in M2 (Codex review of 23369d5, finding 1): a save checked its frozen
+   bytes against the document's binding only when they reached the door, so a
+   reload adopted in between (I replaced by J) let bytes made from I overwrite J.
+   Each document counts the reads it adopted in place of its text, and each save
+   records that count when its bytes are frozen. A save whose count is stale is
+   refused. The document's own writes do not count, so two queued saves of one
+   document still land in turn. Test: `a_queued_save_does_not_borrow_a_later_reload`.
+7. Closed in M2 (Codex review of 23369d5, finding 2): a path change with no Save
+   As behind it (a rename Zed reports) is followed only onto the file the document
+   remembers (`FileId::is`). A file another program put at the new name before Zed
+   reported the rename was never read, so the old binding stays, and K1 refuses the
+   save by name and inode. Tests: `a_rename_does_not_bind_an_unread_replacement`,
+   `a_followed_rename_saves_under_the_new_name`.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same
