@@ -293,3 +293,43 @@ async fn a_language_change_closes_the_tip(cx: &mut TestAppContext) {
     let loaded = cx.update(|cx| state(editor.entity_id(), cx).borrow().loaded.clone());
     assert_eq!(loaded, None, "the loaded function is forgotten");
 }
+
+/// A mouse-down in the text closes the call tip, even on its row after where it opened:
+/// Scintilla cancels it on every button down (`ScintillaBase::ButtonDownWithModifiers` and
+/// `CancelModes`, `ScintillaBase.cxx:585-593`). Keys it survives still keep it.
+#[gpui::test]
+async fn a_click_closes_the_tip(cx: &mut TestAppContext) {
+    let text = "select convert(a, b); x";
+    let (_folder, window, workspace, editor) = editing("x.sql", text, cx).await;
+    let open = "select convert(".len();
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let at = MultiBufferOffset(open);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([at..at])
+                });
+            })
+        })
+        .expect("window");
+    menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+    assert!(tip(&editor, cx).is_some(), "the tip shows");
+    let bounds = editor
+        .read_with(cx, |editor, _| editor.last_bounds().copied())
+        .expect("the editor is laid out");
+    // Past the end of the first row, which puts the caret after `x`, on the tip's row.
+    let past_the_end = gpui::point(
+        bounds.origin.x + bounds.size.width * 0.6,
+        bounds.origin.y + gpui::px(4.),
+    );
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_click(past_the_end, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let caret = editor.read_with(cx, |editor, cx| caret(editor, cx));
+    assert_eq!(caret, text.len(), "the click moved the caret along the row");
+    assert_eq!(
+        cx.update(|_, cx| state(editor.entity_id(), cx).borrow().shown.is_some()),
+        false,
+        "the click closed the tip"
+    );
+}

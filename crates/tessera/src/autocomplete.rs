@@ -398,12 +398,18 @@ fn char_added(editor: &mut Editor, ch: char, cx: &mut Context<Editor>) {
 
 /// A caret that leaves the tip's row, or goes before where it opened, closes it: Scintilla's
 /// call tip closes on every key but the arrows sideways and Backspace (`ScintillaBase.cxx:186-201`),
-/// and Backspace to its start closes it too, as does a click (`CancelModes`, `:585-589`).
+/// and Backspace to its start closes it too. Any mouse-down in the text closes it, wherever it
+/// lands (`ButtonDownWithModifiers`, `CancelModes`, `:585-593`): Zed's click begins a pending
+/// selection, which no key makes.
 fn caret_moved(editor: &mut Editor, cx: &mut Context<Editor>) {
     let state = state(cx.entity_id(), cx);
     let Some(start) = state.borrow().shown.as_ref().map(|shown| shown.start) else {
         return;
     };
+    if editor.selections.pending_anchor().is_some() {
+        close(editor, cx);
+        return;
+    }
     let Some(buffer) = singleton(editor, cx) else {
         return;
     };
