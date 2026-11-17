@@ -95,7 +95,8 @@ fn parse(path: &Path) -> Result<StylersFile, Refusal> {
 /// `IDM_SETTING_IMPORTSTYLETHEMES` (STYLE-THEME-3): copies `source` into the settings `folder`'s
 /// `themes`, under its own file name, replacing a file of that name as upstream's `CopyFile`
 /// does (`Notepad_plus.cpp:7261-7300`). Upstream copies without reading; Tessera first refuses a
-/// file that is no styles file, so a theme it lists always loads.
+/// file that is no styles file, so a theme it lists always loads. A file that already is the
+/// target is left as it is.
 pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
     parse(source)?;
     let name = source.file_name().ok_or_else(|| {
@@ -107,6 +108,17 @@ pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
     let themes = folder.join(THEMES);
     std::fs::create_dir_all(&themes).map_err(Refusal::Io)?;
     let target = themes.join(name);
+    // A theme imported from `themes` itself is already there; a copy onto itself would
+    // truncate it first.
+    let same = |a: &Path, b: &Path| {
+        let (Some(a), Some(b)) = (safe_save::FileId::of(a), safe_save::FileId::of(b)) else {
+            return false;
+        };
+        a.is(&b)
+    };
+    if same(source, &target) {
+        return Ok(target);
+    }
     std::fs::copy(source, &target).map_err(Refusal::Io)?;
     Ok(target)
 }
@@ -374,6 +386,21 @@ mod tests {
             [bad]
         );
         assert!(folder.path().join("themes/Mine.xml").exists());
+    }
+
+    /// STYLE-THEME-3: importing a theme from the user `themes` folder itself names the file it
+    /// would replace; the import leaves it as it is instead of truncating it first.
+    #[test]
+    fn reimporting_an_installed_theme_keeps_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::create_dir_all(folder.path().join("themes")).expect("themes");
+        let mine = folder.path().join("themes/Mine.xml");
+        std::fs::write(&mine, MODEL).expect("mine");
+        assert_eq!(import(folder.path(), &mine).expect("imported"), mine);
+        assert_eq!(std::fs::read(&mine).expect("still there"), MODEL);
+        let spelled = folder.path().join("themes/../themes/Mine.xml");
+        import(folder.path(), &spelled).expect("imported");
+        assert_eq!(std::fs::read(&mine).expect("still there"), MODEL);
     }
 
     /// STYLE-USER-1: a missing `stylers.xml` is the model, copied (`Parameters.cpp:1525-1530`);

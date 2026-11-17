@@ -276,6 +276,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   app bundle is read-only, replacing a file of the same name, and first refuses a file
   `StylersFile::parse` rejects (blank, malformed, or over 64 MB, the size read before the
   bytes), naming each refused file in a warning (`themes::import`, `themes::import_command`).
+  A file that is already the one it would replace (picked from the user `themes` folder, by any
+  spelling or hard link) is left untouched: a copy onto itself would truncate it.
   The list holds no installed themes: the bundle ships no `themes` folder yet.
 - STYLE-USER-1. Tessera's styles come from its settings folder (`01-architecture.md`):
   `stylers.xml`, copied from the shipped model when missing (`Parameters.cpp:1525-1530`), for
