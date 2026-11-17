@@ -2018,7 +2018,7 @@ async fn m1i_deleted_unicode_and_parent_aliases_stay_claimed(cx: &mut TestAppCon
 /// Review of 076f689, P2, and of b39216d, P2: an open file that no longer resolves (here a
 /// dangling link) is one claim, not a lock on every other file. Its own name stays claimed, in the
 /// claim table and in `open_elsewhere` alike, and an unresolvable target is refused to everyone,
-/// its owner included. The link's destination is not claimed (ADR 0018, limit 1).
+/// its owner included. The link's destination is not claimed (ADR 0018, Claims).
 #[gpui::test]
 async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContext) {
     let (_app_state, _window, project) = window(cx).await;
@@ -2691,7 +2691,7 @@ fn wait_off(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// ADR 0018 limit 4 (Codex review of 96ea6be, owed by M2): A's reload reads J; another program
+/// ADR 0018, Claims (Codex review of 96ea6be, owed by M2): A's reload reads J; another program
 /// moves J to q and puts K at A's name. Until A adopts J, a Save As onto q is refused: the reload
 /// claims the file it read from its read on, under the door's lock.
 #[gpui::test]
@@ -2744,7 +2744,7 @@ async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
     run_until(cx, |_| documents.pending_reloads() == 0);
 }
 
-/// ADR 0018 limit 3 (Codex review of 96ea6be, owed by M2): window A reads inode I at p; another
+/// ADR 0018, Claims (Codex review of 96ea6be, owed by M2): window A reads inode I at p; another
 /// program renames I to q and puts J at p; window B then reads J. A's load still claims I, so a
 /// third document's Save As onto q is refused, and A registers I's bytes.
 #[gpui::test]
@@ -3126,7 +3126,8 @@ async fn a_followed_rename_saves_under_the_new_name(cx: &mut TestAppContext) {
 
 /// Codex review of 23369d5, finding 3: window one reads I (UTF-8) at p; another program puts J
 /// (UTF-16, the same text) there and window two reads J. Neither read can be told from the other
-/// by its text, so A is never given J's binding: A's save is refused and J survives.
+/// by its text, so neither A nor B is bound: both saves are refused, J survives, and A's Save As
+/// to a new path lands.
 #[gpui::test]
 async fn opens_of_equal_text_keep_their_own_files(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("folder");
@@ -3169,11 +3170,30 @@ async fn opens_of_equal_text_keep_their_own_files(cx: &mut TestAppContext) {
     // bound to the other's file.
     assert!(documents.status(a.entity_id()).is_some(), "A is a document");
     assert!(documents.status(b.entity_id()).is_some(), "B is a document");
+    b.update(cx, |b, cx| {
+        let end = b.len();
+        b.edit([(end..end, "theirs\n")], None, cx);
+    });
+    // Neither read can be told from the other, so neither document is bound (ADR 0018, the one
+    // rule): both Saves are refused, and Save As still works (Codex review of 2521491, P2 2).
     project_one
         .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
         .await
         .expect_err("A is not bound to J, which it never read");
+    project_two
+        .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
+        .await
+        .expect_err("B is not bound to I, which it never read");
     assert_eq!(std::fs::read(&p).expect("read"), utf16_twin(), "J survives");
+    let q = dir.join("q.txt");
+    save_as_path(&project_one, &a, &q, cx)
+        .await
+        .await
+        .expect("A's Save As to a new path lands");
+    // A's format is a guess between the two reads; its text is not.
+    let written = std::fs::read(&q).expect("read");
+    let loaded = doc::load(&written, &super::load_options(doc::Encoding::Undecided));
+    assert_eq!(loaded.expect("decodes").text, "twin\nmine\n");
 }
 
 /// Codex review of 23369d5, finding 4: p is open in A and in a dirty B, which never reloads. A

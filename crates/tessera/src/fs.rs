@@ -34,7 +34,7 @@ use util::rel_path::RelPath;
 use crate::documents::{Documents, Refusal, Ticket};
 
 /// What Tessera last read or wrote (hardening K1), and the save decision made from it. A
-/// document's save is checked against the binding of the bytes that document shows
+/// document's save is checked against the file its frozen bytes are based on
 /// ([`Documents::save_binding`]), so one file open in two windows binds each window to its own
 /// read; any other write against what its path named at Tessera's last read or write of it.
 /// Synchronous: `TesseraFs` runs it on a blocking thread.
@@ -68,11 +68,11 @@ impl Bindings {
         Ok(written)
     }
 
-    /// A document's save, checked against the binding of the bytes its document shows; the
-    /// binding written is the document's from now on ([`Documents::landed`]).
+    /// A document's save, checked against the file its bytes are based on (ADR 0018, the one
+    /// rule); the binding written is the document's from now on ([`Documents::landed`]).
     fn write_document(&self, ticket: &Ticket) -> Result<FileBinding, SaveError> {
         let path = ticket.path();
-        let binding = Self::binding_for(path, self.0.save_binding(ticket)?)?;
+        let binding = Self::binding_for(path, Some(self.0.save_binding(ticket)?))?;
         safe_save::write_atomically(path, &ticket.bytes, &binding)
     }
 
@@ -286,7 +286,7 @@ impl TesseraFs {
             gate::pass(&target, gate::Call::Read);
             // A read is recorded before any later write is decided (`Door::write`): an open's as
             // its load's remembered file, a reload's as a claim of its document until the buffer
-            // adopts it or the reload ends (ADR 0018, limit 4).
+            // adopts it or the reload ends (ADR 0018, Claims).
             let _ownership = door_lock.lock();
             let read = match door {
                 ReadDoor::Open => bindings.read(&target),

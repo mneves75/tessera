@@ -898,7 +898,6 @@ fn ignores_case() -> bool {
 }
 
 #[gpui::test]
-#[ignore = "red until the one rule lands"]
 async fn every_ordering_keeps_the_one_rule(cx: &mut TestAppContext) {
     let _app_state = crate::tests::real_app_state(cx);
     let real = cx.update(|cx| RealFs::new(None, cx.background_executor().clone()));
