@@ -260,6 +260,9 @@ struct Document {
     /// Notepad++'s language for the document (ADR 0017), which decides its colours; Zed's
     /// `Language` is only the mapped built-in. A reload keeps it (`Buffer.cpp:1097`).
     language: LangType,
+    /// The language was picked from the Language menu, so a new name does not decide it again
+    /// (LANG-USER-1, `_hasLangBeenSetFromMenu`, `Buffer.cpp:349`).
+    picked: bool,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -860,6 +863,7 @@ impl Documents {
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
         let language = previous.map_or(read.sniffed, |document| document.language);
+        let picked = previous.is_some_and(|document| document.picked);
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -888,6 +892,7 @@ impl Documents {
                 lossy_confirmed: None,
                 watched: false,
                 language,
+                picked,
             },
         );
         drop(state);
@@ -966,6 +971,7 @@ impl Documents {
                 lossy_confirmed: None,
                 watched: false,
                 language: LangType::Text,
+                picked: false,
             },
         );
     }
@@ -1255,6 +1261,32 @@ impl Documents {
         match self.lock().documents.get_mut(&buffer) {
             Some(document) => {
                 document.language = language;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the document's language was picked from the menu; None when the buffer is no
+    /// document.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "highlight.rs's rename rule is the caller")
+    )]
+    pub fn picked(&self, buffer: EntityId) -> Option<bool> {
+        Some(self.lock().documents.get(&buffer)?.picked)
+    }
+
+    /// Marks the document's language as picked from the menu, or not; false when the buffer is
+    /// no document.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "highlight.rs's menu pick is the caller")
+    )]
+    pub fn set_picked(&self, buffer: EntityId, picked: bool) -> bool {
+        match self.lock().documents.get_mut(&buffer) {
+            Some(document) => {
+                document.picked = picked;
                 true
             }
             None => false,
@@ -2404,6 +2436,15 @@ mod tests {
         });
         drop(reload);
         assert_eq!(documents.language(id), Some(LangType::Php));
+        assert_eq!(documents.picked(id), Some(false), "opened, not picked");
+        assert!(documents.set_picked(id, true));
+        std::fs::write(&path, b"again\n").expect("rewrite");
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "again\n")
+        });
+        drop(reload);
+        assert_eq!(documents.picked(id), Some(true), "a reload keeps the pick");
 
         let untitled = project.update(cx, |project, cx| {
             project.create_local_buffer("", None, false, cx)
