@@ -144,10 +144,21 @@ fn parse_bytes(path: &Path) -> Result<(Vec<u8>, StylersFile), Refusal> {
 }
 
 /// The bytes of the regular file at `path`, at most `limit` of them: a settings file Tessera
-/// reads (styles, themes, UDLs). Anything else (a FIFO, a device such as `/dev/zero`, a folder) is
-/// refused before it is opened, and the limit holds while reading from the one handle opened, so
-/// a file that grows or is swapped after the check is still bounded.
+/// reads (styles, themes, UDLs). It is opened without waiting (`O_NONBLOCK`) and anything the
+/// handle shows is not a regular file (a FIFO, a device such as `/dev/zero`, a folder) is refused
+/// before a byte is read; the limit holds while reading from that one handle, so a file that
+/// grows or is swapped is still bounded.
 pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, Refusal> {
+    read_limited_with(path, limit, &mut || {})
+}
+
+/// [`read_limited`], with `before_open` run just before the file is opened: the window another
+/// program can use to swap the file, which a test plays.
+fn read_limited_with(
+    path: &Path,
+    limit: usize,
+    before_open: &mut dyn FnMut(),
+) -> Result<Vec<u8>, Refusal> {
     use std::io::Read as _;
     let not_a_file = || {
         Refusal::Io(std::io::Error::new(
@@ -155,11 +166,17 @@ pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, Refusal
             "not a regular file",
         ))
     };
-    // Opening a FIFO would wait for a writer, so the kind is checked first, then on the handle.
-    if !std::fs::metadata(path).map_err(Refusal::Io)?.is_file() {
-        return Err(not_a_file());
-    }
-    let file = std::fs::File::open(path).map_err(Refusal::Io)?;
+    before_open();
+    // O_NONBLOCK: opening a FIFO would wait for a writer. The handle's own kind decides, so a
+    // file swapped after any earlier look is judged as opened. A regular file reads the same.
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(Refusal::Io)?
+    };
     if !file.metadata().map_err(Refusal::Io)?.is_file() {
         return Err(not_a_file());
     }
@@ -645,6 +662,28 @@ pub(crate) mod tests {
                 .is_symlink()
         );
         assert_eq!(loaded.light, Defaults::shipped().light);
+    }
+
+    /// STYLE-USER-1, UDL-LOC-1: a settings file swapped for a FIFO just before it is opened is
+    /// refused at once; opening never waits for a writer.
+    #[test]
+    fn a_fifo_swapped_in_before_the_open_is_refused_at_once() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("stylers.xml");
+        std::fs::write(&path, MODEL).expect("stylers");
+        let swapped = path.clone();
+        let refused = within_seconds(move || {
+            read_limited_with(&swapped, MAX_FILE_BYTES, &mut || {
+                std::fs::remove_file(&swapped).expect("remove");
+                let fifo = std::process::Command::new("mkfifo")
+                    .arg(&swapped)
+                    .status()
+                    .expect("mkfifo");
+                assert!(fifo.success());
+            })
+            .is_err()
+        });
+        assert!(refused, "a FIFO is refused");
     }
 
     /// Runs `f` on another thread and fails when it has not returned within five seconds, so a

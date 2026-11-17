@@ -278,8 +278,10 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   A file that is already the one it would replace (picked from the user `themes` folder, by any
   spelling or hard link) is left untouched, not rewritten: it keeps its inode.
   Every styles file Tessera reads (`stylers.xml`, a theme, an import) must be a regular file,
-  checked before it is opened, and is read from that one handle to at most the limit
-  (`themes::read_limited`), so a link to `/dev/zero` or a FIFO is refused, never read to its end.
+  opened without waiting (`O_NONBLOCK`) and checked on that handle, then read from it to at most
+  the limit (`themes::read_limited`, which the UDL reader shares), so a link to `/dev/zero` or a
+  FIFO, there at the start or swapped in before the open, is refused at once, never read to its
+  end or waited on (`a_fifo_swapped_in_before_the_open_is_refused_at_once`).
   The bytes are written atomically through `safe_save`, never through a link: a target that is
   a link, or a linked `themes` folder, is refused (`Refusal::Outside` when it leads out of the
   user `themes` folder), so an import never writes a file elsewhere. The target is bound first

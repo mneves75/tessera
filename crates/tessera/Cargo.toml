@@ -21,6 +21,7 @@ env_logger.workspace = true
 log.workspace = true
 npp_core.workspace = true
 lexilla.workspace = true
+libc.workspace = true
 objc2 = "0.6.3"
 pi_rpc.workspace = true
 safe_save.workspace = true

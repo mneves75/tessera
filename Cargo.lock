@@ -9798,6 +9798,7 @@ dependencies = [
  "language",
  "languages",
  "lexilla",
+ "libc",
  "log",
  "menu",
  "node_runtime",
