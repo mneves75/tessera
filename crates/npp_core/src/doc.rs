@@ -661,9 +661,26 @@ fn decide(bytes: &[u8], options: &LoadOptions) -> Result<(String, Format), Decod
     }
 }
 
+/// The number of the next untitled document, "new N": the lowest from 1 that no visible untitled
+/// document uses (`FileManager::nextUntitledNewNumber`, `Buffer.cpp:1747-1790`).
+pub fn next_untitled_number(used: &[usize]) -> usize {
+    (1..)
+        .find(|number| !used.contains(number))
+        .expect("a free number")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untitled_reuses_lowest_free_number() {
+        assert_eq!(next_untitled_number(&[]), 1);
+        assert_eq!(next_untitled_number(&[1, 2, 3]), 4);
+        // Closing "new 2" frees 2 for the next new document.
+        assert_eq!(next_untitled_number(&[3, 1]), 2);
+        assert_eq!(next_untitled_number(&[2]), 1);
+    }
 
     #[test]
     fn mapped_pages_have_tables() {

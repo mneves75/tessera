@@ -99,6 +99,10 @@ converted UTF-8 bytes for Unicode files and on raw bytes for code-page files. Mi
 bytes; Edit > EOL Conversion rewrites all of them. The buffer's EOL type is also Scintilla's EOL mode
 (`SCI_SETEOLMODE`), so Enter inserts that break: set on creation, load, reload and conversion.
 
+Edit > EOL Conversion (`NppCommands.cpp:2974–2992`) sets the buffer's EOL type and runs
+`SCI_CONVERTEOLS`, which rewrites every break that differs as one undoable change and changes
+nothing (and dirties nothing) when none differs. Exception ENC-EX-8 covers its undo.
+
 The New Document default is `EolType::osdefault` (`Parameters.h:498`): "this system's line ending",
 which Notepad++'s Windows build defines as `windows` (`NppConstants.h:175`). On macOS it is **Unix
 (LF)** (owner decision, 2026-11-10; `windows-mapping.md`). It applies to a new document and to a
@@ -156,7 +160,11 @@ setuid, setgid and sticky bits.
 and lose the changes made in Notepad++?" (`fileReload`, `NppIO.cpp:2426–2431`; `doReload`,
 `588–600`); No aborts. The reload starts from the buffer's own code page (`Buffer.cpp:1095`), so a
 chosen code page survives; uchardet runs only when the buffer has none. Afterwards the buffer is
-clean and in sync with the disk.
+clean and in sync with the disk, and undo is empty: every load from disk, a watcher's reload
+included, clears it (`loadFileData`, `Buffer.cpp:2118`, `2217–2219`). Tessera forgets Zed's undo
+history after every reload it takes that is not its own save read back, and the text read becomes
+the base a later conversion marker sits on (ENC-EX-8). Tests:
+`convert_after_discarding_reload_is_unsaved`, `convert_after_reload_and_typing_is_unsaved`.
 
 Fixtures compare **bytes on disk** with the reference build for every UniMode and code page.
 
@@ -219,6 +227,106 @@ prompts is left unchanged. The 46 code pages are in 16 groups as in `Notepad_plu
 buffer dirty; undo is emptied and the save point itself is marked dirty (`3421–3424`), so typing and
 undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is disabled (ENC-SYS-1).
 
+Tessera marks a format change unsaved with the marker transaction of ENC-EX-8, forgotten at once so
+undo never reaches it; *Encode in* and *Character sets* forget all undo after their reload. Tests:
+`convert_dirties_and_empties_undo`, `encode_in_keeps_undo_of_earlier_edits`,
+`character_set_reloads_with_code_page`, `lossy_save_warns` (MAC-SAVE-1).
+
+Notepad++ asks on a dirty document and empties undo after saving (`3040–3056`), then reloads on
+its UI thread (`3085`), so nothing typed reaches the reload. Zed reloads in the background, so
+Tessera keeps Notepad++'s outcome in two layers. Safety: the reload starts in the same update that
+finds the buffer clean, and the vendored `language` (ADR 0016) abandons it if anything is typed
+while it reads (`reload_in_flight_keeps_typed_edit`); the command then ends with the old
+encoding, the typed text and its undo kept, and says so. Typing: every editor of the document, in
+every window, is read-only from the command until it ends, an editor opened meanwhile included,
+and the unlock enumerates the editors again however the command ends, so a split made meanwhile
+(which copies the flag, `editor/src/items.rs:880-889`) is editable too. Tests:
+`typing_during_reinterpretation_is_refused_not_lost`, `editor_opened_during_reinterpretation_starts_locked`,
+`text_typed_during_reinterpretation_is_kept`.
+
+## Save As and new documents (ENC-SAVEAS-1)
+
+- A new document is `new N`, N the lowest number no untitled tab uses
+  (`FileManager::nextUntitledNewNumber`, `Buffer.cpp:1747-1790`), in the New Document format:
+  UTF-8 without BOM and this system's EOL (`Parameters.h:496-503`). The status bar shows it.
+- Every save is its buffer's own ([ADR 0018](../adr/0018-vendored-project-save-identity.md)):
+  Zed hands Tessera's writer the buffer it saves (`buffer_store.rs:389-455`), and the writer
+  encodes that buffer's text in its document's format, both taken in the turn Zed takes the
+  version it marks saved (`402-406`). Save As therefore writes the document in its own format and
+  keeps it, and two open documents with the same text are never confused, whatever order their
+  writes land in. A save held until after its buffer moved to another path still lands in the
+  format it took, and does not count as written for the document's new file. After Save As the
+  tab and the title name the file, and the number is free again.
+- Save As onto a file another tab has open is refused: an error, that tab shown, nothing saved
+  (`NppIO.cpp:2048-2088`). The path panel (`use_system_path_prompts` off) checks the other tabs,
+  and the writer checks again when the save starts. Zed would close the other tab unasked in the
+  same pane, and leave both holding the path across panes (`pane.rs:2507-2510`). The error shows
+  the tab that has the file in whichever window holds it (`NppIO.cpp:2085`).
+- A Save As the writer refuses changes nothing: the document keeps its path and Save still writes
+  there, as Zed keeps the old file (`buffer_store.rs:419`, `442-453`). The registry records a save
+  only after safe_save has written it.
+- Every claim on a file is in one table (Codex m1h):
+  - a document's path;
+  - each Save As write of it that landed and that Zed has not yet given the buffer;
+  - a file Zed is loading a buffer for, from before its read until the load ends
+    (`BufferLoads`, ADR 0018).
+- Raw Zed `Fs` mutations may touch only Tessera's data folder and the system temporary
+  folder; every user-folder path is refused with its name and “Tessera doesn't let Zed change
+  user files”. This applies even to a file no tab has open. Resolved ancestors, rather than
+  lexical prefixes, define the boundary. The full caller audit is in ADR 0018. No performed
+  Notepad++ feature requires a raw user mutation: Rename, Move to Recycle Bin and Save a Copy As
+  were already missing/disabled, and remain so. A future implementation must use an explicit
+  Documents operation under the save door and update its claims, not call raw Fs.
+- Within the internal folders, the same shared raw boundary also refuses claimed files and
+  folders containing them. A document opened from a temporary folder keeps the same protection.
+- A pending buffer load blocks **every** writer on that file, including its current owner's
+  ordinary Save, until the load has registered or failed. Tessera refuses that save with a
+  message naming the open/loading path; the document stays unsaved and the user can retry.
+- Two Save As may run at once. The first document to land takes the file; a different document's
+  save is refused. Each outstanding save has its own id, including two saves by one buffer to
+  the same destination: adopting one never releases the other's claim.
+- Zed's save continuation owns the writer's guard through file adoption and marking the buffer
+  saved. Every end releases exactly that save id: adoption, failure, cancellation, or dropping
+  the continuation after its successful writer tail. A dropped continuation after a landed write
+  leaves the destination bytes on disk, but the document keeps its old path and has not been
+  marked saved by that attempt. It may still be dirty from its earlier edits. The destination
+  is free for another Save As; no permanent reservation remains.
+- Loads also carry unique ids; releasing one removes only that id. A load that fails or builds
+  no buffer leaves no claim. A project search reads files and claims nothing.
+- Files compare by identity: device/inode while present (including hard links), otherwise the
+  resolved place, normalized to Unicode NFC and case-folded where the volume ignores case
+  (`_PC_CASE_SENSITIVE`). If the parent was deleted, the nearest existing ancestor is resolved
+  and probed, and the missing suffix is normalized by the same rule. A write is refused on the
+  file a claim's name resolves to now, on the file it resolved to at Tessera's last read or
+  write (the remembered place), on a folder holding either, and on the literal name. A target
+  that cannot be resolved is refused to everyone. The rule and its limits are in ADR 0018,
+  "Claims".
+- The document takes the path when Zed gives its buffer the file (`FileHandleChanged`,
+  `buffer_store.rs:443`), never from a write. Only the matching save guard releases its claim.
+- Encoding commands run one at a time per document, as Notepad++'s do on its UI thread: a second
+  one while the first reads again is ignored.
+- m1i regression tests: `m1i_adoption_releases_only_its_save_id`,
+  `m1i_pending_load_blocks_its_owner_save`, `m1i_deleted_unicode_and_parent_aliases_stay_claimed`,
+  `m1i_drop_after_successful_tail_releases_claim`, `m1i_raw_mutations_are_confined_to_internal_folders`.
+- Tests: `untitled_reuses_lowest_free_number` (npp_core), `save_as_keeps_format_between_identical_twins`,
+  `tab_shows_file_name_after_save_as`, `save_as_onto_an_open_file_is_refused`, `failed_save_as_keeps_the_old_path`,
+  `ended_save_as_releases_its_path`, `save_as_after_reload_ends_with_the_file`,
+  `fs_writes_raw_only_where_no_document_is_open`, `second_encoding_command_waits_for_the_first`,
+  `save_as_onto_a_file_open_in_another_window_shows_it`, `held_own_save_survives_save_as_and_a_twin_convert`,
+  `held_save_as_survives_second_save_as_and_a_twin_convert`, `save_as_that_never_writes_leaves_nothing`,
+  `owner_save_keeps_its_format_while_a_save_as_claims_its_file`,
+  `held_save_as_write_lands_in_its_own_format`, `second_save_as_orphans_a_held_write`,
+  `random_interleavings_keep_formats_and_text`,
+  `raw_write_between_a_save_as_landing_and_its_adoption_is_refused`,
+  `save_as_onto_a_file_being_opened_is_refused`, `every_unadopted_save_as_keeps_its_file`,
+  `held_save_onto_a_file_another_document_took_is_refused`, `one_file_in_two_windows_saves_from_each`,
+  `save_as_onto_a_file_a_search_read_goes_ahead`, `opens_that_build_no_document_leave_no_claim`,
+  `save_as_dropped_after_landing_leaves_no_claim`, `save_as_whose_tail_fails_leaves_no_claim`,
+  `copy_onto_a_hard_link_of_an_open_file_is_refused`,
+  `raw_write_to_another_case_of_a_deleted_open_file_is_refused`,
+  `file_ids_compare_files_not_spellings` (safe_save), and the seam probe
+  `hooked_save_matches_write_file`.
+
 ## Documented exceptions (M1)
 
 - ENC-EX-1 — end of file inside a multibyte character (code-page files): upstream copies the carry
@@ -235,6 +343,47 @@ undoing back to the conversion leaves the buffer dirty. *Convert to ANSI* is dis
   given to uchardet, when the file continues. Any other invalid byte is judged as upstream does.
   Fixture ENC-EX5-01/02: 131,075 `a` + `F0 9F 98 80 0A` under defaults 1252 and 932 loads as UTF-8
   and saves byte-identical.
+- ENC-EX-7 — a file Tessera cannot write back as it read it opens read-only (data safety).
+  Notepad++ opens and rewrites such files: bytes that are not UTF-8 after a UTF-8 BOM or past the
+  first block pass through to Scintilla, malformed UTF-16 is dropped or turned into other bytes
+  (`Utf8_16.cpp:716–764`), and a code page that cannot hold a byte gives its default character
+  on load (ENC-CP-1, `Buffer.cpp:2292–2298`), which the next save writes (`1623–1638`). Tessera
+  opens the file read-only
+  when Rust text cannot hold its bytes or when re-encoding the decoded text would not give back the
+  same bytes (`npp_core::doc::Loaded::lossless`), shows the reason in the status bar, and refuses
+  its save; it is never rewritten silently. Choosing a character set from the Encoding menu reloads
+  it in that code page (ENC-RELOAD-1; `NppCommands.cpp:3192-3198`), even when no format could be
+  read at all, and the document is editable again if that reading holds. Tests:
+  `lossy_and_undecodable_files_open_read_only`, `character_set_recovers_an_undecodable_file`.
+- ENC-EX-8 — undoing an EOL conversion also restores the EOL mode. In Notepad++ the undo restores
+  the breaks' bytes but `setEolFormat` is not undone, so the status bar keeps the new EOL and Enter
+  inserts it. Tessera's conversion is one transaction (a character of the loaded text replaced by
+  itself) whose undo and redo switch the whole format, endings and mode together. When no loaded
+  text is left to carry it, the conversion applies at once, outside undo. Tests:
+  `to_mac_saves_cr_and_dirties`, `undo_restores_ending_and_clean`.
+  The Encoding menu's format changes use the same marker outside undo; while undo is empty any
+  character may carry it, and a document of line breaks only has none, so its format changes
+  without dirtying it.
+  Zed marks saved the version it took when Save started (`buffer_store.rs:402-406`, `453`) and
+  marks a reload clean when the text matches (`buffer.rs:1756`). A save writes the format the
+  document had in that same turn (ADR 0018), so a conversion made while the save waits is not on
+  disk and leaves the document unsaved. The registry records the version whose format reached
+  disk (saves are written one at a time, so its last write is the file) and
+  makes that Zed's saved version after each save and each reload of its own bytes: a document is
+  clean exactly when it is structurally what is on disk, whatever characters a conversion
+  replaced. Tests: `save_racing_a_conversion_keeps_clean_true`,
+  `queued_saves_around_a_conversion_end_true`, `own_reload_after_undo_keeps_unsaved`.
+  Zed may reload Tessera's own save (a late watcher event: `ReloadNeeded`, `buffer.rs:1809`,
+  `project.rs:4130-4133`); Notepad++ never does, so after that event bytes exactly as Tessera
+  last wrote them leave the document as it was: its conversions, exception anchors and undo stay.
+  A watcher reload whose read fails leaves no mark, and every other reload (File > Reload, a
+  close's Discard, `pane.rs:2433-2447`) takes the format from disk, as Notepad++ does
+  (`Buffer.cpp:1094-1137`). A reload Zed abandons for an edit made while it read (ADR 0016) leaves
+  the document as it was. Residual: File > Reload of unchanged bytes that races a pending watcher
+  reload may keep the document's format instead of reading it again; it never marks the buffer
+  clean against other bytes. Tests: `reloading_own_save_keeps_the_document`,
+  `explicit_reload_takes_the_format_from_disk`,
+  `unfinished_watcher_reload_never_keeps_a_later_conversion`, `abandoned_reload_keeps_the_document`.
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces

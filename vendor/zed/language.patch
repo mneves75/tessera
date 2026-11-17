@@ -1,0 +1,15 @@
+diff --git a/src/buffer.rs b/src/buffer.rs
+index 084f621..ea09bed 100644
+--- a/src/buffer.rs
++++ b/src/buffer.rs
+@@ -1737,7 +1737,9 @@ impl Buffer {
+ 
+             let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+             this.update(cx, |this, cx| {
+-                if this.version() == diff.base_version {
++                // Tessera (ADR 0016): adopt the file only if nothing was typed since the reload
++                // began; `diff.base_version` misses edits made while the file was being read.
++                if this.version() == prev_version {
+                     this.finalize_last_transaction();
+                     let old_encoding = this.encoding;
+                     let old_has_bom = this.has_bom;

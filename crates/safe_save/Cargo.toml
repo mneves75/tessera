@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 libc.workspace = true
 thiserror.workspace = true
+unicase.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

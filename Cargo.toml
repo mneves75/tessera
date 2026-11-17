@@ -39,6 +39,8 @@ serde_json = "1.0"
 smol = "2.0"
 tempfile = "3"
 thiserror = "2"
+unicase = "2.8.1"
+unicode-normalization = "0.1.25"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
 
@@ -49,7 +51,6 @@ client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 command_palette = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 db = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 editor = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
-encoding_selector = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 fs = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 git = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 go_to_line = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
@@ -59,7 +60,6 @@ http_client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 language = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 language_selector = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 languages = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["load-grammars"] }
-line_ending_selector = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 menu = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 paths = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
@@ -118,7 +118,9 @@ serde_json = { opt-level = 3 }
 
 # Zed crates Tessera patches, each with a row in docs/spec/portability-ledger.csv.
 [patch."https://github.com/zed-industries/zed"]
+language = { path = "vendor/zed/language" }
 paths = { path = "vendor/zed/paths" }
+project = { path = "vendor/zed/project" }
 
 [profile.release]
 debug = "limited"
