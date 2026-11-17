@@ -2710,12 +2710,13 @@ async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
     let b_save = save_as_path(&project, &b, &q, cx).await;
     run_until(cx, |_| writing.reached() >= 1);
 
-    // Every read held so far decodes; the main thread does not run, so A adopts nothing yet.
-    let (reads, held) = (documents.1.reads(), decode.reached());
-    decode.open();
-    wait_off("the held decodes", || documents.1.reads() >= reads + held);
+    // The writer goes first, while the read still decodes: only the door's lock, which the read
+    // holds from its read to its claim, keeps the write from landing on J before the claim
+    // (Codex review of 0d335d2, P3). The main thread does not run, so A adopts nothing yet.
     let before = documents.1.handled();
     writing.open();
+    std::thread::sleep(Duration::from_millis(200));
+    decode.open();
     door_handled(&documents, before, 1);
     assert_eq!(
         std::fs::read(&q).expect("read"),
