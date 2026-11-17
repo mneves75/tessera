@@ -8,7 +8,7 @@ Sources, read from the upstream reference clone (default .scratch/upstream/npp):
 - PowerEditor/src/NppCommands.cpp: the switch under `if (_recordingMacro)`; a case group is
   recordable when its body pushes recordedMacroStep(id).
 - PowerEditor/src/MISC/Common/NppConstants.h: SHORTCUT_XML_CONTENT, the shipped shortcuts.xml,
-  for the keys of its macros and Run commands.
+  byte for byte, and the keys of its macros and Run commands.
 - scintilla/src/Editor.cxx: NotifyMacroRecord, the messages Scintilla reports while recording
   (its case labels up to the `break;`).
 - PowerEditor/src/WinControls/shortcut/shortcut.cpp: recordedMacroStep::isMacroable, the
@@ -229,6 +229,27 @@ def macroable(shortcut_cpp, sci_value):
     return start + 1, {kind: [(name, sci_value(name)) for name in names] for kind, names in kinds.items()}
 
 
+C_ESCAPES = {"r": "\r", "n": "\n", "t": "\t", '"': '"', "\\": "\\"}
+
+
+def shipped_file(constants):
+    """SHORTCUT_XML_CONTENT's bytes, one source line per entry: each line ends with a `\\`
+    continuation, and its escapes are C's."""
+    match = re.search(r'SHORTCUT_XML_CONTENT\[\] = "\\\n(.*?)\n";', constants, re.S)
+    if not match:
+        raise SystemExit("gen_shortcuts: SHORTCUT_XML_CONTENT not found")
+    lines = []
+    for line in match.group(1).splitlines():
+        if not line.endswith("\\"):
+            raise SystemExit(f"gen_shortcuts: SHORTCUT_XML_CONTENT line without continuation: {line!r}")
+        lines.append(re.sub(r"\\(.)", lambda m: C_ESCAPES[m.group(1)], line[:-1]))
+    return lines
+
+
+def rust_escaped(text):
+    return '"' + "".join({"\\": "\\\\", '"': '\\"', "\r": "\\r", "\n": "\\n", "\t": "\\t"}.get(c, c) for c in text) + '"'
+
+
 def shipped_file_shortcuts(constants):
     match = re.search(r'SHORTCUT_XML_CONTENT\[\] = "\\\n(.*?)\n";', constants, re.S)
     if not match:
@@ -268,7 +289,9 @@ def generate(npp):
     defaults = default_shortcuts(parameters, command_value, vk)
     scintilla = scintilla_commands(parameters, sci_value, command_value, vk)
     recordable = recordable_commands((src / "NppCommands.cpp").read_text(encoding="utf-8", errors="replace"))
-    shipped = shipped_file_shortcuts((src / "MISC/Common/NppConstants.h").read_text(encoding="utf-8", errors="replace"))
+    constants = (src / "MISC/Common/NppConstants.h").read_text(encoding="utf-8", errors="replace")
+    shipped = shipped_file_shortcuts(constants)
+    shipped_lines = shipped_file(constants)
     recorded_line, recorded = macro_recorded(
         (npp / "scintilla/src/Editor.cxx").read_text(encoding="utf-8", errors="replace"), sci_value
     )
@@ -325,6 +348,13 @@ def generate(npp):
     for kind, name, combo in shipped:
         out.append(f"    ShippedShortcut {{ kind: ShippedKind::{kind}, name: {rust_string(name)}, key: {rust_combo(combo)} }},")
     out.append("];")
+    out += [
+        "",
+        "/// The shipped shortcuts.xml, SHORTCUT_XML_CONTENT (NppConstants.h:408), byte for byte.",
+        "pub static SHIPPED_FILE: &str = concat!(",
+    ]
+    out.extend(f"    {rust_escaped(line)}," for line in shipped_lines)
+    out.append(");")
 
     def messages(doc, name, rows):
         out.extend(["", doc, f"pub static {name}: &[SciMessage] = &["])

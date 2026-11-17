@@ -71,11 +71,27 @@ pub(crate) struct Node {
     pub(crate) children: Vec<usize>,
 }
 
+/// How a file is loaded and saved. Notepad++ gives `shortcuts.xml` its own flags
+/// (`NppXml.h:63-86`); every other file Tessera reads takes [`Flavor::Formats`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flavor {
+    /// `parse_default | parse_comments | parse_declaration`, saved with decimal control
+    /// characters (`NppXml.h:39-48`).
+    Formats,
+    /// `loadFileShortcut`, `parse_cdata | parse_escapes | parse_comments | parse_declaration`
+    /// (`NppXml.h:63-65`): no `parse_eol` and no `parse_wconv_attribute`, so text, CDATA,
+    /// comments and attribute values keep their line ends and tabs as written. Saved by
+    /// `saveFileShortcut` (`NppXml.h:67-86`): every comment's CR LF and CR become LF first, and
+    /// `format_control_chars_in_hexadecimal` writes a control character as `&#x0D;`.
+    Shortcuts,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tree {
     nodes: Vec<Node>,
     /// The document node's children, in order.
     top: Vec<usize>,
+    flavor: Flavor,
 }
 
 impl Tree {
@@ -93,6 +109,17 @@ impl Tree {
     /// bound memory (Tessera deviation: pugixml has no limit); a whitespace run between elements
     /// counts as one.
     pub(crate) fn parse_with(bytes: &[u8], limits: Limits) -> Result<Self, FormatError> {
+        Self::parse_flavored(bytes, limits, Flavor::Formats)
+    }
+
+    /// [`Tree::parse_with`] as `loadFileShortcut` reads (`NppXml.h:63-65`, [`Flavor::Shortcuts`]):
+    /// values keep their line ends and tabs.
+    pub(crate) fn parse_shortcuts(bytes: &[u8], limits: Limits) -> Result<Self, FormatError> {
+        Self::parse_flavored(bytes, limits, Flavor::Shortcuts)
+    }
+
+    fn parse_flavored(bytes: &[u8], limits: Limits, flavor: Flavor) -> Result<Self, FormatError> {
+        let eol = flavor == Flavor::Formats;
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         if bytes.len() > super::MAX_FILE_BYTES {
             return Err(FormatError::TooLarge(bytes.len()));
@@ -120,6 +147,7 @@ impl Tree {
         let mut tree = Tree {
             nodes: Vec::new(),
             top: Vec::new(),
+            flavor,
         };
         if let Some(attributes) = declaration(text)? {
             let index = tree.push(Kind::Declaration(attributes));
@@ -132,7 +160,7 @@ impl Tree {
             let kind = match node.node_type() {
                 roxmltree::NodeType::Root | roxmltree::NodeType::PI => continue,
                 roxmltree::NodeType::Element => {
-                    let (name, attributes) = start_tag(text, node.range().start)?;
+                    let (name, attributes) = start_tag(text, node.range().start, eol)?;
                     Kind::Element { name, attributes }
                 }
                 roxmltree::NodeType::Text => {
@@ -142,7 +170,7 @@ impl Tree {
                         .and_then(|p| elements.get(p.id().get_usize()).copied().flatten());
                     // Each part is a node of its own, counted against the same limit.
                     let budget = limits.nodes.saturating_sub(tree.nodes.len());
-                    for kind in text_run(text, node.range().start, budget)? {
+                    for kind in text_run(text, node.range().start, budget, eol)? {
                         let index = tree.push(kind);
                         match parent {
                             Some(parent) => tree.nodes[parent].children.push(index),
@@ -155,11 +183,12 @@ impl Tree {
                 // its CR LF and CR into LF (`strconv_comment`, `pugixml.cpp:2693`).
                 roxmltree::NodeType::Comment => {
                     let range = node.range();
-                    Kind::Comment(
-                        text[range.start + 4..range.end - 3]
-                            .replace("\r\n", "\n")
-                            .replace('\r', "\n"),
-                    )
+                    let body = &text[range.start + 4..range.end - 3];
+                    Kind::Comment(if eol {
+                        normalize_eol(body)
+                    } else {
+                        body.to_owned()
+                    })
                 }
             };
             // Elements and comments count too: CDATA sections roxmltree merged into one node
@@ -197,6 +226,7 @@ impl Tree {
         let mut tree = Self {
             nodes: Vec::new(),
             top: Vec::new(),
+            flavor: Flavor::Formats,
         };
         let declaration = tree.push(Kind::Declaration(vec![
             ("version".into(), "1.0".into()),
@@ -218,6 +248,23 @@ impl Tree {
             None => self.top.push(element),
         }
         element
+    }
+
+    /// `xml_node::remove_child(child)` (`NppXml::deleteChild`, `NppXml.h:251-257`): `child` is no
+    /// longer one of `parent`'s children, or of the document's when `parent` is `None`.
+    pub(crate) fn remove_child(&mut self, parent: Option<usize>, child: usize) {
+        let children = match parent {
+            Some(parent) => &mut self.nodes[parent].children,
+            None => &mut self.top,
+        };
+        children.retain(|&c| c != child);
+    }
+
+    /// `NppXml::createChildText` (`NppXml.h:239-243`): a text child holding `value` after the last
+    /// child of `element`.
+    pub(crate) fn append_text(&mut self, element: usize, value: &str) {
+        let text = self.push(Kind::Text(value.to_owned()));
+        self.nodes[element].children.push(text);
     }
 
     /// The attributes of `element` in order; none for another kind of node.
@@ -381,6 +428,7 @@ impl Tree {
         if !declared {
             out.push_str("<?xml version=\"1.0\"?>\n");
         }
+        let hex = self.flavor == Flavor::Shortcuts;
         let mut flags = INDENTED;
         let mut depth = 0usize;
         // Each level: the children being written, the next one, and the element that owns them.
@@ -409,7 +457,7 @@ impl Tree {
             let node = &self.nodes[index];
             match &node.kind {
                 Kind::Text(value) => {
-                    escape(&mut out, value, Context::Pcdata);
+                    escape(&mut out, value, Context::Pcdata, hex);
                     flags = 0;
                     continue;
                 }
@@ -431,7 +479,7 @@ impl Tree {
                 Kind::Element { name, attributes } => {
                     out.push('<');
                     out.push_str(name);
-                    write_attributes(&mut out, attributes);
+                    write_attributes(&mut out, attributes, hex);
                     if self.output_empty(index) {
                         out.push_str(" />");
                     } else {
@@ -440,10 +488,13 @@ impl Tree {
                         stack.push((&node.children, 0, Some(index)));
                     }
                 }
+                // `saveFileShortcut` normalizes each comment's line ends before saving
+                // (`NppXml.h:70-82`); a [`Flavor::Formats`] comment already is.
+                Kind::Comment(value) if hex => write_comment(&mut out, &normalize_eol(value)),
                 Kind::Comment(value) => write_comment(&mut out, value),
                 Kind::Declaration(attributes) => {
                     out.push_str("<?xml");
-                    write_attributes(&mut out, attributes);
+                    write_attributes(&mut out, attributes, hex);
                     out.push_str("?>");
                 }
                 Kind::Text(_) | Kind::Cdata(_) => {}
@@ -621,7 +672,11 @@ fn prescan(text: &[u8], max_attributes: usize) -> Result<(), FormatError> {
 /// names literally and `xmlns` declarations as attributes (`pugixml.cpp:4196-4215`,
 /// `:4229-4232`), where roxmltree resolves prefixes and drops declarations. roxmltree has already
 /// checked the tag, so it is well-formed.
-fn start_tag(text: &str, at: usize) -> Result<(String, Vec<(String, String)>), FormatError> {
+fn start_tag(
+    text: &str,
+    at: usize,
+    eol: bool,
+) -> Result<(String, Vec<(String, String)>), FormatError> {
     let bytes = text.as_bytes();
     let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let name_end = |from: usize| {
@@ -651,7 +706,7 @@ fn start_tag(text: &str, at: usize) -> Result<(String, Vec<(String, String)>), F
         let close = text[i + 1..]
             .find(char::from(quote))
             .map_or(text.len(), |n| i + 1 + n);
-        attributes.push((attribute, attribute_value(&text[i + 1..close], i + 1)?));
+        attributes.push((attribute, attribute_value(&text[i + 1..close], i + 1, eol)?));
         i = close + 1;
     }
     Ok((name, attributes))
@@ -660,12 +715,17 @@ fn start_tag(text: &str, at: usize) -> Result<(String, Vec<(String, String)>), F
 /// An attribute's raw text as pugixml's `strconv_attribute` reads it with `parse_escapes |
 /// parse_wconv_attribute | parse_eol`: CR LF, CR, LF and tab become one space each, and
 /// references are decoded after that, so `&#10;` stays a line feed. `at` is the offset of `raw` in
-/// the file.
-fn attribute_value(raw: &str, at: usize) -> Result<String, FormatError> {
+/// the file. Without `eol` (`loadFileShortcut`, neither `parse_wconv_attribute` nor `parse_eol`)
+/// only the references are decoded.
+fn attribute_value(raw: &str, at: usize, eol: bool) -> Result<String, FormatError> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
         match c {
+            '\r' | '\n' | '\t' if !eol => {
+                out.push(c);
+                rest = &rest[1..];
+            }
             '\r' => {
                 out.push(' ');
                 rest = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
@@ -685,13 +745,14 @@ fn attribute_value(raw: &str, at: usize) -> Result<String, FormatError> {
 }
 
 /// Character data between tags with `parse_escapes | parse_eol` (`strconv_pcdata`): CR LF and
-/// CR become LF, references are decoded. `at` is the offset of `raw` in the file.
-fn pcdata_value(raw: &str, at: usize) -> Result<String, FormatError> {
+/// CR become LF, references are decoded. `at` is the offset of `raw` in the file. Without `eol`
+/// only the references are decoded.
+fn pcdata_value(raw: &str, at: usize, eol: bool) -> Result<String, FormatError> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
         match c {
-            '\r' => {
+            '\r' if eol => {
                 out.push('\n');
                 rest = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
             }
@@ -709,8 +770,8 @@ fn pcdata_value(raw: &str, at: usize) -> Result<String, FormatError> {
 /// merged text node, split as pugixml's parser splits it: a CDATA section is a node of its own
 /// (EOL-normalized, `strconv_cdata`), and character data between sections is a text node unless
 /// its raw text is only spaces, tabs, CR and LF (no `parse_ws_pcdata`). More than `budget`
-/// parts is [`FormatError::TooManyNodes`].
-fn text_run(text: &str, mut at: usize, budget: usize) -> Result<Vec<Kind>, FormatError> {
+/// parts is [`FormatError::TooManyNodes`]. Without `eol` CDATA keeps its line ends.
+fn text_run(text: &str, mut at: usize, budget: usize, eol: bool) -> Result<Vec<Kind>, FormatError> {
     const OPEN: &str = "<![CDATA[";
     let mut kinds = Vec::new();
     while at < text.len() {
@@ -720,9 +781,12 @@ fn text_run(text: &str, mut at: usize, budget: usize) -> Result<Vec<Kind>, Forma
         let rest = &text[at..];
         if let Some(body) = rest.strip_prefix(OPEN) {
             let end = body.find("]]>").unwrap_or(body.len());
-            kinds.push(Kind::Cdata(
-                body[..end].replace("\r\n", "\n").replace('\r', "\n"),
-            ));
+            let body = &body[..end];
+            kinds.push(Kind::Cdata(if eol {
+                normalize_eol(body)
+            } else {
+                body.to_owned()
+            }));
             at += OPEN.len() + end + 3;
         } else if rest.starts_with('<') {
             break;
@@ -733,7 +797,7 @@ fn text_run(text: &str, mut at: usize, budget: usize) -> Result<Vec<Kind>, Forma
                 .bytes()
                 .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
             {
-                kinds.push(Kind::Text(pcdata_value(raw, at)?));
+                kinds.push(Kind::Text(pcdata_value(raw, at, eol)?));
             }
             at += end;
         }
@@ -811,6 +875,12 @@ fn declaration(text: &str) -> Result<Option<Vec<(String, String)>>, FormatError>
     ))
 }
 
+/// `NppXml::normalizeEOL` (`NppXml.h:283-305`), also what `parse_eol` does: CR LF and CR become
+/// LF.
+fn normalize_eol(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn indent(out: &mut String, depth: usize) {
     for _ in 0..depth {
         out.push_str(INDENT);
@@ -839,12 +909,12 @@ fn write_cdata(out: &mut String, value: &str) {
 }
 
 /// `node_output_attributes` (`pugixml.cpp:4191-4217`): ` name="value"` for each, in order.
-fn write_attributes(out: &mut String, attributes: &[(String, String)]) {
+fn write_attributes(out: &mut String, attributes: &[(String, String)], hex: bool) {
     for (name, value) in attributes {
         out.push(' ');
         out.push_str(name);
         out.push_str("=\"");
-        escape(out, value, Context::Attribute);
+        escape(out, value, Context::Attribute, hex);
         out.push('"');
     }
 }
@@ -876,8 +946,9 @@ enum Context {
 /// (`:1953-1975`). Character data escapes `&`, `<`, `>` and control characters other than tab,
 /// LF and CR; attributes escape `&`, `<`, `"` and every control character (`>` and `'` stay).
 /// A control character is written as two decimal digits, `&#09;` (Notepad++'s change to pugixml,
-/// `:4065-4068`).
-fn escape(out: &mut String, value: &str, context: Context) {
+/// `:4065-4068`), or with `hex` (`format_control_chars_in_hexadecimal`) as `&#x09;`, two
+/// upper-case hexadecimal digits (`:4069`).
+fn escape(out: &mut String, value: &str, context: Context, hex: bool) {
     for c in value.chars().take_while(|&c| c != '\0') {
         match c {
             '&' => out.push_str("&amp;"),
@@ -885,6 +956,14 @@ fn escape(out: &mut String, value: &str, context: Context) {
             '>' if context == Context::Pcdata => out.push_str("&gt;"),
             '"' if context == Context::Attribute => out.push_str("&quot;"),
             '\t' | '\n' | '\r' if context == Context::Pcdata => out.push(c),
+            c if (c as u32) < 32 && hex => {
+                const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+                let code = c as usize;
+                out.push_str("&#x");
+                out.push(char::from(DIGITS[code >> 4]));
+                out.push(char::from(DIGITS[code & 0xF]));
+                out.push(';');
+            }
             c if (c as u32) < 32 => {
                 let code = c as u32;
                 out.push_str("&#");
