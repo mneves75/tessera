@@ -217,42 +217,35 @@ impl Door {
     }
 
     /// Moves `buffer`'s document's file to the Trash, under the save lock: only while that
-    /// document is the file's sole claimant and the file at the name is still the very file
-    /// Tessera last read or wrote for it (its bound inode, not a file put in its place). The
-    /// path's binding and the document's claim go with it.
+    /// document is the file's sole claimant and the entry taken from the name is the very file
+    /// Tessera last read or wrote for it. `safe_save::remove_bound` moves the entry aside first and
+    /// checks it there, so a file another program puts at the name, however late, never reaches
+    /// the Trash; refused or failed, the entry goes back. The path's binding and the document's
+    /// claim go only once the file is in the Trash.
     fn trash(&self, buffer: EntityId, path: &Path, inner: &RealFs) -> Result<TrashId, Refused> {
         let _one_at_a_time = self.lock();
         self.documents
             .sole_claimant(buffer, path)
             .map_err(Refused::Document)?;
-        let bound = self.bindings.lock().get(path).cloned();
-        let same = match (bound, FileBinding::destination(path)) {
-            (
-                Some(FileBinding::File {
-                    folder, file, name, ..
-                }),
-                Ok(FileBinding::File {
-                    folder: folder_now,
-                    file: file_now,
-                    name: name_now,
-                    ..
-                }),
-            ) => folder == folder_now && file == file_now && name == name_now,
-            _ => false,
-        };
-        if !same {
-            return Err(Refused::Document(Refusal::NotTrashed(
+        let bound = self
+            .bindings
+            .lock()
+            .get(path)
+            .cloned()
+            .unwrap_or(FileBinding::Unknown);
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Checked);
+        let trashed = safe_save::remove_bound(path, &bound, |aside| {
+            smol::block_on(inner.trash(aside, RemoveOptions::default()))
+                .map_err(|error| format!("it could not be moved to the Trash: {error:#}"))
+        })
+        .map_err(|error| match error {
+            SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotTrashed(
                 path.to_path_buf(),
                 "changed on disk since Tessera last read or saved it",
-            )));
-        }
-        let trashed =
-            smol::block_on(inner.trash(path, RemoveOptions::default())).map_err(|error| {
-                Refused::Writer(SaveError::WriteFailed {
-                    path: path.to_path_buf(),
-                    reason: format!("it could not be moved to the Trash: {error:#}"),
-                })
-            })?;
+            )),
+            other => Refused::Writer(other),
+        })?;
         self.bindings.lock().remove(path);
         self.documents.trashed(buffer);
         #[cfg(test)]
@@ -310,7 +303,8 @@ pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> T
 /// Trash, then closes its tabs in every window without asking (`doClose` in both views). Zed's
 /// `RealFs::trash` calls trash-rs, whose macOS default is `NSFileManager trashItemAtURL`
 /// (trash-rs 41c6c80 `src/macos/mod.rs:46-55`). Refused unless the document is the file's sole
-/// claimant and the file is the one it is bound to ([`Door::trash`]). Returns the Trash entry.
+/// claimant and the entry it moves aside is the file it is bound to ([`Door::trash`]). Returns the
+/// Trash entry.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "feat/m5-commands' File commands call it")
@@ -361,7 +355,9 @@ impl TrashRestorer {
         trashed
             .into_iter()
             .filter_map(|id| match smol::block_on(inner.restore(id)) {
-                Ok(restored) => Some(restored),
+                // The Trash puts it back in the private folder it was trashed from
+                // (`safe_save::remove_bound`); it goes on to its own name.
+                Ok(restored) => Some(out_of_private_folder(restored)),
                 Err(error) if std::thread::panicking() => {
                     eprintln!("a trashed test file was not restored: {error:?}");
                     None
@@ -370,6 +366,26 @@ impl TrashRestorer {
             })
             .collect()
     }
+}
+
+#[cfg(test)]
+fn out_of_private_folder(restored: PathBuf) -> PathBuf {
+    let (Some(private), Some(name)) = (restored.parent(), restored.file_name()) else {
+        return restored;
+    };
+    if !private
+        .file_name()
+        .is_some_and(|folder| folder.to_string_lossy().starts_with(".tessera-"))
+    {
+        return restored;
+    }
+    let Some(folder) = private.parent() else {
+        return restored;
+    };
+    let home = folder.join(name);
+    std::fs::rename(&restored, &home).expect("back at its name");
+    std::fs::remove_dir(private).expect("the private folder is empty");
+    home
 }
 
 #[cfg(test)]
@@ -892,6 +908,8 @@ pub(crate) mod gate {
         Write,
         Decode,
         Landing,
+        /// A Save a Copy As or a Move to Recycle Bin that checked its claims, not yet at the file.
+        Checked,
     }
 
     /// Each hold's path, the calls it holds, and its door.
@@ -918,6 +936,11 @@ pub(crate) mod gate {
     /// Holds writes of `path` after they are published and before the registry records them.
     pub fn hold_landings(path: &Path) -> Held {
         held(path, &[Call::Landing])
+    }
+
+    /// Holds Save a Copy As and Move to Recycle Bin after their claim checks.
+    pub fn hold_checked(path: &Path) -> Held {
+        held(path, &[Call::Checked])
     }
 
     fn held(path: &Path, calls: &'static [Call]) -> Held {

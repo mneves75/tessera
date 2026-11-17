@@ -4888,6 +4888,38 @@ mod tests {
         assert!(documents.claimant(&path, None).is_some(), "still open");
     }
 
+    /// Another program renames the document's file away and puts its own at the name after the
+    /// trash checked the file: the file that reaches the Trash is checked once it is moved, so the
+    /// other program's file never goes there, and both files stay where they are.
+    #[gpui::test]
+    async fn trash_never_sends_a_file_swapped_in_after_its_check(cx: &mut TestAppContext) {
+        let (folder, path) = user_file("a.txt", b"a\n");
+        let (_window, _workspace, buffer) = window_with(path.clone(), cx).await;
+        let restorer = crate::fs::TrashRestorer::new(cx);
+        let documents = registry(cx);
+        let door = crate::fs::gate::hold_checked(&path);
+        let trashing = cx.update(|cx| crate::fs::trash(&buffer, cx));
+        run_until(cx, |_| door.reached() >= 1);
+        let moved = path.with_file_name("moved.txt");
+        std::fs::rename(&path, &moved).expect("move away");
+        std::fs::write(&path, b"theirs").expect("replace");
+        door.open();
+        let result = trashing.await;
+        let restored = restorer.restore();
+        assert_eq!(restored, Vec::<PathBuf>::new(), "nothing reached the Trash");
+        let error = result.expect_err("refused").to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs");
+        assert_eq!(std::fs::read(&moved).expect("read"), b"a\n");
+        let mut names: Vec<_> = std::fs::read_dir(folder.path())
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "moved.txt"], "nothing left beside them");
+        assert!(documents.claimant(&path, None).is_some(), "still open");
+    }
+
     /// Another claim on the file (a second window loading it) refuses the trash.
     #[gpui::test]
     async fn trash_is_refused_while_another_claims_the_file(cx: &mut TestAppContext) {

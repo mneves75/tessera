@@ -184,6 +184,18 @@ pub enum SaveError {
         kept_at.display()
     )]
     FileChangedOnDiskKeptAside { path: PathBuf, kept_at: PathBuf },
+    /// A removal moved the entry aside and could not put it back: its name was taken by then. The
+    /// entry is kept at `kept_at`, inside a private folder beside it ([`remove_bound`]).
+    #[error(
+        "“{}” could not be put back after {reason}. It is kept at “{}”.",
+        path.display(),
+        kept_at.display()
+    )]
+    NotPutBack {
+        path: PathBuf,
+        kept_at: PathBuf,
+        reason: String,
+    },
 }
 
 fn write_failed(path: &Path, code: c_int) -> SaveError {
@@ -616,6 +628,90 @@ struct OpenedFolder {
     identity: NodeIdentity,
     path: PathBuf,
     name: OsString,
+}
+
+// MARK: - Removal
+
+/// Removes the entry `path` names, only if it is the file `binding` records (File › Move to
+/// Recycle Bin; K1 for a removal). The entry at the name, a link not followed, is moved with
+/// `RENAME_EXCL` into a new private folder beside it, and then checked: a regular file must be the
+/// bound file in the bound folder; a link must lead to the bound file, and is what is removed. So
+/// whatever another program puts at the name, however late, is either not taken or checked once
+/// taken. `remove` gets the entry's private path, which nothing else names; checked and removed,
+/// the private folder goes too. A mismatch is `FileChangedOnDisk` and a failed `remove` is
+/// `WriteFailed` with its reason, both with the entry back at its name; if the name was taken
+/// by then, the entry stays aside and the error says where (`NotPutBack`).
+pub fn remove_bound<T>(
+    path: &Path,
+    binding: &FileBinding,
+    remove: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, SaveError> {
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
+    let FileBinding::File {
+        folder: bound_folder,
+        file: bound_file,
+        ..
+    } = binding
+    else {
+        return Err(changed());
+    };
+    let folder = open_folder(path, false, &mut Seams::default()).map_err(failure)?;
+    let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
+    let stage_name = format!(".tessera-{}", sys::random_uuid());
+    let mut stage = make_staging_directory(&folder.fd, &stage_name, path, &mut Seams::default())?;
+    match sys::renameatx(
+        folder.fd.raw(),
+        &name,
+        stage.fd.raw(),
+        &name,
+        libc::RENAME_EXCL,
+    ) {
+        0 => {}
+        libc::ENOENT => return Err(changed()),
+        code => return Err(failure(code)),
+    }
+    let aside = folder.path.join(&stage_name).join(&folder.name);
+    let put_back = |stage: &mut Stage<'_>, reason: String, refusal: SaveError| {
+        match sys::renameatx(
+            stage.fd.raw(),
+            &name,
+            folder.fd.raw(),
+            &name,
+            libc::RENAME_EXCL,
+        ) {
+            0 => refusal,
+            _ => {
+                stage.keep = true;
+                SaveError::NotPutBack {
+                    path: path.to_path_buf(),
+                    kept_at: aside.clone(),
+                    reason,
+                }
+            }
+        }
+    };
+    let bound = match sys::lstat_at(stage.fd.raw(), &name) {
+        Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+            sys::stat_at(stage.fd.raw(), &name)
+                .is_ok_and(|target| NodeIdentity::of(&target) == *bound_file)
+        }
+        Ok(info) => folder.identity == *bound_folder && NodeIdentity::of(&info) == *bound_file,
+        Err(_) => false,
+    };
+    if !bound {
+        return Err(put_back(
+            &mut stage,
+            "it was found replaced".to_owned(),
+            changed(),
+        ));
+    }
+    remove(&aside).map_err(|reason| {
+        let refusal = write_failed_because(path, &reason);
+        put_back(&mut stage, reason, refusal)
+    })
 }
 
 /// Resolves `path` once to a real folder and a final name, and opens the folder with

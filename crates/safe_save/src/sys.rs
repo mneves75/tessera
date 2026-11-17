@@ -114,6 +114,15 @@ pub(crate) fn lstat_at(directory: c_int, name: &CStr) -> Result<libc::stat, c_in
     Ok(info)
 }
 
+/// `fstatat` following a link at `name`, with its errno.
+pub(crate) fn stat_at(directory: c_int, name: &CStr) -> Result<libc::stat, c_int> {
+    // SAFETY: `stat` is plain old data; `fstatat` fills it on success.
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is NUL-terminated and `info` is a valid, writable `stat`.
+    check(unsafe { libc::fstatat(directory, name.as_ptr(), &mut info, 0) })?;
+    Ok(info)
+}
+
 pub(crate) fn fstatfs(descriptor: c_int) -> Result<libc::statfs, c_int> {
     // SAFETY: `statfs` is plain old data; all zeroes is a valid value.
     let mut info: libc::statfs = unsafe { std::mem::zeroed() };

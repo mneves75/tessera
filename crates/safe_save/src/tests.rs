@@ -2344,3 +2344,99 @@ fn a_negative_dev_t_is_one_identity() {
         NodeIdentity::from_raw(zero_extended, 9)
     );
 }
+
+// MARK: - Removal
+
+/// A removal hands over the bound file under a private name and leaves nothing beside it.
+#[test]
+fn a_removal_takes_the_bound_file_and_leaves_nothing() {
+    let dir = temp();
+    let path = write(dir.path(), "a.txt", "a");
+    let binding = load(&path);
+    let removed = remove_bound(&path, &binding, |aside| {
+        assert_ne!(aside, path, "a private name");
+        let bytes = fs::read(aside).expect("the entry is aside");
+        fs::remove_file(aside).expect("removed");
+        Ok(bytes)
+    })
+    .expect("removed");
+    assert_eq!(removed, b"a");
+    assert_eq!(entries(dir.path()), Vec::<String>::new());
+}
+
+/// A file put at the name since the read is not removed, and the file read stays where it went.
+#[test]
+fn a_removal_refuses_a_replaced_file_and_puts_it_back() {
+    let dir = temp();
+    let path = write(dir.path(), "a.txt", "a");
+    let binding = load(&path);
+    rename(&path, &dir.path().join("moved.txt"));
+    write(dir.path(), "a.txt", "theirs");
+    let refused = remove_bound(&path, &binding, |_| -> Result<(), String> {
+        panic!("never removed")
+    });
+    assert_eq!(refused, Err(changed(&path)));
+    assert_eq!(read(&path), "theirs");
+    assert_eq!(entries(dir.path()), ["a.txt", "moved.txt"]);
+}
+
+/// A failed removal puts the file back; when the name was taken meanwhile, the file stays aside
+/// and the error says where.
+#[test]
+fn a_failed_removal_puts_the_file_back_or_says_where_it_is() {
+    let dir = temp();
+    let path = write(dir.path(), "a.txt", "a");
+    let binding = load(&path);
+    let failed = remove_bound(&path, &binding, |_| -> Result<(), String> { Err("no".into()) });
+    assert_eq!(
+        failed,
+        Err(SaveError::WriteFailed {
+            path: path.clone(),
+            reason: "no".into()
+        })
+    );
+    assert_eq!(read(&path), "a");
+    assert_eq!(entries(dir.path()), ["a.txt"]);
+
+    let mut kept = PathBuf::new();
+    let taken = remove_bound(&path, &binding, |aside| -> Result<(), String> {
+        kept = aside.to_path_buf();
+        fs::write(&path, "theirs").expect("the name is taken");
+        Err("no".into())
+    });
+    assert_eq!(
+        taken,
+        Err(SaveError::NotPutBack {
+            path: path.clone(),
+            kept_at: kept.clone(),
+            reason: "no".into()
+        })
+    );
+    assert_eq!(read(&path), "theirs");
+    assert_eq!(read(&kept), "a", "kept, never overwritten");
+}
+
+/// A document opened through a link: the link is what is removed, and only while it leads to the
+/// bound file. Its target stays.
+#[test]
+fn a_removal_takes_a_link_to_the_bound_file_not_its_target() {
+    let dir = temp();
+    let target = write(dir.path(), "real.txt", "a");
+    let link = dir.path().join("link.txt");
+    symlink(&target, &link).expect("link");
+    let binding = load(&link);
+    remove_bound(&link, &binding, |aside| {
+        fs::remove_file(aside).map_err(|error| error.to_string())
+    })
+    .expect("removed");
+    assert_eq!(entries(dir.path()), ["real.txt"]);
+    assert_eq!(read(&target), "a");
+
+    symlink(dir.path().join("other.txt"), &link).expect("a link elsewhere");
+    write(dir.path(), "other.txt", "o");
+    let refused = remove_bound(&link, &binding, |_| -> Result<(), String> {
+        panic!("never removed")
+    });
+    assert_eq!(refused, Err(changed(&link)));
+    assert!(fs::symlink_metadata(&link).is_ok(), "the link is back");
+}
