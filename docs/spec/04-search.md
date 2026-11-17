@@ -237,7 +237,7 @@ Replace All updates Replace with and then Find what; Count and Mark update Find 
 calls `processAll`:
 
 - Replace All checks read-only first ("Replace: Cannot replace text. The current document is read
-  only.") and wraps `processAll` in `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`, so one Undo
+  only.", `:2549-2554`) and wraps `processAll` in `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`, so one Undo
   reverts it.
 - `processAll` (`:3341–3462`) picks the range: from the selection start to the end (down), or from
   0 to the selection end (up). Wrap around or a whole-document request (`isEntire`) widens it to
@@ -268,6 +268,8 @@ calls `processAll`:
   "The given regular expression matches empty strings." The flag is never cleared during the
   session (`:3730`, `:3788`), and Tessera keeps that.
   Model: `marks::mark_status` and `marks::scope`; the flag is `dialog::Dialog::regex_empty_found`.
+  Replace All's line (`:2575-2597`) and the read-only one: `status::replace_all` and
+  `status::replace_read_only`, test `replace_all_names_count_and_scope`.
 
 SRCH-MARK-2:
 

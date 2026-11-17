@@ -92,6 +92,31 @@ pub fn count(n: usize, options: &Options, grouping: &str, empty_found_ever: bool
     }
 }
 
+/// Replace All's message (`IDREPLACEALL`, `:2575-2597`): "Replace All: 1 occurrence was
+/// replaced" or "Replace All: N occurrences were replaced" (plain digits, `std::to_wstring`), then
+/// the scope; the not-found reason when none was replaced outside the most lax options.
+pub fn replace_all(n: usize, options: &Options) -> Line {
+    let replaced = if n == 1 {
+        "Replace All: 1 occurrence was replaced".to_owned()
+    } else {
+        format!("Replace All: {n} occurrences were replaced")
+    };
+    Line {
+        text: format!("{replaced} {}", scope(options)),
+        kind: Kind::Message,
+        reason: (n == 0 && !most_lax(options)).then(|| NOT_FOUND_REASON.to_owned()),
+    }
+}
+
+/// Replace and Replace All on a read-only document (`:2549-2554`, `:3194-3198`).
+pub fn replace_read_only() -> Line {
+    Line {
+        text: "Replace: Cannot replace text. The current document is read only.".to_owned(),
+        kind: Kind::NotFound,
+        reason: None,
+    }
+}
+
 /// Wrap around on, Match case and Match whole word off (`isTheMostLaxMode`).
 fn most_lax(options: &Options) -> bool {
     options.wrap && !options.match_case && !options.whole_word
@@ -263,5 +288,42 @@ mod tests {
         assert_eq!(recall(&history, "typed", Step::Older), Some("b"));
         assert_eq!(recall(&history, "typed", Step::Newer), Some("b"));
         assert_eq!(recall(&[], "", Step::Older), None);
+    }
+
+    #[test]
+    fn replace_all_names_count_and_scope() {
+        let lax = Options {
+            wrap: true,
+            ..Options::default()
+        };
+        let line = replace_all(1, &lax);
+        assert_eq!(
+            line.text,
+            "Replace All: 1 occurrence was replaced in entire file"
+        );
+        assert_eq!((line.kind, line.reason), (Kind::Message, None));
+        let line = replace_all(12345, &lax);
+        assert_eq!(
+            line.text, "Replace All: 12345 occurrences were replaced in entire file",
+            "plain digits (to_wstring)"
+        );
+        let strict = Options {
+            match_case: true,
+            ..lax.clone()
+        };
+        assert_eq!(replace_all(0, &lax).reason, None, "the most lax options");
+        assert_eq!(
+            replace_all(0, &strict).reason.as_deref(),
+            Some(NOT_FOUND_REASON)
+        );
+        assert_eq!(replace_all(2, &strict).reason, None);
+        let line = replace_read_only();
+        assert_eq!(
+            (line.text.as_str(), line.kind),
+            (
+                "Replace: Cannot replace text. The current document is read only.",
+                Kind::NotFound
+            )
+        );
     }
 }
