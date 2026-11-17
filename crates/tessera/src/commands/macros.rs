@@ -237,9 +237,23 @@ fn play_model(
             ..Default::default()
         };
         let text = editor.text(cx);
+        // Copied from the view Scintilla holds, each break its own bytes, as the selection hash
+        // reads it (`super::document_view`); only the separator is the EOL mode.
         let copied = model::CLIPBOARD
             .contains(&name)
-            .then(|| model::copied(&text, &selections, super::document_eol(&buffer, cx)))
+            .then(|| {
+                let (.., view, to_view) = super::document_view(&buffer, cx);
+                let in_view = model::Selections {
+                    ranges: selections
+                        .ranges
+                        .iter()
+                        .map(|&(anchor, caret)| (to_view(anchor), to_view(caret)))
+                        .collect(),
+                    main: selections.main,
+                    rectangle: selections.rectangle,
+                };
+                model::copied(&view, &in_view, super::document_eol(&buffer, cx))
+            })
             .flatten();
         let (change, column) = if model::VERTICAL.contains(&name) {
             let (change, column) = model::vertical(
@@ -2331,6 +2345,71 @@ mod tests {
             play(vec![sci(name)], cx);
             let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|i| i.text()));
             assert_eq!(copied.as_deref(), Some("a\r\nb"), "{name}");
+        }
+    }
+
+    /// Copy and Cut take each break's own bytes (RangeText, `S/Editor.cxx:4470-4473`), not the
+    /// EOL mode: all of a file holding "a\r\nb\nc\rd" copies as those bytes. Only the separator
+    /// between several selections is the document's EOL (`S/Editor.cxx:4498-4508`).
+    #[gpui::test]
+    async fn copy_keeps_each_breaks_own_bytes(cx: &mut TestAppContext) {
+        let (window, workspace, _) = window("", cx).await;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let clipboard = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (case, (name, ranges, copied)) in [
+            ("SCI_COPY", vec![(0, 7)], "a\r\nb\nc\rd"),
+            ("SCI_CUT", vec![(0, 7)], "a\r\nb\nc\rd"),
+            ("SCI_COPY", vec![(0, 1), (2, 5)], "a\r\nb\nc\r\n"),
+            ("SCI_CUT", vec![(0, 3), (4, 7)], "a\r\nb\r\nc\rd\r\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // A file of its own: Zed may keep a closed document's buffer, Cut's text and all.
+            let path = root.join(format!("mixed-{case}.txt"));
+            std::fs::write(&path, b"a\r\nb\nc\rd").expect("seed");
+            let open = cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(path.clone(), Default::default(), window, cx)
+                })
+            });
+            let item = open.await.expect("opened");
+            let editor = cx
+                .update(|_, cx| item.act_as::<Editor>(cx))
+                .expect("an editor");
+            editor.update_in(cx, |editor, window, cx| {
+                use editor::MultiBufferOffset;
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges(
+                        ranges
+                            .iter()
+                            .map(|&(a, c)| MultiBufferOffset(a)..MultiBufferOffset(c)),
+                    );
+                });
+            });
+            cx.run_until_parked();
+            play(vec![sci(name)], cx);
+            let what = format!("{name} {ranges:?}");
+            assert_eq!(clipboard(cx).as_deref(), Some(copied), "{what}");
+            // Close without saving a Cut.
+            cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.active_pane().update(cx, |pane, cx| {
+                        pane.close_item_by_id(
+                            item.item_id(),
+                            workspace::SaveIntent::Skip,
+                            window,
+                            cx,
+                        )
+                        .detach()
+                    })
+                })
+            });
+            cx.run_until_parked();
         }
     }
 

@@ -114,8 +114,10 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
     nonempty (`win32/ScintillaWin.cxx:3022-3029`), taking every range in creation order, sorted
     for a rectangle, and ending each part with the document's EOL when there are several
     (`CopySelectionRange`, Editor.cxx:4493-4514). Each part is the document's bytes
-    (`RangeText`, :4470-4473), so a line break inside it is the document's EOL, though Zed's
-    buffer holds LF (`copy_keeps_crlf`). Cut is that Copy, then `ClearSelection`
+    (`RangeText`, :4470-4473), so a line break inside it keeps its own bytes, though Zed's
+    buffer holds LF: the model copies from the view Scintilla holds (`document_view`, as the
+    selection hash does), and only the separator between parts is the EOL mode
+    (`copy_keeps_crlf`, `copy_keeps_each_breaks_own_bytes`). Cut is that Copy, then `ClearSelection`
     (:2338-2344), and does nothing in a read-only document. So with an empty selection neither
     touches the text or the clipboard, where Zed's Cut and Copy take the whole line
     (Z/editor/src/clipboard.rs:376-383). The clipboard holds plain text, without Scintilla's

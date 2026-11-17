@@ -32,8 +32,10 @@ pub const CLIPBOARD: &[&str] = &["SCI_CUT", "SCI_COPY"];
 /// The text Copy and Cut put on the clipboard: ScintillaWin::Copy (win32/ScintillaWin.cxx:
 /// 3022-3029) copies only when a range is nonempty, then CopySelectionRange (Editor.cxx:
 /// 4493-4514) joins every range, in creation order or sorted for a rectangle, ending each part
-/// with `eol` when there is more than one. A line break inside a range is `eol` too.
-pub fn copied(text: &str, selections: &Selections, eol: &str) -> Option<String> {
+/// with `eol` when there is more than one. `view` is the document as Scintilla holds it, each
+/// break as its own bytes, and `selections` are offsets into it: RangeText copies those bytes
+/// (Editor.cxx:4470-4473), so only the separator is `eol`.
+pub fn copied(view: &str, selections: &Selections, eol: &str) -> Option<String> {
     if selections.ranges.iter().all(|(a, c)| a == c) {
         return None;
     }
@@ -49,10 +51,7 @@ pub fn copied(text: &str, selections: &Selections, eol: &str) -> Option<String> 
     Some(
         ranges
             .into_iter()
-            // RangeText copies the document's bytes (:4470-4473); the model's text is LF.
-            .map(|r| {
-                text.get(r).unwrap_or_default().replace('\n', eol) + if several { eol } else { "" }
-            })
+            .map(|r| view.get(r).unwrap_or_default().to_owned() + if several { eol } else { "" })
             .collect(),
     )
 }
@@ -1441,6 +1440,21 @@ mod tests {
     // document's EOL, empty parts included. In "ab\ncd": (1,2) gives "b"; (0,1),(3,4) gives
     // "a\nc\n"; a rectangle created bottom-up still gives top first; an empty caret beside
     // (1,2) adds an empty part.
+    // RangeText copies the document's bytes (Editor.cxx:4470-4473): the view handed in holds
+    // each break as its own bytes, which stay; only the separator between parts is `eol`.
+    #[test]
+    fn copy_keeps_each_breaks_own_bytes() {
+        let view = "a\r\nb\nc\rd";
+        assert_eq!(
+            copied(view, &selections(&[(0, 8)], 0, false), "\r\n").as_deref(),
+            Some("a\r\nb\nc\rd")
+        );
+        assert_eq!(
+            copied(view, &selections(&[(0, 1), (3, 6)], 1, false), "\r\n").as_deref(),
+            Some("a\r\nb\nc\r\n")
+        );
+    }
+
     #[test]
     fn copy_takes_the_selections_as_scintilla_does() {
         let text = "ab\ncd";
@@ -1467,20 +1481,21 @@ mod tests {
         );
     }
 
-    // RangeText (Editor.cxx:4470-4473) copies the document's bytes, so a line break inside a
-    // range is the document's EOL; the model's text is LF, and `eol` restores it. All of
-    // "a\nb\nc" in a CR LF document is "a\r\nb\r\nc"; two ranges keep it inside and after each.
+    // RangeText (Editor.cxx:4470-4473) copies the document's bytes: in a CR LF document's view
+    // "a\r\nb\r\nc" all of it is those bytes, and two ranges keep them inside and add the EOL
+    // after each; an LF document's view copies as it is.
     #[test]
     fn copy_keeps_the_document_s_line_endings() {
-        let text = "a\nb\nc";
+        let view = "a\r\nb\r\nc";
         assert_eq!(
-            copied(text, &selections(&[(0, 5)], 0, false), "\r\n").as_deref(),
+            copied(view, &selections(&[(0, 7)], 0, false), "\r\n").as_deref(),
             Some("a\r\nb\r\nc")
         );
         assert_eq!(
-            copied(text, &selections(&[(0, 3), (4, 5)], 1, false), "\r\n").as_deref(),
+            copied(view, &selections(&[(0, 4), (6, 7)], 1, false), "\r\n").as_deref(),
             Some("a\r\nb\r\nc\r\n")
         );
+        let text = "a\nb\nc";
         assert_eq!(
             copied(text, &selections(&[(0, 5)], 0, false), "\n").as_deref(),
             Some(text)
