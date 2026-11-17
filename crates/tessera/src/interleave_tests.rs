@@ -3122,3 +3122,55 @@ async fn a_followed_rename_saves_under_the_new_name(cx: &mut TestAppContext) {
         .expect("A saves under its new name");
     assert_eq!(std::fs::read(&r).expect("read"), b"one\nmine\n");
 }
+
+/// Codex review of 23369d5, finding 3: window one reads I (UTF-8) at p; another program puts J
+/// (UTF-16, the same text) there and window two reads J. Neither read can be told from the other
+/// by its text, so A is never given J's binding: A's save is refused and J survives.
+#[gpui::test]
+async fn opens_of_equal_text_keep_their_own_files(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, c_path, d_path) = (dir.join("p.txt"), dir.join("c.txt"), dir.join("d.txt"));
+    std::fs::write(&p, b"twin\n").expect("seed I");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    std::fs::write(&d_path, b"d\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path], vec![d_path], cx).await;
+    let documents = registry(cx);
+    let (project_one, project_two) = (project_of(&one, cx), project_of(&two, cx));
+
+    let first = gate::hold_decodes(&p);
+    let a_open = project_one.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| first.reached() >= 1);
+    replace(&p, &utf16_twin());
+    let b_read = gate::hold(&p);
+    let second = gate::hold_decodes(&p);
+    let b_open = project_two.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| b_read.reached() >= 1);
+
+    // A decodes I, then B reads J and decodes it, all before the main thread adopts anything.
+    let reads = documents.1.reads();
+    b_read.open();
+    first.open();
+    wait_off("B's read of J", || second.reached() >= 1);
+    second.open();
+    wait_off("both decodes", || documents.1.reads() >= reads + 2);
+
+    let a = a_open.await.expect("A opens");
+    let b = b_open.await.expect("B opens");
+    cx.run_until_parked();
+    assert_eq!(a.read_with(cx, |a, _| a.text()), "twin\n");
+    assert_eq!(b.read_with(cx, |b, _| b.text()), "twin\n");
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+    // Which buffer is added first is Zed's: in either order, each is a document, and neither is
+    // bound to the other's file.
+    assert!(documents.status(a.entity_id()).is_some(), "A is a document");
+    assert!(documents.status(b.entity_id()).is_some(), "B is a document");
+    project_one
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("A is not bound to J, which it never read");
+    assert_eq!(std::fs::read(&p).expect("read"), utf16_twin(), "J survives");
+}

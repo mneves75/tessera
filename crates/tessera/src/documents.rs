@@ -62,6 +62,15 @@ fn load_options(encoding: Encoding) -> LoadOptions {
 struct Read {
     path: PathBuf,
     text: TextId,
+    /// The bytes read, before decoding: two files can decode to one text.
+    raw: TextId,
+    /// A load of the path was waiting when the read was made: only such a read builds a buffer
+    /// (a project search's never does).
+    load: bool,
+    /// Another load's read of the path decoded to the same text from other bytes or another file,
+    /// so which of them a buffer was built from is unknown, and none is bound (Codex review of
+    /// 23369d5, finding 3).
+    contested: bool,
     /// The format that writes the text back, or None when Rust text cannot hold the bytes.
     format: Option<Format>,
     /// Why the document opens read-only (ENC-EX-7), if it does.
@@ -610,7 +619,7 @@ impl Documents {
 
     /// `open_sync`: every text read decodes (plan, "Read doors").
     pub fn open(&self, path: &Path, bytes: &[u8], binding: FileBinding) -> Vec<u8> {
-        let (decoded, read) = self.decode(
+        let (decoded, mut read) = self.decode(
             path,
             bytes,
             binding,
@@ -618,6 +627,7 @@ impl Documents {
             None,
         );
         let mut state = self.lock();
+        read.load = state.loading.iter().any(|(_, claim)| claim.path == path);
         // `open_sync` names only the path, so a read cannot be told from another load's read of
         // the same path. Each load of it keeps every file read there while it loads: claiming a
         // file too many is safe, losing the one a load read is not (ADR 0018, limit 3).
@@ -641,11 +651,14 @@ impl Documents {
             }
         }
         state.loading.extend(also);
-        // Another load's read of the path waits for its own buffer; only the same text is
-        // superseded.
-        state
-            .reads
-            .retain(|pending| pending.path != path || pending.text != read.text);
+        // A load's read waits for its own buffer. A search read is superseded by a read of the
+        // same bytes from the same file, never by the same text alone.
+        state.reads.retain(|pending| {
+            pending.path != path
+                || pending.load
+                || pending.raw != read.raw
+                || pending.binding.binding != read.binding.binding
+        });
         if state.reads.len() >= PENDING_READS {
             state.reads.pop_front();
         }
@@ -749,6 +762,9 @@ impl Documents {
         let read = Read {
             path: path.to_path_buf(),
             text: TextId::of(&text),
+            raw: TextId::of_bytes(bytes),
+            load: false,
+            contested: false,
             format,
             read_only,
             own,
@@ -1001,16 +1017,24 @@ impl Documents {
                 .retain(|reload| reload.read.binding.stamp != stamp);
             taken.read
         } else {
-            // An open: the newest read of the path with the buffer's text is the one it was
-            // built from, even while another load of the path waits with a different file's.
-            let Some(at) = state
-                .reads
-                .iter()
-                .rposition(|read| read.path == path && read.text == text)
-            else {
+            // An open: built from a load's read of the path with the buffer's text, the newest
+            // one taken, even while another load of the path waits with a different file's.
+            let candidate = |read: &Read| read.load && read.path == path && read.text == text;
+            let Some(at) = state.reads.iter().rposition(candidate) else {
                 return;
             };
-            state.reads.remove(at).expect("position is in range")
+            let mut read = state.reads.remove(at).expect("position is in range");
+            // Loads whose reads decode to this text from other bytes or another file cannot be
+            // told apart (`open_sync` names only the path): none of them is bound.
+            for other in state.reads.iter_mut() {
+                if candidate(other)
+                    && (other.raw != read.raw || other.binding.binding != read.binding.binding)
+                {
+                    other.contested = true;
+                    read.contested = true;
+                }
+            }
+            read
         };
         // Its own save read back changes nothing: the document keeps its exceptions, conversions
         // and undo-reachable formats (ENC-EX-8).
@@ -1075,7 +1099,7 @@ impl Documents {
             Some(document) if !newer(document.binding.as_ref(), &read.binding) => {
                 (document.place.clone(), document.binding.clone())
             }
-            _ => (read.place, Some(read.binding)),
+            _ => (read.place, (!read.contested).then_some(read.binding)),
         };
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
