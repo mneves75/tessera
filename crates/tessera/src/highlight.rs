@@ -187,7 +187,7 @@ struct Mirror {
 struct Highlighter {
     documents: Arc<Documents>,
     defaults: Defaults,
-    /// STYLE-APPEAR-1's choice; the system appearance sets it (ticket 3, theme slice).
+    /// The system appearance is dark: STYLE-APPEAR-1's choice of styles.
     dark: bool,
     mirrors: HashMap<EntityId, Mirror>,
     /// The editors showing each buffer, which a language change repaints.
@@ -197,15 +197,31 @@ struct Highlighter {
 impl Global for Highlighter {}
 
 /// Every full editor over one buffer is painted from that buffer's document language, after each
-/// edit and scroll.
+/// edit and scroll, in the styles of the system appearance. Call it once the themes are loaded.
 pub fn init(documents: Arc<Documents>, cx: &mut App) {
+    empty_syntax(cx);
     cx.set_global(Highlighter {
         documents,
         defaults: Defaults::shipped(),
-        dark: false,
+        dark: theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark,
         mirrors: HashMap::new(),
         editors: HashMap::new(),
     });
+    // Zed's workspace reloads the theme when the system appearance changes
+    // (`workspace.rs:2060-2066`).
+    cx.observe_global::<theme::GlobalTheme>(|cx| {
+        let dark = theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark;
+        if cx.global::<Highlighter>().dark == dark {
+            return;
+        }
+        let highlighter = cx.global_mut::<Highlighter>();
+        highlighter.dark = dark;
+        let buffers: Vec<EntityId> = highlighter.editors.keys().copied().collect();
+        for buffer in buffers {
+            repaint(buffer, cx);
+        }
+    })
+    .detach();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
             return;
@@ -254,7 +270,14 @@ pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App)
     if !highlighter.documents.set_language(id, lang) {
         return false;
     }
-    let editors: Vec<_> = highlighter
+    repaint(id, cx);
+    true
+}
+
+/// Repaints every editor showing buffer `id`.
+fn repaint(id: EntityId, cx: &mut App) {
+    let editors: Vec<_> = cx
+        .global::<Highlighter>()
         .editors
         .get(&id)
         .into_iter()
@@ -264,7 +287,25 @@ pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App)
     for editor in editors {
         editor.update(cx, refresh);
     }
-    true
+}
+
+/// ADR 0017: Zed's grammars keep brackets, indentation and outline, and Lexilla alone colours, so
+/// every theme's syntax table is emptied and the active theme reloaded with it. Building themes
+/// from `stylers.xml`'s global styles is M4 ticket 5's.
+fn empty_syntax(cx: &mut App) {
+    let registry = theme::ThemeRegistry::global(cx);
+    let themes: Vec<theme::Theme> = registry
+        .list_names()
+        .iter()
+        .filter_map(|name| registry.get(name).ok())
+        .map(|theme| {
+            let mut theme = theme.as_ref().clone();
+            theme.styles.syntax = Arc::new(theme::SyntaxTheme::new([]));
+            theme
+        })
+        .collect();
+    registry.insert_themes(themes);
+    theme_settings::reload_theme(cx);
 }
 
 /// The byte range of `editor`'s visible rows and one screen above and below (STYLE-PAINT-3).
@@ -689,6 +730,92 @@ mod tests {
              {lexed_all:?}; an edit at the top and its first screen {:?}",
             text.len() / 1_000_000,
             edit.elapsed()
+        );
+    }
+
+    /// ADR 0017: Zed's grammars keep structure and add no colour, since no theme has a syntax
+    /// table; Lexilla's runs are the only colours (this replaces the test that a Rust keyword
+    /// takes the theme's colour).
+    #[gpui::test]
+    async fn grammars_add_no_colour(cx: &mut TestAppContext) {
+        let (_folder, path) = file("main.rs", "fn main() {}\n");
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        cx.update(|cx| {
+            use theme::ActiveTheme as _;
+            let registry = theme::ThemeRegistry::global(cx);
+            let names = registry.list_names();
+            assert!(!names.is_empty());
+            for name in names {
+                let theme = registry.get(&name).expect("listed");
+                assert_eq!(theme.syntax().highlight_id("keyword"), None, "{name}");
+            }
+            assert_eq!(
+                cx.theme().syntax().highlight_id("keyword"),
+                None,
+                "the active theme"
+            );
+        });
+        editor.update(cx, |editor, cx| {
+            assert_eq!(
+                editor.style(cx).syntax.highlight_id("keyword"),
+                None,
+                "the editor"
+            );
+        });
+    }
+
+    /// STYLE-APPEAR-1: the light appearance paints `stylers.model.xml`, the dark one
+    /// `DarkModeDefault.xml`, and a change of appearance repaints every editor.
+    #[gpui::test]
+    async fn colours_follow_appearance(cx: &mut TestAppContext) {
+        let text = "int x; // one\n";
+        let (_folder, path) = file("look.txt", text);
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let appear = |appearance: theme::Appearance, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(appearance);
+                theme_settings::reload_theme(cx);
+            });
+            cx.run_until_parked();
+        };
+        let styles = |editor: &Entity<Editor>, cx: &mut TestAppContext| {
+            editor.update(cx, |editor, cx| {
+                (0..=255u8)
+                    .filter_map(|style| {
+                        let key = HighlightKey::ConsoleAnsiHighlight(usize::from(style));
+                        Some((style, editor.text_highlights(key, cx)?.0))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let expected = |stylers: &Stylers| {
+            let defaults = Defaults::shipped();
+            let mut lexed = Lexed::new(LangType::Cpp, text.as_bytes(), &defaults.langs, stylers)
+                .expect("lexer");
+            let mut ids: Vec<u8> = lexed
+                .runs(0..text.len())
+                .expect("runs")
+                .into_iter()
+                .map(|(_, style)| style)
+                .collect();
+            ids.sort();
+            ids.dedup();
+            ids.into_iter()
+                .map(|style| (style, highlight_style(lexed.highlight(style))))
+                .collect::<Vec<_>>()
+        };
+        let defaults = Defaults::shipped();
+        appear(theme::Appearance::Light, cx);
+        set(&buffer, LangType::Cpp, cx);
+        assert_eq!(styles(&editor, cx), expected(&defaults.light), "light");
+        appear(theme::Appearance::Dark, cx);
+        assert_eq!(styles(&editor, cx), expected(&defaults.dark), "dark");
+        appear(theme::Appearance::Light, cx);
+        assert_eq!(
+            styles(&editor, cx),
+            expected(&defaults.light),
+            "light again"
         );
     }
 

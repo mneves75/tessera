@@ -107,8 +107,8 @@ fn main() -> anyhow::Result<()> {
             None,
             cx.background_executor().clone(),
         ));
-        documents::init(tessera_fs.documents(), cx);
-        highlight::init(tessera_fs.documents(), cx);
+        let registry = tessera_fs.documents();
+        documents::init(registry.clone(), cx);
         tessera_fs.install(cx);
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
@@ -126,7 +126,7 @@ fn main() -> anyhow::Result<()> {
         let client = Client::production(cx);
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
-        color_syntax(languages.clone(), cx);
+        highlight::init(registry, cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
@@ -249,15 +249,6 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
-}
-
-/// Syntax colours come from the theme, which Zed's `zed` crate hands to the language registry
-/// and Tessera, which does not link it, hands here; kept in step when the theme changes.
-fn color_syntax(languages: Arc<LanguageRegistry>, cx: &mut gpui::App) {
-    use theme::ActiveTheme as _;
-    languages.set_theme(cx.theme().clone());
-    cx.observe_global::<theme::GlobalTheme>(move |cx| languages.set_theme(cx.theme().clone()))
-        .detach();
 }
 
 /// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
@@ -815,23 +806,5 @@ mod tests {
         );
         let named = named.expect("a prompt names the refused save");
         assert!(named.contains("b.txt"), "{named}");
-    }
-
-    /// A language gets the theme's syntax colours (a Rust keyword has a highlight), so source is
-    /// coloured as in Zed.
-    #[gpui::test]
-    fn languages_get_the_themes_syntax_colours(cx: &mut gpui::TestAppContext) {
-        isolate_zed_folders();
-        let languages = std::sync::Arc::new(language::LanguageRegistry::test(cx.executor()));
-        cx.update(|cx| {
-            let store = settings::SettingsStore::test(cx);
-            cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            super::color_syntax(languages.clone(), cx);
-        });
-        let rust = language::rust_lang();
-        languages.add(rust.clone());
-        let grammar = rust.grammar().expect("Rust has a grammar");
-        assert!(grammar.highlight_id_for_name("keyword").is_some());
     }
 }

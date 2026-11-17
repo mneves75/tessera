@@ -189,6 +189,11 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   Cost, measured optimised (`million_lines_first_paint_at_the_end`): a first paint at the end of
   a 1,000,000-line, 52 MB C++ file styles all of it, 1.07 s on the main thread, as Scintilla
   styles it on its UI thread; an edit at the top and its first screen take 2.6 ms.
+- STYLE-PAINT-5. Zed's grammars add no colour: every theme Zed registers gets an empty syntax
+  table at start-up (ADR 0017), so a built-in grammar keeps brackets, indentation and outline
+  only. Which styles a view paints follows the system appearance (STYLE-APPEAR-1), read when Zed
+  reloads its theme on an appearance change (`workspace/src/workspace.rs:2060-2066`); every
+  editor is repainted then.
 - STYLE-PAINT-4. Normal Text, NFO and Search result colour nothing in an editor: each is lexed by
   `null`. Search result has no case in `defineDocType` and falls to `L_TEXT`'s (`:2144-2150`);
   its own lexer colours the Find results panel only (M3).
