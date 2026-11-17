@@ -172,6 +172,13 @@ list together (deviation).
   change, its expected bytes derived from the writer's source), `plugin_commands_survive` and
   `feeders_follow_parameters_cpp`. Unverified against Notepad++'s own output until SHORT-F-RT2 (a
   file saved by Notepad++ after a Shortcut Mapper edit) exists.
+- **A write the reader would refuse is refused.** The writer spells out every attribute
+  (`insertMacro` writes `type`, `message`, `wParam`, `lParam` and `sParam` on each `Action`,
+  `Parameters.cpp:4751-4761`), so a compact file within the caps can grow past them: three macros
+  of 73,000 `<Action type message sParam/>` steps become 17.7 MB. `ShortcutsFile::written` reads its
+  own output back with `ShortcutsFile::parse` and returns that error instead, so the caller keeps
+  the file it has; whatever it returns reads back (test `a_write_past_the_readers_caps_is_refused`,
+  with one such macro round-tripping), as the session writer does (SES-WRITE-3).
 - Every write goes through `safe_save` (ENC-SAVE-1) and recomputes the HMAC right after
   (SHORT-TRUST-1).
 

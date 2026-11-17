@@ -170,15 +170,29 @@ impl ShortcutsFile {
     }
 
     /// The bytes to write, or `None` when [`ShortcutsFile::shortcuts`] is as read
-    /// (`_isAnyShortcutModified`, `Parameters.cpp:5018`).
-    pub fn changed_bytes(&self) -> Option<Vec<u8>> {
-        (self.shortcuts != self.loaded).then(|| self.written())
+    /// (`_isAnyShortcutModified`, `Parameters.cpp:5018`). An error as [`ShortcutsFile::written`].
+    pub fn changed_bytes(&self) -> Result<Option<Vec<u8>>, FormatError> {
+        if self.shortcuts == self.loaded {
+            return Ok(None);
+        }
+        self.written().map(Some)
     }
 
     /// `writeShortcuts` (`Parameters.cpp:5025-5090`) and `saveFileShortcut` (`NppXml.h:67-86`):
     /// each section is deleted and appended again at the end of `<NotepadPlus>`, so comments and
     /// unknown elements outside the five sections stay where they were and come before them.
-    pub fn written(&self) -> Vec<u8> {
+    ///
+    /// Output [`ShortcutsFile::parse`] would refuse is refused with the error it would give, so
+    /// the caller keeps the file it has: the writer spells out attributes a compact file leaves
+    /// out, so an accepted file can grow past the reader's caps (SHORT-WRITE-1). Whatever this
+    /// returns reads back.
+    pub fn written(&self) -> Result<Vec<u8>, FormatError> {
+        let bytes = self.unchecked_bytes();
+        Self::parse(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn unchecked_bytes(&self) -> Vec<u8> {
         let mut tree = self.tree.clone();
         let root = self.root;
         // The section is made again, but keeps the namespace declarations it was read with, so
@@ -540,7 +554,7 @@ mod tests {
     }
 
     fn written(file: &ShortcutsFile) -> String {
-        String::from_utf8(file.written()).expect("UTF-8")
+        String::from_utf8(file.written().expect("written")).expect("UTF-8")
     }
 
     /// SHORT-F-RT. Loaded and not changed, the shipped file is not rewritten. Changed, it is
@@ -554,7 +568,7 @@ mod tests {
         assert_eq!(file.bytes(), SHIPPED_FILE.as_bytes());
         assert_eq!(
             file.changed_bytes(),
-            None,
+            Ok(None),
             "an unchanged file is not rewritten"
         );
         assert!(file.shortcuts.commands.is_empty());
@@ -624,14 +638,17 @@ mod tests {
             "    <ScintillaKeys />\r\n",
             "</NotepadPlus>\r\n",
         );
-        let bytes = file.changed_bytes().expect("a changed file is written");
+        let bytes = file
+            .changed_bytes()
+            .expect("within the caps")
+            .expect("a changed file is written");
         assert_eq!(String::from_utf8(bytes.clone()).expect("UTF-8"), expected);
 
         // What Tessera wrote reads back to the same model and writes the same bytes.
         let again = ShortcutsFile::parse(&bytes).expect("parses");
         assert_eq!(again.shortcuts, file.shortcuts);
-        assert_eq!(again.changed_bytes(), None);
-        assert_eq!(again.written(), bytes);
+        assert_eq!(again.changed_bytes(), Ok(None));
+        assert_eq!(again.written(), Ok(bytes));
     }
 
     /// SHORT-PLUGIN-1 and SHORT-CMD-1's deviation: plugin commands and shortcuts for ids with no
@@ -661,7 +678,8 @@ mod tests {
             }]
         );
         file.shortcuts.commands[0].key = combo(true, true, false, 78);
-        let text = String::from_utf8(file.changed_bytes().expect("changed")).expect("UTF-8");
+        let text = String::from_utf8(file.changed_bytes().expect("written").expect("changed"))
+            .expect("UTF-8");
         let expected = concat!(
             "<?xml version=\"1.0\"?>\r\n",
             "<NotepadPlus>\r\n",
@@ -699,7 +717,7 @@ mod tests {
             nth: 0,
             key: combo(true, false, false, 78),
         });
-        let bytes = file.changed_bytes().expect("changed");
+        let bytes = file.changed_bytes().expect("written").expect("changed");
         let text = String::from_utf8(bytes.clone()).expect("UTF-8");
         assert!(
             text.contains("<InternalCommands xmlns:i=\"urn:i\">"),
@@ -712,6 +730,45 @@ mod tests {
         assert!(text.contains("i:note=\"x\""), "{text}");
         assert!(text.contains("p:note=\"y\""), "{text}");
         ShortcutsFile::parse(&bytes).expect("the rewrite reads back");
+    }
+
+    /// SHORT-WRITE-1: a write whose output the reader would refuse is refused itself. Compact
+    /// actions (no `wParam`, `lParam`) pass the reader's caps, but the writer spells out all
+    /// five attributes: three macros of 73,000 steps grow past 16 MiB and a million attributes.
+    /// One such macro is within every cap and round-trips.
+    #[test]
+    fn a_write_past_the_readers_caps_is_refused() {
+        let action = "<Action type=\"1\" message=\"2170\" sParam=\"a\"/>";
+        let file_of = |macros: usize| {
+            let one = format!(
+                "<Macro name=\"m\" Key=\"0\">{}</Macro>",
+                action.repeat(73_000)
+            );
+            format!(
+                "<NotepadPlus><Macros>{}</Macros></NotepadPlus>",
+                one.repeat(macros)
+            )
+        };
+        let changed = |macros: usize| {
+            let mut file = ShortcutsFile::parse(file_of(macros).as_bytes()).expect("parses");
+            file.shortcuts.commands.push(CommandKey {
+                command: 41001,
+                nth: 0,
+                key: combo(true, true, false, 78),
+            });
+            file
+        };
+        let big = changed(3);
+        assert!(big.changed_bytes().is_err());
+        assert!(big.written().is_err());
+
+        let one = changed(1);
+        let bytes = one
+            .changed_bytes()
+            .expect("within the caps")
+            .expect("changed");
+        let again = ShortcutsFile::parse(&bytes).expect("reads back");
+        assert_eq!(again.shortcuts, one.shortcuts);
     }
 
     /// SHORT-PARSE-1: a file Tessera will not read is refused whole, so the caller keeps it and
