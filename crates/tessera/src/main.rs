@@ -814,6 +814,174 @@ mod tests {
         assert!(named.contains("b.txt"), "{named}");
     }
 
+    /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.
+    async fn one_document(
+        name: &str,
+        bytes: &[u8],
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        gpui::Entity<language::Buffer>,
+    ) {
+        let app_state = real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().canonicalize().expect("canonical").join(name);
+        std::fs::write(&path, bytes).expect("write");
+        cx.update(|cx| super::open_in_new_window(vec![path.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let mut buffer = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            buffer = window
+                .read_with(cx, |multi, cx| {
+                    let editor = multi
+                        .workspace()
+                        .read(cx)
+                        .active_item_as::<editor::Editor>(cx)?;
+                    editor.read(cx).buffer().read(cx).as_singleton()
+                })
+                .expect("window");
+            if let Some(buffer) = &buffer
+                && cx.update(|cx| {
+                    crate::documents::global(cx)
+                        .is_some_and(|documents| documents.format_of(buffer, cx).is_some())
+                })
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (folder, path, window, buffer.expect("a buffer"))
+    }
+
+    /// M3's read (search, ticket 4): the shared registry gives a buffer's format, its exceptions
+    /// included, and whether it is read-only, Edit › Read-Only too.
+    #[gpui::test]
+    async fn the_registry_reads_a_documents_format(cx: &mut gpui::TestAppContext) {
+        use npp_core::doc::{Eol, UniMode};
+        let (_folder, _path, window, buffer) =
+            one_document("mixed.txt", b"a\r\nb\nc\r\n", cx).await;
+        let read = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                crate::documents::global(cx)
+                    .expect("the registry")
+                    .format_of(&buffer, cx)
+                    .expect("a document")
+            })
+        };
+        let (format, read_only) = read(cx);
+        let format = format.expect("a format");
+        assert_eq!(format.mode, UniMode::Utf8NoBom);
+        assert_eq!(format.eol, Some(Eol::Windows));
+        assert_eq!(format.exceptions, vec![(3, Eol::Unix)]);
+        assert!(!read_only);
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert!(read(cx).1, "Edit › Read-Only reads as read-only");
+    }
+
+    /// M3's Replace (search, ticket 5): view edits applied to a CR LF document. Replacing the CR of
+    /// one break with nothing saves a lone LF there and nothing else changes; the document is
+    /// unsaved; one Undo brings back the CR LF and the clean state, and Redo the LF.
+    #[gpui::test]
+    async fn view_edits_save_byte_exact_and_undo_as_one(cx: &mut gpui::TestAppContext) {
+        let original: &[u8] = b"a\r\nb\r\nc\r\n";
+        let (_folder, path, window, buffer) = one_document("crlf.txt", original, cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        // The view "a\r\nb\r\nc\r\n" with view range 4..5 (the second CR) replaced by "", as
+        // M3's `View::apply` gives it: no LF text changes and the second break is an exception.
+        let applied = npp_core::doc::Applied {
+            edits: Vec::new(),
+            exceptions: vec![(3, npp_core::doc::Eol::Unix)],
+        };
+        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &applied, cx))
+            .expect("applied");
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "the replacement is unsaved"
+        );
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let save = |cx: &mut gpui::TestAppContext| {
+            let task = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+            for _ in 0..400 {
+                cx.run_until_parked();
+                if !buffer.read_with(cx, |b, _| b.is_dirty()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            drop(task);
+        };
+        save(cx);
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r\nb\nc\r\n");
+
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "undo is unsaved against the save"
+        );
+        save(cx);
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+        buffer.update(cx, |buffer, cx| buffer.redo(cx));
+        cx.run_until_parked();
+        save(cx);
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\r\nb\nc\r\n");
+    }
+
+    /// The same edit on a read-only document is refused with `begin_save`'s refusal and changes
+    /// nothing; one made against an older text is refused too.
+    #[gpui::test]
+    async fn view_edits_refuse_a_read_only_or_changed_document(cx: &mut gpui::TestAppContext) {
+        let original: &[u8] = b"a\r\nb\r\n";
+        let (_folder, path, window, buffer) = one_document("crlf.txt", original, cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        let applied = npp_core::doc::Applied {
+            edits: vec![(0..1, "x".to_string())],
+            exceptions: Vec::new(),
+        };
+        let stale = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "z")], None, cx));
+        let refused = cx
+            .update(|cx| documents.apply_view_edits(&buffer, &stale, &applied, cx))
+            .expect_err("an older text is refused");
+        assert!(
+            matches!(refused, crate::documents::Refusal::Stale(_)),
+            "{refused}"
+        );
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        let refused = cx
+            .update(|cx| documents.apply_view_edits(&buffer, &based_on, &applied, cx))
+            .expect_err("read-only is refused");
+        assert_eq!(
+            refused,
+            crate::documents::Refusal::ReadOnlyFile(path.clone()),
+            "{refused}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("read-only and cannot be saved"),
+            "{refused}"
+        );
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nb\n");
+        assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
+        assert_eq!(std::fs::read(&path).expect("read"), original);
+    }
+
     /// A language gets the theme's syntax colours (a Rust keyword has a highlight), so source is
     /// coloured as in Zed.
     #[gpui::test]
