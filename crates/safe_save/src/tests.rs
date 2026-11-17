@@ -2330,6 +2330,44 @@ fn bound_id_is_the_file_read() {
     );
 }
 
+/// Codex review of 2521491, P1 2: on a volume that ignores case, `FileId::is` takes P.txt for
+/// p.txt by its folded place even after p.txt was renamed to P.txt and replaced. `same_file`
+/// compares identity only: the replacement is another file, a hard link is the same one, and a
+/// gone file is no file.
+#[test]
+fn same_file_is_identity_only() {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let lower = dir.join("p.txt");
+    std::fs::write(&lower, b"i").expect("seed");
+    let (_, binding) = read_bound(&lower).expect("read");
+    let read = FileId::bound(&lower, &binding).expect("an id");
+    let link = dir.join("link.txt");
+    std::fs::hard_link(&lower, &link).expect("hard link");
+    assert!(
+        read.same_file(&FileId::of(&link).expect("link")),
+        "a hard link"
+    );
+
+    let upper = dir.join("P.txt");
+    std::fs::rename(&lower, &upper).expect("case-only rename");
+    let incoming = dir.join("incoming");
+    std::fs::write(&incoming, b"j").expect("replacement");
+    std::fs::rename(&incoming, &upper).expect("replace P.txt");
+    let now = FileId::of(&upper).expect("P.txt");
+    if std::fs::metadata(dir.join("P.TXT")).is_ok() {
+        assert!(read.is(&now), "is() still matches the folded place");
+    }
+    assert!(!read.same_file(&now), "the replacement is another file");
+
+    let gone = dir.join("gone.txt");
+    let absent = FileId::of(&gone).expect("an absent name");
+    assert!(
+        !absent.same_file(&FileId::of(&gone).expect("again")),
+        "no file"
+    );
+}
+
 /// Codex on d99e3c9, P2: `dev_t` is a signed 32-bit number on macOS. `MetadataExt::dev` widens it
 /// with its sign, `fstat`'s caller without; both must give one identity, or a volume whose device
 /// number has the high bit set never matches its own folders.

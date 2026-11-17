@@ -678,6 +678,13 @@ impl FileId {
         self.node.is_some() && self.node == other.node || self.place == other.place
     }
 
+    /// One file by identity alone: the same device and inode, both known. No name, folded name
+    /// or place stands in for it. A write decides on this, never on [`FileId::is`] (ADR 0018,
+    /// Claims: the one rule).
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.node.is_some() && self.node == other.node
+    }
+
     /// Whether `other` lies inside this folder: one of the folders it is in is this one.
     pub fn holds(&self, other: &Self) -> bool {
         let Some(node) = self.node.filter(|_| self.folder) else {
