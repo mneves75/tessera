@@ -3019,3 +3019,106 @@ async fn a_queued_save_does_not_borrow_a_later_reload(cx: &mut TestAppContext) {
         .expect_err("K1 refuses: the bytes were frozen before A adopted J");
     assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n", "J survives");
 }
+
+/// Codex review of 23369d5, finding 2: another program renames A's file p to r and replaces r
+/// before Zed tells the buffer (`FileHandleChanged`). A never read the replacement, so following
+/// the rename keeps A's old binding, and K1 refuses A's save instead of overwriting it.
+#[gpui::test]
+async fn a_rename_does_not_bind_an_unread_replacement(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, r) = (dir.join("p.txt"), dir.join("r.txt"));
+    std::fs::write(&p, b"one\n").expect("seed");
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&dir, true, cx)
+        })
+        .await
+        .expect("a worktree for the folder");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+
+    // No executor runs between the rename and the replacement, so Zed's scanner never sees the
+    // renamed file at r; the late rename notice is delivered by hand.
+    std::fs::rename(&p, &r).expect("rename p to r");
+    replace(&r, b"theirs\n");
+    let (_, relative) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&r, true, cx)
+        })
+        .await
+        .expect("r's worktree path");
+    a.update(cx, |a, cx| {
+        let file = project::File::from_dyn(a.file()).expect("a worktree file");
+        let renamed = project::File {
+            path: relative,
+            entry_id: None,
+            ..file.clone()
+        };
+        a.file_updated(Arc::new(renamed), cx);
+    });
+    assert_eq!(
+        cx.update(|cx| abs_path(&a, cx)).as_deref(),
+        Some(r.as_path()),
+        "A follows the rename"
+    );
+
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("K1 refuses A's save");
+    assert_eq!(
+        std::fs::read(&r).expect("read"),
+        b"theirs\n",
+        "the replacement A never read survives"
+    );
+}
+
+/// Control: a rename of the very file A read rebinds A, so A's next save lands.
+#[gpui::test]
+async fn a_followed_rename_saves_under_the_new_name(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, r) = (dir.join("p.txt"), dir.join("r.txt"));
+    std::fs::write(&p, b"one\n").expect("seed");
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&dir, true, cx)
+        })
+        .await
+        .expect("a worktree for the folder");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+
+    std::fs::rename(&p, &r).expect("rename p to r");
+    let (_, relative) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&r, true, cx)
+        })
+        .await
+        .expect("r's worktree path");
+    a.update(cx, |a, cx| {
+        let file = project::File::from_dyn(a.file()).expect("a worktree file");
+        let renamed = project::File {
+            path: relative,
+            entry_id: None,
+            ..file.clone()
+        };
+        a.file_updated(Arc::new(renamed), cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A saves under its new name");
+    assert_eq!(std::fs::read(&r).expect("read"), b"one\nmine\n");
+}

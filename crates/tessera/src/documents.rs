@@ -1232,20 +1232,32 @@ impl Documents {
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
             if document.path.as_ref() != Some(&path) {
-                // A Save As's file is the place and binding its write left; any other is what is
-                // there now.
+                // A Save As's file is the place and binding its write left. Any other path is a
+                // rename, followed only onto the file the document was bound to: a file put at
+                // the new name before Zed reported the rename was never read, so the old binding
+                // stays and K1 refuses the save (Codex review of 23369d5, finding 2).
                 let saved = document
                     .saved_as
                     .iter()
                     .rev()
                     .find(|(_, claim, _)| claim.path == path);
-                (document.place, document.binding) = match saved {
-                    Some((_, claim, bound)) => (claim.remembered.clone(), Some(bound.clone())),
-                    None => (
-                        FileId::of(&path),
-                        FileBinding::destination(&path).ok().map(Bound::now),
-                    ),
-                };
+                match saved {
+                    Some((_, claim, bound)) => {
+                        (document.place, document.binding) =
+                            (claim.remembered.clone(), Some(bound.clone()));
+                    }
+                    None => {
+                        let now = FileId::of(&path);
+                        let same = now
+                            .as_ref()
+                            .zip(document.place.as_ref())
+                            .is_some_and(|(now, place)| place.is(now));
+                        if same {
+                            document.binding = FileBinding::destination(&path).ok().map(Bound::now);
+                            document.place = now;
+                        }
+                    }
+                }
             }
             document.path = Some(path);
             document.untitled = None;
