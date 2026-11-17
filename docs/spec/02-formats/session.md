@@ -15,30 +15,37 @@ Save Session uses the same schema at a user-chosen path. Snapshot payloads live 
 ## Schema (as v8.9.9 writes it)
 
 ```xml
-<?xml version="1.0" encoding="UTF-8" ?>
+<?xml version="1.0" encoding="UTF-8"?>
 <NotepadPlus>
-  <Session activeView="0">
-    <mainView activeIndex="0">
-      <File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0"
-            offset="0" wrapCount="1" lang="C++" encoding="-1" userReadOnly="no"
-            filename="C:\src\a.cpp" backupFilePath="" originalFileLastModifTimestamp="0"
-            originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no"
-            mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1"
-            mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512"
-            mapWrapIndentMode="-1" mapIsWrap="no">
-        <Mark line="12" />
-        <Fold line="3" />
-      </File>
-    </mainView>
-    <subView activeIndex="0" />
-    <FileBrowser latestSelectedItem="…">
-      <root foldername="C:\src"><expanded path="C:\src\lib" /></root>
-    </FileBrowser>
-  </Session>
+    <Session activeView="0">
+        <mainView activeIndex="0">
+            <File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0"
+                  offset="0" wrapCount="0" lang="C++" encoding="-1" userReadOnly="no"
+                  filename="C:\src\a.cpp" backupFilePath="" originalFileLastModifTimestamp="0"
+                  originalFileLastModifTimestampHigh="0" tabColourId="-1" RTL="no" tabPinned="no"
+                  mapFirstVisibleDisplayLine="-1" mapFirstVisibleDocLine="-1" mapLastVisibleDocLine="-1"
+                  mapNbLine="-1" mapHigherPos="-1" mapWidth="-1" mapHeight="-1" mapKByteInDoc="512"
+                  mapWrapIndentMode="-1" mapIsWrap="no">
+                <Mark line="12" />
+                <Fold line="3" />
+            </File>
+        </mainView>
+        <subView activeIndex="0" />
+        <FileBrowser latestSelectedItem="…">
+            <root foldername="C:\src">
+                <expanded path="C:\src\lib" />
+            </root>
+        </FileBrowser>
+    </Session>
 </NotepadPlus>
 ```
 
-Attribute order above is the writer's order (`Parameters.cpp:4868–4911`); Tessera writes the same
+The file is pugixml's (`NppXml.h:47-48`): the declaration `createNewDeclaration` makes
+(`NppXml.h:221-225`) with no space before `?>`, a four-space indent, every attribute on one line
+(wrapped above for reading), ` />` for an empty element and CR LF line ends; the layout rules are
+[stylers.md](stylers.md) STYLE-WRITE-2.
+
+Attribute order above is the writer's order (`Parameters.cpp:4893–4926`); Tessera writes the same
 order so files diff cleanly against Notepad++'s.
 
 | Attribute | Meaning | Rule |
@@ -49,7 +56,7 @@ order so files diff cleanly against Notepad++'s.
 | `startPos`, `endPos`, `selMode`, `offset` | selection in **byte** positions; `selMode` is Scintilla's `SC_SEL_*` | |
 | `lang` | the Language menu's **text** for the language (`C++`, `Shell`, `None (Normal Text)`; `getLangFromMenu`, `Notepad_plus.cpp:7387–7404`), the UDL name for UDLs; not the `langs.xml` name | read back through the menu; an unknown value restores plain text and is kept ([langs.md](langs.md), "Names of a language", LANG-SESSION-1) |
 | `encoding` | code page, `-1` = none (UniMode is re-detected on load) | |
-| `userReadOnly` | written as `isUserReadOnly && !isMonitoring` (`Parameters.cpp:4874`): the user's flag only, never the file's own read-only attribute | a file in tail -f mode does not persist as read-only; restore sets the user flag, and the file's flag still applies |
+| `userReadOnly` | written as `isUserReadOnly && !isMonitoring` (`Parameters.cpp:4903`): the user's flag only, never the file's own read-only attribute | a file in tail -f mode does not persist as read-only; restore sets the user flag, and the file's flag still applies |
 | `filename` | full path, or the untitled name (`new 1`) | Windows paths kept verbatim when unresolvable ([windows-mapping.md](../windows-mapping.md)) |
 | `backupFilePath` | snapshot payload path, empty when clean | |
 | `originalFileLastModifTimestamp` / `…High` | FILETIME low/high 32 bits (100 ns since 1601-01-01 UTC) | converted to and from `Date`; fixture covers rounding |
@@ -149,6 +156,98 @@ This is a data-safety adaptation: a crash must not lose edits made in a tab the 
 activate. The schema is unchanged; a session written this way reads in Notepad++ as one with more
 payloads. Tests (plan ticket 4): `read_only_document_with_edits_is_snapshotted`,
 `backup_is_0700_files_0600`; the fixture is VIEW-09 with edits in two tabs, both restored.
+
+## Tessera's reader and writer (M2)
+
+`npp_core::formats::session` holds the format; the file steps stay with the app.
+
+- SES-READ-2. The reader is `getSessionFromXmlTree`: `<NotepadPlus>` and its first `<Session>` are
+  required (`Parameters.cpp:3421-3427`), else `FormatError::WrongRoot` or `NoSession`. Defaults
+  are `Position`'s and `MapPosition`'s (`Parameters.h:86-120`; `scrollWidth` 1, `wrapCount` 0,
+  `map*` -1, `mapKByteInDoc` 512). Positions and `map*` are pugixml's `as_llong`; `encoding`,
+  `tabColourId`, `activeView` and `activeIndex` its `as_int` (the last two applied only when
+  `>= 0`); both timestamp halves `as_ullong` cut to 32 bits (`:3619-3622`), so `4294967296` reads
+  0, a negative 0 and an overflow `0xFFFFFFFF`. Booleans are `yes` exactly (`:718-729`). A `<File>`
+  without `filename` is skipped; a `<Mark>` or `<Fold>` line of -1 or less is dropped
+  (`:3637-3655`). A File Browser root needs a folder name; an expanded path must be non-empty,
+  start with the root and not repeat, ignoring case (`:3667-3749`; Tessera lower-cases with
+  Unicode rules where upstream uses the system locale). `lang`, `Mark`, `tabColourId` and `map*`
+  are kept in the model as read and written back unchanged (plan open question 5).
+- SES-WRITE-2 (Tessera deviation, semantic round trip). The writer is `writeSession`'s document
+  (`Parameters.cpp:4863-4959`), built new from the model as upstream does. Tessera then carries
+  over from the file the session was read from every attribute the writer does not write
+  (appended after the known ones, in file order) and every child element of a name it does not
+  write at that place (appended after the known children). A `<File>` takes the content of the
+  element its entry was read from (`FileEntry::origin`, set by the reader), in whichever view it
+  now is; an entry with no origin (a new tab) takes none, even when an old one has its name.
+  Callers that rebuild the session from the workspace assign it to the `SessionFile` they read
+  (`file.session = rebuilt`; `SessionFile::from` starts with no file and carries nothing), pass
+  each entry's origin through, and copy
+  `lang`, `marks`, `folds`, `tab_colour` and `map` from the entry it came from until Tessera
+  restores them (plan open question 5); `<Mark>` and `<Fold>` take the content of the old one with the same
+  line; a `<root>` takes the content of the element it was read from (`BrowserRoot::origin`) and
+  an `<expanded>` that of its path. Carried content keeps its namespaces: an attribute or subtree that uses a
+  prefix (or an unprefixed element name, the default namespace) gets the declaration that bound
+  it where it was read, unless that binding is already in force at its new place; the
+  declaration on the carried element overrides a different binding of an ancestor. A
+  declaration the writer adds that two or more children of an element it emits share moves to
+  that element, the nearest one all of them share, so 1,024 tabs moved out of the view that
+  declared their prefix need one declaration and stay under the reader's 1,024 (STYLE-READ-4).
+  It does not move onto an element that declares or uses the prefix, past a sibling that relies
+  on the binding above, or into a copied subtree; a default declaration never moves, since the
+  writer's own element names are unprefixed, nor onto an element at 256 attributes. Where it
+  cannot move (moved tabs each carrying an unprefixed child of a default namespace, or next to a
+  tab relying on another binding of the prefix), more than 1,024 such tabs are the writer's
+  `TooManyNamespaceDeclarations` (SES-WRITE-3). Each old element is used once, and
+  nothing is matched by position. Comments and text directly inside known elements are not
+  kept, as upstream's new document keeps none. The File Browser is written when the model has
+  one (`_includeFileBrowser` is the caller's, `NppIO.cpp:2937`); its expanded paths keep file
+  order, where upstream's `unordered_set` has none.
+- SES-READ-1 in Tessera (`session::load`): the primary when it parses, else the backup when it
+  parses, else the primary's error; an absent primary with a readable backup reads the backup
+  (SES-EX-2). Upstream also moves the backup over the primary (`Parameters.cpp:1845-1876`);
+  Tessera only reads it, so the last readable copy is never consumed.
+- SES-EX-2's write half (`session::before_write`): a primary that parses is backed up; one that
+  does not is quarantined to `.fail2Load` and the readable backup restored over it, never copied
+  over the backup; with no primary, a readable backup is restored first. Upstream copies whatever
+  the primary holds (`Parameters.cpp:4842-4858`).
+- Deferred to the payload loader (ticket 4): confining `backupFilePath` to `<settings>/backup/`
+  (`Parameters.cpp:3575-3617`); the model keeps the path as written. Deferred to launch restore:
+  the network-path questions (SES-READ-1).
+- SES-05. `FileTime` is the two halves; conversion to `SystemTime` is exact at 100 ns, rounds a
+  finer time toward the past, and refuses a time before 1601-01-01. 1970-01-01 is
+  `116444736000000000` (`EPOCH_DIFF`, `ScintillaComponent/Buffer.cpp:96`). The halves are stored
+  as read, whatever their value.
+
+- Reader bounds. [stylers.md](stylers.md) STYLE-READ-4 to STYLE-READ-6 apply to `session.xml`,
+  except the totals: 4,000,000 attributes and 4,000,000 nodes in all (the other formats: a
+  million each). A `<File>` is 28 attributes (29 for a renamed untitled tab) and each `<Mark>`
+  and `<Fold>` one more, so about 140,000 tabs stay readable; 64 MiB, 64 levels, 256 attributes
+  on one element and 1,024 namespace declarations are unchanged. Decided by the coordinator,
+  2026-11-16.
+- SES-WRITE-3 (decided by the coordinator, 2026-11-16, revised the same day). Every entry, File
+  Browser root and expanded path is written, as `writeSession` writes them
+  (`Parameters.cpp:4889-4891`, `:4944-4956`), and whatever `SessionFile::to_bytes` returns,
+  `load` reads back:
+  - a character XML 1.0 cannot carry is written as pugixml writes it: a control character in an
+    attribute as two decimal digits, `&#01;` (`pugixml.cpp:4061-4068`, classes at `:1964-1965`),
+    U+FFFE and U+FFFF raw (`:1974`). The reader takes both back as pugixml does (stylers.md
+    STYLE-READ-5), so a `lang` of `C\u{1}` or a payload path with U+FFFF keeps its tab and its
+    backup;
+  - a value ends at U+0000 on both sides, as in pugixml: the writer stops there (`while (*s)`,
+    `:4020`) and the reader's `&#0;` ends the value it is read into;
+  - a root with an empty folder, and an expanded path the reader drops (empty, not under its
+    root, or repeated ignoring case, `Parameters.cpp:3725-3743`), are written and dropped on the
+    next read, as upstream does, so the second write is the first fixed point;
+  - `activeView` or `activeIndex` above `i32::MAX`, or a `<Mark>` or `<Fold>` line above
+    `i64::MAX`, is `FormatError::OutOfRange`, since the reader reads them as `int` and
+    `int64` (SES-READ-2; Tessera deviation: upstream's numbers cannot get there);
+  - the writer parses its own output with the reader before returning it; output past a bound
+    is that bound's error (`TooLarge`, `TooManyAttributes`, …), and the caller keeps the session
+    it has.
+
+Tests: `crates/npp_core/tests/session.rs`. No `session.xml` captured from Notepad++ is in the
+repository; the expected bytes are written by hand from the writer and pugixml's layout.
 
 ## Fixtures to capture (M2)
 
