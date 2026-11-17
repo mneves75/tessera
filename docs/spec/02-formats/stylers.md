@@ -184,9 +184,11 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   a window's edge may fall inside a soft-wrapped line, and the range starts and ends there), styled first
   up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,
   `scintilla/src/Editor.cxx:5376-5392`, `PositionAfterArea` `:5364-5373`, `EnsureStyledTo`). It
-  repaints after each edit of the buffer from any pane and after each scroll. Before its first
-  layout, when its height is not known, it paints 100 rows. Tessera deviation: a window that
-  grows without scrolling is painted only within that margin until the next edit or scroll.
+  repaints after each edit of the buffer from any pane, each scroll, and each change of the
+  rows shown that emits no event (a fold, a resize, a new wrap width: the editor only notifies,
+  `editor/src/fold.rs:589-601`, `scroll.rs:401-410`); a notify that changes neither the range,
+  the text, the language nor the appearance paints nothing. Before its first layout, when its
+  height is not known, it paints 100 rows.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`): a first paint at the end of
   a 1,000,000-line, 52 MB C++ file styles all of it, 1.07 s on the main thread, as Scintilla
   styles it on its UI thread; an edit at the top and its first screen take 2.6 ms. Panes share

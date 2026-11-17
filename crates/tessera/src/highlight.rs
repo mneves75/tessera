@@ -194,6 +194,16 @@ struct Highlighter {
     mirrors: HashMap<EntityId, Mirror>,
     /// The editors showing each buffer, which a language change repaints.
     editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
+    /// What each editor last painted, so a notify that changes none of it paints nothing.
+    painted: HashMap<EntityId, Painted>,
+}
+
+/// The inputs of an editor's last paint.
+struct Painted {
+    range: Range<usize>,
+    lang: Option<LangType>,
+    dark: bool,
+    text: BufferSnapshot,
 }
 
 impl Global for Highlighter {}
@@ -208,6 +218,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         dark: theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark,
         mirrors: HashMap::new(),
         editors: HashMap::new(),
+        painted: HashMap::new(),
     });
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
@@ -261,6 +272,17 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                 refresh(editor, cx)
             }
             _ => {}
+        })
+        .detach();
+        // A fold, a resize or a new wrap width changes the rows shown with no event: the editor
+        // only notifies (`fold.rs:589-601`), and an unmoved scroll anchor emits nothing
+        // (`scroll.rs:401-410`). Painting notifies too; the guard in `refresh` ends that loop.
+        cx.observe_self(refresh).detach();
+        let editor_id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            if cx.has_global::<Highlighter>() {
+                cx.global_mut::<Highlighter>().painted.remove(&editor_id);
+            }
         })
         .detach();
         refresh(editor, cx);
@@ -435,17 +457,42 @@ fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let id = buffer.entity_id();
     let snapshot = buffer.read(cx).text_snapshot();
     let range = painted_range(editor, cx);
+    let editor_id = cx.entity_id();
     let runs = cx.update_global::<Highlighter, _>(|highlighter, _| {
-        let lang = highlighter.documents.language(id)?;
-        match highlighter.runs(id, lang, snapshot, range) {
+        let lang = highlighter.documents.language(id);
+        let unchanged = highlighter.painted.get(&editor_id).is_some_and(|last| {
+            last.range == range
+                && last.lang == lang
+                && last.dark == highlighter.dark
+                && last.text.version() == snapshot.version()
+        });
+        if unchanged {
+            return Err(());
+        }
+        highlighter.painted.insert(
+            editor_id,
+            Painted {
+                range: range.clone(),
+                lang,
+                dark: highlighter.dark,
+                text: snapshot.clone(),
+            },
+        );
+        let Some(lang) = lang else {
+            return Ok(None);
+        };
+        Ok(match highlighter.runs(id, lang, snapshot, range) {
             Ok(runs) => Some(runs),
             Err(error) => {
                 log::error!("colouring {}: {error:?}", lang.lang_name());
                 highlighter.mirrors.remove(&id);
                 None
             }
-        }
+        })
     });
+    let Ok(runs) = runs else {
+        return;
+    };
     let runs = runs.unwrap_or_default();
     let multi = editor.buffer().read(cx).snapshot(cx);
     let mut keys: HashMap<u8, (HighlightStyle, Vec<Range<Anchor>>)> = HashMap::new();
@@ -1102,6 +1149,36 @@ mod tests {
             "{start}..{end}"
         );
         assert_eq!(runs, whole(LangType::Cpp, &text, start..end));
+    }
+
+    /// STYLE-PAINT-3 with folds: folding rows below the top brings later rows into view without a
+    /// scroll, and they are painted.
+    #[gpui::test]
+    async fn folding_paints_the_rows_it_brings_up(cx: &mut TestAppContext) {
+        let line = "int main() { return 0; } // note\n";
+        let text = line.repeat(5_000);
+        let (_folder, path) = file("folds.cpp", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        assert!(painted(&editor, cx).last().expect("a run").0.end < 1_000 * line.len());
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.fold_ranges(
+                        vec![text::Point::new(5, 0)..text::Point::new(1_000, 0)],
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let runs = painted(&editor, cx);
+        let below = 1_010 * line.len();
+        assert!(
+            runs.iter().any(|(range, _)| range.start > below),
+            "rows after the fold are painted"
+        );
     }
 
     /// Two panes over one buffer are both coloured, and an edit in one repaints the other.
