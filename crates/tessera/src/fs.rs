@@ -138,7 +138,11 @@ impl Door {
     fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
+        #[cfg(test)]
+        self.documents.1.queue(true);
         let _one_at_a_time = self.lock();
+        #[cfg(test)]
+        self.documents.1.queue(false);
         // Checked against every claim (`State::claims`): a save, decided while the file was its
         // own or free, lands only while no one else claims the file.
         if let Some(ticket) = ticket

@@ -175,6 +175,7 @@ pub(crate) struct Journal {
     pub(crate) landed: Mutex<Vec<Landed>>,
     refused: std::sync::atomic::AtomicUsize,
     reads: std::sync::atomic::AtomicUsize,
+    queued: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -197,6 +198,23 @@ impl Journal {
     /// How many reads the open door has finished.
     pub(crate) fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A write starts waiting for the door's lock (`up`), or has it (`!up`).
+    pub(crate) fn queue(&self, up: bool) {
+        if up {
+            self.queued
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.queued
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// How many writes are waiting for the door's lock: while a held read keeps it, a write
+    /// counted here is decided only after the read releases it.
+    pub(crate) fn queued(&self) -> usize {
+        self.queued.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The door refused a write.

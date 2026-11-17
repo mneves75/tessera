@@ -2724,8 +2724,9 @@ async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
     // (Codex review of 0d335d2, finding 4). The main thread does not run, so A adopts nothing
     // yet.
     let before = documents.1.handled();
+    let queued = documents.1.queued();
     writing.open();
-    std::thread::sleep(Duration::from_millis(200));
+    wait_off("B's write at the door", || documents.1.queued() > queued);
     decode.open();
     door_handled(&documents, before, 1);
     assert_eq!(
