@@ -346,11 +346,29 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   `a_sort_reselects_whole_lines_after_an_error_or_no_change`).
 - **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
   a shuffle of the lines from one seed: Notepad++'s sequence is the C++ library's.
-- **In locale order**: Windows `LCMapStringEx` sort keys with ignore-case and digits-as-numbers on,
-  stable (`SortLocale.cpp:28-317`; `LCMapStringEx` at 203-205, `stable_sort` at 210-212; defaults
-  `SortLocale.h:34-37`). Tessera uses Unicode collation for the user's locale with the same flags
-  (ignore case: secondary strength; digits as numbers: numeric ordering).
-  Unverified until a Windows fixture exists.
+- **In locale order** (`SortLocale::sort`, `SortLocale.cpp:28-317`, called at
+  `NppCommands.cpp:1069-1081`) picks its lines its own way, not by the rules above:
+  - Several selections sort only as a block (recognised as above); each line's key is its own
+    selected span, or the rest of the line when every selection is empty (163-167). Any other set
+    shows the warning "Sort not performed" / "Sorting multiple selections is not supported."
+    (22, 97) and changes nothing (test `a_locale_sort_of_several_selections_is_not_performed`).
+  - One selection takes its lines whole with their EOLs; a selection ending at a line start does
+    not take that line (99-117). No selection takes the whole document except an empty last line,
+    so `b\na\n` sorts to `a\nb\n` where the other sorts give `\na\nb` (86-95).
+  - Under two lines nothing is sorted and nothing is said (`sortNothing` has status 0, 21, 119).
+  - A range ending in a last line without EOL gives that line one for the sort and drops the
+    result's last EOL (72-80, 110-114, 214-224).
+  - Keys compare as Windows `LCMapStringEx` sort keys for `LOCALE_NAME_USER_DEFAULT` with
+    ignore-case and digits-as-numbers on (31-37, 200-205; defaults `SortLocale.h:34-37`), in a
+    stable sort both ways (210-212). Tessera's counterpart is macOS's
+    `CFStringCompareWithOptionsAndLocale` with `kCFCompareLocalized`, `kCFCompareCaseInsensitive`
+    and `kCFCompareNumerically` under `CFLocaleCopyCurrent()`, the user's current locale
+    (`commands/edit.rs`, `locale_order`). The two tables can disagree on symbols and on ties
+    Windows breaks; unverified until a Windows fixture exists.
+  - Afterwards a selection covers the sorted lines in its direction, and a caret follows its line
+    at the same offset (250-260, 304-316). Deviation: a block's selections stay where the edit
+    leaves them, as for the other sorts; Notepad++ restores the rectangle with its virtual space,
+    which Zed does not have. Fixtures in `LOCALE_CASES` (test `locale_sorts_follow_sortlocale_cpp`).
 - Without columns Notepad++'s `std::sort` may reorder equal keys; Tessera always sorts stably,
   one of the orders `std::sort` may give.
 - `IntegerSorter`'s comparison is not a total order (a lone `-` reads by what follows it, and
@@ -360,7 +378,7 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   which never panics where Rust's `sort_by` may (test `numeric_sorts_never_panic_on_any_lines`,
   2400 seeded cases through the integer and decimal kinds). Consistent keys sort as before.
 - Tests: `integer_sort_matches`, `decimal_sorts`, `lexicographic_length_and_reverse`,
-  `locale_sort`.
+  `locale_sort`, `locale_sorts_follow_sortlocale_cpp`.
 
 ## Column Editor numbers (EDIT-COLNUM-1, M5)
 

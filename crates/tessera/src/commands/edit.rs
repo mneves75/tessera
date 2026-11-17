@@ -52,6 +52,8 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING",
     "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
     "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING",
+    "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+    "IDM_EDIT_SORTLINES_LOCALE_DESCENDING",
     "IDM_EDIT_TRIMTRAILING",
     "IDM_EDIT_TRIMLINEHEAD",
     "IDM_EDIT_TRIM_BOTH",
@@ -170,6 +172,26 @@ fn perform(
                 }));
             }
             change
+        }
+        name if name.starts_with("IDM_EDIT_SORTLINES_LOCALE") => {
+            match locale_sort(&doc, name == "IDM_EDIT_SORTLINES_LOCALE_DESCENDING") {
+                Ok(change) => change,
+                Err(message) => {
+                    // NppCommands.cpp:1075-1080: a warning, titled as Notepad++'s.
+                    let answer = window.prompt(
+                        gpui::PromptLevel::Warning,
+                        "Sort not performed",
+                        Some(message),
+                        &["OK"],
+                        cx,
+                    );
+                    *answered = Some(cx.background_executor().spawn(async move {
+                        answer.await.ok();
+                        Ok(())
+                    }));
+                    None
+                }
+            }
         }
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
@@ -1600,6 +1622,174 @@ fn sort(name: &str, doc: &Doc, seed: u64) -> (Option<Change>, Option<usize>) {
     let sels = selected.then(|| vec![(doc.start(first), doc.end(last))]);
     let change = (!edits.is_empty() || sels.is_some()).then_some(Change { edits, sels });
     (change, failed)
+}
+
+/// `SortLocale::sort` (MISC/Common/SortLocale.cpp:28-317): Sort Lines in Locale Order, which
+/// picks its lines its own way. Several selections sort only as a block, each line by its own
+/// selected span (to the line end when all are empty); any other set is refused with the
+/// returned message. One selection takes its lines whole, and none takes the whole document
+/// except an empty last line. Under two lines nothing happens and nothing is said. A last line
+/// without EOL gets one for the sort, and the result's last EOL goes. Afterwards a selection
+/// covers the sorted lines in its direction and a caret follows its line; a block's selections
+/// stay where the edit leaves them (Zed has no rectangle to restore, docs/spec/03-editing.md).
+fn locale_sort(doc: &Doc, descending: bool) -> Result<Option<Change>, &'static str> {
+    let len = doc.text.len();
+    let (anchor, caret) = doc.main();
+    let block = doc.sels.len() > 1;
+    // The first line, the line count, the replaced range, each line's key, and whether the
+    // range ends in a last line without EOL (SortLocale.cpp:72-80, 93-94, 110-114).
+    let (top, count, start, end, keys, missing_eol): (
+        usize,
+        usize,
+        usize,
+        usize,
+        Vec<Range<usize>>,
+        bool,
+    ) = if block {
+        let (first, last, _) =
+            rectangle(doc).ok_or("Sorting multiple selections is not supported.")?;
+        let mut sels: Vec<(usize, usize)> = doc
+            .sels
+            .iter()
+            .map(|&(a, c)| (a.min(c), a.max(c)))
+            .collect();
+        sels.sort_unstable();
+        let empty = sels.iter().all(|&(s, e)| s == e);
+        let keys = sels
+            .iter()
+            .enumerate()
+            .map(|(n, &(s, e))| s..if empty { doc.end(first + n) } else { e })
+            .collect();
+        let missing = last == doc.last_line();
+        let end = if missing { len } else { doc.start(last + 1) };
+        (
+            first,
+            last - first + 1,
+            doc.start(first),
+            end,
+            keys,
+            missing,
+        )
+    } else {
+        let (top, bottom, end, missing) = if anchor == caret {
+            // An empty last line is not sorted (SortLocale.cpp:91-92).
+            let last = doc.last_line();
+            if doc.start(last) == len {
+                (0, last.checked_sub(1), len, false)
+            } else {
+                (0, Some(last), len, true)
+            }
+        } else {
+            let (low, high) = (anchor.min(caret), anchor.max(caret));
+            let top = doc.line_of(low);
+            let bottom = doc.line_of(high);
+            if doc.start(bottom) == high {
+                (top, Some(bottom - 1), high, false)
+            } else if bottom == doc.last_line() {
+                (top, Some(bottom), len, true)
+            } else {
+                (top, Some(bottom), doc.start(bottom + 1), false)
+            }
+        };
+        let Some(bottom) = bottom else {
+            return Ok(None);
+        };
+        let keys = (top..=bottom)
+            .map(|line| doc.start(line)..doc.end(line))
+            .collect();
+        (top, bottom + 1 - top, doc.start(top), end, keys, missing)
+    };
+    if count < 2 {
+        return Ok(None);
+    }
+    // Each line with its EOL; the last one gets an EOL it lacks (SortLocale.cpp:146, 214-217).
+    let contents: Vec<String> = (0..count)
+        .map(|n| {
+            let next = if n + 1 < count {
+                doc.start(top + n + 1)
+            } else {
+                end
+            };
+            let mut line = doc.text[doc.start(top + n)..next].to_string();
+            if n + 1 == count && missing_eol {
+                line.push('\n');
+            }
+            line
+        })
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(|range| &doc.text[range.clone()]).collect();
+    let order = locale_order(&keys, descending);
+    let mut sorted: String = order.iter().map(|&n| contents[n].as_str()).collect();
+    if missing_eol {
+        sorted.pop();
+    }
+    let sels = if block {
+        None
+    } else if anchor == caret {
+        // The caret's line moves with the sort; a caret on the unsorted last line stays.
+        let line = doc.line_of(caret);
+        let column = caret - doc.start(line);
+        let position = order
+            .iter()
+            .position(|&n| top + n == line)
+            .map_or(caret, |index| {
+                order[..index]
+                    .iter()
+                    .map(|&n| contents[n].len())
+                    .sum::<usize>()
+                    + column
+            });
+        Some(vec![(position, position)])
+    } else if anchor < caret {
+        Some(vec![(start, start + sorted.len())])
+    } else {
+        Some(vec![(start + sorted.len(), start)])
+    };
+    let edits = if sorted == doc.text[start..end] {
+        Vec::new()
+    } else {
+        vec![(start..end, sorted)]
+    };
+    Ok(Some(Change { edits, sels }))
+}
+
+/// The stable order of `keys` under macOS's localized compare for the user's current locale
+/// (`CFStringCompareWithOptionsAndLocale` with `CFLocaleCopyCurrent`), the counterpart of the
+/// `LCMapStringEx` sort keys Notepad++ builds for `LOCALE_NAME_USER_DEFAULT` with ignore-case
+/// and digits-as-numbers (SortLocale.cpp:31-36, 200-205).
+fn locale_order(keys: &[&str], descending: bool) -> Vec<usize> {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::CFString;
+    use core_foundation_sys::base::{CFRange, CFRelease};
+    use core_foundation_sys::locale::CFLocaleCopyCurrent;
+    use core_foundation_sys::string::{
+        CFStringCompareWithOptionsAndLocale, kCFCompareCaseInsensitive, kCFCompareLocalized,
+        kCFCompareNumerically,
+    };
+    let strings: Vec<CFString> = keys.iter().map(|key| CFString::new(key)).collect();
+    let flags = kCFCompareCaseInsensitive | kCFCompareNumerically | kCFCompareLocalized;
+    // SAFETY: CFLocaleCopyCurrent returns an owned (+1) locale, released below after its last use.
+    let locale = unsafe { CFLocaleCopyCurrent() };
+    let order = npp_core::sort::locale_order(keys.len(), descending, |a, b| {
+        let (a, b) = (&strings[a], &strings[b]);
+        // The range is the whole of the first string, as the function compares that range of it
+        // with all of the second.
+        let range = CFRange::init(0, a.char_len());
+        // SAFETY: both strings and the locale are live CF objects for the whole call.
+        unsafe {
+            CFStringCompareWithOptionsAndLocale(
+                a.as_concrete_TypeRef(),
+                b.as_concrete_TypeRef(),
+                range,
+                flags,
+                locale,
+            )
+        }
+        .into()
+    });
+    // SAFETY: `locale` is the owned reference from CFLocaleCopyCurrent, not used after this.
+    unsafe { CFRelease(locale.cast()) };
+    order
 }
 
 /// Several selections read as Notepad++'s rectangular or thin selection: its lines and the key
@@ -3400,6 +3590,84 @@ pub(super) mod tests {
         assert_eq!(message, "Sorting Error");
         assert_eq!(detail, "Unable to perform numeric sorting due to line 4.");
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "x\n2\n1\n-");
+    }
+
+    /// Sort Lines in Locale Order (SortLocale.cpp:28-317), each "after" written from that code.
+    /// Keys are ASCII so the order holds in any locale the tests run under.
+    const LOCALE_CASES: &[(&str, &str, &str)] = &[
+        // Ignore case and digits as numbers (SortLocale.h:34-37); no selection sorts the whole
+        // document, a last line without EOL gets one for the sort (SortLocale.cpp:93-94, 214-224),
+        // and the caret follows its line at the same offset (250-260, 317).
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "fileˇ10\nFile2\nbeta\nAlpha",
+            "Alpha\nbeta\nFile2\nfileˇ10",
+        ),
+        // An empty last line is not sorted (SortLocale.cpp:91-92), unlike the other sorts.
+        ("IDM_EDIT_SORTLINES_LOCALE_ASCENDING", "bˇ\na\n", "a\nbˇ\n"),
+        // Keys equal ignoring case keep their order (`stable_sort`, 210-212), both ways.
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "Bˇ\nb\na",
+            "a\nBˇ\nb",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_DESCENDING",
+            "aˇ\nB\nb",
+            "B\nb\naˇ",
+        ),
+        // A stream selection takes its lines whole, EOL included, and selects them after, in its
+        // direction (99-117, 312-315).
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "x\n«b\naˇ»a\nz",
+            "x\n«aa\nb\nˇ»z",
+        ),
+        // A selection ending at a line start does not take that line (106-109).
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "«c\nb\nˇ»a",
+            "«b\nc\nˇ»a",
+        ),
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "x\n«ˇb\na»",
+            "x\n«ˇa\nb»",
+        ),
+        // Under two lines nothing is sorted and nothing is said (sortNothing, 119).
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "«bˇ»a\na",
+            "«bˇ»a\na",
+        ),
+        ("IDM_EDIT_SORTLINES_LOCALE_ASCENDING", "bˇ", "bˇ"),
+        ("IDM_EDIT_SORTLINES_LOCALE_ASCENDING", "bˇ\n", "bˇ\n"),
+        // A block sorts by each line's own selected span (163-167).
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "1«bˇ»\n2«aˇ»\n3«cˇ»",
+            "2a\n1b\n3c",
+        ),
+    ];
+
+    #[gpui::test]
+    async fn locale_sorts_follow_sortlocale_cpp(cx: &mut gpui::TestAppContext) {
+        check(LOCALE_CASES, cx).await;
+    }
+
+    /// Several selections that are not a block are refused with Notepad++'s warning
+    /// (SortLocale.cpp:22, 97; NppCommands.cpp:1075-1080), and the text stays.
+    #[gpui::test]
+    async fn a_locale_sort_of_several_selections_is_not_performed(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "«cˇ»\nb\n«aˇ»", cx);
+        send("IDM_EDIT_SORTLINES_LOCALE_ASCENDING", &workspace, cx);
+        cx.run_until_parked();
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        assert_eq!(message, "Sort not performed");
+        assert_eq!(detail, "Sorting multiple selections is not supported.");
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "c\nb\na");
     }
 
     /// After a sort that fails, or that leaves the lines as they were, Notepad++ still selects

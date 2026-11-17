@@ -5865,8 +5865,6 @@ dependencies = [
 name = "npp_core"
 version = "0.4.0"
 dependencies = [
- "icu_collator",
- "icu_locale_core",
  "md-5",
  "roxmltree 0.21.1",
  "sha1",
@@ -9818,6 +9816,8 @@ dependencies = [
  "async-trait",
  "client",
  "command_palette",
+ "core-foundation",
+ "core-foundation-sys",
  "db",
  "editor",
  "encoding_rs",

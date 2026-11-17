@@ -13,6 +13,9 @@ workspace = true
 anyhow.workspace = true
 async-tar.workspace = true
 async-trait.workspace = true
+# Locked through Zed; the localized compare of Sort Lines in Locale Order (EDIT-SORT-1).
+core-foundation = "0.10.0"
+core-foundation-sys = "0.8.7"
 encoding_rs.workspace = true
 futures.workspace = true
 smol.workspace = true

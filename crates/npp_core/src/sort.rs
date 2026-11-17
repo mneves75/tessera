@@ -8,10 +8,6 @@
 
 use std::cmp::Ordering;
 
-use icu_collator::options::{AlternateHandling, CaseLevel, CollatorOptions, Strength};
-use icu_collator::preferences::CollationNumericOrdering;
-use icu_collator::{CollatorBorrowed, CollatorPreferences};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKind {
     /// `LexicographicSorter`, `Sorters.h:74-113`.
@@ -361,61 +357,19 @@ fn wcstod(prepared: &[u16]) -> Option<f64> {
     Some(value)
 }
 
-/// `SortLocale`'s options (`SortLocale.h:34-37`); Notepad++ v8.9.9 never changes the defaults.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocaleOptions {
-    pub case_sensitive: bool,
-    pub digits_as_numbers: bool,
-    pub ignore_diacritics: bool,
-    pub ignore_symbols: bool,
-}
-
-impl Default for LocaleOptions {
-    fn default() -> Self {
-        LocaleOptions {
-            case_sensitive: false,
-            digits_as_numbers: true,
-            ignore_diacritics: false,
-            ignore_symbols: false,
-        }
-    }
-}
-
-/// Sort Lines in Locale Order (`SortLocale.cpp:28-317`): the stable order of `keys` under the
-/// user's locale. Notepad++ asks Windows for `LCMapStringEx` sort keys; Tessera maps its flags
-/// onto Unicode collation (ignore case: secondary strength; ignore diacritics: primary; digits
-/// as numbers: numeric ordering; ignore symbols: shifted). Unverified against Windows: the two
-/// tables can disagree on ties and on symbols.
+/// Sort Lines in Locale Order's sort (`SortLocale.cpp:210-212`): `std::stable_sort` of the
+/// lines by their keys. Notepad++ compares `LCMapStringEx` sort keys for the user's default
+/// locale; the caller supplies the comparison of two keys by index (Tessera's is macOS's
+/// localized compare, docs/spec/03-editing.md EDIT-SORT-1). Descending keeps equal keys in their
+/// order, as `a.key > b.key` under `stable_sort` does.
 pub fn locale_order(
-    keys: &[&str],
-    locale: &str,
-    options: LocaleOptions,
+    count: usize,
     descending: bool,
+    mut compare: impl FnMut(usize, usize) -> Ordering,
 ) -> Vec<usize> {
-    let locale =
-        icu_locale_core::Locale::try_from_str(locale).unwrap_or(icu_locale_core::Locale::UNKNOWN);
-    let mut preferences = CollatorPreferences::from(&locale);
-    if options.digits_as_numbers {
-        preferences.numeric_ordering = Some(CollationNumericOrdering::True);
-    }
-    let mut collator_options = CollatorOptions::default();
-    collator_options.strength = Some(match (options.ignore_diacritics, options.case_sensitive) {
-        (true, _) => Strength::Primary,
-        (false, false) => Strength::Secondary,
-        (false, true) => Strength::Tertiary,
-    });
-    if options.ignore_diacritics && options.case_sensitive {
-        collator_options.case_level = Some(CaseLevel::On);
-    }
-    if options.ignore_symbols {
-        collator_options.alternate_handling = Some(AlternateHandling::Shifted);
-    }
-    let mut order: Vec<usize> = (0..keys.len()).collect();
-    let Ok(collator) = CollatorBorrowed::try_new(preferences, collator_options) else {
-        return order;
-    };
+    let mut order: Vec<usize> = (0..count).collect();
     merge_sort_by(&mut order, |&a, &b| {
-        let ordering = collator.compare(keys[a], keys[b]);
+        let ordering = compare(a, b);
         if descending {
             ordering.reverse()
         } else {
@@ -681,48 +635,19 @@ mod tests {
         );
     }
 
-    /// Unverified: no Windows `LCMapStringEx` to compare against. These are the orders Unicode
-    /// collation gives for English under Notepad++'s default flags.
+    /// The stable sort under the caller's comparison: equal keys keep their order both ways.
     #[test]
     fn locale_sort() {
-        let keys = ["file10", "zebra", "éclair", "File2", "eclair", "Apple"];
-        let order = |options, descending| -> Vec<&str> {
-            locale_order(&keys, "en", options, descending)
+        let keys = ["b", "A", "B", "a", "c"];
+        let fold = |a: usize, b: usize| keys[a].to_lowercase().cmp(&keys[b].to_lowercase());
+        let order = |descending| -> Vec<&str> {
+            locale_order(keys.len(), descending, fold)
                 .into_iter()
                 .map(|i| keys[i])
                 .collect()
         };
-        let ascending = ["Apple", "eclair", "éclair", "File2", "file10", "zebra"];
-        assert_eq!(order(LocaleOptions::default(), false), ascending);
-        let mut descending = ascending;
-        descending.reverse();
-        assert_eq!(order(LocaleOptions::default(), true), descending);
-
-        // Case-insensitive by default: B and b tie and keep their order.
-        let ties = ["B", "b"];
-        let tied = |options| -> Vec<&str> {
-            locale_order(&ties, "en", options, false)
-                .into_iter()
-                .map(|i| ties[i])
-                .collect()
-        };
-        assert_eq!(tied(LocaleOptions::default()), ["B", "b"]);
-        let case_sensitive = LocaleOptions {
-            case_sensitive: true,
-            ..LocaleOptions::default()
-        };
-        assert_eq!(tied(case_sensitive), ["b", "B"]);
-
-        // Ignoring symbols drops the `-`, so "ab" sorts before "a-c".
-        let symbols = ["a-c", "ab"];
-        let ignore_symbols = LocaleOptions {
-            ignore_symbols: true,
-            ..LocaleOptions::default()
-        };
-        assert_eq!(
-            locale_order(&symbols, "en", LocaleOptions::default(), false),
-            [0, 1]
-        );
-        assert_eq!(locale_order(&symbols, "en", ignore_symbols, false), [1, 0]);
+        assert_eq!(order(false), ["A", "a", "b", "B", "c"]);
+        assert_eq!(order(true), ["c", "b", "B", "A", "a"]);
+        assert!(locale_order(0, false, fold).is_empty());
     }
 }

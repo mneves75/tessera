@@ -10,8 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-icu_collator.workspace = true
-icu_locale_core.workspace = true
 md-5.workspace = true
 # Already in the lock through Zed; reads langs.xml, stylers.xml and themes (`formats`).
 roxmltree = "0.21.1"

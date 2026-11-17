@@ -15,7 +15,7 @@ writes back. Rows gain fixture ids when their milestone lands.
 | Recycle Bin | File > Move to Recycle Bin | — | Move to Trash (`NSFileManager trashItem`) | — | M5 |
 | Explorer / cmd / PowerShell | Open Containing Folder variants | — | Finder / Terminal / the user's shell | — | M5 |
 | System tray | `-systemtray`, minimize to tray | Setting kept | Non-goal (macOS has no tray); menu-bar extra is out of scope | Setting unchanged | — |
-| Locale sort | `LCMapStringEx` (`SortLocale.cpp:200–205`) | — | ICU collation configured to match per reference profile; differences listed as exceptions | — | M5 |
+| Locale sort | `LCMapStringEx` with `LOCALE_NAME_USER_DEFAULT` (`SortLocale.cpp:200–205`) | — | `CFStringCompareWithOptionsAndLocale` (`kCFCompareLocalized`, case-insensitive, numeric) with `CFLocaleCopyCurrent`, the macOS counterpart; differences listed as exceptions (03-editing.md, EDIT-SORT-1) | — | M5 |
 | UTF-16 without BOM | `IsTextUnicode` heuristic | — | Ported heuristic with fixtures | — | M1 |
 | ANSI code page | System code page decides ANSI decoding (`Buffer.cpp:2303–2340`) | — | System code page is UTF-8 (ADR 0006); the default code page follows the macOS preferred language with Windows' locale defaults (ENC-SYS-1) | — | M1 |
 | Windows-125x / OEM code pages | Encoding menu, 46 code pages | — | Table-driven `MultiByteToWideChar`/`WideCharToMultiByte` from Microsoft's published tables where they exist (ENC-CP-1), each with a byte round-trip fixture | — | M1 |
