@@ -26,7 +26,7 @@ use npp_core::{
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
 use project::buffer_store::{BufferStore, BufferStoreEvent};
-use text::{Bias, BufferSnapshot, Point};
+use text::{Bias, BufferSnapshot};
 
 use crate::documents::Documents;
 
@@ -411,17 +411,17 @@ fn painted_range(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> 
     let first = top.saturating_sub(rows).min(last_row);
     let end = top.saturating_add(2 * rows);
     let buffer = display.buffer_snapshot();
-    let start_row = display
-        .display_point_to_point(DisplayPoint::new(DisplayRow(first), 0), Bias::Left)
-        .row;
-    let start = buffer.point_to_offset(Point::new(start_row, 0)).0;
+    // Whole points: a row can begin inside a soft-wrapped line (`display_map.rs:1805`).
+    let offset = |row: u32| {
+        let point =
+            display.display_point_to_point(DisplayPoint::new(DisplayRow(row), 0), Bias::Left);
+        buffer.point_to_offset(point).0
+    };
+    let start = offset(first);
     let end = if end > last_row {
         buffer.len().0
     } else {
-        let row = display
-            .display_point_to_point(DisplayPoint::new(DisplayRow(end), 0), Bias::Left)
-            .row;
-        buffer.point_to_offset(Point::new(row, 0)).0
+        offset(end)
     };
     start..end.max(start)
 }
@@ -1069,6 +1069,39 @@ mod tests {
             expected(&defaults.light),
             "light again"
         );
+    }
+
+    /// STYLE-PAINT-3 with soft wrap: scrolled into the middle of one physical line that wraps over
+    /// many screens, the rows shown are still painted.
+    #[gpui::test]
+    async fn wrapped_line_keeps_its_colours(cx: &mut TestAppContext) {
+        let text = format!("{}\n", "int x; /* note */ ".repeat(20_000));
+        let (_folder, path) = file("wide.cpp", &text);
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        cx.run_until_parked();
+        let rows = editor.update(cx, |editor, cx| {
+            editor.display_snapshot(cx).max_point().row().0
+        });
+        assert!(rows > 1_000, "the line wraps over many rows: {rows}");
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., f64::from(rows / 2)), window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let runs = painted(&editor, cx);
+        assert!(!runs.is_empty(), "the wrapped rows shown are coloured");
+        let (start, end) = (runs[0].0.start, runs.last().expect("a run").0.end);
+        assert!(
+            start > text.len() / 4 && end < text.len() * 3 / 4,
+            "{start}..{end}"
+        );
+        assert_eq!(runs, whole(LangType::Cpp, &text, start..end));
     }
 
     /// Two panes over one buffer are both coloured, and an edit in one repaints the other.

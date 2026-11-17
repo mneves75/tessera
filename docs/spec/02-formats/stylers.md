@@ -180,7 +180,8 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 - STYLE-PAINT-2. A run is painted only where its overlay (STYLE-VIEW-7) differs from Default
   Style's (style 32): the editor's own colours are Default Style's (theme slice), so a run that
   matches it adds nothing. Each style byte is one overlay key.
-- STYLE-PAINT-3. An editor paints its visible rows and one screen above and below, styled first
+- STYLE-PAINT-3. An editor paints its visible rows and one screen above and below (display rows:
+  a window's edge may fall inside a soft-wrapped line, and the range starts and ends there), styled first
   up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,
   `scintilla/src/Editor.cxx:5376-5392`, `PositionAfterArea` `:5364-5373`, `EnsureStyledTo`). It
   repaints after each edit of the buffer from any pane and after each scroll. Before its first
