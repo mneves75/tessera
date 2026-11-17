@@ -133,10 +133,15 @@ struct Door {
     saving: Arc<Mutex<()>>,
     /// The last save this door refused, for the quit.
     refused: RefusedSave,
-    /// What this door moved to the Trash, so a test can put it back ([`TrashRestorer`]).
-    #[cfg(test)]
-    trashed: Arc<Mutex<Vec<TrashId>>>,
+    /// What this door moved to the Trash, by the id it gave: the path it was at and where it is in
+    /// the Trash. `Fs::restore` puts it back ([`Door::restore`]).
+    trashed: Arc<Mutex<Vec<(TrashId, PathBuf, PathBuf)>>>,
 }
+
+/// The door's Trash ids sit in a version range Zed's slotmap of `RealFs` trash ids never reaches
+/// (it starts at version 1 and steps by 2 per reuse), so one never names the other's entry.
+const DOOR_TRASH_VERSION: u64 = 0xFFFF_0001;
+static NEXT_TRASH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 impl Door {
     /// Writes `bytes` to `path` through the bound writer, then records them for the ticket's
@@ -249,11 +254,11 @@ impl Door {
 
     /// Moves `buffer`'s document's file to the Trash, under the save lock: only while that
     /// document is the file's sole claimant and the entry taken from the name is the very file
-    /// Tessera last read or wrote for it. `safe_save::remove_bound` moves the entry aside first and
-    /// checks it there, so a file another program puts at the name, however late, never reaches
-    /// the Trash; refused or failed, the entry goes back. The path's binding and the document's
-    /// claim go only once the file is in the Trash.
-    fn trash(&self, buffer: EntityId, path: &Path, inner: &RealFs) -> Result<TrashId, Refused> {
+    /// Tessera last read or wrote for it. `safe_save::trash_bound` checks the entry, renames it
+    /// into its volume's Trash through descriptors, and checks what arrived, so a file another
+    /// program puts at the name, however late, never stays in the Trash. The path's binding and
+    /// the document's claim go only once the file is in the Trash.
+    fn trash(&self, buffer: EntityId, path: &Path) -> Result<TrashId, Refused> {
         let _one_at_a_time = self.lock();
         self.documents
             .sole_claimant(buffer, path)
@@ -266,11 +271,7 @@ impl Door {
             .unwrap_or(FileBinding::Unknown);
         #[cfg(test)]
         gate::pass(path, gate::Call::Checked);
-        let trashed = safe_save::remove_bound(path, &bound, |aside| {
-            smol::block_on(inner.trash(aside, RemoveOptions::default()))
-                .map_err(|error| format!("it could not be moved to the Trash: {error:#}"))
-        })
-        .map_err(|error| match error {
+        let at = safe_save::trash_bound(path, &bound).map_err(|error| match error {
             SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotTrashed(
                 path.to_path_buf(),
                 "changed on disk since Tessera last read or saved it",
@@ -279,12 +280,51 @@ impl Door {
         })?;
         self.bindings.lock().remove(path);
         self.documents.trashed(buffer);
-        #[cfg(test)]
+        let mut trashed = self.trashed.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = u64::from(NEXT_TRASH.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let id = TrashId::from_proto(DOOR_TRASH_VERSION << 32 | index);
+        trashed.push((id, path.to_path_buf(), at));
+        Ok(id)
+    }
+
+    /// Where a file this door trashed was, if `id` is one of them.
+    fn trashed_from(&self, id: TrashId) -> Option<PathBuf> {
         self.trashed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(trashed);
-        Ok(trashed)
+            .iter()
+            .find(|(trashed, _, _)| *trashed == id)
+            .map(|(_, from, _)| from.clone())
+    }
+
+    /// Puts a file this door trashed back at its path, under the save lock, only while no
+    /// document claims the path and nothing is at it (`safe_save::restore_trashed`).
+    fn restore(&self, id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
+        let _one_at_a_time = self.lock();
+        let mut trashed = self.trashed.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = trashed
+            .iter()
+            .position(|(trashed, _, _)| *trashed == id)
+            .ok_or(TrashRestoreError::AlreadyRestored)?;
+        let (_, from, at) = trashed[index].clone();
+        if let Some(claim) = self.documents.claimant(&from, None) {
+            return Err(TrashRestoreError::Unknown {
+                description: format!("“{}” is open in Tessera", claim.display()),
+            });
+        }
+        safe_save::restore_trashed(&at, &from).map_err(|code| {
+            let error = std::io::Error::from_raw_os_error(code);
+            match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    TrashRestoreError::Collision { path: from.clone() }
+                }
+                _ => TrashRestoreError::Unknown {
+                    description: error.to_string(),
+                },
+            }
+        })?;
+        trashed.remove(index);
+        Ok(from)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -295,16 +335,13 @@ impl Door {
 /// The door app commands reach without going through `Fs` ([`save_copy`], [`trash`]), set by
 /// [`TesseraFs::install`] beside the document writer.
 #[derive(Clone)]
-struct FileDoor {
-    door: Door,
-    inner: Arc<RealFs>,
-}
+struct FileDoor(Door);
 
 impl gpui::Global for FileDoor {}
 
-fn file_door(cx: &App) -> Result<FileDoor> {
+fn file_door(cx: &App) -> Result<Door> {
     cx.try_global::<FileDoor>()
-        .cloned()
+        .map(|found| found.0.clone())
         .context("Tessera's file system is not installed")
 }
 
@@ -318,7 +355,7 @@ fn file_door(cx: &App) -> Result<FileDoor> {
 )]
 pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> Task<Result<()>> {
     let door = match file_door(cx) {
-        Ok(found) => found.door,
+        Ok(door) => door,
         Err(error) => return Task::ready(Err(error)),
     };
     let copy = match door.documents.copy_of(buffer, destination, cx) {
@@ -330,19 +367,18 @@ pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> T
     cx.spawn(async move |_| writing.await.map_err(for_prompt))
 }
 
-/// File › Move to Recycle Bin (`NppIO.cpp:2346-2380`): moves `buffer`'s document's file to the
-/// Trash, then closes its tabs in every window without asking (`doClose` in both views). Zed's
-/// `RealFs::trash` calls trash-rs, whose macOS default is `NSFileManager trashItemAtURL`
-/// (trash-rs 41c6c80 `src/macos/mod.rs:46-55`). Refused unless the document is the file's sole
-/// claimant and the entry it moves aside is the file it is bound to ([`Door::trash`]). Returns the
-/// Trash entry.
+/// File › Move to Recycle Bin (`NppIO.cpp:2346-2380`): moves `buffer`'s document's file to its
+/// volume's Trash, then closes its tabs in every window without asking (`doClose` in both views).
+/// Refused unless the document is the file's sole claimant and the entry that reaches the Trash is
+/// the file it is bound to ([`Door::trash`]). Returns the Trash entry, which `Fs::restore` puts
+/// back.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "feat/m5-commands' File commands call it")
 )]
 pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
-    let FileDoor { door, inner } = match file_door(cx) {
-        Ok(found) => found,
+    let door = match file_door(cx) {
+        Ok(door) => door,
         Err(error) => return Task::ready(Err(error)),
     };
     let id = buffer.entity_id();
@@ -356,7 +392,7 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
             "an untitled document has no file to move to the Trash"
         )));
     };
-    let trashing = smol::unblock(move || door.trash(id, &path, &inner));
+    let trashing = smol::unblock(move || door.trash(id, &path));
     cx.spawn(async move |cx| {
         let trashed = trashing.await.map_err(for_prompt)?;
         let closing = cx.update(|cx| crate::documents::close_everywhere(id, cx));
@@ -370,7 +406,7 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
 /// Puts back everything this app's door moved to the Trash when dropped, so a test leaves
 /// nothing in this Mac's Trash even when it fails or panics.
 #[cfg(test)]
-pub(crate) struct TrashRestorer(FileDoor);
+pub(crate) struct TrashRestorer(Door);
 
 #[cfg(test)]
 impl TrashRestorer {
@@ -380,15 +416,17 @@ impl TrashRestorer {
 
     /// Puts back what was trashed so far; returns where each went.
     pub(crate) fn restore(&self) -> Vec<PathBuf> {
-        let FileDoor { door, inner } = &self.0;
-        let trashed =
-            std::mem::take(&mut *door.trashed.lock().unwrap_or_else(PoisonError::into_inner));
-        trashed
-            .into_iter()
-            .filter_map(|id| match smol::block_on(inner.restore(id)) {
-                // The Trash puts it back in the private folder it was trashed from
-                // (`safe_save::remove_bound`); it goes on to its own name.
-                Ok(restored) => Some(out_of_private_folder(restored)),
+        let ids: Vec<_> = (self
+            .0
+            .trashed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
+        .iter()
+        .map(|(id, _, _)| *id)
+        .collect();
+        ids.into_iter()
+            .filter_map(|id| match self.0.restore(id) {
+                Ok(restored) => Some(restored),
                 Err(error) if std::thread::panicking() => {
                     eprintln!("a trashed test file was not restored: {error:?}");
                     None
@@ -397,26 +435,6 @@ impl TrashRestorer {
             })
             .collect()
     }
-}
-
-#[cfg(test)]
-fn out_of_private_folder(restored: PathBuf) -> PathBuf {
-    let (Some(private), Some(name)) = (restored.parent(), restored.file_name()) else {
-        return restored;
-    };
-    if !private
-        .file_name()
-        .is_some_and(|folder| folder.to_string_lossy().starts_with(".tessera-"))
-    {
-        return restored;
-    }
-    let Some(folder) = private.parent() else {
-        return restored;
-    };
-    let home = folder.join(name);
-    std::fs::rename(&restored, &home).expect("back at its name");
-    std::fs::remove_dir(private).expect("the private folder is empty");
-    home
 }
 
 #[cfg(test)]
@@ -472,10 +490,7 @@ impl TesseraFs {
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
     /// the door of Save a Copy As and Move to Recycle Bin ([`save_copy`], [`trash`]).
     pub fn install(&self, cx: &mut App) {
-        cx.set_global(FileDoor {
-            door: self.door.clone(),
-            inner: self.inner.clone(),
-        });
+        cx.set_global(FileDoor(self.door.clone()));
         let door = self.door.clone();
         cx.set_global(BufferWriter(Arc::new(
             move |buffer, worktree, path, save_as, cx| {
@@ -894,12 +909,19 @@ impl Fs for TesseraFs {
         self.inner.subscribe_to_jobs()
     }
     fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
-        self.inner.original_path_for_trash_id(trash_id)
+        self.door
+            .trashed_from(trash_id)
+            .or_else(|| self.inner.original_path_for_trash_id(trash_id))
     }
-    /// Fails on anything at the path (`RestoreCollision`, Zed's trash-rs 41c6c80
+    /// A file Move to Recycle Bin trashed goes back through the door ([`Door::restore`]). Any
+    /// other fails on anything at the path (`RestoreCollision`, Zed's trash-rs 41c6c80
     /// `src/macos/mod.rs:310-318`); put where an open document's file was deleted, the read
     /// binding refuses to save over it.
     async fn restore(&self, trash_id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
+        if self.door.trashed_from(trash_id).is_some() {
+            let door = self.door.clone();
+            return smol::unblock(move || door.restore(trash_id)).await;
+        }
         let path = self
             .inner
             .original_path_for_trash_id(trash_id)

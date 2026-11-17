@@ -2345,100 +2345,255 @@ fn a_negative_dev_t_is_one_identity() {
     );
 }
 
-// MARK: - Removal
+// MARK: - Move to the Trash
 
-/// A removal hands over the bound file under a private name and leaves nothing beside it.
-#[test]
-fn a_removal_takes_the_bound_file_and_leaves_nothing() {
+/// A folder of documents and a folder standing in for the Trash, on one volume.
+fn trash_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = temp();
-    let path = write(dir.path(), "a.txt", "a");
-    let binding = load(&path);
-    let removed = remove_bound(&path, &binding, |aside| {
-        assert_ne!(aside, path, "a private name");
-        let bytes = fs::read(aside).expect("the entry is aside");
-        fs::remove_file(aside).expect("removed");
-        Ok(bytes)
-    })
-    .expect("removed");
-    assert_eq!(removed, b"a");
-    assert_eq!(entries(dir.path()), Vec::<String>::new());
+    let docs = dir.path().join("docs");
+    let trash = dir.path().join("Trash");
+    fs::create_dir(&docs).expect("docs");
+    fs::create_dir(&trash).expect("trash");
+    (dir, docs, trash)
 }
 
-/// A file put at the name since the read is not removed, and the file read stays where it went.
+fn trash_hooked(
+    path: &Path,
+    binding: &FileBinding,
+    trash: &Path,
+    hook: &mut Hook<'_>,
+) -> Result<PathBuf, SaveError> {
+    trash_bound_with(
+        path,
+        binding,
+        &mut Seams {
+            step: Some(hook),
+            trash: Some(trash.to_path_buf()),
+            ..Seams::default()
+        },
+    )
+}
+
+fn trash(path: &Path, binding: &FileBinding, trash: &Path) -> Result<PathBuf, SaveError> {
+    trash_hooked(path, binding, trash, &mut |_| Ok(()))
+}
+
+/// The bound file goes to the Trash under its name, then as Finder names a second one; nothing
+/// is left beside it.
 #[test]
-fn a_removal_refuses_a_replaced_file_and_puts_it_back() {
-    let dir = temp();
-    let path = write(dir.path(), "a.txt", "a");
+fn a_move_to_the_trash_takes_the_bound_file_and_leaves_nothing() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let at = trash(&path, &load(&path), &bin).expect("trashed");
+    assert_eq!(at, bin.canonicalize().expect("real").join("a.txt"));
+    assert_eq!(read(&at), "a");
+    assert_eq!(entries(&docs), Vec::<String>::new());
+    write(&docs, "a.txt", "second");
+    trash(&path, &load(&path), &bin).expect("trashed");
+    assert_eq!(entries(&bin), ["a 2.txt", "a.txt"]);
+    assert_eq!(read(&bin.join("a 2.txt")), "second");
+}
+
+/// A file put at the name since the read is never moved, and the file read stays where it went.
+#[test]
+fn a_move_to_the_trash_refuses_a_replaced_file() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
     let binding = load(&path);
-    rename(&path, &dir.path().join("moved.txt"));
-    write(dir.path(), "a.txt", "theirs");
-    let refused = remove_bound(&path, &binding, |_| -> Result<(), String> {
-        panic!("never removed")
+    rename(&path, &docs.join("moved.txt"));
+    write(&docs, "a.txt", "theirs");
+    assert_eq!(trash(&path, &binding, &bin), Err(changed(&path)));
+    assert_eq!(read(&path), "theirs");
+    assert_eq!(entries(&docs), ["a.txt", "moved.txt"]);
+    assert_eq!(entries(&bin), Vec::<String>::new());
+}
+
+/// Codex on d82a7e1, P1: another program swaps the entry just before the move, or swaps the one
+/// that arrived in the Trash before it is checked. The swapped-in file never stays in the Trash,
+/// and the file read is at its name or in the Trash.
+#[test]
+fn a_file_swapped_in_around_the_move_never_stays_in_the_trash() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let binding = load(&path);
+    let refused = trash_hooked(&path, &binding, &bin, &mut |step| {
+        if step == Step::TrashMove {
+            rename(&path, &docs.join("moved.txt"));
+            write(&docs, "a.txt", "theirs");
+        }
+        Ok(())
     });
     assert_eq!(refused, Err(changed(&path)));
-    assert_eq!(read(&path), "theirs");
-    assert_eq!(entries(dir.path()), ["a.txt", "moved.txt"]);
+    assert_eq!(read(&path), "theirs", "put back");
+    assert_eq!(read(&docs.join("moved.txt")), "a");
+    assert_eq!(entries(&bin), Vec::<String>::new());
+
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let binding = load(&path);
+    let refused = trash_hooked(&path, &binding, &bin, &mut |step| {
+        if step == Step::Trashed {
+            rename(&bin.join("a.txt"), &bin.join("kept.txt"));
+            write(&bin, "a.txt", "theirs");
+        }
+        Ok(())
+    });
+    assert_eq!(refused, Err(changed(&path)));
+    assert_eq!(read(&path), "theirs", "the swapped-in file left the Trash");
+    assert_eq!(entries(&bin), ["kept.txt"]);
+    assert_eq!(
+        read(&bin.join("kept.txt")),
+        "a",
+        "the file read is in the Trash"
+    );
 }
 
-/// A failed removal puts the file back; when the name was taken meanwhile, the file stays aside
-/// and the error says where.
+/// Codex on d82a7e1, P1: another program renames the document's folder, or a folder above it,
+/// and plants a decoy at the old path, before the move or before its check. The move goes
+/// through descriptors, so the file read reaches the Trash and the decoy stays.
 #[test]
-fn a_failed_removal_puts_the_file_back_or_says_where_it_is() {
-    let dir = temp();
-    let path = write(dir.path(), "a.txt", "a");
-    let binding = load(&path);
-    let failed = remove_bound(&path, &binding, |_| -> Result<(), String> {
-        Err("no".into())
-    });
-    assert_eq!(
-        failed,
-        Err(SaveError::WriteFailed {
-            path: path.clone(),
-            reason: "no".into()
-        })
-    );
-    assert_eq!(read(&path), "a");
-    assert_eq!(entries(dir.path()), ["a.txt"]);
+fn a_folder_renamed_around_the_move_redirects_nothing() {
+    for step in [Step::TrashMove, Step::Trashed] {
+        for depth in [0, 1] {
+            let (_dir, docs, bin) = trash_fixture();
+            let parent = docs.join("x").join("y");
+            fs::create_dir_all(&parent).expect("folders");
+            let path = write(&parent, "a.txt", "a");
+            let binding = load(&path);
+            let renamed = parent
+                .ancestors()
+                .nth(depth)
+                .expect("a folder")
+                .to_path_buf();
+            let at = trash_hooked(&path, &binding, &bin, &mut |at| {
+                if at == step {
+                    rename(&renamed, &renamed.with_file_name("elsewhere"));
+                    fs::create_dir_all(&parent).expect("a decoy folder");
+                    write(&parent, "a.txt", "decoy");
+                }
+                Ok(())
+            })
+            .expect("trashed");
+            assert_eq!(read(&at), "a", "{step:?} at depth {depth}");
+            assert_eq!(read(&path), "decoy");
+            assert_eq!(entries(&bin), ["a.txt"]);
+        }
+    }
+}
 
-    let mut kept = PathBuf::new();
-    let taken = remove_bound(&path, &binding, |aside| -> Result<(), String> {
-        kept = aside.to_path_buf();
-        fs::write(&path, "theirs").expect("the name is taken");
-        Err("no".into())
+/// A crash right after the move leaves the file in the Trash and no private folder anywhere.
+#[test]
+fn a_crash_after_the_move_leaves_the_file_in_the_trash() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let binding = load(&path);
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        trash_hooked(&path, &binding, &bin, &mut |step| {
+            assert_ne!(step, Step::Trashed, "the app dies here");
+            Ok(())
+        })
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(entries(&docs), Vec::<String>::new());
+    assert_eq!(entries(&bin), ["a.txt"]);
+    assert_eq!(read(&bin.join("a.txt")), "a");
+}
+
+/// Codex on d82a7e1, P3: a volume without `RENAME_EXCL` (ENOTSUP) still trashes, under a name
+/// `fstatat` found free, and never over an entry already in the Trash.
+#[test]
+fn a_volume_without_exclusive_rename_still_trashes() {
+    let (_dir, docs, bin) = trash_fixture();
+    write(&bin, "a.txt", "older");
+    let path = write(&docs, "a.txt", "a");
+    let at = trash_hooked(&path, &load(&path), &bin, &mut |step| {
+        if step == Step::TrashMove {
+            return Err(libc::ENOTSUP);
+        }
+        Ok(())
+    })
+    .expect("trashed");
+    assert_eq!(at.file_name(), Some(std::ffi::OsStr::new("a 2.txt")));
+    assert_eq!(read(&at), "a");
+    assert_eq!(read(&bin.join("a.txt")), "older");
+    assert_eq!(entries(&docs), Vec::<String>::new());
+}
+
+/// When the name is taken by the time a swapped-in file goes back, it stays in the Trash and the
+/// error says where.
+#[test]
+fn a_swapped_in_file_that_cannot_go_back_is_named() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let binding = load(&path);
+    let refused = trash_hooked(&path, &binding, &bin, &mut |step| {
+        if step == Step::Trashed {
+            rename(&bin.join("a.txt"), &bin.join("kept.txt"));
+            write(&bin, "a.txt", "theirs");
+            write(&docs, "a.txt", "newer");
+        }
+        Ok(())
     });
     assert_eq!(
-        taken,
+        refused,
         Err(SaveError::NotPutBack {
             path: path.clone(),
-            kept_at: kept.clone(),
-            reason: "no".into()
+            kept_at: bin.canonicalize().expect("real").join("a.txt"),
+            reason: "it was found replaced".into()
         })
     );
-    assert_eq!(read(&path), "theirs");
-    assert_eq!(read(&kept), "a", "kept, never overwritten");
+    assert_eq!(read(&path), "newer", "never overwritten");
 }
 
-/// A document opened through a link: the link is what is removed, and only while it leads to the
-/// bound file. Its target stays.
+/// A document opened through a link: the link is what goes, and only while it leads to the bound
+/// file. Its target stays.
 #[test]
-fn a_removal_takes_a_link_to_the_bound_file_not_its_target() {
-    let dir = temp();
-    let target = write(dir.path(), "real.txt", "a");
-    let link = dir.path().join("link.txt");
+fn a_move_to_the_trash_takes_a_link_to_the_bound_file_not_its_target() {
+    let (_dir, docs, bin) = trash_fixture();
+    let target = write(&docs, "real.txt", "a");
+    let link = docs.join("link.txt");
     symlink(&target, &link).expect("link");
     let binding = load(&link);
-    remove_bound(&link, &binding, |aside| {
-        fs::remove_file(aside).map_err(|error| error.to_string())
-    })
-    .expect("removed");
-    assert_eq!(entries(dir.path()), ["real.txt"]);
+    let at = trash(&link, &binding, &bin).expect("trashed");
+    assert!(
+        fs::symlink_metadata(&at)
+            .expect("in the Trash")
+            .is_symlink()
+    );
+    assert_eq!(entries(&docs), ["real.txt"]);
     assert_eq!(read(&target), "a");
 
-    symlink(dir.path().join("other.txt"), &link).expect("a link elsewhere");
-    write(dir.path(), "other.txt", "o");
-    let refused = remove_bound(&link, &binding, |_| -> Result<(), String> {
-        panic!("never removed")
-    });
-    assert_eq!(refused, Err(changed(&link)));
-    assert!(fs::symlink_metadata(&link).is_ok(), "the link is back");
+    symlink(docs.join("other.txt"), &link).expect("a link elsewhere");
+    write(&docs, "other.txt", "o");
+    assert_eq!(trash(&link, &binding, &bin), Err(changed(&link)));
+    assert!(fs::symlink_metadata(&link).is_ok(), "the link stays");
+}
+
+/// Codex on d82a7e1, P2: a relative link to a file in its own folder is trashed; nothing is
+/// resolved from the Trash.
+#[test]
+fn a_move_to_the_trash_takes_a_relative_link_in_the_same_folder() {
+    let (_dir, docs, bin) = trash_fixture();
+    let target = write(&docs, "real.txt", "a");
+    let link = docs.join("link.txt");
+    symlink("real.txt", &link).expect("link");
+    let at = trash(&link, &load(&link), &bin).expect("trashed");
+    assert_eq!(fs::read_link(&at).expect("a link"), Path::new("real.txt"));
+    assert_eq!(entries(&docs), ["real.txt"]);
+    assert_eq!(read(&target), "a");
+}
+
+/// What was trashed goes back to a free name, and never over a taken one.
+#[test]
+fn a_trashed_entry_goes_back_only_to_a_free_name() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let at = trash(&path, &load(&path), &bin).expect("trashed");
+    write(&docs, "a.txt", "newer");
+    assert_eq!(restore_trashed(&at, &path), Err(libc::EEXIST));
+    assert_eq!(read(&path), "newer");
+    fs::remove_file(&path).expect("freed");
+    restore_trashed(&at, &path).expect("put back");
+    assert_eq!(read(&path), "a");
+    assert_eq!(entries(&bin), Vec::<String>::new());
 }

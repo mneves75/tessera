@@ -184,8 +184,8 @@ pub enum SaveError {
         kept_at.display()
     )]
     FileChangedOnDiskKeptAside { path: PathBuf, kept_at: PathBuf },
-    /// A removal moved the entry aside and could not put it back: its name was taken by then. The
-    /// entry is kept at `kept_at`, inside a private folder beside it ([`remove_bound`]).
+    /// A move to the Trash took an entry that is not the bound file and could not put it back: its
+    /// name was taken by then. The entry is kept at `kept_at`, in the Trash ([`trash_bound`]).
     #[error(
         "“{}” could not be put back after {reason}. It is kept at “{}”.",
         path.display(),
@@ -248,17 +248,23 @@ pub(crate) enum Step {
     Undoing,
     /// The file is in place; the staging directory is removed right after.
     Written,
+    /// A move to the Trash is about to rename the checked entry into the Trash; an errno stands
+    /// in for the exclusive rename's, and the rename is then not made.
+    TrashMove,
+    /// The entry is in the Trash and not checked yet; an errno is ignored.
+    Trashed,
 }
 
 /// What a test may supply in place of the system: a hook at each step, the volume's free space,
-/// its `statfs` flags, and the owner the staging directory must have (a test cannot give a
-/// directory away). `Default` is the real system.
+/// its `statfs` flags, the owner the staging directory must have (a test cannot give a
+/// directory away), and a folder standing in for the Trash. `Default` is the real system.
 #[derive(Default)]
 pub(crate) struct Seams<'a> {
     pub(crate) step: Option<&'a mut dyn FnMut(Step) -> Result<(), c_int>>,
     pub(crate) free_space: Option<FreeSpace>,
     pub(crate) volume_flags: Option<u32>,
     pub(crate) staging_owner: Option<uid_t>,
+    pub(crate) trash: Option<PathBuf>,
 }
 
 impl Seams<'_> {
@@ -630,22 +636,138 @@ struct OpenedFolder {
     name: OsString,
 }
 
-// MARK: - Removal
+// MARK: - Move to the Trash
 
-/// Removes the entry `path` names, only if it is the file `binding` records (File › Move to
-/// Recycle Bin; K1 for a removal). The entry at the name, a link not followed, is moved with
-/// `RENAME_EXCL` into a new private folder beside it, and then checked: a regular file must be the
-/// bound file in the bound folder; a link must lead to the bound file, and is what is removed. So
-/// whatever another program puts at the name, however late, is either not taken or checked once
-/// taken. `remove` gets the entry's private path, which nothing else names; checked and removed,
-/// the private folder goes too. A mismatch is `FileChangedOnDisk` and a failed `remove` is
-/// `WriteFailed` with its reason, both with the entry back at its name; if the name was taken
-/// by then, the entry stays aside and the error says where (`NotPutBack`).
-pub fn remove_bound<T>(
+/// The Trash folder of a file's volume, opened by descriptor with every link refused: `~/.Trash` on
+/// the home folder's volume, `<mount point>/.Trashes/<uid>` on any other (created 0700 if
+/// missing), always a folder this user owns on the file's own volume. `seams.trash` stands in for
+/// it in tests. There is no fallback to a path-based Trash.
+struct OpenedTrash {
+    fd: Fd,
+    path: PathBuf,
+}
+
+const NO_TRASH: &str = "the Trash of its volume could not be opened";
+
+fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static str> {
+    let volume = sys::fstat(folder.raw())
+        .map(|info| NodeIdentity::of(&info).dev)
+        .map_err(|_| NO_TRASH)?;
+    // SAFETY: `geteuid` has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let owned = |fd: Fd, path: PathBuf| {
+        let info = sys::fstat(fd.raw()).ok()?;
+        (info.st_mode & libc::S_IFMT == libc::S_IFDIR
+            && info.st_uid == uid
+            && NodeIdentity::of(&info).dev == volume)
+            .then_some(OpenedTrash { fd, path })
+    };
+    let open = |path: &Path| {
+        let real = real(path).ok()?;
+        let fd = Fd::open(
+            &sys::c_path(&real).ok()?,
+            libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        )
+        .ok()?;
+        owned(fd, real)
+    };
+    if let Some(stand_in) = &seams.trash {
+        return open(stand_in).ok_or(NO_TRASH);
+    }
+    if let Some(home) = std::env::home_dir()
+        && let Some(trash) = open(&home.join(".Trash"))
+    {
+        return Ok(trash);
+    }
+    let mount = sys::fstatfs(folder.raw()).map_err(|_| NO_TRASH)?;
+    // SAFETY: `f_mntonname` is a NUL-terminated string the kernel filled.
+    let mount = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
+    let trashes = Path::new(std::ffi::OsStr::from_bytes(mount.to_bytes())).join(".Trashes");
+    let trashes_fd = Fd::open(
+        &sys::c_path(&trashes).map_err(|_| NO_TRASH)?,
+        libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+    )
+    .map_err(|_| NO_TRASH)?;
+    let name = sys::c_bytes(uid.to_string().as_bytes()).map_err(|_| NO_TRASH)?;
+    let flags = libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = match Fd::open_at(trashes_fd.raw(), &name, flags, 0) {
+        Err(libc::ENOENT) => {
+            // SAFETY: the name is NUL-terminated.
+            check(unsafe { libc::mkdirat(trashes_fd.raw(), name.as_ptr(), 0o700) })
+                .map_err(|_| NO_TRASH)?;
+            Fd::open_at(trashes_fd.raw(), &name, flags, 0)
+        }
+        other => other,
+    }
+    .map_err(|_| NO_TRASH)?;
+    owned(fd, trashes.join(uid.to_string())).ok_or(NO_TRASH)
+}
+
+/// The name a Trash entry gets on its `attempt`th try, as Finder names it: the name itself, then
+/// "a 2.txt", "a 3.txt"…
+fn trash_name(name: &OsString, attempt: u32) -> OsString {
+    if attempt == 1 {
+        return name.clone();
+    }
+    let path = Path::new(name);
+    let mut unique = path.file_stem().unwrap_or(name).to_os_string();
+    unique.push(format!(" {attempt}"));
+    if let Some(extension) = path.extension() {
+        unique.push(".");
+        unique.push(extension);
+    }
+    unique
+}
+
+/// Renames `from` in one folder to `to` in another only while `to` is free (`RENAME_EXCL`); a
+/// volume without it (ENOTSUP) gets a plain `renameat` once `fstatat` finds `to` free, which leaves
+/// a window in which an entry made at `to` meanwhile is replaced. `injected` stands in for the
+/// exclusive rename's errno. Returns the errno.
+fn rename_exclusive(
+    from_directory: c_int,
+    from: &CStr,
+    to_directory: c_int,
+    to: &CStr,
+    injected: Option<c_int>,
+) -> Result<(), c_int> {
+    let code = injected.unwrap_or_else(|| {
+        sys::renameatx(from_directory, from, to_directory, to, libc::RENAME_EXCL)
+    });
+    match code {
+        0 => Ok(()),
+        libc::ENOTSUP => match sys::lstat_at(to_directory, to) {
+            Ok(_) => Err(libc::EEXIST),
+            // SAFETY: both names are NUL-terminated.
+            Err(libc::ENOENT) => check(unsafe {
+                libc::renameat(from_directory, from.as_ptr(), to_directory, to.as_ptr())
+            }),
+            Err(code) => Err(code),
+        },
+        code => Err(code),
+    }
+}
+
+/// Moves the entry `path` names to the Trash of its volume, only if it is the file `binding`
+/// records (File › Move to Recycle Bin; K1 for a removal), and returns where it is there.
+///
+/// Every step goes through descriptors, and no path is looked up again after the move. The entry
+/// at the name, a link not followed, is checked in its opened folder: a regular file must be the
+/// bound file in the bound folder; a link must lead to the bound file, and the link is what goes.
+/// It is then renamed into the Trash folder ([`open_trash`]) with `RENAME_EXCL` under the first
+/// free Finder-style name ([`trash_name`]), and the entry that arrived is checked by `fstatat`
+/// without following against the entry checked: a file another program swapped in meanwhile is
+/// renamed back to the name (`RENAME_EXCL`) and the move is refused (`FileChangedOnDisk`), or,
+/// when the name was taken by then, left in the Trash and named (`NotPutBack`). A crash at any
+/// point leaves the entry at its name or in the Trash.
+pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<PathBuf, SaveError> {
+    trash_bound_with(path, binding, &mut Seams::default())
+}
+
+pub(crate) fn trash_bound_with(
     path: &Path,
     binding: &FileBinding,
-    remove: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<T, SaveError> {
+    seams: &mut Seams<'_>,
+) -> Result<PathBuf, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
         path: path.to_path_buf(),
     };
@@ -658,58 +780,84 @@ pub fn remove_bound<T>(
     else {
         return Err(changed());
     };
-    let folder = open_folder(path, false, &mut Seams::default()).map_err(failure)?;
+    let folder = open_folder(path, false, seams).map_err(failure)?;
     let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
-    let stage_name = format!(".tessera-{}", sys::random_uuid());
-    let mut stage = make_staging_directory(&folder.fd, &stage_name, path, &mut Seams::default())?;
-    match sys::renameatx(
-        folder.fd.raw(),
-        &name,
-        stage.fd.raw(),
-        &name,
-        libc::RENAME_EXCL,
-    ) {
-        0 => {}
-        libc::ENOENT => return Err(changed()),
-        code => return Err(failure(code)),
-    }
-    let aside = folder.path.join(&stage_name).join(&folder.name);
-    let put_back = |stage: &mut Stage<'_>, reason: String, refusal: SaveError| match sys::renameatx(
-        stage.fd.raw(),
-        &name,
-        folder.fd.raw(),
-        &name,
-        libc::RENAME_EXCL,
-    ) {
-        0 => refusal,
-        _ => {
-            stage.keep = true;
-            SaveError::NotPutBack {
-                path: path.to_path_buf(),
-                kept_at: aside.clone(),
-                reason,
-            }
-        }
-    };
-    let bound = match sys::lstat_at(stage.fd.raw(), &name) {
+    let entry = match sys::lstat_at(folder.fd.raw(), &name) {
+        Err(libc::ENOENT) => return Err(changed()),
+        Err(code) => return Err(failure(code)),
+        // A link's target is fixed for its inode, so the link checked here leads to the bound file
+        // wherever it is moved: nothing is resolved after the move.
         Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-            sys::stat_at(stage.fd.raw(), &name)
+            if !sys::stat_at(folder.fd.raw(), &name)
                 .is_ok_and(|target| NodeIdentity::of(&target) == *bound_file)
+            {
+                return Err(changed());
+            }
+            NodeIdentity::of(&info)
         }
-        Ok(info) => folder.identity == *bound_folder && NodeIdentity::of(&info) == *bound_file,
-        Err(_) => false,
+        Ok(info) => {
+            if folder.identity != *bound_folder || NodeIdentity::of(&info) != *bound_file {
+                return Err(changed());
+            }
+            *bound_file
+        }
     };
-    if !bound {
-        return Err(put_back(
-            &mut stage,
-            "it was found replaced".to_owned(),
-            changed(),
-        ));
+    let trash =
+        open_trash(&folder.fd, seams).map_err(|reason| write_failed_because(path, reason))?;
+    let mut attempt = 1;
+    let (unique, c_unique) = loop {
+        let unique = trash_name(&folder.name, attempt);
+        let c_unique = sys::c_bytes(unique.as_bytes()).map_err(failure)?;
+        let injected = seams.at(Step::TrashMove).err();
+        match rename_exclusive(folder.fd.raw(), &name, trash.fd.raw(), &c_unique, injected) {
+            Ok(()) => break (unique, c_unique),
+            Err(libc::EEXIST) if attempt < 10_000 => attempt += 1,
+            Err(libc::ENOENT) => return Err(changed()),
+            Err(code) => return Err(failure(code)),
+        }
+    };
+    let at = trash.path.join(&unique);
+    // A crash or another program here: the entry is in the Trash, under `unique`.
+    let _ = seams.at(Step::Trashed);
+    match identity_at(trash.fd.raw(), &c_unique) {
+        Some(moved) if moved == entry => Ok(at),
+        None => Err(changed()),
+        Some(_) => Err(
+            match rename_exclusive(trash.fd.raw(), &c_unique, folder.fd.raw(), &name, None) {
+                Ok(()) => changed(),
+                Err(_) => SaveError::NotPutBack {
+                    path: path.to_path_buf(),
+                    kept_at: at,
+                    reason: "it was found replaced".to_owned(),
+                },
+            },
+        ),
     }
-    remove(&aside).map_err(|reason| {
-        let refusal = write_failed_because(path, &reason);
-        put_back(&mut stage, reason, refusal)
-    })
+}
+
+/// Puts an entry [`trash_bound`] moved back at `to`, only while `to` is free (`RENAME_EXCL`, or
+/// the ENOTSUP fallback of [`rename_exclusive`]). Returns the errno; EEXIST when `to` is taken.
+pub fn restore_trashed(at: &Path, to: &Path) -> Result<(), c_int> {
+    let (Some(from_folder), Some(from_name), Some(to_folder), Some(to_name)) =
+        (at.parent(), at.file_name(), to.parent(), to.file_name())
+    else {
+        return Err(libc::EINVAL);
+    };
+    let open = |folder: &Path| {
+        Fd::open(
+            &sys::c_path(folder)?,
+            libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        )
+    };
+    let from_fd = open(&real(from_folder)?)?;
+    let to_fd = open(&real(to_folder)?)?;
+    rename_exclusive(
+        from_fd.raw(),
+        &sys::c_bytes(from_name.as_bytes())?,
+        to_fd.raw(),
+        &sys::c_bytes(to_name.as_bytes())?,
+        None,
+    )
 }
 
 /// Resolves `path` once to a real folder and a final name, and opens the folder with

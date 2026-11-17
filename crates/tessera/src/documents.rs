@@ -5011,6 +5011,27 @@ mod tests {
         assert!(documents.claimant(&path, None).is_some(), "still open");
     }
 
+    /// Codex on d82a7e1, P2: a document opened through a relative link in its target's folder
+    /// trashes the link, and the target stays.
+    #[gpui::test]
+    async fn trash_takes_a_relative_link_in_the_same_folder(cx: &mut TestAppContext) {
+        let (folder, real) = user_file("real.txt", b"a\n");
+        let link = real.with_file_name("link.txt");
+        std::os::unix::fs::symlink("real.txt", &link).expect("link");
+        let (_window, _workspace, buffer) = window_with(link.clone(), cx).await;
+        let restorer = crate::fs::TrashRestorer::new(cx);
+        cx.update(|cx| crate::fs::trash(&buffer, cx))
+            .await
+            .expect("trashed");
+        let names: Vec<_> = std::fs::read_dir(folder.path())
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(restorer.restore(), std::slice::from_ref(&link));
+        assert_eq!(names, ["real.txt"], "the link went, its target stayed");
+        assert_eq!(std::fs::read(&real).expect("read"), b"a\n");
+    }
+
     /// Another claim on the file (a second window loading it) refuses the trash.
     #[gpui::test]
     async fn trash_is_refused_while_another_claims_the_file(cx: &mut TestAppContext) {
