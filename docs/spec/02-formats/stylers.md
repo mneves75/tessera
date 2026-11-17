@@ -274,10 +274,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   install `themes` folder, overwriting, and never parses it (`addNppComponents`,
   `Notepad_plus.cpp:7261–7300`). Tessera copies it into the user `themes` folder, since the
   app bundle is read-only, replacing a file of the same name, and first refuses a file
-  `StylersFile::parse` rejects (blank, malformed, or over 64 MB, the size read before the
-  bytes), naming each refused file in a warning (`themes::import`, `themes::import_command`).
+  `StylersFile::parse` rejects (blank, malformed, or over 64 MB), naming each refused file in a warning (`themes::import`, `themes::import_command`).
   A file that is already the one it would replace (picked from the user `themes` folder, by any
   spelling or hard link) is left untouched: a copy onto itself would truncate it.
+  Every styles file Tessera reads (`stylers.xml`, a theme, an import) must be a regular file,
+  checked before it is opened, and is read from that one handle to at most the limit
+  (`themes::read_limited`), so a link to `/dev/zero` or a FIFO is refused, never read to its end.
   The bytes are written atomically through `safe_save`; a target that is a link resolving out
   of the user `themes` folder is refused (`Refusal::Outside`), so an import never writes a
   file elsewhere.

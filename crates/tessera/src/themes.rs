@@ -136,15 +136,39 @@ fn parse(path: &Path) -> Result<StylersFile, Refusal> {
 
 /// [`parse`], with the bytes read.
 fn parse_bytes(path: &Path) -> Result<(Vec<u8>, StylersFile), Refusal> {
-    let size = std::fs::metadata(path).map_err(Refusal::Io)?.len();
-    if size > MAX_FILE_BYTES as u64 {
-        return Err(Refusal::Format(FormatError::TooLarge(
-            usize::try_from(size).unwrap_or(usize::MAX),
-        )));
-    }
-    let bytes = std::fs::read(path).map_err(Refusal::Io)?;
+    let bytes = read_limited(path, MAX_FILE_BYTES)?;
     let file = StylersFile::parse(&bytes).map_err(Refusal::Format)?;
     Ok((bytes, file))
+}
+
+/// The bytes of the regular file at `path`, at most `limit` of them: a settings file Tessera
+/// reads (styles, themes, UDLs). Anything else (a FIFO, a device such as `/dev/zero`, a folder) is
+/// refused before it is opened, and the limit holds while reading from the one handle opened, so
+/// a file that grows or is swapped after the check is still bounded.
+pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, Refusal> {
+    use std::io::Read as _;
+    let not_a_file = || {
+        Refusal::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ))
+    };
+    // Opening a FIFO would wait for a writer, so the kind is checked first, then on the handle.
+    if !std::fs::metadata(path).map_err(Refusal::Io)?.is_file() {
+        return Err(not_a_file());
+    }
+    let file = std::fs::File::open(path).map_err(Refusal::Io)?;
+    if !file.metadata().map_err(Refusal::Io)?.is_file() {
+        return Err(not_a_file());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Refusal::Io)?;
+    if bytes.len() > limit {
+        return Err(Refusal::Format(FormatError::TooLarge(bytes.len())));
+    }
+    Ok(bytes)
 }
 
 /// `IDM_SETTING_IMPORTSTYLETHEMES` (STYLE-THEME-3): copies `source` into the settings `folder`'s
@@ -442,7 +466,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const MODEL: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
@@ -548,6 +572,45 @@ mod tests {
             let path = save_styles(plain.path(), appearance, MODEL).expect("saved");
             assert_eq!(std::fs::read(path).expect("saved"), MODEL);
         }
+    }
+
+    /// Runs `f` on another thread and fails when it has not returned within five seconds, so a
+    /// read that never ends is a failure, not a hang.
+    pub(crate) fn within_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(f()));
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read ends")
+    }
+
+    /// STYLE-USER-1, STYLE-THEME-3: a styles file that is no regular file (a link to
+    /// `/dev/zero`, a FIFO) is refused at once, never read to its end; one over the limit is
+    /// refused from the bytes read, not the size the file reports.
+    #[test]
+    fn styles_reads_are_bounded() {
+        let folder = tempfile::tempdir().expect("folder");
+        let zero = folder.path().join("Zero.xml");
+        std::os::unix::fs::symlink("/dev/zero", &zero).expect("link");
+        let refused = within_seconds(move || parse(&zero).is_err());
+        assert!(refused, "a device is refused");
+        let fifo = folder.path().join("Fifo.xml");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        let refused = within_seconds(move || parse(&fifo).is_err());
+        assert!(refused, "a FIFO is refused");
+        let big = folder.path().join("Big.xml");
+        std::fs::write(&big, vec![b' '; 11]).expect("big");
+        assert!(matches!(
+            read_limited(&big, 10),
+            Err(Refusal::Format(FormatError::TooLarge(11)))
+        ));
+        assert_eq!(read_limited(&big, 11).expect("at the limit").len(), 11);
     }
 
     /// STYLE-THEME-3: only an `.xml` file is imported, the files start-up lists

@@ -82,11 +82,29 @@ pub fn load(folder: &Path) -> Vec<UserLang> {
     langs
 }
 
-/// One UDL file, its size checked before it is read (UDL limits, `MAX_FILE_BYTES`).
+/// One UDL file: a regular file, read to at most `MAX_FILE_BYTES` (UDL limits).
 fn read(path: &Path, loaded: usize) -> Option<udl::UdlFile> {
-    let size = std::fs::metadata(path).ok()?.len();
-    if size > npp_core::api::MAX_FILE_BYTES as u64 {
-        return None;
+    let bytes = crate::themes::read_limited(path, npp_core::api::MAX_FILE_BYTES).ok()?;
+    udl::read(&bytes, loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UDL-LOC-1: a `userDefineLangs/*.xml` that is no regular file (a link to `/dev/zero`) is
+    /// skipped at once, and the other UDLs still load.
+    #[test]
+    fn udl_reads_are_bounded() {
+        let folder = tempfile::tempdir().expect("folder");
+        let udls = folder_of(folder.path());
+        std::fs::create_dir_all(&udls).expect("udls");
+        for (name, bytes) in SHIPPED {
+            std::fs::write(udls.join(name), bytes).expect("seed");
+        }
+        std::os::unix::fs::symlink("/dev/zero", udls.join("zero.xml")).expect("link");
+        let path = folder.path().to_owned();
+        let langs = crate::themes::tests::within_seconds(move || load(&path));
+        assert_eq!(langs.len(), shipped().len());
     }
-    udl::read(&std::fs::read(path).ok()?, loaded)
 }

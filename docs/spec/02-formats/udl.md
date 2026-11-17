@@ -17,7 +17,8 @@ highlights with them (`setUserLexer`, LexUser) in `tessera::highlight`.
 
 - UDL-LOC-1. Tessera reads `userDefineLang.xml`, then each `*.xml` of `userDefineLangs/` sorted
   by name (Explorer's order), from its settings folder, at most 30 languages in all
-  (`NB_MAX_USER_LANG`). A file that is not a UDL file, or over 16 MiB, is logged and skipped.
+  (`NB_MAX_USER_LANG`). A file that is not a UDL file, not a regular file, or over 16 MiB
+  (counted while reading, `themes::read_limited`) is logged and skipped.
   `md_coloured_by_udl`, `udl_extension_wins` and `udl_items_set_their_language` are the app's
   tests.
 - UDL-LOC-2. When `userDefineLangs/` does not exist it is made with the two shipped Markdown
