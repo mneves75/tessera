@@ -85,6 +85,15 @@ The model has 96 `<Language>` elements.
   (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). Tessera has no language menu until M5; a
   language restored from `session.xml` counts as picked.
 
+- LANG-LOAD-1. In the app (`crates/tessera/src/highlight.rs`, M4 ticket 4) a document's language
+  is kept in the per-buffer registry (ADR 0017). A file Zed opens takes LANG-EXT-1..3 and
+  LANG-NAME-1 from its path, against the shipped `langs.xml` and the styles file in use; a new
+  document is Normal Text. A reload keeps the language: `FileManager::reloadBuffer` hands the
+  buffer's language to `loadFileData` and never sets it (`Buffer.cpp:1088-1141`, `:1097`).
+  Not yet applied: LANG-HEAD-1 at open, since upstream examines the file's raw first block
+  (`Buffer.cpp:2239`, `:2278`) and only M1's read door holds those bytes; decoded text would
+  differ for UTF-16 files, whose first bytes no prefix matches upstream.
+
 ## The Language menu (`npp_core::lang_menu`, M4 ticket 4)
 
 - LANG-MENU-1. A Language-menu command sets the language `menuID2LangType` gives

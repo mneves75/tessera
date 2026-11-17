@@ -18,12 +18,13 @@ use gpui::{
 use language::Buffer;
 use npp_core::{
     formats::{
-        langs::{LangType, Langs, LangsFile},
+        langs::{LangType, Langs, LangsFile, lang_from_path},
         stylers::{Stylers, StylersFile},
     },
     lexer_setup::{self, Call},
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
+use project::buffer_store::{BufferStore, BufferStoreEvent};
 use text::{Bias, BufferSnapshot, Point};
 
 use crate::documents::Documents;
@@ -222,6 +223,16 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         }
     })
     .detach();
+    // After `documents::init`'s subscription, so the buffer is a document by then.
+    cx.observe_new(|_: &mut BufferStore, _, cx: &mut Context<BufferStore>| {
+        cx.subscribe_self(|_, event: &BufferStoreEvent, cx| {
+            if let BufferStoreEvent::BufferAdded(buffer) = event {
+                language_at_open(buffer, cx);
+            }
+        })
+        .detach();
+    })
+    .detach();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
             return;
@@ -272,6 +283,33 @@ pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App)
     }
     repaint(id, cx);
     true
+}
+
+/// The language a file opens with, from its path (LANG-EXT-1..3, LANG-NAME-1; `Buffer.cpp:311-344`
+/// through `setFileName`). LANG-HEAD-1, the content's first block, is not applied yet: upstream
+/// reads the file's raw bytes, which only M1's read door holds. A reload adds no buffer, so it
+/// keeps the language (`Buffer.cpp:1097`).
+fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
+    let Some(path) = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx))
+    else {
+        return;
+    };
+    let highlighter = cx.global::<Highlighter>();
+    let stylers = if highlighter.dark {
+        &highlighter.defaults.dark
+    } else {
+        &highlighter.defaults.light
+    };
+    let lang = lang_from_path(
+        &path.to_string_lossy(),
+        &highlighter.defaults.langs,
+        Some(stylers),
+    );
+    highlighter.documents.set_language(buffer.entity_id(), lang);
 }
 
 /// Repaints every editor showing buffer `id`.
@@ -731,6 +769,46 @@ mod tests {
             text.len() / 1_000_000,
             edit.elapsed()
         );
+    }
+
+    /// LANG-EXT-1..3 and LANG-NAME-1 at open: an opened file's document takes the language its
+    /// path names in the shipped `langs.xml`, and the editor showing it is coloured with it.
+    #[gpui::test]
+    async fn detection_follows_langs_xml(cx: &mut TestAppContext) {
+        let (_folder, path) = file("main.cpp", "int main() { return 0; }\n");
+        let (_window, workspace, editor) = window_with(path.clone(), cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        assert_eq!(documents.language(buffer.entity_id()), Some(LangType::Cpp));
+        let text = "int main() { return 0; }\n";
+        assert_eq!(
+            painted(&editor, cx),
+            whole(LangType::Cpp, text, 0..text.len())
+        );
+        assert!(
+            !painted(&editor, cx).is_empty(),
+            "the opened file is coloured"
+        );
+
+        let folder = path.parent().expect("a folder").to_path_buf();
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        for (name, lang) in [
+            ("script.PY", LangType::Python),
+            ("Makefile", LangType::Makefile),
+            ("CMakeLists.txt", LangType::Cmake),
+            ("page.htm", LangType::Html),
+            ("notes.unknown", LangType::Text),
+            ("a.py b", LangType::Text),
+        ] {
+            let path = folder.join(name);
+            std::fs::write(&path, "x\n").expect("write");
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+                .await
+                .expect("opened");
+            cx.run_until_parked();
+            assert_eq!(documents.language(buffer.entity_id()), Some(lang), "{name}");
+        }
     }
 
     /// ADR 0017: Zed's grammars keep structure and add no colour, since no theme has a syntax

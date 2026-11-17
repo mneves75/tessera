@@ -1247,10 +1247,6 @@ impl Documents {
     }
 
     /// Sets the document's language; false when the buffer is no document.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Language menu, M4 ticket 4, is the caller")
-    )]
     pub fn set_language(&self, buffer: EntityId, language: LangType) -> bool {
         match self.lock().documents.get_mut(&buffer) {
             Some(document) => {
