@@ -15,6 +15,7 @@ pub mod finder;
 pub mod incremental;
 pub mod marks;
 mod plain;
+pub mod status;
 #[rustfmt::skip]
 mod tables;
 
@@ -106,6 +107,15 @@ pub struct Found {
     /// out of a character and out of a CR LF pair (`displaySectionCentered`, `:277-290`).
     pub selection: Range<usize>,
     pub status: Status,
+}
+
+/// Count's result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Count {
+    /// The matches counted (`nbProcessed`), zero-length ones included.
+    pub matches: usize,
+    /// A zero-length Regex match was counted (`_regexEmptyStringFound`).
+    pub empty_found: bool,
 }
 
 /// Replace All's result.
@@ -510,20 +520,29 @@ impl Searcher {
         }))
     }
 
-    /// Count (`processAll(ProcessCountAll)`, `:3341-3462`, then `processRange`): the number of
-    /// matches in the range Notepad++ picks from `selection` and `options`.
+    /// Count (`processAll(ProcessCountAll)`, `:3341-3462`, then `processRange`): the matches in
+    /// the range Notepad++ picks from `selection` and `options`.
     pub fn count(
         &mut self,
         query: &str,
         options: &Options,
         selection: Range<usize>,
-    ) -> Result<usize, Error> {
+    ) -> Result<Count, Error> {
         let range = self.process_all_range(options, selection);
         let Some(query) = Query::new(query, options.mode) else {
-            return Ok(0);
+            return Ok(Count::default());
         };
-        match self.process_range(&query, options, range, |_, _| Ok(0)) {
-            (count, None) => Ok(count),
+        let mut empty_found = false;
+        let regex = options.mode == Mode::Regex;
+        match self.process_range(&query, options, range, |_, found| {
+            // `ProcessCountAll` (`:3785-3788`) sets `_regexEmptyStringFound`.
+            empty_found |= regex && found.is_empty();
+            Ok(0)
+        }) {
+            (matches, None) => Ok(Count {
+                matches,
+                empty_found,
+            }),
             (_, Some(error)) => Err(error),
         }
     }

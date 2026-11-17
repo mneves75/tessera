@@ -121,7 +121,7 @@ fn hits_string(count: usize) -> String {
 
 /// `addSearchResultInfo` (`:5809-5885`).
 fn search_info(summary: &Summary, count: usize, found: usize) -> String {
-    let group = |n: usize| commafy(n, summary.grouping);
+    let group = |n: usize| super::status::commafy(n, summary.grouping);
     let hits = if count == 1 { "hit" } else { "hits" };
     let scope = if summary.selection {
         "selection"
@@ -156,19 +156,6 @@ fn search_info(summary: &Summary, count: usize, found: usize) -> String {
         info.push_str(" - Line Filter Mode: only display the filtered results");
     }
     info
-}
-
-/// `commafyInt` (`MISC/Common/Common.cpp:72-78`) with the locale's separator, groups of three.
-fn commafy(n: usize, separator: &str) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push_str(separator);
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// Each line's start and the end of its text before the line end, as Scintilla's default line

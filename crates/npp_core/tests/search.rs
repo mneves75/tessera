@@ -175,7 +175,8 @@ fn run_check(check: &Value) -> Result<(), String> {
                     &options(&check["options"]),
                     range(&check["selection"]),
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| error.to_string())?
+                .matches;
             let expected = check["count"].as_u64().expect("count") as usize;
             (got == expected)
                 .then_some(())
@@ -450,6 +451,22 @@ fn invalid_regex_is_an_error() {
     ));
 }
 
+/// Count notes a zero-length Regex match for the status line's reason (`ProcessCountAll`,
+/// `FindReplaceDlg.cpp:3785-3788`); Normal mode never does.
+#[test]
+fn count_notes_a_zero_length_regex_match() {
+    let regex = Options {
+        mode: Mode::Regex,
+        wrap: true,
+        ..Options::default()
+    };
+    let mut searcher = Searcher::new("a\nb\n");
+    let count = searcher.count("^", &regex, 0..0).expect("count");
+    assert_eq!((count.matches, count.empty_found), (3, true));
+    let count = searcher.count("a", &regex, 0..0).expect("count");
+    assert_eq!((count.matches, count.empty_found), (1, false));
+}
+
 #[test]
 fn random_searches_never_panic() {
     ends(random_searches);
@@ -689,13 +706,19 @@ fn queries_end_at_their_first_nul() {
         };
         let (count, found, replaced, cut, cut_with) = ends(move || {
             let mut searcher = Searcher::new("ab");
-            let count = searcher.count("\0x", &options, 0..0).expect("count");
+            let count = searcher
+                .count("\0x", &options, 0..0)
+                .expect("count")
+                .matches;
             let found = searcher.find_next("\0x", &options, 0..0).expect("find");
             let replaced = searcher
                 .replace_all("\0x", "y", &options, 0..0)
                 .expect("replace")
                 .count;
-            let cut = searcher.count("a\0b", &options, 0..0).expect("count");
+            let cut = searcher
+                .count("a\0b", &options, 0..0)
+                .expect("count")
+                .matches;
             searcher
                 .replace_all("a", "x\0y", &options, 0..0)
                 .expect("replace");
@@ -719,7 +742,10 @@ fn a_search_that_repeats_ends_the_loop() {
     };
     let (count, replaced, text) = ends(move || {
         let mut searcher = Searcher::new("ab");
-        let count = searcher.count("(?<=\\K.)", &options, 0..0).expect("count");
+        let count = searcher
+            .count("(?<=\\K.)", &options, 0..0)
+            .expect("count")
+            .matches;
         let done = searcher
             .replace_all("(?<=\\K.)", "x", &options, 0..0)
             .expect("replace");

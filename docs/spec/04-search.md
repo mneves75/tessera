@@ -327,12 +327,19 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   \"Wrap around\" (to ON), \"Match case\" (to OFF), or \"Match whole word only\" (to OFF)." (`:71`).
   It appears unless Wrap around is on and both Match case and Match whole word are off, reading the
   dialog's options, not the search's.
+- Count (`IDCCOUNTALL`, `:2605-2645`): "Count: 1 match" or "Count: N matches" (N grouped as
+  `commafyInt`, SRCH-MAC-1) + space + scope, as an `FSMessage`; the reason is the not-found one
+  for 0 outside the most lax options, else the empty-string one once a Count or Mark All of the
+  session found a zero-length Regex match (`:3785-3788`). Invalid regex: "Find: Invalid Regular
+  Expression" as `FSNotFound`, Boost's message as the tooltip (`:4486-4499`). Model:
+  `npp_core::search::status`, tests there; `Searcher::count` reports the zero-length match.
 
 ## SRCH-HIST-1 — History
 
 - Adding text (`addText2Combo`, `:74–85`): empty text is ignored. An existing entry that matches
   case-insensitively (`CB_FINDSTRINGEXACT`) is removed, and the new text is inserted first and
   selected, so typing `Foo` replaces `foo`.
+- Model: `npp_core::search::status::add_to_history`, test `history_replaces_ignoring_case`.
 - Lists are unbounded in memory. Saving (`saveComboHistory`, `:521–553`) keeps the first
   `nbMaxFindHistory*` entries, skips entries of 2,048 units or more (`FINDREPLACE_MAXLENGTH2SAVE`,
   `FindReplaceDlg.h:50`), and puts an empty first entry for Replace with and Filters when their
