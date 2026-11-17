@@ -261,7 +261,141 @@ pub(crate) fn replace_all(
     Some(Replaced::Done(replaced.count, replaced.stopped))
 }
 
+/// What Replace did, for the dialog's status line.
+pub(crate) enum ReplacedOne {
+    Done(npp_core::search::Replace),
+    /// The document is read-only: nothing was searched.
+    ReadOnly,
+    Failed(Error),
+}
+
+/// Replace (`processReplace`, `FindReplaceDlg.cpp:3185-3317`) on `editor`'s document from its
+/// main selection, `stop` being `replaceStopsWithoutFindingNext`. An empty query does nothing
+/// and a read-only document is refused (`:3189-3198`). A replacement goes to the buffer as one
+/// undoable edit (`Documents::apply_view_edits`), and the search document is rebased on the
+/// edited buffer: its state after the second search is what the next Find Next continues
+/// (`BoostRegExSearch.cxx:144-163`). None for an empty query, an editor or document
+/// `with_view` cannot search, or edits the buffer refused (logged).
+pub(crate) fn replace(
+    editor: &Entity<Editor>,
+    query: &str,
+    replacement: &str,
+    options: &Options,
+    stop: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<ReplacedOne> {
+    use npp_core::search::{Next, Replace};
+    if query.split('\0').next().unwrap_or_default().is_empty() {
+        return None;
+    }
+    let (buffer, selections) = selections_of(editor, cx)?;
+    let documents = crate::documents::global(cx)?;
+    let (format, read_only) = documents.format_of(&buffer, cx)?;
+    if read_only {
+        return Some(ReplacedOne::ReadOnly);
+    }
+    let format = format?;
+    // `SCI_CALLTIPCANCEL` before each search (`:3009`).
+    cancel_call_tip(cx);
+    cx.default_global::<Engines>();
+    let (based_on, done, applied) = cx.update_global(|engines: &mut Engines, cx| {
+        let engine = engines.engine(&buffer, format.clone(), cx)?;
+        let main = selections.main();
+        let main = engine.view.to_view(main.start)..engine.view.to_view(main.end);
+        let done = engine
+            .searcher
+            .replace(query, replacement, options, main, stop);
+        let applied = match &done {
+            Ok(Some(Replace::Replaced { edit, .. })) => {
+                Some(engine.view.apply(&[(edit.0.clone(), edit.1.as_str())]))
+            }
+            _ => None,
+        };
+        Some((engine.based_on.clone(), done, applied))
+    })?;
+    let done = match done {
+        Ok(Some(done)) => done,
+        Ok(None) => return None,
+        Err(error) => return Some(ReplacedOne::Failed(error)),
+    };
+    if let Some(applied) = applied {
+        let drop_engine = |cx: &mut App| {
+            cx.update_global(|engines: &mut Engines, _| engines.0.remove(&buffer.entity_id()));
+        };
+        let applied = match applied {
+            Ok(applied) => applied,
+            Err(error) => {
+                log::error!("Replace: the view edit does not apply: {error:?}");
+                drop_engine(cx);
+                return None;
+            }
+        };
+        match documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx) {
+            Ok(()) => {}
+            Err(
+                crate::documents::Refusal::ReadOnly(..)
+                | crate::documents::Refusal::ReadOnlyFile(_),
+            ) => {
+                drop_engine(cx);
+                return Some(ReplacedOne::ReadOnly);
+            }
+            Err(refusal) => {
+                log::error!("Replace: the buffer refused the edit: {refusal:?}");
+                drop_engine(cx);
+                return None;
+            }
+        }
+        let format = documents
+            .format_of(&buffer, cx)
+            .and_then(|(format, _)| format);
+        cx.update_global(|engines: &mut Engines, cx| engines.rebase(&buffer, format, cx));
+    }
+    let (select, found) = match &done {
+        Replace::NotFound => (None, false),
+        Replace::Selected(found) => (Some(found.selection.clone()), true),
+        Replace::Replaced { caret, next, .. } => match next {
+            Next::Found(found) => (Some(found.selection.clone()), true),
+            Next::Stopped | Next::NotFound | Next::Failed(_) => (Some(*caret..*caret), false),
+        },
+    };
+    if let Some(range) = select {
+        with_view(editor, window, cx, |_, _| {
+            (Some(Selections::one(range)), ())
+        });
+        if found {
+            show_call_tip_if_empty(editor, cx);
+        }
+    }
+    Some(ReplacedOne::Done(done))
+}
+
 impl Engines {
+    /// Keeps `buffer`'s engine, whose searcher already has an edit the buffer then took, as the
+    /// engine of the buffer now: its snapshot, `format` and view, when that view's text is the
+    /// searcher's. Otherwise, or without a format, the engine goes and the next search rebuilds.
+    fn rebase(&mut self, buffer: &Entity<Buffer>, format: Option<Format>, cx: &App) {
+        let id = buffer.entity_id();
+        let Some(mut engine) = self.0.remove(&id) else {
+            return;
+        };
+        let Some(format) = format else {
+            return;
+        };
+        let snapshot = buffer.read(cx).text_snapshot();
+        let Ok(view) = doc::view(&snapshot.text(), &format) else {
+            return;
+        };
+        if view.text() != engine.searcher.text() {
+            log::error!("Replace: the search document and the buffer differ; rebuilt");
+            return;
+        }
+        engine.based_on = snapshot;
+        engine.format = format;
+        engine.view = view;
+        self.0.insert(id, engine);
+    }
+
     /// `buffer`'s engine, rebuilt when its text or format changed. Engines of dropped buffers go.
     fn engine(&mut self, buffer: &Entity<Buffer>, format: Format, cx: &App) -> Option<&mut Engine> {
         self.0.retain(|_, engine| engine.buffer.upgrade().is_some());
@@ -396,9 +530,16 @@ fn show_call_tip_if_empty(editor: &Entity<Editor>, cx: &mut App) {
             cx,
         )[0]
     });
+    // The version shown at: Replace's own edit reaches the editor as `BufferEdited` only after
+    // the tip is shown, and must not cancel it.
+    let version = |editor: &Entity<Editor>, cx: &App| {
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+        Some(buffer.read(cx).version())
+    };
+    let shown_at = version(editor, cx);
     let subscription = cx.subscribe(editor, move |editor, event: &EditorEvent, cx| {
         let moved = match event {
-            EditorEvent::BufferEdited => true,
+            EditorEvent::BufferEdited => version(&editor, cx) != shown_at,
             EditorEvent::SelectionsChanged { .. } => {
                 let newest = editor.read(cx).selections.newest_anchor();
                 newest.start != newest.end || newest.head() != head

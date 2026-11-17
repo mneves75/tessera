@@ -25,7 +25,7 @@ use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 use zed_actions::buffer_search::Deploy;
 
-use crate::find::{self, Outcome, Query, Replaced};
+use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
 use crate::menus::{NppCommand, NppMissing};
 
 actions!(
@@ -47,6 +47,8 @@ actions!(
         HistoryOlder,
         /// Up in Find what: the previous, newer history entry (SRCH-MAC-1).
         HistoryNewer,
+        /// Replace (`IDREPLACE`, `:2326-2345`), on the Replace tab.
+        Replace,
         /// Replace All (`IDREPLACEALL`, `:2542-2604`), on the Replace tab.
         ReplaceAll,
     ]
@@ -59,6 +61,8 @@ const MAX_LENGTH: usize = 16383;
 /// them from `config.xml`).
 const FILL_THRESHOLD: usize = 1024;
 const IN_SELECTION_THRESHOLD: usize = 1024;
+/// `replaceStopsWithoutFindingNext`, off by default (SRCH-CFG-1); M7 reads it from `config.xml`.
+const REPLACE_STOPS: bool = false;
 
 /// The dialog's state for the session.
 pub(crate) struct FindDialog {
@@ -469,6 +473,47 @@ impl FindWindow {
         text
     }
 
+    /// Replace (`IDREPLACE`, `:2326-2345`): the status line cleared, Replace with and then Find
+    /// what join their histories (`updateCombos`), then `processReplace` on the owner's
+    /// document, which refuses a read-only one.
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Replace {
+            return;
+        }
+        state.update(cx, |state, _| state.status = None);
+        let text = field_text(&self.find_what, cx);
+        let replacement = field_text(&self.replace_with, cx);
+        state.update(cx, |state, _| {
+            status::add_to_history(&mut state.replace_history, &replacement);
+            state.text = text.clone();
+            status::add_to_history(&mut state.history, &text);
+        });
+        let options = state.read(cx).dialog.options.clone();
+        let mut replaced = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            replaced = find::replace(
+                editor,
+                &text,
+                &replacement,
+                &options,
+                REPLACE_STOPS,
+                window,
+                cx,
+            );
+        });
+        let line = match replaced {
+            None => return,
+            Some(ReplacedOne::ReadOnly) => Some(status::replace_read_only()),
+            Some(ReplacedOne::Failed(npp_core::search::Error::InvalidRegex(message))) => {
+                Some(status::invalid_regex(&message))
+            }
+            Some(ReplacedOne::Failed(error)) => Some(status::invalid_regex(&error.to_string())),
+            Some(ReplacedOne::Done(done)) => status::replace(&done, &options),
+        };
+        set_status(&state, line, cx);
+    }
+
     /// Replace All (`:2542-2604`): the status line cleared, a read-only document refused before
     /// the fields are read; else Replace with and then Find what join their histories
     /// (`updateCombos`) and every match in the scope is replaced, as one Undo.
@@ -678,6 +723,7 @@ impl Render for FindWindow {
                 cx.listener(|this, _: &FindUp, _, cx| this.find(Some(Direction::Up), false, cx)),
             )
             .on_action(cx.listener(|this, _: &Count, _, cx| this.count(cx)))
+            .on_action(cx.listener(|this, _: &Replace, _, cx| this.replace(cx)))
             .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| this.replace_all(cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
@@ -777,6 +823,10 @@ impl Render for FindWindow {
                         })
                         .when(replace_tab, |this| {
                             this.child(
+                                Button::new("replace", "Replace")
+                                    .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                            )
+                            .child(
                                 Button::new("replace-all", "Replace All")
                                     .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
                             )
@@ -1337,6 +1387,112 @@ mod tests {
             )
         });
         assert_eq!(boxes, (false, false), "unchecked and disabled");
+    }
+
+    /// Replace (`IDREPLACE`, `:2326-2345`, `processReplace`, `:3185-3317`) in a CR LF document:
+    /// the first click only selects the next match; the next replaces it, selects the one after
+    /// and says so; the last wraps to the top. Each replacement is one Undo.
+    #[gpui::test]
+    async fn replace_selects_then_replaces(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a\r\nb a\r\n", cx).await;
+        open_replace(window, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::Wrap, true));
+        select(window, &editor, 1..1, cx);
+        type_query("a", cx);
+        type_replacement("xy", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(
+            text_of(&editor, cx),
+            "a\nb a\n",
+            "the first click only selects"
+        );
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(status(cx), None);
+        in_find_window(super::Replace, cx);
+        assert_eq!(text_of(&editor, cx), "a\nb xy\n");
+        assert_eq!(selection(&editor, cx), 0..1, "the next match, from the top");
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: Reached document end, started from top.".to_owned(),
+                Kind::Reached
+            ))
+        );
+        assert_eq!(cx.read(|cx| state.read(cx).replace_history.clone()), ["xy"]);
+        in_find_window(super::Replace, cx);
+        assert_eq!(text_of(&editor, cx), "xy\nb xy\n");
+        assert_eq!(
+            selection(&editor, cx),
+            2..2,
+            "the caret after the replacement"
+        );
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: 1 occurrence was replaced. No more occurrences were found.".to_owned(),
+                Kind::Message
+            ))
+        );
+        let buffer = buffer_of(&editor, cx);
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&editor, cx),
+            "a\nb xy\n",
+            "one Undo per replacement"
+        );
+    }
+
+    /// Replace keeps the regex wrapper's state (`BoostRegExSearch.cxx:144-163`): `x*` replaced at
+    /// 0 selects the empty match at 2 (SRCH-REPL-02) with its calltip, and Find Next from there
+    /// continues it to 3 rather than finding 2 again.
+    #[gpui::test]
+    async fn replace_keeps_the_search_state(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"abc\n", cx).await;
+        open_replace(window, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        select(window, &editor, 0..0, cx);
+        type_query("x*", cx);
+        type_replacement("y", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(text_of(&editor, cx), "yabc\n");
+        assert_eq!(selection(&editor, cx), 2..2);
+        assert!(call_tip_shown(window, cx), "the next match is zero-length");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 3..3);
+    }
+
+    /// Replace on a read-only document (`:3194-3198`): refused with the line, after Replace with
+    /// and Find what joined their histories (`updateCombos`, `:2333-2337`); an empty Find what
+    /// does nothing (`:3189`).
+    #[gpui::test]
+    async fn replace_refuses_read_only(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a\n", cx).await;
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        open_replace(window, cx);
+        type_query("", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(status(cx), None, "an empty Find what does nothing");
+        type_query("a", cx);
+        type_replacement("bb", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: Cannot replace text. The current document is read only.".to_owned(),
+                Kind::NotFound
+            ))
+        );
+        assert_eq!(text_of(&editor, cx), "a b a\n");
+        let state = state(cx);
+        let histories = cx.read(|cx| {
+            let state = state.read(cx);
+            (state.history.clone(), state.replace_history.clone())
+        });
+        assert_eq!(histories, (vec!["a".to_owned()], vec!["bb".to_owned()]));
     }
 
     /// A read-only document is refused before anything is searched (`:2549-2554`): the status

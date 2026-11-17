@@ -241,6 +241,13 @@ extract owns the rest:
   default) and the Replace tab has no checkbox for it.
 - Model: `Searcher::replace` (with `Replace` and `Next`) and `status::replace`; fixtures
   SRCH-REPL-01…05 and the `replace` check of SRCH-REPL-06, test `replace_names_what_happened`.
+- In the app (`find::replace`, the Replace tab's Replace button): the replacement reaches the
+  buffer as one undoable edit through `Documents::apply_view_edits`, and the search document is
+  then rebased on the edited buffer rather than rebuilt, so a Find Next continues the second
+  search as Notepad++'s does. A zero-length next match shows the calltip; Replace's own edit,
+  which reaches the editor after it, does not cancel it (the cancel compares buffer versions).
+  Tests: `find_window::tests::replace_selects_then_replaces`, `replace_keeps_the_search_state`,
+  `replace_refuses_read_only`.
 
 ## SRCH-ALL-1 — Replace All, Count, Mark All
 
