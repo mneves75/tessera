@@ -473,9 +473,11 @@ fn renamed(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
 /// document, picked or not (LANG-HEAD-1 on save).
 fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     let id = buffer.entity_id();
-    let Some(current) = cx.global::<Highlighter>().documents.language(id) else {
+    // Only Normal Text is refined, so only then is the text read.
+    if cx.global::<Highlighter>().documents.language(id) != Some(LangType::Text) {
         return;
-    };
+    }
+    let current = LangType::Text;
     let lang = lang_on_save(current, buffer.read(cx).text().as_bytes());
     if lang != current {
         set_language(buffer, lang, cx);
@@ -1215,6 +1217,14 @@ mod tests {
             whole(LangType::Sql, &saved, 0..saved.len())
         );
         assert!(!painted(&editor, cx).is_empty());
+        // LANG-USER-1: the pick also survives a Save As to a name of another language.
+        let folder = path.parent().expect("a folder").to_path_buf();
+        save_as(&project, &buffer, &folder.join("query.cpp"), cx).await;
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Sql),
+            "after Save As"
+        );
     }
 
     /// LANG-HEAD-1 at open: a file its path leaves plain text takes the language its raw first
