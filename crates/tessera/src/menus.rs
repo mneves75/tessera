@@ -151,8 +151,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             replace_newest: true,
         })),
         "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
-        "IDM_SEARCH_VOLATILE_FINDNEXT" => plain(Box::new(editor_actions::FindNextMatch)),
-        "IDM_SEARCH_VOLATILE_FINDPREV" => plain(Box::new(editor_actions::FindPreviousMatch)),
         "IDM_SEARCH_GOTOMATCHINGBRACE" => plain(Box::new(editor_actions::MoveToEnclosingBracket)),
         "IDM_SEARCH_SELECTMATCHINGBRACES" => {
             plain(Box::new(editor_actions::SelectAroundDelimiters))

@@ -171,6 +171,19 @@ disabled", OK and Cancel, information icon:
 
 OK opens the Find tab and focuses the Regular expression radio button.
 
+Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`) search for the selection, or with
+none for the word at the caret, which becomes the selection (`getSelectedTextToWChar` with its
+default `expand = true`, `ScintillaEditView.h:306`, `.cpp:2862-2872`; word from
+`getWordRange`, `:3891-3897`, which `npp_core::search::word_at` ports). With no word beside the
+caret nothing happens. The search is Normal, ignoring case and whole word, with wrap around, in
+the direction of the command; its status goes to the dialog's status line.
+
+Tessera runs every search on the document's view (M3 plan, "Coordinates") in `find.rs`. Each
+buffer keeps one search document while its text and format are unchanged, because the regex
+wrapper is stateful (`BoostRegExSearch.cxx:296-330`); an edit or a format change rebuilds it.
+A buffer that is not one document, an undecodable one, or one whose text has no view is not
+searched. Test: `find::tests::find_next_selects_in_crlf_document`.
+
 ## SRCH-REPL-1 — Replace
 
 The handler (`:2326–2345`) runs on the Replace tab only. It reads Find what and Replace with, adds

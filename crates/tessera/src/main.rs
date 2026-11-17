@@ -3,6 +3,7 @@
 mod ai_panel;
 mod commands;
 mod documents;
+mod find;
 mod fs;
 mod menus;
 mod quit_event;

@@ -1,0 +1,266 @@
+//! Find on the active document (SRCH-FIND-1): the Notepad++ view of its buffer, the text with each
+//! break's real bytes (M3 plan, "Coordinates"), searched by `npp_core::search`.
+//!
+//! Each buffer keeps one search document while its text and format stay as they were: Notepad++'s
+//! regex wrapper is stateful (an empty match does not repeat where the last search ended,
+//! `BoostRegExSearch.cxx:296-330`), so a fresh one per search would never move Find Next past `^`.
+//! An edit or a format change rebuilds it, as Scintilla's watcher resets that state on an edit.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
+use gpui::{App, BorrowAppContext, Entity, EntityId, Global, WeakEntity, Window};
+use language::Buffer;
+use npp_core::doc::{self, Format, View};
+use npp_core::search::{Direction, Options, Searcher, Status, word_at};
+
+/// A buffer's view and search document, valid while the buffer is at `based_on` in `format`.
+pub(crate) struct Engine {
+    buffer: WeakEntity<Buffer>,
+    based_on: text::BufferSnapshot,
+    format: Format,
+    pub(crate) view: View,
+    pub(crate) searcher: Searcher,
+}
+
+#[derive(Default)]
+struct Engines(HashMap<EntityId, Engine>);
+
+impl Global for Engines {}
+
+/// Runs `search` on the view of `editor`'s document with the newest selection in view offsets,
+/// then selects the view range it returns, centered as `displaySectionCentered` shows a match
+/// (`FindReplaceDlg.cpp:257-296`). None, with nothing done, for an editor that shows no single
+/// document, a document Tessera could not decode, or one with no view (a lone CR in its text).
+pub(crate) fn with_view<R>(
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+    search: impl FnOnce(&mut Engine, Range<usize>) -> (Option<Range<usize>>, R),
+) -> Option<R> {
+    let (buffer, selection) = editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton()?;
+        let display = editor.display_snapshot(cx);
+        let selection = editor.selections.newest::<MultiBufferOffset>(&display);
+        Some((buffer, selection.start.0..selection.end.0))
+    })?;
+    let (Some(format), _) = crate::documents::global(cx)?.format_of(&buffer, cx)? else {
+        return None;
+    };
+    cx.default_global::<Engines>();
+    let (select, result) = cx.update_global(|engines: &mut Engines, cx| {
+        let engine = engines.engine(&buffer, format, cx)?;
+        let selection = engine.view.to_view(selection.start)..engine.view.to_view(selection.end);
+        let (select, result) = search(engine, selection);
+        let select =
+            select.map(|range| engine.view.to_lf(range.start)..engine.view.to_lf(range.end));
+        Some((select, result))
+    })?;
+    if let Some(range) = select {
+        editor.update(cx, |editor, cx| {
+            let effects = SelectionEffects::scroll(Autoscroll::center());
+            editor.change_selections(effects, window, cx, |selections| {
+                selections
+                    .select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)])
+            });
+        });
+    }
+    Some(result)
+}
+
+impl Engines {
+    /// `buffer`'s engine, rebuilt when its text or format changed. Engines of dropped buffers go.
+    fn engine(&mut self, buffer: &Entity<Buffer>, format: Format, cx: &App) -> Option<&mut Engine> {
+        self.0.retain(|_, engine| engine.buffer.upgrade().is_some());
+        let snapshot = buffer.read(cx).text_snapshot();
+        let id = buffer.entity_id();
+        let current = self.0.get(&id).is_some_and(|engine| {
+            engine.based_on.version() == snapshot.version() && engine.format == format
+        });
+        if !current {
+            let view = doc::view(&snapshot.text(), &format).ok()?;
+            let searcher = Searcher::new(view.text());
+            self.0.insert(
+                id,
+                Engine {
+                    buffer: buffer.downgrade(),
+                    based_on: snapshot,
+                    format,
+                    view,
+                    searcher,
+                },
+            );
+        }
+        self.0.get_mut(&id)
+    }
+}
+
+/// Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`): the selection, or with none
+/// the word at the caret, which becomes the selection (`getSelectedTextToWChar`,
+/// `ScintillaEditView.cpp:2862-2872`), searched for as Normal text, ignoring case and whole word,
+/// wrapping. Nothing happens with no word at the caret. The status goes to the Find dialog's
+/// status line, shown only while the dialog is (SRCH-STAT-1), so it is returned for that.
+pub(crate) fn volatile(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Status> {
+    with_view(editor, window, cx, |engine, selection| {
+        let selection = if selection.is_empty() {
+            word_at(engine.view.text(), selection.start)
+        } else {
+            selection
+        };
+        if selection.is_empty() {
+            return (None, None);
+        }
+        let text = engine.view.text()[selection.clone()].to_owned();
+        let options = Options {
+            wrap: true,
+            direction,
+            ..Options::default()
+        };
+        match engine
+            .searcher
+            .find_next(&text, &options, selection.clone())
+        {
+            Ok(Some(found)) => (Some(found.selection), Some(found.status)),
+            // Not found, or a failure Normal text cannot cause: the expanded selection stays.
+            Ok(None) | Err(_) => (Some(selection), None),
+        }
+    })
+    .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::{Editor, MultiBufferOffset};
+    use gpui::{Entity, TestAppContext};
+    use npp_core::menu::CommandId;
+    use workspace::{MultiWorkspace, Workspace};
+
+    use crate::menus::NppCommand;
+
+    /// A workspace window showing one file with `bytes`, and its editor.
+    pub(crate) async fn open(
+        bytes: &[u8],
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Editor>,
+        tempfile::TempDir,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("a.txt");
+        std::fs::write(&path, bytes).expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        // Real file system threads load the file.
+        let mut editor = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            editor = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .items(cx)
+                    .find_map(|item| item.act_as::<Editor>(cx))
+            });
+            if editor.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (window, workspace, editor.expect("an editor"), folder)
+    }
+
+    pub(crate) fn command(name: &str) -> NppCommand {
+        let id: CommandId = npp_core::menu::commands()
+            .iter()
+            .find(|(_, _, id)| id.name == name)
+            .unwrap_or_else(|| panic!("{name} is a command"))
+            .2;
+        NppCommand { id }
+    }
+
+    pub(crate) fn select(
+        window: gpui::WindowHandle<MultiWorkspace>,
+        editor: &Entity<Editor>,
+        range: std::ops::Range<usize>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end)
+                        ])
+                    })
+                })
+            })
+            .expect("window");
+    }
+
+    pub(crate) fn selection(
+        editor: &Entity<Editor>,
+        cx: &mut TestAppContext,
+    ) -> std::ops::Range<usize> {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let selection = editor.selections.newest::<MultiBufferOffset>(&display);
+            selection.start.0..selection.end.0
+        })
+    }
+
+    pub(crate) fn send(
+        window: gpui::WindowHandle<MultiWorkspace>,
+        action: NppCommand,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// The match is found in the view, with each break's real bytes, and selected in the
+    /// editor's LF text. In "foo\r\nx\nfoo\nfoo\r\n" (buffer "foo\nx\nfoo\nfoo\n"), "foo" with
+    /// its CR LF matches the last line only: a search of the LF text would take the third.
+    #[gpui::test]
+    async fn find_next_selects_in_crlf_document(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"foo\r\nx\nfoo\nfoo\r\n", cx).await;
+        select(window, &editor, 0..4, cx);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 10..14);
+        // A caret inside the second "foo" takes the word, then finds the next.
+        select(window, &editor, 7..7, cx);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 10..13);
+        // Again: none below, so it wraps to the first (FSEndReached).
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 0..3);
+        // Up from the first wraps to the last.
+        send(window, command("IDM_SEARCH_VOLATILE_FINDPREV"), cx);
+        assert_eq!(selection(&editor, cx), 10..13);
+        // A caret with no word beside it does nothing.
+        select(window, &editor, 14..14, cx);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 14..14);
+    }
+}
