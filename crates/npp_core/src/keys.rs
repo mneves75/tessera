@@ -1412,6 +1412,19 @@ mod binding_tests {
             "{:?}",
             reported(&b)
         );
+        // A command the predicate leaves out takes no keystroke: Open Folder as Workspace (41022)
+        // on Ctrl+S leaves ⌘S with Save, and no conflict is reported for it.
+        let file = Shortcuts {
+            commands: vec![key(41022, true, b'S')],
+            ..Shortcuts::default()
+        };
+        let b = bindings(OptionLayout::TypesCharacters, &file, |id| id.value != 41022);
+        assert_eq!(names(&b, "cmd-s"), ["IDM_FILE_SAVE"]);
+        assert!(
+            reported(&b)
+                .iter()
+                .all(|(keystroke, ..)| keystroke != "cmd-s")
+        );
     }
 
     /// The file's keys replace the rows they name (SHORT-CMD-1, SHORT-SCI-1): the old key is

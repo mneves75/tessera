@@ -114,7 +114,9 @@ the settings folder at launch the keys are the defaults. Tests `file_keys_replac
 The layers are loaded by `crates/tessera/src/keymap.rs` after `clear_key_bindings`; the base is
 `crates/tessera/src/keymap-base.json`, copied from Zed's `default-macos.json` (each group cites
 its lines) minus every chord a default takes: ⌘↩ (also in the replace field), ⌃H, ⇧⌘↑ and
-⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke. The base also keeps Zed's popup contexts (an inline input,
+⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke, and it is left out
+before keystrokes are shared out, so it never takes one from a performed command (test
+`a_missing_command_takes_no_keystroke`). The base also keeps Zed's popup contexts (an inline input,
 the completion and code-action menus; `default-macos.json:894-956`), so Enter accepts a completion
 rather than inserting a newline (`Editor::newline` would run, `Z/editor/src/input.rs:543-548`;
 test `enter_accepts_a_completion`).

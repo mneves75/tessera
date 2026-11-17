@@ -55,7 +55,11 @@ fn defaults(cx: &App) -> Vec<KeyBinding> {
         .try_global::<UserShortcuts>()
         .map(|user| user.0.shortcuts.clone())
         .unwrap_or_default();
-    let layer = bindings(OptionLayout::TypesCharacters, &file, |_| true);
+    // A missing command is left out before the keystrokes are shared out, so it never takes one
+    // from a command Tessera performs.
+    let layer = bindings(OptionLayout::TypesCharacters, &file, |id| {
+        coverage(id) != Coverage::Missing
+    });
     for conflict in &layer.conflicts {
         // The Shortcut Mapper marks these rows (ShortcutMapper.h:103-109); until it exists the
         // log says which command lost the keystroke.
@@ -69,7 +73,6 @@ fn defaults(cx: &App) -> Vec<KeyBinding> {
     layer
         .bound
         .into_iter()
-        .filter(|(id, _)| coverage(*id) != Coverage::Missing)
         .filter_map(|(id, chord)| {
             let keystroke = chord.keystroke();
             KeyBinding::load(
@@ -204,6 +207,38 @@ mod tests {
                     .unparse(gpui::OperatingSystem::Mac)
                     != "cmd-n"
             }));
+        });
+    }
+
+    /// A command Tessera does not perform takes no keystroke from one it does: Ctrl+S given to
+    /// Open Folder as Workspace (41022, missing) leaves ⌘S with Save.
+    #[gpui::test]
+    fn a_missing_command_takes_no_keystroke(cx: &mut TestAppContext) {
+        crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            let file = ShortcutsFile::parse(
+                b"<NotepadPlus><InternalCommands>\
+                  <Shortcut id=\"41022\" Ctrl=\"yes\" Alt=\"no\" Shift=\"no\" Key=\"83\" />\
+                  </InternalCommands></NotepadPlus>",
+            )
+            .expect("parses");
+            cx.set_global(UserShortcuts(file));
+            let save: Vec<_> = defaults(cx)
+                .iter()
+                .filter(|binding| {
+                    binding
+                        .action()
+                        .as_any()
+                        .downcast_ref::<NppCommand>()
+                        .is_some_and(|command| command.id.name == "IDM_FILE_SAVE")
+                })
+                .map(|binding| {
+                    binding.keystrokes()[0]
+                        .inner()
+                        .unparse(gpui::OperatingSystem::Mac)
+                })
+                .collect();
+            assert_eq!(save, ["cmd-s"]);
         });
     }
 
