@@ -325,11 +325,10 @@ async fn a_click_closes_the_tip(cx: &mut TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     cx.simulate_click(past_the_end, gpui::Modifiers::none());
     cx.run_until_parked();
-    let caret = editor.read_with(cx, |editor, cx| caret(editor, cx));
-    assert_eq!(caret, text.len(), "the click moved the caret along the row");
-    assert_eq!(
-        cx.update(|_, cx| state(editor.entity_id(), cx).borrow().shown.is_some()),
-        false,
+    let at = editor.read_with(cx, caret);
+    assert_eq!(at, text.len(), "the click moved the caret along the row");
+    assert!(
+        cx.update(|_, cx| state(editor.entity_id(), cx).borrow().shown.is_none()),
         "the click closed the tip"
     );
 }
