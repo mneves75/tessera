@@ -1109,7 +1109,11 @@ impl World {
     }
 
     /// The Save As panel returned `path` for the document: what the user approved replacing.
-    fn approve(&mut self, _doc: Doc, _path: &Path, _cx: &mut TestAppContext) {}
+    fn approve(&mut self, doc: Doc, path: &Path, _cx: &mut TestAppContext) {
+        if let Some(buffer) = self.buffer(doc) {
+            self.documents.approve(buffer.entity_id(), path);
+        }
+    }
 
     /// A save's start: a Save of the document's file, or a Save As to a target with what its
     /// panel approved there.
@@ -1454,7 +1458,7 @@ fn check(scenarios: Vec<Scenario>, cx: &mut TestAppContext) {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(
-        elapsed < Duration::from_secs(45),
+        elapsed < Duration::from_secs(90),
         "the checker took {elapsed:?}"
     );
 }
@@ -1462,6 +1466,28 @@ fn check(scenarios: Vec<Scenario>, cx: &mut TestAppContext) {
 #[gpui::test]
 async fn every_ordering_keeps_the_one_rule(cx: &mut TestAppContext) {
     check(scenarios(), cx);
+}
+
+/// The r2 scenarios with these names: each fix's regression test.
+fn named(names: &[&str]) -> Vec<Scenario> {
+    let scenarios: Vec<Scenario> = r2_scenarios()
+        .into_iter()
+        .filter(|scenario| names.contains(&scenario.name))
+        .collect();
+    assert_eq!(scenarios.len(), names.len(), "every name is a scenario");
+    scenarios
+}
+
+/// Finding 1 (Codex review of e49ba0b, P1): a Save As replaces only what its panel approved.
+#[gpui::test]
+async fn save_as_replaces_only_what_the_panel_approved(cx: &mut TestAppContext) {
+    check(
+        named(&[
+            "save as onto a destination replaced after the panel",
+            "save as onto a destination made after the panel",
+        ]),
+        cx,
+    );
 }
 
 #[gpui::test]

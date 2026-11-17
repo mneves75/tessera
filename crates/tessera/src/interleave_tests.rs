@@ -730,6 +730,8 @@ impl Run {
                 let slot: Arc<Mutex<Option<Task<anyhow::Result<()>>>>> = Arc::default();
                 let started = slot.clone();
                 let target = path.clone();
+                // The panel returned the path: what is there now is approved.
+                self.documents.approve(buffer.entity_id(), &path);
                 cx.update(|cx| {
                     cx.spawn(async move |cx| {
                         let (worktree, relative) = project
@@ -1164,6 +1166,10 @@ async fn save_as_path(
     path: &Path,
     cx: &mut TestAppContext,
 ) -> Task<anyhow::Result<()>> {
+    // The panel returned the path: what is there now is approved.
+    if let Some(documents) = cx.update(|cx| crate::documents::global(cx)) {
+        documents.approve(buffer.entity_id(), path);
+    }
     let (worktree, relative) = project
         .update(cx, |project, cx| {
             project.find_or_create_worktree(path, true, cx)

@@ -892,6 +892,13 @@ async fn hooked_save_matches_write_file(cx: &mut TestAppContext) {
                 let path = util::rel_path::RelPath::from_unix_str(target)
                     .expect("relative")
                     .into();
+                // The panel returned the path: what is there now is approved.
+                if let Some(documents) = cx.update(|cx| crate::documents::global(cx)) {
+                    documents.approve(
+                        buffer.entity_id(),
+                        &root.join(name).parent().expect("a folder").join(target),
+                    );
+                }
                 project
                     .update(cx, |project, cx| {
                         project.save_buffer_as(

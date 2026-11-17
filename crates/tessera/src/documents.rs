@@ -406,6 +406,9 @@ pub enum Refusal {
     /// decoded to one text, or a rename onto another file), so a Save could overwrite a file it
     /// never read (ADR 0018, the one rule).
     Unbound(PathBuf),
+    /// A Save As whose destination is not what its panel returned: another file, or one where
+    /// there was none, or no panel at all, so it could replace a file nobody chose to replace.
+    Unapproved(PathBuf),
     /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
     #[cfg_attr(
         not(test),
@@ -502,6 +505,11 @@ impl std::fmt::Display for Refusal {
                 "Tessera cannot tell whether “{}” is still the file it read, so saving could overwrite another file. It was not saved; Save As still works",
                 path.display()
             ),
+            Refusal::Unapproved(path) => write!(
+                f,
+                "“{}” changed after it was chosen in the Save As panel, so saving could replace a file nobody chose to replace. It was not saved; Save As again",
+                path.display()
+            ),
             Refusal::Stale(path) => write!(
                 f,
                 "“{}” changed while it was searched. Nothing was replaced",
@@ -529,6 +537,9 @@ struct State {
     reloads: Vec<Reload>,
     /// What each path named when Tessera last read or wrote it (`fs::Bindings`, hardening K1).
     bound: HashMap<PathBuf, FileBinding>,
+    /// The destination each buffer's Save As panel returned, as it was the moment the panel
+    /// returned: the file the user chose to replace, or none ([`Documents::approve`]).
+    approved: HashMap<EntityId, Result<FileBinding, SaveError>>,
 }
 
 impl State {
@@ -839,6 +850,15 @@ impl Documents {
         }
     }
 
+    /// The Save As panel returned `path` for `buffer`: what is there now is what the user
+    /// approved replacing, or approved writing where nothing is. Taken in the panel's own turn,
+    /// before Zed looks the path up in a worktree, so nothing put there meanwhile is approved;
+    /// [`Documents::begin_save`] refuses a Save As whose destination is no longer this.
+    pub(crate) fn approve(&self, buffer: EntityId, path: &Path) {
+        let destination = FileBinding::destination(path);
+        self.lock().approved.insert(buffer, destination);
+    }
+
     /// The binding a write that is no document's save is checked against (`fs::Bindings`).
     pub(crate) fn binding(&self, path: &Path) -> Option<FileBinding> {
         self.lock().bound.get(path).cloned()
@@ -898,7 +918,23 @@ impl Documents {
         // and took, or last wrote; one whose base is unknown (a conflicted read, a rename onto
         // another file) is refused. A Save As writes where the panel's destination was.
         let base = if save_as {
-            FileBinding::destination(path)
+            // The destination as the panel returned it, which it must still be: the user approved
+            // replacing that file, or writing where there was none (Codex review of e49ba0b, P1).
+            let approved = state
+                .approved
+                .get(&id)
+                .ok_or_else(|| refused(Refusal::Unapproved))?;
+            let now = FileBinding::destination(path);
+            let unchanged = match (approved, &now) {
+                (Ok(approved), Ok(now)) => same_entry(approved, now),
+                // A folder not made yet (Zed creates it, `fs.rs:1027`): still not made.
+                (Err(_), Err(_)) => true,
+                _ => false,
+            };
+            if !unchanged {
+                return Err(refused(Refusal::Unapproved));
+            }
+            approved.clone()
         } else if document.path.as_deref() == Some(path) {
             let bound = document.binding.as_ref();
             Ok(bound
@@ -913,6 +949,9 @@ impl Documents {
         };
         let from = document.path.clone();
         let save = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
+        if save_as {
+            state.approved.remove(&id);
+        }
         if let Ok(base) = &base
             && let Some(document) = state.documents.get_mut(&id)
         {
@@ -1875,6 +1914,29 @@ fn same_node(a: &FileBinding, b: &FileBinding) -> bool {
     )
 }
 
+/// Whether two bindings are one directory entry: the same folder, and the same final name and file
+/// in it, or no file in it. Permissions are not identity.
+fn same_entry(a: &FileBinding, b: &FileBinding) -> bool {
+    match (a, b) {
+        (
+            FileBinding::File {
+                folder: a_folder,
+                file: a_file,
+                name: a_name,
+                ..
+            },
+            FileBinding::File {
+                folder: b_folder,
+                file: b_file,
+                name: b_name,
+                ..
+            },
+        ) => a_folder == b_folder && a_file == b_file && a_name == b_name,
+        (FileBinding::Absent { folder: a, .. }, FileBinding::Absent { folder: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
 /// Whether `read` was taken after the document's binding, which it may then replace.
 fn newer(binding: Option<&Bound>, read: &Bound) -> bool {
     binding.is_none_or(|bound| bound.stamp < read.stamp)
@@ -2306,10 +2368,16 @@ pub fn register(workspace: &mut Workspace) {
                 return;
             };
             let path = chosen.await.ok().and_then(Result::ok).flatten();
+            let documents = cx.update(|_, cx| global(cx)).ok().flatten();
+            // What the user approved, in this turn: Zed's worktree lookup awaits before the save
+            // starts, and a file put there meanwhile is not approved (`Documents::approve`).
+            if let (Some(buffer), Some(chosen), Some(documents)) = (&buffer, &path, &documents) {
+                documents.approve(buffer.entity_id(), chosen);
+            }
             // Nothing is claimed: the save itself repeats this check when it starts
             // (`Documents::begin_save`), so a Save As Zed never writes leaves no state.
             if let (Some(buffer), Some(chosen)) = (&buffer, &path)
-                && let Some(documents) = cx.update(|_, cx| global(cx)).ok().flatten()
+                && let Some(documents) = documents
                 && let Some(other) = documents.open_elsewhere(buffer.entity_id(), chosen)
             {
                 // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
