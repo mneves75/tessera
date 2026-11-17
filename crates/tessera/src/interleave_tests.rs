@@ -2785,3 +2785,39 @@ async fn two_loads_keep_their_own_reads(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&q).expect("read"), b"i\n");
     assert_eq!(documents.waiting_claims(), 0, "both loads' claims went");
 }
+
+/// One file open in two windows, changed by another program to another encoding: each window's
+/// reload is adopted by its own document, so both show the new format and no reload is left.
+#[gpui::test]
+async fn one_file_in_two_windows_reloads_into_both(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"twin\n").expect("seed");
+    let (one, two) = two_windows(vec![p.clone()], vec![p.clone()], cx).await;
+    let documents = registry(cx);
+    let (a, b) = (buffer_in(&one, &p, cx), buffer_in(&two, &p, cx));
+    assert_ne!(a.entity_id(), b.entity_id(), "two documents");
+    cx.run_until_parked();
+
+    replace(&p, &utf16_twin());
+    let reloads: Vec<_> = [(&one, &a), (&two, &b)]
+        .into_iter()
+        .map(|(win, buffer)| {
+            project_of(win, cx).update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+            })
+        })
+        .collect();
+    for reload in reloads {
+        reload.await.expect("reloads");
+    }
+    run_until(cx, |_| documents.pending_reloads() == 0);
+    for buffer in [&a, &b] {
+        let format = documents.format(buffer.entity_id()).expect("a document");
+        assert_eq!(encoding_name(&format), "UTF-16 LE BOM");
+    }
+}

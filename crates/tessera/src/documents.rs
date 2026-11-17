@@ -58,6 +58,7 @@ fn load_options(encoding: Encoding) -> LoadOptions {
 }
 
 /// What a read door decoded for a path, until a buffer with that text adopts it.
+#[derive(Clone)]
 struct Read {
     path: PathBuf,
     text: TextId,
@@ -659,11 +660,22 @@ impl Documents {
             return (bytes, Some(binding));
         };
         let (decoded, read) = self.decode(path, &bytes, read, options, kept);
-        self.lock().reloads.push(Reload {
-            buffer,
-            read,
-            binding,
-        });
+        // `load_bytes` names only the path, so every document on it gets the read: one file open
+        // in two windows reloads into each, and each adopts the read with its own text.
+        let mut state = self.lock();
+        let holders: Vec<EntityId> = state
+            .documents
+            .iter()
+            .filter(|&(&id, document)| id == buffer || document.path.as_deref() == Some(path))
+            .map(|(&id, _)| id)
+            .collect();
+        for holder in holders {
+            state.reloads.push(Reload {
+                buffer: holder,
+                read: read.clone(),
+                binding: binding.clone(),
+            });
+        }
         (decoded, None)
     }
 
@@ -893,42 +905,35 @@ impl Documents {
             return;
         };
         let snapshot = buffer.read(cx).text_snapshot();
+        let text = TextId::of_chunks(snapshot.as_rope().chunks());
         let id = buffer.entity_id();
         let mut state = self.lock();
-        // A reload of this buffer first: its newest read is the one Zed applied, and any older one
-        // was superseded, so every reload of the buffer ends here.
-        let reload = state
-            .reloads
-            .iter()
-            .rposition(|reload| reload.buffer == id && reload.read.path == path);
-        let read = match reload {
-            Some(at) => {
-                let reload = state.reloads.remove(at);
-                state.reloads.retain(|reload| reload.buffer != id);
-                (reload.read, Some(reload.binding))
-            }
+        let read = if state.reloads.iter().any(|reload| reload.buffer == id) {
+            // A reload Zed took: the newest read of this buffer with its text is the one applied,
+            // and every reload of the buffer ends here. Only then does its binding take effect;
+            // with no read of that text, K1 keeps the old one and a save is refused.
+            let at = state.reloads.iter().rposition(|reload| {
+                reload.buffer == id && reload.read.path == path && reload.read.text == text
+            });
+            let taken = at.map(|at| state.reloads.remove(at));
+            state.reloads.retain(|reload| reload.buffer != id);
+            let Some(taken) = taken else {
+                return;
+            };
+            state.bound.insert(path.clone(), taken.binding);
+            taken.read
+        } else {
             // An open: the newest read of the path with the buffer's text is the one it was
             // built from, even while another load of the path waits with a different file's.
-            None => {
-                let text = TextId::of_chunks(snapshot.as_rope().chunks());
-                let Some(at) = state
-                    .reads
-                    .iter()
-                    .rposition(|read| read.path == path && read.text == text)
-                else {
-                    return;
-                };
-                (state.reads.remove(at).expect("position is in range"), None)
-            }
+            let Some(at) = state
+                .reads
+                .iter()
+                .rposition(|read| read.path == path && read.text == text)
+            else {
+                return;
+            };
+            state.reads.remove(at).expect("position is in range")
         };
-        let (read, binding) = read;
-        // Only a reload Zed took reaches here with one: the buffer now shows that file.
-        if let Some(binding) = binding {
-            state.bound.insert(path.clone(), binding);
-        }
-        if read.text != TextId::of_chunks(snapshot.as_rope().chunks()) {
-            return;
-        }
         // Its own save read back changes nothing: the document keeps its exceptions, conversions
         // and undo-reachable formats (ENC-EX-8).
         if read.own
