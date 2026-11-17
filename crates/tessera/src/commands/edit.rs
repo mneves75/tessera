@@ -3620,8 +3620,8 @@ pub(super) mod tests {
         // direction (99-117, 312-315).
         (
             "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
-            "x\n«b\naˇ»a\nz",
-            "x\n«aa\nb\nˇ»z",
+            "x\n«b\naˇ»b\nz",
+            "x\n«ab\nb\nˇ»z",
         ),
         // A selection ending at a line start does not take that line (106-109).
         (
