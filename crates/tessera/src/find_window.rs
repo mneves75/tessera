@@ -18,7 +18,9 @@ use gpui::{
 use npp_core::search::dialog::{Check, Control, Dialog, History};
 use npp_core::search::status::{self, Kind, Line};
 use npp_core::search::{Direction, Mode};
-use ui::{Button, Checkbox, Color, Label, LabelSize, ToggleState, h_flex, prelude::*, v_flex};
+use ui::{
+    Button, Checkbox, Color, Label, LabelSize, ToggleState, Tooltip, h_flex, prelude::*, v_flex,
+};
 use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 use zed_actions::buffer_search::Deploy;
@@ -645,7 +647,21 @@ impl Render for FindWindow {
                 Kind::Message => Color::Accent,
                 Kind::Reached => Color::Success,
             };
-            this.child(Label::new(format!(" {}", line.text)).color(color))
+            // The reason is the line's tooltip (`setStatusbarMessage`, `:4433-4440`).
+            let status = div()
+                .id("find-status")
+                .debug_selector(|| "find-status".to_owned())
+                .child(Label::new(format!(" {}", line.text)).color(color));
+            this.child(match line.reason {
+                Some(reason) => status.tooltip(Tooltip::element(move |_, _| {
+                    div()
+                        .debug_selector(|| "find-status-reason".to_owned())
+                        .max_w(px(420.))
+                        .child(Label::new(reason.clone()))
+                        .into_any_element()
+                })),
+                None => status,
+            })
         })
     }
 }
@@ -983,6 +999,53 @@ mod tests {
                 Kind::NotFound
             ))
         );
+    }
+
+    /// The status line's reason is its tooltip (`setStatusbarMessage`, `:4433-4440`): the
+    /// not-found guidance outside the most lax options, Boost's message for an invalid regex;
+    /// a line without one has none.
+    #[gpui::test]
+    async fn status_reason_is_the_tooltip(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::MatchCase, true));
+        select(window, &editor, 4..4, cx);
+        type_query("zz", cx);
+        in_find_window(super::FindNext, cx);
+        assert!(hover_status(cx), "the not-found reason");
+
+        state.update(cx, |state, _| state.dialog.toggle(Check::MatchCase, false));
+        select(window, &editor, 5..5, cx);
+        type_query("x", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(status(cx).map(|(_, kind)| kind), Some(Kind::Reached));
+        assert!(!hover_status(cx), "a wrap has no reason");
+    }
+
+    /// Hovers the status line until a tooltip would show; whether the reason's is painted.
+    fn hover_status(cx: &mut TestAppContext) -> bool {
+        let mut visual = gpui::VisualTestContext::from_window(find_window(cx).into(), cx);
+        visual.run_until_parked();
+        let bounds = visual.debug_bounds("find-status").expect("the status line");
+        visual.simulate_mouse_move(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            None,
+            Default::default(),
+        );
+        visual.simulate_mouse_move(bounds.center(), None, Default::default());
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        visual.run_until_parked();
+        let shown = visual.debug_bounds("find-status-reason").is_some();
+        visual.simulate_mouse_move(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            None,
+            Default::default(),
+        );
+        visual.run_until_parked();
+        shown
     }
 
     /// The dialog's own Find Previous, Find Next and Shift+Return switch `_options`' direction

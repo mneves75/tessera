@@ -314,7 +314,9 @@ SRCH-MARK-2:
 ## SRCH-STAT-1 — Status line
 
 The dialog has its own status line. `setStatusbarMessage` (`:4433–4484`) shows text only while the
-dialog is visible, and indents it by one space unless it already starts with one.
+dialog is visible, and indents it by one space unless it already starts with one. Its third
+argument, the reason, becomes the line's tooltip (`_statusbarTooltipMsg`, `:4435-4441`); Tessera
+shows it on hover over the line. App test: `find_window::tests::status_reason_is_the_tooltip`.
 
 | Status | Colour (stylers default, `stylers.model.xml:2004–2006`) | Side effect |
 |---|---|---|
