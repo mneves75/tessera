@@ -168,6 +168,33 @@ the base a later conversion marker sits on (ENC-EX-8). Tests:
 
 Fixtures compare **bytes on disk** with the reference build for every UniMode and code page.
 
+## Read-only (ENC-RO-1)
+
+A document is read-only in Notepad++ when the user set it (Edit › Read-Only,
+`IDM_EDIT_TOGGLEREADONLY`, `NppCommands.cpp:2282-2287`) or its file carries the read-only
+attribute (`Buffer.h:238`), which Notepad++ reads on open and again whenever it checks the file
+(`Buffer.cpp:519`, `530-536`). Setting it read-only keeps the unsaved edits and their undo; it only
+refuses edits, EOL conversion included (`NppCommands.cpp:2984`). In Tessera Edit › Read-Only is
+Zed's (`Capability::Read`, which leaves the buffer dirty), and a file Tessera may not write opens
+the same way (`buffer_store.rs:702-707`); the status bar shows `Read-Only` (MAC-CHROME-3).
+
+- **Save** of a read-only document with unsaved edits writes nothing and says, under the title
+  "Save failed - File is Read-Only", the file's path, then "The file is read-only and cannot be
+  saved." and "Please remove read-only then save your file." (`fileSave`, `NppIO.cpp:1775-1787`;
+  `english.xml:1639-1641`). A clean one is not saved and nothing is said (`1775`). A file made
+  unwritable after it opened is refused by the writer with the same words.
+- **Save All** saves every other document and names each read-only one in its "Failed to save"
+  prompt, as `fileSaveAll` runs `fileSave` on every tab (`NppIO.cpp:1958-1990`).
+- **Close, window close and quit** ask about a read-only document's unsaved edits as about any
+  other (`fileClose`, `NppIO.cpp:1155-1172`; `fileCloseAll`, `1228-1266`, from `WM_CLOSE`,
+  `NppBigSwitch.cpp:2965`), and Cancel keeps it. Choosing Save there is ENC-EX-9.
+- Save As writes a read-only document to the chosen file (`fileSaveAs` does not check read-only).
+
+Tests: `toggle_blocks_edits_and_restores`, `unwritable_file_opens_read_only`,
+`save_on_a_read_only_edit_says_why`, `save_all_saves_past_a_read_only_edit`,
+`save_refuses_a_file_made_unwritable`, `quit_asks_about_a_read_only_edit`,
+`window_close_asks_about_a_read_only_edit`, `closing_a_read_only_tab_asks`.
+
 ## Code page tables (ENC-CP-1)
 
 `WcharMbcsConvertor` (upstream `MISC/Common/Common.cpp:396–600`) calls `MultiByteToWideChar` and
@@ -384,6 +411,12 @@ and the unlock enumerates the editors again however the command ends, so a split
   clean against other bytes. Tests: `reloading_own_save_keeps_the_document`,
   `explicit_reload_takes_the_format_from_disk`,
   `unfinished_watcher_reload_never_keeps_a_later_conversion`, `abandoned_reload_keeps_the_document`.
+- ENC-EX-9 — Save chosen when a close or a quit asks about a read-only document opens the Save
+  As panel. Notepad++ refuses it with ENC-RO-1's message and keeps the tab, or stops the quit
+  (`NppIO.cpp:1163-1164`, `1260-1261`). Zed offers Save As for an item it cannot save
+  (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), and matching
+  Notepad++ would need a vendored `workspace` or `editor`. Cancelling the panel keeps the
+  document and stops the close or the quit, so nothing is lost (ENC-RO-1's close and quit tests).
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces
