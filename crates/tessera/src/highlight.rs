@@ -864,11 +864,17 @@ mod tests {
         let edit = std::time::Instant::now();
         lexed.edit(10..10, b"x").expect("edit");
         lexed.runs(0..90 * line.len()).expect("runs");
+        let top_edit = edit.elapsed();
+        // A second pane at the end: the edit above it restyles down to it.
+        let far = std::time::Instant::now();
+        let end = end + 1;
+        lexed.runs(end - 90 * line.len()..end).expect("runs");
         eprintln!(
             "1,000,000 lines ({} MB): mirror built {built:?}, lexed to the end and painted 90 rows \
-             {lexed_all:?}; an edit at the top and its first screen {:?}",
+             {lexed_all:?}; an edit at the top and its first screen {top_edit:?}; then the pane \
+             at the end {:?}",
             text.len() / 1_000_000,
-            edit.elapsed()
+            far.elapsed()
         );
     }
 

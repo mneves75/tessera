@@ -191,9 +191,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   height is not known, it paints 100 rows.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`): a first paint at the end of
   a 1,000,000-line, 52 MB C++ file styles all of it, 1.07 s on the main thread, as Scintilla
-  styles it on its UI thread; an edit at the top and its first screen take 2.6 ms. Panes share
-  the buffer's document, so with a second pane scrolled far below, each edit above it styles
-  everything down to that pane again (an edit moves the styled mark back to itself).
+  styles it on its UI thread (1.09 and 1.21 s in two later runs); an edit at the top and its
+  first screen take 2.6-2.9 ms. Panes share the buffer's document, so with a second pane
+  scrolled far below, each edit above it styles everything down to that pane again (an edit
+  moves the styled mark back to itself): 1.04 and 1.12 s on the same file. Both far cases are
+  over the 100 ms the review set; `docs/specs/m4-languages/issues/01-bounded-lexing.md` takes
+  them off the main thread or bounds them.
 - STYLE-PAINT-5. Zed's grammars add no colour: every theme Zed registers gets an empty syntax
   table at start-up (ADR 0017), so a built-in grammar keeps brackets, indentation and outline
   only. Which styles a view paints follows the system appearance (STYLE-APPEAR-1), read when Zed
