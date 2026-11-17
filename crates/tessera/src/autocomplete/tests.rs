@@ -93,6 +93,16 @@ fn every_shipped_file_is_a_languages(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn api_xml_completes_function(cx: &mut TestAppContext) {
     let (_folder, window, workspace, editor) = editing("x.c", "int x = fop", cx).await;
+    // A typing list open first: the command still asks for the keyword list.
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.show_completions(&editor::actions::ShowCompletions, window, cx)
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    assert!(!listed(&editor, cx).is_empty(), "a typing list");
     menu(command("IDM_EDIT_AUTOCOMPLETE"), window, &workspace, cx);
     let words = listed(&editor, cx);
     let api = cx.update(|cx| api_for(LangType::C, "", cx)).expect("c.xml");
@@ -155,6 +165,20 @@ async fn function_parameters_hint_and_overloads(cx: &mut TestAppContext) {
             0
         ))
     );
+    // The block is painted: a quad in the tip's background appears.
+    let tip_quads = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |_, window, cx| {
+                let background = cx.theme().colors().elevated_surface_background;
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| quad.background == background.into())
+                    .count()
+            })
+            .expect("window")
+    };
+    let with_tip = tip_quads(cx);
     let overload = |cx: &mut TestAppContext| tip(&editor, cx).map(|(_, overload)| overload);
     menu(command("IDM_EDIT_FUNCCALLTIP_NEXT"), window, &workspace, cx);
     assert_eq!(overload(cx), Some(1));
@@ -167,6 +191,13 @@ async fn function_parameters_hint_and_overloads(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(overload(cx), Some(1));
+    window
+        .update(cx, |_, _, cx| {
+            editor.update(cx, |editor, cx| close(editor, cx));
+        })
+        .expect("window");
+    cx.run_until_parked();
+    assert!(with_tip > tip_quads(cx), "the tip was painted, and is gone");
 
     // A Plain Text file has no file, so no tip.
     let (_folder, window, workspace, editor) = editing("x.txt", "convert(x, ", cx).await;
@@ -189,9 +220,21 @@ async fn typing_shows_tips_and_lists(cx: &mut TestAppContext) {
         ])
     });
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.simulate_input("fop");
+    // One key at a time, each list shown before the next key: the list follows the word.
+    cx.simulate_input("f");
     cx.run_until_parked();
     let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert!(
+        listed.contains(&"for".to_owned()),
+        "f lists for: {listed:?}"
+    );
+    cx.simulate_input("op");
+    cx.run_until_parked();
+    let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert!(
+        !listed.contains(&"for".to_owned()),
+        "fop does not: {listed:?}"
+    );
     assert!(
         listed.contains(&"fopen".to_owned()),
         "a keyword: {listed:?}"

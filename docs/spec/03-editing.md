@@ -431,6 +431,7 @@ and `sql.xml`.
     keyword list starts at the first keyword the word starts, which Scintilla selects
     (`AutoComplete.cxx:189-245`); with none, there is no list (`autoHide`). The rows above it
     are not listed. Zed's fuzzy filter is off (it would re-sort by score): each character typed
-    builds the list again, from the typing defaults, also after Function Completion. The list
+    builds the list again (the list is never reused, `is_incomplete`), from the typing
+    defaults, also after Function Completion. The list
     has no function and keyword icons. Clicking the tip's arrows does not cycle it
     (`SCN_CALLTIPCLICK`); the commands do.

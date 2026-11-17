@@ -204,10 +204,11 @@ fn buffer_api(buffer: EntityId, cx: &mut App) -> (Option<LangType>, Option<Arc<A
     (Some(lang), api_for(lang, &udl, cx))
 }
 
-/// A visible call tip: the block showing it and `_startPos`, the byte where it opened.
+/// A visible call tip: the block showing it and `_startPos`, where it opened, as an anchor so
+/// an edit before it (from another pane on the buffer too) moves it along.
 struct Shown {
     block: CustomBlockId,
-    start: usize,
+    start: text::Anchor,
 }
 
 /// One editor's `AutoCompletion` and `FunctionCallTip` state.
@@ -368,6 +369,7 @@ fn caret_moved(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let at = caret(editor, cx);
     let snapshot = buffer.read(cx).snapshot();
+    let start = start.to_offset(&snapshot);
     let row = |offset: usize| snapshot.offset_to_point(offset.min(snapshot.len())).row;
     if at < start || row(at) != row(start) {
         close(editor, cx);
@@ -420,15 +422,21 @@ fn show(editor: &mut Editor, at: usize, cx: &mut Context<Editor>) {
     let Some(shown) = state.borrow_mut().loaded.as_mut().and_then(CallTip::show) else {
         return;
     };
+    let Some(buffer) = singleton(editor, cx) else {
+        return;
+    };
+    let buffer = buffer.read(cx).snapshot();
     let old = state.borrow_mut().shown.take();
-    let start = old.as_ref().map_or(at, |old| old.start);
+    let start = old
+        .as_ref()
+        .map_or_else(|| buffer.anchor_before(at), |old| old.start);
     if let Some(old) = old {
         editor.remove_blocks([old.block].into_iter().collect(), None, cx);
     }
     let (text, highlight) = display_text(&shown);
     let rows = u32::try_from(text.lines().count().max(1)).unwrap_or(u32::MAX);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let anchor = snapshot.anchor_before(MultiBufferOffset(start));
+    let anchor = snapshot.anchor_before(MultiBufferOffset(start.to_offset(&buffer)));
     let block = editor.insert_blocks(
         [BlockProperties {
             placement: BlockPlacement::Below(anchor),
@@ -536,9 +544,9 @@ pub(crate) fn function_parameters_hint(editor: &mut Editor, cx: &mut Context<Edi
 /// (`FunctionCallTip.cpp:108-125`).
 pub(crate) fn other_overload(editor: &mut Editor, next: bool, cx: &mut Context<Editor>) {
     let state = state(cx.entity_id(), cx);
-    let Some(start) = state.borrow().shown.as_ref().map(|shown| shown.start) else {
+    if state.borrow().shown.is_none() {
         return;
-    };
+    }
     if let Some(loaded) = state.borrow_mut().loaded.as_mut() {
         if next {
             loaded.next_overload();
@@ -546,7 +554,9 @@ pub(crate) fn other_overload(editor: &mut Editor, next: bool, cx: &mut Context<E
             loaded.prev_overload();
         }
     }
-    show(editor, start, cx);
+    // The tip shows, so it stays where it opened.
+    let at = caret(editor, cx);
+    show(editor, at, cx);
 }
 
 /// The completion list of `AutoCompletion::showAutoComplete` (`AutoCompletion.cpp:308-457`).
@@ -620,7 +630,9 @@ impl CompletionProvider for Provider {
             Ok(vec![CompletionResponse {
                 completions,
                 display_options: CompletionDisplayOptions::default(),
-                is_incomplete: false,
+                // Never reused: an open, complete list is kept while the caret only moves by
+                // typing (`completions.rs:452-479`), and with Zed's filter off it would go stale.
+                is_incomplete: true,
             }])
         })
     }
