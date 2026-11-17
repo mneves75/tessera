@@ -508,7 +508,6 @@ fn ordering(
 
 /// Every scenario, every point, every action of the other program; no violation.
 #[test]
-#[ignore = "red until the door lands"]
 fn the_settings_door_holds_under_every_interleaving() {
     let started = Instant::now();
     let mut failures = Vec::new();
@@ -551,4 +550,95 @@ fn the_settings_door_holds_under_every_interleaving() {
     eprintln!("{}\n{elapsed:?}", counts.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+}
+
+/// The door's plain cases: a name that is not plain names is refused; a root with a link on its
+/// path is refused; a link, a hard link or a FIFO is never read; a listing names the links it
+/// skips; a seed keeps what is there; a write replaces a link's entry, never its target.
+#[test]
+fn the_door_refuses_links_and_names() {
+    let dir = tempfile::tempdir().expect("temp");
+    let base = dir.path().canonicalize().expect("real");
+    let root = Root::open(&base.join("a/settings")).expect("made one folder at a time");
+    for bad in ["", "/etc/passwd", "../x.xml", "themes/../x.xml", "./x.xml"] {
+        assert!(
+            matches!(
+                root.read(Path::new(bad), LIMIT),
+                Err(settings::Error::Name(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    std::os::unix::fs::symlink(base.join("a"), base.join("alias")).expect("alias");
+    assert!(matches!(
+        Root::open(&base.join("alias/settings")),
+        Err(settings::Error::Link(_))
+    ));
+    assert!(matches!(
+        Root::open(Path::new("relative")),
+        Err(settings::Error::Name(_))
+    ));
+
+    let outside = base.join("outside.xml");
+    std::fs::write(&outside, OUTSIDE).expect("outside");
+    let settings = base.join("a/settings");
+    std::os::unix::fs::symlink(&outside, settings.join("link.xml")).expect("link");
+    std::fs::hard_link(&outside, settings.join("hard.xml")).expect("hard link");
+    std::fs::write(settings.join("plain.xml"), b"plain").expect("plain");
+    for name in ["link.xml", "hard.xml"] {
+        assert!(matches!(
+            root.read(Path::new(name), LIMIT),
+            Err(settings::Error::Link(_))
+        ));
+    }
+    assert!(matches!(
+        root.read(Path::new("plain.xml"), 4),
+        Err(settings::Error::TooLarge { limit: 4, .. })
+    ));
+    assert!(
+        root.read(Path::new("missing.xml"), LIMIT)
+            .unwrap_err()
+            .is_not_found()
+    );
+    std::fs::create_dir(settings.join("sub")).expect("sub");
+    let listing = root.list(Path::new("")).err();
+    assert!(matches!(listing, Some(settings::Error::Name(_))));
+    std::fs::rename(settings.join("plain.xml"), settings.join("sub/plain.xml")).expect("move");
+    std::os::unix::fs::symlink(&outside, settings.join("sub/link.xml")).expect("link");
+    assert_eq!(
+        root.list(Path::new("sub")).expect("listed"),
+        settings::Listing {
+            files: vec!["plain.xml".into()],
+            links: vec!["link.xml".into()],
+        }
+    );
+
+    assert_eq!(
+        root.seed(Path::new("sub/plain.xml"), SEED).expect("seed"),
+        Seeded::Kept
+    );
+    assert_eq!(
+        std::fs::read(settings.join("sub/plain.xml")).expect("kept"),
+        b"plain"
+    );
+    assert!(matches!(
+        root.write(Path::new("sub/link.xml"), NEW),
+        Err(settings::Error::Link(_))
+    ));
+    assert_eq!(std::fs::read(&outside).expect("outside"), OUTSIDE);
+    root.write(Path::new("hard.xml"), NEW)
+        .expect("a hard link's entry is replaced");
+    assert_eq!(std::fs::read(&outside).expect("outside"), OUTSIDE);
+    assert_eq!(std::fs::read(settings.join("hard.xml")).expect("new"), NEW);
+    assert!(!root.create_dir(Path::new("sub")).expect("there"));
+    assert!(matches!(
+        root.create_dir(Path::new("link.xml")),
+        Err(settings::Error::Link(_))
+    ));
+    let leftovers: Vec<_> = std::fs::read_dir(&settings)
+        .expect("list")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }

@@ -228,6 +228,54 @@ whatever the path names at save time): Save stays bound to the file that was ope
   STYLE-THEME-3); document saves keep `destination`, which follows a link as Save does. Tests:
   `an_unfollowed_binding_never_writes_through_a_link`,
   `an_unfollowed_binding_takes_the_folders_spelling` (safe_save).
+- The settings door (M4, owner decision 2026-11-17: one settings door; links are refused).
+  Every read, write, seed, listing and folder creation in Tessera's settings folder goes through
+  `safe_save::settings::Root`, so M5's `shortcuts.xml` writer uses it too:
+  - `Root::open(path)` walks down from `/` one name at a time, each opened
+    `O_DIRECTORY | O_NOFOLLOW_ANY`, and makes a missing one with `mkdirat` in its parent's
+    descriptor. A link anywhere on the path is refused. The descriptor is kept for the app's
+    lifetime and every later operation is relative to it, so the folder is never resolved by
+    path again: a folder above it, or the folder itself, swapped for a link later changes
+    nothing the door does.
+  - Inside it, a path is plain names (no `..`, `.`, nothing absolute) opened `O_NOFOLLOW_ANY`.
+    A link anywhere on the way is refused (`Error::Link`).
+  - `read(rel, limit)` opens `O_RDONLY | O_NONBLOCK`, so a FIFO never waits for a writer. The
+    descriptor's `fstat` decides: anything but a regular file is refused, and so is one with more
+    than one name (a hard link may be a file outside). At most `limit + 1` bytes are read, and
+    more than `limit` is refused.
+  - `list(rel)` lists through `fdopendir` and judges each entry with `fstatat(AT_SYMLINK_NOFOLLOW)`.
+    It keeps regular files with one name and names the links it skipped, so the caller can report
+    them.
+  - `write(rel, bytes)` creates `.tessera-<uuid>.tmp` in the target's folder with
+    `O_CREAT | O_EXCL | O_NOFOLLOW_ANY`, writes and fsyncs it, then checks the name with
+    `fstatat(AT_SYMLINK_NOFOLLOW)`. A link, a folder or a FIFO there is refused, and a regular
+    file gives the new one its permission bits. Then `renameatx_np(..., 0)` replaces the entry,
+    never following it. The temporary name ends in `.tmp`, so a crash leftover is never listed as
+    a theme or a UDL, and it is removed on every failure.
+  - `seed(rel, bytes)` is the same with `RENAME_EXCL`: an entry that is there, or appears in
+    between, is kept (`Seeded::Kept`). A volume without the exclusive rename refuses the seed.
+  - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
+    missing. UDL seeding goes ahead only when it was.
+  - `holds(rel, source)` tells whether the entry, not followed, is the very file an import read.
+  - An import's source, outside the folder, is read by `settings::read_source`: an ordinary
+    bounded `O_NONBLOCK` read of a regular file. Only the destination goes through the door.
+  - Tests: the checker `the_settings_door_holds_under_every_interleaving` and
+    `the_door_refuses_links_and_names` (safe_save `settings_checker.rs`). Five scenarios (seed,
+    write, read, list then read, import) run in a fresh folder per ordering, before the root is
+    opened and before each of the door's steps (open, check, rename). In each ordering another
+    program swaps the root, its parent or the target's folder for a link to a mirror outside;
+    swaps the target for a link, a FIFO, a folder or a hard link to an outside file; or creates or
+    deletes the target. The oracle:
+    - the outside tree gains no entry and changes no byte;
+    - no read returns outside bytes or blocks;
+    - a seed keeps an entry put there before its rename;
+    - a reported write left a regular file with its bytes in the original folder.
+
+    216 orderings run, in about 4 s.
+  - Limits. A folder of the settings folder moved out of it by another program, after the door
+    opened it for one operation, still receives that operation's bytes: it is the original folder,
+    wherever it now is. Settings files hard-linked on purpose are refused on read, and a write
+    replaces the shared entry with a file of its own.
 - Limits. What remains for a local user who controls the folder and races the save:
   - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
     ExFAT, some network volumes), the name is checked once more through the folder's descriptor,
