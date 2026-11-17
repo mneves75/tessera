@@ -822,11 +822,11 @@ mod tests {
             ("IDM_EXECUTE_VALIDATE_SHORTCUTSXML", "M5 ticket 7 (trust)"),
             (
                 "IDM_MACRO_SAVECURRENTMACRO",
-                "M5 ticket 8: saving waits on shortcuts.xml writing (M4)",
+                "M5 ticket 8: saving waits on the settings folder's shortcuts.xml write (settings door, M4)",
             ),
             (
                 "IDM_MACRO_RUNMULTIMACRODLG",
-                "M5 ticket 8: needs its dialog and the saved macros (M4)",
+                "M5 ticket 8: needs its dialog and the saved macros read from the settings folder (settings door, M4)",
             ),
             ("IDM_EXECUTE", "M5 ticket 9 (Run dialog)"),
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),

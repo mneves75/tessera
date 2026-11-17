@@ -74,6 +74,13 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
    `defaults_match_parameters_cpp`, `recordable_ids_match_nppcommands`.
 4. **Format:** `crates/npp_core/src/formats/shortcuts.rs`. Tests: `shipped_file_round_trips_byte_exact`,
    `plugin_commands_survive` (a deviation: `Parameters.cpp:5070` drops them), `malformed_and_huge_are_refused`.
+   Results (2026-11-17, after the m4-formats merge): done, with `feeders_follow_parameters_cpp`;
+   M4's tree gained an additive `Flavor::Shortcuts` (`loadFileShortcut`/`saveFileShortcut` flags).
+   Writing appends the five sections at the end of the root, as `writeShortcuts` does. Nothing
+   reads or writes the file on disk yet: that waits on the settings door
+   (`safe_save::settings::Root`, feat/m4-languages), behind one function in `keymap.rs` that sets
+   `UserShortcuts`. Save Current Macro, Run Multiple Macros, the Run menu's saved commands,
+   Trust (`config.xml`'s HMAC) and the Mapper wait on it too.
 5. **Keys:** `crates/npp_core/src/keys.rs`. Tests: `ctrl_maps_to_cmd`, `reserved_chords_move_and_are_reported`,
    `conflicts_match_shortcut_mapper` (`N/WinControls/Grid/ShortcutMapper.h:103`).
 6. **Keymap, funnel, menu rebuild** (`keymap.rs`, `menus.rs`, `main.rs`; `Coverage` gains a reason). Tests:
@@ -82,6 +89,10 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
    Results (2026-11-16): Zed's keymap is cleared; base layer `keymap-base.json`, then the defaults,
    which include the Scintilla keys linked to a menu command that carry ⌘ (Undo, Redo, Select All).
    No `shortcuts.xml` layer until ticket 4. The four rows are performed; the app was not run live.
+   Results (2026-11-17, ticket 4): the file is applied to the menu keys before they are mapped, not
+   loaded as a third layer, so a moved key frees its default chord (rejected: a layer on top, which
+   leaves the old default bound). `npp_core::keys::bindings(layout, &Shortcuts)` replaced
+   `default_bindings`; the app reads the parsed file from `keymap::UserShortcuts`.
 7. **Trust.** Tests: `imported_file_blocked_until_validated`, `outside_edit_blocks`, `validate_unblocks`. 1 row.
 8. **Macros** (5 rows). Tests: `recording_matches_fixture`, `cut_copy_paste_record_as_sci`,
    `search_bar_typing_not_recorded`, `unmapped_step_refuses_macro`, `run_to_eof_stops_as_notepad`

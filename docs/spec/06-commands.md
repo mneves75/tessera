@@ -80,10 +80,12 @@ macros, Run commands and plugin commands, in that order (`Accelerator::updateSho
 are bound to each editor after `SCI_CLEARALLCMDKEYS`, last row first so the top of the list wins
 (`ScintillaAccelerator::updateKeys`, `shortcut.cpp:1122-1149`).
 
-Tessera's keymap (plan, Decisions › Keymap): Zed's defaults are cleared, then three layers are
-loaded: Tessera's base (pickers, the search bar, native text editing; no multi-key chords), the
-Notepad++ defaults through CMD-MAC-1, then the user's `shortcuts.xml` through CMD-MAC-1. The menus
-show the resulting keys.
+Tessera's keymap (plan, Decisions › Keymap): Zed's defaults are cleared, then two layers are
+loaded: Tessera's base (pickers, the search bar, native text editing; no multi-key chords), then
+Notepad++'s menu keys through CMD-MAC-1, with the user's `shortcuts.xml` applied to them before
+they are mapped (below), so a key the file moves leaves its default chord free. The menus show the
+resulting keys. Macro and Run command keys from the file are not bound yet: their commands have no
+menu items until the file is read from the settings folder.
 
 The menu-key layer is `npp_core::keys::bindings`: `winKeyDefs` in accelerator order through
 CMD-MAC-1 with the ⌥ rule of `OptionLayout::TypesCharacters`, the class every Apple Latin layout
@@ -123,7 +125,8 @@ no chord, ⌘C ⌘V ⌘X ⌘Z ⌘A ⌘S ⌘F ⌘W bound), `no_base_binding_shado
 **Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line
 start and so on, the Windows conventions. On macOS the same motions are ⌥← and ⌘←. Tessera keeps
 macOS-native navigation from its base layer; a `ScintillaKeys` entry the user's file changes is
-applied through CMD-MAC-1 (plan, open question 3; the owner decides after reading
+applied through CMD-MAC-1 only for a command linked to a menu command, as above (plan, open
+question 3; the owner decides after reading
 [collisions.md](../specs/m5-commands/collisions.md)).
 
 ## From a Windows key to a macOS chord (CMD-MAC-1)

@@ -460,8 +460,8 @@ Performed: 272 of 480 commands (77 by a Zed action, 195 by Tessera). The others 
 | Macro | Start Recording | `IDM_MACRO_STARTRECORDINGMACRO` | 42018 | Tessera |
 | Macro | Stop Recording | `IDM_MACRO_STOPRECORDINGMACRO` | 42019 | Tessera |
 | Macro | Playback | `IDM_MACRO_PLAYBACKRECORDEDMACRO` | 42021 | Tessera |
-| Macro | Save Current Recorded Macro... | `IDM_MACRO_SAVECURRENTMACRO` | 42025 | missing: M5 ticket 8: saving waits on shortcuts.xml writing (M4) |
-| Macro | Run a Macro Multiple Times... | `IDM_MACRO_RUNMULTIMACRODLG` | 42032 | missing: M5 ticket 8: needs its dialog and the saved macros (M4) |
+| Macro | Save Current Recorded Macro... | `IDM_MACRO_SAVECURRENTMACRO` | 42025 | missing: M5 ticket 8: saving waits on the settings folder's shortcuts.xml write (settings door, M4) |
+| Macro | Run a Macro Multiple Times... | `IDM_MACRO_RUNMULTIMACRODLG` | 42032 | missing: M5 ticket 8: needs its dialog and the saved macros read from the settings folder (settings door, M4) |
 | Run | Run... | `IDM_EXECUTE` | 49000 | missing: M5 ticket 9 (Run dialog) |
 | Run | Validate shortcuts.xml | `IDM_EXECUTE_VALIDATE_SHORTCUTSXML` | 49001 | missing: M5 ticket 7 (trust) |
 | Plugins | Open Plugins Folder... | `IDM_SETTING_OPENPLUGINSDIR` | 48014 | missing: M8 |
