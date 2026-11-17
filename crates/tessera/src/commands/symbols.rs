@@ -103,10 +103,12 @@ pub(crate) fn init(cx: &mut App) {
                 inlays: Vec::new(),
             },
         );
-        cx.subscribe(&buffer, |editor, _, _: &BufferEvent, cx| sync(editor, cx))
+        // After the buffer's own update is over: a multibuffer snapshot taken inside it, while
+        // M1 reinterprets the document, left the editor refusing input
+        // (`marks_follow_a_reinterpretation_and_leave_it_editable`).
+        cx.subscribe(&buffer, |_, _, _: &BufferEvent, cx| later(cx))
             .detach();
-        cx.observe(&buffer, |editor, _, cx| sync(editor, cx))
-            .detach();
+        cx.observe(&buffer, |_, _, cx| later(cx)).detach();
         cx.on_release(move |_, cx| {
             if cx.has_global::<EolMarks>() {
                 cx.global_mut::<EolMarks>().editors.remove(&id);
@@ -116,6 +118,14 @@ pub(crate) fn init(cx: &mut App) {
         sync(editor, cx);
     })
     .detach();
+}
+
+/// Brings the editor's marks up to date once the current update is over.
+fn later(cx: &mut Context<Editor>) {
+    let editor = cx.weak_entity();
+    cx.defer(move |cx| {
+        editor.update(cx, sync).ok();
+    });
 }
 
 /// Ids for the marks' inlays. Zed's REPL, the only other user of `ReplResult` ids, is not in
@@ -134,6 +144,9 @@ fn sync(editor: &mut Editor, cx: &mut Context<Editor>) {
     else {
         return;
     };
+    if old.is_empty() && !end_of_line_shown(cx) {
+        return;
+    }
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
         return;
     };
@@ -239,6 +252,46 @@ mod tests {
         perform("IDM_VIEW_EOL", window, cx);
         assert_eq!(shown(&first, cx), "ax\nbc\nd");
         assert_eq!(shown(&second, cx), "p\nq");
+    }
+
+    /// Encoding › Character sets on a file Rust text cannot hold reads it again and makes it
+    /// editable (ENC-EX-7): with the marks shown, they follow the reload and typing still edits.
+    #[gpui::test]
+    async fn marks_follow_a_reinterpretation_and_leave_it_editable(cx: &mut TestAppContext) {
+        let mut bytes = vec![b'a'; npp_core::codepage::BLOCK_SIZE];
+        bytes.extend_from_slice(b"\r\ncaf\xE9\n");
+        let (_folder, _path, window, buffer) =
+            crate::tests::one_document("late.txt", &bytes, cx).await;
+        let first = editor(window, cx);
+        perform("IDM_VIEW_EOL", window, cx);
+        let id = npp_core::menu::commands()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .find(|id| id.name == "IDM_FORMAT_WIN_1252")
+            .expect("in the menu");
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                })
+            })
+            .expect("window");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if buffer.read_with(cx, |b, _| b.text().ends_with("café\n"))
+                && !first.read_with(cx, |e, cx| e.read_only(cx))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(shown(&first, cx).ends_with("aCRLF\ncaféLF\n"));
+        window
+            .update(cx, |_, window, cx| {
+                first.update(cx, |editor, cx| editor.insert("x", window, cx))
+            })
+            .expect("window");
+        assert!(buffer.read_with(cx, |b, _| b.is_dirty()), "editable again");
     }
 
     /// Show All Characters sets every symbol to the opposite of its own check
