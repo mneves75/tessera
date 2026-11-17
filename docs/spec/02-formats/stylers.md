@@ -107,6 +107,61 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   Tessera's chrome follows the system appearance
   ([12-macos-integration.md](../12-macos-integration.md)).
 
+## Writing (M4)
+
+Notepad++ never serializes its model. It loads a styles file with pugixml 1.16
+(`NppXml.h:39–41`: escapes, end-of-line normalization, comments and the declaration kept,
+whitespace-only text dropped), and `writeStyles` (`Parameters.cpp:8847–8941`) patches that tree:
+each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by name goes through
+`writeStyle2Element` (`:8983–9044`), and the tree is saved with a four-space indent,
+`format_indent | format_save_file_text` (`NppXml.h:47–48`). `npp_core::formats` ports both.
+
+- STYLE-WRITE-1. `writeStyle2Element`: a colour whose high byte is not `0xFF` is written as six
+  upper-case digits; `colorStyle` is removed when 3 and written otherwise; `fontName` replaces
+  only a different existing value; `fontSize` is written unless −1 (0 as `""`); `fontStyle`
+  unless −1; the keywords replace the last child's value or become a text child.
+- STYLE-WRITE-2. pugixml's layout (`pugixml.cpp:4018–4451`, `:7906–7932`): the existing
+  declaration with no space before `?>`, or `<?xml version="1.0"?>` when the file has none,
+  names and `xmlns` declarations as written, one space between attributes, ` />` for an empty
+  element, `&`, `<` and `"` escaped in attributes (`>` and `'` not), `&`, `<`, `>` in text, a
+  control character as two decimal digits (`&#09;`, Notepad++'s change to pugixml), `--` in a
+  comment written `- -`. `format_save_file_text` on Windows makes every line end CR LF; Tessera
+  writes those Windows bytes.
+- Round trip. An unchanged shipped file is not reproduced byte for byte, by Notepad++ either:
+  `stylers.model.xml` differs only by the rules above (pinned by `stylers_model_round_trips`).
+  What holds for the model and the 22 themes is parse → write → parse gives an equal model, and
+  the written bytes are a fixed point of the writer (plan decision, 2026-11-16).
+- STYLE-WRITE-3 (Tessera deviation, data safety). Upstream finds a lexer and a style by name, so
+  two styles of one name in a lexer (Bespin's `raku` has two `DEFAULT`, styles 0 and 24) both
+  receive the first one's values and the second is lost on save. Tessera's model keeps lexers
+  in file order (lookups and LANG-EXT-2 use the sorted order) and matches the n-th lexer or
+  style of a name with the n-th element of that name; with unique names the two agree. Widget
+  styles keep upstream's lookup (the reader keeps only the first of a name).
+- STYLE-READ-4 (Tessera deviations, bounds). A file over 64 MiB, nesting deeper than 64 elements
+  (roxmltree's parser recurses), with more than 256 attributes on one element or a million in
+  all (roxmltree compares each attribute with the element's earlier ones; the shipped files have
+  at most 8 and 13,327), with more than 1,024 namespace declarations in all (roxmltree inserts
+  each into a sorted vector, `lib.rs:721-733`; the shipped files declare none), with more than a
+  million nodes (`FormatError::TooManyNodes`; each CDATA section counts, though roxmltree merges
+  them, `parse.rs:599-640`), not UTF-8, with a DTD or an
+  undeclared entity, or with more than one root element is a typed error where pugixml would
+  read it. A CDATA section is a child of its own, as in pugixml, so only text before it supplies keywords. These apply to `langs.xml` too.
+- STYLE-READ-5 (Tessera deviation, data safety). A character reference to a surrogate or past
+  U+10FFFF (`&#xD800;`, `&#1114112;`) is refused as `FormatError::InvalidCharacterReference` with
+  the byte offset of its `&`. pugixml encodes the raw value (`pugixml.cpp:2595-2602`,
+  `:1561-1602`), which no Rust string holds, and roxmltree would substitute U+FFFD
+  (`tokenizer.rs:988-995`), which a save would write back as a different character. A reference
+  to any other value is decoded as pugixml decodes it (`pugixml.cpp:2546-2602`), including the
+  control characters Notepad++'s writer emits as `&#01;` (`:4061-4068`), which XML 1.0 and
+  roxmltree refuse; U+FFFE and U+FFFF, which pugixml writes raw (`:1974`), are read too. roxmltree
+  parses a copy with those masked to the same length, and every value is read from the file
+  itself. A decoded U+0000 ends the value, as pugixml's C strings do. Applies to `langs.xml` too.
+- STYLE-READ-6 (Tessera deviation, parser choice). A name with a prefix no `xmlns:` declaration
+  binds (`<NotepadPlus p:a="1"/>`) is refused as `FormatError::UndeclaredPrefix("p")`: roxmltree
+  resolves every prefix (`parse.rs:1274-1284`), where pugixml stores names literally
+  (`pugixml.cpp:3373-3401`). Declared prefixes and `xmlns` attributes are kept as written. No
+  shipped file uses a prefix. Applies to `langs.xml` too.
+
 ## macOS adaptation
 
 - STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses
@@ -126,8 +181,11 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
 
 - Blank or malformed file: no styles; every view shows Scintilla's built-in default style, with
   one logged error, and the app still opens.
-- A colour that is not six hex digits: whatever `hexStrVal` yields, as upstream; the fixture pins
-  `""`, `"FFF"` and `"GGGGGG"`.
+- A colour that is not six hex digits: whatever `hexStrVal` yields, as upstream: `strtol` base 16
+  with a 32-bit `long`, −1 unless the whole text is consumed, `""` is 0. So `""` is black, `"FFF"`
+  is red 00, green 0F, blue FF, and `"GGGGGG"` is not set (`colour_text_follows_hex_str_val`).
+- A present but empty numeric attribute is 0, not the default (pugixml `as_int`): `styleID=""`
+  is style 0, `fontSize=""` is 0.
 - Huge: a style's keyword text of any length is passed through unchanged.
 
 ## Fixtures (M4a)

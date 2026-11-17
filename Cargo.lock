@@ -5868,6 +5868,7 @@ dependencies = [
  "icu_collator",
  "icu_locale_core",
  "md-5",
+ "roxmltree 0.21.1",
  "sha1",
  "sha2",
  "uchardet",

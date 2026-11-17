@@ -13,6 +13,8 @@ workspace = true
 icu_collator.workspace = true
 icu_locale_core.workspace = true
 md-5.workspace = true
+# Already in the lock through Zed; reads langs.xml, stylers.xml and themes (`formats`).
+roxmltree = "0.21.1"
 sha1.workspace = true
 sha2.workspace = true
 unicode-width.workspace = true
