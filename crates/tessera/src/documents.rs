@@ -3832,6 +3832,210 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\n");
     }
 
+    /// Opens `names` (each holding `a\n`), types `x` into each, and sets the first read-only with
+    /// Edit › Read-Only, leaving it the active tab.
+    async fn edited_then_read_only(
+        names: &[&str],
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Vec<PathBuf>,
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Buffer>,
+    ) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        let (window, workspace) = window_on(paths.clone(), cx).await;
+        for index in 0..names.len() {
+            let buffer = buffer_of(&editor_at(index, &workspace, cx), cx);
+            edit(&buffer, 0, "x", cx);
+        }
+        let index = tab_named(names[0], &workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(index, true, true, window, cx)
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let buffer = buffer_of(&active_editor(&workspace, cx), cx);
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "the edit is still unsaved"
+        );
+        (folder, paths, window, workspace, buffer)
+    }
+
+    /// Waits for a prompt, checks that its text contains `contains`, answers `button`, and returns
+    /// the text.
+    fn answer(cx: &mut TestAppContext, contains: &str, button: &str) -> String {
+        run_until(cx, |cx| cx.has_pending_prompt());
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        let text = format!("{message}\n{detail}");
+        assert!(text.contains(contains), "{text}");
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+        text
+    }
+
+    /// The edit is still there, unsaved, and the file still holds what it held.
+    fn kept(buffer: &Entity<Buffer>, path: &Path, cx: &mut TestAppContext) {
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "xa\n");
+        assert!(buffer.read_with(cx, |b, _| b.is_dirty()), "still unsaved");
+        assert_eq!(std::fs::read(path).expect("read"), b"a\n");
+    }
+
+    /// Save chosen at a close or a quit: Zed offers the Save As panel for an item it cannot save
+    /// (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), where Notepad++
+    /// refuses (`NppIO.cpp:1777-1787`). Cancelling the panel stops the close or the quit.
+    fn cancel_save_as(cx: &mut TestAppContext) {
+        run_until(cx, |cx| cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Quit asks about an edit made before Edit › Read-Only (`fileCloseAll`, `NppIO.cpp:1228-1266`).
+    /// Cancel keeps the text and the app. Save offers Save As ([`cancel_save_as`]); Notepad++
+    /// refuses it and the quit stops (`1260-1261`), as it does here when the panel is cancelled.
+    #[gpui::test]
+    async fn quit_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, _window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
+        answer(cx, "unsaved edits", "Cancel");
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the app stays");
+        kept(&buffer, &paths[0], cx);
+
+        cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
+        answer(cx, "unsaved edits", "Save");
+        cancel_save_as(cx);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the app stays");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// The window's close button asks the same way (`NppBigSwitch.cpp:2965`), and Cancel, or
+    /// Save with the Save As panel cancelled, keeps the window and the edit.
+    #[gpui::test]
+    async fn window_close_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        let close = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |multi, window, cx| {
+                    multi.close_window(&workspace::CloseWindow, window, cx)
+                })
+                .expect("window");
+        };
+        close(cx);
+        answer(cx, "unsaved edits", "Cancel");
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+        kept(&buffer, &paths[0], cx);
+
+        close(cx);
+        answer(cx, "unsaved edits", "Save");
+        cancel_save_as(cx);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Closing the tab asks (`fileClose`, `NppIO.cpp:1155-1172`): Cancel keeps it, and so does
+    /// Save with the Save As panel cancelled, as Notepad++'s refused Save does (`1163-1164`).
+    #[gpui::test]
+    async fn closing_a_read_only_tab_asks(cx: &mut TestAppContext) {
+        let (_folder, paths, window, workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        let tabs = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count())
+        };
+        let close = workspace::CloseActiveItem::default;
+        cx.dispatch_action(window.into(), close());
+        answer(cx, "unsaved edits", "Cancel");
+        assert_eq!(tabs(cx), 1, "the tab stays");
+        kept(&buffer, &paths[0], cx);
+
+        cx.dispatch_action(window.into(), close());
+        answer(cx, "unsaved edits", "Save");
+        cancel_save_as(cx);
+        assert_eq!(tabs(cx), 1, "the tab stays");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Save on a read-only document with an unsaved edit says so in Notepad++'s words
+    /// (`NppIO.cpp:1777-1787`, `english.xml:1639`) and writes nothing.
+    #[gpui::test]
+    async fn save_on_a_read_only_edit_says_why(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        let text = answer(cx, "Save failed - File is Read-Only", "OK");
+        assert!(
+            text.contains("a.txt")
+                && text.contains("The file is read-only and cannot be saved.")
+                && text.contains("Please remove read-only then save your file."),
+            "{text}"
+        );
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Save All saves every other document and refuses the read-only one, as `fileSaveAll` runs
+    /// `fileSave` on every tab (`NppIO.cpp:1972-1988`).
+    #[gpui::test]
+    async fn save_all_saves_past_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt", "b.txt"], cx).await;
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::menus::save_all(workspace, &crate::menus::SaveAllDocuments, window, cx)
+                });
+            })
+            .expect("window");
+        let refused = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(
+            refused.contains("a.txt") && !refused.contains("b.txt"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&paths[1]).expect("read"), b"xa\n");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// A file made unwritable after it opened is refused too: Notepad++ rereads the attribute
+    /// (`Buffer.cpp:530-536`) and `fileSave` refuses it (`NppIO.cpp:1777`).
+    #[gpui::test]
+    async fn save_refuses_a_file_made_unwritable(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let (_folder, path) = copy("a.txt", b"a\n");
+        let (window, _workspace, buffer) = window_with(path.clone(), cx).await;
+        edit(&buffer, 0, "x", cx);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        let text = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(
+            text.contains("a.txt") && text.contains("Please remove read-only then save your file"),
+            "{text}"
+        );
+        let bytes = std::fs::read(&path).expect("read");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        kept(&buffer, &path, cx);
+        assert_eq!(bytes, b"a\n");
+    }
+
     /// A file Tessera cannot write back as it read it opens read-only and the status bar says so:
     /// one it has no permission to write (Zed's `is_writable`, `buffer_store.rs:702-707`; Notepad++'s
     /// file attribute, `Buffer.cpp:519`, `533-536`), and ENC-EX-7's, with the reason.
