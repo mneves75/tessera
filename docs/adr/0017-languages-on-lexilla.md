@@ -69,12 +69,13 @@ canaries for each Zed bump: a failing probe means a seam moved.
 | `zed_redetect_leaves_tessera_language` | pass | A `.rs` file set to Plain Text is re-detected as Rust on a registry change and on Save As; a `LanguageChanged` subscriber that sets Plain Text back keeps it. |
 | `theme_from_struct_applies` | pass | A theme built in code, inserted and named in the settings, becomes the active theme, and its editor background is painted. |
 | `block_below_caret_renders` | pass | A block placed below the caret's row is painted one row lower when the caret moves one row down. A child sized `h_full` gets no height and is not painted. |
-| `forty_keys_window_within_frame_budget` | **not settled** (ignored) | Budget: 4.2 ms at the 95th percentile, a quarter of a 60 Hz frame. 1,000,000 lines, 40 keys, 45 visible rows, 40 random scrolls, **debug** build: anchors 7-9 ms, the 40 `highlight_text_key` calls 0.3-0.7 ms, chunking the visible rows 19-28 ms (0.2-0.3 ms with no highlights); p95 34.6 and 40.3 ms in two runs. Not yet run optimised. |
+| `forty_keys_window_within_frame_budget` | pass, optimised (ignored in debug) | Budget: 4.2 ms at the 95th percentile, a quarter of a 60 Hz frame. 1,000,000 lines, 40 keys, 45 visible rows, 40 random scrolls. **Optimised** (2026-11-17, `--release` with thin LTO off and 16 codegen units, so slower than the shipped profile): anchors 0.50-0.53 ms, the 40 `highlight_text_key` calls 0.025 ms, chunking the visible rows 1.7-1.8 ms; p95 2.92 and 2.67 ms in two runs. **Debug**: anchors 7-9 ms, the calls 0.3-0.7 ms, chunking 19-28 ms (0.2-0.3 ms with no highlights); p95 34.6 and 40.3 ms. |
 
 The budget probe's finding: re-sorting is cheap; the cost is in chunking the visible rows through
 the overlays (`CustomHighlightsChunks`), which the editor element does on every frame
-(`element.rs:3244`), not only after a scroll. If an optimised run misses the budget, the plan's
-fallback applies: the semantic-token channel, which needs `editor` vendored.
+(`element.rs:3244`), not only after a scroll. Optimised, the whole refresh is under 3 ms at the
+95th percentile, so the overlay is kept. If a later Zed bump makes an optimised run miss the
+budget, the plan's fallback applies: the semantic-token channel, which needs `editor` vendored.
 
 ## The lexer-setup recorder (amended 2026-11-16, M4 ticket 2)
 

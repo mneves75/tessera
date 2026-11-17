@@ -1355,10 +1355,12 @@ mod m4 {
     /// Ignored: the budget holds for an optimised build, and a debug build of Zed is far slower.
     /// Measured on 2026-11-16 in debug (Apple silicon), 40 scrolls, 45 visible rows: anchors
     /// 7-9 ms, the 40 calls 0.3-0.7 ms, visible-row chunks 19-28 ms (0.2-0.3 ms with no
-    /// highlights), p95 total 34.6 and 40.3 ms in two runs. Not yet measured optimised. Run:
+    /// highlights), p95 total 34.6 and 40.3 ms in two runs. Optimised on 2026-11-17 (`--release`,
+    /// thin LTO off, 16 codegen units): anchors 0.5 ms, the calls 0.025 ms, visible-row chunks
+    /// 1.7-1.8 ms, p95 total 2.92 and 2.67 ms: within budget. Run:
     /// `cargo test --release -p tessera forty_keys -- --ignored --nocapture`.
     #[gpui::test]
-    #[ignore = "frame budget for an optimised build; debug p95 is 35-40 ms"]
+    #[ignore = "frame budget for an optimised build (p95 2.7-2.9 ms); debug p95 is 35-40 ms"]
     async fn forty_keys_window_within_frame_budget(cx: &mut TestAppContext) {
         let p95 = report(&windowed_refreshes(1_000_000, 40, cx));
         assert!(p95 < std::time::Duration::from_micros(4_200), "p95 {p95:?}");
