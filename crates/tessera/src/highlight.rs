@@ -486,6 +486,10 @@ fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     if lang != LangType::Text {
         highlighter.documents.set_language(buffer.entity_id(), lang);
     }
+    // Zed decides its grammar from the path and first physical line only, and when that finds
+    // nothing it emits `LanguageDetected`, not `LanguageChanged` (`lsp_store.rs:5700`), so a
+    // language from the content is mapped here.
+    zed_grammar(buffer, cx);
 }
 
 /// The language after a new name, a Save As's or a rename's (`Buffer::setFileName`,
@@ -1557,6 +1561,47 @@ mod tests {
             documents.language(buffer.entity_id()),
             Some(LangType::Xml),
             "still XML"
+        );
+    }
+
+    /// ADR 0017 at open: a language Tessera takes from the content reaches Zed's grammar too.
+    /// Zed reads only the first physical line and, finding nothing, emits `LanguageDetected`
+    /// rather than `LanguageChanged` (`lsp_store.rs:5700`), so the open itself maps it.
+    #[gpui::test]
+    async fn sniffed_language_reaches_zed_at_open(cx: &mut TestAppContext) {
+        let (_folder, first) = file("first.txt", "x\n");
+        let (_window, workspace, _editor) = window_with(first.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let python = std::sync::Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "Python".into(),
+                matcher: std::sync::Arc::new(language::LanguageMatcher {
+                    path_suffixes: vec!["py".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        ));
+        project.read_with(cx, |project, _| project.languages().add(python));
+        let run = first.parent().expect("a folder").join("run");
+        std::fs::write(&run, "\n#!/usr/bin/env python3\nif True:\n    pass\n").expect("write");
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(&run, cx))
+            .await
+            .expect("opened");
+        cx.run_until_parked();
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Python)
+        );
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer
+                .language()
+                .map(|l| l.name().to_string())),
+            Some("Python".to_string()),
+            "Zed's grammar follows"
         );
     }
 

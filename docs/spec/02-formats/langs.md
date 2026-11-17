@@ -105,7 +105,9 @@ The model has 96 `<Language>` elements.
   language change sets Zed's language to the mapped built-in grammar, or Plain Text, for
   brackets, indentation and outline (ADR 0017), and Zed's own detection on a new path or a
   registry change (`lsp_store.rs:5138`, `:5506-5572`) is answered on `LanguageChanged` by
-  setting the mapping back; "User-Defined" and the UDL items stay disabled until ticket 8.
+  setting the mapping back. A file is mapped at open too: Zed reads only the path and the first
+  physical line, and when they name nothing it emits `LanguageDetected`, not `LanguageChanged`
+  (`lsp_store.rs:5700`); "User-Defined" and the UDL items stay disabled until ticket 8.
 
 ## The Language menu (`npp_core::lang_menu`, M4 ticket 4)
 
