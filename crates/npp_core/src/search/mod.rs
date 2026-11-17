@@ -134,6 +134,36 @@ pub struct ReplaceAll {
     pub stopped: Option<Error>,
 }
 
+/// Replace's result (`processReplace`, `FindReplaceDlg.cpp:3185-3317`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Replace {
+    /// No match anywhere: nothing changes.
+    NotFound,
+    /// The match is not the selection: it is selected and nothing is replaced, so the first
+    /// click only selects (`:3226-3229`). Its wrap status is not reported.
+    Selected(Found),
+    /// The selection was the match and was replaced.
+    Replaced {
+        /// The replacement, as an edit of the view before it; the searcher's text has it.
+        edit: (Range<usize>, String),
+        /// After the replacement (`SCI_SETSEL`, `:3258`): where the next search starts, and
+        /// the selection when it finds nothing.
+        caret: usize,
+        next: Next,
+    },
+}
+
+/// What Replace's search for the next match did (`:3264-3293`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// `replaceStopsWithoutFindingNext`: no search.
+    Stopped,
+    /// Selected, with how it was found.
+    Found(Found),
+    NotFound,
+    Failed(Error),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// `FIND_INVALID_REGULAR_EXPRESSION` (−2), with Boost's message.
@@ -459,6 +489,17 @@ impl Searcher {
         let Some(query) = Query::new(query, options.mode) else {
             return Ok(None);
         };
+        self.find_next_as(&query, options, selection, Operation::FindNext)
+    }
+
+    /// `processFindNext` with `operation`'s flags (`:3063-3077`): Find Next's, or Replace's two.
+    fn find_next_as(
+        &mut self,
+        query: &Query,
+        options: &Options,
+        selection: Range<usize>,
+        operation: Operation,
+    ) -> Result<Option<Found>, Error> {
         let len = self.len() as isize;
         let (start, end) = match (options.incremental, options.direction) {
             (Incremental::Not, Direction::Down) => (selection.end as isize, len),
@@ -469,14 +510,14 @@ impl Searcher {
             (Incremental::First, Direction::Up) => (selection.end as isize, 0),
             (Incremental::Next, Direction::Down) => (selection.start as isize + 1, len),
         };
-        let mut flags = flags(options, Operation::FindNext);
+        let mut flags = flags(options, operation);
         // SRCH-CRLF-1 (:3080-3087): never a zero-length match inside a line break.
         let view = self.view();
         if view.at(start - 1) == b'\r' && view.at(start) == b'\n' {
             flags.empty_match = EmptyMatch::None;
         }
         let mut status = Status::Found;
-        let mut target = self.search_in_target(&query, start, end, options, flags)?;
+        let mut target = self.search_in_target(query, start, end, options, flags)?;
         if target.is_none() && options.wrap {
             let (start, end) = match options.direction {
                 Direction::Down => {
@@ -488,7 +529,7 @@ impl Searcher {
                     (len, 0)
                 }
             };
-            target = self.search_in_target(&query, start, end, options, flags)?;
+            target = self.search_in_target(query, start, end, options, flags)?;
         }
         Ok(target.map(|target| {
             let view = self.view();
@@ -572,19 +613,7 @@ impl Searcher {
                 stopped: None,
             });
         };
-        // The typed replacement ends at its first NUL (`lstrlen`, `:3526`); Extended's `\0` cuts
-        // it again after conversion (length −1 below).
-        let replacement = replacement.split('\0').next().unwrap_or_default();
-        let mut units: Vec<u16> = replacement.encode_utf16().collect();
-        if options.mode == Mode::Extended {
-            units = convert_extended(&units);
-        }
-        let replacement = String::from_utf16_lossy(&units);
-        let replacement = replacement
-            .split('\0')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let replacement = replacement_text(replacement, options.mode);
         let regex = options.mode == Mode::Regex;
         let mut edits = Composed::default();
         let (count, stopped) =
@@ -620,6 +649,69 @@ impl Searcher {
             selection,
             stopped,
         })
+    }
+
+    /// Replace (`processReplace`, `:3185-3317`) from `selection`, the main one: the search from
+    /// the selection start (up: its end) with the "current match" flags; when that match is the
+    /// selection it is replaced as Replace All replaces one ([`Searcher::replace_all`]), the
+    /// caret goes after the replacement, and unless `stop` (`replaceStopsWithoutFindingNext`)
+    /// the next match is searched from the caret with the "next" flags. Both searches are
+    /// `FirstIncremental` (`:3202`), so going up the second can find the replacement itself.
+    /// `None` for an empty query (`:3189`); `Err` when the first search or the replacement
+    /// fails, with nothing replaced.
+    pub fn replace(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &Options,
+        selection: Range<usize>,
+        stop: bool,
+    ) -> Result<Option<Replace>, Error> {
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(None);
+        };
+        let options = Options {
+            incremental: Incremental::First,
+            ..options.clone()
+        };
+        let Some(found) =
+            self.find_next_as(&query, &options, selection.clone(), Operation::ReplaceCheck)?
+        else {
+            return Ok(Some(Replace::NotFound));
+        };
+        if found.selection != selection {
+            return Ok(Some(Replace::Selected(found)));
+        }
+        let replacement = replacement_text(replacement, options.mode);
+        // `SCI_REPLACETARGETRE` formats the last match, the one just found (`:3237-3240`).
+        let text = if options.mode == Mode::Regex {
+            self.doc.format_all(&replacement)?
+        } else {
+            replacement
+        };
+        let target = found.target;
+        let current = self.doc.parts();
+        if !current.is_char_boundary(target.start) || !current.is_char_boundary(target.end) {
+            return Err(Error::SplitsCharacter(target));
+        }
+        self.doc
+            .replace(target.clone(), &text, EditSource::User)
+            .map_err(Error::from)?;
+        let caret = selection.start + text.len();
+        let next = if stop {
+            Next::Stopped
+        } else {
+            match self.find_next_as(&query, &options, caret..caret, Operation::ReplaceNext) {
+                Ok(Some(found)) => Next::Found(found),
+                Ok(None) => Next::NotFound,
+                Err(error) => Next::Failed(error),
+            }
+        };
+        Ok(Some(Replace::Replaced {
+            edit: (target, text),
+            caret,
+            next,
+        }))
     }
 
     /// The range `processAll` picks (`:3378-3410`): from the selection start down to the end, or
@@ -757,6 +849,23 @@ impl Searcher {
             }
         }
     }
+}
+
+/// The replacement as Scintilla takes it: the typed text ends at its first NUL (`lstrlen`,
+/// `:3526`), Extended converts it, and its `\0` cuts it again (`SCI_REPLACETARGET` and
+/// `SCI_REPLACETARGETRE` get length −1, `ScintillaEditView.cpp:2944-2969`).
+fn replacement_text(replacement: &str, mode: Mode) -> String {
+    let replacement = replacement.split('\0').next().unwrap_or_default();
+    let mut units: Vec<u16> = replacement.encode_utf16().collect();
+    if mode == Mode::Extended {
+        units = convert_extended(&units);
+    }
+    let replacement = String::from_utf16_lossy(&units);
+    replacement
+        .split('\0')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// `Searching::buildSearchFlags` (`FindReplaceDlg.h:124-129`) plus the operation's own flags.

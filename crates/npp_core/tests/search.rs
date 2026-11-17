@@ -7,7 +7,7 @@ use std::path::Path;
 use npp_core::doc::{Eol, Format, UniMode, encode, view};
 use npp_core::search::marks::{FOUND, Indicator, MarkOptions, Marks, copy_marked};
 use npp_core::search::{
-    Direction, Error, Incremental, Mode, Options, Searcher, Status, convert_extended,
+    Direction, Error, Incremental, Mode, Next, Options, Replace, Searcher, Status, convert_extended,
 };
 use serde_json::Value;
 
@@ -50,6 +50,11 @@ const EXPECTED_IDS: &[&str] = &[
     "SRCH-NUL-02",
     "SRCH-NUL-03",
     "SRCH-NUL-04",
+    "SRCH-REPL-01",
+    "SRCH-REPL-02",
+    "SRCH-REPL-03",
+    "SRCH-REPL-04",
+    "SRCH-REPL-05",
     "SRCH-REPL-06",
     "SRCH-SMP-01",
     "SRCH-SMP-02",
@@ -219,6 +224,64 @@ fn run_check(check: &Value) -> Result<(), String> {
             (got == expected)
                 .then_some(())
                 .ok_or(format!("got {got:?}, expected {expected:?}"))
+        }
+        Some("replace") => {
+            // Replace clicked once per step, each from the selection the last one left.
+            let mut searcher = Searcher::new(str_of(check, "text"));
+            let options = options(&check["options"]);
+            let stop = check["stop"].as_bool().unwrap_or(false);
+            let mut selection = range(&check["selection"]);
+            for (index, step) in check["steps"].as_array().expect("steps").iter().enumerate() {
+                let before = searcher.text().to_owned();
+                let done = searcher
+                    .replace(
+                        str_of(check, "query"),
+                        str_of(check, "replacement"),
+                        &options,
+                        selection.clone(),
+                        stop,
+                    )
+                    .map_err(|error| format!("step {index}: {error}"))?
+                    .ok_or(format!("step {index}: an empty query"))?;
+                let (outcome, after, caret, next) = match &done {
+                    Replace::NotFound => ("not_found", selection.clone(), None, None),
+                    Replace::Selected(found) => ("selected", found.selection.clone(), None, None),
+                    Replace::Replaced { edit, caret, next } => {
+                        let (range, with) = edit;
+                        let edited =
+                            format!("{}{with}{}", &before[..range.start], &before[range.end..]);
+                        if edited != searcher.text() {
+                            return Err(format!("step {index}: the edit gives {edited:?}"));
+                        }
+                        let (after, next) = match next {
+                            Next::Stopped => (*caret..*caret, "stopped"),
+                            Next::Found(found) => (found.selection.clone(), status(found.status)),
+                            Next::NotFound => (*caret..*caret, "not_found"),
+                            Next::Failed(error) => return Err(format!("step {index}: {error}")),
+                        };
+                        ("replaced", after, Some(*caret), Some(next))
+                    }
+                };
+                let got = (
+                    outcome,
+                    searcher.text().to_owned(),
+                    after.clone(),
+                    caret,
+                    next,
+                );
+                let expected = (
+                    str_of(step, "outcome"),
+                    str_of(step, "result").to_owned(),
+                    range(&step["selection"]),
+                    step["caret"].as_u64().map(|caret| caret as usize),
+                    step["next"].as_str(),
+                );
+                if got != expected {
+                    return Err(format!("step {index}: got {got:?}, expected {expected:?}"));
+                }
+                selection = after;
+            }
+            Ok(())
         }
         Some("mark") => {
             let text = str_of(check, "text");

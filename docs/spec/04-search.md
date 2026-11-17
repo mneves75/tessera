@@ -228,6 +228,19 @@ extract owns the rest:
   the selection is not a match, the first click only selects the next match.
 - No match at all → "Replace: no occurrence was found " + scope (SRCH-STAT-1), with the
   not-found reason. Both apply only if no earlier message left a tooltip (`:3297–3313`).
+- Both searches run with `_incrementalType = FirstIncremental` (`:3202`), so `processFindNext`
+  shows no not-found message of its own and starts each from the selection start (up: its end,
+  `:3036–3061`). The first uses `EMPTYMATCH_ALL | ALLOWATSTART`, the second
+  `EMPTYMATCH_NOTAFTERMATCH` (`:3063–3077`). The second starts at the caret after the
+  replacement, so going up it can find the replacement itself. Replacing the last match keeps
+  the regex wrapper's continuation (`BoostRegExSearch.cxx:144–163`): `x*` replaced at 0 next
+  finds the empty match after the following character, not at the caret.
+- A regex error in the second search sets its message, but `processFindNext` leaves `FSFound`
+  (`:2975`, `:3142–3147`), so the line ends "… No more occurrences were found."
+- `replaceStopsWithoutFindingNext` is read from config.xml in M7; until then it is off (its
+  default) and the Replace tab has no checkbox for it.
+- Model: `Searcher::replace` (with `Replace` and `Next`) and `status::replace`; fixtures
+  SRCH-REPL-01…05 and the `replace` check of SRCH-REPL-06, test `replace_names_what_happened`.
 
 ## SRCH-ALL-1 — Replace All, Count, Mark All
 
@@ -609,7 +622,7 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 | SRCH-EMPTY-01…08 | flags table, SRCH-CRLF-1 | `^`, `$`, `\b`, `(?=x)` under Find Next, Replace All and Count, LF and CRLF files |
 | SRCH-SMP-01…04 | regex semantics | `.` against U+1F600; `.{2}`; lookbehind over a surrogate pair |
 | SRCH-NEXT-01…06 | SRCH-FIND-1 | wrap messages; up from position 0; Shift+Return; regex backward box; F3 before the dialog was opened does nothing; anchor at start, caret at end |
-| SRCH-REPL-01…06 | SRCH-REPL-1 | first click only selects; replace + next; stop-after-replace; wrap message; read-only; `$1`, `\U…\E`, `(?1yes:no)` |
+| SRCH-REPL-01…06 | SRCH-REPL-1 | first click only selects; replace + next with the continuation; stop-after-replace; wrap both ways; up finds the replacement, Extended replacement; `$1`, `\U…\E`, `(?1yes:no)`. Read-only: `find_window::tests::read_only_refused` and `replace_refuses_read_only` |
 | SRCH-ALL-01…08 | SRCH-ALL-1 | ranges for down, up, wrap, in selection; one Undo reverts Replace All; selection after Replace All in selection; delta when the replacement is longer, shorter or empty |
 | SRCH-MARK-01…05 | SRCH-ALL-1, SRCH-MARK-2 | indicator 31, bookmark lines, purge, clear in selection, copied text separators |
 | SRCH-STAT-01…06 | SRCH-STAT-1 | each message and scope; 33-character query with `&`; reason rules; sticky empty-match flag; Count grouping under en-US and pt-BR |

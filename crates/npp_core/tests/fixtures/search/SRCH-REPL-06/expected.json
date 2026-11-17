@@ -2,7 +2,7 @@
   "id": "SRCH-REPL-06",
   "rule": "SRCH-REPL-1",
   "provenance": "source-derived",
-  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3341-3462, :3593-3830; PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2944-2969; scintilla/src/Editor.cxx:5916-5962; boostregex/boost/regex/v5/regex_format.hpp:205-280, :286-360, :600-620, :652-700",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:3341-3462, :3593-3830; PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp:2944-2969; scintilla/src/Editor.cxx:5916-5962; boostregex/boost/regex/v5/regex_format.hpp:205-280, :286-360, :600-620, :652-700; FindReplaceDlg.cpp:3237-3240 (SCI_REPLACETARGETRE)",
   "why": "Regex replacement is Boost's format_all of each match: $n, \\U...\\E, (?n yes:no)",
   "checks": [
     {
@@ -55,6 +55,31 @@
       "result": "yes no",
       "count": 2,
       "selection_after": null
+    },
+    {
+      "kind": "replace",
+      "text": "ab cd",
+      "query": "(\\w)(\\w)",
+      "replacement": "$2$1",
+      "options": {
+        "mode": "regex"
+      },
+      "selection": [
+        0,
+        2
+      ],
+      "steps": [
+        {
+          "outcome": "replaced",
+          "result": "ba cd",
+          "selection": [
+            3,
+            5
+          ],
+          "caret": 2,
+          "next": "found"
+        }
+      ]
     }
   ]
 }

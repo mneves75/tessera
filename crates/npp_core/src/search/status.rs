@@ -2,7 +2,7 @@
 //! The app shows a [`Line`] while the dialog is visible; these functions only build it.
 
 use super::marks::{EMPTY_MATCH_REASON, NOT_FOUND_REASON, scope};
-use super::{Options, Status};
+use super::{Found, Next, Options, Replace, Status};
 
 /// The status line's kind, which picks its colour (`FindStatus`, `FindReplaceDlg.h:57`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +106,51 @@ pub fn replace_all(n: usize, options: &Options) -> Line {
         kind: Kind::Message,
         reason: (n == 0 && !most_lax(options)).then(|| NOT_FOUND_REASON.to_owned()),
     }
+}
+
+/// Replace's message (`processReplace`, `:3255-3313`, `FindReplaceDlg.h:61-62`) after it ran
+/// with the dialog's `options`; `None` when the first click only selected a match, which
+/// leaves the line `IDREPLACE` cleared (`:2332`). A failed search for the next match reports
+/// none found: `processFindNext` leaves `FSFound` on an error (`:2975`, `:3142-3147`).
+pub fn replace(result: &Replace, options: &Options) -> Option<Line> {
+    let message = |text: &str, kind| Line {
+        text: text.to_owned(),
+        kind,
+        reason: None,
+    };
+    Some(match result {
+        Replace::Selected(_) => return None,
+        Replace::NotFound => Line {
+            text: format!("Replace: no occurrence was found {}", scope(options)),
+            kind: Kind::NotFound,
+            reason: (!most_lax(options)).then(|| NOT_FOUND_REASON.to_owned()),
+        },
+        Replace::Replaced { next, .. } => match next {
+            Next::Stopped => message("Replace: 1 occurrence was replaced.", Kind::Message),
+            Next::Found(Found {
+                status: Status::EndReached,
+                ..
+            }) => message(
+                "Replace: Reached document end, started from top.",
+                Kind::Reached,
+            ),
+            Next::Found(Found {
+                status: Status::TopReached,
+                ..
+            }) => message(
+                "Replace: Reached document beginning, started from bottom.",
+                Kind::Reached,
+            ),
+            Next::Found(_) => message(
+                "Replace: 1 occurrence was replaced. The next occurrence found.",
+                Kind::Message,
+            ),
+            Next::NotFound | Next::Failed(_) => message(
+                "Replace: 1 occurrence was replaced. No more occurrences were found.",
+                Kind::Message,
+            ),
+        },
+    })
 }
 
 /// Replace and Replace All on a read-only document (`:2549-2554`, `:3194-3198`).
@@ -324,6 +369,98 @@ mod tests {
                 "Replace: Cannot replace text. The current document is read only.",
                 Kind::NotFound
             )
+        );
+    }
+
+    #[test]
+    fn replace_names_what_happened() {
+        // processReplace (:3185-3317) and FindReplaceDlg.h:61-62, by hand.
+        use crate::search::{Error, Found, Next, Replace};
+        let lax = Options {
+            wrap: true,
+            ..Options::default()
+        };
+        let found = |status| Found {
+            target: 0..1,
+            selection: 0..1,
+            status,
+        };
+        let replaced = |next| Replace::Replaced {
+            edit: (0..1, "b".to_owned()),
+            caret: 1,
+            next,
+        };
+        let line = |text: &str, kind| {
+            Some(Line {
+                text: text.to_owned(),
+                kind,
+                reason: None,
+            })
+        };
+        assert_eq!(
+            replace(&Replace::Selected(found(Status::EndReached)), &lax),
+            None,
+            "the first click only selects, and the line stays clear"
+        );
+        let none = replace(&Replace::NotFound, &lax).expect("a line");
+        assert_eq!(
+            (none.text.as_str(), none.kind, none.reason),
+            (
+                "Replace: no occurrence was found in entire file",
+                Kind::NotFound,
+                None
+            )
+        );
+        let strict = Options {
+            match_case: true,
+            ..lax.clone()
+        };
+        assert_eq!(
+            replace(&Replace::NotFound, &strict).and_then(|line| line.reason),
+            Some(NOT_FOUND_REASON.to_owned())
+        );
+        assert_eq!(
+            replace(&replaced(Next::Stopped), &lax),
+            line("Replace: 1 occurrence was replaced.", Kind::Message)
+        );
+        assert_eq!(
+            replace(&replaced(Next::Found(found(Status::Found))), &lax),
+            line(
+                "Replace: 1 occurrence was replaced. The next occurrence found.",
+                Kind::Message
+            )
+        );
+        assert_eq!(
+            replace(&replaced(Next::NotFound), &lax),
+            line(
+                "Replace: 1 occurrence was replaced. No more occurrences were found.",
+                Kind::Message
+            )
+        );
+        assert_eq!(
+            replace(&replaced(Next::Found(found(Status::EndReached))), &lax),
+            line(
+                "Replace: Reached document end, started from top.",
+                Kind::Reached
+            )
+        );
+        assert_eq!(
+            replace(&replaced(Next::Found(found(Status::TopReached))), &lax),
+            line(
+                "Replace: Reached document beginning, started from bottom.",
+                Kind::Reached
+            )
+        );
+        assert_eq!(
+            replace(
+                &replaced(Next::Failed(Error::InvalidRegex("bad".to_owned()))),
+                &lax
+            ),
+            line(
+                "Replace: 1 occurrence was replaced. No more occurrences were found.",
+                Kind::Message
+            ),
+            "a failed next search leaves FSFound (:2975, :3142-3147) and the line is overwritten"
         );
     }
 }
