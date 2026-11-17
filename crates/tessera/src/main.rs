@@ -6,6 +6,7 @@ mod documents;
 mod find;
 mod find_window;
 mod fs;
+mod marks;
 mod menus;
 mod quit_event;
 #[cfg(test)]
@@ -153,6 +154,7 @@ fn main() -> anyhow::Result<()> {
         AppState::set_global(app_state.clone(), cx);
 
         editor::init(cx);
+        marks::init(cx);
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
         go_to_line::init(cx);
@@ -640,6 +642,7 @@ mod tests {
                 session: test.session.clone(),
             });
             editor::init(cx);
+            crate::marks::init(cx);
             workspace::init(app_state.clone(), cx);
             super::trust_no_folder(cx);
             cx.observe_new(|workspace: &mut Workspace, window, cx| {

@@ -313,6 +313,20 @@ SRCH-MARK-2:
   nothing. A query before the text reads the first run and one past it the last
   (`Partitioning.h:177-196`). An indicator with nothing filled is deleted, and its start and end
   read 0 (`Decoration.cxx:196-306`). Model: `npp_core::search::marks`, fixtures SRCH-MARK-01…05.
+- The Mark tab (Search > Mark..., `IDM_SEARCH_MARK`, `NppCommands.cpp:1558-1567`) shows Bookmark
+  line and Purge for each search (`enableMarkAllControls`, `FindReplaceDlg.cpp:4286-4296`), and
+  Mark All, Clear all marks and Copy Marked Text in place of Find Next, Find Previous and Count
+  (`enableMarkFunc`, `:5496-5530`). Its default button, Return, is Mark All
+  (`setDefaultButton(IDCMARKALL)`, `:5527`). Jump Down and Jump Up > Find Mark Style
+  (`IDM_SEARCH_GONEXTMARKER_DEF`, `GOPREVMARKER_DEF`) and Copy Styled Text > Find Mark Style
+  (`IDM_SEARCH_MARKEDTOCLIP`) act on indicator 31 (SRCH-STYLE-1).
+- In the app (`crates/tessera/src/marks.rs`) each document keeps its six layers as anchor ranges,
+  so edits move them; each command rebuilds the model over the view and stores its runs back.
+  Every full editor of the document paints them, one opened later too, in `stylers.model.xml`'s
+  colours (`:2003-2011`) at alpha 100 (`ScintillaEditView.cpp:454-463`) until M4. Marker 20 is
+  Zed's bookmark, which a file has and an untitled document does not. App tests:
+  `find_window::tests::mark_all_marks_bookmarks_and_purges`,
+  `copy_marked_text_and_jump_find_mark_style`.
 
 ## SRCH-STYLE-1 — Token styles and jumping between marks
 

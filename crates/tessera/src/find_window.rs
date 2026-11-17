@@ -2,8 +2,7 @@
 //! document of the workspace window that last opened it. Its state, the dialog's options, the
 //! Find what text and history and the status line, lives in [`FindDialog`] for the session, so
 //! closing the window keeps it and Find Next keeps working (`NppCommands.cpp:1601-1634`).
-//! M3 ticket 4 shows the Find tab: Find Next, Count and the options; Replace stays on Zed's
-//! search bar until ticket 5.
+//! It shows the Find, Replace and Mark tabs (M3 tickets 4-6).
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -16,6 +15,7 @@ use gpui::{
     px, size,
 };
 use npp_core::search::dialog::{Check, Control, Dialog, History, Tab};
+use npp_core::search::marks::{self, MarkOptions};
 use npp_core::search::status::{self, Kind, Line};
 use npp_core::search::{Direction, Mode};
 use ui::{
@@ -50,6 +50,12 @@ actions!(
         Replace,
         /// Replace All (`IDREPLACEALL`, `:2542-2604`), on the Replace tab.
         ReplaceAll,
+        /// Mark All (`IDCMARKALL`, `:2659-2712`), on the Mark tab.
+        MarkAll,
+        /// Clear all marks (`IDC_CLEAR_ALL`, `:2713-2722`), on the Mark tab.
+        ClearMarks,
+        /// Copy Marked Text (`IDC_COPY_MARKED_TEXT`, `:2724-2728`), on the Mark tab.
+        CopyMarked,
     ]
 );
 
@@ -568,9 +574,93 @@ impl FindWindow {
         set_status(&state, Some(line), cx);
     }
 
+    /// Mark All (`IDCMARKALL`, `:2659-2712`): the status line cleared, Find what joins its
+    /// history, every match in the scope fills indicator 31 (SRCH-ALL-1), and the line reports
+    /// the count and scope.
+    fn mark_all(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Mark {
+            return;
+        }
+        let text = self.take_query(cx);
+        let (options, mark) = {
+            let dialog = &state.read(cx).dialog;
+            let mark = MarkOptions {
+                purge: dialog.purge,
+                bookmark_line: dialog.bookmark_line,
+            };
+            (dialog.options.clone(), mark)
+        };
+        let mut marked = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            marked = crate::marks::mark_all(editor, &text, &options, mark, window, cx);
+        });
+        let line = match marked {
+            None => return,
+            Some(Ok(marks::MarkAll {
+                stopped: Some(npp_core::search::Error::InvalidRegex(message)),
+                ..
+            }))
+            | Some(Err(npp_core::search::Error::InvalidRegex(message))) => {
+                status::invalid_regex(&message)
+            }
+            Some(Ok(marks::MarkAll {
+                stopped: Some(error),
+                ..
+            }))
+            | Some(Err(error)) => status::invalid_regex(&error.to_string()),
+            Some(Ok(done)) => {
+                let empty_found = state.update(cx, |state, _| {
+                    state.dialog.regex_empty_found |= done.empty_found;
+                    state.dialog.regex_empty_found
+                });
+                let (text, reason) = marks::mark_status(done.count, &options, empty_found);
+                Line {
+                    text,
+                    kind: Kind::Message,
+                    reason: reason.map(str::to_owned),
+                }
+            }
+        };
+        set_status(&state, Some(line), cx);
+    }
+
+    /// Clear all marks (`IDC_CLEAR_ALL`, `:2713-2722`): indicator 31, and with Bookmark line the
+    /// bookmarks, in the selection with In selection or everywhere; the status line is cleared.
+    fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Mark {
+            return;
+        }
+        let (options, bookmark_line) = {
+            let dialog = &state.read(cx).dialog;
+            (dialog.options.clone(), dialog.bookmark_line)
+        };
+        on_owner(&state, cx, |editor, window, cx| {
+            crate::marks::clear_marks(editor, &options, bookmark_line, window, cx);
+        });
+        state.update(cx, |state, cx| {
+            state.status = None;
+            cx.notify();
+        });
+    }
+
+    /// Copy Marked Text (`IDC_COPY_MARKED_TEXT`, `:2724-2728`) sends `IDM_SEARCH_MARKEDTOCLIP`.
+    fn copy_marked(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        on_owner(&state, cx, |editor, window, cx| {
+            crate::marks::copy(editor, Some(marks::FOUND), window, cx);
+        });
+    }
+
     /// The dialog's Find Next (`:2107-2175`): `direction`, or the dialog's own reversed when
-    /// `reverse`; up with Regex is refused.
+    /// `reverse`; up with Regex is refused. On the Mark tab the default button is Mark All
+    /// (`setDefaultButton(IDCMARKALL)`, `:5527`).
     fn find(&mut self, direction: Option<Direction>, reverse: bool, cx: &mut Context<Self>) {
+        if direction.is_none() && self.state.read(cx).dialog.tab == Tab::Mark {
+            self.mark_all(cx);
+            return;
+        }
         let text = self.take_query(cx);
         let state = self.state.clone();
         let (mut options, regex_backward) = {
@@ -675,7 +765,7 @@ impl FindWindow {
             })
     }
 
-    /// A tab of the dialog (`DIALOG_TYPE`): Find and Replace so far (M3 tickets 4-5).
+    /// A tab of the dialog (`DIALOG_TYPE`): Find, Replace and Mark so far (M3 tickets 4-6).
     fn tab_button(&self, id: &'static str, label: &'static str, tab: Tab, cx: &App) -> Button {
         let state = self.state.clone();
         Button::new(id, label)
@@ -725,6 +815,9 @@ impl Render for FindWindow {
             .on_action(cx.listener(|this, _: &Count, _, cx| this.count(cx)))
             .on_action(cx.listener(|this, _: &Replace, _, cx| this.replace(cx)))
             .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| this.replace_all(cx)))
+            .on_action(cx.listener(|this, _: &MarkAll, _, cx| this.mark_all(cx)))
+            .on_action(cx.listener(|this, _: &ClearMarks, _, cx| this.clear_marks(cx)))
+            .on_action(cx.listener(|this, _: &CopyMarked, _, cx| this.copy_marked(cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
                 this.recall(status::Step::Older, window, cx)
@@ -738,6 +831,7 @@ impl Render for FindWindow {
         let dialog = &self.state.read(cx).dialog;
         let find_previous = dialog.enabled(Control::FindPrevious);
         let replace_tab = dialog.tab == Tab::Replace;
+        let mark_tab = dialog.tab == Tab::Mark;
         let status = self.state.read(cx).status.clone();
         let field = |label: &'static str, editor: &Entity<Editor>, cx: &App| {
             h_flex()
@@ -758,7 +852,8 @@ impl Render for FindWindow {
             h_flex()
                 .gap_1()
                 .child(self.tab_button("tab-find", "Find", Tab::Find, cx))
-                .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx)),
+                .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx))
+                .child(self.tab_button("tab-mark", "Mark", Tab::Mark, cx)),
         )
         .child(field("Find what:", &self.find_what, cx))
         .when(replace_tab, |this| {
@@ -771,6 +866,22 @@ impl Render for FindWindow {
                 .child(
                     v_flex()
                         .gap_1()
+                        // The Mark tab's own boxes (`IDC_MARKLINE_CHECK`, `IDC_PURGE_CHECK`,
+                        // `enableMarkAllControls`, `:4286-4296`).
+                        .when(mark_tab, |this| {
+                            this.child(self.check(
+                                "bookmark-line",
+                                "Bookmark line",
+                                Check::BookmarkLine,
+                                cx,
+                            ))
+                            .child(self.check(
+                                "purge",
+                                "Purge for each search",
+                                Check::Purge,
+                                cx,
+                            ))
+                        })
                         .child(self.check("backward", "Backward direction", Check::Backward, cx))
                         .child(self.check(
                             "whole-word",
@@ -804,18 +915,37 @@ impl Render for FindWindow {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(
-                            Button::new("find-next", "Find Next")
-                                .on_click(cx.listener(|this, _, _, cx| this.find(None, false, cx))),
-                        )
-                        .child(
-                            Button::new("find-previous", "Find Previous")
-                                .disabled(!find_previous)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.find(Some(Direction::Up), false, cx)
-                                })),
-                        )
-                        .when(!replace_tab, |this| {
+                        // The Mark tab hides Find Next, Find Previous and Count
+                        // (`enableMarkFunc`, `:5496-5530`).
+                        .when(!mark_tab, |this| {
+                            this.child(
+                                Button::new("find-next", "Find Next").on_click(
+                                    cx.listener(|this, _, _, cx| this.find(None, false, cx)),
+                                ),
+                            )
+                            .child(
+                                Button::new("find-previous", "Find Previous")
+                                    .disabled(!find_previous)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.find(Some(Direction::Up), false, cx)
+                                    })),
+                            )
+                        })
+                        .when(mark_tab, |this| {
+                            this.child(
+                                Button::new("mark-all", "Mark All")
+                                    .on_click(cx.listener(|this, _, _, cx| this.mark_all(cx))),
+                            )
+                            .child(
+                                Button::new("clear-marks", "Clear all marks")
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx))),
+                            )
+                            .child(
+                                Button::new("copy-marked", "Copy Marked Text")
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_marked(cx))),
+                            )
+                        })
+                        .when(!replace_tab && !mark_tab, |this| {
                             this.child(
                                 Button::new("count", "Count")
                                     .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
@@ -1788,5 +1918,95 @@ mod tests {
         send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
         assert_eq!(selection(&editor, cx), 4..5);
         assert_eq!(status(cx).map(|(_, kind)| kind), Some(Kind::Reached));
+    }
+
+    /// Search > Mark... opens the Mark tab (`NppCommands.cpp:1558-1567`). Mark All fills
+    /// indicator 31 over each match on the document's editor, bookmarks their lines with
+    /// Bookmark line and reports "Mark: N matches" with its scope (`:2659-2712`). Return is Mark
+    /// All there (`setDefaultButton(IDCMARKALL)`, `:5527`). Purge for each search clears the
+    /// earlier marks and bookmarks first (`:3546-3552`); Clear all marks clears both and the
+    /// status line (`:2713-2722`).
+    #[gpui::test]
+    // A run list of one is what the assertion means, not a misspelt range.
+    #[allow(clippy::single_range_in_vec_init)]
+    async fn mark_all_marks_bookmarks_and_purges(cx: &mut TestAppContext) {
+        use crate::marks::tests::{bookmarks, painted, runs};
+        use npp_core::search::dialog::Tab;
+        use npp_core::search::marks::FOUND;
+        let (window, editor, _folder) = setup(b"cat concat cat\r\nx cat\r\n", cx).await;
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).dialog.tab), Tab::Mark);
+        type_query("cat", cx);
+        state.update(cx, |state, _| {
+            state.dialog.toggle(Check::BookmarkLine, true)
+        });
+        in_find_window(super::MarkAll, cx);
+        assert_eq!(
+            status(cx),
+            Some(("Mark: 4 matches in entire file".to_owned(), Kind::Message))
+        );
+        assert_eq!(runs(&editor, FOUND, cx), [0..3, 7..10, 11..14, 17..20]);
+        assert_eq!(
+            painted(window, &editor, FOUND, cx),
+            [
+                (0, 0)..(0, 3),
+                (0, 7)..(0, 10),
+                (0, 11)..(0, 14),
+                (1, 2)..(1, 5)
+            ]
+        );
+        assert_eq!(bookmarks(&editor, cx), [0, 1]);
+
+        state.update(cx, |state, _| state.dialog.toggle(Check::Purge, true));
+        type_query("x", cx);
+        let find = find_window(cx);
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Mark: 1 match in entire file".to_owned())
+        );
+        assert_eq!(runs(&editor, FOUND, cx), [15..16]);
+        assert_eq!(bookmarks(&editor, cx), [1]);
+
+        in_find_window(super::ClearMarks, cx);
+        assert!(runs(&editor, FOUND, cx).is_empty());
+        assert!(painted(window, &editor, FOUND, cx).is_empty());
+        assert_eq!(bookmarks(&editor, cx), Vec::<usize>::new());
+        assert_eq!(status(cx), None);
+    }
+
+    /// Copy Marked Text, the button and Search > Copy Styled Text > Find Mark Style
+    /// (`IDM_SEARCH_MARKEDTOCLIP`, `NppCommands.cpp:1893-1897`), copies indicator 31's runs, each
+    /// followed by CR LF when there are several (SRCH-MARK-2). Jump Down and Jump Up > Find Mark
+    /// Style (`_DEF`, `:1803-1851`) select the next and previous run from the caret, wrapping
+    /// (SRCH-STYLE-1); a run the caret ends is found again by Jump Up, caret at its start.
+    #[gpui::test]
+    async fn copy_marked_text_and_jump_find_mark_style(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"cat concat cat\r\nx cat\r\n", cx).await;
+        let clipboard = |cx: &mut TestAppContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        };
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        type_query("cat", cx);
+        in_find_window(super::MarkAll, cx);
+        in_find_window(super::CopyMarked, cx);
+        assert_eq!(clipboard(cx), "cat\r\ncat\r\ncat\r\ncat\r\n");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("other".to_owned()));
+        send(window, command("IDM_SEARCH_MARKEDTOCLIP"), cx);
+        assert_eq!(clipboard(cx), "cat\r\ncat\r\ncat\r\ncat\r\n");
+
+        select(window, &editor, 0..0, cx);
+        send(window, command("IDM_SEARCH_GONEXTMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 7..10);
+        send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 7..10, "the run the caret ended");
+        send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 0..3);
+        send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 17..20, "wrapped to the last run");
     }
 }

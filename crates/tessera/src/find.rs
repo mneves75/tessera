@@ -61,7 +61,7 @@ impl Selections {
 
     /// [`Query::Selected`]'s text, the main range expanded to the word at its caret when empty;
     /// "" when there is none or it is over `limit` characters. Whether it expanded to a word.
-    fn take_text(&mut self, engine: &Engine, limit: usize) -> (String, bool) {
+    pub(crate) fn take_text(&mut self, engine: &Engine, limit: usize) -> (String, bool) {
         let main = self.main();
         let mut expanded = false;
         if main.is_empty() {
