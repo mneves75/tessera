@@ -26,6 +26,10 @@ pub enum Refusal {
     Io(std::io::Error),
     /// It is not a styles file `StylersFile::parse` accepts: blank, malformed or too large.
     Format(FormatError),
+    /// The file it would replace is a link out of the user `themes` folder, to this place.
+    Outside(PathBuf),
+    /// The atomic write failed.
+    Save(safe_save::SaveError),
 }
 
 impl std::fmt::Display for Refusal {
@@ -33,6 +37,14 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::Io(error) => write!(f, "{error}"),
             Refusal::Format(error) => write!(f, "not a styles file: {error}"),
+            Refusal::Outside(place) => {
+                write!(
+                    f,
+                    "the theme there leads out of the themes folder, to {}",
+                    place.display()
+                )
+            }
+            Refusal::Save(error) => write!(f, "{error}"),
         }
     }
 }
@@ -82,6 +94,11 @@ fn read(path: &Path) -> Option<StylersFile> {
 
 /// `path` parsed as a styles file, its size checked before it is read.
 fn parse(path: &Path) -> Result<StylersFile, Refusal> {
+    parse_bytes(path).map(|(_, file)| file)
+}
+
+/// [`parse`], with the bytes read.
+fn parse_bytes(path: &Path) -> Result<(Vec<u8>, StylersFile), Refusal> {
     let size = std::fs::metadata(path).map_err(Refusal::Io)?.len();
     if size > MAX_FILE_BYTES as u64 {
         return Err(Refusal::Format(FormatError::TooLarge(
@@ -89,16 +106,18 @@ fn parse(path: &Path) -> Result<StylersFile, Refusal> {
         )));
     }
     let bytes = std::fs::read(path).map_err(Refusal::Io)?;
-    StylersFile::parse(&bytes).map_err(Refusal::Format)
+    let file = StylersFile::parse(&bytes).map_err(Refusal::Format)?;
+    Ok((bytes, file))
 }
 
 /// `IDM_SETTING_IMPORTSTYLETHEMES` (STYLE-THEME-3): copies `source` into the settings `folder`'s
 /// `themes`, under its own file name, replacing a file of that name as upstream's `CopyFile`
 /// does (`Notepad_plus.cpp:7261-7300`). Upstream copies without reading; Tessera first refuses a
 /// file that is no styles file, so a theme it lists always loads. A file that already is the
-/// target is left as it is.
+/// target is left as it is. The bytes go in through `safe_save`, and never through a link out of
+/// `themes`.
 pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
-    parse(source)?;
+    let (bytes, _) = parse_bytes(source)?;
     let name = source.file_name().ok_or_else(|| {
         Refusal::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -119,7 +138,18 @@ pub fn import(folder: &Path, source: &Path) -> Result<PathBuf, Refusal> {
     if same(source, &target) {
         return Ok(target);
     }
-    std::fs::copy(source, &target).map_err(Refusal::Io)?;
+    // A save follows a link at the target; one leading out of `themes` is refused.
+    let place = safe_save::resolved(&target).ok_or_else(|| {
+        Refusal::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the themes folder cannot be resolved",
+        ))
+    })?;
+    if place.parent() != Some(themes.canonicalize().map_err(Refusal::Io)?.as_path()) {
+        return Err(Refusal::Outside(place));
+    }
+    let binding = safe_save::FileBinding::destination(&target).map_err(Refusal::Save)?;
+    safe_save::write_atomically(&target, &bytes, &binding).map_err(Refusal::Save)?;
     Ok(target)
 }
 
@@ -401,6 +431,26 @@ mod tests {
         let spelled = folder.path().join("themes/../themes/Mine.xml");
         import(folder.path(), &spelled).expect("imported");
         assert_eq!(std::fs::read(&mine).expect("still there"), MODEL);
+    }
+
+    /// STYLE-THEME-3: a theme in the user `themes` folder that is a link out of it is not written
+    /// through: the import is refused and the link's target keeps its bytes.
+    #[test]
+    fn import_never_writes_through_a_link_out_of_themes() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::create_dir_all(folder.path().join("themes")).expect("themes");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let victim = elsewhere.path().join("victim.xml");
+        std::fs::write(&victim, b"keep").expect("victim");
+        std::os::unix::fs::symlink(&victim, folder.path().join("themes/Mine.xml")).expect("link");
+        let sources = tempfile::tempdir().expect("sources");
+        let mine = sources.path().join("Mine.xml");
+        std::fs::write(&mine, MODEL).expect("mine");
+        assert!(matches!(
+            import(folder.path(), &mine),
+            Err(Refusal::Outside(_))
+        ));
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
     }
 
     /// STYLE-USER-1: a missing `stylers.xml` is the model, copied (`Parameters.cpp:1525-1530`);
