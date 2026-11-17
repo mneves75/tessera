@@ -213,28 +213,44 @@ pub fn save_styles(folder: &Path, dark: bool, bytes: &[u8]) -> Result<PathBuf, R
     Ok(target)
 }
 
-/// Writes `bytes` to `target`, a file of the settings `folder`, through `safe_save`. A save
-/// follows a link at the target (`safe_save::resolved`), so the write is refused when the place
-/// it would land is not in `target`'s own folder under `folder`: a link at the file, or a linked
-/// folder on the way, leading elsewhere.
+/// Writes `bytes` to `target`, a file of the settings `folder`, through `safe_save`, never
+/// through a link: one at the file or a linked folder under `folder` is refused (`Outside` when
+/// it leads out), whether it is there when the save starts or swapped in before the bytes land.
 fn write_confined(folder: &Path, target: &Path, bytes: &[u8]) -> Result<(), Refusal> {
+    write_confined_with(folder, target, bytes, &mut || {})
+}
+
+/// [`write_confined`], with `between` run after the confinement is settled and before the
+/// write: the window another program can use, which a test plays.
+fn write_confined_with(
+    folder: &Path,
+    target: &Path,
+    bytes: &[u8],
+    between: &mut dyn FnMut(),
+) -> Result<(), Refusal> {
     let unresolved = || {
         Refusal::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "the settings folder cannot be resolved",
         ))
     };
-    let expected = target
+    let relative = target
         .parent()
         .and_then(|parent| parent.strip_prefix(folder).ok())
         .ok_or_else(unresolved)?;
-    let expected = folder.canonicalize().map_err(Refusal::Io)?.join(expected);
-    let place = safe_save::resolved(target).ok_or_else(unresolved)?;
-    if place.parent() != Some(expected.as_path()) {
-        return Err(Refusal::Outside(place));
-    }
-    let binding = safe_save::FileBinding::destination(target).map_err(Refusal::Save)?;
-    safe_save::write_atomically(target, bytes, &binding).map_err(Refusal::Save)?;
+    let name = target.file_name().ok_or_else(unresolved)?;
+    let expected = folder.canonicalize().map_err(Refusal::Io)?.join(relative);
+    // Bound first, nothing followed: a link at the file or on the way out of `folder` is refused
+    // here, and one put there later fails the write, which resolves the path again and finds
+    // another folder or entry than the bound ones (`FileBinding::unfollowed`).
+    let binding = safe_save::FileBinding::unfollowed(&expected, name).map_err(|error| {
+        match safe_save::resolved(target).filter(|place| place.parent() != Some(&expected)) {
+            Some(place) => Refusal::Outside(place),
+            None => Refusal::Save(error),
+        }
+    })?;
+    between();
+    safe_save::write_atomically(&expected.join(name), bytes, &binding).map_err(Refusal::Save)?;
     Ok(())
 }
 
@@ -575,6 +591,38 @@ pub(crate) mod tests {
             let path = save_styles(plain.path(), appearance, MODEL).expect("saved");
             assert_eq!(std::fs::read(path).expect("saved"), MODEL);
         }
+    }
+
+    /// STYLE-CONF-6, STYLE-THEME-3: confinement holds when the bytes are written, not only when
+    /// it is checked. A link to a file outside swapped in for the styles file, or a linked folder
+    /// swapped in for `themes`, between the check and the write is not written through.
+    #[test]
+    fn a_link_swapped_in_after_the_check_is_not_written_through() {
+        let folder = tempfile::tempdir().expect("folder");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let victim = elsewhere.path().join("victim.xml");
+        std::fs::write(&victim, b"keep").expect("victim");
+        let stylers = folder.path().join("stylers.xml");
+        std::fs::write(&stylers, b"old").expect("stylers");
+        let swapped = write_confined_with(folder.path(), &stylers, MODEL, &mut || {
+            std::fs::remove_file(&stylers).expect("remove");
+            std::os::unix::fs::symlink(&victim, &stylers).expect("link");
+        });
+        assert!(swapped.is_err(), "{swapped:?}");
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
+
+        let themes = folder.path().join(THEMES);
+        std::fs::create_dir_all(&themes).expect("themes");
+        let dark = dark_path(folder.path());
+        std::fs::write(&dark, b"old").expect("dark");
+        let outside = elsewhere.path().join("DarkModeDefault.xml");
+        std::fs::write(&outside, b"keep").expect("outside");
+        let swapped = write_confined_with(folder.path(), &dark, MODEL, &mut || {
+            std::fs::rename(&themes, folder.path().join("themes.moved")).expect("move");
+            std::os::unix::fs::symlink(elsewhere.path(), &themes).expect("link");
+        });
+        assert!(swapped.is_err(), "{swapped:?}");
+        assert_eq!(std::fs::read(&outside).expect("outside"), b"keep");
     }
 
     /// Runs `f` on another thread and fails when it has not returned within five seconds, so a

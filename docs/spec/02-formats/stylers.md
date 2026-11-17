@@ -280,9 +280,12 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   Every styles file Tessera reads (`stylers.xml`, a theme, an import) must be a regular file,
   checked before it is opened, and is read from that one handle to at most the limit
   (`themes::read_limited`), so a link to `/dev/zero` or a FIFO is refused, never read to its end.
-  The bytes are written atomically through `safe_save`; a target that is a link resolving out
-  of the user `themes` folder is refused (`Refusal::Outside`), so an import never writes a
-  file elsewhere.
+  The bytes are written atomically through `safe_save`, never through a link: a target that is
+  a link, or a linked `themes` folder, is refused (`Refusal::Outside` when it leads out of the
+  user `themes` folder), so an import never writes a file elsewhere. The target is bound first
+  with nothing followed (`FileBinding::unfollowed`, the safe_save addition in
+  `03-editing.md`), so a link swapped in before the bytes land fails the write too
+  (`a_link_swapped_in_after_the_check_is_not_written_through`).
   Only an `.xml` file is imported (`Refusal::NotXml`), the rule start-up lists themes by and
   the filter of upstream's import panel (`NppCommands.cpp:3452`), so an imported theme is still
   listed after a restart; Zed's panel has no filter.
@@ -354,9 +357,9 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   the shipped theme, as an installed theme saves to the user's themes folder
   (`Notepad_plus_Window.cpp:261–273`, `Parameters.cpp:8932–8937`). Tessera deviation (data
   safety): a user file that failed to load is not saved over, and the failure is shown; nor is
-  a file whose save would land outside its folder in the settings folder (a link at the file or
-  a linked `themes` folder leading elsewhere: `Refusal::Outside`, the import's check,
-  `themes::write_confined`). Cancel,
+  a file whose save would go through a link (a link at the file or a linked `themes` folder,
+  `Refusal::Outside` when it leads elsewhere), whether it is there at the start or swapped in
+  before the bytes land: the import's check, `themes::write_confined`. Cancel,
   Escape, a click outside the dialog and closing its window (which Zed does without dismissing
   the modal, `multi_workspace.rs:555`) restore the styles at open, or at the last save, and
   repaint (`IDCANCEL`, `:338–380`).

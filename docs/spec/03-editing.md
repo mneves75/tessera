@@ -217,6 +217,17 @@ whatever the path names at save time): Save stays bound to the file that was ope
   looked up (a folder that cannot be searched, a link that leads nowhere) is refused and reported,
   never left unchecked. A folder or file swapped in after the approval is refused by the same
   writer and reported as a failed save; nothing new is asked.
+- safe_save addition (M4, settings writes): `FileBinding::unfollowed(folder, name)` binds the
+  entry `name` in a real, link-free `folder` without following anything: the folder is opened
+  `O_NOFOLLOW_ANY`, a link at the name is refused (ELOOP), and a name that is not one plain file
+  name is refused. A file is bound under the name as the folder spells it (a volume that ignores
+  case), taken only while that spelling is the same entry. `write_atomically` is unchanged: it
+  resolves the path again at write time, so a link swapped in for the file or the folder after
+  the binding gives another folder or entry and the save is refused as replaced, never written
+  through. Tessera's styles and theme writes use it (`themes::write_confined`, STYLE-CONF-6 and
+  STYLE-THEME-3); document saves keep `destination`, which follows a link as Save does. Tests:
+  `an_unfollowed_binding_never_writes_through_a_link`,
+  `an_unfollowed_binding_takes_the_folders_spelling` (safe_save).
 - Limits. What remains for a local user who controls the folder and races the save:
   - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
     ExFAT, some network volumes), the name is checked once more through the folder's descriptor,

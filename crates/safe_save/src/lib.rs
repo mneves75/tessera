@@ -125,6 +125,62 @@ impl FileBinding {
         }
     }
 
+    /// The entry `name` in `folder` as it stands, nothing followed: `folder` must be a real path
+    /// with no link in it (opened `O_NOFOLLOW_ANY`), and an entry that is a link is refused
+    /// (ELOOP), as is a `name` that is not one plain file name. For a write confined to `folder`:
+    /// [`write_atomically`] then refuses the save when the path, resolved again at write time,
+    /// leaves this folder or names another entry, so a link swapped in after the binding is a
+    /// change, never followed out.
+    pub fn unfollowed(folder: &Path, name: &std::ffi::OsStr) -> Result<FileBinding, SaveError> {
+        let path = folder.join(name);
+        let refused = |code| write_failed(&path, code);
+        let mut parts = Path::new(name).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
+            return Err(refused(libc::EINVAL));
+        }
+        let fd = Fd::open(
+            &sys::c_path(folder).map_err(refused)?,
+            libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        )
+        .map_err(refused)?;
+        let identity = NodeIdentity::of(&sys::fstat(fd.raw()).map_err(refused)?);
+        let c_name = sys::c_bytes(name.as_bytes()).map_err(refused)?;
+        match sys::lstat_at(fd.raw(), &c_name) {
+            Err(libc::ENOENT) => Ok(FileBinding::Absent {
+                folder: Some(identity),
+                previous: None,
+            }),
+            Err(code) => Err(refused(code)),
+            Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => Err(refused(libc::ELOOP)),
+            Ok(info) => {
+                let file = NodeIdentity::of(&info);
+                // The name as the folder spells it, which a save resolves to on a volume that
+                // ignores case; taken only while it is this very entry of this folder.
+                let spelled = real(&path)
+                    .ok()
+                    .and_then(|real| real.file_name().map(std::ffi::OsStr::to_os_string))
+                    .filter(|spelled| {
+                        sys::c_bytes(spelled.as_bytes())
+                            .and_then(|spelled| sys::lstat_at(fd.raw(), &spelled))
+                            .is_ok_and(|found| {
+                                found.st_mode & libc::S_IFMT != libc::S_IFLNK
+                                    && NodeIdentity::of(&found) == file
+                            })
+                    })
+                    .unwrap_or_else(|| name.to_os_string());
+                Ok(FileBinding::File {
+                    folder: identity,
+                    file,
+                    name: spelled,
+                    permissions: FilePermissions::of(&info),
+                })
+            }
+        }
+    }
+
     /// What the binding becomes once its file is found deleted: no file, in the same folder, to be
     /// recreated owner-only from the permissions the file last had (K9).
     pub fn after_deletion(&self) -> FileBinding {
