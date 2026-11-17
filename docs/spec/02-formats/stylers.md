@@ -296,6 +296,11 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   the shipped files otherwise. A file that cannot be read or does not parse leaves the shipped
   styles and is logged: upstream shows a message box and keeps none of the file
   (`Parameters.cpp:1539-1557`), and Tessera has no window yet. `themes/` is made at start-up.
+  Tessera deviation (data safety): the copy is made only where no entry is, and through the
+  confined writer (`themes::write_confined`), so a `stylers.xml` that is a link leading nowhere
+  is left alone and its target is never created; the shipped styles are then used
+  (`seeding_never_follows_a_dangling_link`). Upstream checks `doesFileExist`, then
+  `CopyFile` with `bFailIfExists` (`Parameters.cpp:1526-1530`).
 - STYLE-ZED-1. Each appearance's styles become a Zed theme, *Tessera Light* and *Tessera Dark*,
   selected by the system appearance (ADR 0017): Zed's own theme of that appearance with an
   empty syntax table, whose editor colours are Default Style's foreground and background, the

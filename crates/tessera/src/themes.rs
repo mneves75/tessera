@@ -72,9 +72,11 @@ pub fn load(folder: &Path) -> (Defaults, Files) {
         log::error!("making {}: {error}", folder.join(THEMES).display());
     }
     let stylers = folder.join("stylers.xml");
-    if !stylers.exists()
-        && let Err(error) = std::fs::write(&stylers, crate::highlight::STYLERS)
-    {
+    // Only where no entry is, a link leading nowhere included, and through the confined writer,
+    // so a link planted meanwhile is not followed either.
+    let missing = std::fs::symlink_metadata(&stylers)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if missing && let Err(error) = write_confined(folder, &stylers, crate::highlight::STYLERS) {
         log::error!("seeding {}: {error}", stylers.display());
     }
     defaults.udls = crate::udls::load(folder);
@@ -623,6 +625,26 @@ pub(crate) mod tests {
         });
         assert!(swapped.is_err(), "{swapped:?}");
         assert_eq!(std::fs::read(&outside).expect("outside"), b"keep");
+    }
+
+    /// STYLE-USER-1: start-up seeds a missing `stylers.xml` only where none is, never through a
+    /// link: a `stylers.xml` that is a link leading nowhere is left alone, its missing target is
+    /// not created, and the shipped styles are used.
+    #[test]
+    fn seeding_never_follows_a_dangling_link() {
+        let folder = tempfile::tempdir().expect("folder");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let missing = elsewhere.path().join("created.xml");
+        std::os::unix::fs::symlink(&missing, folder.path().join("stylers.xml")).expect("link");
+        let (loaded, _) = load(folder.path());
+        assert!(!missing.exists(), "the link's target is not created");
+        assert!(
+            std::fs::symlink_metadata(folder.path().join("stylers.xml"))
+                .expect("still there")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(loaded.light, Defaults::shipped().light);
     }
 
     /// Runs `f` on another thread and fails when it has not returned within five seconds, so a
