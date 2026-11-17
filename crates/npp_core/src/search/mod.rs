@@ -25,6 +25,7 @@ use npp_regex::{EditSource, EmptyMatch, FindFlags, Parts, SearchDocument};
 
 pub use extended::convert_extended;
 use plain::Find;
+pub use plain::word_at;
 
 /// The Find dialog's search mode (`FindReplaceDlg.h:79`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

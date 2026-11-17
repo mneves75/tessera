@@ -412,6 +412,25 @@ enum CharacterClass {
     Punctuation,
 }
 
+/// The word around `caret` (`ScintillaEditView::getWordRange`, `ScintillaEditView.cpp:3891-3897`):
+/// `SCI_WORDSTARTPOSITION` and `SCI_WORDENDPOSITION` with word characters only, which extend
+/// over word characters each way (`Document::ExtendWordSelect`, `Document.cxx:2115-2141`). Empty
+/// when neither side of the caret is a word character.
+pub fn word_at(view: &str, caret: usize) -> std::ops::Range<usize> {
+    let is_word = |character: char| word_class(u32::from(character)) == CharacterClass::Word;
+    let start = view[..caret]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, character)| is_word(character))
+        .last()
+        .map_or(caret, |(at, _)| at);
+    let end = view[caret..]
+        .char_indices()
+        .find(|&(_, character)| !is_word(character))
+        .map_or(view.len(), |(at, _)| caret + at);
+    start..end
+}
+
 /// `IsWordEdge` (`Document.cxx:2237-2240`).
 fn is_word_edge(class: CharacterClass, next: CharacterClass) -> bool {
     class != next && matches!(class, CharacterClass::Word | CharacterClass::Punctuation)
@@ -446,4 +465,22 @@ fn category(character: u32) -> u32 {
     let base = character * 32 + 31;
     let after = CATEGORY_RANGES.partition_point(|&value| value < base);
     CATEGORY_RANGES[after - 1] & 0x1F
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_at;
+
+    #[test]
+    fn word_at_extends_over_word_characters_only() {
+        let view = "foo_bar, ça.x\r\n";
+        assert_eq!(word_at(view, 0), 0..7, "start of a word");
+        assert_eq!(word_at(view, 3), 0..7, "inside, '_' is a word character");
+        assert_eq!(word_at(view, 7), 0..7, "just after it");
+        assert_eq!(word_at(view, 8), 8..8, "between ',' and ' '");
+        assert_eq!(word_at(view, 9), 9..12, "a two-byte letter");
+        assert_eq!(word_at(view, 13), 13..14, "'.' ends the word before");
+        assert_eq!(word_at(view, 15), 15..15, "inside CR LF");
+        assert_eq!(word_at(view, view.len()), view.len()..view.len());
+    }
 }
