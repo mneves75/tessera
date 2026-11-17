@@ -294,6 +294,22 @@ async fn a_language_change_closes_the_tip(cx: &mut TestAppContext) {
     assert_eq!(loaded, None, "the loaded function is forgotten");
 }
 
+/// A language change closes the tip even when the new language takes the same
+/// `autoCompletion` file: `AutoCompletion::setLanguage` returns early only for the same
+/// `LangType` (`AutoCompletion.cpp:1101-1104`), and otherwise calls `setLanguageXML`, which
+/// closes the tip (`FunctionCallTip.cpp:77-87`). Here SQL becomes a UDL named `sql`, whose file
+/// is SQL's too (`getApiFileName`, `:1236-1260`).
+#[gpui::test]
+async fn a_language_change_to_the_same_file_closes_the_tip(cx: &mut TestAppContext) {
+    let (_folder, window, workspace, editor) = editing("x.sql", "select convert(x, ", cx).await;
+    menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+    assert!(tip(&editor, cx).is_some(), "the tip shows");
+    let buffer = crate::highlight::tests::buffer_of(&editor, cx);
+    cx.update(|cx| crate::highlight::set_language(&buffer, LangType::User, "sql", cx));
+    cx.run_until_parked();
+    assert_eq!(tip(&editor, cx), None, "the tip is closed");
+}
+
 /// A mouse-down in the text closes the call tip, even on its row after where it opened:
 /// Scintilla cancels it on every button down (`ScintillaBase::ButtonDownWithModifiers` and
 /// `CancelModes`, `ScintillaBase.cxx:585-593`). Keys it survives still keep it.
