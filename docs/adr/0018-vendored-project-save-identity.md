@@ -138,27 +138,25 @@ Limits:
    refuses because its binding no longer matches.
 2. Another program can retarget a link between the claim check and the write. The
    door lock serializes only Tessera's own operations.
-3. Open, for M2 (Codex review of 96ea6be, P1, traced and not run): two loads of
-   the same path share one remembered id. `Documents::decode` refreshes every
-   loading claim with that path, and a pending read keyed by path replaces the
-   earlier one.
-   - Scenario: window A reads inode I, then another program renames I and puts J
-     at the name before window B reads J.
-   - Result: A's pending claim then remembers J, and I is unprotected until A's
-     buffer registers.
-   - Owed by M2: each load remembers its own read.
-4. Open, for M2 (same review): a reload's newly read inode is unclaimed until
-   adoption. Reloads skip the door lock (`fs.rs`), and the document's remembered
-   id moves only at adoption.
-   - Scenario: another program moves the file a reload just read and puts a new
-     file at the name.
-   - Result: the file read is unprotected until the reload completes, and A
-     adopts that file's bytes.
-   - Owed by M2: a reload claims the file it read until it completes.
-
-   Both need another program to rename and replace the file in a sub-second window.
-   The owner deferred them to M2, which owns external changes and reloads
-   (VIEW-EXT-1), on 2026-11-17.
+3. Closed in M2 (Codex review of 96ea6be, P1; deferred by the owner on 2026-11-17):
+   two loads of the same path shared one remembered id, and a later load's pending
+   read replaced an earlier one's. `open_sync` carries only a path, so a read still
+   cannot be matched to its load without a hook in the vendored `project`. Instead
+   each load of a path keeps every file read there while it loads (a claim too many
+   is safe, a lost one is not), a pending read is superseded only by the same text,
+   and an open adopts the newest read with its buffer's text. Two loads whose files
+   hold the same text but different bytes can still swap formats. Test:
+   `two_loads_keep_their_own_reads`.
+4. Closed in M2 (same review): a reload's newly read file was unclaimed until
+   adoption. Load-door reads now take the door lock, as opens do, and each reload
+   read and not yet adopted is a claim of its document remembering the file read
+   (`State::claims`). Its K1 binding takes effect only on adoption, so a reload Zed
+   abandons (ADR 0016) leaves the old binding. Adoption, an abandoned or superseded
+   reload and the buffer's release end the claim; a superseded reload whose read
+   finishes after its successor's end keeps its claim until the buffer's next
+   reload or release. Tests: `a_reload_claims_the_file_it_read`,
+   `abandoned_reload_keeps_the_old_binding`,
+   `adopted_reload_rebinds_so_the_next_save_lands`.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same
