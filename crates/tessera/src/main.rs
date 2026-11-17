@@ -938,6 +938,43 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"a\r\nb\nc\r\n");
     }
 
+    /// After Edit › EOL Conversion › Unix, a view edit that writes a CR LF keeps it: the
+    /// conversion overrides only the endings placed before it.
+    #[gpui::test]
+    async fn view_edits_keep_their_endings_after_an_eol_conversion(cx: &mut gpui::TestAppContext) {
+        use npp_core::doc::{Applied, Eol};
+        let (_folder, path, window, buffer) = one_document("crlf.txt", b"a\r\nb\r\n", cx).await;
+        let documents = cx.update(|cx| crate::documents::global(cx).expect("the registry"));
+        cx.update(|cx| crate::documents::convert_eol(&buffer, Eol::Unix, cx));
+        cx.run_until_parked();
+        let based_on = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        // The view "a\nb\n" with "a" replaced by "x\r\ny".
+        let applied = Applied {
+            edits: vec![(0..1, "x\ny".to_string())],
+            exceptions: vec![(1, Eol::Windows)],
+        };
+        cx.update(|cx| documents.apply_view_edits(&buffer, &based_on, &applied, cx))
+            .expect("applied");
+        let (format, _) = cx.update(|cx| documents.format_of(&buffer, cx).expect("a document"));
+        let format = format.expect("a format");
+        assert_eq!(
+            (format.eol, format.exceptions),
+            (Some(Eol::Unix), vec![(1, Eol::Windows)])
+        );
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let _save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if std::fs::read(&path).expect("read") == b"x\r\ny\nb\n" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("saved {:?}", std::fs::read_to_string(&path));
+    }
+
     /// The same edit on a read-only document is refused with `begin_save`'s refusal and changes
     /// nothing; one made against an older text is refused too.
     #[gpui::test]

@@ -259,6 +259,9 @@ struct Document {
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
 struct Conversion {
     eol: Eol,
+    /// How many of the document's exceptions it overrides: those placed before it. A break given
+    /// its own ending later ([`Documents::apply_view_edits`]) keeps it while the conversion applies.
+    overrides: usize,
     /// The character the marker transaction replaced with itself: while the marker is applied
     /// that character is hidden, so undo and redo of the marker switch the conversion. None when
     /// the conversion changed no break and so made no marker; it then always applies.
@@ -278,17 +281,16 @@ impl Document {
         let mut format = self.format.clone()?;
         // Undo is last in, first out, so the newest conversion that applies decides; after it no
         // break differs from its EOL.
-        if let Some(conversion) = self
+        let conversion = self
             .conversions
             .iter()
             .rev()
-            .find(|conversion| conversion.applies(snapshot))
-        {
+            .find(|conversion| conversion.applies(snapshot));
+        if let Some(conversion) = conversion {
             format.eol = Some(conversion.eol);
-            return Some(format);
         }
-        let mut exceptions: Vec<(usize, Eol)> = self
-            .exceptions
+        let overridden = conversion.map_or(0, |conversion| conversion.overrides);
+        let mut exceptions: Vec<(usize, Eol)> = self.exceptions[overridden..]
             .iter()
             .filter(|(anchor, _)| anchor.is_valid(snapshot))
             .map(|(anchor, eol)| (anchor.to_offset(snapshot), *eol))
@@ -320,6 +322,12 @@ pub enum Refusal {
     Lossy(PathBuf, String),
     /// Save As chose a file another tab has open (`NppIO.cpp:2048-2088`).
     Open(PathBuf),
+    /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
+    )]
+    Stale(PathBuf),
 }
 
 /// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
@@ -403,6 +411,11 @@ impl std::fmt::Display for Refusal {
             Refusal::Open(path) => write!(
                 f,
                 "“{}” is already open in another tab or is being loaded. It was not saved; try again after the load finishes",
+                path.display()
+            ),
+            Refusal::Stale(path) => write!(
+                f,
+                "“{}” changed while it was searched. Nothing was replaced",
                 path.display()
             ),
             Refusal::Unencodable(path, reason) => write!(
@@ -1061,6 +1074,7 @@ impl Documents {
             if current.eol != Some(eol) {
                 document.conversions.push(Conversion {
                     eol,
+                    overrides: document.exceptions.len(),
                     replaced: None,
                 });
             }
@@ -1072,6 +1086,7 @@ impl Documents {
             // Nothing left of the loaded text: the conversion applies at once, outside undo.
             document.conversions.push(Conversion {
                 eol,
+                overrides: document.exceptions.len(),
                 replaced: None,
             });
             drop(state);
@@ -1084,6 +1099,7 @@ impl Documents {
             .retain(|conversion| conversion.applies(&snapshot));
         document.conversions.push(Conversion {
             eol,
+            overrides: document.exceptions.len(),
             replaced: Some(snapshot.anchor_after(marker.0)),
         });
         drop(state);
@@ -1239,6 +1255,137 @@ impl Documents {
         if let Some(document) = self.lock().documents.get_mut(&buffer.entity_id()) {
             document.lossy_confirmed = Some(TextId::of(&text));
         }
+    }
+
+    /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
+    /// Edit › Read-Only or a file Tessera may not write. None for a buffer that is no document;
+    /// an undecodable document has no format.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
+    )]
+    pub(crate) fn format_of(
+        &self,
+        buffer: &Entity<Buffer>,
+        cx: &App,
+    ) -> Option<(Option<Format>, bool)> {
+        let (format, read_only) = self.current(buffer, cx)?;
+        Some((
+            format,
+            read_only || buffer.read(cx).capability() != Capability::ReadWrite,
+        ))
+    }
+
+    /// Applies `applied`, edits of the Notepad++ view of `based_on` turned into LF edits and
+    /// exceptions (M3 plan, "Coordinates"), to `buffer` as one undoable edit that leaves the
+    /// document unsaved. A break whose bytes change but whose `\n` stays is replaced with itself,
+    /// so its old ending goes and comes back with Undo, as an edited break's does. Refused, with
+    /// the buffer unchanged: a read-only document, as [`Documents::begin_save`] refuses it, a
+    /// buffer that is no document, and one whose text changed since `based_on`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
+    )]
+    pub(crate) fn apply_view_edits(
+        &self,
+        buffer: &Entity<Buffer>,
+        based_on: &BufferSnapshot,
+        applied: &npp_core::doc::Applied,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        let (edits, new_breaks) = {
+            let state = self.lock();
+            let id = buffer.entity_id();
+            let path = state
+                .documents
+                .get(&id)
+                .and_then(|document| {
+                    document.path.clone().or_else(|| {
+                        document
+                            .untitled
+                            .map(|number| PathBuf::from(format!("new {number}")))
+                    })
+                })
+                .or_else(|| abs_path(buffer, cx))
+                .unwrap_or_default();
+            let document = state
+                .documents
+                .get(&id)
+                .ok_or_else(|| Refusal::Unclaimed(path.clone()))?;
+            if let Some(reason) = &document.read_only {
+                return Err(Refusal::ReadOnly(path, reason.clone()));
+            }
+            if buffer.read(cx).capability() != Capability::ReadWrite {
+                return Err(Refusal::ReadOnlyFile(path));
+            }
+            if buffer.read(cx).version() != *based_on.version() {
+                return Err(Refusal::Stale(path));
+            }
+            let format = document
+                .format_at(based_on)
+                .ok_or_else(|| Refusal::Unclaimed(path.clone()))?;
+            let mode = format.eol.unwrap_or(Eol::Unix);
+            let old: HashMap<usize, Eol> = format.exceptions.into_iter().collect();
+            let new: HashMap<usize, Eol> = applied.exceptions.iter().copied().collect();
+            let ending =
+                |map: &HashMap<usize, Eol>, at: usize| map.get(&at).copied().unwrap_or(mode);
+            // Every break outside the edits keeps its `\n`; one whose ending changes is replaced
+            // with itself, its offset after the edits being `at + delta`.
+            let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+            let mut pending = applied.edits.iter().peekable();
+            let mut delta: isize = 0;
+            for (at, _) in based_on.text().match_indices('\n') {
+                while let Some((range, text)) = pending.next_if(|(range, _)| range.end <= at) {
+                    delta += text.len() as isize - range.len() as isize;
+                    edits.push((range.clone(), text.clone()));
+                }
+                if pending.peek().is_some_and(|(range, _)| range.start <= at) {
+                    continue;
+                }
+                let after = (at as isize + delta) as usize;
+                if ending(&old, at) != ending(&new, after) {
+                    edits.push((at..at + 1, "\n".to_string()));
+                }
+            }
+            edits.extend(pending.cloned());
+            // The breaks the edits write: the exceptions there need anchors in the new text.
+            let mut delta: isize = 0;
+            let written: Vec<std::ops::Range<usize>> = edits
+                .iter()
+                .map(|(range, text)| {
+                    let start = (range.start as isize + delta) as usize;
+                    delta += text.len() as isize - range.len() as isize;
+                    start..start + text.len()
+                })
+                .collect();
+            let new_breaks: Vec<(usize, Eol)> = applied
+                .exceptions
+                .iter()
+                .copied()
+                .filter(|(at, _)| written.iter().any(|range| range.contains(at)))
+                .collect();
+            (edits, new_breaks)
+        };
+        if edits.is_empty() {
+            return Ok(());
+        }
+        buffer.update(cx, |buffer, cx| {
+            buffer.finalize_last_transaction();
+            buffer.start_transaction();
+            buffer.edit(edits, None, cx);
+            buffer.end_transaction(cx);
+            buffer.finalize_last_transaction();
+        });
+        let snapshot = buffer.read(cx).text_snapshot();
+        let mut state = self.lock();
+        if let Some(document) = state.documents.get_mut(&buffer.entity_id()) {
+            document.exceptions.extend(
+                new_breaks
+                    .into_iter()
+                    .map(|(at, eol)| (snapshot.anchor_after(at), eol)),
+            );
+        }
+        Ok(())
     }
 
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
@@ -1903,7 +2050,8 @@ fn show_document(document: EntityId, cx: &mut App) {
     }
 }
 
-fn global(cx: &App) -> Option<Arc<Documents>> {
+/// The registry every window shares: the one `init` installed.
+pub(crate) fn global(cx: &App) -> Option<Arc<Documents>> {
     cx.try_global::<GlobalDocuments>()
         .map(|global| global.0.clone())
 }
