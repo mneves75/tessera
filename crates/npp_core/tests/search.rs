@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use npp_core::doc::{Eol, Format, UniMode, encode, view};
+use npp_core::search::marks::{FOUND, Indicator, MarkOptions, Marks, copy_marked};
 use npp_core::search::{Direction, Error, Mode, Options, Searcher, Status, convert_extended};
 use serde_json::Value;
 
@@ -38,6 +39,11 @@ const EXPECTED_IDS: &[&str] = &[
     "SRCH-EXT-10",
     "SRCH-EXT-11",
     "SRCH-EXT-12",
+    "SRCH-MARK-01",
+    "SRCH-MARK-02",
+    "SRCH-MARK-03",
+    "SRCH-MARK-04",
+    "SRCH-MARK-05",
     "SRCH-NUL-01",
     "SRCH-NUL-02",
     "SRCH-NUL-03",
@@ -211,8 +217,108 @@ fn run_check(check: &Value) -> Result<(), String> {
                 .then_some(())
                 .ok_or(format!("got {got:?}, expected {expected:?}"))
         }
+        Some("mark") => {
+            let text = str_of(check, "text");
+            let mut searcher = Searcher::new(text);
+            let mut marks = marks_before(check, text);
+            let mark = MarkOptions {
+                purge: check["purge"].as_bool().expect("purge"),
+                bookmark_line: check["bookmark_line"].as_bool().expect("bookmark_line"),
+            };
+            let done = marks
+                .mark_all(
+                    &mut searcher,
+                    str_of(check, "query"),
+                    &options(&check["options"]),
+                    mark,
+                    range(&check["selection"]),
+                )
+                .map_err(|error| error.to_string())?;
+            let got = (
+                done.count,
+                marks.layers[FOUND].runs().to_vec(),
+                marks.bookmarks.iter().copied().collect::<Vec<_>>(),
+                done.empty_found,
+            );
+            let expected = (
+                check["count"].as_u64().expect("count") as usize,
+                ranges(&check["marks"]),
+                lines(&check["bookmarks"]),
+                check["empty_found"].as_bool().expect("empty_found"),
+            );
+            (got == expected)
+                .then_some(())
+                .ok_or(format!("got {got:?}, expected {expected:?}"))
+        }
+        Some("clear_marks") => {
+            let text = str_of(check, "text");
+            let mut marks = marks_before(check, text);
+            marks.clear(
+                text,
+                &options(&check["options"]),
+                check["bookmark_line"].as_bool().expect("bookmark_line"),
+                range(&check["selection"]),
+            );
+            let got = (
+                marks.layers[FOUND].runs().to_vec(),
+                marks.bookmarks.iter().copied().collect::<Vec<_>>(),
+            );
+            let expected = (ranges(&check["marks"]), lines(&check["bookmarks"]));
+            (got == expected)
+                .then_some(())
+                .ok_or(format!("got {got:?}, expected {expected:?}"))
+        }
+        Some("copy_marked") => {
+            let text = str_of(check, "text");
+            let layers: Vec<Indicator> = check["layers"]
+                .as_array()
+                .expect("layers")
+                .iter()
+                .map(|layer| {
+                    let mut indicator = Indicator::new(text.len());
+                    for run in ranges(layer) {
+                        indicator.fill(run);
+                    }
+                    indicator
+                })
+                .collect();
+            let layers: Vec<&Indicator> = layers.iter().collect();
+            let got = copy_marked(text, &layers, check["all"].as_bool().expect("all"));
+            let expected = check["copied"].as_str().map(str::to_owned);
+            (got == expected)
+                .then_some(())
+                .ok_or(format!("got {got:?}, expected {expected:?}"))
+        }
         other => Err(format!("unknown check kind {other:?}")),
     }
+}
+
+/// The marks a check starts from: indicator 31's runs and the bookmarked lines.
+fn marks_before(check: &Value, text: &str) -> Marks {
+    let mut marks = Marks::new(text.len());
+    for run in ranges(&check["marks_before"]) {
+        marks.layers[FOUND].fill(run);
+    }
+    marks.bookmarks.extend(lines(&check["bookmarks_before"]));
+    marks
+}
+
+fn ranges(value: &Value) -> Vec<Range<usize>> {
+    value
+        .as_array()
+        .expect("ranges")
+        .iter()
+        .map(range)
+        .collect()
+}
+
+fn lines(value: &Value) -> Vec<usize> {
+    value
+        .as_array()
+        .expect("lines")
+        .iter()
+        .map(|line| line.as_u64().expect("line") as usize)
+        .collect()
 }
 
 fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {

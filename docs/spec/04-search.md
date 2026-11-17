@@ -239,6 +239,40 @@ SRCH-MARK-2:
   separator is `\r\n----\r\n` when any run contains a CR or LF and there is more than one run,
   otherwise `\r\n`. With more than one run, a trailing `\r\n` is added. The text goes to the
   pasteboard as plain text. It does nothing when nothing is marked.
+- Each mark layer is a Scintilla indicator: filled runs kept merged, so touching matches make one
+  run (`RunStyles.cxx:130-196`). A fill or clear that is empty or ends past the text changes
+  nothing. A query before the text reads the first run and one past it the last
+  (`Partitioning.h:177-196`). An indicator with nothing filled is deleted, and its start and end
+  read 0 (`Decoration.cxx:196-306`). Model: `npp_core::search::marks`, fixtures SRCH-MARK-01…05.
+
+## SRCH-STYLE-1 — Token styles and jumping between marks
+
+- Style all occurrences of token, styles 1 to 5 (`IDM_SEARCH_MARKALLEXT1`…`5`,
+  `NppCommands.cpp:1721-1745`): the selected text, or the word at the caret when nothing is
+  selected (`getSelectedTextToWChar(true)`, `ScintillaEditView.cpp:2861-2872`), searched by
+  `FindReplaceDlg::markAll` (`:3321-3332`). That search is Normal mode over the whole text
+  (`:3418-3422`), with the Mark All match case and whole word preferences
+  (`_markAllCaseSensitive`, off, and `_markAllWordOnly`, on, `Parameters.h:775-776`). Each
+  match fills indicator 25 to 21 (`ProcessMarkAllExt`, `:3752-3761`). Unlike Mark All, there is
+  no purge and no status.
+- Style one token (`IDM_SEARCH_MARKONEEXT1`…`5`, `:1748-1779`) fills the selection, or the word
+  at the caret (`SCI_WORDSTARTPOSITION`/`SCI_WORDENDPOSITION` with word characters only), when
+  it is not empty.
+- Clear style 1 to 5 (`IDM_SEARCH_UNMARKALLEXT1`…`5`, `:1781-1801`) clears that indicator
+  everywhere. Clear all styles (`IDM_SEARCH_CLEARALLMARKS`, `:1853-1861`) clears the five, and
+  never the Mark tab's indicator 31.
+- Jump down and Jump up, styles 1 to 5 and the Mark tab's "Find style"
+  (`IDM_SEARCH_GONEXTMARKER1`…`5`, `_DEF`, `:1803-1851`) run `goToNextIndicator` and
+  `goToPreviousIndicator` with wrapping (`Notepad_plus.cpp:6045-6143`, `Notepad_plus.h:653-654`).
+  From the caret, they select the next run of the indicator, or the previous run with the caret at
+  its start, wrapping at either end. A single run from 0 to one before the end counts as nothing
+  to jump to; that is Notepad++'s pre-condition, kept as written.
+- Copy Styled Text, styles 1 to 5 and all styles (`IDM_SEARCH_STYLE1TOCLIP`…`5`,
+  `IDM_SEARCH_ALLSTYLESTOCLIP`, `:1863-1891`), uses SRCH-MARK-2's copy. With all styles, the runs
+  of the five come sorted by start, and a run in two styles is copied twice.
+- Tests: `jump_wraps`, `token_styles_mark_every_occurrence`, `copy_styled_separators` in
+  `crates/npp_core/src/search/marks.rs`. Still the app's: the word at the caret, painting every
+  editor of the document (`style_all_token_marks_every_view`), the menu commands.
 
 ## SRCH-STAT-1 — Status line
 
