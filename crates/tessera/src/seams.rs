@@ -946,7 +946,7 @@ mod m2 {
     };
 
     use ::fs::{FakeFs, Fs as _, MTime};
-    use gpui::{Entity, TestAppContext};
+    use gpui::{AppContext as _, Entity, TestAppContext};
     use language::{Buffer, BufferEvent, DiskState};
     use workspace::{SplitDirection, item::ItemHandle as _};
 
@@ -1184,5 +1184,158 @@ mod m2 {
             2
         );
         (folder, window, workspace, editors[0].clone(), clone)
+    }
+    /// The other half of Zed's conflict state: a reload abandoned for typing (ADR 0016) sets the
+    /// `has_conflict` flag (`buffer.rs:1766`), which `did_reload` never clears; only `did_save`
+    /// does (`buffer.rs:1661`), and it emits `Saved`. So "No" cannot acknowledge this conflict
+    /// through `did_reload` alone (plan, ticket 2 results).
+    #[gpui::test]
+    async fn abandoned_reload_conflict_outlives_an_acknowledged_time(cx: &mut TestAppContext) {
+        let (fs, buffer) = fake_buffer(cx).await;
+        fs.pause_events();
+        fs.insert_file(PATH, b"disk two\n".to_vec()).await;
+        let reload = buffer.update(cx, |buffer, cx| {
+            let reload = buffer.reload(cx);
+            buffer.edit([(0..0, "typed ")], None, cx);
+            reload
+        });
+        cx.run_until_parked();
+        assert!(reload.await.is_err(), "the reload was abandoned");
+        let saves = Arc::new(AtomicUsize::new(0));
+        let counted = saves.clone();
+        cx.update(|cx| {
+            cx.subscribe(&buffer, move |_, event: &BufferEvent, _| {
+                if matches!(event, BufferEvent::Saved) {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .detach()
+        });
+        buffer.update(cx, |buffer, cx| {
+            assert!(buffer.has_conflict(), "the abandoned reload set the flag");
+            let saved = buffer.saved_version().clone();
+            let mtime = buffer.file().and_then(|file| file.disk_state().mtime());
+            let line_ending = buffer.line_ending();
+            buffer.did_reload(saved.clone(), line_ending, mtime, cx);
+            assert!(buffer.has_conflict(), "did_reload leaves the flag");
+            buffer.did_save(saved, mtime, cx);
+            assert!(!buffer.has_conflict(), "did_save clears it");
+            assert!(buffer.has_unsaved_edits(), "the edits stay unsaved");
+        });
+        assert_eq!(saves.load(Ordering::SeqCst), 1, "did_save emits Saved");
+    }
+
+    /// The question a probe's prompt builder shows, and the view that answers it.
+    struct Asked {
+        focus: gpui::FocusHandle,
+    }
+
+    impl gpui::EventEmitter<gpui::PromptResponse> for Asked {}
+
+    impl gpui::Focusable for Asked {
+        fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl gpui::Render for Asked {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    /// What the builder was asked (Zed's message and buttons) and what it showed.
+    #[derive(Default)]
+    struct Shown {
+        zed: Vec<(String, Vec<String>)>,
+        tessera: Vec<String>,
+        view: Option<Entity<Asked>>,
+    }
+
+    /// Plan, "Close questions (R)": a close Zed owns (the tab's close button calls
+    /// `close_item_by_id`, `pane.rs:3066`) asks through `App::set_prompt_builder`
+    /// (`gpui/src/app.rs:3102`). Zed activates the tab first (`pane.rs:2409`) and asks while it
+    /// updates the pane, so a builder reads the tab after that update to name it as its tab does
+    /// and show Notepad++'s `Save file "<name>" ?`
+    /// (`Notepad_plus.cpp:2585`, `:2613`); Cancel keeps the tab.
+    #[gpui::test]
+    async fn zed_close_question_shows_notepad_wording(cx: &mut TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let (window, editors) = window_with_editors(Vec::new(), 1, app_state, cx).await;
+        let editor = editors[0].clone();
+        singleton(&editor, cx).update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        let shown = Arc::new(std::sync::Mutex::new(Shown::default()));
+        let record = shown.clone();
+        cx.update(|cx| {
+            cx.set_prompt_builder(move |_, message, _, answers, handle, window, cx| {
+                let view = cx.new(|cx| Asked {
+                    focus: cx.focus_handle(),
+                });
+                {
+                    let mut shown = record.lock().expect("shown");
+                    shown.zed.push((
+                        message.to_string(),
+                        answers
+                            .iter()
+                            .map(|answer| answer.label().to_string())
+                            .collect(),
+                    ));
+                    shown.view = Some(view.clone());
+                }
+                // Zed asks while it updates the pane, so the tab is read once that update ends,
+                // as a prompt view's render would read it.
+                let windows = window
+                    .window_handle()
+                    .downcast::<workspace::MultiWorkspace>();
+                let named = record.clone();
+                cx.defer(move |cx| {
+                    let name = windows
+                        .and_then(|multi| multi.read(cx).ok())
+                        .and_then(|multi| multi.workspace().read(cx).active_item(cx))
+                        .map(|item| item.tab_content_text(0, cx).to_string())
+                        .unwrap_or_default();
+                    let wording = format!("Save file \"{name}\" ?");
+                    named.lock().expect("shown").tessera.push(wording);
+                });
+                handle.with_view(view, window, cx)
+            })
+        });
+        let workspace = super::workspace_of(window, cx);
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let id = editor.item_id();
+        let close = window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.close_item_by_id(id, workspace::SaveIntent::Close, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let view = {
+            let shown = shown.lock().expect("shown");
+            assert_eq!(shown.tessera, ["Save file \"new 1\" ?"]);
+            let (message, answers) = &shown.zed[0];
+            // Zed's own words for an untitled buffer (`dirty_message_for`), which the builder
+            // replaces.
+            assert_eq!(
+                message,
+                "This buffer contains unsaved edits. Do you want to save it?"
+            );
+            assert_eq!(answers, &["Save", "Don't Save", "Cancel"]);
+            shown.view.clone().expect("the question's view")
+        };
+        view.update(cx, |_, cx| cx.emit(gpui::PromptResponse(2)));
+        cx.run_until_parked();
+        close.await.ok();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.items_len()),
+            1,
+            "Cancel keeps it"
+        );
+        cx.update(|cx| cx.reset_prompt_builder());
     }
 }
