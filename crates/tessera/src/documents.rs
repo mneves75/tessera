@@ -480,8 +480,18 @@ impl State {
     /// (two documents) shares. Files compare as `safe_save::FileId`s taken now, since every save
     /// swaps a new inode in.
     fn claimant(&self, path: &Path, asking: Option<EntityId>) -> Option<PathBuf> {
+        self.claimant_of(path, FileId::of(path), asking)
+    }
+
+    /// [`State::claimant`] for `target`, the file `path` names as the caller found it.
+    fn claimant_of(
+        &self,
+        path: &Path,
+        target: Option<FileId>,
+        asking: Option<EntityId>,
+    ) -> Option<PathBuf> {
         // A target that cannot be resolved is refused, even to its owner: its file is unknown.
-        let Some(target) = FileId::of(path) else {
+        let Some(target) = target else {
             return Some(path.to_path_buf());
         };
         let touched: Vec<_> = self
@@ -783,8 +793,15 @@ impl Documents {
     /// Under the door's lock, before a copy is written: refused when another document claims the
     /// destination, as Save As is (`NppIO.cpp:2048-2055`). Its own file is the document's to
     /// write, as Notepad++ lets a copy go there (`NppIO.cpp:2053`).
-    pub(crate) fn copy_claimant(&self, copy: &Copy, destination: &Path) -> Option<PathBuf> {
-        self.claimant(destination, Some(copy.buffer))
+    /// `bound` is the destination's file as the copy bound it, which the claims are checked
+    /// against in place of what the path resolves to now.
+    pub(crate) fn copy_claimant(
+        &self,
+        copy: &Copy,
+        destination: &Path,
+        bound: Option<FileId>,
+    ) -> Option<PathBuf> {
+        self.lock().claimant_of(destination, bound, Some(copy.buffer))
     }
 
     /// A copy landed at `path`, under the door's lock. Written over its own document's file, the
@@ -4827,6 +4844,47 @@ mod tests {
             .to_string();
         assert!(error.contains(&b.display().to_string()), "{error}");
         assert!(error.contains("already open"), "{error}");
+        assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
+    }
+
+    /// A link to another document's file at the destination is that document's file: the copy
+    /// is refused and the file stays as it was (`NppIO.cpp:2048-2055`).
+    #[gpui::test]
+    async fn save_a_copy_through_a_link_to_another_documents_file_is_refused(
+        cx: &mut TestAppContext,
+    ) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let b = a.with_file_name("b.txt");
+        std::fs::write(&b, b"b\n").expect("seed");
+        let link = a.with_file_name("link.txt");
+        std::os::unix::fs::symlink(&b, &link).expect("link");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let _other = open(&project, &b, cx).await;
+        cx.update(|cx| crate::fs::save_copy(&buffer, &link, cx))
+            .await
+            .expect_err("refused");
+        assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
+    }
+
+    /// Another program puts a link to another document's file at the destination after the copy
+    /// checked its claims: the copy writes only to the file it checked, so it is refused, and the
+    /// other document's file stays byte for byte as it was.
+    #[gpui::test]
+    async fn save_a_copy_never_writes_a_file_linked_in_after_its_check(cx: &mut TestAppContext) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let b = a.with_file_name("b.txt");
+        std::fs::write(&b, b"b\n").expect("seed");
+        let destination = a.with_file_name("copy.txt");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let _other = open(&project, &b, cx).await;
+        let door = crate::fs::gate::hold_checked(&destination);
+        let copying = cx.update(|cx| crate::fs::save_copy(&buffer, &destination, cx));
+        run_until(cx, |_| door.reached() >= 1);
+        std::os::unix::fs::symlink(&b, &destination).expect("a link appears");
+        door.open();
+        copying.await.expect_err("refused");
         assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
     }
 

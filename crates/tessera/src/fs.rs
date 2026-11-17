@@ -188,23 +188,32 @@ impl Door {
     }
 
     /// Writes a Save a Copy As through the bound writer, under the lock every claim is checked
-    /// under: refused on a file another document claims, as Save As is. Neither a Save As claim
-    /// nor the document's record of its last write comes of it (`Documents::copied`).
+    /// under: refused on a file another document claims, as Save As is. The destination is bound
+    /// once, and that binding is both what the claims are checked against (its inode, not the
+    /// path) and what the writer writes to, so a file put at the name after the check is a change
+    /// the writer refuses (K1). Neither a Save As claim nor the document's record of its last
+    /// write comes of it (`Documents::copied`).
     fn write_copy(&self, path: &Path, copy: &Copy) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
         let _one_at_a_time = self.lock();
-        if self.documents.copy_claimant(copy, path).is_some() {
+        let binding = self.bindings.binding_for(path).map_err(Refused::Writer)?;
+        if self
+            .documents
+            .copy_claimant(copy, path, FileId::bound(path, &binding))
+            .is_some()
+        {
             #[cfg(test)]
             self.documents.1.refused();
             return Err(Refused::Document(Refusal::Open(path.to_path_buf())));
         }
         #[cfg(test)]
+        gate::pass(path, gate::Call::Checked);
+        #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        let written = self
-            .bindings
-            .write(path, &copy.bytes)
+        let written = safe_save::write_atomically(path, &copy.bytes, &binding)
             .map_err(Refused::Writer)?;
+        self.bindings.lock().insert(path.to_path_buf(), written.clone());
         self.documents
             .copied(copy, path, FileId::bound(path, &written));
         #[cfg(test)]
