@@ -324,6 +324,8 @@ pub enum Refusal {
     Open(PathBuf),
     /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
     Stale(PathBuf),
+    /// File › Move to Recycle Bin refused, with the reason (`NppIO.cpp:2346-2380`).
+    NotTrashed(PathBuf, &'static str),
 }
 
 /// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
@@ -417,6 +419,11 @@ impl std::fmt::Display for Refusal {
             Refusal::Unencodable(path, reason) => write!(
                 f,
                 "“{}” cannot be written in its encoding ({reason}). It was not saved",
+                path.display()
+            ),
+            Refusal::NotTrashed(path, reason) => write!(
+                f,
+                "“{}” {reason}. It was not moved to the Trash",
                 path.display()
             ),
         }
@@ -676,22 +683,7 @@ impl Documents {
         if state.claimant(path, Some(id)).is_some() {
             return Err(refused(Refusal::Open));
         }
-        // Only an undecodable document has no format, and it is read-only.
-        let format = document
-            .format_at(&snapshot)
-            .ok_or_else(|| refused(Refusal::Unclaimed))?;
-        let text = snapshot.text();
-        if let Some(page) = format.code_page
-            && document.lossy_confirmed != Some(TextId::of(&text))
-            && let Some(lost) = Lost::of(&text, page)
-        {
-            return Err(Refusal::Lossy(
-                path.to_path_buf(),
-                lost.describe(&encoding_name(&format)),
-            ));
-        }
-        let bytes = doc::encode(&text, &format)
-            .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()))?;
+        let (format, bytes) = encoded(document, &snapshot, path)?;
         Ok(Ticket {
             buffer: id,
             path: path.to_path_buf(),
@@ -755,6 +747,81 @@ impl Documents {
             save: ticket.save,
             abandoned: ticket.abandoned.clone(),
         }
+    }
+
+    /// File › Save a Copy As starts (`NppCommands.cpp:452-454`, `fileSaveAs(BUFFER_INVALID, true)`):
+    /// the buffer's text in its document's format now, encoded as Save encodes it. The document
+    /// changes in nothing: Notepad++ returns before it renames or cleans the buffer
+    /// (`Buffer.cpp:1706-1710`). Refused as Save As refuses: a buffer that is no document, one
+    /// open read-only for its bytes (ENC-EX-7), and text its code page cannot hold (MAC-SAVE-1).
+    /// Edit › Read-Only does not refuse it, as it does not refuse Save As. The destination's
+    /// claims are checked under the door's lock ([`Copy`]).
+    pub fn copy_of(
+        &self,
+        buffer: &Entity<Buffer>,
+        destination: &Path,
+        cx: &App,
+    ) -> Result<Copy, Refusal> {
+        let snapshot = buffer.read(cx).text_snapshot();
+        let id = buffer.entity_id();
+        let state = self.lock();
+        let document = state
+            .documents
+            .get(&id)
+            .ok_or_else(|| Refusal::Unclaimed(destination.to_path_buf()))?;
+        if let Some(reason) = &document.read_only {
+            return Err(Refusal::ReadOnly(destination.to_path_buf(), reason.clone()));
+        }
+        let (_, bytes) = encoded(document, &snapshot, destination)?;
+        Ok(Copy { buffer: id, bytes })
+    }
+
+    /// Under the door's lock, before a copy is written: refused when another document claims the
+    /// destination, as Save As is (`NppIO.cpp:2048-2055`). Its own file is the document's to
+    /// write, as Notepad++ lets a copy go there (`NppIO.cpp:2053`).
+    pub(crate) fn copy_claimant(&self, copy: &Copy, destination: &Path) -> Option<PathBuf> {
+        self.claimant(destination, Some(copy.buffer))
+    }
+
+    /// A copy landed at `path`, under the door's lock. Written over its own document's file, the
+    /// document now remembers the file written; any other document is untouched.
+    pub(crate) fn copied(&self, copy: &Copy, path: &Path, written: Option<FileId>) {
+        if let Some(document) = self.lock().documents.get_mut(&copy.buffer)
+            && document.path.as_deref() == Some(path)
+        {
+            document.place = written;
+        }
+    }
+
+    /// Under the door's lock, before File › Move to Recycle Bin trashes `path`: it must be
+    /// `buffer`'s document's file and no one else's claim, neither another window's document nor
+    /// a load or Save As in flight (`NppIO.cpp:2346-2380` closes the one buffer in every view).
+    pub(crate) fn sole_claimant(&self, buffer: EntityId, path: &Path) -> Result<(), Refusal> {
+        let refused = |reason| Refusal::NotTrashed(path.to_path_buf(), reason);
+        let state = self.lock();
+        if state
+            .documents
+            .get(&buffer)
+            .is_none_or(|document| document.path.as_deref() != Some(path))
+        {
+            return Err(refused("is not a document Tessera has open"));
+        }
+        let Some(target) = FileId::of(path) else {
+            return Err(refused("cannot be found"));
+        };
+        let shared = state.claims().any(|(holder, claim, remembered)| {
+            holder != Some(buffer) && touches(&target, path, claim, remembered)
+        });
+        if shared {
+            return Err(refused("is also open in another window or is being loaded"));
+        }
+        Ok(())
+    }
+
+    /// The document's file went to the Trash, under the door's lock: it claims nothing from now
+    /// on, before Zed closes its tabs and drops the buffer.
+    pub(crate) fn trashed(&self, buffer: EntityId) {
+        self.lock().documents.remove(&buffer);
     }
 
     /// The file at `path` is claimed until what this returns is dropped (`BufferLoads`).
@@ -1395,6 +1462,39 @@ impl Documents {
     }
 }
 
+/// What Save writes for `snapshot` at `path`: its text in the document's format now, with its
+/// exceptions where they are (ENC-SAVE-1), unless its code page cannot hold the text and nobody
+/// chose to save anyway (MAC-SAVE-1). Save and Save a Copy As both encode through here.
+fn encoded(
+    document: &Document,
+    snapshot: &BufferSnapshot,
+    path: &Path,
+) -> Result<(Format, Vec<u8>), Refusal> {
+    // Only an undecodable document has no format, and it is read-only.
+    let format = document
+        .format_at(snapshot)
+        .ok_or_else(|| Refusal::Unclaimed(path.to_path_buf()))?;
+    let text = snapshot.text();
+    if let Some(page) = format.code_page
+        && document.lossy_confirmed != Some(TextId::of(&text))
+        && let Some(lost) = Lost::of(&text, page)
+    {
+        return Err(Refusal::Lossy(
+            path.to_path_buf(),
+            lost.describe(&encoding_name(&format)),
+        ));
+    }
+    let bytes = doc::encode(&text, &format)
+        .map_err(|error| Refusal::Unencodable(path.to_path_buf(), error.to_string()))?;
+    Ok((format, bytes))
+}
+
+/// A Save a Copy As in flight: the document copied and the bytes Save would write for it.
+pub struct Copy {
+    buffer: EntityId,
+    pub(crate) bytes: Vec<u8>,
+}
+
 /// How a format command changes the document besides its format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -1985,6 +2085,43 @@ fn editors_of(buffer: EntityId, cx: &App) -> Vec<Entity<Editor>> {
         }
     }
     editors
+}
+
+/// Closes every tab of the document `buffer`, in every window and pane, without asking to save
+/// it: Move to Recycle Bin's `doClose` in both views (`NppIO.cpp:2377-2378`).
+pub(crate) fn close_everywhere(
+    buffer: EntityId,
+    cx: &mut App,
+) -> Vec<gpui::Task<anyhow::Result<()>>> {
+    let mut closing = Vec::new();
+    for handle in cx.windows() {
+        let Some(handle) = handle.downcast::<workspace::MultiWorkspace>() else {
+            continue;
+        };
+        let _ = handle.update(cx, |multi, window, cx| {
+            let workspaces: Vec<_> = multi.workspaces().cloned().collect();
+            for workspace in workspaces {
+                let panes = workspace.read(cx).panes().to_vec();
+                for pane in panes {
+                    let items: Vec<_> = pane
+                        .read(cx)
+                        .items()
+                        .filter(|item| {
+                            item.act_as::<Editor>(cx)
+                                .is_some_and(|editor| shows(editor.read(cx), buffer, cx))
+                        })
+                        .map(|item| item.item_id())
+                        .collect();
+                    for item in items {
+                        closing.push(pane.update(cx, |pane, cx| {
+                            pane.close_item_by_id(item, SaveIntent::Skip, window, cx)
+                        }));
+                    }
+                }
+            }
+        });
+    }
+    closing
 }
 
 /// Locks or unlocks typing in `editors`. A local buffer is never a read-only replica, so an
@@ -4596,5 +4733,160 @@ mod tests {
         };
         run_until(cx, |cx| !labels(cx).is_empty());
         assert_eq!(labels(cx), ["Windows (CR LF)", "Windows-1252"]);
+    }
+
+    /// A file outside Tessera's data and temporary folders, where Zed's raw mutations are
+    /// refused (ADR 0018): a copy or a trash that reached `Fs` would fail here.
+    fn user_file(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir_in(std::env::current_dir().expect("cwd")).expect("folder");
+        let path = folder.path().canonicalize().expect("canonical").join(name);
+        std::fs::write(&path, bytes).expect("write");
+        (folder, path)
+    }
+
+    fn title(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> String {
+        workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_item_as::<Editor>(cx).expect("an editor");
+            editor.read(cx).buffer().read(cx).title(cx).to_string()
+        })
+    }
+
+    /// Save a Copy As writes the bytes Save writes, through the door, and the document keeps its
+    /// path, file, unsaved edits, format and title (`Buffer.cpp:1706-1710`).
+    #[gpui::test]
+    async fn save_a_copy_writes_what_save_writes_and_leaves_the_document(cx: &mut TestAppContext) {
+        let bytes = fixture("10-utf16le-bom.txt");
+        let (_folder, path) = user_file("a.txt", &bytes);
+        let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let documents = registry(cx);
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let first = path.with_file_name("copy.txt");
+        cx.update(|cx| crate::fs::save_copy(&buffer, &first, cx))
+            .await
+            .expect("copied");
+        assert_eq!(std::fs::read(&first).expect("read"), bytes, "byte-exact");
+        edit(&buffer, 0, "X", cx);
+        let format = documents.format(buffer.entity_id());
+        let second = path.with_file_name("second.txt");
+        cx.update(|cx| crate::fs::save_copy(&buffer, &second, cx))
+            .await
+            .expect("copied");
+        cx.run_until_parked();
+        assert!(
+            buffer.read_with(cx, |buffer, _| buffer.is_dirty()),
+            "still unsaved"
+        );
+        assert_eq!(cx.update(|cx| abs_path(&buffer, cx)), Some(path.clone()));
+        assert_eq!(documents.format(buffer.entity_id()), format);
+        assert_eq!(title(&workspace, cx), "a.txt");
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            bytes,
+            "source untouched"
+        );
+        assert_eq!(
+            documents.claimant(&second, None),
+            None,
+            "a copy claims nothing"
+        );
+        save(&project, &buffer, cx).await;
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            std::fs::read(&second).expect("read"),
+            "the copy holds what Save writes"
+        );
+        assert!(!buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
+    }
+
+    /// A copy onto a file another document has open is refused, as Save As is
+    /// (`NppIO.cpp:2048-2055`); the file stays as it was.
+    #[gpui::test]
+    async fn save_a_copy_onto_another_documents_file_is_refused(cx: &mut TestAppContext) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let b = a.with_file_name("b.txt");
+        std::fs::write(&b, b"b\n").expect("seed");
+        let (_window, workspace, buffer) = window_with(a.clone(), cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let _other = open(&project, &b, cx).await;
+        let error = cx
+            .update(|cx| crate::fs::save_copy(&buffer, &b, cx))
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains(&b.display().to_string()), "{error}");
+        assert!(error.contains("already open"), "{error}");
+        assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
+    }
+
+    /// Move to Recycle Bin trashes the file, closes the document's tabs and drops its claim,
+    /// where Zed's raw trash of the same path is refused (ADR 0018).
+    #[gpui::test]
+    async fn trash_moves_the_file_closes_its_tabs_and_releases_the_claim(cx: &mut TestAppContext) {
+        let (_folder, path) = user_file("a.txt", b"a\n");
+        let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
+        let documents = registry(cx);
+        let fs = workspace.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        });
+        fs.trash(&path, Default::default())
+            .await
+            .expect_err("a raw trash is refused");
+        assert!(documents.claimant(&path, None).is_some());
+        cx.update(|cx| crate::fs::trash(&buffer, cx))
+            .await
+            .expect("trashed");
+        let gone = !path.exists();
+        assert_eq!(crate::fs::restore_trashed(cx).await.len(), 1);
+        assert!(gone, "the file left its folder");
+        assert!(path.exists(), "and came back from the Trash");
+        run_until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.items_of_type::<Editor>(cx).next().is_none()
+            })
+        });
+        assert_eq!(
+            documents.claimant(&path, None),
+            None,
+            "the claim is released"
+        );
+    }
+
+    /// A file replaced outside Tessera since its read is not the document's file: trashing it is
+    /// refused and the document stays open.
+    #[gpui::test]
+    async fn trash_is_refused_for_a_file_replaced_outside_tessera(cx: &mut TestAppContext) {
+        let (_folder, path) = user_file("a.txt", b"a\n");
+        let (_window, _workspace, buffer) = window_with(path.clone(), cx).await;
+        let documents = registry(cx);
+        // Unsaved, so Zed's watcher does not read the replacement into it.
+        edit(&buffer, 0, "x", cx);
+        let incoming = path.with_file_name("incoming");
+        std::fs::write(&incoming, b"theirs").expect("write");
+        std::fs::rename(&incoming, &path).expect("replace");
+        let error = cx
+            .update(|cx| crate::fs::trash(&buffer, cx))
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert!(error.contains("a.txt"), "{error}");
+        assert_eq!(std::fs::read(&path).expect("read"), b"theirs");
+        assert!(documents.claimant(&path, None).is_some(), "still open");
+    }
+
+    /// Another claim on the file (a second window loading it) refuses the trash.
+    #[gpui::test]
+    async fn trash_is_refused_while_another_claims_the_file(cx: &mut TestAppContext) {
+        let (_folder, path) = user_file("a.txt", b"a\n");
+        let (_window, _workspace, buffer) = window_with(path.clone(), cx).await;
+        let documents = registry(cx);
+        let _loading = documents.loading(&path);
+        let error = cx
+            .update(|cx| crate::fs::trash(&buffer, cx))
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains("also open"), "{error}");
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\n");
     }
 }

@@ -24,7 +24,7 @@ use fs::{
 };
 use futures::{AsyncRead, AsyncReadExt as _, Stream};
 use git::repository::GitRepository;
-use gpui::{App, Entity, Task};
+use gpui::{App, Entity, EntityId, Task};
 use language::{Buffer, DiskState};
 use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
@@ -32,7 +32,7 @@ use safe_save::{FileBinding, FileId, SaveError};
 use text::LineEnding;
 use util::rel_path::RelPath;
 
-use crate::documents::{Documents, Refusal, Ticket};
+use crate::documents::{Copy, Documents, Refusal, Ticket};
 
 /// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
 /// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
@@ -110,6 +110,9 @@ struct Door {
     saving: Arc<Mutex<()>>,
     /// The last save this door refused, for the quit.
     refused: RefusedSave,
+    /// What this door moved to the Trash, so a test can put it back ([`restore_trashed`]).
+    #[cfg(test)]
+    trashed: Arc<Mutex<Vec<TrashId>>>,
 }
 
 impl Door {
@@ -184,9 +187,172 @@ impl Door {
         Ok(())
     }
 
+    /// Writes a Save a Copy As through the bound writer, under the lock every claim is checked
+    /// under: refused on a file another document claims, as Save As is. Neither a Save As claim
+    /// nor the document's record of its last write comes of it (`Documents::copied`).
+    fn write_copy(&self, path: &Path, copy: &Copy) -> Result<(), Refused> {
+        #[cfg(test)]
+        gate::pass(path, gate::Call::Write);
+        let _one_at_a_time = self.lock();
+        if self.documents.copy_claimant(copy, path).is_some() {
+            #[cfg(test)]
+            self.documents.1.refused();
+            return Err(Refused::Document(Refusal::Open(path.to_path_buf())));
+        }
+        #[cfg(test)]
+        let mut journal = self.documents.1.lock();
+        let written = self
+            .bindings
+            .write(path, &copy.bytes)
+            .map_err(Refused::Writer)?;
+        self.documents
+            .copied(copy, path, FileId::bound(path, &written));
+        #[cfg(test)]
+        journal.push(crate::documents::Landed {
+            seq: None,
+            path: path.to_path_buf(),
+            bytes: copy.bytes.clone(),
+        });
+        Ok(())
+    }
+
+    /// Moves `buffer`'s document's file to the Trash, under the save lock: only while that
+    /// document is the file's sole claimant and the file at the name is still the very file
+    /// Tessera last read or wrote for it (its bound inode, not a file put in its place). The
+    /// path's binding and the document's claim go with it.
+    fn trash(&self, buffer: EntityId, path: &Path, inner: &RealFs) -> Result<TrashId, Refused> {
+        let _one_at_a_time = self.lock();
+        self.documents
+            .sole_claimant(buffer, path)
+            .map_err(Refused::Document)?;
+        let bound = self.bindings.lock().get(path).cloned();
+        let same = match (bound, FileBinding::destination(path)) {
+            (
+                Some(FileBinding::File {
+                    folder, file, name, ..
+                }),
+                Ok(FileBinding::File {
+                    folder: folder_now,
+                    file: file_now,
+                    name: name_now,
+                    ..
+                }),
+            ) => folder == folder_now && file == file_now && name == name_now,
+            _ => false,
+        };
+        if !same {
+            return Err(Refused::Document(Refusal::NotTrashed(
+                path.to_path_buf(),
+                "changed on disk since Tessera last read or saved it",
+            )));
+        }
+        let trashed =
+            smol::block_on(inner.trash(path, RemoveOptions::default())).map_err(|error| {
+                Refused::Writer(SaveError::WriteFailed {
+                    path: path.to_path_buf(),
+                    reason: format!("it could not be moved to the Trash: {error:#}"),
+                })
+            })?;
+        self.bindings.lock().remove(path);
+        self.documents.trashed(buffer);
+        #[cfg(test)]
+        self.trashed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(trashed);
+        Ok(trashed)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.saving.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The door app commands reach without going through `Fs` ([`save_copy`], [`trash`]), set by
+/// [`TesseraFs::install`] beside the document writer.
+#[derive(Clone)]
+struct FileDoor {
+    door: Door,
+    inner: Arc<RealFs>,
+}
+
+impl gpui::Global for FileDoor {}
+
+fn file_door(cx: &App) -> Result<FileDoor> {
+    cx.try_global::<FileDoor>()
+        .cloned()
+        .context("Tessera's file system is not installed")
+}
+
+/// File › Save a Copy As (`NppCommands.cpp:452-454`; `NppIO.cpp:2048-2055`;
+/// `Buffer.cpp:1706-1710`): writes `buffer`'s text, encoded as Save encodes it, to `destination`
+/// through `safe_save`. The document keeps its path, file, unsaved state and title. Refused when
+/// another document claims the destination.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "feat/m5-commands' File commands call it")
+)]
+pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> Task<Result<()>> {
+    let door = match file_door(cx) {
+        Ok(found) => found.door,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let copy = match door.documents.copy_of(buffer, destination, cx) {
+        Ok(copy) => copy,
+        Err(refusal) => return Task::ready(Err(for_prompt(refusal))),
+    };
+    let target = destination.to_path_buf();
+    let writing = smol::unblock(move || door.write_copy(&target, &copy));
+    cx.spawn(async move |_| writing.await.map_err(for_prompt))
+}
+
+/// File › Move to Recycle Bin (`NppIO.cpp:2346-2380`): moves `buffer`'s document's file to the
+/// Trash, then closes its tabs in every window without asking (`doClose` in both views). Zed's
+/// `RealFs::trash` calls trash-rs, whose macOS default is `NSFileManager trashItemAtURL`
+/// (trash-rs 41c6c80 `src/macos/mod.rs:46-55`). Refused unless the document is the file's sole
+/// claimant and the file is the one it is bound to ([`Door::trash`]). Returns the Trash entry.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "feat/m5-commands' File commands call it")
+)]
+pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
+    let FileDoor { door, inner } = match file_door(cx) {
+        Ok(found) => found,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let id = buffer.entity_id();
+    let Some(path) = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx))
+    else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "an untitled document has no file to move to the Trash"
+        )));
+    };
+    let trashing = smol::unblock(move || door.trash(id, &path, &inner));
+    cx.spawn(async move |cx| {
+        let trashed = trashing.await.map_err(for_prompt)?;
+        let closing = cx.update(|cx| crate::documents::close_everywhere(id, cx));
+        for closed in closing {
+            closed.await?;
+        }
+        Ok(trashed)
+    })
+}
+
+/// Puts back everything this app's door moved to the Trash, so a test run leaves nothing in this
+/// Mac's Trash; returns where each went.
+#[cfg(test)]
+pub(crate) async fn restore_trashed(cx: &mut gpui::TestAppContext) -> Vec<PathBuf> {
+    let FileDoor { door, inner } = cx.update(|cx| file_door(cx).expect("installed"));
+    let trashed = std::mem::take(&mut *door.trashed.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut restored = Vec::new();
+    for id in trashed {
+        restored.push(inner.restore(id).await.expect("restored from the Trash"));
+    }
+    restored
 }
 
 /// Why a save did not reach the disk: the registry's refusal or the writer's.
@@ -232,8 +398,13 @@ impl TesseraFs {
         self.door.documents.clone()
     }
 
-    /// Makes this file system's door the writer of every document save Zed starts (ADR 0018).
+    /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
+    /// the door of Save a Copy As and Move to Recycle Bin ([`save_copy`], [`trash`]).
     pub fn install(&self, cx: &mut App) {
+        cx.set_global(FileDoor {
+            door: self.door.clone(),
+            inner: self.inner.clone(),
+        });
         let door = self.door.clone();
         cx.set_global(BufferWriter(Arc::new(
             move |buffer, worktree, path, save_as, cx| {

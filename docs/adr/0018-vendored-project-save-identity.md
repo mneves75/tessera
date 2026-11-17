@@ -82,11 +82,13 @@ marked vendored. Test-only calls are exercised by tests, not product features.
 | `extension/extension_builder.rs:107`, `extension_resources.rs:10-101` | Extension build/copy resources | Internal roots allowed. Extension host and dev_container are not in Tessera's linked graph. Their archive/download callers cannot execute here. |
 | `fs/fs.rs:3619-3630` | Recursive copy helper | Every recursive mutation re-enters Fs and the boundary. |
 | Tessera `menus.rs`, `docs/spec/command-coverage.md` | File > Rename, Move to Recycle Bin, Save a Copy As | All three were already **missing/disabled** at d930af6; none had an Fs caller to migrate. This fix does not silently disable a performed feature. |
+| Tessera `fs.rs` `save_copy` (Documents `copy_of`, `Door::write_copy`) | File > Save a Copy As (`NppCommands.cpp:452-454`, `NppIO.cpp:2048-2055`, `Buffer.cpp:1706-1710`) | A Documents operation, not raw Fs: the buffer is encoded as Save encodes it and written through safe_save under the door lock. Refused when another document claims the destination (Save As's rule); its own file is allowed and its remembered id refreshed. The source's path, binding, unsaved state, format and title do not change; no claim is taken. |
+| Tessera `fs.rs` `trash` (Documents `sole_claimant`, `Door::trash`) | File > Move to Recycle Bin (`NppIO.cpp:2346-2380`, `Buffer.cpp:1185-1208`) | A Documents operation, not raw Fs: under the door lock, only when the document is the file's sole claimant and the name still holds the inode its binding records. `RealFs::trash` (trash-rs `NSFileManager trashItemAtURL`), then the binding and the document's claim are dropped and its tabs close in every window without asking. File > Rename stays missing. |
 
 No performed Notepad++ feature was found that requires an unrouteable raw user
-mutation. Future document rename/trash/copy implementations must be explicit
-Documents operations under the save door, with claim updates; enabling a Zed raw
-command is not an implementation of those features.
+mutation. Save a Copy As and Move to Recycle Bin are explicit Documents operations
+under the save door (rows above); a future Rename must be one too, with claim
+updates. Enabling a Zed raw command is not an implementation of those features.
 
 ### Ownership lifetime
 
