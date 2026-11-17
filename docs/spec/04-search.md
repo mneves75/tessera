@@ -118,7 +118,8 @@ multiple. When `inSelectionAutocheckThreshold` is not 0, the checkbox is set to
 `enabled && characters >= threshold`. The option is `enabled && checked`. Notepad++ drops a
 queued Count, Find All, Replace All, Mark All or Clear All click when that activation changed the
 checkbox, and warns. Tessera recomputes on panel activation before any button can act, so that
-case cannot occur: an exception, recorded.
+case cannot occur: an exception, recorded. App test:
+`find_window::tests::in_selection_follows_activation_and_scopes_count`.
 
 ## SRCH-FILL-1 — Opening the dialog
 

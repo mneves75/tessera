@@ -782,7 +782,7 @@ mod tests {
     use editor::Editor;
     use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
     use npp_core::search::Mode;
-    use npp_core::search::dialog::Check;
+    use npp_core::search::dialog::{Check, Control};
     use npp_core::search::status::Kind;
     use workspace::MultiWorkspace;
 
@@ -1061,6 +1061,94 @@ mod tests {
         cx.simulate_keystrokes(find.into(), "enter");
         cx.run_until_parked();
         assert_eq!(history(cx), ["a", "b"]);
+    }
+
+    /// In selection follows the owner's selection each time the dialog becomes active
+    /// (SRCH-INSEL-1, `:1830-1880`): enabled for a single range of at least one character,
+    /// checked once it reaches `inSelectionAutocheckThreshold` (1024), disabled with several
+    /// ranges; Count then counts inside the selection and names it (`:3378-3410`, `:4536-4560`).
+    #[gpui::test]
+    async fn in_selection_follows_activation_and_scopes_count(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup("bar ".repeat(300).as_bytes(), cx).await;
+        let state = state_after_open(window, &editor, 0..7, cx);
+        let effective = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let dialog = &state.read(cx).dialog;
+                (
+                    dialog.enabled(Control::InSelection),
+                    dialog.checked(Check::InSelection),
+                    dialog.options.in_selection,
+                )
+            })
+        };
+        assert_eq!(
+            effective(cx),
+            (true, false, false),
+            "7 characters: enabled only"
+        );
+        state.update(cx, |state, _| state.dialog.toggle(Check::InSelection, true));
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 2 matches in selected text".to_owned())
+        );
+
+        let state = state_after_open(window, &editor, 0..1024, cx);
+        assert_eq!(
+            effective(cx),
+            (true, true, true),
+            "1024 characters: checked"
+        );
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 256 matches in selected text".to_owned())
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            editor::MultiBufferOffset(0)..editor::MultiBufferOffset(3),
+                            editor::MultiBufferOffset(8)..editor::MultiBufferOffset(11),
+                        ])
+                    })
+                })
+            })
+            .expect("window");
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(
+            cx.read(|cx| {
+                let dialog = &state.read(cx).dialog;
+                (
+                    dialog.enabled(Control::InSelection),
+                    dialog.options.in_selection,
+                )
+            }),
+            (false, false),
+            "several ranges disable it"
+        );
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 300 matches in entire file".to_owned())
+        );
+    }
+
+    /// Selects `range` in the document and opens the dialog, which activates it.
+    fn state_after_open(
+        window: WindowHandle<MultiWorkspace>,
+        editor: &Entity<Editor>,
+        range: std::ops::Range<usize>,
+        cx: &mut TestAppContext,
+    ) -> Entity<FindDialog> {
+        select(window, editor, range, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        state(cx)
     }
 
     /// A zero-length match shows the calltip "^ zero length match" at it (`:3161-3166`); the
