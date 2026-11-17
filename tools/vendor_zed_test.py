@@ -22,7 +22,7 @@ spec.loader.exec_module(vendor_zed)
 TAG, REV = vendor_zed.pinned_zed()
 CHECKOUT = vendor_zed.checkout(REV)
 # One committed source file of each vendored crate, for the tests that change one.
-SOURCES = {"language": "src/text_diff.rs", "project": "src/buffer_store.rs"}
+SOURCES = {"language": "src/text_diff.rs", "paths": "src/paths.rs", "project": "src/buffer_store.rs"}
 
 
 def git(*args, cwd):
@@ -76,8 +76,8 @@ class VendorZedTest(unittest.TestCase):
             with self.subTest(crate=crate):
                 yield crate, SOURCES[crate]
 
-    def test_language_and_project_are_vendored(self):
-        self.assertEqual(sorted(vendor_zed.CRATES), ["language", "project"])
+    def test_language_paths_and_project_are_vendored(self):
+        self.assertEqual(sorted(vendor_zed.CRATES), ["language", "paths", "project"])
 
     def test_the_vendored_tree_matches(self):
         for crate, _ in self.each_crate():
