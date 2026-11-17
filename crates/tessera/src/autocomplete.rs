@@ -219,6 +219,9 @@ struct State {
     /// The file the loaded function came from: another one clears it (`setLanguageXML`,
     /// `FunctionCallTip.cpp:76-88`).
     api: Option<Arc<Api>>,
+    /// The document language the file was taken for: another one clears it too, even with the
+    /// same file (`AutoCompletion::setLanguage`, `AutoCompletion.cpp:1101-1104`).
+    lang: Option<LangType>,
     loaded: Option<CallTip>,
     shown: Option<Shown>,
     editor: Option<WeakEntity<Editor>>,
@@ -300,8 +303,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// `setLanguageXML` (`FunctionCallTip.cpp:77-87`, from `AutoCompletion.cpp:1180-1186` also for a
-/// language with no file): each editor whose document's file is no longer the one its function
-/// was loaded from closes its tip and forgets the function.
+/// language with no file): each editor whose document's language or file is no longer the one
+/// its function was loaded for closes its tip and forgets the function. `setLanguage` returns
+/// early only for the same `LangType` (`:1101-1104`), so a change to another language that
+/// takes the same file (SQL to a UDL named `sql`) closes it too.
 fn language_changed(cx: &mut App) {
     let editors: Vec<gpui::Entity<Editor>> = cx
         .try_global::<States>()
@@ -322,16 +327,18 @@ fn language_changed(cx: &mut App) {
             let Some(buffer) = singleton(editor, cx) else {
                 return;
             };
-            let (_, api) = buffer_api(buffer.entity_id(), cx);
+            let (lang, api) = buffer_api(buffer.entity_id(), cx);
             let state = state(cx.entity_id(), cx);
-            let same = matches!(
-                (&state.borrow().api, &api),
-                (Some(old), Some(new)) if Arc::ptr_eq(old, new)
-            );
+            let same = state.borrow().lang == lang
+                && matches!(
+                    (&state.borrow().api, &api),
+                    (Some(old), Some(new)) if Arc::ptr_eq(old, new)
+                );
             if !same {
                 close(editor, cx);
                 let mut state = state.borrow_mut();
                 state.api = None;
+                state.lang = None;
                 state.loaded = None;
             }
         });
@@ -430,15 +437,16 @@ fn update_tip(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
     let Some(buffer) = singleton(editor, cx) else {
         return false;
     };
-    let (_, api) = buffer_api(buffer.entity_id(), cx);
+    let (lang, api) = buffer_api(buffer.entity_id(), cx);
     let Some(api) = api else {
         close(editor, cx);
         return false;
     };
     {
         let mut state = state.borrow_mut();
-        if !state.api.as_ref().is_some_and(|old| Arc::ptr_eq(old, &api)) {
+        if state.lang != lang || !state.api.as_ref().is_some_and(|old| Arc::ptr_eq(old, &api)) {
             state.api = Some(api.clone());
+            state.lang = lang;
             state.loaded = None;
         }
     }
