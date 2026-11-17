@@ -188,12 +188,18 @@ the same way (`buffer_store.rs:702-707`); the status bar shows `Read-Only` (MAC-
 - **Close, window close and quit** ask about a read-only document's unsaved edits as about any
   other (`fileClose`, `NppIO.cpp:1155-1172`; `fileCloseAll`, `1228-1266`, from `WM_CLOSE`,
   `NppBigSwitch.cpp:2965`), and Cancel keeps it. Choosing Save there is ENC-EX-9.
-- Save As writes a read-only document to the chosen file (`fileSaveAs` does not check read-only).
+- The Encoding menu's "Save Current Modification" saves through `fileSave`
+  (`NppCommands.cpp:3169-3172`), so a read-only document is refused there too and nothing is read
+  again; Tessera's save writer refuses every save of a read-only document but a Save As.
+- Save As writes a read-only document to the chosen file: `fileSaveAs` (`NppIO.cpp:1994`) has no
+  read-only check, the only one being `fileSave`'s (`1777`).
 
 Tests: `toggle_blocks_edits_and_restores`, `unwritable_file_opens_read_only`,
 `save_on_a_read_only_edit_says_why`, `save_all_saves_past_a_read_only_edit`,
-`save_refuses_a_file_made_unwritable`, `quit_asks_about_a_read_only_edit`,
-`window_close_asks_about_a_read_only_edit`, `closing_a_read_only_tab_asks`.
+`save_refuses_a_file_made_unwritable`, `character_set_does_not_save_a_read_only_edit`,
+`quit_asks_about_a_read_only_edit`, `window_close_asks_about_a_read_only_edit`,
+`window_close_with_dont_save_closes`, `closing_a_read_only_tab_asks`,
+`closing_a_read_only_tab_saves_as_the_chosen_file`.
 
 ## Code page tables (ENC-CP-1)
 
@@ -416,7 +422,8 @@ and the unlock enumerates the editors again however the command ends, so a split
   (`NppIO.cpp:1163-1164`, `1260-1261`). Zed offers Save As for an item it cannot save
   (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), and matching
   Notepad++ would need a vendored `workspace` or `editor`. Cancelling the panel keeps the
-  document and stops the close or the quit, so nothing is lost (ENC-RO-1's close and quit tests).
+  document and stops the close or the quit, and a file chosen there receives the edit, so nothing
+  is lost (ENC-RO-1's close and quit tests).
 
 Not an exception, recorded so nobody "fixes" it: `Utf8_16_Write::convert()` reads past its input
 (`Utf8_16.cpp:492–498`), but Notepad++ saves through `writeFile`, so the façade reproduces

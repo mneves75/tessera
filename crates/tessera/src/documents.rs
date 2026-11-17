@@ -308,6 +308,9 @@ pub enum Refusal {
     Unclaimed(PathBuf),
     /// The document opened read-only (ENC-EX-7).
     ReadOnly(PathBuf, String),
+    /// Edit › Read-Only, or a file Tessera may not write, refused as Notepad++'s `fileSave` refuses
+    /// it (`NppIO.cpp:1777-1787`).
+    ReadOnlyFile(PathBuf),
     /// A write through `Fs`, not the document writer, reached an open document's path, so its
     /// format would be lost.
     Raw(PathBuf),
@@ -379,6 +382,13 @@ impl std::fmt::Display for Refusal {
                 f,
                 "“{}” is open read-only: {reason}. It was not saved",
                 path.display()
+            ),
+            Refusal::ReadOnlyFile(path) => write!(
+                f,
+                "{}",
+                safe_save::SaveError::NotWritable { path: path.clone() }
+                    .to_string()
+                    .trim_end_matches('.')
             ),
             Refusal::Raw(path) => write!(
                 f,
@@ -628,7 +638,7 @@ impl Documents {
     }
 
     /// A save starts: the buffer's text and format now, encoded, or why it is not written. Refused
-    /// are a buffer that is no document, a read-only one, text its code page cannot hold that
+    /// are a buffer that is no document, a read-only one (ENC-EX-7, or any but a Save As), text its code page cannot hold that
     /// nobody chose to save anyway (MAC-SAVE-1), and a Save As onto a file another tab has open
     /// (`NppIO.cpp:2048-2088`).
     pub fn begin_save(
@@ -648,6 +658,11 @@ impl Documents {
             .ok_or_else(|| refused(Refusal::Unclaimed))?;
         if let Some(reason) = &document.read_only {
             return Err(Refusal::ReadOnly(path.to_path_buf(), reason.clone()));
+        }
+        // Zed's Save, Save All and close never save it (`Editor::can_save`), but a direct save
+        // does: the Encoding menu's "Save Current Modification" (`NppCommands.cpp:3169-3172`).
+        if !save_as && buffer.read(cx).capability() != Capability::ReadWrite {
+            return Err(refused(Refusal::ReadOnlyFile));
         }
         if state.claimant(path, Some(id)).is_some() {
             return Err(refused(Refusal::Open));
@@ -1366,8 +1381,7 @@ pub fn read_only_refusal(editor: &Entity<Editor>, cx: &App) -> Option<String> {
         return None;
     }
     let path = abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref()));
-    let refusal = safe_save::SaveError::NotWritable { path }.to_string();
-    Some(refusal.trim_end_matches('.').to_string())
+    Some(Refusal::ReadOnlyFile(path).to_string())
 }
 
 fn abs_path(buffer: &Entity<Buffer>, cx: &App) -> Option<PathBuf> {
@@ -3948,8 +3962,40 @@ mod tests {
     /// after it, is not saved. (The test platform's quit leaves the windows, so they prove nothing.)
     #[gpui::test]
     async fn quit_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
-        let (_folder, paths, _window, _workspace, buffer) =
-            edited_then_read_only(&["a.txt", "b.txt"], cx).await;
+        let (folder, mut paths, window, workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        // `b.txt` opens after `a.txt`, so its tab, and the quit's question, come after it: files
+        // opened together take their tabs in the order their loads finish.
+        let later = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("b.txt");
+        std::fs::write(&later, "a\n").expect("write");
+        let open = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_paths(
+                        vec![later.clone()],
+                        workspace::OpenOptions {
+                            visible: Some(workspace::OpenVisible::None),
+                            ..Default::default()
+                        },
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        open.await;
+        run_until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == 2)
+        });
+        assert_eq!(tab_named("a.txt", &workspace, cx), 0);
+        assert_eq!(tab_named("b.txt", &workspace, cx), 1);
+        edit(&buffer_of(&editor_at(1, &workspace, cx), cx), 0, "x", cx);
+        paths.push(later);
         cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
         answer(cx, "save all changes", "Cancel");
         kept(&buffer, &paths[0], cx);
