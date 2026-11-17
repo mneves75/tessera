@@ -108,6 +108,9 @@ two copies of each option, and they can disagree; persistence (M7) writes the `F
   while Regex is on. Backward and Find Previous are disabled while Regex is on, unless
   `regexBackward4PowerUser` is set.
 - In selection (SRCH-INSEL-1) is never persisted.
+- ". matches newline" is enabled only for Regex, set again on every activation (`:1897-1905`). A
+  disabled box takes no click. Model: `npp_core::search::dialog` (`Dialog`, `History`), tests in
+  that file.
 
 SRCH-INSEL-1 (`:1830–1880`): each time the dialog becomes active, In selection is enabled only if
 the selection holds at least one character (`SCI_COUNTCHARACTERS`) and is neither rectangular nor

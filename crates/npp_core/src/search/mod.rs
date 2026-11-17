@@ -8,6 +8,7 @@
 //! it), so a [`Searcher`] holds one search document per buffer and must hear every edit.
 
 pub mod chars_in_range;
+pub mod dialog;
 mod extended;
 pub mod filters;
 pub mod finder;
