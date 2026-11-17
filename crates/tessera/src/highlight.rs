@@ -5,7 +5,7 @@
 //! `HighlightKey::ConsoleAnsiHighlight` per style byte. The language is the document's, in the
 //! per-buffer registry ([`crate::documents::Documents::language`]).
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
 use editor::{
     Anchor, DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset,
@@ -229,6 +229,9 @@ struct Highlighter {
     editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
     /// What each editor last painted, so a notify that changes none of it paints nothing.
     painted: HashMap<EntityId, Painted>,
+    /// Each document's path as its language last saw it, so a new file handle with the same
+    /// path (a timestamp change) decides nothing again (`Buffer.cpp:283-288`).
+    paths: HashMap<EntityId, PathBuf>,
     /// Each editor's next paint, while its window is not styled yet (`Editor::IdleStyle`,
     /// `Editor.cxx:5442-5450`); dropping it cancels it.
     idle: HashMap<EntityId, gpui::Task<()>>,
@@ -268,6 +271,7 @@ pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mu
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
+        paths: HashMap::new(),
         idle: HashMap::new(),
         changes,
         languages,
@@ -297,6 +301,13 @@ pub fn init(documents: Arc<Documents>, languages: Arc<LanguageRegistry>, cx: &mu
                     BufferEvent::Saved => saved(&buffer, cx),
                     BufferEvent::LanguageChanged(_) => zed_grammar(&buffer, cx),
                     _ => {}
+                })
+                .detach();
+                let id = buffer.entity_id();
+                cx.observe_release(buffer, move |_, _, cx| {
+                    if cx.has_global::<Highlighter>() {
+                        cx.global_mut::<Highlighter>().paths.remove(&id);
+                    }
                 })
                 .detach();
             }
@@ -458,6 +469,9 @@ fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     else {
         return;
     };
+    cx.global_mut::<Highlighter>()
+        .paths
+        .insert(buffer.entity_id(), path.clone());
     let highlighter = cx.global::<Highlighter>();
     let stylers = if highlighter.dark {
         &highlighter.defaults.dark
@@ -486,6 +500,12 @@ fn renamed(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
         return;
     };
     let id = buffer.entity_id();
+    if cx.global::<Highlighter>().paths.get(&id) == Some(&path) {
+        return;
+    }
+    cx.global_mut::<Highlighter>()
+        .paths
+        .insert(id, path.clone());
     let highlighter = cx.global::<Highlighter>();
     let (Some(current), Some(picked)) = (
         highlighter.documents.language(id),
@@ -1494,6 +1514,50 @@ mod tests {
             "the end is painted: {end}"
         );
         assert_eq!(runs, whole(LangType::Cpp, &text, start..end));
+    }
+
+    /// `setFileName` with the same path only updates the timestamp (`Buffer.cpp:283-288`): a
+    /// file touched outside Tessera keeps the language its content gave it.
+    #[gpui::test]
+    async fn touch_keeps_the_sniffed_language(cx: &mut TestAppContext) {
+        let (_folder, path) = file("page.txt", "<?xml?><a/>\n");
+        let (_window, _workspace, editor) = window_with(path.clone(), cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        assert_eq!(documents.language(buffer.entity_id()), Some(LangType::Xml));
+        let handles = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _count = cx.update(|cx| {
+            let handles = handles.clone();
+            cx.subscribe(&buffer, move |_, event: &language::BufferEvent, _| {
+                if matches!(event, language::BufferEvent::FileHandleChanged) {
+                    handles.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+        });
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(later))
+            .expect("touch");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if handles.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            cx.background_executor
+                .timer(std::time::Duration::from_millis(5))
+                .await;
+        }
+        assert!(
+            handles.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "Zed saw the touch"
+        );
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Xml),
+            "still XML"
+        );
     }
 
     /// The checked items of the menu bar, by label.

@@ -85,7 +85,9 @@ The model has 96 `<Language>` elements.
   (`_hasLangBeenSetFromMenu`, `Buffer.cpp:349`). A language restored from `session.xml` counts
   as picked. In the app the registry keeps the flag beside the language: a menu pick sets it,
   a reload keeps it, and a rename or Save As (Zed's `FileHandleChanged`) applies `lang_on_rename`
-  (`Buffer.cpp:347-357`), so a picked language survives a new name. Every save applies
+  (`Buffer.cpp:347-357`), so a picked language survives a new name. A new file handle with the
+  same path, as a change of timestamp outside Tessera gives, decides nothing again: `setFileName`
+  only updates the timestamp then (`Buffer.cpp:283-288`). Every save applies
   `lang_on_save` (`Buffer.cpp:1712-1724`), which refines Normal Text from the document, picked
   or not. Restoring from `session.xml` arrives with sessions.
 
