@@ -4836,6 +4836,8 @@ mod tests {
     async fn trash_moves_the_file_closes_its_tabs_and_releases_the_claim(cx: &mut TestAppContext) {
         let (_folder, path) = user_file("a.txt", b"a\n");
         let (_window, workspace, buffer) = window_with(path.clone(), cx).await;
+        // Dropped before the folder, so the file is back from the Trash even if this test fails.
+        let restorer = crate::fs::TrashRestorer::new(cx);
         let documents = registry(cx);
         let fs = workspace.read_with(cx, |workspace, cx| {
             workspace.project().read(cx).fs().clone()
@@ -4848,7 +4850,7 @@ mod tests {
             .await
             .expect("trashed");
         let gone = !path.exists();
-        assert_eq!(crate::fs::restore_trashed(cx).await.len(), 1);
+        assert_eq!(restorer.restore(), [path.clone()]);
         assert!(gone, "the file left its folder");
         assert!(path.exists(), "and came back from the Trash");
         run_until(cx, |cx| {

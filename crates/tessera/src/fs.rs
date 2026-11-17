@@ -110,7 +110,7 @@ struct Door {
     saving: Arc<Mutex<()>>,
     /// The last save this door refused, for the quit.
     refused: RefusedSave,
-    /// What this door moved to the Trash, so a test can put it back ([`restore_trashed`]).
+    /// What this door moved to the Trash, so a test can put it back ([`TrashRestorer`]).
     #[cfg(test)]
     trashed: Arc<Mutex<Vec<TrashId>>>,
 }
@@ -342,17 +342,41 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
     })
 }
 
-/// Puts back everything this app's door moved to the Trash, so a test run leaves nothing in this
-/// Mac's Trash; returns where each went.
+/// Puts back everything this app's door moved to the Trash when dropped, so a test leaves
+/// nothing in this Mac's Trash even when it fails or panics.
 #[cfg(test)]
-pub(crate) async fn restore_trashed(cx: &mut gpui::TestAppContext) -> Vec<PathBuf> {
-    let FileDoor { door, inner } = cx.update(|cx| file_door(cx).expect("installed"));
-    let trashed = std::mem::take(&mut *door.trashed.lock().unwrap_or_else(PoisonError::into_inner));
-    let mut restored = Vec::new();
-    for id in trashed {
-        restored.push(inner.restore(id).await.expect("restored from the Trash"));
+pub(crate) struct TrashRestorer(FileDoor);
+
+#[cfg(test)]
+impl TrashRestorer {
+    pub(crate) fn new(cx: &mut gpui::TestAppContext) -> Self {
+        Self(cx.update(|cx| file_door(cx).expect("installed")))
     }
-    restored
+
+    /// Puts back what was trashed so far; returns where each went.
+    pub(crate) fn restore(&self) -> Vec<PathBuf> {
+        let FileDoor { door, inner } = &self.0;
+        let trashed =
+            std::mem::take(&mut *door.trashed.lock().unwrap_or_else(PoisonError::into_inner));
+        trashed
+            .into_iter()
+            .filter_map(|id| match smol::block_on(inner.restore(id)) {
+                Ok(restored) => Some(restored),
+                Err(error) if std::thread::panicking() => {
+                    eprintln!("a trashed test file was not restored: {error:?}");
+                    None
+                }
+                Err(error) => panic!("a trashed test file was not restored: {error:?}"),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TrashRestorer {
+    fn drop(&mut self) {
+        self.restore();
+    }
 }
 
 /// Why a save did not reach the disk: the registry's refusal or the writer's.
