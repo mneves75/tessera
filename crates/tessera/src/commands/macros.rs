@@ -2785,7 +2785,7 @@ mod tests {
                 "IDM_SEARCH_FINDPREV",
             ]
         );
-        assert_eq!(unperformed, 54, "commands Tessera does not perform yet");
+        assert_eq!(unperformed, 52, "commands Tessera does not perform yet");
         for name in super::IMMEDIATE {
             assert!(crate::menus::zed_performs(name), "{name}");
             assert!(
