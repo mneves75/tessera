@@ -1269,20 +1269,12 @@ impl Documents {
 
     /// Whether the document's language was picked from the menu; None when the buffer is no
     /// document.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "highlight.rs's rename rule is the caller")
-    )]
     pub fn picked(&self, buffer: EntityId) -> Option<bool> {
         Some(self.lock().documents.get(&buffer)?.picked)
     }
 
     /// Marks the document's language as picked from the menu, or not; false when the buffer is
     /// no document.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "highlight.rs's menu pick is the caller")
-    )]
     pub fn set_picked(&self, buffer: EntityId, picked: bool) -> bool {
         match self.lock().documents.get_mut(&buffer) {
             Some(document) => {

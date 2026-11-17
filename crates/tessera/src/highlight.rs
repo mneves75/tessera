@@ -15,10 +15,10 @@ use gpui::{
     App, BorrowAppContext as _, Context, EntityId, FontStyle, FontWeight, Global, HighlightStyle,
     TaskExt as _, UnderlineStyle, WeakEntity, px,
 };
-use language::Buffer;
+use language::{Buffer, BufferEvent};
 use npp_core::{
     formats::{
-        langs::{LangType, Langs, LangsFile, lang_from_path},
+        langs::{LangType, Langs, LangsFile, lang_from_path, lang_on_rename, lang_on_save},
         stylers::{Stylers, StylersFile},
     },
     lang_menu::{self, Pick},
@@ -240,6 +240,12 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
         cx.subscribe_self(|_, event: &BufferStoreEvent, cx| {
             if let BufferStoreEvent::BufferAdded(buffer) = event {
                 language_at_open(buffer, cx);
+                cx.subscribe(buffer, |_, buffer, event: &BufferEvent, cx| match event {
+                    BufferEvent::FileHandleChanged => renamed(&buffer, cx),
+                    BufferEvent::Saved => saved(&buffer, cx),
+                    _ => {}
+                })
+                .detach();
             }
         })
         .detach();
@@ -330,6 +336,10 @@ pub fn pick(
     if !set_language(&buffer, lang, cx) {
         return;
     }
+    // LANG-USER-1: a menu pick is kept through renames (`NppCommands.cpp:4010-4015`).
+    cx.global::<Highlighter>()
+        .documents
+        .set_picked(buffer.entity_id(), true);
     let project = workspace.project().clone();
     let lookup = workspace
         .app_state()
@@ -385,6 +395,55 @@ fn language_at_open(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
     );
     if lang != LangType::Text {
         highlighter.documents.set_language(buffer.entity_id(), lang);
+    }
+}
+
+/// The language after a new name, a Save As's or a rename's (`Buffer::setFileName`,
+/// `Buffer.cpp:347-357`): decided again from the path unless picked from the menu (LANG-USER-1).
+fn renamed(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
+    let Some(path) = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx))
+    else {
+        return;
+    };
+    let id = buffer.entity_id();
+    let highlighter = cx.global::<Highlighter>();
+    let (Some(current), Some(picked)) = (
+        highlighter.documents.language(id),
+        highlighter.documents.picked(id),
+    ) else {
+        return;
+    };
+    let stylers = if highlighter.dark {
+        &highlighter.defaults.dark
+    } else {
+        &highlighter.defaults.light
+    };
+    let lang = lang_on_rename(
+        current,
+        picked,
+        &path.to_string_lossy(),
+        &highlighter.defaults.langs,
+        Some(stylers),
+    );
+    if lang != current {
+        set_language(buffer, lang, cx);
+    }
+}
+
+/// The language after a save (`Buffer.cpp:1712-1724`): Normal Text is refined from the whole
+/// document, picked or not (LANG-HEAD-1 on save).
+fn saved(buffer: &gpui::Entity<Buffer>, cx: &mut App) {
+    let id = buffer.entity_id();
+    let Some(current) = cx.global::<Highlighter>().documents.language(id) else {
+        return;
+    };
+    let lang = lang_on_save(current, buffer.read(cx).text().as_bytes());
+    if lang != current {
+        set_language(buffer, lang, cx);
     }
 }
 
@@ -1036,6 +1095,122 @@ mod tests {
             whole(LangType::Sql, &saved, 0..saved.len())
         );
         assert!(!painted(&editor, cx).is_empty());
+    }
+
+    /// LANG-HEAD-1 at open: a file its path leaves plain text takes the language its raw first
+    /// block names (`Buffer.cpp:2275-2279`, then `:1067-1068`), sniffed before decoding: a UTF-16
+    /// file's `<?xml` is `3C 00 3F 00 ...` on disk, which no prefix matches upstream.
+    #[gpui::test]
+    async fn content_decides_a_plain_text_file(cx: &mut TestAppContext) {
+        let (_folder, path) = file("first.txt", "x\n");
+        let (_window, workspace, _editor) = window_with(path.clone(), cx).await;
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        let folder = path.parent().expect("a folder").to_path_buf();
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(
+                "<?xml version=\"1.0\"?>\n"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
+        let cases: [(&str, Vec<u8>, LangType); 6] = [
+            (
+                "data.txt",
+                b"<?xml version=\"1.0\"?>\n<a/>\n".to_vec(),
+                LangType::Xml,
+            ),
+            (
+                "bom.txt",
+                b"\xEF\xBB\xBF<?php echo 1;\n".to_vec(),
+                LangType::Php,
+            ),
+            (
+                "run",
+                b"#!/usr/bin/env python3\nprint(1)\n".to_vec(),
+                LangType::Python,
+            ),
+            ("wide.txt", utf16, LangType::Text),
+            ("tool.py", b"<?php echo 1;\n".to_vec(), LangType::Python),
+            ("plain.txt", b"just words\n".to_vec(), LangType::Text),
+        ];
+        for (name, bytes, lang) in cases {
+            let path = folder.join(name);
+            std::fs::write(&path, &bytes).expect("write");
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+                .await
+                .expect("opened");
+            cx.run_until_parked();
+            assert_eq!(documents.language(buffer.entity_id()), Some(lang), "{name}");
+        }
+    }
+
+    async fn save_as(
+        project: &Entity<project::Project>,
+        buffer: &Entity<Buffer>,
+        path: &std::path::Path,
+        cx: &mut TestAppContext,
+    ) {
+        let (worktree, relative) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path, true, cx)
+            })
+            .await
+            .expect("a worktree for the path");
+        let project_path = project::ProjectPath {
+            worktree_id: worktree.read_with(cx, |worktree, _| worktree.id()),
+            path: relative,
+        };
+        project
+            .update(cx, |project, cx| {
+                project.save_buffer_as(buffer.clone(), project_path, cx)
+            })
+            .await
+            .expect("saved as");
+        cx.run_until_parked();
+    }
+
+    /// LANG-USER-1 and `setFileName` (`Buffer.cpp:347-357`): a Save As decides the language
+    /// again from the new name unless it was picked from the menu; a save refines Normal Text
+    /// from the whole document (`:1712-1724`), picked or not.
+    #[gpui::test]
+    async fn save_as_redetects_unless_picked(cx: &mut TestAppContext) {
+        let (_folder, path) = file("notes.txt", "SELECT 1;\n");
+        let (window, workspace, editor) = window_with(path.clone(), cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let documents = cx.update(|cx| cx.global::<Highlighter>().documents.clone());
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let folder = path.parent().expect("a folder").to_path_buf();
+        save_as(&project, &buffer, &folder.join("script.py"), cx).await;
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Python),
+            "redetected"
+        );
+        menu(command("IDM_LANG_SQL"), window, &workspace, cx);
+        save_as(&project, &buffer, &folder.join("query.rs"), cx).await;
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Sql),
+            "picked stays"
+        );
+        menu(command("IDM_LANG_TEXT"), window, &workspace, cx);
+        buffer.update(cx, |buffer, cx| {
+            let len = buffer.len();
+            buffer.edit([(0..len, "<?php echo 1;\n")], None, cx)
+        });
+        project
+            .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+            .await
+            .expect("saved");
+        cx.run_until_parked();
+        assert_eq!(
+            documents.language(buffer.entity_id()),
+            Some(LangType::Php),
+            "save refines"
+        );
     }
 
     /// ADR 0017: Zed's grammars keep structure and add no colour, since no theme has a syntax
