@@ -110,6 +110,9 @@ struct Door {
     saving: Arc<Mutex<()>>,
     /// The last save this door refused, for the quit.
     refused: RefusedSave,
+    /// What this door moved to the Trash, so a test can put it back ([`restore_trashed`]).
+    #[cfg(test)]
+    trashed: Arc<Mutex<Vec<TrashId>>>,
 }
 
 impl Door {
@@ -252,6 +255,11 @@ impl Door {
             })?;
         self.bindings.lock().remove(path);
         self.documents.trashed(buffer);
+        #[cfg(test)]
+        self.trashed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(trashed);
         Ok(trashed)
     }
 
@@ -334,14 +342,17 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
     })
 }
 
-/// Puts a test's trashed file back, so a test run leaves nothing in this Mac's Trash.
+/// Puts back everything this app's door moved to the Trash, so a test run leaves nothing in this
+/// Mac's Trash; returns where each went.
 #[cfg(test)]
-pub(crate) async fn restore_trashed(trashed: TrashId, cx: &mut gpui::TestAppContext) -> PathBuf {
-    let inner = cx.update(|cx| file_door(cx).expect("installed").inner);
-    inner
-        .restore(trashed)
-        .await
-        .expect("restored from the Trash")
+pub(crate) async fn restore_trashed(cx: &mut gpui::TestAppContext) -> Vec<PathBuf> {
+    let FileDoor { door, inner } = cx.update(|cx| file_door(cx).expect("installed"));
+    let trashed = std::mem::take(&mut *door.trashed.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut restored = Vec::new();
+    for id in trashed {
+        restored.push(inner.restore(id).await.expect("restored from the Trash"));
+    }
+    restored
 }
 
 /// Why a save did not reach the disk: the registry's refusal or the writer's.
