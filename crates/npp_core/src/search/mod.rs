@@ -588,6 +588,34 @@ impl Searcher {
         }
     }
 
+    /// Find All (`processAll(ProcessFindAll)` with `isEntire` unless In selection,
+    /// `:3341-3420`, then `processRange`'s Find All branch, `:3602-3649`): every match of the
+    /// whole document, or of `selection` with In selection, zero-length ones included. A
+    /// failure anywhere is the search's (`FIND_INVALID_REGULAR_EXPRESSION` ends it).
+    pub fn find_all(
+        &mut self,
+        query: &str,
+        options: &Options,
+        selection: Range<usize>,
+    ) -> Result<Vec<Range<usize>>, Error> {
+        let range = if options.in_selection {
+            selection
+        } else {
+            0..self.len()
+        };
+        let Some(query) = Query::new(query, options.mode) else {
+            return Ok(Vec::new());
+        };
+        let mut hits = Vec::new();
+        match self.process_range(&query, options, range, |_, found| {
+            hits.push(found);
+            Ok(0)
+        }) {
+            (_, Some(error)) => Err(error),
+            (_, None) => Ok(hits),
+        }
+    }
+
     /// Replace All (`processAll(ProcessReplaceAll)` and `processRange`, `:3341-3462`,
     /// `:3704-3714`) with `replacement` typed in `options.mode`: Normal literally, Extended
     /// converted first, Regex through Boost's `format_all` of each match. Each replacement is

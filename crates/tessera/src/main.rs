@@ -9,6 +9,7 @@ mod fs;
 mod marks;
 mod menus;
 mod quit_event;
+mod results;
 #[cfg(test)]
 mod scale;
 #[cfg(test)]
@@ -207,6 +208,7 @@ fn main() -> anyhow::Result<()> {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
+            results::register(workspace, window, cx);
         })
         .detach();
 
@@ -649,6 +651,7 @@ mod tests {
                 crate::menus::register(workspace);
                 if let Some(window) = window {
                     crate::documents::add_status_item(workspace, window, cx);
+                    crate::results::register(workspace, window, cx);
                 }
             })
             .detach();

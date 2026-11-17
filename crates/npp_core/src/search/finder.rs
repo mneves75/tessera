@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use super::{Mode, Options};
+use super::{Direction, Mode, Options};
 
 /// `SC_SEARCHRESULT_LINEBUFFERMAXLENGTH` (`scintilla/include/Scintilla.h:1358`).
 const LINE_BUFFER: usize = 2048;
@@ -262,7 +262,198 @@ fn add_file(body: &mut String, lines: &mut Vec<Line>, file: &FileHits, one_entry
     }
 }
 
+/// Where the panel's caret is: a line of the panel, a byte column in it, and whether
+/// something is selected (`SCI_GETCURRENTPOS`, `SCI_GETSELECTIONSTART`/`END`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub line: usize,
+    pub column: usize,
+    pub selection: bool,
+}
+
+/// Where the caret stands among a found line's segments (`CurrentPosInLineInfo`,
+/// `FindReplaceDlg.h`), with the 1-based occurrence it refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InLine {
+    InFront,
+    Between(usize),
+    Inside(usize),
+    Behind(usize),
+}
+
 impl Block {
+    /// The panel's text with `older` after this block: each new search goes in front
+    /// (`beginNewFilesSearch`, `:6106-6124`).
+    pub fn append(&mut self, older: Block) {
+        self.text.push_str(&older.text);
+        self.lines.extend(older.lines);
+    }
+
+    /// A line's length without its CR LF (`SCI_GETLINEENDPOSITION` minus the line start).
+    pub fn line_len(&self, line: usize) -> usize {
+        self.text.split("\r\n").nth(line).map_or(0, str::len)
+    }
+
+    fn is_header(&self, line: usize) -> bool {
+        self.lines
+            .get(line)
+            .is_some_and(|line| !matches!(line.kind, Kind::Hit(_)))
+    }
+
+    /// The first and last line of the search `line` belongs to (`SCI_GETFOLDPARENT` up to the
+    /// search header, `SCI_GETLASTCHILD`).
+    fn search_of(&self, line: usize) -> (usize, usize) {
+        let min = (0..=line)
+            .rev()
+            .find(|&at| self.lines[at].kind == Kind::Search)
+            .unwrap_or(0);
+        let max = (line + 1..self.lines.len())
+            .find(|&at| self.lines[at].kind == Kind::Search)
+            .map_or(self.lines.len() - 1, |next| next - 1);
+        (min, max)
+    }
+
+    /// Enter on a line (`Finder::gotoFoundLine(0)`, `:640-685`): the index of the occurrence
+    /// whose segment holds `column`, ends included, else the first. None on a title, the search
+    /// header or past the text, which open nothing.
+    pub fn hit_at(&self, line: usize, column: usize) -> Option<usize> {
+        let marking = self.lines.get(line)?;
+        if !matches!(marking.kind, Kind::Hit(_)) || marking.hits.is_empty() {
+            return None;
+        }
+        let index = marking
+            .segments
+            .iter()
+            .position(|&(first, second)| first <= column && column <= second)
+            .unwrap_or(0);
+        Some(if index >= marking.hits.len() {
+            0
+        } else {
+            index
+        })
+    }
+
+    /// `getCurrentPosInLineInfo` (`:815-879`).
+    fn in_line(&self, line: usize, column: usize, selection: bool) -> InLine {
+        let segments = &self.lines[line].segments;
+        let mut last_end = 0;
+        for (index, &(first, second)) in segments.iter().enumerate() {
+            let count = index + 1;
+            if last_end <= column && column < first {
+                return if count == 1 {
+                    InLine::InFront
+                } else {
+                    InLine::Between(count - 1)
+                };
+            }
+            if first <= column && column <= second {
+                return if column == first && !selection {
+                    InLine::Between(count - 1)
+                } else if column == second && !selection {
+                    InLine::Between(count)
+                } else {
+                    InLine::Inside(count)
+                };
+            }
+            if second < column && segments.len() == count {
+                return InLine::Behind(count);
+            }
+            last_end = second;
+        }
+        InLine::InFront
+    }
+
+    /// `anchorWithNoHeaderLines` (`:881-901`): the first found line from `line` in `direction`,
+    /// wrapping inside the search, stopping where it began.
+    fn anchor(&self, line: isize, init: usize, (min, max): (usize, usize), down: bool) -> usize {
+        let (min, max) = (min as isize, max as isize);
+        let mut line = line;
+        if line > max && down {
+            line = min;
+        }
+        while line < 0 || self.is_header(line as usize) {
+            line += if down { 1 } else { -1 };
+            if line > max {
+                line = min;
+            } else if line < min {
+                line = max;
+            }
+            if line == init as isize {
+                break;
+            }
+        }
+        line as usize
+    }
+
+    /// Next and Previous Search Result (`Finder::gotoNextFoundResult`, `:903-1085`): from the
+    /// caret, the found line and the 0-based occurrence in it to open, inside the caret's own
+    /// search and wrapping there. None when the panel has nothing to go to.
+    pub fn next_result(&self, cursor: Cursor, direction: Direction) -> Option<(usize, usize)> {
+        let down = direction == Direction::Down;
+        if self.lines.len() <= 1 || cursor.line >= self.lines.len() {
+            return None;
+        }
+        let init = cursor.line;
+        let search = self.search_of(init);
+        let (min, max) = search;
+        let mut line = init;
+        let (mut column, mut selection) = (cursor.column, cursor.selection);
+        while self.is_header(line) {
+            line = if down {
+                if line >= max { min } else { line + 1 }
+            } else if line <= min {
+                max
+            } else {
+                line - 1
+            };
+            if line == init {
+                break;
+            }
+        }
+        if line != init {
+            column = if down { 0 } else { self.line_len(line) };
+            selection = false;
+        }
+        if self.is_header(line) {
+            return None;
+        }
+        let count = |line: usize| self.lines[line].segments.len();
+        let (line, occurrence) = match (down, self.in_line(line, column, selection)) {
+            (true, InLine::InFront) => {
+                let first = *self.lines[line].segments.first()?;
+                if first.1 < LINE_BUFFER {
+                    (line, 1)
+                } else {
+                    (self.anchor(line as isize + 1, init, search, true), 1)
+                }
+            }
+            (true, InLine::Between(n) | InLine::Inside(n)) => {
+                if n + 1 > count(line) {
+                    (self.anchor(line as isize + 1, init, search, true), 1)
+                } else {
+                    (line, n + 1)
+                }
+            }
+            (true, InLine::Behind(_)) => (self.anchor(line as isize + 1, init, search, true), 1),
+            (false, InLine::InFront) | (false, InLine::Inside(1)) => {
+                if line == 0 {
+                    return None;
+                }
+                let line = self.anchor(line as isize - 1, init, search, false);
+                (line, count(line))
+            }
+            (false, InLine::Inside(n)) => (line, n - 1),
+            (false, InLine::Between(n) | InLine::Behind(n)) => (line, n),
+        };
+        // `gotoFoundLine(n)`: an occurrence past the line's hits opens its first.
+        let hits = self.lines.get(line)?.hits.len();
+        if hits == 0 {
+            return None;
+        }
+        let index = occurrence.saturating_sub(1);
+        Some((line, if index >= hits { 0 } else { index }))
+    }
+
     /// The lexer's styles over `text`, as contiguous runs covering every byte
     /// (`ColouriseSearchResultLine`): a line starting with a space is a file title, with a tab
     /// a found line, anything else the search header. A found line is default up to its first

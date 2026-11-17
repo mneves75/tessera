@@ -530,6 +530,38 @@ fn count_notes_a_zero_length_regex_match() {
     assert_eq!((count.matches, count.empty_found), (1, false));
 }
 
+/// Find All (`processAll(ProcessFindAll)`, `FindReplaceDlg.cpp:3341-3420`, `:3602-3649`) searches
+/// the whole document whatever the direction and Wrap around (`isEntire`), or the selection only
+/// with In selection; a zero-length match is a hit like any other.
+#[test]
+fn find_all_takes_the_whole_document_or_the_selection() {
+    let up = Options {
+        direction: Direction::Up,
+        ..Options::default()
+    };
+    let mut searcher = Searcher::new("ab ab\nab");
+    let hits = searcher.find_all("ab", &up, 3..5).expect("find all");
+    assert_eq!(hits, [0..2, 3..5, 6..8]);
+    let in_selection = Options {
+        in_selection: true,
+        ..Options::default()
+    };
+    let hits = searcher
+        .find_all("ab", &in_selection, 2..8)
+        .expect("find all");
+    assert_eq!(hits, [3..5, 6..8]);
+    let regex = Options {
+        mode: Mode::Regex,
+        ..Options::default()
+    };
+    let hits = searcher.find_all("^", &regex, 0..0).expect("find all");
+    assert_eq!(hits, [0..0, 6..6]);
+    assert!(matches!(
+        searcher.find_all("(", &regex, 0..0),
+        Err(Error::InvalidRegex(_))
+    ));
+}
+
 #[test]
 fn random_searches_never_panic() {
     ends(random_searches);

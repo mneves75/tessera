@@ -1,0 +1,671 @@
+//! The search results panel (SRCH-FINDER-1, M3 ticket 8): Notepad++'s `Finder`, a bottom dock
+//! panel with a read-only editor over the text `npp_core::search::finder` writes. Each search's
+//! block goes in front of the earlier ones (`beginNewFilesSearch`, `FindReplaceDlg.cpp:6106-6124`).
+//! Enter opens the hit under the caret (`FinderProc`, `:5038-5056`); Search > Next and Previous
+//! Search Result walk the caret's search (`gotoNextFoundResult`, `:903-1085`).
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+use editor::{Editor, MultiBufferOffset, SelectionEffects, actions::Newline, scroll::Autoscroll};
+use gpui::{
+    Action as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Subscription, WeakEntity, Window, actions, prelude::*, px,
+};
+use language::{Buffer, Point};
+use npp_core::search::finder::{Block, Cursor, FileHits, Summary, finder_block};
+use npp_core::search::{Direction, Error, Options};
+use ui::{IconName, prelude::*, v_flex};
+use workspace::{
+    Workspace,
+    dock::{DockPosition, Panel, PanelEvent},
+    item::Item as _,
+};
+
+actions!(
+    search_results,
+    [
+        /// Shows or hides the search results panel.
+        ToggleSearchResults
+    ]
+);
+
+pub(crate) fn register(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let weak = cx.entity().downgrade();
+    let panel = cx.new(|cx| ResultsPanel::new(weak, window, cx));
+    workspace.add_panel(panel, window, cx);
+    workspace.register_action(|workspace, _: &ToggleSearchResults, window, cx| {
+        workspace.toggle_panel_focus::<ResultsPanel>(window, cx);
+    });
+}
+
+/// The document a panel line opens: its buffer while it lives, else its path.
+#[derive(Clone)]
+pub(crate) struct Document {
+    buffer: Option<WeakEntity<Buffer>>,
+    path: Option<PathBuf>,
+}
+
+/// One searched document, for the block's text.
+pub(crate) struct Searched {
+    pub(crate) name: String,
+    pub(crate) view: String,
+    pub(crate) hits: Vec<Range<usize>>,
+    pub(crate) document: Document,
+}
+
+pub(crate) struct ResultsPanel {
+    workspace: WeakEntity<Workspace>,
+    editor: Entity<Editor>,
+    block: Option<Block>,
+    /// The document each line of `block` opens, line for line.
+    documents: Vec<Option<Document>>,
+    position: DockPosition,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ResultsPanel {
+    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::multi_line(window, cx);
+            editor.set_read_only(true);
+            editor
+        });
+        let panel = cx.entity().downgrade();
+        // Enter in the read-only editor is `Newline`, which it ignores; the panel opens the hit.
+        let enter = editor.update(cx, |editor, _| {
+            editor.register_action(move |_: &Newline, window, cx| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.enter(window, cx));
+                }
+            })
+        });
+        ResultsPanel {
+            workspace,
+            editor,
+            block: None,
+            documents: Vec::new(),
+            position: DockPosition::Bottom,
+            _subscriptions: vec![enter],
+        }
+    }
+
+    pub(crate) fn has_results(&self) -> bool {
+        self.block.is_some()
+    }
+
+    pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.editor.focus_handle(cx).contains_focused(window, cx)
+    }
+
+    /// `beginNewFilesSearch` … `finishFilesSearch` (`:6106-6145`): the search's block in front
+    /// of the panel's text, the caret at 0.
+    pub(crate) fn add_search(
+        &mut self,
+        summary: &Summary,
+        searched: &[Searched],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let files: Vec<FileHits> = searched
+            .iter()
+            .map(|searched| FileHits {
+                name: &searched.name,
+                view: &searched.view,
+                hits: &searched.hits,
+            })
+            .collect();
+        let mut block = finder_block(summary, &files, true);
+        let hits = searched.iter().map(|searched| searched.hits.len()).sum();
+        // Each line opens the document of the title above it.
+        let mut documents = Vec::with_capacity(block.lines.len());
+        let mut found = searched.iter().filter(|searched| !searched.hits.is_empty());
+        let mut current = None;
+        for line in &block.lines {
+            match line.kind {
+                npp_core::search::finder::Kind::Search => current = None,
+                npp_core::search::finder::Kind::File => {
+                    current = found.next().map(|searched| searched.document.clone());
+                }
+                npp_core::search::finder::Kind::Hit(_) => {}
+            }
+            documents.push(current.clone());
+        }
+        if let Some(older) = self.block.take() {
+            block.append(older);
+            documents.append(&mut self.documents);
+        }
+        let text = block.text.replace("\r\n", "\n");
+        self.block = Some(block);
+        self.documents = documents;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_read_only(false);
+            editor.set_text(text, window, cx);
+            editor.set_read_only(true);
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::top()),
+                window,
+                cx,
+                |s| s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)]),
+            );
+        });
+        cx.notify();
+        hits
+    }
+
+    /// The caret as Scintilla reports it to the Finder: line, byte column, a selection or not.
+    fn cursor(&self, cx: &mut Context<Self>) -> Cursor {
+        self.editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let selection = editor.selections.newest::<Point>(&display);
+            Cursor {
+                line: selection.head().row as usize,
+                column: selection.head().column as usize,
+                selection: selection.start != selection.end,
+            }
+        })
+    }
+
+    /// Enter (`FinderProc`'s `VK_RETURN`, `:5038-5056`): the hit under the caret is opened and
+    /// its segment selected in the panel, which keeps the focus.
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.cursor(cx);
+        let Some(index) = self
+            .block
+            .as_ref()
+            .and_then(|block| block.hit_at(cursor.line, cursor.column))
+        else {
+            return;
+        };
+        self.open(cursor.line, index, window, cx);
+    }
+
+    /// Next and Previous Search Result (`IDM_SEARCH_GOTONEXTFOUND`, `GOTOPREVFOUND`).
+    pub(crate) fn go(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.cursor(cx);
+        let Some((line, index)) = self
+            .block
+            .as_ref()
+            .and_then(|block| block.next_result(cursor, direction))
+        else {
+            return;
+        };
+        self.open(line, index, window, cx);
+    }
+
+    /// `gotoFoundLine(n)`: opens the document of `line` with its hit `index` selected, and
+    /// selects the hit's segment in the panel, cut at the line end.
+    fn open(&mut self, line: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = &self.block else {
+            return;
+        };
+        let (Some(marking), Some(Some(document))) =
+            (block.lines.get(line), self.documents.get(line))
+        else {
+            return;
+        };
+        let (Some(hit), Some(&(first, second))) = (
+            marking.hits.get(index).cloned(),
+            marking.segments.get(index),
+        ) else {
+            return;
+        };
+        let line_len = block.line_len(line);
+        let (first, second) = (first.min(line_len), second.min(line_len));
+        let row = line as u32;
+        self.editor.update(cx, |editor, cx| {
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::fit()),
+                window,
+                cx,
+                |s| {
+                    s.select_ranges([Point::new(row, first as u32)..Point::new(row, second as u32)])
+                },
+            );
+        });
+        open_hit(&self.workspace, document.clone(), hit, window, cx);
+    }
+}
+
+/// Shows `document` in its pane, without focusing it, and selects `hit` of its view; a
+/// document no longer open is opened from its path.
+fn open_hit(
+    workspace: &WeakEntity<Workspace>,
+    document: Document,
+    hit: Range<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(workspace) = workspace.upgrade() else {
+        return;
+    };
+    let open = workspace.update(cx, |workspace, cx| {
+        let buffer = document.buffer.as_ref().and_then(WeakEntity::upgrade);
+        workspace.items_of_type::<Editor>(cx).find(|editor| {
+            buffer.as_ref().is_some_and(|buffer| {
+                editor.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(buffer)
+            })
+        })
+    });
+    if let Some(editor) = open {
+        workspace.update(cx, |workspace, cx| {
+            workspace.activate_item(&editor, true, false, window, cx);
+        });
+        crate::find::select_view(&editor, hit, window, cx);
+        return;
+    }
+    let Some(path) = document.path else {
+        return;
+    };
+    let options = workspace::OpenOptions {
+        focus: Some(false),
+        ..Default::default()
+    };
+    let task = workspace.update(cx, |workspace, cx| {
+        workspace.open_abs_path(path, options, window, cx)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(item) = task.await else {
+                return;
+            };
+            cx.update(|window, cx| {
+                if let Some(editor) = item.act_as::<Editor>(cx) {
+                    crate::find::select_view(&editor, hit, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// The name a title shows: the full path, or the untitled document's name.
+fn name_of(editor: &Entity<Editor>, cx: &App) -> (String, Document) {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+    let path = buffer.as_ref().and_then(|buffer| {
+        buffer
+            .read(cx)
+            .file()?
+            .as_local()
+            .map(|file| file.abs_path(cx))
+    });
+    let name = match &path {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => editor.read(cx).tab_content_text(0, cx).to_string(),
+    };
+    let document = Document {
+        buffer: buffer.map(|buffer| buffer.downgrade()),
+        path,
+    };
+    (name, document)
+}
+
+/// Where Find All searches (`findAllIn`'s `InWhat`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InWhat {
+    /// `CURRENT_DOC` or, with In selection, `CURR_DOC_SELECTION` (`findInCurrentFile`,
+    /// `Notepad_plus.cpp:2502-2550`).
+    CurrentDocument,
+    /// `ALL_OPEN_DOCS` (`findInOpenedFiles`, `Notepad_plus.cpp:2403-2499`): every open document
+    /// once, whole, in tab order.
+    OpenDocuments,
+}
+
+/// What a Find All did, for the dialog.
+pub(crate) struct FindAll {
+    pub(crate) hits: usize,
+    pub(crate) error: Option<Error>,
+}
+
+/// Find All in the workspace of `window` (`findAllIn`, `FindReplaceDlg.cpp:3853-4005`): the
+/// block goes to the panel, which is shown, and focused when something was found. None when
+/// there is nothing to search.
+pub(crate) fn find_all(
+    workspace: &Entity<Workspace>,
+    in_what: InWhat,
+    query: &str,
+    options: &Options,
+    grouping: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<FindAll> {
+    let editors: Vec<Entity<Editor>> = match in_what {
+        InWhat::CurrentDocument => vec![workspace.read(cx).active_item_as::<Editor>(cx)?],
+        InWhat::OpenDocuments => {
+            let mut seen = Vec::new();
+            workspace
+                .read(cx)
+                .items_of_type::<Editor>(cx)
+                .filter(|editor| {
+                    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                        return false;
+                    };
+                    let id = buffer.entity_id();
+                    let new = !seen.contains(&id);
+                    seen.push(id);
+                    new
+                })
+                .collect()
+        }
+    };
+    let options = match in_what {
+        InWhat::CurrentDocument => options.clone(),
+        InWhat::OpenDocuments => Options {
+            in_selection: false,
+            ..options.clone()
+        },
+    };
+    let mut searched = Vec::new();
+    let mut error = None;
+    let mut selection = false;
+    for editor in &editors {
+        let Some(found) = crate::find::find_all(editor, query, &options, window, cx) else {
+            continue;
+        };
+        selection |= found.selection;
+        let (name, document) = name_of(editor, cx);
+        match found.hits {
+            Ok(hits) => searched.push(Searched {
+                name,
+                view: found.view,
+                hits,
+                document,
+            }),
+            Err(failure) => {
+                error = Some(failure);
+                break;
+            }
+        }
+    }
+    let panel = workspace.read(cx).panel::<ResultsPanel>(cx)?;
+    let summary = Summary {
+        query,
+        options: &options,
+        selection,
+        line_filter: false,
+        searched: editors.len(),
+        grouping,
+    };
+    let hits = panel.update(cx, |panel, cx| {
+        panel.add_search(&summary, &searched, window, cx)
+    });
+    workspace.update(cx, |workspace, cx| {
+        if hits > 0 {
+            workspace.focus_panel::<ResultsPanel>(window, cx);
+        } else {
+            workspace.open_panel::<ResultsPanel>(window, cx);
+        }
+    });
+    Some(FindAll { hits, error })
+}
+
+impl EventEmitter<PanelEvent> for ResultsPanel {}
+
+impl Focusable for ResultsPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.focus_handle(cx)
+    }
+}
+
+impl Render for ResultsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("SearchResults")
+            .size_full()
+            .bg(cx.theme().colors().editor_background)
+            .child(self.editor.clone())
+    }
+}
+
+impl Panel for ResultsPanel {
+    fn persistent_name() -> &'static str {
+        "SearchResults"
+    }
+
+    fn panel_key() -> &'static str {
+        "SearchResults"
+    }
+
+    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        self.position
+    }
+
+    fn position_is_valid(&self, _position: DockPosition) -> bool {
+        true
+    }
+
+    fn set_position(
+        &mut self,
+        position: DockPosition,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.position = position;
+        cx.notify();
+    }
+
+    fn default_size(&self, _window: &Window, _cx: &App) -> gpui::Pixels {
+        px(220.)
+    }
+
+    fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
+        Some(IconName::MagnifyingGlass)
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Search results")
+    }
+
+    fn toggle_action(&self) -> Box<dyn gpui::Action> {
+        ToggleSearchResults.boxed_clone()
+    }
+
+    fn activation_priority(&self) -> u32 {
+        9
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::{Editor, actions::Newline};
+    use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
+    use language::Point;
+    use workspace::{MultiWorkspace, Workspace};
+
+    use super::ResultsPanel;
+    use crate::find::tests::{command, open, select, selection, send};
+    use crate::find_window::tests::{in_find_window, state, type_query};
+    use crate::find_window::{FindAllCurrent, FindAllOpened};
+
+    fn panel(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Entity<ResultsPanel> {
+        workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<ResultsPanel>(cx))
+            .expect("the results panel is registered")
+    }
+
+    fn panel_text(panel: &Entity<ResultsPanel>, cx: &mut TestAppContext) -> String {
+        panel.update(cx, |panel, cx| panel.editor.read(cx).text(cx))
+    }
+
+    fn panel_selection(panel: &Entity<ResultsPanel>, cx: &mut TestAppContext) -> (Point, Point) {
+        panel.update(cx, |panel, cx| {
+            panel.editor.update(cx, |editor, cx| {
+                let display = editor.display_snapshot(cx);
+                let selection = editor.selections.newest::<Point>(&display);
+                (selection.start, selection.end)
+            })
+        })
+    }
+
+    async fn find_all_of(
+        bytes: &[u8],
+        query: &str,
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Editor>,
+        tempfile::TempDir,
+    ) {
+        let (window, workspace, editor, folder) = open(bytes, cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query(query, cx);
+        in_find_window(FindAllCurrent, cx);
+        (window, workspace, editor, folder)
+    }
+
+    /// Find All in Current Document writes `Finder`'s block (SRCH-FINDER-1) into the panel: the
+    /// header with its counts, the full path's title, one entry per found line; with a hit the
+    /// dialog hides and the panel has the focus. A second search goes in front of the first.
+    #[gpui::test]
+    async fn finder_text_matches_format(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, folder) =
+            find_all_of(b"ab\r\nx ab ab\r\n", "ab", cx).await;
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("a.txt");
+        let panel = panel(&workspace, cx);
+        let first = format!(
+            "Search \"ab\" (3 hits in 1 file of 1 searched) [Normal]\n  {} (3 hits)\n\
+             \tLine 1: ab\n\tLine 2: x ab ab\n",
+            path.display()
+        );
+        assert_eq!(panel_text(&panel, cx), first);
+        let state = state(cx);
+        assert!(
+            cx.read(|cx| state
+                .read(cx)
+                .window
+                .is_none_or(|w| !cx.windows().contains(&w.into()))),
+            "the dialog hides after a hit"
+        );
+        let focused = window
+            .update(cx, |_, window, cx| panel.read(cx).is_focused(window, cx))
+            .expect("window");
+        assert!(focused, "the panel has the focus");
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("zz", cx);
+        in_find_window(FindAllCurrent, cx);
+        assert_eq!(
+            panel_text(&panel, cx),
+            format!("Search \"zz\" (0 hits in 0 files of 1 searched) [Normal]\n{first}")
+        );
+    }
+
+    /// Find All in All Opened Documents searches each open document once, whole, and titles
+    /// only the documents with a hit (`findInOpenedFiles`, `Notepad_plus.cpp:2403-2499`).
+    #[gpui::test]
+    async fn find_all_in_open_documents_counts_each_document(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, folder) = open(b"ab\n", cx).await;
+        let folder_path = folder.path().canonicalize().expect("canonical");
+        std::fs::write(folder_path.join("b.txt"), b"x\nab ab\n").expect("write");
+        std::fs::write(folder_path.join("c.txt"), b"none\n").expect("write");
+        for name in ["b.txt", "c.txt"] {
+            let task = window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_abs_path(
+                            folder_path.join(name),
+                            Default::default(),
+                            window,
+                            cx,
+                        )
+                    })
+                })
+                .expect("window");
+            for _ in 0..400 {
+                cx.run_until_parked();
+                if task.is_ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            task.await.expect("opened");
+        }
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("ab", cx);
+        in_find_window(FindAllOpened, cx);
+        let text = panel_text(&panel(&workspace, cx), cx);
+        assert!(
+            text.starts_with("Search \"ab\" (3 hits in 2 files of 3 searched) [Normal]\n"),
+            "{text}"
+        );
+        assert!(text.contains("b.txt (2 hits)\n\tLine 2: ab ab\n"), "{text}");
+        assert!(!text.contains("c.txt"), "{text}");
+    }
+
+    /// Enter on a found line opens the hit under the caret in the document, selected in its LF
+    /// text, and selects the hit's segment in the panel (`FinderProc`, `:5038-5056`).
+    #[gpui::test]
+    async fn enter_opens_hit(cx: &mut TestAppContext) {
+        let (window, workspace, editor, _folder) =
+            find_all_of(b"ab\r\nx ab ab\r\n", "ab", cx).await;
+        select(window, &editor, 0..0, cx);
+        let panel = panel(&workspace, cx);
+        // "\tLine 2: x ab ab": the second "ab" is the segment 14..16; view 9..11, LF 8..10.
+        window
+            .update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    let field = panel.editor.clone();
+                    window.focus(&field.focus_handle(cx), cx);
+                    field.update(cx, |field, cx| {
+                        field.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(3, 15)..Point::new(3, 15)])
+                        })
+                    });
+                })
+            })
+            .expect("window");
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(Newline), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 8..10);
+        assert_eq!(
+            panel_selection(&panel, cx),
+            (Point::new(3, 14), Point::new(3, 16))
+        );
+        assert!(!text_changed(&panel, cx), "the panel stays read-only");
+    }
+
+    fn text_changed(panel: &Entity<ResultsPanel>, cx: &mut TestAppContext) -> bool {
+        panel_text(panel, cx).lines().nth(3) != Some("\tLine 2: x ab ab")
+    }
+
+    /// Search > Next and Previous Search Result open the hits one by one from the panel's
+    /// caret, and Search Results Window toggles the focus between the panel and the document.
+    #[gpui::test]
+    async fn next_and_previous_search_result(cx: &mut TestAppContext) {
+        let (window, workspace, editor, _folder) =
+            find_all_of(b"ab\r\nx ab ab\r\n", "ab", cx).await;
+        send(window, command("IDM_SEARCH_GOTONEXTFOUND"), cx);
+        assert_eq!(selection(&editor, cx), 0..2);
+        send(window, command("IDM_SEARCH_GOTONEXTFOUND"), cx);
+        assert_eq!(selection(&editor, cx), 5..7);
+        send(window, command("IDM_SEARCH_GOTONEXTFOUND"), cx);
+        assert_eq!(selection(&editor, cx), 8..10);
+        send(window, command("IDM_SEARCH_GOTONEXTFOUND"), cx);
+        assert_eq!(selection(&editor, cx), 0..2, "wraps inside the search");
+        send(window, command("IDM_SEARCH_GOTOPREVFOUND"), cx);
+        assert_eq!(selection(&editor, cx), 8..10);
+        let panel = panel(&workspace, cx);
+        let focused = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| panel.read(cx).is_focused(window, cx))
+                .expect("window")
+        };
+        assert!(focused(cx));
+        send(window, command("IDM_FOCUS_ON_FOUND_RESULTS"), cx);
+        assert!(!focused(cx), "back to the document");
+        send(window, command("IDM_FOCUS_ON_FOUND_RESULTS"), cx);
+        assert!(focused(cx));
+    }
+}

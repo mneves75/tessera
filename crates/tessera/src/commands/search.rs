@@ -54,6 +54,9 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_SEARCH_STYLE5TOCLIP",
     "IDM_SEARCH_CLEARALLMARKS",
     "IDM_SEARCH_ALLSTYLESTOCLIP",
+    "IDM_FOCUS_ON_FOUND_RESULTS",
+    "IDM_SEARCH_GOTONEXTFOUND",
+    "IDM_SEARCH_GOTOPREVFOUND",
 ];
 
 pub(crate) fn run(
@@ -73,6 +76,29 @@ pub(crate) fn run(
     if let Some(tab) = tab {
         crate::find_window::open(editor, tab, window, cx);
         return;
+    }
+    if let Some(panel) = workspace.panel::<crate::results::ResultsPanel>(cx) {
+        // NppCommands.cpp:1671-1690. Opening a hit updates the workspace, so after this update.
+        let direction = match name {
+            "IDM_SEARCH_GOTONEXTFOUND" => Some(Direction::Down),
+            "IDM_SEARCH_GOTOPREVFOUND" => Some(Direction::Up),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            window.defer(cx, move |window, cx| {
+                panel.update(cx, |panel, cx| panel.go(direction, window, cx));
+            });
+            return;
+        }
+        if name == "IDM_FOCUS_ON_FOUND_RESULTS" {
+            // Focus on the results switches back to the document (`switchEditViewTo`).
+            if panel.read(cx).is_focused(window, cx) {
+                workspace.focus_center_pane(window, cx);
+            } else if panel.read(cx).has_results() {
+                workspace.focus_panel::<crate::results::ResultsPanel>(window, cx);
+            }
+            return;
+        }
     }
     let Some(editor) = editor else {
         return;

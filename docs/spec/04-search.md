@@ -521,8 +521,32 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   2044-byte read splits (it only changes the UTF-16 length a guard compares with; the cut text
   never shows it). Open point for the Tessera half: for an ANSI document Notepad++ reads 2044
   code-page bytes, while Tessera's view holds UTF-8.
-- Fixture: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
-  (source-derived).
+- Find All (`processAll(ProcessFindAll)`, `:3341-3420`): the whole document (`isEntire`), or
+  with In selection the main selection unless it covers the document (`findInCurrentFile`,
+  `Notepad_plus.cpp:2502-2531`); zero-length matches are hits. Find All in All Opened
+  Documents searches each open buffer once, whole, In selection ignored (`findInOpenedFiles`,
+  `Notepad_plus.cpp:2403-2499`); `searched` counts them. An invalid regex stops the search, the
+  block is still written and the status line shows the error. With a hit the dialog hides
+  (`findDlgAlwaysVisible` off) and the panel takes the focus; with none the panel is shown and
+  the dialog keeps it (`findAllIn`, `:3990-4002`).
+- Navigation: Enter opens the occurrence whose segment holds the caret, ends included, else the
+  line's first (`gotoFoundLine(0)`, `:640-685`), and selects its segment in the panel, cut at the
+  line end (`FinderProc`, `:5038-5056`). Next and Previous Search Result
+  (`IDM_SEARCH_GOTONEXTFOUND`, `GOTOPREVFOUND`, `NppCommands.cpp:1671-1681`) walk occurrence by
+  occurrence inside the caret's search only, wrapping there and skipping titles
+  (`gotoNextFoundResult`, `:903-1085`, `getCurrentPosInLineInfo`, `:815-879`,
+  `anchorWithNoHeaderLines`, `:881-901`). Search Results Window (`IDM_FOCUS_ON_FOUND_RESULTS`,
+  `:1683-1690`) focuses the panel, or the document when the panel has the focus.
+- Tessera half (`crates/tessera/src/results.rs`): a bottom dock panel with a read-only editor
+  over the block text (its CR LF shown as Zed's line breaks; columns are unchanged). Exceptions:
+  the `searchResult` styles, folding of search and file headers, double-click, and the menu
+  items' disabled state before the first Find All are not done yet; the three commands do
+  nothing until a search has run.
+- Fixtures: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
+  (source-derived); `next_found_result_walks_the_caret_search`,
+  `enter_takes_the_hit_under_the_caret` there; `results::tests::*` in the app
+  (`finder_text_matches_format`, `enter_opens_hit`, `next_and_previous_search_result`,
+  `find_all_in_open_documents_counts_each_document`).
 
 ## SRCH-FIF-1 — Find in Files filters and folder walk
 

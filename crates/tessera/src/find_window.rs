@@ -26,6 +26,7 @@ use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
 use crate::menus::{NppCommand, NppMissing};
+use crate::results::{FindAll, InWhat};
 
 actions!(
     find_window,
@@ -56,6 +57,11 @@ actions!(
         ClearMarks,
         /// Copy Marked Text (`IDC_COPY_MARKED_TEXT`, `:2724-2728`), on the Mark tab.
         CopyMarked,
+        /// Find All in Current Document (`IDC_FINDALL_CURRENTFILE`, `:2372-2384`).
+        FindAllCurrent,
+        /// Find All in All Opened Documents (`IDC_FINDALL_OPENEDFILES`, `:2355-2370`), on the
+        /// Find tab.
+        FindAllOpened,
     ]
 );
 
@@ -85,7 +91,7 @@ pub(crate) struct FindDialog {
     pub(crate) status: Option<Line>,
     /// The workspace window the dialog acts on.
     owner: Option<AnyWindowHandle>,
-    window: Option<WindowHandle<FindWindow>>,
+    pub(crate) window: Option<WindowHandle<FindWindow>>,
 }
 
 struct Global_(Entity<FindDialog>);
@@ -653,6 +659,55 @@ impl FindWindow {
         });
     }
 
+    /// Find All (`IDC_FINDALL_CURRENTFILE`, `IDC_FINDALL_OPENEDFILES`, `:2355-2384`): the status
+    /// line cleared, Find what joins its history, and the owner's results panel gets the
+    /// search. With a hit the dialog hides (`findDlgAlwaysVisible` off, `Notepad_plus.cpp:2481-2489`)
+    /// and the panel takes the focus; an invalid regex is the status line's.
+    fn find_all(&mut self, in_what: InWhat, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if in_what == InWhat::OpenDocuments && state.read(cx).dialog.tab != Tab::Find {
+            return;
+        }
+        let text = self.take_query(cx);
+        let options = state.read(cx).dialog.options.clone();
+        let Some(owner) = state
+            .read(cx)
+            .owner
+            .and_then(|owner| owner.downcast::<MultiWorkspace>())
+        else {
+            return;
+        };
+        let grouping = grouping_separator();
+        let done = owner
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().clone();
+                let done = crate::results::find_all(
+                    &workspace, in_what, &text, &options, &grouping, window, cx,
+                );
+                if done.as_ref().is_some_and(|done| done.hits > 0) {
+                    window.activate_window();
+                }
+                done
+            })
+            .log_err()
+            .flatten();
+        match done {
+            Some(FindAll {
+                error: Some(error), ..
+            }) => {
+                let line = match error {
+                    npp_core::search::Error::InvalidRegex(message) => {
+                        status::invalid_regex(&message)
+                    }
+                    error => status::invalid_regex(&error.to_string()),
+                };
+                set_status(&state, Some(line), cx);
+            }
+            Some(FindAll { hits, .. }) if hits > 0 => self.close(window, cx),
+            _ => {}
+        }
+    }
+
     /// The dialog's Find Next (`:2107-2175`): `direction`, or the dialog's own reversed when
     /// `reverse`; up with Regex is refused. On the Mark tab the default button is Mark All
     /// (`setDefaultButton(IDCMARKALL)`, `:5527`).
@@ -818,6 +873,12 @@ impl Render for FindWindow {
             .on_action(cx.listener(|this, _: &MarkAll, _, cx| this.mark_all(cx)))
             .on_action(cx.listener(|this, _: &ClearMarks, _, cx| this.clear_marks(cx)))
             .on_action(cx.listener(|this, _: &CopyMarked, _, cx| this.copy_marked(cx)))
+            .on_action(cx.listener(|this, _: &FindAllCurrent, window, cx| {
+                this.find_all(InWhat::CurrentDocument, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindAllOpened, window, cx| {
+                this.find_all(InWhat::OpenDocuments, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
                 this.recall(status::Step::Older, window, cx)
@@ -949,6 +1010,18 @@ impl Render for FindWindow {
                             this.child(
                                 Button::new("count", "Count")
                                     .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
+                            )
+                            .child(
+                                Button::new("find-all-current", "Find All in Current Document")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_all(InWhat::CurrentDocument, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("find-all-opened", "Find All in All Opened Documents")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_all(InWhat::OpenDocuments, window, cx)
+                                    })),
                             )
                         })
                         .when(replace_tab, |this| {

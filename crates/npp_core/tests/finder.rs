@@ -315,3 +315,81 @@ fn marks_follow_the_text_through_utf16() {
     assert!(b.text.ends_with("\tLine 3: c\r\n"));
     assert_eq!(b.lines[2].segments, [(9, 10)]);
 }
+
+/// Two searches in the panel, the newer in front (`beginNewFilesSearch`, `:6106-6124`):
+/// "ab" over "ab ab\nx\nab" then "x" over "x".
+fn two_searches() -> npp_core::search::finder::Block {
+    let options = Options::default();
+    let older = finder_block(
+        &summary("x", &options, 1),
+        &[FileHits {
+            name: "b.txt",
+            view: "x",
+            hits: &[0..1],
+        }],
+        true,
+    );
+    let mut panel = finder_block(
+        &summary("ab", &options, 1),
+        &[FileHits {
+            name: "a.txt",
+            view: "ab ab\nx\nab",
+            hits: &[0..2, 3..5, 8..10],
+        }],
+        true,
+    );
+    panel.append(older);
+    panel
+}
+
+/// Next Search Result and Previous Search Result (`Finder::gotoNextFoundResult`,
+/// `FindReplaceDlg.cpp:903-1085`, `getCurrentPosInLineInfo`, `:815-879`,
+/// `anchorWithNoHeaderLines`, `:881-901`): occurrence by occurrence within the caret's search,
+/// skipping titles and wrapping inside that search only. Lines: 0 search, 1 title,
+/// 2 "\tLine 1: ab ab" (segments 9..11, 12..14), 3 "\tLine 3: ab" (9..11), 4 the older search.
+#[test]
+fn next_found_result_walks_the_caret_search() {
+    use npp_core::search::Direction::{Down, Up};
+    use npp_core::search::finder::Cursor;
+    let panel = two_searches();
+    let at = |line, column| Cursor {
+        line,
+        column,
+        selection: false,
+    };
+    // From the search header the titles are skipped: the first occurrence.
+    assert_eq!(panel.next_result(at(0, 0), Down), Some((2, 0)));
+    // Inside the first segment with it selected: the second; at the end of the line: line 3.
+    let selected = Cursor {
+        line: 2,
+        column: 11,
+        selection: true,
+    };
+    assert_eq!(panel.next_result(selected, Down), Some((2, 1)));
+    assert_eq!(panel.next_result(at(2, 14), Down), Some((3, 0)));
+    // Past the last occurrence of the search it wraps to that search's first, not the next
+    // search's.
+    assert_eq!(panel.next_result(at(3, 11), Down), Some((2, 0)));
+    // A caret at a segment's start, nothing selected, is between: Previous takes the one
+    // before; in front of the line's first, the line before's last, wrapping to the end.
+    assert_eq!(panel.next_result(at(2, 12), Up), Some((2, 0)));
+    assert_eq!(panel.next_result(at(3, 0), Up), Some((2, 1)));
+    assert_eq!(panel.next_result(at(2, 0), Up), Some((3, 0)));
+    // The older search keeps to itself.
+    assert_eq!(panel.next_result(at(6, 0), Down), Some((6, 0)));
+}
+
+/// Enter on a found line (`Finder::gotoFoundLine(0)`, `:640-685`): the occurrence whose segment
+/// holds the caret, ends included, else the first; a title or the header opens nothing.
+#[test]
+fn enter_takes_the_hit_under_the_caret() {
+    let panel = two_searches();
+    assert_eq!(panel.hit_at(2, 13), Some(1));
+    assert_eq!(panel.hit_at(2, 11), Some(0));
+    assert_eq!(panel.hit_at(2, 3), Some(0));
+    assert_eq!(panel.hit_at(1, 3), None);
+    assert_eq!(panel.hit_at(0, 3), None);
+    assert_eq!(panel.hit_at(40, 0), None);
+    assert!(panel.text.starts_with("Search \"ab\""));
+    assert_eq!(panel.lines.len(), 7);
+}

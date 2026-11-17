@@ -614,6 +614,61 @@ pub(crate) fn count(
     })
 }
 
+/// What Find All found in one document: its view text then, and the hits in it.
+pub(crate) struct FoundAll {
+    pub(crate) view: String,
+    /// The search ran on a selection that is not the whole document (`isEntire` false).
+    pub(crate) selection: bool,
+    pub(crate) hits: Result<Vec<Range<usize>>, Error>,
+}
+
+/// Find All (`processAll(ProcessFindAll)`) on `editor`'s document: with In selection over the
+/// main selection unless it covers the whole document (`findInCurrentFile`,
+/// `Notepad_plus.cpp:2502-2531`), else the whole document.
+pub(crate) fn find_all(
+    editor: &Entity<Editor>,
+    query: &str,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<FoundAll> {
+    with_view(editor, window, cx, |engine, selections| {
+        let main = selections.main();
+        let len = engine.view.text().len();
+        let selection = options.in_selection && (main.start > 0 || main.end < len);
+        let options = Options {
+            in_selection: selection,
+            ..options.clone()
+        };
+        let hits = engine.searcher.find_all(query, &options, main);
+        let view = engine.view.text().to_owned();
+        (
+            None,
+            FoundAll {
+                view,
+                selection,
+                hits,
+            },
+        )
+    })
+}
+
+/// Selects `range` of `editor`'s view, centered (`displaySectionCentered`), each end clamped to
+/// the view and moved back to a character start: the document may have changed since.
+pub(crate) fn select_view(
+    editor: &Entity<Editor>,
+    range: Range<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    with_view(editor, window, cx, |engine, _| {
+        let view = engine.view.text();
+        let clamp = |at: usize| view.floor_char_boundary(at.min(view.len()));
+        let (start, end) = (clamp(range.start), clamp(range.end));
+        (Some(Selections::one(start..end.max(start))), ())
+    });
+}
+
 /// Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`): the selected text searched
 /// for as Normal text, ignoring case and whole word, wrapping, in `direction`. Nothing happens
 /// with no word at the caret.
