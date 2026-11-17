@@ -9836,6 +9836,7 @@ dependencies = [
  "language",
  "language_selector",
  "languages",
+ "lexilla",
  "log",
  "menu",
  "node_runtime",

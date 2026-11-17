@@ -22,6 +22,7 @@ todo = "deny"
 [workspace.dependencies]
 # Tessera's own crates
 npp_core = { path = "crates/npp_core" }
+lexilla = { path = "crates/lexilla" }
 pi_rpc = { path = "crates/pi_rpc" }
 safe_save = { path = "crates/safe_save" }
 

@@ -1,0 +1,723 @@
+//! Notepad++'s colours on Zed's editor (ADR 0017; chapter `docs/spec/02-formats/stylers.md`,
+//! STYLE-PAINT-1..4). Each buffer's text is mirrored in a Lexilla document set up as
+//! `ScintillaEditView::defineDocType` sets up its view ([`npp_core::lexer_setup`]). Each editor
+//! showing the buffer paints the style runs of its visible rows, plus a margin, as one
+//! `HighlightKey::ConsoleAnsiHighlight` per style byte. The language is the document's, in the
+//! per-buffer registry ([`crate::documents::Documents::language`]).
+
+use std::{collections::HashMap, ops::Range, sync::Arc};
+
+use editor::{
+    Anchor, DisplayPoint, Editor, EditorEvent, HighlightKey, MultiBufferOffset,
+    display_map::DisplayRow,
+};
+use gpui::{
+    App, BorrowAppContext as _, Context, EntityId, FontStyle, FontWeight, Global, HighlightStyle,
+    UnderlineStyle, WeakEntity, px,
+};
+use language::Buffer;
+use npp_core::{
+    formats::{
+        langs::{LangType, Langs, LangsFile},
+        stylers::{Stylers, StylersFile},
+    },
+    lexer_setup::{self, Call},
+    view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
+};
+use text::{Bias, BufferSnapshot, Point};
+
+use crate::documents::Documents;
+
+/// The files Notepad++ ships (`PowerEditor/src/langs.model.xml`, `stylers.model.xml`,
+/// `installer/themes/DarkModeDefault.xml` at v8.9.9), unchanged; user copies are ticket 5's.
+const LANGS: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/langs.model.xml");
+const STYLERS: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
+const DARK: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/themes/DarkModeDefault.xml");
+
+/// Rows painted while an editor has not been laid out, so its height is not known yet
+/// (`ScrollManager::visible_line_count` is set by the first layout, which emits no event).
+const UNLAID_ROWS: u32 = 100;
+
+/// The shipped `langs.xml` and the light and dark styles.
+pub struct Defaults {
+    pub langs: Langs,
+    pub light: Stylers,
+    pub dark: Stylers,
+}
+
+impl Defaults {
+    pub fn shipped() -> Defaults {
+        let stylers = |bytes| {
+            StylersFile::parse(bytes)
+                .expect("shipped styles parse")
+                .stylers
+        };
+        Defaults {
+            langs: LangsFile::parse(LANGS)
+                .expect("shipped langs.xml parses")
+                .langs,
+            light: stylers(STYLERS),
+            dark: stylers(DARK),
+        }
+    }
+}
+
+/// One buffer's text in a Lexilla document set up for one language, and the 256 styles its view
+/// holds (STYLE-PAINT-1).
+pub struct Lexed {
+    document: lexilla::Document,
+    view: ViewStyles,
+}
+
+impl Lexed {
+    /// `defineDocType(lang)` (`ScintillaEditView.cpp:1750-2187`) on a document holding `text`:
+    /// the lexer, its keyword lists, properties and substyles. The style calls make the view.
+    pub fn new(
+        lang: LangType,
+        text: &[u8],
+        langs: &Langs,
+        stylers: &Stylers,
+    ) -> Result<Lexed, lexilla::Error> {
+        let calls = lexer_setup::define_doc_type(lang, langs, stylers, None);
+        let view = ViewStyles::from_calls(&calls);
+        let mut document = None;
+        for call in &calls {
+            if let Call::Lexer(name) = call {
+                document = Some(lexilla::Document::new(name, text)?);
+                continue;
+            }
+            // Every lexer call comes after `setLexerFromLangID` (`:2331-2339`).
+            let Some(document) = document.as_mut() else {
+                continue;
+            };
+            match call {
+                Call::Keywords {
+                    set,
+                    words: Some(words),
+                } => {
+                    document.set_keywords(*set, words)?;
+                }
+                // A null list would reach `WordList::Set` as `strlen(nullptr)` (WordList.cxx:113);
+                // no shipped language sends one (no golden holds `SETKEYWORDS <n> null`).
+                Call::Keywords { words: None, .. } => {}
+                Call::Property { key, value } => {
+                    document.set_property(key, value)?;
+                }
+                Call::SubStyles { base, identifiers } => {
+                    let count = u8::try_from(identifiers.len()).unwrap_or(u8::MAX);
+                    if let Some(first) = document.allocate_substyles(*base, count)? {
+                        for (i, words) in identifiers.iter().enumerate() {
+                            let style = first.wrapping_add(u8::try_from(i).unwrap_or(u8::MAX));
+                            document.set_identifiers(style, words)?;
+                        }
+                    }
+                }
+                // The view's, or the document's word characters, which no lexer reads.
+                Call::Style(_)
+                | Call::ClearAll
+                | Call::Lexer(_)
+                | Call::EolFilled(_)
+                | Call::Visible { .. }
+                | Call::WordChars(_) => {}
+            }
+        }
+        // A setup that sets no lexer (NFO, `:1888-1922`) keeps every byte at style 0, as
+        // Lexilla's `null` lexer does.
+        let document = match document {
+            Some(document) => document,
+            None => lexilla::Document::new("null", text)?,
+        };
+        Ok(Lexed { document, view })
+    }
+
+    pub fn text(&self) -> &[u8] {
+        self.document.text()
+    }
+
+    /// Replaces `range` of the mirrored text, as the buffer did.
+    pub fn edit(&mut self, range: Range<usize>, insertion: &[u8]) -> Result<(), lexilla::Error> {
+        self.document.edit(range, insertion)
+    }
+
+    /// The runs of `range` that paint differently from Default Style (STYLE-PAINT-2), styled
+    /// first as far as the range's end, as Scintilla styles what it paints (STYLE-PAINT-3).
+    pub fn runs(&mut self, range: Range<usize>) -> Result<Vec<(Range<usize>, u8)>, lexilla::Error> {
+        self.document.style_to(range.end)?;
+        let styles = self.document.styles(range.clone())?;
+        let default = self.view.highlight(STYLE_DEFAULT);
+        Ok(view_style::runs(&styles, range.start)
+            .into_iter()
+            .filter(|(_, style)| self.view.highlight(*style) != default)
+            .collect())
+    }
+
+    /// What style `id` paints (STYLE-VIEW-7).
+    pub fn highlight(&self, id: u8) -> Highlight {
+        self.view.highlight(id)
+    }
+}
+
+/// A style's overlay in Zed's terms.
+fn highlight_style(highlight: Highlight) -> HighlightStyle {
+    let colour = |[r, g, b]: [u8; 3]| -> gpui::Hsla {
+        gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
+    };
+    HighlightStyle {
+        color: Some(colour(highlight.fg)),
+        background_color: highlight.bg.map(colour),
+        font_weight: highlight.bold.then_some(FontWeight::BOLD),
+        font_style: highlight.italic.then_some(FontStyle::Italic),
+        underline: highlight.underline.then_some(UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: false,
+        }),
+        ..Default::default()
+    }
+}
+
+/// A buffer's mirror: the language and styles it was set up with, and the text it last took.
+struct Mirror {
+    lang: LangType,
+    dark: bool,
+    lexed: Lexed,
+    synced: BufferSnapshot,
+}
+
+struct Highlighter {
+    documents: Arc<Documents>,
+    defaults: Defaults,
+    /// STYLE-APPEAR-1's choice; the system appearance sets it (ticket 3, theme slice).
+    dark: bool,
+    mirrors: HashMap<EntityId, Mirror>,
+    /// The editors showing each buffer, which a language change repaints.
+    editors: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
+}
+
+impl Global for Highlighter {}
+
+/// Every full editor over one buffer is painted from that buffer's document language, after each
+/// edit and scroll.
+pub fn init(documents: Arc<Documents>, cx: &mut App) {
+    cx.set_global(Highlighter {
+        documents,
+        defaults: Defaults::shipped(),
+        dark: false,
+        mirrors: HashMap::new(),
+        editors: HashMap::new(),
+    });
+    cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
+        if !editor.mode().is_full() {
+            return;
+        }
+        let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+            return;
+        };
+        let id = buffer.entity_id();
+        let weak = cx.entity().downgrade();
+        let highlighter = cx.global_mut::<Highlighter>();
+        let editors = highlighter.editors.entry(id).or_default();
+        editors.retain(|editor| editor.upgrade().is_some());
+        editors.push(weak);
+        let app: &mut App = cx;
+        app.observe_release(&buffer, move |_, cx| {
+            if cx.has_global::<Highlighter>() {
+                let highlighter = cx.global_mut::<Highlighter>();
+                highlighter.mirrors.remove(&id);
+                highlighter.editors.remove(&id);
+            }
+        })
+        .detach();
+        cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
+            EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. } => {
+                refresh(editor, cx)
+            }
+            _ => {}
+        })
+        .detach();
+        refresh(editor, cx);
+    })
+    .detach();
+}
+
+/// Sets `buffer`'s document language and repaints every editor showing it. False when the buffer
+/// is no document.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Language menu, M4 ticket 4, is the caller")
+)]
+pub fn set_language(buffer: &gpui::Entity<Buffer>, lang: LangType, cx: &mut App) -> bool {
+    let id = buffer.entity_id();
+    let Some(highlighter) = cx.try_global::<Highlighter>() else {
+        return false;
+    };
+    if !highlighter.documents.set_language(id, lang) {
+        return false;
+    }
+    let editors: Vec<_> = highlighter
+        .editors
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .filter_map(WeakEntity::upgrade)
+        .collect();
+    for editor in editors {
+        editor.update(cx, refresh);
+    }
+    true
+}
+
+/// The byte range of `editor`'s visible rows and one screen above and below (STYLE-PAINT-3).
+fn painted_range(editor: &mut Editor, cx: &mut Context<Editor>) -> Range<usize> {
+    let rows = editor
+        .visible_row_count()
+        .map_or(UNLAID_ROWS, |rows| rows + 1);
+    let display = editor.display_snapshot(cx);
+    let last_row = display.max_point().row().0;
+    let top = editor.scroll_position(cx).y.max(0.) as u32;
+    let first = top.saturating_sub(rows).min(last_row);
+    let end = top.saturating_add(2 * rows);
+    let buffer = display.buffer_snapshot();
+    let start_row = display
+        .display_point_to_point(DisplayPoint::new(DisplayRow(first), 0), Bias::Left)
+        .row;
+    let start = buffer.point_to_offset(Point::new(start_row, 0)).0;
+    let end = if end > last_row {
+        buffer.len().0
+    } else {
+        let row = display
+            .display_point_to_point(DisplayPoint::new(DisplayRow(end), 0), Bias::Left)
+            .row;
+        buffer.point_to_offset(Point::new(row, 0)).0
+    };
+    start..end.max(start)
+}
+
+/// Repaints `editor` from its buffer's mirror, set up again when the language or appearance
+/// changed and brought up to the buffer's text otherwise.
+fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
+    let id = buffer.entity_id();
+    let snapshot = buffer.read(cx).text_snapshot();
+    let range = painted_range(editor, cx);
+    let runs = cx.update_global::<Highlighter, _>(|highlighter, _| {
+        let lang = highlighter.documents.language(id)?;
+        match highlighter.runs(id, lang, snapshot, range) {
+            Ok(runs) => Some(runs),
+            Err(error) => {
+                log::error!("colouring {}: {error:?}", lang.lang_name());
+                highlighter.mirrors.remove(&id);
+                None
+            }
+        }
+    });
+    let runs = runs.unwrap_or_default();
+    let multi = editor.buffer().read(cx).snapshot(cx);
+    let mut keys: HashMap<u8, (HighlightStyle, Vec<Range<Anchor>>)> = HashMap::new();
+    for (range, style, highlight) in runs {
+        // Lexers style bytes; a run boundary inside a character moves out to its edges.
+        let start = multi.clip_offset(MultiBufferOffset(range.start), Bias::Left);
+        let end = multi.clip_offset(MultiBufferOffset(range.end), Bias::Right);
+        if start >= end {
+            continue;
+        }
+        keys.entry(style)
+            .or_insert_with(|| (highlight_style(highlight), Vec::new()))
+            .1
+            .push(multi.anchor_after(start)..multi.anchor_before(end));
+    }
+    editor.clear_highlights_with(
+        &mut |key| {
+            matches!(key, HighlightKey::ConsoleAnsiHighlight(style)
+                if u8::try_from(*style).is_ok_and(|style| !keys.contains_key(&style)))
+        },
+        cx,
+    );
+    for (style, (highlight, ranges)) in keys {
+        editor.highlight_text_key(
+            HighlightKey::ConsoleAnsiHighlight(usize::from(style)),
+            ranges,
+            highlight,
+            false,
+            cx,
+        );
+    }
+}
+
+impl Highlighter {
+    /// The runs of `range` in buffer `id`, whose text is now `snapshot`.
+    fn runs(
+        &mut self,
+        id: EntityId,
+        lang: LangType,
+        snapshot: BufferSnapshot,
+        range: Range<usize>,
+    ) -> Result<Vec<(Range<usize>, u8, Highlight)>, lexilla::Error> {
+        let dark = self.dark;
+        let current = self
+            .mirrors
+            .get(&id)
+            .is_some_and(|mirror| mirror.lang == lang && mirror.dark == dark);
+        if current {
+            let mirror = self.mirrors.get_mut(&id).expect("checked");
+            // Edits come in order; each one's new start is where it lies in the mirror once the
+            // edits before it are applied.
+            for edit in snapshot.edits_since::<usize>(mirror.synced.version()) {
+                let text: String = snapshot.text_for_range(edit.new.clone()).collect();
+                let old_len = edit.old.end - edit.old.start;
+                mirror
+                    .lexed
+                    .edit(edit.new.start..edit.new.start + old_len, text.as_bytes())?;
+            }
+            mirror.synced = snapshot;
+        } else {
+            let stylers = if dark {
+                &self.defaults.dark
+            } else {
+                &self.defaults.light
+            };
+            let lexed = Lexed::new(
+                lang,
+                snapshot.text().as_bytes(),
+                &self.defaults.langs,
+                stylers,
+            )?;
+            self.mirrors.insert(
+                id,
+                Mirror {
+                    lang,
+                    dark,
+                    lexed,
+                    synced: snapshot,
+                },
+            );
+        }
+        let mirror = self.mirrors.get_mut(&id).expect("set above");
+        let end = range.end.min(mirror.lexed.text().len());
+        let runs = mirror.lexed.runs(range.start.min(end)..end)?;
+        Ok(runs
+            .into_iter()
+            .map(|(range, style)| (range, style, mirror.lexed.highlight(style)))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use editor::ToOffset as _;
+    use gpui::{Entity, TestAppContext, WindowHandle};
+    use workspace::{MultiWorkspace, Workspace};
+
+    use super::*;
+
+    /// A sample each language colours. Most take the first word of their first keyword list; these
+    /// need a construct of their own.
+    const SAMPLES: &[(&str, &str)] = &[
+        ("bash", "# comment\necho $HOME\n"),
+        ("diff", "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n"),
+        ("errorlist", "file.c:12: error: x\n"),
+        ("escseq", "\u{1b}[31mred\u{1b}[0m\n"),
+        ("ini", "; comment\n[section]\nkey=value\n"),
+        ("inno", "[Setup]\n; comment\nAppName=x\n"),
+        ("ihex", ":0300300002337A1E\n:00000001FF\n"),
+        ("kix", "; comment\n$x = 1\n"),
+        ("latex", "\\section{x} % comment\n"),
+        ("makefile", "# comment\nall: x\n"),
+        ("props", "# comment\n[section]\nkey=value\n"),
+        ("registry", "[HKEY_LOCAL_MACHINE\\Software]\n\"a\"=\"b\"\n"),
+        ("srec", "S00F000068656C6C6F202020202000003C\nS9030000FC\n"),
+        ("tehex", "%1561C0000000000000000000000000\n"),
+        ("tex", "\\section{x} % comment\n"),
+        ("txt2tags", "= Title =\n**bold**\n"),
+        ("yaml", "# comment\nkey: value\n"),
+    ];
+
+    /// STYLE-PAINT-4: what an editor view lexes with `null`, and so never colours.
+    const UNCOLOURED: [&str; 3] = ["normal", "nfo", "searchResult"];
+
+    fn sample(language: &npp_core::formats::langs::Language) -> String {
+        if let Some((_, sample)) = SAMPLES.iter().find(|(name, _)| *name == language.name) {
+            return (*sample).to_string();
+        }
+        let word = language
+            .keywords
+            .iter()
+            .find_map(|list| list.split_whitespace().next())
+            .unwrap_or("");
+        // Non-ASCII text after the word, so run edges meet multi-byte characters.
+        format!("{word} é→x\n")
+    }
+
+    /// A temporary file named `name` holding `text`, in a canonical folder.
+    fn file(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().canonicalize().expect("canonical").join(name);
+        std::fs::write(&path, text).expect("write");
+        (folder, path)
+    }
+
+    async fn window_with(
+        path: PathBuf,
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Editor>,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut editor = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            editor =
+                workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
+            if editor.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (window, workspace, editor.expect("an editor"))
+    }
+
+    fn buffer_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<Buffer> {
+        editor
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("one buffer")
+    }
+
+    fn replace_text(buffer: &Entity<Buffer>, text: &str, cx: &mut TestAppContext) {
+        buffer.update(cx, |buffer, cx| {
+            let len = buffer.len();
+            buffer.edit([(0..len, text)], None, cx)
+        });
+    }
+
+    fn set(buffer: &Entity<Buffer>, lang: LangType, cx: &mut TestAppContext) {
+        assert!(cx.update(|cx| set_language(buffer, lang, cx)), "a document");
+        cx.run_until_parked();
+    }
+
+    /// The editor's painted runs, as byte ranges with their style byte, in text order.
+    fn painted(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<(Range<usize>, u8)> {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let mut runs = Vec::new();
+            for style in 0..=255u8 {
+                let key = HighlightKey::ConsoleAnsiHighlight(usize::from(style));
+                if let Some((_, ranges)) = editor.text_highlights(key, cx) {
+                    for range in ranges {
+                        let start = range.start.to_offset(&snapshot).0;
+                        let end = range.end.to_offset(&snapshot).0;
+                        runs.push((start..end, style));
+                    }
+                }
+            }
+            runs.sort_by_key(|(range, _)| range.start);
+            runs
+        })
+    }
+
+    /// What a fresh lex of all of `text` paints, cut to `range`: the oracle for an edited mirror.
+    fn whole(lang: LangType, text: &str, range: Range<usize>) -> Vec<(Range<usize>, u8)> {
+        let defaults = Defaults::shipped();
+        let mut lexed =
+            Lexed::new(lang, text.as_bytes(), &defaults.langs, &defaults.light).expect("a lexer");
+        lexed
+            .runs(0..text.len())
+            .expect("runs")
+            .into_iter()
+            .map(|(run, style)| (run.start.max(range.start)..run.end.min(range.end), style))
+            .filter(|(run, _)| run.start < run.end)
+            .collect()
+    }
+
+    /// The line boundary at or after `at`: where a painted window ends.
+    fn line_boundary(text: &str, at: usize) -> usize {
+        if at == 0 || text[..at].ends_with('\n') {
+            return at;
+        }
+        text[at..].find('\n').map_or(text.len(), |i| at + i + 1)
+    }
+
+    /// Every language of `langs.model.xml` colours its sample in an editor, except the three an
+    /// editor lexes with `null`; switching language repaints from scratch, leaving none of the
+    /// previous language's keys.
+    #[gpui::test]
+    async fn every_language_colours_its_sample(cx: &mut TestAppContext) {
+        let (_folder, path) = file("sample.txt", "");
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        let defaults = Defaults::shipped();
+        assert_eq!(defaults.langs.languages.len(), 96);
+        let mut uncoloured = Vec::new();
+        for language in &defaults.langs.languages {
+            let text = sample(language);
+            replace_text(&buffer, &text, cx);
+            set(&buffer, language.lang, cx);
+            let runs = painted(&editor, cx);
+            assert_eq!(
+                runs,
+                whole(language.lang, &text, 0..text.len()),
+                "{}: what the editor paints is the lexer's runs",
+                language.name
+            );
+            if runs.is_empty() {
+                uncoloured.push(language.name.as_str());
+            }
+        }
+        assert_eq!(uncoloured, UNCOLOURED);
+    }
+
+    /// STYLE-PAINT-3: after edits the editor paints what a fresh lex of its text paints, the mirror
+    /// holds the buffer's text, and a scroll paints the rows it reaches and drops the others.
+    #[gpui::test]
+    async fn colours_follow_edit_and_scroll(cx: &mut TestAppContext) {
+        let line = "int main() { return 0; } // é\n";
+        let (_folder, path) = file("big.txt", &line.repeat(5_000));
+        let (window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        set(&buffer, LangType::Cpp, cx);
+        let first = painted(&editor, cx);
+        assert!(!first.is_empty(), "the first screen is coloured");
+        let painted_end = first.last().expect("a run").0.end;
+        assert!(painted_end < line.len() * 1_000, "only a window is painted");
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let pieces = ["/*", "*/", "\"", "x", "\n", "é", "{", "// c\n", ""];
+        for _ in 0..60 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let text = buffer.read_with(cx, |buffer, _| buffer.text());
+            let near = (seed as usize) % painted_end.min(text.len());
+            let at = (0..=near)
+                .rev()
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(0);
+            let end = (at..=(at + (seed as usize >> 20) % 6).min(text.len()))
+                .rev()
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(at);
+            let piece = pieces[(seed as usize >> 8) % pieces.len()];
+            buffer.update(cx, |buffer, cx| buffer.edit([(at..end, piece)], None, cx));
+            cx.run_until_parked();
+        }
+        let text = buffer.read_with(cx, |buffer, _| buffer.text());
+        let mirrored = cx.update(|cx| {
+            let id = buffer.entity_id();
+            String::from_utf8(
+                cx.global::<Highlighter>().mirrors[&id]
+                    .lexed
+                    .text()
+                    .to_vec(),
+            )
+            .expect("UTF-8")
+        });
+        assert_eq!(mirrored, text, "the mirror holds the buffer's text");
+        let runs = painted(&editor, cx);
+        let end = line_boundary(&text, runs.last().expect("a run").0.end);
+        assert_eq!(
+            runs,
+            whole(LangType::Cpp, &text, 0..end),
+            "an edited mirror paints what a fresh lex paints"
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., 4_000.), window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let scrolled = painted(&editor, cx);
+        let start = scrolled.first().expect("a run").0.start;
+        let fourth_thousand = text.match_indices('\n').nth(2_500).expect("lines").0;
+        assert!(
+            start > fourth_thousand,
+            "rows far above are dropped: {start}"
+        );
+        let end = line_boundary(&text, scrolled.last().expect("a run").0.end);
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        assert_eq!(
+            scrolled,
+            whole(LangType::Cpp, &text, line_start..end),
+            "the rows reached are coloured as a whole lex colours them"
+        );
+    }
+
+    /// What the first paint at the end of a 1,000,000-line C++ buffer costs: Scintilla, and the
+    /// mirror, style everything before what they paint (`EnsureStyledTo`). Ignored: a measure,
+    /// for an optimised build. Run:
+    /// `cargo test --release -p tessera million_lines -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measure for an optimised build"]
+    fn million_lines_first_paint_at_the_end() {
+        let line = "    int value = call(argument, 42); // a note on it\n";
+        let text = line.repeat(1_000_000);
+        let defaults = Defaults::shipped();
+        let started = std::time::Instant::now();
+        let mut lexed = Lexed::new(
+            LangType::Cpp,
+            text.as_bytes(),
+            &defaults.langs,
+            &defaults.light,
+        )
+        .expect("a lexer");
+        let built = started.elapsed();
+        let end = text.len();
+        let runs = lexed.runs(end - 90 * line.len()..end).expect("runs");
+        let lexed_all = started.elapsed();
+        assert!(!runs.is_empty());
+        let edit = std::time::Instant::now();
+        lexed.edit(10..10, b"x").expect("edit");
+        lexed.runs(0..90 * line.len()).expect("runs");
+        eprintln!(
+            "1,000,000 lines ({} MB): mirror built {built:?}, lexed to the end and painted 90 rows \
+             {lexed_all:?}; an edit at the top and its first screen {:?}",
+            text.len() / 1_000_000,
+            edit.elapsed()
+        );
+    }
+
+    /// Two panes over one buffer are both coloured, and an edit in one repaints the other.
+    #[gpui::test]
+    async fn split_panes_both_coloured(cx: &mut TestAppContext) {
+        let (_folder, path) = file("split.txt", "int x; // one\n");
+        let (window, workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx);
+        cx.dispatch_action(window.into(), workspace::pane::SplitRight::default());
+        cx.run_until_parked();
+        let split = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("an editor");
+        assert_ne!(split, editor, "the split is a new editor");
+        set(&buffer, LangType::Cpp, cx);
+        let expected = whole(LangType::Cpp, "int x; // one\n", 0..14);
+        assert!(!expected.is_empty());
+        assert_eq!(painted(&editor, cx), expected);
+        assert_eq!(painted(&split, cx), expected);
+        window
+            .update(cx, |_, window, cx| {
+                split.update(cx, |editor, cx| editor.insert("/* c */ ", window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let text = buffer.read_with(cx, |buffer, _| buffer.text());
+        let expected = whole(LangType::Cpp, &text, 0..text.len());
+        assert_eq!(painted(&editor, cx), expected, "the other pane follows");
+        assert_eq!(painted(&split, cx), expected);
+    }
+}

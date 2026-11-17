@@ -165,6 +165,34 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   sizes are not painted per style (Kept for round-trip, M4 plan).
 - STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
 
+### Painting (`crates/tessera/src/highlight.rs`, M4 ticket 3)
+
+- STYLE-PAINT-1. Each buffer has one Lexilla document holding its text, set up by the
+  `defineDocType` calls of its document's language (STYLE-LEX-7; the language is the per-buffer
+  registry's, ADR 0017). A setup is applied in order: `setLexerFromLangID` creates the document
+  (`ScintillaEditView.cpp:2331-2339`), then keyword sets, properties and substyles go to it; the
+  style calls make the view (STYLE-VIEW-1..5). A setup with no lexer (`L_ASCII`, `:1888-1922`)
+  lexes with `null`, which leaves every byte at style 0 as a view with no lexer does. A
+  language change, or a change of appearance (STYLE-APPEAR-1), sets the document up again from
+  the buffer's text; an edit is applied to it as the buffer took it (Scintilla's
+  `Document::ModifiedAt`, `Document.cxx:1446-1449`, moves the styled mark back to the edit).
+  Split panes share the buffer's document.
+- STYLE-PAINT-2. A run is painted only where its overlay (STYLE-VIEW-7) differs from Default
+  Style's (style 32): the editor's own colours are Default Style's (theme slice), so a run that
+  matches it adds nothing. Each style byte is one overlay key.
+- STYLE-PAINT-3. An editor paints its visible rows and one screen above and below, styled first
+  up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,
+  `scintilla/src/Editor.cxx:5376-5392`, `PositionAfterArea` `:5364-5373`, `EnsureStyledTo`). It
+  repaints after each edit of the buffer from any pane and after each scroll. Before its first
+  layout, when its height is not known, it paints 100 rows. Tessera deviation: a window that
+  grows without scrolling is painted only within that margin until the next edit or scroll.
+  Cost, measured optimised (`million_lines_first_paint_at_the_end`): a first paint at the end of
+  a 1,000,000-line, 52 MB C++ file styles all of it, 1.07 s on the main thread, as Scintilla
+  styles it on its UI thread; an edit at the top and its first screen take 2.6 ms.
+- STYLE-PAINT-4. Normal Text, NFO and Search result colour nothing in an editor: each is lexed by
+  `null`. Search result has no case in `defineDocType` and falls to `L_TEXT`'s (`:2144-2150`);
+  its own lexer colours the Find results panel only (M3).
+
 ## Global styles
 
 `performGlobalStyles` (`ScintillaEditView.cpp:3173–3381`) maps widget styles by name:
