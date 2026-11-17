@@ -844,10 +844,6 @@ mod tests {
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
             ),
             (
-                "IDM_VIEW_SUMMARY",
-                "M5 ticket 13: its byte counts need M1's document registry",
-            ),
-            (
                 "IDM_EDIT_AUTOCOMPLETE_PATH",
                 "M5 ticket 13: not attempted: needs a path completion provider",
             ),

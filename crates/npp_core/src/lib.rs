@@ -16,4 +16,5 @@ mod menu_table;
 mod shortcut_table;
 pub mod shortcuts;
 pub mod sort;
+pub mod summary;
 pub mod symbols;

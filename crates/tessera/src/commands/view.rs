@@ -23,6 +23,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_VIEW_IN_EDGE",
     "IDM_VIEW_FULLSCREENTOGGLE",
     "IDM_VIEW_TAB_SPACE",
+    "IDM_VIEW_SUMMARY",
     "IDM_VIEW_GOTO_START",
     "IDM_VIEW_GOTO_END",
     "IDM_VIEW_UNFOLD_1",
@@ -41,8 +42,96 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
+    if name == "IDM_VIEW_SUMMARY" {
+        return summary(workspace, window, cx);
+    }
     perform(name, workspace, window, cx);
     super::done()
+}
+
+/// View › Summary... (`NppCommands.cpp:2831-2906`, VIEW-SUM-1): an alert titled "Summary" with the
+/// active document's counts; done when it is answered.
+fn summary(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return super::done();
+    };
+    let Some(text) = summary_text(&editor, super::edit::commafy, cx) else {
+        return super::done();
+    };
+    let answer = window.prompt(gpui::PromptLevel::Info, "Summary", Some(&text), &["OK"], cx);
+    cx.spawn(async move |_, _| {
+        answer.await.ok();
+        Ok(())
+    })
+}
+
+/// The Summary's text for `editor`'s document, counted over the bytes Scintilla would hold: each
+/// break as it really ends, from M1's registry, in the document's Unicode mode
+/// (`npp_core::summary`). The path and times come from the file on disk, only when there is one.
+fn summary_text(
+    editor: &gpui::Entity<Editor>,
+    commafy: impl Fn(usize) -> String,
+    cx: &mut App,
+) -> Option<String> {
+    use npp_core::doc::{Eol, UniMode};
+    let (lf, selections, buffer) = editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton()?;
+        let snapshot = editor.display_snapshot(cx);
+        let mut selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
+        // Scintilla's order: creation order, the main (newest) one last (Selection.cxx:490).
+        selections.sort_by_key(|selection| selection.id);
+        let selections: Vec<_> = selections
+            .iter()
+            .map(|selection| (selection.start.0, selection.end.0))
+            .collect();
+        Some((buffer.read(cx).text(), selections, buffer))
+    })?;
+    let format = crate::documents::global(cx)
+        .and_then(|documents| documents.format_of(&buffer, cx))
+        .and_then(|(format, _)| format);
+    let (mode, eol, exceptions) = match format {
+        Some(format) => (format.mode, format.eol, format.exceptions),
+        // A buffer the registry does not hold: UTF-8 with Zed's one line ending.
+        None => (
+            UniMode::Utf8NoBom,
+            Some(match buffer.read(cx).line_ending() {
+                text::LineEnding::Windows => Eol::Windows,
+                text::LineEnding::Unix => Eol::Unix,
+            }),
+            Vec::new(),
+        ),
+    };
+    let marks = npp_core::symbols::eol_marks(&lf, eol, &exceptions);
+    let (view, to_view) = npp_core::summary::view(&lf, &marks);
+    let selections: Vec<_> = selections
+        .into_iter()
+        .map(|(start, end)| (to_view(start), to_view(end)))
+        .collect();
+    let counts = npp_core::summary::counts(&view, mode, eol.unwrap_or(Eol::Unix), &selections);
+    let path = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx));
+    let on_disk = path.and_then(|path| {
+        let metadata = std::fs::metadata(&path).ok()?;
+        let time = |time: std::io::Result<std::time::SystemTime>| {
+            time.map(super::edit::file_time).unwrap_or_default()
+        };
+        Some((
+            path.to_string_lossy().into_owned(),
+            time(metadata.created()),
+            time(metadata.modified()),
+        ))
+    });
+    let file = on_disk
+        .as_ref()
+        .map(|(path, created, modified)| (path.as_str(), created.as_str(), modified.as_str()));
+    Some(npp_core::summary::text(file, &counts, commafy))
 }
 
 fn perform(
@@ -434,6 +523,47 @@ mod tests {
 
     use super::super::file::tests::{active_editor, run, tabs, window_with_files};
     use language::Point;
+
+    /// Summary counts the bytes Scintilla would hold: "héllo world\r\nfoo-bar\rbaz" read through
+    /// M1 is 25 bytes in 3 lines, 21 characters without line endings and 5 words, with the file's
+    /// path and times first (`NppCommands.cpp:2831-2906`). The command shows it in an alert.
+    #[gpui::test]
+    async fn summary_counts_the_documents_real_bytes(cx: &mut TestAppContext) {
+        let (_folder, path, window, _) =
+            crate::tests::one_document("s.txt", "héllo world\r\nfoo-bar\rbaz".as_bytes(), cx).await;
+        let editor = window
+            .read_with(cx, |multi, cx| {
+                multi.workspace().read(cx).active_item_as::<Editor>(cx)
+            })
+            .expect("window")
+            .expect("an editor");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.select_all(&editor::actions::SelectAll, window, cx)
+        });
+        let text = cx
+            .update(|_, cx| super::summary_text(&editor, |n| n.to_string(), cx))
+            .expect("a summary");
+        let head = format!("Full file path: {}\nCreated: ", path.display());
+        assert!(text.starts_with(&head), "{text}");
+        assert!(
+            text.ends_with(
+                "Characters (without line endings): 21\nWords: 5\nLines: 3\n\
+                 Document length: 25\n21 selected characters (25 bytes) in 1 ranges"
+            ),
+            "{text}"
+        );
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        workspace.update_in(cx, |workspace, window, cx| {
+            crate::commands::run("IDM_VIEW_SUMMARY", workspace, window, cx)
+                .expect("performed")
+                .detach()
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the Summary alert is shown");
+    }
 
     /// Always on Top toggles its check mark and the window's level, per window
     /// (NppCommands.cpp:2412-2418). The test platform has no NSWindow, so the level itself is not

@@ -103,7 +103,7 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
 13. **Window and view** (10 rows: Always on Top, Post-It, Distraction Free, Hide Lines, Summary, Debug Info,
     arguments, Path Completion, Print ×2). One state test each.
     Results (2026-11-16): Always on Top, Debug Info and Command Line Arguments done. Hide Lines
-    withdrawn: Zed's folds and replace blocks delete the hidden range as a unit. Waits on M1's registry: Summary. Post-It and Distraction Free done later the same day, keeping the
+    withdrawn: Zed's folds and replace blocks delete the hidden range as a unit. Waits on M1's registry: Summary (done 2026-11-17 after the M1 merge, VIEW-SUM-1). Post-It and Distraction Free done later the same day, keeping the
     menu bar and title bar. Not attempted: Path Completion (a completion provider), Print ×2 (NSPrintOperation).
 14. **Show End of Line and All Characters** by inlays (`Z/editor/src/inlays.rs:153`), 2 rows. Test:
     `mixed_endings_show_their_own_mark`.

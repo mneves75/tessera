@@ -245,6 +245,34 @@ conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
   neither (their rows stay missing), so its All Characters is Space and Tab with End of Line.
   Every redraw reads the whole document, which a very large file will feel while marks are shown.
 
+## Summary (VIEW-SUM-1)
+
+View › Summary... (`NppCommands.cpp:2831-2906`) shows an alert titled "Summary". For a document
+saved on disk (`getFileLength` is not -1, `Buffer.cpp:616-631`) it starts with the full path and
+the created and modified times (`Buffer::getTimeString`, `Buffer.cpp:633-651`: short date, space,
+time with seconds, in the user's locale). Then:
+
+- Characters (without line endings): `getCurrentDocCharCount` (`Notepad_plus.cpp:4509-4560`). In
+  UTF-8 and UTF-8 with BOM, the characters other than CR and LF; in any other mode, the document's
+  bytes less one or two (the EOL mode's width, not each break's) per line after the first.
+- Words: matches of ``[^ \t\\.,;:!?()+\r\n\-\*/=\]\[{}&~"'`|@$%<>\^]+`` (`wordCount`, 4590-4596).
+- Lines: `SCI_GETLINECOUNT`, breaks plus one; CR LF, LF and a lone CR each end a line.
+- Document length: `SCI_GETLENGTH`, the UTF-8 bytes Scintilla holds, every break as its own bytes;
+  not the file's size, so a UTF-16 or code-page file counts its UTF-8 form.
+- "N selected characters (B bytes) in R ranges": `getSelectedCharNumber` (4444-4485), which in
+  UTF-8 counts each selected line's part without its break, taking on each line the first range
+  that touches it (`SCI_GETLINESELSTARTPOSITION`, `Editor.cxx:8528-8540`), and elsewhere takes
+  bytes less the EOL mode's width per line crossed, doubled in UTF-16; `getSelectedBytes`
+  (4581-4588); `getSelectedAreas` (4573-4579).
+- Numbers are grouped as the user's locale groups them (`commafyInt`, `Common.cpp:72-78`).
+
+Tessera counts over the "view" of M1's document: its LF text with each break's own ending
+(`npp_core::summary::view`), in the document's Unicode mode and EOL mode from the registry, and
+maps Zed's selections to view offsets in creation order. Departures: Tessera has no rectangular
+selection, so a column selection is several ranges where Notepad++ counts one; lines are
+separated by line breaks, not Notepad++'s CR. Tests `summary_counts_the_documents_real_bytes`,
+`npp_core::summary::tests`.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.

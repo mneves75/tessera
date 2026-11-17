@@ -338,6 +338,51 @@ fn rust_string(text: &AnyObject) -> String {
     }
 }
 
+/// `Buffer::getTimeString` (`Buffer.cpp:633-651`): the date, a space, then the time, each in the
+/// user's locale's default form (`GetDateFormat`/`GetTimeFormat` with no flags: the short date and
+/// the time with seconds), here `NSDateFormatter`'s short date and medium time.
+pub(super) fn file_time(time: std::time::SystemTime) -> String {
+    const SHORT: usize = 1;
+    const MEDIUM: usize = 2;
+    let seconds = match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => since.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    };
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let date: Retained<AnyObject> =
+                msg_send![class!(NSDate), dateWithTimeIntervalSince1970: seconds];
+            let format = |date_style: usize, time_style: usize| -> String {
+                let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+                let _: () = msg_send![&*formatter, setDateStyle: date_style];
+                let _: () = msg_send![&*formatter, setTimeStyle: time_style];
+                let text: Retained<AnyObject> = msg_send![&*formatter, stringFromDate: &*date];
+                rust_string(&text)
+            };
+            format!("{} {}", format(SHORT, 0), format(0, MEDIUM))
+        }
+    })
+}
+
+/// `commafyInt` (`Common.cpp:72-78`): `n` with the user's locale's digit grouping.
+pub(super) fn commafy(n: usize) -> String {
+    const DECIMAL: usize = 1;
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let number: Retained<AnyObject> =
+                msg_send![class!(NSNumber), numberWithUnsignedLongLong: n as u64];
+            let text: Retained<AnyObject> = msg_send![
+                class!(NSNumberFormatter),
+                localizedStringFromNumber: &*number,
+                numberStyle: DECIMAL
+            ];
+            rust_string(&text)
+        }
+    })
+}
+
 /// IDM_EDIT_INSERT_DATETIME_SHORT and _LONG (NppCommands.cpp:168): the time without seconds, a
 /// space, then the short or long date, in the user's locale (Notepad++'s default order, time
 /// first). macOS's `NSDateFormatter` styles stand for Windows' `GetTimeFormatEx` /
