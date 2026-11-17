@@ -193,7 +193,7 @@ async fn function_parameters_hint_and_overloads(cx: &mut TestAppContext) {
     assert_eq!(overload(cx), Some(1));
     window
         .update(cx, |_, _, cx| {
-            editor.update(cx, |editor, cx| close(editor, cx));
+            editor.update(cx, close);
         })
         .expect("window");
     cx.run_until_parked();
