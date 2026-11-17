@@ -3942,22 +3942,26 @@ mod tests {
         }
     }
 
-    /// Quit asks about an edit made before Edit › Read-Only (`fileCloseAll`, `NppIO.cpp:1228-1266`).
-    /// Cancel keeps the text and the app. Save offers Save As ([`cancel_save_as`]); Notepad++
-    /// refuses it and the quit stops (`1260-1261`), as it does here when the panel is cancelled.
+    /// Quit asks about an edit made before Edit › Read-Only (`fileCloseAll`, `NppIO.cpp:1228-1266`),
+    /// and Cancel keeps it. Save offers Save As ([`cancel_save_as`]); Notepad++ refuses it and the
+    /// quit stops (`1260-1261`), as it stops here when the panel is cancelled: `b.txt`, asked about
+    /// after it, is not saved. (The test platform's quit leaves the windows, so they prove nothing.)
     #[gpui::test]
     async fn quit_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
         let (_folder, paths, _window, _workspace, buffer) =
-            edited_then_read_only(&["a.txt"], cx).await;
+            edited_then_read_only(&["a.txt", "b.txt"], cx).await;
         cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
-        answer(cx, "unsaved edits", "Cancel");
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the app stays");
+        answer(cx, "save all changes", "Cancel");
         kept(&buffer, &paths[0], cx);
 
         cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
-        answer(cx, "unsaved edits", "Save");
+        answer(cx, "save all changes", "Save all");
         cancel_save_as(cx);
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the app stays");
+        assert_eq!(
+            std::fs::read(&paths[1]).expect("read"),
+            b"a\n",
+            "the quit stopped"
+        );
         kept(&buffer, &paths[0], cx);
     }
 
@@ -4066,6 +4070,61 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         kept(&buffer, &path, cx);
         assert_eq!(bytes, b"a\n");
+    }
+
+    /// The Encoding menu's "Save Current Modification" saves through `fileSave`
+    /// (`NppCommands.cpp:3169-3172`), which refuses a read-only document (`NppIO.cpp:1777-1787`):
+    /// nothing is written and nothing is read again.
+    #[gpui::test]
+    async fn character_set_does_not_save_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        answer(cx, "Save Current Modification", "Yes");
+        let refused = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(refused.contains("a.txt"), "{refused}");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Save chosen at a close, then a file chosen in the Save As panel (ENC-EX-9): the edit is
+    /// written there and the read-only file is untouched.
+    #[gpui::test]
+    async fn closing_a_read_only_tab_saves_as_the_chosen_file(cx: &mut TestAppContext) {
+        let (folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        cx.dispatch_action(window.into(), workspace::CloseActiveItem::default());
+        answer(cx, "unsaved edits", "Save");
+        run_until(cx, |cx| cx.did_prompt_for_new_path());
+        let chosen = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("b.txt");
+        let target = chosen.clone();
+        cx.simulate_new_path_selection(move |_| Some(target));
+        run_until(cx, |_| {
+            std::fs::read(&chosen).is_ok_and(|bytes| bytes == b"xa\n")
+        });
+        assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
+        run_until(cx, |cx| {
+            cx.update(|cx| editors_of(buffer.entity_id(), cx).is_empty())
+        });
+    }
+
+    /// A window close answered Don't Save goes through, so the window count the close test checks
+    /// would change had the close not stopped.
+    #[gpui::test]
+    async fn window_close_with_dont_save_closes(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, _buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        window
+            .update(cx, |multi, window, cx| {
+                multi.close_window(&workspace::CloseWindow, window, cx)
+            })
+            .expect("window");
+        answer(cx, "unsaved edits", "Don't Save");
+        run_until(cx, |cx| cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
     }
 
     /// A file Tessera cannot write back as it read it opens read-only and the status bar says so:
