@@ -437,7 +437,9 @@ cat > /dev/null"#
         let result = sender.prompt(&"x".repeat(4 * 1024 * 1024));
         done_tx.send(result).expect("report prompt result");
     });
-    let responsive = done_rx.recv_timeout(Duration::from_millis(500));
+    // The stand-in never reads until released, so a blocking send never returns here; the bound
+    // only has to outlast a loaded machine (500 ms failed at load average 44-79).
+    let responsive = done_rx.recv_timeout(Duration::from_secs(10));
     // Unblock and reap the stand-in before asserting, including on the defect path.
     fs::write(rig.path("out"), b"read now").expect("release child");
     worker.join().expect("sender stopped");
