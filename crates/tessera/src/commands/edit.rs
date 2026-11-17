@@ -504,7 +504,7 @@ pub(super) fn run_values(
     let buffer = editor.read(cx).buffer().read(cx).as_singleton();
     let eol = buffer
         .as_ref()
-        .map_or("\n", |buffer| buffer.read(cx).line_ending().as_str());
+        .map_or("\n", |buffer| super::document_eol(buffer, cx));
     values.path = buffer
         .as_ref()
         .and_then(|buffer| {

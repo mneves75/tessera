@@ -144,10 +144,10 @@ fn bookmark_command(
     cx: &mut App,
 ) {
     let marked = bookmarked_rows(project, buffer, cx);
-    let (max_row, line_ending) = {
-        let buffer = buffer.read(cx);
-        (buffer.max_point().row, buffer.line_ending())
-    };
+    let (max_row, line_ending) = (
+        buffer.read(cx).max_point().row,
+        super::document_eol(buffer, cx),
+    );
     let line = |row: u32, cx: &App| -> Range<Point> {
         let buffer = buffer.read(cx);
         if row < max_row {
@@ -163,7 +163,7 @@ fn bookmark_command(
                 snapshot
                     .text_for_range(line(*row, cx))
                     .collect::<String>()
-                    .replace('\n', line_ending.as_str())
+                    .replace('\n', line_ending)
             })
             .collect()
     };

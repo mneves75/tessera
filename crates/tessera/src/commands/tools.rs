@@ -63,10 +63,10 @@ fn selection_bytes(
     cx: &mut Context<Workspace>,
 ) -> Option<Vec<Vec<u8>>> {
     editor.update(cx, |editor, cx| {
-        let buffer = editor.buffer().read(cx).as_singleton()?.read(cx);
+        let buffer = editor.buffer().read(cx).as_singleton()?;
         // Zed keeps LF; Scintilla holds the document's own line ending (NppCommands.cpp:3610).
-        let line_ending = buffer.line_ending().as_str();
-        let buffer = buffer.snapshot();
+        let line_ending = super::document_eol(&buffer, cx);
+        let buffer = buffer.read(cx).snapshot();
         let snapshot = editor.display_snapshot(cx);
         let selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
         Some(
@@ -128,7 +128,7 @@ mod tests {
     }
 
     /// A CRLF document hashes the CR LF Scintilla holds (NppCommands.cpp:3610), not the LF Zed
-    /// keeps after normalizing (`Z/worktree/src/worktree.rs:7400`).
+    /// keeps after normalizing (`Z/worktree/src/worktree.rs:7400`). The ending is M1's.
     #[gpui::test]
     async fn selection_digest_keeps_the_documents_line_endings(cx: &mut gpui::TestAppContext) {
         let (window, workspace, editor) = editor_window(cx).await;
@@ -136,9 +136,7 @@ mod tests {
         set_marked(&editor, "«a\nbˇ»", cx);
         editor.update(cx, |editor: &mut Editor, cx| {
             let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
-            buffer.update(cx, |buffer, cx| {
-                buffer.set_line_ending(text::LineEnding::Windows, cx)
-            });
+            crate::documents::convert_eol(&buffer, npp_core::doc::Eol::Windows, cx);
         });
         send("IDM_TOOL_MD5_GENERATEINTOCLIPBOARD", &workspace, cx);
         assert_eq!(

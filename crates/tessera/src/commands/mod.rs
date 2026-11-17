@@ -27,6 +27,28 @@ pub(crate) fn done() -> Done {
     gpui::Task::ready(Ok(()))
 }
 
+/// The document's EOL mode, the ending Scintilla gives a new break (ENC-EOL-1): M1's registry
+/// holds it, since Zed's buffer keeps `\n` and reports `LineEnding::Unix` for every document
+/// Tessera decoded. A buffer the registry does not hold (one on Zed's fake file system in tests)
+/// keeps Zed's own. A mixed document's exceptions are not this mode.
+pub(crate) fn document_eol(
+    buffer: &gpui::Entity<language::Buffer>,
+    cx: &gpui::App,
+) -> &'static str {
+    use npp_core::doc::Eol;
+    let format = crate::documents::global(cx)
+        .and_then(|documents| documents.format_of(buffer, cx))
+        .and_then(|(format, _)| format);
+    match format {
+        Some(format) => match format.eol.unwrap_or(Eol::Unix) {
+            Eol::Windows => "\r\n",
+            Eol::Mac => "\r",
+            Eol::Unix => "\n",
+        },
+        None => buffer.read(cx).line_ending().as_str(),
+    }
+}
+
 type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;
 
 const MODULES: &[(&[&str], Run)] = &[

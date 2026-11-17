@@ -239,7 +239,7 @@ fn play_model(
         let text = editor.text(cx);
         let copied = model::CLIPBOARD
             .contains(&name)
-            .then(|| model::copied(&text, &selections, buffer.read(cx).line_ending().as_str()))
+            .then(|| model::copied(&text, &selections, super::document_eol(&buffer, cx)))
             .flatten();
         let (change, column) = if model::VERTICAL.contains(&name) {
             let (change, column) = model::vertical(
@@ -641,13 +641,14 @@ fn focused_pane_editor(workspace: &Workspace, window: &Window, cx: &App) -> Opti
         .filter(|editor| editor.focus_handle(cx).contains_focused(window, cx))
 }
 
-fn windows_eol(editor: &Entity<Editor>, cx: &App) -> bool {
+/// The editor's document's EOL mode ([`super::document_eol`]).
+fn document_eol(editor: &Entity<Editor>, cx: &App) -> &'static str {
     editor
         .read(cx)
         .buffer()
         .read(cx)
         .as_singleton()
-        .is_some_and(|buffer| buffer.read(cx).line_ending() == text::LineEnding::Windows)
+        .map_or("\n", |buffer| super::document_eol(&buffer, cx))
 }
 
 /// Before the funnel performs `id`: Cut, Copy, Paste and Move Line Up/Down record the Scintilla
@@ -784,9 +785,9 @@ fn record_keystroke(action: &dyn Action, window: &Window, cx: &mut App) {
     let Some(editor) = focused_pane_editor(workspace.read(cx), window, cx) else {
         return;
     };
-    let windows = windows_eol(&editor, cx);
+    let eol = document_eol(&editor, cx);
+    let windows = eol == "\r\n";
     let steps: Vec<Step> = if action.name() == "editor::Newline" {
-        let eol = if windows { "\r\n" } else { "\n" };
         eol.chars()
             .map(|ch| Step::Text {
                 message: SCI_REPLACESEL,
@@ -882,7 +883,7 @@ fn record_input(
                 );
             }
         }
-        let windows = windows_eol(&editor, cx);
+        let windows = document_eol(&editor, cx) == "\r\n";
         record(cx, |recorded| {
             for step in steps {
                 record_message(recorded, step, windows);
@@ -1221,6 +1222,11 @@ mod tests {
     fn play(steps: Vec<Step>, cx: &mut VisualTestContext) {
         cx.update(|_, cx| super::set_macro(steps, cx));
         perform("IDM_MACRO_PLAYBACKRECORDEDMACRO", cx);
+        settle(cx);
+    }
+
+    /// Waits for playback to end or stop at a prompt.
+    fn settle(cx: &mut VisualTestContext) {
         for _ in 0..50 {
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2310,7 +2316,8 @@ mod tests {
     }
 
     /// Copy and Cut take the document's real line endings (`S/Editor.cxx:4470-4473`, 4503-4508),
-    /// though Zed's buffer holds LF: all of "a\r\nb" copies as "a\r\nb".
+    /// though Zed's buffer holds LF: all of "a\r\nb" copies as "a\r\nb". The ending is M1's
+    /// (Edit › EOL Conversion), which Zed's `line_ending()` never sees.
     #[gpui::test]
     async fn copy_keeps_crlf(cx: &mut TestAppContext) {
         let (window, _, editor) = window("", cx).await;
@@ -2319,7 +2326,7 @@ mod tests {
             model_select(&editor, "a\nb", &[(0, 3)], false, cx);
             editor.update(cx, |e, cx| {
                 let buffer = e.buffer().read(cx).as_singleton().expect("one document");
-                buffer.update(cx, |b, cx| b.set_line_ending(text::LineEnding::Windows, cx));
+                crate::documents::convert_eol(&buffer, npp_core::doc::Eol::Windows, cx);
             });
             play(vec![sci(name)], cx);
             let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|i| i.text()));
@@ -2628,10 +2635,7 @@ mod tests {
             "nothing ran yet"
         );
         cx.simulate_prompt_answer("Yes");
-        for _ in 0..50 {
-            cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        settle(cx);
         let text = editor.read_with(cx, |e, cx| e.text(cx));
         assert_eq!(
             text.replace('x', ""),
