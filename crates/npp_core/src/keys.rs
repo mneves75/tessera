@@ -682,6 +682,22 @@ impl Chord {
     }
 }
 
+/// A GPUI keystroke two commands reach (CMD-MAC-1, step 5): `kept` binds it, `dropped` does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChordConflict {
+    pub keystroke: String,
+    pub kept: crate::menu::CommandId,
+    pub dropped: crate::menu::CommandId,
+}
+
+/// The menu-key layer: each bound command with its chord, one per keystroke, and every keystroke
+/// a later row also wanted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bindings {
+    pub bound: Vec<(crate::menu::CommandId, Chord)>,
+    pub conflicts: Vec<ChordConflict>,
+}
+
 /// Notepad++'s menu keys as macOS chords, in accelerator order (`Accelerator::updateShortcuts`,
 /// `shortcut.cpp:709-784`): each row of `DEFAULT_SHORTCUTS` with the key `file` gives it
 /// (SHORT-CMD-1), then every key of a Scintilla command linked to a menu command (`scintKeyDefs`'
@@ -694,7 +710,8 @@ impl Chord {
 pub fn bindings(
     layout: OptionLayout,
     file: &crate::formats::shortcuts::Shortcuts,
-) -> Vec<(crate::menu::CommandId, Chord)> {
+    performed: impl Fn(crate::menu::CommandId) -> bool,
+) -> Bindings {
     let menu: std::collections::HashMap<u32, crate::menu::CommandId> = crate::menu::commands()
         .into_iter()
         .map(|(_, _, id)| (id.value, id))
@@ -725,11 +742,27 @@ pub fn bindings(
     let scintilla = scintilla
         .filter_map(|(id, key)| Some((id, map(key, layout).bound()?)))
         .filter(|(_, chord)| chord.command);
-    let mut seen = std::collections::HashSet::new();
-    menu_rows
-        .chain(scintilla)
-        .filter(|(_, chord)| seen.insert(*chord))
-        .collect()
+    // Rows Tessera does not perform go first, so they take no keystroke; then each GPUI
+    // keystroke goes to its first row, after mapping, since keys Notepad++ tells apart (a keypad
+    // key, its main key) can be one keystroke. A later row of another command is reported.
+    let mut owner = std::collections::HashMap::new();
+    let mut out = Bindings::default();
+    for (id, chord) in menu_rows.chain(scintilla).filter(|(id, _)| performed(*id)) {
+        let keystroke = chord.keystroke();
+        match owner.get(&keystroke) {
+            None => {
+                owner.insert(keystroke, id);
+                out.bound.push((id, chord));
+            }
+            Some(&kept) if kept != id => out.conflicts.push(ChordConflict {
+                keystroke,
+                kept,
+                dropped: id,
+            }),
+            Some(_) => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1239,9 +1272,13 @@ mod binding_tests {
 
     #[test]
     fn default_bindings_give_a_chord_to_its_first_row() {
-        let bindings = bindings(
+        let Bindings {
+            bound: bindings,
+            conflicts,
+        } = bindings(
             OptionLayout::TypesCharacters,
             &crate::formats::shortcuts::Shortcuts::default(),
+            |_| true,
         );
         let find = |name: &str| {
             bindings
@@ -1271,11 +1308,41 @@ mod binding_tests {
         assert_eq!(find("IDM_SEARCH_REPLACE"), ["ctrl-h"]);
         assert_eq!(find("IDM_EDIT_LINE_UP"), ["shift-cmd-up"]);
         assert_eq!(find("IDM_EDIT_LINE_DOWN"), ["shift-cmd-down"]);
-        let mut chords: Vec<_> = bindings.iter().map(|(_, chord)| *chord).collect();
-        let count = chords.len();
-        chords.sort_by_key(|chord| chord.keystroke());
-        chords.dedup();
-        assert_eq!(chords.len(), count, "a chord is bound twice");
+        // One binding per GPUI keystroke: a keypad chord and its main key are one keystroke.
+        let mut keystrokes: Vec<_> = bindings
+            .iter()
+            .map(|(_, chord)| chord.keystroke())
+            .collect();
+        let count = keystrokes.len();
+        keystrokes.sort();
+        keystrokes.dedup();
+        assert_eq!(keystrokes.len(), count, "a keystroke is bound twice");
+        let shared: Vec<_> = conflicts
+            .iter()
+            .map(|c| (c.keystroke.as_str(), c.kept.name, c.dropped.name))
+            .collect();
+        // Notepad++'s own defaults meet once, five times over: Ctrl+1..5 (Next style of the nth
+        // style) and Ctrl+Numpad1..5 (go to tab n) are one GPUI keystroke each, and the marker
+        // rows come first in the table.
+        let tabs: Vec<_> = (1..=5)
+            .map(|n| {
+                let marker = crate::shortcuts::DEFAULT_SHORTCUTS
+                    .iter()
+                    .find(|row| row.command.name == format!("IDM_SEARCH_GONEXTMARKER{n}"))
+                    .map(|row| row.command.name);
+                let tab = crate::shortcuts::DEFAULT_SHORTCUTS
+                    .iter()
+                    .find(|row| row.command.name == format!("IDM_VIEW_TAB{n}"))
+                    .map(|row| row.command.name);
+                (
+                    format!("cmd-{n}"),
+                    marker.expect("marker"),
+                    tab.expect("tab"),
+                )
+            })
+            .collect();
+        let tabs: Vec<_> = tabs.iter().map(|(k, m, t)| (k.as_str(), *m, *t)).collect();
+        assert_eq!(shared, tabs);
         // Every bound row of the table, minus those a reserved or shared chord left out.
         let bound = crate::shortcuts::DEFAULT_SHORTCUTS
             .iter()
@@ -1289,6 +1356,62 @@ mod binding_tests {
             .filter(|key| map(*key, OptionLayout::TypesCharacters).bound().is_some())
             .count();
         assert!(count > 100 && count <= bound, "{count} of {bound}");
+    }
+
+    /// Two commands on one keystroke: the first in accelerator order binds it, the other is not
+    /// bound and is reported, as the Shortcut Mapper marks a conflict (`ShortcutMapper.h:103-109`).
+    /// Keys Notepad++ tells apart that GPUI does not (Ctrl+1, Ctrl+Numpad1) conflict too.
+    #[test]
+    fn shared_keystrokes_bind_once_and_are_reported() {
+        use crate::formats::shortcuts::{CommandKey, Shortcuts};
+        let key = |command, ctrl, key| CommandKey {
+            command,
+            nth: 0,
+            key: KeyCombo {
+                ctrl,
+                alt: false,
+                shift: false,
+                key,
+            },
+        };
+        let names = |b: &Bindings, keystroke: &str| -> Vec<&str> {
+            b.bound
+                .iter()
+                .filter(|(_, chord)| chord.keystroke() == keystroke)
+                .map(|(id, _)| id.name)
+                .collect()
+        };
+        let reported = |b: &Bindings| -> Vec<(String, &str, &str)> {
+            b.conflicts
+                .iter()
+                .map(|c| (c.keystroke.clone(), c.kept.name, c.dropped.name))
+                .collect()
+        };
+        // New (41001) on Ctrl+S: New comes first in the table, so Save loses ⌘S, and says so.
+        let file = Shortcuts {
+            commands: vec![key(41001, true, b'S')],
+            ..Shortcuts::default()
+        };
+        let b = bindings(OptionLayout::TypesCharacters, &file, |_| true);
+        assert_eq!(names(&b, "cmd-s"), ["IDM_FILE_NEW"]);
+        assert_eq!(
+            reported(&b)[0],
+            ("cmd-s".to_string(), "IDM_FILE_NEW", "IDM_FILE_SAVE")
+        );
+        // The rest are the defaults' own five (above).
+        assert_eq!(reported(&b).len(), 6);
+        // New on Ctrl+1 and Save on Ctrl+Numpad1 (VK_NUMPAD1): both are GPUI's `cmd-1`.
+        let file = Shortcuts {
+            commands: vec![key(41001, true, b'1'), key(41006, true, 0x61)],
+            ..Shortcuts::default()
+        };
+        let b = bindings(OptionLayout::TypesCharacters, &file, |_| true);
+        assert_eq!(names(&b, "cmd-1"), ["IDM_FILE_NEW"]);
+        assert!(
+            reported(&b).contains(&("cmd-1".to_string(), "IDM_FILE_NEW", "IDM_FILE_SAVE")),
+            "{:?}",
+            reported(&b)
+        );
     }
 
     /// The file's keys replace the rows they name (SHORT-CMD-1, SHORT-SCI-1): the old key is
@@ -1325,7 +1448,7 @@ mod binding_tests {
             }],
             ..Shortcuts::default()
         };
-        let bound = bindings(OptionLayout::TypesCharacters, &file);
+        let bound = bindings(OptionLayout::TypesCharacters, &file, |_| true).bound;
         let find = |name: &str| {
             bound
                 .iter()

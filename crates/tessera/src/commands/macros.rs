@@ -1069,7 +1069,9 @@ mod tests {
         npp_core::keys::bindings(
             npp_core::keys::OptionLayout::TypesCharacters,
             &npp_core::formats::shortcuts::Shortcuts::default(),
+            |_| true,
         )
+        .bound
         .into_iter()
         .find(|(id, _)| id.name == name)
         .map(|(_, chord)| chord.keystroke())

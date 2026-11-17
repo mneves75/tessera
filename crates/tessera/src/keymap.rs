@@ -55,7 +55,19 @@ fn defaults(cx: &App) -> Vec<KeyBinding> {
         .try_global::<UserShortcuts>()
         .map(|user| user.0.shortcuts.clone())
         .unwrap_or_default();
-    bindings(OptionLayout::TypesCharacters, &file)
+    let layer = bindings(OptionLayout::TypesCharacters, &file, |_| true);
+    for conflict in &layer.conflicts {
+        // The Shortcut Mapper marks these rows (ShortcutMapper.h:103-109); until it exists the
+        // log says which command lost the keystroke.
+        log::warn!(
+            "keymap: {} is {}'s; {} is not bound to it",
+            conflict.keystroke,
+            conflict.kept.name,
+            conflict.dropped.name
+        );
+    }
+    layer
+        .bound
         .into_iter()
         .filter(|(id, _)| coverage(*id) != Coverage::Missing)
         .filter_map(|(id, chord)| {

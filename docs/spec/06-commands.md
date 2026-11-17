@@ -94,10 +94,14 @@ command (its last column, `Parameters.cpp:535-646`), bound to that menu command:
 Select All have their keys only there, and the accelerator table sees a key before Scintilla
 does, so the menu's rows come first. Only a Scintilla key that maps to a ⌘ chord joins: the others
 (Delete for Clear, ⌥⌫ for Alt+Backspace's Undo) are editing keys, which stay macOS's own as the
-navigation keys do (below). A chord two rows reach goes to the first. Each chord is written as
-GPUI keystroke text (`Chord::keystroke`). GPUI reports a keypad key as its character
-(`gpui_macos/src/events.rs:360-420`), so a keypad chord (Ctrl+Numpad+, zoom) binds the main key that
-types the same character. The user's `shortcuts.xml` changes the keys before they are mapped: an
+navigation keys do (below). Each chord is written as GPUI keystroke text (`Chord::keystroke`).
+GPUI reports a keypad key as its character (`gpui_macos/src/events.rs:360-420`), so a keypad chord
+(Ctrl+Numpad+, zoom) binds the main key that types the same character. A keystroke two rows reach
+goes to the first, decided after that mapping, so keys Notepad++ tells apart (Ctrl+1, Ctrl+Numpad1)
+are never bound twice; each later row of another command is a `ChordConflict` the keymap logs, as the
+Shortcut Mapper marks a conflict (`ShortcutMapper.h:103-109`). Notepad++'s own defaults meet five
+times: Ctrl+1..5 (Next style of the nth style) keep `cmd-1`..`cmd-5`, and Ctrl+Numpad1..5 (go to tab
+n) are not bound (test `shared_keystrokes_bind_once_and_are_reported`). The user's `shortcuts.xml` changes the keys before they are mapped: an
 `InternalCommands` row replaces the key of the row it names, so the default key is gone
 (SHORT-CMD-1), and a `ScintillaKeys` entry replaces the keys of a Scintilla command linked to a
 menu command (SHORT-SCI-1), still through the ⌘-only rule above. A `ScintillaKeys` entry for a
