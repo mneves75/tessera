@@ -196,8 +196,13 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   paints again on a later turn of the main thread, after queued input, until the window is
   styled. Past the styled end a cell keeps its last style, shifted by the edits since, as
   Scintilla's cells do, so a far pane keeps its colours until the styling reaches it; a region
-  never styled paints as Default Style. Deviation: idle styling stops at the window's end, not
-  the document's.
+  never styled paints as Default Style. The bound is in lines, as Scintilla's: it styles to a line
+  start and always at least one line on (`PositionAfterMaxStyling`, `Editor.cxx:5393-5410`;
+  `LineFromPositionAfter`, `Document.cxx:601-612`), so one line longer than the budget is styled
+  whole in one turn, in Tessera as in Notepad++. Styling part of a line would lex it again from
+  its start on every step (`EnsureStyledTo`, `Document.cxx:2652-2666`). A 52 MB single-line file
+  therefore takes the whole lex on its first paint, about a second optimised at the measured
+  rate. Deviation: idle styling stops at the window's end, not the document's.
   Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
   C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
   first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about

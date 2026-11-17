@@ -186,7 +186,8 @@ impl Lexed {
 }
 
 /// The most bytes one paint styles beyond what is styled (STYLE-PAINT-3): about Scintilla's 20 ms
-/// allowance (`Editor.cxx:5400`) at the measured 50 MB/s of an optimised build.
+/// allowance (`Editor.cxx:5400`) at the measured 50 MB/s of an optimised build. Counted in whole
+/// lines, as Scintilla counts it: a longer line is styled whole (`Document.cxx:601-612`).
 const STYLE_BUDGET: usize = 1 << 20;
 
 /// A painted run: its bytes, its style and what that style paints.
@@ -1504,9 +1505,12 @@ mod tests {
             })
             .expect("window");
         let after = styled(cx);
-        // A lexer finishes the line it is in, as Scintilla's do.
+        // The bound is in lines, as Scintilla's (`Document.cxx:601-612`): the styled end is the
+        // start of the line holding `before + STYLE_BUDGET`, or of the next one.
+        let line_end = (before + STYLE_BUDGET).div_ceil(line.len()) * line.len();
+        assert!(after % line.len() == 0, "a line start: {after}");
         assert!(
-            after <= before + STYLE_BUDGET + line.len(),
+            after <= line_end,
             "one turn styled {} bytes",
             after - before
         );
@@ -1603,6 +1607,28 @@ mod tests {
             Some("Python".to_string()),
             "Zed's grammar follows"
         );
+    }
+
+    /// STYLE-PAINT-3 on one line longer than the budget: styled whole in one turn, as Scintilla
+    /// does. Its bound is a line start, and `LineFromPositionAfter` always moves at least one line
+    /// on (`Document.cxx:601-612`); styling part of a line would lex it again from its start on
+    /// each step (`EnsureStyledTo`, `:2656`).
+    #[gpui::test]
+    async fn long_line_is_styled_whole(cx: &mut TestAppContext) {
+        let text = format!("{}\n", "int x; /* note */ ".repeat(STYLE_BUDGET * 3 / 18));
+        let (_folder, path) = file("one-line.cpp", &text);
+        let (_window, _workspace, editor) = window_with(path, cx).await;
+        let buffer = buffer_of(&editor, cx).entity_id();
+        let styled = cx.update(|cx| {
+            cx.global::<Highlighter>().mirrors[&buffer]
+                .lexed
+                .end_styled()
+        });
+        assert!(text.len() > 2 * STYLE_BUDGET);
+        assert_eq!(styled, text.len(), "the whole line, in the first paint");
+        let runs = painted(&editor, cx);
+        let end = runs.last().expect("a run").0.end;
+        assert_eq!(runs, whole(LangType::Cpp, &text, 0..end));
     }
 
     /// The checked items of the menu bar, by label.
