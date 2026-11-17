@@ -1,8 +1,21 @@
 diff --git a/src/buffer.rs b/src/buffer.rs
-index 084f621..ea09bed 100644
+index 084f621..2ec8e5f 100644
 --- a/src/buffer.rs
 +++ b/src/buffer.rs
-@@ -1737,7 +1737,9 @@ impl Buffer {
+@@ -1665,6 +1665,12 @@ impl Buffer {
+         cx.notify();
+     }
+ 
++    /// Tessera (ADR 0018): whether a reload has started and not ended, so a read it made may
++    /// still be adopted. A reload that failed stays started until the next one.
++    pub fn is_reloading(&self) -> bool {
++        self.reload_task.is_some()
++    }
++
+     /// Reloads the contents of the buffer from disk.
+     pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
+         self.reload_impl(None, cx)
+@@ -1737,7 +1743,9 @@ impl Buffer {
  
              let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
              this.update(cx, |this, cx| {

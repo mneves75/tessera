@@ -3174,3 +3174,71 @@ async fn opens_of_equal_text_keep_their_own_files(cx: &mut TestAppContext) {
         .expect_err("A is not bound to J, which it never read");
     assert_eq!(std::fs::read(&p).expect("read"), utf16_twin(), "J survives");
 }
+
+/// Codex review of 23369d5, finding 4: p is open in A and in a dirty B, which never reloads. A
+/// starts three reloads, each superseding the last after its read began, so three reads are filed
+/// for both. When A's reload ends, none is left on B: once A moved on and J moved to q, a Save As
+/// onto q lands.
+#[gpui::test]
+async fn reload_records_end_with_the_reload(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, r, c_path) = (
+        dir.join("p.txt"),
+        dir.join("q.txt"),
+        dir.join("r.txt"),
+        dir.join("c.txt"),
+    );
+    std::fs::write(&p, b"one\n").expect("seed");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path.clone(), p.clone()], vec![p.clone()], cx).await;
+    let documents = registry(cx);
+    let (a, b, c) = (
+        buffer_in(&one, &p, cx),
+        buffer_in(&two, &p, cx),
+        buffer_in(&one, &c_path, cx),
+    );
+    b.update(cx, |b, cx| b.edit([(0..0, "dirty ")], None, cx));
+    cx.run_until_parked();
+
+    replace(&p, b"theirs\n");
+    let reload = |cx: &mut TestAppContext| {
+        project_of(&one, cx).update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+        })
+    };
+    // The first read holds the door at its decode; the next two wait at their reads, so each
+    // reload is superseded only after its read began.
+    let decode = gate::hold_decodes(&p);
+    let first = reload(cx);
+    run_until(cx, |_| decode.reached() >= 1);
+    let second_read = gate::hold(&p);
+    let second = reload(cx);
+    run_until(cx, |_| second_read.reached() >= 1);
+    let third_read = gate::hold(&p);
+    let third = reload(cx);
+    run_until(cx, |_| third_read.reached() >= 1);
+    let reads = documents.1.reads();
+    drop((decode, second_read, third_read));
+    wait_off("three reads", || documents.1.reads() >= reads + 3);
+    for reload in [first, second, third] {
+        reload.await.ok();
+    }
+    run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == "theirs\n");
+    run_until(cx, |_| documents.pending_reloads() == 0);
+
+    // A moves to r, so nothing but a stale record could claim the file at p.
+    save_as_path(&project_of(&one, cx), &a, &r, cx)
+        .await
+        .await
+        .expect("A's Save As");
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&a, cx)).as_deref() == Some(r.as_path())
+    });
+    std::fs::rename(&p, &q).expect("move J to q");
+    save_as_path(&project_of(&one, cx), &c, &q, cx)
+        .await
+        .await
+        .expect("C's Save As onto q lands");
+    assert_eq!(std::fs::read(&q).expect("read"), b"c\n");
+}

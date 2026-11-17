@@ -21,7 +21,7 @@ use std::{
 use editor::Editor;
 use gpui::{
     Action as _, App, Context, Entity, EntityId, Global, PromptLevel, Subscription, TaskExt as _,
-    Window,
+    WeakEntity, Window,
 };
 use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
@@ -262,6 +262,8 @@ impl TextId {
 
 /// One adopted document.
 struct Document {
+    /// Its buffer, to ask whether a reload of it is in flight.
+    buffer: WeakEntity<Buffer>,
     /// None while the document is untitled.
     path: Option<PathBuf>,
     /// The file `path` named when Tessera last read or wrote it.
@@ -1114,6 +1116,7 @@ impl Documents {
         state.documents.insert(
             buffer.entity_id(),
             Document {
+                buffer: buffer.downgrade(),
                 path: Some(path),
                 place,
                 untitled: None,
@@ -1168,6 +1171,25 @@ impl Documents {
                     .retain(|reload| reload.read.binding.stamp != stamp);
             }
         }
+        self.drop_idle_reloads(cx);
+    }
+
+    /// A reload's read is filed for every document on its path, since `load_bytes` names only
+    /// the path; only a document with a reload in flight can adopt one. When a reload ends, every
+    /// other document drops what was filed for it, so a twin that never reloads (a dirty one)
+    /// keeps no claim (Codex review of 23369d5, finding 4).
+    fn drop_idle_reloads(&self, cx: &App) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let documents = &state.documents;
+        state.reloads.retain(|reload| {
+            documents.get(&reload.buffer).is_some_and(|document| {
+                document
+                    .buffer
+                    .upgrade()
+                    .is_some_and(|buffer| buffer.read(cx).is_reloading())
+            })
+        });
     }
 
     fn edited(&self, buffer: &Entity<Buffer>, cx: &App) {
@@ -1189,10 +1211,12 @@ impl Documents {
         }
     }
 
-    fn released(&self, buffer: EntityId) {
+    fn released(&self, buffer: EntityId, cx: &App) {
         let mut state = self.lock();
         state.documents.remove(&buffer);
         state.reloads.retain(|reload| reload.buffer != buffer);
+        drop(state);
+        self.drop_idle_reloads(cx);
     }
 
     /// A buffer with no file is a new document in the New Document format: UTF-8 without BOM
@@ -1206,6 +1230,7 @@ impl Documents {
         state.documents.insert(
             buffer.entity_id(),
             Document {
+                buffer: buffer.downgrade(),
                 path: None,
                 place: None,
                 untitled: None,
@@ -1947,7 +1972,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                 .detach();
                 let on_release = documents.clone();
                 let id = buffer.entity_id();
-                cx.observe_release(buffer, move |_, _, _| on_release.released(id))
+                cx.observe_release(buffer, move |_, _, cx| on_release.released(id, cx))
                     .detach();
             })
             .detach();
