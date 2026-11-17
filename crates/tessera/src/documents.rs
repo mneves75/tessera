@@ -27,6 +27,7 @@ use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
+    formats::langs::LangType,
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
 use safe_save::FileId;
@@ -254,6 +255,9 @@ struct Document {
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
     watched: bool,
+    /// Notepad++'s language for the document (ADR 0017), which decides its colours; Zed's
+    /// `Language` is only the mapped built-in. A reload keeps it (`Buffer.cpp:1097`).
+    language: LangType,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -851,6 +855,7 @@ impl Documents {
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
+        let language = previous.map_or(LangType::Text, |document| document.language);
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -878,6 +883,7 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                language,
             },
         );
         drop(state);
@@ -955,6 +961,7 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                language: LangType::Text,
             },
         );
     }
@@ -1231,6 +1238,31 @@ impl Documents {
         let state = self.lock();
         let document = state.documents.get(&buffer.entity_id())?;
         Some((document.format_at(&snapshot), document.read_only.is_some()))
+    }
+
+    /// The document's language, or None when the buffer is no document (as `begin_save`
+    /// refuses it, `Refusal::Unclaimed`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "highlight.rs, M4 ticket 3, is the caller")
+    )]
+    pub fn language(&self, buffer: EntityId) -> Option<LangType> {
+        Some(self.lock().documents.get(&buffer)?.language)
+    }
+
+    /// Sets the document's language; false when the buffer is no document.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "highlight.rs, M4 ticket 3, is the caller")
+    )]
+    pub fn set_language(&self, buffer: EntityId, language: LangType) -> bool {
+        match self.lock().documents.get_mut(&buffer) {
+            Some(document) => {
+                document.language = language;
+                true
+            }
+            None => false,
+        }
     }
 
     #[cfg(test)]
@@ -2335,6 +2367,38 @@ mod tests {
         assert_eq!(code_page(&documents), Some(932));
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"\xC3\xA9\n");
+    }
+
+    /// A reload keeps the document's language (`Buffer.cpp:1088-1141`: `reloadBuffer` hands
+    /// the buffer's language to `loadFileData`, `:1097`, and never sets it). A new document is
+    /// Normal Text, and a buffer that is no document has none.
+    #[gpui::test]
+    async fn reload_keeps_language(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let (_folder, path) = copy("page.txt", b"<?php echo 1;\n");
+        let buffer = open(&project, &path, cx).await;
+        let documents = registry(cx);
+        let id = buffer.entity_id();
+        assert_eq!(documents.language(id), Some(LangType::Text));
+        assert!(documents.set_language(id, LangType::Php));
+        std::fs::write(&path, b"plain\n").expect("rewrite");
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "plain\n")
+        });
+        drop(reload);
+        assert_eq!(documents.language(id), Some(LangType::Php));
+
+        let untitled = project.update(cx, |project, cx| {
+            project.create_local_buffer("", None, false, cx)
+        });
+        assert_eq!(
+            documents.language(untitled.entity_id()),
+            Some(LangType::Text)
+        );
+        let loose = cx.new(|cx| Buffer::local("x", cx));
+        assert_eq!(documents.language(loose.entity_id()), None);
+        assert!(!documents.set_language(loose.entity_id(), LangType::Php));
     }
 
     /// Notepad++ never reloads its own save. When Zed does, the bytes Tessera wrote keep the format
