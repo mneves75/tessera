@@ -4844,12 +4844,11 @@ mod tests {
             .await
             .expect_err("a raw trash is refused");
         assert!(documents.claimant(&path, None).is_some());
-        let trashed = cx
-            .update(|cx| crate::fs::trash(&buffer, cx))
+        cx.update(|cx| crate::fs::trash(&buffer, cx))
             .await
             .expect("trashed");
         let gone = !path.exists();
-        crate::fs::restore_trashed(trashed, cx).await;
+        assert_eq!(crate::fs::restore_trashed(cx).await.len(), 1);
         assert!(gone, "the file left its folder");
         assert!(path.exists(), "and came back from the Trash");
         run_until(cx, |cx| {
