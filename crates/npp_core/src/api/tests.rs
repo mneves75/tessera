@@ -59,7 +59,7 @@ fn w(word: &str, image: Option<Image>) -> (String, Option<Image>) {
 const F: Option<Image> = Some(Image::Function);
 const K: Option<Image> = Some(Image::Keyword);
 
-fn tip<'a>(api: &'a Api, line: &str) -> Option<CallTip<'a>> {
+fn tip(api: &Api, line: &str) -> Option<CallTip> {
     call_tip(api, line, line.len())
 }
 
@@ -443,7 +443,7 @@ fn calltip_param_index_and_overload_cycle() {
     let c = c();
     let mut fopen = tip(&c, "x = fopen(name, ").expect("fixture");
     assert_eq!((fopen.name.as_str(), fopen.param), ("fopen", 1));
-    let shown = fopen.show();
+    let shown = fopen.show().expect("overloads");
     assert_eq!(
         shown.text,
         "FILE * fopen (const char *filename, const char *mode)"
@@ -480,7 +480,7 @@ fn calltip_param_index_and_overload_cycle() {
     let sql = sql();
     let mut convert = tip(&sql, "select convert(x, ").expect("fixture");
     let descr = "converts a character string from one character set to another";
-    let first = convert.show();
+    let first = convert.show().expect("overloads");
     assert_eq!(
         first.text,
         format!("\u{1}1 of 2\u{2}CHAR convert (CHAR str, CHAR dest_char_set)\n{descr}")
@@ -491,7 +491,7 @@ fn calltip_param_index_and_overload_cycle() {
     );
     convert.next_overload();
     assert_eq!(
-        convert.show().text,
+        convert.show().expect("overloads").text,
         format!(
             "\u{1}2 of 2\u{2}CHAR convert (CHAR str, CHAR dest_char_set, CHAR source_char_set)\n{descr}"
         )
@@ -507,7 +507,7 @@ fn calltip_param_index_and_overload_cycle() {
     // not the ones shown.
     let mut past = tip(&sql, "convert(a, b, c, ").expect("fixture");
     assert_eq!(past.param, 3);
-    let shown = past.show();
+    let shown = past.show().expect("overloads");
     assert_eq!(past.overload, 1);
     assert_eq!(
         shown.text,
@@ -531,7 +531,7 @@ fn calltip_environment() {
     let mut f = tip(&api, "x m:f[1; ").expect("fixture");
     assert_eq!((f.name.as_str(), f.param), ("m:f", 1));
     // An empty retVal leaves the leading space; the nameless Param is gone.
-    assert_eq!(f.show().text, " m:f [a; b]");
+    assert_eq!(f.show().expect("overloads").text, " m:f [a; b]");
     assert!(tip(&api, "m:f[1. ").is_none());
     assert!(tip(&api, "g[").is_none());
     // The first "h" has no func attribute, so the search goes on to the second.
@@ -586,4 +586,50 @@ fn ten_thousand_keywords_stay_fast() {
     assert_eq!(api.sorted[9_999].word, "kw09999");
     assert_eq!(tip.param, 1);
     assert!(elapsed.as_secs_f64() < 2.0, "{elapsed:?}");
+}
+
+/// `getCursorFunction`'s state (`FunctionCallTip.cpp:277-299`): while the name before the caret
+/// starts with the loaded one, the loaded function stays, with its overload, and only the
+/// parameter moves; another name loads afresh at the first overload. A name with no function
+/// is no call, but a longer name that starts with it is one with nothing to show.
+#[test]
+fn calltip_update_keeps_the_loaded_function() {
+    let sql = sql();
+    let mut loaded = None;
+    assert!(update_call_tip(&sql, &mut loaded, "convert(a, ", 11));
+    let tip = loaded.as_mut().expect("loaded");
+    tip.next_overload();
+    assert_eq!((tip.param, tip.overload), (1, 1));
+    // One more parameter: same function, same overload.
+    assert!(update_call_tip(&sql, &mut loaded, "convert(a, b, ", 14));
+    let tip = loaded.as_ref().expect("loaded");
+    assert_eq!(
+        (tip.name.as_str(), tip.param, tip.overload),
+        ("convert", 2, 1)
+    );
+    // A name that starts with the loaded one keeps it, and its name, in either case here.
+    assert!(update_call_tip(&sql, &mut loaded, "CONVERTX(", 9));
+    let tip = loaded.as_ref().expect("loaded");
+    assert_eq!(
+        (tip.name.as_str(), tip.param, tip.overload),
+        ("convert", 0, 1)
+    );
+    // Another name loads afresh.
+    assert!(update_call_tip(&sql, &mut loaded, "ascii(", 6));
+    let tip = loaded.as_ref().expect("loaded");
+    assert_eq!((tip.name.as_str(), tip.overload), ("ascii", 0));
+    // No call at the caret: no tip, and the loaded function stays.
+    assert!(!update_call_tip(&sql, &mut loaded, "x", 1));
+    assert_eq!(loaded.as_ref().map(|t| t.name.as_str()), Some("ascii"));
+
+    let c = c();
+    let mut loaded = None;
+    assert!(!update_call_tip(&c, &mut loaded, "foo(", 4));
+    assert!(update_call_tip(&c, &mut loaded, "foobar(", 7));
+    let tip = loaded.as_mut().expect("loaded");
+    assert!(tip.overloads.is_empty());
+    assert_eq!(tip.show(), None, "nothing to show");
+    tip.next_overload();
+    tip.prev_overload();
+    assert_eq!(tip.overload, 0);
 }

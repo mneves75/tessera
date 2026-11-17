@@ -533,12 +533,15 @@ fn find_word(bytes: &[u8], prefix: &[u8], from: usize, match_case: bool) -> Opti
     })
 }
 
-/// A call tip: the function the caret is in, which parameter, which overload.
+/// A call tip: the function the caret is in, which parameter, which overload. It is also
+/// `FunctionCallTip`'s state between updates: the loaded function stays while the name typed
+/// starts with it ([`update_call_tip`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallTip<'a> {
-    /// The name as typed, which the tip shows.
+pub struct CallTip {
+    /// `_funcName`: the name as typed when the function was loaded, which the tip shows.
     pub name: String,
-    pub overloads: &'a [Overload],
+    /// `_overloads`; empty when the name has no function (`loadFunction` failed).
+    pub overloads: Vec<Overload>,
     /// `_currentParam`: separators before the caret.
     pub param: usize,
     /// `_currentOverload`.
@@ -555,11 +558,57 @@ pub struct Shown {
     pub highlight: Option<Range<usize>>,
 }
 
-/// `getCursorFunction` then `loadFunction`, for the caret at byte `caret` of `line` (the line
-/// without its line break). Only the text before the caret counts. Notepad++ also keeps the
-/// loaded function while a new name starts with the old one (`FunctionCallTip.cpp:268-283`),
-/// which is the caller's state, not this function's.
-pub fn call_tip<'a>(api: &'a Api, line: &str, caret: usize) -> Option<CallTip<'a>> {
+/// `getCursorFunction` then `loadFunction` with nothing loaded before, for the caret at byte
+/// `caret` of `line` (the line without its line break): the tip, when there is one to show.
+pub fn call_tip(api: &Api, line: &str, caret: usize) -> Option<CallTip> {
+    let mut loaded = None;
+    update_call_tip(api, &mut loaded, line, caret).then_some(())?;
+    loaded.filter(|tip| !tip.overloads.is_empty())
+}
+
+/// `getCursorFunction` (`FunctionCallTip.cpp:137-303`) over `loaded`, the function loaded by an
+/// earlier update of the same language (`None` after `setLanguageXML`, `:76-88`): whether the
+/// caret is in a call. Only the text before the caret counts.
+///
+/// While the name before the caret starts with the loaded name (`strncmp` over the loaded
+/// name's length, `:277-285`), the loaded function stays, with its overload, and only the
+/// parameter changes. Any other name is loaded (`loadFunction`, `:305-383`) with the first
+/// overload; one with no function is loaded with no overloads and is no call, but the next
+/// name that starts with it counts as a call with nothing to show (`showCalltip`, `:387-391`).
+pub fn update_call_tip(api: &Api, loaded: &mut Option<CallTip>, line: &str, caret: usize) -> bool {
+    let Some((name, param)) = cursor_function(api, line, caret) else {
+        return false;
+    };
+    if let Some(tip) = loaded.as_mut() {
+        let old = tip.name.as_bytes();
+        let same = name.len() >= old.len()
+            && if api.ignore_case {
+                name[..old.len()].eq_ignore_ascii_case(old)
+            } else {
+                &name[..old.len()] == old
+            };
+        if same {
+            tip.param = param;
+            return true;
+        }
+    }
+    let overloads = load_function(api, name);
+    let found = !overloads.is_empty();
+    *loaded = Some(CallTip {
+        name: String::from_utf8_lossy(name).into_owned(),
+        overloads,
+        param,
+        overload: 0,
+        start_func: api.start_func,
+        stop_func: api.stop_func,
+        param_separator: api.param_separator,
+    });
+    found
+}
+
+/// The tokens and scope stack of `getCursorFunction` (`:137-271`): the function name before the
+/// caret and the parameter index.
+fn cursor_function<'l>(api: &Api, line: &'l str, caret: usize) -> Option<(&'l [u8], usize)> {
     const MAX_LEN: usize = 256;
     let line = line.as_bytes();
     if caret < 2 || line.len() + 3 >= MAX_LEN || caret > line.len() {
@@ -638,9 +687,12 @@ pub fn call_tip<'a>(api: &'a Api, line: &str, caret: usize) -> Option<CallTip<'a
     while cur.last_function_identifier.is_none() {
         cur = stack.pop()?;
     }
-    let name = tokens[cur.last_function_identifier?].0;
+    Some((tokens[cur.last_function_identifier?].0, cur.param))
+}
 
-    // `loadFunction` (`:305-383`): the first keyword of that name in file order.
+/// `loadFunction` (`:305-383`): the overloads of the first keyword of that name in file order
+/// with a `func` attribute; none when that attribute is not `yes`.
+fn load_function(api: &Api, name: &[u8]) -> Vec<Overload> {
     let same = |k: &KeyWord| {
         if api.ignore_case {
             k.name.as_bytes().eq_ignore_ascii_case(name)
@@ -648,29 +700,23 @@ pub fn call_tip<'a>(api: &'a Api, line: &str, caret: usize) -> Option<CallTip<'a
             k.name.as_bytes() == name
         }
     };
-    let keyword = api
+    match api
         .keywords
         .iter()
         .filter(|k| same(k))
-        .find(|k| k.func != Func::Absent)?;
-    if keyword.func != Func::Yes || keyword.overloads.is_empty() {
-        return None;
+        .find(|k| k.func != Func::Absent)
+    {
+        Some(keyword) if keyword.func == Func::Yes => keyword.overloads.clone(),
+        _ => Vec::new(),
     }
-    Some(CallTip {
-        name: String::from_utf8_lossy(name).into_owned(),
-        overloads: &keyword.overloads,
-        param: cur.param,
-        overload: 0,
-        start_func: api.start_func,
-        stop_func: api.stop_func,
-        param_separator: api.param_separator,
-    })
 }
 
-impl CallTip<'_> {
+impl CallTip {
     /// `showNextOverload` (`FunctionCallTip.cpp:108-117`).
     pub fn next_overload(&mut self) {
-        self.overload = (self.overload + 1) % self.overloads.len();
+        if !self.overloads.is_empty() {
+            self.overload = (self.overload + 1) % self.overloads.len();
+        }
     }
 
     /// `showPrevOverload` (`:119-125`).
@@ -678,15 +724,19 @@ impl CallTip<'_> {
         self.overload = self
             .overload
             .checked_sub(1)
-            .unwrap_or(self.overloads.len() - 1);
+            .unwrap_or(self.overloads.len().saturating_sub(1));
     }
 
     /// `showCalltip` (`:385-451`). When the parameter is past the current overload's, the
     /// first overload with enough parameters becomes current; Notepad++ then shows that
     /// overload's return value and description but still the old overload's parameters,
-    /// because it took them by reference before switching (`:394`).
-    pub fn show(&mut self) -> Shown {
+    /// because it took them by reference before switching (`:394`). `None` with no overloads
+    /// (`:387-391`).
+    pub fn show(&mut self) -> Option<Shown> {
         let n = self.overloads.len();
+        if n == 0 {
+            return None;
+        }
         let params = &self.overloads[self.overload].params;
         if self.param > params.len()
             && let Some(i) = self
@@ -723,10 +773,10 @@ impl CallTip<'_> {
             text.push(b'\n');
             text.extend_from_slice(current.descr.as_bytes());
         }
-        Shown {
+        Some(Shown {
             text: String::from_utf8_lossy(&text).into_owned(),
             highlight,
-        }
+        })
     }
 }
 
