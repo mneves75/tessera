@@ -110,19 +110,7 @@ pub(crate) fn with_view<R>(
     cx: &mut App,
     search: impl FnOnce(&mut Engine, Selections) -> (Option<Selections>, R),
 ) -> Option<R> {
-    let (buffer, mut selections) = editor.update(cx, |editor, cx| {
-        let buffer = editor.buffer().read(cx).as_singleton()?;
-        let display = editor.display_snapshot(cx);
-        let newest = editor.selections.newest_anchor().id;
-        let mut all = editor.selections.all::<MultiBufferOffset>(&display);
-        all.sort_by_key(|selection| selection.id);
-        let main = all.iter().position(|selection| selection.id == newest)?;
-        let ranges: Vec<Range<usize>> = all
-            .iter()
-            .map(|selection| selection.start.0..selection.end.0)
-            .collect();
-        Some((buffer, Selections { ranges, main }))
-    })?;
+    let (buffer, mut selections) = selections_of(editor, cx)?;
     let (Some(format), _) = crate::documents::global(cx)?.format_of(&buffer, cx)? else {
         return None;
     };
@@ -141,22 +129,136 @@ pub(crate) fn with_view<R>(
         });
         Some((select, result))
     })?;
-    if let Some(Selections { mut ranges, main }) = select {
-        // Zed's newest selection, the last one made, is Notepad++'s main one.
-        let main = ranges.remove(main);
-        ranges.push(main);
-        editor.update(cx, |editor, cx| {
-            let effects = SelectionEffects::scroll(Autoscroll::center()).unfold();
-            editor.change_selections(effects, window, cx, |selections| {
-                selections.select_ranges(
-                    ranges
-                        .into_iter()
-                        .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end)),
-                )
-            });
-        });
+    if let Some(selections) = select {
+        select_lf(editor, selections, window, cx);
     }
     Some(result)
+}
+
+/// The document `editor` shows and its selections in LF offsets, oldest first.
+fn selections_of(editor: &Entity<Editor>, cx: &mut App) -> Option<(Entity<Buffer>, Selections)> {
+    editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton()?;
+        let display = editor.display_snapshot(cx);
+        let newest = editor.selections.newest_anchor().id;
+        let mut all = editor.selections.all::<MultiBufferOffset>(&display);
+        all.sort_by_key(|selection| selection.id);
+        let main = all.iter().position(|selection| selection.id == newest)?;
+        let ranges: Vec<Range<usize>> = all
+            .iter()
+            .map(|selection| selection.start.0..selection.end.0)
+            .collect();
+        Some((buffer, Selections { ranges, main }))
+    })
+}
+
+/// Selects LF ranges, the main one newest, unfolded and centered.
+fn select_lf(
+    editor: &Entity<Editor>,
+    Selections { mut ranges, main }: Selections,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Zed's newest selection, the last one made, is Notepad++'s main one.
+    let main = ranges.remove(main);
+    ranges.push(main);
+    editor.update(cx, |editor, cx| {
+        let effects = SelectionEffects::scroll(Autoscroll::center()).unfold();
+        editor.change_selections(effects, window, cx, |selections| {
+            selections.select_ranges(
+                ranges
+                    .into_iter()
+                    .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end)),
+            )
+        });
+    });
+}
+
+/// What Replace All did, for the dialog's status line.
+pub(crate) enum Replaced {
+    /// The occurrences replaced, and the failure that stopped it after them, if one did.
+    Done(usize, Option<Error>),
+    /// The document is read-only: nothing was searched.
+    ReadOnly,
+    Failed(Error),
+}
+
+/// Replace All (`IDREPLACEALL`, `FindReplaceDlg.cpp:2542-2604`) on `editor`'s document: a
+/// read-only one is refused first; the replacements, edits of the Notepad++ view, go to the
+/// buffer as one undoable edit (`Documents::apply_view_edits`). With In selection, the selection
+/// becomes the replaced range (`:3445-3451`). The search document is dropped after, whatever
+/// happened: it holds the replaced text even when the buffer did not take it. None for an
+/// editor or document `with_view` cannot search.
+pub(crate) fn replace_all(
+    editor: &Entity<Editor>,
+    query: &str,
+    replacement: &str,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Replaced> {
+    let (buffer, mut selections) = selections_of(editor, cx)?;
+    let documents = crate::documents::global(cx)?;
+    let (format, read_only) = documents.format_of(&buffer, cx)?;
+    if read_only {
+        return Some(Replaced::ReadOnly);
+    }
+    let format = format?;
+    cx.default_global::<Engines>();
+    let (based_on, replaced) = cx.update_global(|engines: &mut Engines, cx| {
+        let engine = engines.engine(&buffer, format.clone(), cx)?;
+        let main = selections.main();
+        let main = engine.view.to_view(main.start)..engine.view.to_view(main.end);
+        let replaced = engine
+            .searcher
+            .replace_all(query, replacement, options, main)
+            .map(|replaced| {
+                let edits: Vec<(Range<usize>, &str)> = replaced
+                    .edits
+                    .iter()
+                    .map(|(range, text)| (range.clone(), text.as_str()))
+                    .collect();
+                (engine.view.apply(&edits), replaced)
+            });
+        let based_on = engine.based_on.clone();
+        engines.0.remove(&buffer.entity_id());
+        Some((based_on, replaced))
+    })?;
+    let (applied, replaced) = match replaced {
+        Ok(replaced) => replaced,
+        Err(error) => return Some(Replaced::Failed(error)),
+    };
+    if replaced.count == 0 {
+        return Some(Replaced::Done(0, replaced.stopped));
+    }
+    let applied = match applied {
+        Ok(applied) => applied,
+        Err(error) => {
+            log::error!("Replace All: the view edits do not apply: {error:?}");
+            return Some(Replaced::Done(0, None));
+        }
+    };
+    match documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx) {
+        Ok(()) => {}
+        Err(
+            crate::documents::Refusal::ReadOnly(..) | crate::documents::Refusal::ReadOnlyFile(_),
+        ) => {
+            return Some(Replaced::ReadOnly);
+        }
+        Err(refusal) => {
+            log::error!("Replace All: the buffer refused the edits: {refusal:?}");
+            return Some(Replaced::Done(0, None));
+        }
+    }
+    if let Some(range) = replaced.selection {
+        with_view(editor, window, cx, |engine, _| {
+            selections =
+                Selections::one(engine.view.to_lf(range.start)..engine.view.to_lf(range.end));
+            (None, ())
+        });
+        select_lf(editor, selections, window, cx);
+    }
+    Some(Replaced::Done(replaced.count, replaced.stopped))
 }
 
 impl Engines {

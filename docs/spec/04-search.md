@@ -239,6 +239,10 @@ calls `processAll`:
 - Replace All checks read-only first ("Replace: Cannot replace text. The current document is read
   only.", `:2549-2554`) and wraps `processAll` in `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`, so one Undo
   reverts it.
+  In the app, the edits of the view go to the buffer as one `Buffer::edit` batch through
+  `Documents::apply_view_edits`; the search document is dropped after each Replace All. App tests:
+  `find_window::tests::replace_all_is_one_undo`, `replace_cr_saves_lone_lf_byte_exact`,
+  `read_only_refused`.
 - `processAll` (`:3341–3462`) picks the range: from the selection start to the end (down), or from
   0 to the selection end (up). Wrap around or a whole-document request (`isEntire`) widens it to
   the whole document. In selection narrows Count, Mark All and Replace All to the selection.
@@ -546,8 +550,9 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   acting on the active document of the workspace window that last opened it. Its state (options,
   Find what, history) is the session's, held apart from the window, so closing the window keeps
   it and Find Next works with the window closed; the status line is set only while the window is
-  open. Ticket 4 shows the Find tab (Find Next, Find Previous, Count, the options); Replace stays
-  on Zed's search bar until ticket 5, Mark until ticket 6. It is not modal. Tests:
+  open. It shows the Find tab (Find Next, Find Previous, Count, the options) and the Replace tab
+  (Replace with, with its own history and arrow recall, and Replace All); single Replace and
+  Search > Replace stay on Zed's search bar until ticket 5's next slice, Mark until ticket 6. It is not modal. Tests:
   `find_window::tests::*`.
 - Regex backward message box: OK shows the Find window but does not focus the Regular expression
   radio, which the GPUI window does not have as a focusable control (an exception).

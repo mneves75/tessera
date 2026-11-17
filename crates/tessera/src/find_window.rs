@@ -15,7 +15,7 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div,
     px, size,
 };
-use npp_core::search::dialog::{Check, Control, Dialog, History};
+use npp_core::search::dialog::{Check, Control, Dialog, History, Tab};
 use npp_core::search::status::{self, Kind, Line};
 use npp_core::search::{Direction, Mode};
 use ui::{
@@ -25,7 +25,7 @@ use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 use zed_actions::buffer_search::Deploy;
 
-use crate::find::{self, Outcome, Query};
+use crate::find::{self, Outcome, Query, Replaced};
 use crate::menus::{NppCommand, NppMissing};
 
 actions!(
@@ -47,6 +47,8 @@ actions!(
         HistoryOlder,
         /// Up in Find what: the previous, newer history entry (SRCH-MAC-1).
         HistoryNewer,
+        /// Replace All (`IDREPLACEALL`, `:2542-2604`), on the Replace tab.
+        ReplaceAll,
     ]
 );
 
@@ -65,6 +67,8 @@ pub(crate) struct FindDialog {
     pub(crate) text: String,
     /// Find what's history, newest first (SRCH-HIST-1).
     pub(crate) history: Vec<String>,
+    /// Replace with's history, newest first (SRCH-HIST-1).
+    pub(crate) replace_history: Vec<String>,
     /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
     pub(crate) status: Option<Line>,
     /// The workspace window the dialog acts on.
@@ -89,6 +93,7 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         dialog: Dialog::new(History::default(), false),
         text: String::new(),
         history: Vec::new(),
+        replace_history: Vec::new(),
         status: None,
         owner: None,
         window: None,
@@ -381,6 +386,7 @@ fn on_owner(
 pub(crate) struct FindWindow {
     state: Entity<FindDialog>,
     find_what: Entity<Editor>,
+    replace_with: Entity<Editor>,
     focus: FocusHandle,
     menu_actions: Vec<Box<dyn Action>>,
     _subscriptions: Vec<Subscription>,
@@ -389,6 +395,7 @@ pub(crate) struct FindWindow {
 impl FindWindow {
     fn new(state: Entity<FindDialog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find_what = cx.new(|cx| Editor::single_line(window, cx));
+        let replace_with = cx.new(|cx| Editor::single_line(window, cx));
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe(&find_what, |this, field, event: &EditorEvent, cx| {
@@ -410,6 +417,7 @@ impl FindWindow {
         FindWindow {
             state,
             find_what,
+            replace_with,
             focus: cx.focus_handle(),
             menu_actions,
             _subscriptions: subscriptions,
@@ -436,11 +444,7 @@ impl FindWindow {
     /// Find what as typed, at most `FINDREPLACE_MAXLENGTH` units, added to the history
     /// (`getTextFromCombo` and `updateCombo`, `:2111-2113`), with the status line cleared.
     fn take_query(&mut self, cx: &mut Context<Self>) -> String {
-        let mut text = self.find_what.read(cx).text(cx);
-        let units: Vec<u16> = text.encode_utf16().collect();
-        if units.len() > MAX_LENGTH {
-            text = String::from_utf16_lossy(&units[..MAX_LENGTH]);
-        }
+        let text = field_text(&self.find_what, cx);
         self.state.update(cx, |state, cx| {
             state.text = text.clone();
             status::add_to_history(&mut state.history, &text);
@@ -448,6 +452,46 @@ impl FindWindow {
             cx.notify();
         });
         text
+    }
+
+    /// Replace All (`:2542-2604`): the status line cleared, a read-only document refused before
+    /// the fields are read; else Replace with and then Find what join their histories
+    /// (`updateCombos`) and every match in the scope is replaced, as one Undo.
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Replace {
+            return;
+        }
+        state.update(cx, |state, _| state.status = None);
+        let text = field_text(&self.find_what, cx);
+        let replacement = field_text(&self.replace_with, cx);
+        let options = state.read(cx).dialog.options.clone();
+        let mut replaced = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            replaced = find::replace_all(editor, &text, &replacement, &options, window, cx);
+        });
+        let Some(replaced) = replaced else {
+            return;
+        };
+        if !matches!(replaced, Replaced::ReadOnly) {
+            state.update(cx, |state, _| {
+                status::add_to_history(&mut state.replace_history, &replacement);
+                state.text = text.clone();
+                status::add_to_history(&mut state.history, &text);
+            });
+        }
+        let line = match replaced {
+            Replaced::ReadOnly => status::replace_read_only(),
+            Replaced::Done(_, Some(npp_core::search::Error::InvalidRegex(message)))
+            | Replaced::Failed(npp_core::search::Error::InvalidRegex(message)) => {
+                status::invalid_regex(&message)
+            }
+            Replaced::Done(_, Some(error)) | Replaced::Failed(error) => {
+                status::invalid_regex(&error.to_string())
+            }
+            Replaced::Done(count, None) => status::replace_all(count, &options),
+        };
+        set_status(&state, Some(line), cx);
     }
 
     /// The dialog's Find Next (`:2107-2175`): `direction`, or the dialog's own reversed when
@@ -505,12 +549,24 @@ impl FindWindow {
     /// Down or Up in Find what puts the history entry after or before its text there, selected,
     /// as a drop-down combo box does (`status::recall`); past either end nothing changes.
     fn recall(&mut self, step: status::Step, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.find_what.read(cx).text(cx);
-        let Some(entry) = status::recall(&self.state.read(cx).history, &text, step) else {
+        let replace = self.replace_with.focus_handle(cx).is_focused(window);
+        let field = if replace {
+            self.replace_with.clone()
+        } else {
+            self.find_what.clone()
+        };
+        let text = field.read(cx).text(cx);
+        let state = self.state.read(cx);
+        let history = if replace {
+            &state.replace_history
+        } else {
+            &state.history
+        };
+        let Some(entry) = status::recall(history, &text, step) else {
             return;
         };
         let entry = entry.to_owned();
-        self.find_what.update(cx, |field, cx| {
+        field.update(cx, |field, cx| {
             field.set_text(entry, window, cx);
             field.select_all(&editor::actions::SelectAll, window, cx);
         });
@@ -540,6 +596,19 @@ impl FindWindow {
                 let on = *toggled == ToggleState::Selected;
                 state.update(cx, |state, cx| {
                     state.dialog.toggle(check, on);
+                    cx.notify();
+                });
+            })
+    }
+
+    /// A tab of the dialog (`DIALOG_TYPE`): Find and Replace so far (M3 tickets 4-5).
+    fn tab_button(&self, id: &'static str, label: &'static str, tab: Tab, cx: &App) -> Button {
+        let state = self.state.clone();
+        Button::new(id, label)
+            .toggle_state(self.state.read(cx).dialog.tab == tab)
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.dialog.tab = tab;
                     cx.notify();
                 });
             })
@@ -580,6 +649,7 @@ impl Render for FindWindow {
                 cx.listener(|this, _: &FindUp, _, cx| this.find(Some(Direction::Up), false, cx)),
             )
             .on_action(cx.listener(|this, _: &Count, _, cx| this.count(cx)))
+            .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| this.replace_all(cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
                 this.recall(status::Step::Older, window, cx)
@@ -592,19 +662,33 @@ impl Render for FindWindow {
         }
         let dialog = &self.state.read(cx).dialog;
         let find_previous = dialog.enabled(Control::FindPrevious);
+        let replace_tab = dialog.tab == Tab::Replace;
         let status = self.state.read(cx).status.clone();
+        let field = |label: &'static str, editor: &Entity<Editor>, cx: &App| {
+            h_flex()
+                .gap_2()
+                .child(div().w(px(90.)).child(Label::new(label)))
+                .child(
+                    div()
+                        .flex_1()
+                        .border_1()
+                        .border_color(cx.theme().colors().border)
+                        .rounded_sm()
+                        .px_2()
+                        .py_1()
+                        .child(editor.clone()),
+                )
+        };
         root.child(
-            h_flex().gap_2().child(Label::new("Find what:")).child(
-                div()
-                    .flex_1()
-                    .border_1()
-                    .border_color(cx.theme().colors().border)
-                    .rounded_sm()
-                    .px_2()
-                    .py_1()
-                    .child(self.find_what.clone()),
-            ),
+            h_flex()
+                .gap_1()
+                .child(self.tab_button("tab-find", "Find", Tab::Find, cx))
+                .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx)),
         )
+        .child(field("Find what:", &self.find_what, cx))
+        .when(replace_tab, |this| {
+            this.child(field("Replace with:", &self.replace_with, cx))
+        })
         .child(
             h_flex()
                 .gap_4()
@@ -656,10 +740,18 @@ impl Render for FindWindow {
                                     this.find(Some(Direction::Up), false, cx)
                                 })),
                         )
-                        .child(
-                            Button::new("count", "Count")
-                                .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
-                        )
+                        .when(!replace_tab, |this| {
+                            this.child(
+                                Button::new("count", "Count")
+                                    .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
+                            )
+                        })
+                        .when(replace_tab, |this| {
+                            this.child(
+                                Button::new("replace-all", "Replace All")
+                                    .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
+                            )
+                        })
                         .child(
                             Button::new("close", "Close").on_click(
                                 cx.listener(|this, _, window, cx| this.close(window, cx)),
@@ -690,6 +782,16 @@ impl Render for FindWindow {
             })
         })
     }
+}
+
+/// A field's text, at most `FINDREPLACE_MAXLENGTH` UTF-16 units (`getTextFromCombo`).
+fn field_text(field: &Entity<Editor>, cx: &App) -> String {
+    let text = field.read(cx).text(cx);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() > MAX_LENGTH {
+        return String::from_utf16_lossy(&units[..MAX_LENGTH]);
+    }
+    text
 }
 
 /// The menu bar's action types that carry several values. GPUI hands an action listener the
@@ -1061,6 +1163,138 @@ mod tests {
         cx.simulate_keystrokes(find.into(), "enter");
         cx.run_until_parked();
         assert_eq!(history(cx), ["a", "b"]);
+    }
+
+    /// Types `text` into Replace with, on the Replace tab.
+    fn type_replacement(text: &str, cx: &mut TestAppContext) {
+        let text = text.to_owned();
+        find_window(cx)
+            .update(cx, |find, window, cx| {
+                find.replace_with
+                    .update(cx, |field, cx| field.set_text(text, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn buffer_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<language::Buffer> {
+        cx.read(|cx| editor.read(cx).buffer().read(cx).as_singleton())
+            .expect("one document")
+    }
+
+    fn text_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> String {
+        let buffer = buffer_of(editor, cx);
+        cx.read(|cx| buffer.read(cx).text())
+    }
+
+    /// Search > Replace opens the dialog on its Replace tab (`NppCommands.cpp:1561-1566`), here
+    /// by setting the tab, as ticket 5's menu move is a later slice.
+    fn open_replace(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, cx| {
+            state.dialog.tab = npp_core::search::dialog::Tab::Replace;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Replace All is one Undo (`SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION` around `processAll`,
+    /// `:2564-2566`) and reports its count and scope (`:2575-2597`); Replace with joins its
+    /// history.
+    #[gpui::test]
+    async fn replace_all_is_one_undo(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a\r\nb a\r\n", cx).await;
+        open_replace(window, cx);
+        type_query("a", cx);
+        type_replacement("xy", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(text_of(&editor, cx), "xy b xy\nb xy\n");
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace All: 3 occurrences were replaced in entire file".to_owned(),
+                Kind::Message
+            ))
+        );
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).replace_history.clone()), ["xy"]);
+        let buffer = buffer_of(&editor, cx);
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&editor, cx),
+            "a b a\nb a\n",
+            "one Undo reverts it all"
+        );
+        assert!(
+            !cx.read(|cx| buffer.read(cx).is_dirty()),
+            "and the clean state"
+        );
+    }
+
+    /// Replacing the CR of one break (Extended `b\r` with `b`) saves a lone LF there and every
+    /// other byte as it was (M3 plan, "Coordinates"; ENC-SAVE-1).
+    #[gpui::test]
+    async fn replace_cr_saves_lone_lf_byte_exact(cx: &mut TestAppContext) {
+        let (window, editor, folder) = setup(b"a\r\nb\r\nc\r\n", cx).await;
+        open_replace(window, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Extended));
+        type_query("b\\r", cx);
+        type_replacement("b", cx);
+        in_find_window(super::ReplaceAll, cx);
+        let buffer = buffer_of(&editor, cx);
+        assert!(cx.read(|cx| buffer.read(cx).is_dirty()), "unsaved");
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let task = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if !cx.read(|cx| buffer.read(cx).is_dirty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(task);
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("a.txt");
+        assert_eq!(std::fs::read(path).expect("read"), b"a\r\nb\nc\r\n");
+    }
+
+    /// A read-only document is refused before anything is searched (`:2549-2554`): the status
+    /// says so, the text and clean state stay, and a Find Next still finds the original text.
+    #[gpui::test]
+    async fn read_only_refused(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a\n", cx).await;
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        open_replace(window, cx);
+        type_query("a", cx);
+        type_replacement("bb", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: Cannot replace text. The current document is read only.".to_owned(),
+                Kind::NotFound
+            ))
+        );
+        assert_eq!(text_of(&editor, cx), "a b a\n");
+        let buffer = buffer_of(&editor, cx);
+        assert!(!cx.read(|cx| buffer.read(cx).is_dirty()));
+        select(window, &editor, 1..1, cx);
+        type_query("b", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(
+            selection(&editor, cx),
+            2..3,
+            "the search document is the buffer's"
+        );
     }
 
     /// In selection follows the owner's selection each time the dialog becomes active
