@@ -1388,7 +1388,8 @@ impl Documents {
         if let Some(reason) = document.and_then(|document| document.read_only.clone()) {
             return Some(Refusal::ReadOnly(path, reason));
         }
-        (buffer.read(cx).capability() != Capability::ReadWrite).then(|| Refusal::ReadOnlyFile(path))
+        (buffer.read(cx).capability() != Capability::ReadWrite)
+            .then_some(Refusal::ReadOnlyFile(path))
     }
 
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
