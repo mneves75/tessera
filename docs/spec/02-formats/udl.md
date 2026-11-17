@@ -231,6 +231,8 @@ highlights with them (`setUserLexer`, LexUser) in `tessera::highlight`.
     last match wins.
   - **Result.** The result is a name, so a duplicate name resolves to its first language.
   - **No extension.** A file with no extension skips both lookups.
+  - **Only on a name.** The lookup runs when a file gets a name (`Buffer.cpp:319` is its only
+    caller), so a change of appearance keeps an open document's UDL, as in Notepad++.
   - **Interface.** `detect` takes the built-in lookup as a closure and leaves LANG-NAME-1 and
     LANG-HEAD-1 to the caller.
 
