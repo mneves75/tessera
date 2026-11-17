@@ -27,7 +27,7 @@ use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
-    formats::langs::LangType,
+    formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
 use safe_save::FileId;
@@ -70,6 +70,8 @@ struct Read {
     own: bool,
     /// The file the path named at this read: the remembered place the document claims.
     place: Option<FileId>,
+    /// LANG-HEAD-1 on the raw first block, before decoding (`Buffer.cpp:2239`, `:2275-2279`).
+    sniffed: LangType,
 }
 
 /// What Tessera last wrote for a document: the path, the bytes, the format, exceptions placed,
@@ -585,6 +587,7 @@ impl Documents {
         options: LoadOptions,
         kept: Option<Format>,
     ) -> Vec<u8> {
+        let sniffed = lang_from_text_beginning(&bytes[..bytes.len().min(DETECT_BLOCK_BYTES)]);
         let loaded = doc::load(bytes, &options);
         let (text, format, read_only, own) = match loaded {
             Ok(loaded)
@@ -626,6 +629,7 @@ impl Documents {
             read_only,
             own,
             place,
+            sniffed,
         });
         drop(state);
         [BOM, text.as_bytes()].concat()
@@ -855,7 +859,7 @@ impl Documents {
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
-        let language = previous.map_or(LangType::Text, |document| document.language);
+        let language = previous.map_or(read.sniffed, |document| document.language);
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -2361,13 +2365,33 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"\xC3\xA9\n");
     }
 
+    /// LANG-HEAD-1: a new document's language is sniffed from the file's raw first block, before
+    /// decoding (`Buffer.cpp:2239`, `:2275-2279`): a UTF-16 file's `<?xml` matches no prefix.
+    #[gpui::test]
+    async fn open_sniffs_the_raw_first_block(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let documents = registry(cx);
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("<?xml?>\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        for (bytes, lang) in [
+            (b"<?xml?>\n".to_vec(), LangType::Xml),
+            (utf16, LangType::Text),
+        ] {
+            let (_folder, path) = copy("data.txt", &bytes);
+            let buffer = open(&project, &path, cx).await;
+            assert_eq!(documents.language(buffer.entity_id()), Some(lang));
+        }
+    }
+
     /// A reload keeps the document's language (`Buffer.cpp:1088-1141`: `reloadBuffer` hands
     /// the buffer's language to `loadFileData`, `:1097`, and never sets it). A new document is
     /// Normal Text, and a buffer that is no document has none.
     #[gpui::test]
     async fn reload_keeps_language(cx: &mut TestAppContext) {
         let (_, _window, project) = window(cx).await;
-        let (_folder, path) = copy("page.txt", b"<?php echo 1;\n");
+        let (_folder, path) = copy("page.txt", b"first words\n");
         let buffer = open(&project, &path, cx).await;
         let documents = registry(cx);
         let id = buffer.entity_id();
