@@ -220,6 +220,31 @@ conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
   exist (`crates/tessera/src/main.rs`). Tests `command_line_help_lists_only_files`,
   `debug_info_and_arguments_show_their_text`.
 
+## Show Symbol (VIEW-SYM-1)
+
+- **Show End of Line** (`NppCommands.cpp:2587-2603`) flips its check and every view's
+  `SCI_SETVIEWEOL` (`ScintillaEditView.h:428-430`). Scintilla then draws the bytes each line really
+  ends with, CR and LF as their control-character names (`scintilla/src/PositionCache.cxx:713`),
+  so a mixed document shows CR LF, LF and CR on its own lines. Tessera takes each break's ending
+  from M1's registry (`Format::eol` and its exceptions, `npp_core::symbols::eol_marks`), never
+  from Zed's one line ending per buffer, and draws it as an inlay after the line's text, which the
+  caret steps over (`command_seams::eol_inlays_do_not_take_the_caret`). Every full editor of a
+  document keeps its own marks and redraws them on every edit, reload, encoding change or EOL
+  conversion of its buffer. Tests `mixed_endings_show_their_own_mark`,
+  `npp_core::symbols::tests`.
+- **Show All Characters** (`NppCommands.cpp:2666-2685`) sets every symbol to the opposite of its
+  own check; Show Space and Tab and Show End of Line each recompute that check (2579-2582,
+  2598-2601). All three items carry their check marks. Test
+  `all_characters_sets_both_and_follows_them`.
+- Off at launch, as Notepad++'s defaults; the choice lasts the session until M7 keeps it in
+  `config.xml`.
+- Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
+  label is Zed's small rounded inlay with a gap before it, in the theme's muted colour, not the
+  "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Notepad++'s All Characters also
+  sets Show Non-Printing Characters and Show Control Characters & Unicode EOL; Tessera draws
+  neither (their rows stay missing), so its All Characters is Space and Tab with End of Line.
+  Every redraw reads the whole document, which a very large file will feel while marks are shown.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.

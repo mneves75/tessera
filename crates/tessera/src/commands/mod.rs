@@ -13,6 +13,7 @@ mod macros;
 #[allow(dead_code)]
 mod run;
 mod search;
+mod symbols;
 mod tools;
 mod view;
 mod window;
@@ -57,6 +58,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (help::COMMANDS, help::run),
     (macros::COMMANDS, macros::run),
     (search::COMMANDS, search::run),
+    (symbols::COMMANDS, symbols::run),
     (tools::COMMANDS, tools::run),
     (view::COMMANDS, view::run),
     (window::COMMANDS, window::run),
@@ -64,11 +66,18 @@ const MODULES: &[(&[&str], Run)] = &[
 
 pub(crate) use edit::begin_select_mode;
 pub(crate) use macros::{after_command, before_command};
+pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use view::always_on_top;
 
 pub(crate) fn init(cx: &mut gpui::App) {
     view::init(cx);
+    symbols::init(cx);
     macros::init(cx);
+}
+
+/// Whether View › Show Symbol › Show Space and Tab is on.
+pub(crate) fn space_and_tab_shown(cx: &gpui::App) -> bool {
+    view::space_and_tab_shown(cx)
 }
 
 /// Whether a macro is being recorded (Start and Stop grey each other out).

@@ -68,6 +68,8 @@ pub struct MenuState {
     pub recording: bool,
     /// The current macro has steps.
     pub has_macro: bool,
+    /// View › Show Symbol's checks: Show Space and Tab, Show End of Line, Show All Characters.
+    pub symbols: [bool; 3],
 }
 
 impl MenuState {
@@ -104,6 +106,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         always_on_top: false,
         recording: false,
         has_macro: false,
+        symbols: [false; 3],
     }
 }
 
@@ -135,6 +138,11 @@ pub fn refresh(cx: &mut App) {
                     .is_some_and(|window| crate::commands::always_on_top(window.window_id(), cx));
                 state.recording = crate::commands::recording(cx);
                 state.has_macro = crate::commands::has_macro(cx);
+                state.symbols = [
+                    crate::commands::space_and_tab_shown(cx),
+                    crate::commands::end_of_line_shown(cx),
+                    crate::commands::all_characters_shown(cx),
+                ];
                 state
             })
             .unwrap_or_default();
@@ -422,6 +430,9 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                     "IDM_EDIT_BEGINENDSELECT" => (started(false), started(true)),
                     "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => (started(true), started(false)),
                     "IDM_VIEW_ALWAYSONTOP" => (state.always_on_top, false),
+                    "IDM_VIEW_TAB_SPACE" => (state.symbols[0], false),
+                    "IDM_VIEW_EOL" => (state.symbols[1], false),
+                    "IDM_VIEW_ALL_CHARACTERS" => (state.symbols[2], false),
                     _ => (false, false),
                 };
                 items.push(MenuItem::Action {
@@ -843,14 +854,6 @@ mod tests {
             (
                 "IDM_FILE_PRINT",
                 "M5 ticket 13: not attempted: printing styled text through NSPrintOperation",
-            ),
-            (
-                "IDM_VIEW_EOL",
-                "M5 ticket 14: each break's own ending needs M1's document registry",
-            ),
-            (
-                "IDM_VIEW_ALL_CHARACTERS",
-                "M5 ticket 14: shows EOL marks, which wait on M1's document registry",
             ),
             // ENC-SYS-1: every document is UTF-8, so there is no ANSI code page to encode in.
             ("IDM_FORMAT_ANSI", "ENC-SYS-1"),

@@ -109,6 +109,8 @@ All 61 M5 rows of `docs/specs/command-wave/map.md` are performed or carry a reco
     `mixed_endings_show_their_own_mark`.
     Waits (2026-11-16): each break's own ending lives in M1's registry (`documents.rs` on
     `feat/m1-encodings`); Zed keeps one line ending per buffer.
+    Results (2026-11-17, after the M1 merge): done in `commands/symbols.rs` (VIEW-SYM-1), with
+    `all_characters_sets_both_and_follows_them` and check marks on all three Show Symbol items.
 15. **Exit:** coverage regenerated, flows listed pass or fail, adversarial review of 7 and 9.
 
 Row sum: 4+1+5+4+1+12+9+10+2 = 48, plus 13 reasons.

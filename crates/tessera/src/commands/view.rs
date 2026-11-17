@@ -70,7 +70,10 @@ fn perform(
                 window.toggle_fullscreen()
             }
         }
-        "IDM_VIEW_TAB_SPACE" => toggle_space_and_tab(cx),
+        "IDM_VIEW_TAB_SPACE" => {
+            show_space_and_tab(!space_and_tab_shown(cx), cx);
+            crate::menus::refresh(cx);
+        }
         "IDM_VIEW_GOTO_START" => move_active_tab(false, workspace, window, cx),
         "IDM_VIEW_GOTO_END" => move_active_tab(true, workspace, window, cx),
         _ => {
@@ -85,21 +88,25 @@ fn perform(
     }
 }
 
+/// Whether View › Show Symbol › Show Space and Tab is on.
+pub(super) fn space_and_tab_shown(cx: &App) -> bool {
+    AllLanguageSettings::get_global(cx)
+        .defaults
+        .show_whitespaces
+        == ShowWhitespaceSetting::All
+}
+
 /// NppCommands.cpp:2568: shows spaces and tabs in every view, or stops showing them. Zed's
 /// `show_whitespaces` is set in the user layer, which Tessera does not read from a file, so the
 /// choice lasts the session (M7 persists it in `config.xml`). Off hides whitespace entirely, as
 /// `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
-fn toggle_space_and_tab(cx: &mut gpui::App) {
-    let shown = AllLanguageSettings::get_global(cx)
-        .defaults
-        .show_whitespaces
-        == ShowWhitespaceSetting::All;
+pub(super) fn show_space_and_tab(shown: bool, cx: &mut App) {
     cx.update_global::<SettingsStore, _>(|store, cx| {
         let mut user = store.raw_user_settings().cloned().unwrap_or_default();
         user.content.project.all_languages.defaults.show_whitespaces = Some(if shown {
-            ShowWhitespaceSetting::None
-        } else {
             ShowWhitespaceSetting::All
+        } else {
+            ShowWhitespaceSetting::None
         });
         match serde_json::to_string(&user) {
             Ok(json) => {

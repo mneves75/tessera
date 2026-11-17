@@ -814,7 +814,7 @@ mod tests {
     }
 
     /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.
-    async fn one_document(
+    pub(crate) async fn one_document(
         name: &str,
         bytes: &[u8],
         cx: &mut gpui::TestAppContext,
