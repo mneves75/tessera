@@ -2536,6 +2536,10 @@ impl StatusItemView for DocumentStatus {
 mod interleave_tests;
 
 #[cfg(test)]
+#[path = "one_rule_checker.rs"]
+mod one_rule_checker;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

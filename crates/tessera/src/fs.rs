@@ -255,6 +255,15 @@ impl TesseraFs {
         self.door.documents.clone()
     }
 
+    /// A frozen ticket's write through the door, as the writer Zed calls runs it: the one-rule
+    /// checker drives the door without a worktree.
+    #[cfg(test)]
+    pub(crate) fn write_ticket(&self, ticket: &Ticket) -> std::result::Result<(), String> {
+        self.door
+            .write(ticket.path(), &ticket.bytes, Some(ticket))
+            .map_err(|refused| refused.to_string())
+    }
+
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018).
     pub fn install(&self, cx: &mut App) {
         let door = self.door.clone();
