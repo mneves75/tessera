@@ -404,3 +404,33 @@ and `sql.xml`.
     name with no function loads nothing; a longer name that starts with it is then a call with
     nothing to show (`:387-391`). A language change clears it (`setLanguageXML`, `:76-88`)
     (`api::update_call_tip`, `calltip_update_keeps_the_loaded_function`).
+- **In the app** (`tessera::autocomplete`; `api_xml_completes_function`,
+  `function_parameters_hint_and_overloads`, `typing_shows_tips_and_lists`,
+  `every_shipped_file_is_a_languages`):
+  - The file is `getApiFileName`'s (`AutoCompletion.cpp:1236-1260`): a UDL's own name,
+    JavaScript's embedded `javascript`, else the language's name, in any case. The 34 shipped
+    files are built in. CoffeeScript asks for `coffeescript.xml` (`ScintillaEditView.cpp:162`),
+    which the installer never ships (it ships `coffee.xml`, `autoCompletion.nsh:128`), so
+    CoffeeScript has no list or tip, as in Notepad++. There is no user `autoCompletion` folder
+    yet, so a UDL has none either.
+  - Function Completion (`IDM_EDIT_AUTOCOMPLETE`, `NppCommands.cpp:3874-3876`) opens the keyword
+    list in Zed's completion menu. Word Completion stays Zed's action; Zed's own word list while
+    typing is off (`completions.words`), so the list typed into is Notepad++'s.
+  - Typing follows Notepad++'s defaults (`Parameters.h:822-828`): a word character opens the
+    keyword and word list from the first character, and `(` or `,` shows and moves the call tip
+    (`AutoCompletion::update`, `:1047-1084`). A character the tip takes opens no list
+    (`:1056-1062`), and a list that opens closes the tip (`ScintillaBase.cxx:268-269`).
+  - The call tip is a block under the row where it opened (`_startPos`), its current parameter
+    in blue, `\x01`/`\x02` drawn as ▲/▼. Function Parameters Hint shows it whatever was typed;
+    Previous and Next cycle the overloads only while it shows (`NppCommands.cpp:3886-3896`,
+    `FunctionCallTip.cpp:108-125`). Closing it puts the overload back to the first (`:127-135`).
+  - It closes on Escape and on any key bound to an action other than the sideways arrows and
+    Backspace (`ScintillaBase.cxx:186-201`), on a caret that leaves its row or goes before where
+    it opened, and when the caret is no longer in a call.
+  - Tessera deviations. Zed's menu selects its first row and cannot select another, so the
+    keyword list starts at the first keyword the word starts, which Scintilla selects
+    (`AutoComplete.cxx:189-245`); with none, there is no list (`autoHide`). The rows above it
+    are not listed. Zed's fuzzy filter is off (it would re-sort by score): each character typed
+    builds the list again, from the typing defaults, also after Function Completion. The list
+    has no function and keyword icons. Clicking the tip's arrows does not cycle it
+    (`SCN_CALLTIPCLICK`); the commands do.

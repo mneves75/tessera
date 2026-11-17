@@ -369,6 +369,25 @@ pub struct WordSettings {
     pub normal_text: bool,
 }
 
+/// `SCI_WORDSTARTPOSITION` with only word characters (`Document::ExtendWordSelect`,
+/// `Document.cxx:2115-2142`): where the word before byte `caret` of `text` starts, the start of
+/// the range a completion replaces. `caret` itself when no word character is before it.
+pub fn word_start(text: &str, caret: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut start = caret.min(bytes.len());
+    while let Some((c, width)) = charclass::char_before(bytes, start)
+        && charclass::class(c) == CharClass::Word
+    {
+        start -= width;
+    }
+    start
+}
+
+/// A character of the word before the caret, in Scintilla's Unicode classes.
+pub fn is_word_char(c: char) -> bool {
+    charclass::class(u32::from(c)) == CharClass::Word
+}
+
 /// `showAutoComplete(source)` for the caret at byte `caret` of `text`: the list Scintilla
 /// shows, empty where Notepad++ shows none. With no `api`, `ignoreCase` is taken as its
 /// initial `true`; Notepad++ keeps the previous language's value.
@@ -381,14 +400,7 @@ pub fn completions(
 ) -> Vec<Completion> {
     let bytes = text.as_bytes();
     let caret = caret.min(bytes.len());
-    // SCI_WORDSTARTPOSITION and SCI_WORDENDPOSITION with only word characters
-    // (Document::ExtendWordSelect, Document.cxx:2115-2142).
-    let mut start = caret;
-    while let Some((c, width)) = charclass::char_before(bytes, start)
-        && charclass::class(c) == CharClass::Word
-    {
-        start -= width;
-    }
+    let start = word_start(text, caret);
     if caret == start {
         return Vec::new();
     }

@@ -227,6 +227,12 @@ fn doc_lang(documents: &Documents, id: EntityId) -> Option<DocLang> {
     Some((documents.language(id)?, documents.user_name(id)?))
 }
 
+/// The document language of `buffer` and, for `LangType::User`, its UDL name; `None` for a
+/// buffer that is no document.
+pub(crate) fn document_language(buffer: EntityId, cx: &App) -> Option<(LangType, String)> {
+    doc_lang(&cx.global::<Highlighter>().documents, buffer)
+}
+
 /// A buffer's mirror: the language and styles it was set up with, and the text it last took.
 struct Mirror {
     lang: DocLang,

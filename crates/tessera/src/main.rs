@@ -1,6 +1,7 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
 mod ai_panel;
+mod autocomplete;
 mod commands;
 mod configurator;
 mod documents;
@@ -37,7 +38,9 @@ use workspace::{
 /// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
 /// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
 /// because Tessera does not restore Zed's sessions. The status bar's line ending and encoding are
-/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. The path panels are Tessera's
+/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. Zed's buffer-word list is
+/// off while typing: the list is Notepad++'s (`autocomplete`, EDIT-AC-1); Word Completion still
+/// opens Zed's on request. The path panels are Tessera's
 /// (`documents::register`), so Save As can claim its path for the document it saves.
 const TESSERA_SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
@@ -46,6 +49,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "enable_language_server": false,
   "show_edit_predictions": false,
   "edit_predictions": { "provider": "none" },
+  "completions": { "words": "disabled" },
   "git": { "disable_git": true },
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
@@ -139,6 +143,7 @@ fn main() -> anyhow::Result<()> {
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
+        autocomplete::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
@@ -672,6 +677,7 @@ mod tests {
                 crate::themes::init(&settings, cx),
                 cx,
             );
+            crate::autocomplete::init(cx);
             tessera_fs.install(cx);
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
             let app_state = Arc::new(AppState {

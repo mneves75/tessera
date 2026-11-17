@@ -1,0 +1,236 @@
+//! EDIT-AC-1 in the app: the shipped files, the four Auto-Completion commands, and typing.
+
+use editor::{Editor, MultiBufferOffset};
+use gpui::{Entity, KeyBinding, TestAppContext, VisualTestContext, WindowHandle};
+use workspace::{MultiWorkspace, Workspace};
+
+use super::*;
+use crate::highlight::tests::{command, file, menu, window_with};
+
+/// A window on a new file `name` holding `text`, the caret at its end, the editor focused.
+async fn editing(
+    name: &str,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    WindowHandle<MultiWorkspace>,
+    Entity<Workspace>,
+    Entity<Editor>,
+) {
+    let (folder, path) = file(name, text);
+    let (window, workspace, editor) = window_with(path, cx).await;
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let end = MultiBufferOffset(text.len());
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([end..end])
+                });
+                window.focus(&editor.focus_handle(cx), cx);
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    (folder, window, workspace, editor)
+}
+
+/// The words of the completion menu, in its order; empty when it is closed.
+fn listed(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<String> {
+    editor.read_with(cx, |editor, _| words(editor))
+}
+
+fn words(editor: &Editor) -> Vec<String> {
+    editor
+        .current_completions()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|completion| completion.new_text)
+        .collect()
+}
+
+/// The call tip shown in `editor`: its text as drawn and its current overload.
+fn tip(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Option<(String, usize)> {
+    cx.update(|cx| {
+        let state = state(editor.entity_id(), cx);
+        let state = state.borrow();
+        state.shown.as_ref()?;
+        let mut loaded = state.loaded.clone()?;
+        let shown = loaded.show()?;
+        Some((display_text(&shown).0, loaded.overload))
+    })
+}
+
+/// Every shipped `autoCompletion` file parses and is some language's, as `getApiFileName` names
+/// it; JavaScript reads `javascript.xml` (`AutoCompletion.cpp:1256-1257`) and Normal Text none.
+/// `coffee.xml` is no language's: CoffeeScript asks for `coffeescript.xml`
+/// (`ScintillaEditView.cpp:162`), which the installer never ships (`autoCompletion.nsh:128`).
+#[gpui::test]
+fn every_shipped_file_is_a_languages(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut unused = Vec::new();
+        for (stem, bytes) in FILES {
+            assert!(api::parse(bytes).is_some(), "{stem}.xml parses");
+            let lang = LangType::ALL.iter().copied().find(|&lang| {
+                lang != LangType::User && api_name(lang, "").eq_ignore_ascii_case(stem)
+            });
+            match lang {
+                Some(lang) => assert!(api_for(lang, "", cx).is_some(), "{stem}.xml"),
+                None => unused.push(stem),
+            }
+        }
+        assert_eq!(unused, ["coffee"]);
+        assert!(api_for(LangType::Coffeescript, "", cx).is_none());
+        assert!(api_for(LangType::Javascript, "", cx).is_some());
+        assert!(api_for(LangType::Text, "", cx).is_none());
+        assert!(api_for(LangType::User, "no such UDL", cx).is_none());
+    });
+}
+
+/// IDM_EDIT_AUTOCOMPLETE (`showApiComplete`): the keywords of c.xml in Notepad++'s order from
+/// the first one the word starts, which is selected; choosing it replaces the word before the
+/// caret. A file with no `autoCompletion` file gets no list.
+#[gpui::test]
+async fn api_xml_completes_function(cx: &mut TestAppContext) {
+    let (_folder, window, workspace, editor) = editing("x.c", "int x = fop", cx).await;
+    menu(command("IDM_EDIT_AUTOCOMPLETE"), window, &workspace, cx);
+    let words = listed(&editor, cx);
+    let api = cx.update(|cx| api_for(LangType::C, "", cx)).expect("c.xml");
+    let settings = WordSettings {
+        ignore_numbers: true,
+        normal_text: false,
+    };
+    let all: Vec<String> = api::completions(Some(&api), "fop", 3, Source::Api, settings)
+        .into_iter()
+        .map(|c| c.word)
+        .filter(|w| !w.is_empty())
+        .collect();
+    let from = all.iter().position(|w| w == "fopen").expect("listed");
+    assert_eq!(words, all[from..], "from fopen on, in Notepad++'s order");
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let action = editor::actions::ConfirmCompletion { item_ix: None };
+                editor.confirm_completion(&action, window, cx)
+            })
+        })
+        .expect("window")
+        .expect("a completion")
+        .await
+        .expect("confirmed");
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.text(cx)),
+        "int x = fopen"
+    );
+
+    let (_folder, window, workspace, editor) = editing("x.txt", "hello he", cx).await;
+    menu(command("IDM_EDIT_AUTOCOMPLETE"), window, &workspace, cx);
+    assert!(listed(&editor, cx).is_empty(), "no list without a file");
+    // Word Completion is still Zed's action, and still opens.
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.show_word_completions(&editor::actions::ShowWordCompletions, window, cx)
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    assert_eq!(listed(&editor, cx), ["hello"]);
+}
+
+/// IDM_EDIT_FUNCCALLTIP and its Previous and Next: the tip of the call at the caret, its
+/// overloads cycled while it shows; with no tip, Next does nothing.
+#[gpui::test]
+async fn function_parameters_hint_and_overloads(cx: &mut TestAppContext) {
+    let (_folder, window, workspace, editor) = editing("x.sql", "select convert(x, ", cx).await;
+    menu(command("IDM_EDIT_FUNCCALLTIP_NEXT"), window, &workspace, cx);
+    assert_eq!(tip(&editor, cx), None, "no tip to move on");
+    menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+    let descr = "converts a character string from one character set to another";
+    assert_eq!(
+        tip(&editor, cx),
+        Some((
+            format!("\u{25b2}1 of 2\u{25bc}CHAR convert (CHAR str, CHAR dest_char_set)\n{descr}"),
+            0
+        ))
+    );
+    let overload = |cx: &mut TestAppContext| tip(&editor, cx).map(|(_, overload)| overload);
+    menu(command("IDM_EDIT_FUNCCALLTIP_NEXT"), window, &workspace, cx);
+    assert_eq!(overload(cx), Some(1));
+    menu(command("IDM_EDIT_FUNCCALLTIP_NEXT"), window, &workspace, cx);
+    assert_eq!(overload(cx), Some(0));
+    menu(
+        command("IDM_EDIT_FUNCCALLTIP_PREVIOUS"),
+        window,
+        &workspace,
+        cx,
+    );
+    assert_eq!(overload(cx), Some(1));
+
+    // A Plain Text file has no file, so no tip.
+    let (_folder, window, workspace, editor) = editing("x.txt", "convert(x, ", cx).await;
+    menu(command("IDM_EDIT_FUNCCALLTIP"), window, &workspace, cx);
+    assert_eq!(tip(&editor, cx), None);
+}
+
+/// Typing, with Notepad++'s defaults (`AutoCompletion::update`, `:1047-1084`): a word character
+/// opens the keyword and word list; `(` and `,` show and move the tip, which then takes the
+/// characters typed; keys other than the sideways arrows and Backspace close it
+/// (`ScintillaBase.cxx:186-201`).
+#[gpui::test]
+async fn typing_shows_tips_and_lists(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "int fopen_count;\n", cx).await;
+    cx.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("escape", editor::actions::Cancel, Some("Editor")),
+            KeyBinding::new("left", editor::actions::MoveLeft, Some("Editor")),
+            KeyBinding::new("up", zed_actions::editor::MoveUp, Some("Editor")),
+        ])
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input("fop");
+    cx.run_until_parked();
+    let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert!(
+        listed.contains(&"fopen".to_owned()),
+        "a keyword: {listed:?}"
+    );
+    assert!(
+        listed.contains(&"fopen_count".to_owned()),
+        "a document word: {listed:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("en(");
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let state = state(editor.entity_id(), cx);
+            let state = state.borrow();
+            state.shown.as_ref()?;
+            state
+                .loaded
+                .as_ref()
+                .map(|tip| (tip.name.clone(), tip.param))
+        })
+    };
+    assert_eq!(shown(cx), Some(("fopen".to_owned(), 0)));
+    cx.simulate_input("a, b");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), Some(("fopen".to_owned(), 1)));
+    let menu_open =
+        |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| !words(editor).is_empty());
+    assert!(!menu_open(cx), "the tip took the characters");
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert!(shown(cx).is_some(), "the tip survives a move sideways");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), None, "Escape closes it");
+    cx.simulate_input(",");
+    cx.run_until_parked();
+    assert!(shown(cx).is_some());
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), None, "a move up closes it");
+}
