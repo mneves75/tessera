@@ -27,15 +27,17 @@ use gpui::{App, Entity, Task};
 use language::{Buffer, DiskState};
 use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
-use safe_save::{FileBinding, FileId, SaveError};
+use safe_save::{FileBinding, SaveError};
 use text::LineEnding;
 use util::rel_path::RelPath;
 
 use crate::documents::{Documents, Refusal, Ticket};
 
-/// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
-/// made from it. The map lives in the registry, so a reload's binding takes effect when its buffer
-/// adopts the text ([`Documents::reload`]). Synchronous: `TesseraFs` runs it on a blocking thread.
+/// What Tessera last read or wrote (hardening K1), and the save decision made from it. A
+/// document's save is checked against the binding of the bytes that document shows
+/// ([`Documents::save_binding`]), so one file open in two windows binds each window to its own
+/// read; any other write against what its path named at Tessera's last read or write of it.
+/// Synchronous: `TesseraFs` runs it on a blocking thread.
 #[derive(Clone, Default)]
 pub(crate) struct Bindings(Arc<Documents>);
 
@@ -43,11 +45,10 @@ impl Bindings {
     /// Reads `path` and binds it to the very file read, which the bytes come back with. A path
     /// Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives,
     /// whose kind Zed's callers check.
-    fn read(&self, path: &Path) -> Result<(Vec<u8>, Option<FileId>)> {
+    fn read(&self, path: &Path) -> Result<(Vec<u8>, FileBinding)> {
         let (bytes, binding) = Self::read_unbound(path)?;
-        let read = FileId::bound(path, &binding);
-        self.0.bind(path, binding);
-        Ok((bytes, read))
+        self.0.bind(path, binding.clone());
+        Ok((bytes, binding))
     }
 
     /// Reads `path` and returns the binding of the file read without installing it.
@@ -61,14 +62,21 @@ impl Bindings {
     /// Writes `bytes` to `path` through the bound writer and binds the file written, which it
     /// returns.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<FileBinding, SaveError> {
-        let binding = self.binding_for(path)?;
+        let binding = Self::binding_for(path, self.0.binding(path))?;
         let written = safe_save::write_atomically(path, bytes, &binding)?;
         self.0.bind(path, written.clone());
         Ok(written)
     }
 
-    fn binding_for(&self, path: &Path) -> Result<FileBinding, SaveError> {
-        let known = self.0.binding(path);
+    /// A document's save, checked against the binding of the bytes its document shows; the
+    /// binding written is the document's from now on ([`Documents::landed`]).
+    fn write_document(&self, ticket: &Ticket) -> Result<FileBinding, SaveError> {
+        let path = ticket.path();
+        let binding = Self::binding_for(path, self.0.save_binding(ticket)?)?;
+        safe_save::write_atomically(path, &ticket.bytes, &binding)
+    }
+
+    fn binding_for(path: &Path, known: Option<FileBinding>) -> Result<FileBinding, SaveError> {
         let Some(known) = known else {
             // A path Tessera never read (Save As, a new file): bound to what is there now.
             return FileBinding::destination(path);
@@ -173,11 +181,15 @@ impl Door {
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        let written = self.bindings.write(path, bytes).map_err(Refused::Writer)?;
+        let written = match ticket {
+            Some(ticket) => self.bindings.write_document(ticket),
+            None => self.bindings.write(path, bytes),
+        }
+        .map_err(Refused::Writer)?;
         #[cfg(test)]
         gate::pass(path, gate::Call::Landing);
         if let Some(ticket) = ticket {
-            self.documents.landed(ticket, FileId::bound(path, &written));
+            self.documents.landed(ticket, written);
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
@@ -256,14 +268,10 @@ impl TesseraFs {
             // adopts it or the reload ends (ADR 0018, limit 4).
             let _ownership = door_lock.lock();
             let read = match door {
-                ReadDoor::Open => bindings
-                    .read(&target)
-                    .map(|(bytes, read)| (bytes, read, None)),
-                ReadDoor::Load => Bindings::read_unbound(&target).map(|(bytes, binding)| {
-                    (bytes, FileId::bound(&target, &binding), Some(binding))
-                }),
+                ReadDoor::Open => bindings.read(&target),
+                ReadDoor::Load => Bindings::read_unbound(&target),
             };
-            let (bytes, read, binding) = match read {
+            let (bytes, binding) = match read {
                 Ok(read) => read,
                 Err(error) => {
                     if let ReadDoor::Load = door {
@@ -274,13 +282,13 @@ impl TesseraFs {
             };
             #[cfg(test)]
             gate::pass(&target, gate::Call::Decode);
-            let decoded = match binding {
-                None => documents.open(&target, &bytes, read),
-                // A reload's binding waits for its buffer to adopt the text (ADR 0016): one Zed
-                // abandons leaves the buffer on the file it read before. A path no document
-                // claims (an image) is bound now.
-                Some(binding) => {
-                    let (decoded, unclaimed) = documents.reload(&target, bytes, read, binding);
+            // The read's binding waits with it for the buffer that adopts the text: an open's
+            // becomes its new document's, and a reload Zed abandons (ADR 0016) leaves the buffer
+            // on the file it read before. A path no document claims (an image) is bound now.
+            let decoded = match door {
+                ReadDoor::Open => documents.open(&target, &bytes, binding),
+                ReadDoor::Load => {
+                    let (decoded, unclaimed) = documents.reload(&target, bytes, binding);
                     if let Some(binding) = unclaimed {
                         documents.bind(&target, binding);
                     }

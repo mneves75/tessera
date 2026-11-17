@@ -160,11 +160,16 @@ Limits:
    `a_reload_claims_the_file_it_read`, `abandoned_reload_keeps_the_old_binding`,
    `adopted_reload_rebinds_so_the_next_save_lands`,
    `one_file_in_two_windows_reloads_into_both`.
-5. Open: K1 bindings are kept per path, not per document. With one path open in
-   two documents (two windows, or the two loads of limit 3), each save is checked
-   against the file read or written last at that path, whichever document it was
-   for. In limit 3's scenario A's save is checked against J, B's file, and is not
-   refused. A binding per document would close it.
+5. Closed in M2 (Codex review of 0d335d2, finding 1): K1 bindings were kept per
+   path, so with one path open in two documents a save was checked against the file
+   read or written last at that path, whichever document it was for: after A
+   abandoned a reload and B adopted J, A's save overwrote J. Each document now keeps
+   the binding of the bytes it shows (`Documents::save_binding`): its open's read, its
+   adopted reload's, its own last write, or the binding a Save As write left with the
+   file Zed gives it. A document whose path has no binding is refused. Writes that
+   are no document's save keep the per-path binding. Tests:
+   `a_twin_adopting_a_reload_leaves_the_other_bound`,
+   `one_file_in_two_windows_saves_from_each`.
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same

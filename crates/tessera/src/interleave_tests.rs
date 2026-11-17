@@ -1914,7 +1914,9 @@ async fn create_file_never_empties_a_file_made_meanwhile(cx: &mut TestAppContext
 }
 
 /// One file open in two windows is two documents. Each one's own save is its own file's save,
-/// so neither is refused because the other holds the file too.
+/// so neither is refused because the other holds the file too. Each is bound to the file it shows
+/// (Codex review of 0d335d2, finding 1), so B saves once it has reloaded A's save, as Zed reloads
+/// a clean buffer whose file changed.
 #[gpui::test]
 async fn one_file_in_two_windows_saves_from_each(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
@@ -1931,6 +1933,13 @@ async fn one_file_in_two_windows_saves_from_each(cx: &mut TestAppContext) {
         .expect("A saves");
     assert_eq!(std::fs::read(&p).expect("read"), b"A twin\n");
     settle_answering(cx);
+    project_of(&two, cx)
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([b.clone()]), true, cx)
+        })
+        .await
+        .expect("B reloads A's save");
+    run_until(cx, |cx| b.read_with(cx, |b, _| b.text()) == "A twin\n");
     b.update(cx, |buffer, cx| buffer.edit([(0..0, "B ")], None, cx));
     project_of(&two, cx)
         .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
@@ -2712,7 +2721,8 @@ async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
 
     // The writer goes first, while the read still decodes: only the door's lock, which the read
     // holds from its read to its claim, keeps the write from landing on J before the claim
-    // (Codex review of 0d335d2, P3). The main thread does not run, so A adopts nothing yet.
+    // (Codex review of 0d335d2, finding 4). The main thread does not run, so A adopts nothing
+    // yet.
     let before = documents.1.handled();
     writing.open();
     std::thread::sleep(Duration::from_millis(200));
@@ -2821,4 +2831,54 @@ async fn one_file_in_two_windows_reloads_into_both(cx: &mut TestAppContext) {
         let format = documents.format(buffer.entity_id()).expect("a document");
         assert_eq!(encoding_name(&format), "UTF-16 LE BOM");
     }
+}
+
+/// Codex review of 0d335d2, finding 1: one file in two windows. A abandons its reload and keeps
+/// showing I; B adopts the replacement J. Each document is bound to the file it shows, so A's
+/// save is refused instead of overwriting J.
+#[gpui::test]
+async fn a_twin_adopting_a_reload_leaves_the_other_bound(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let (one, two) = two_windows(vec![p.clone()], vec![p.clone()], cx).await;
+    let (a, b) = (buffer_in(&one, &p, cx), buffer_in(&two, &p, cx));
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    replace(&p, b"theirs\n");
+    let reload = project_of(&one, cx).update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "typed")], None, cx);
+    });
+    decode.open();
+    reload.await.ok();
+    cx.run_until_parked();
+    assert_eq!(
+        a.read_with(cx, |a, _| a.text()),
+        "one\ntyped",
+        "A abandoned"
+    );
+
+    project_of(&two, cx)
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([b.clone()]), true, cx)
+        })
+        .await
+        .expect("B reloads");
+    run_until(cx, |cx| b.read_with(cx, |b, _| b.text()) == "theirs\n");
+
+    project_of(&one, cx)
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("K1 refuses: A still shows I, not J");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n", "J is kept");
 }

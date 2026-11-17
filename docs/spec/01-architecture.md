@@ -61,7 +61,8 @@ Window (Zed MultiWorkspace)
   as conflicted; Notepad++'s rules (VIEW-EXT-1) are M2's. A reload binds the buffer to the file it
   read again (Zed reloads through `Fs::load_bytes`, which goes through `safe_save::read_bound`), but
   only once the buffer adopts that text: a reload Zed abandons for typing (ADR 0016) keeps the old
-  binding. Until then the reload claims the file it read (ADR 0018).
+  binding. Until then the reload claims the file it read (ADR 0018). Each document keeps its own
+  binding, so one file open in two windows binds each window to the bytes it shows.
   A conflicted buffer's *Overwrite* is refused by K1, since the file on disk is not the one that was
   read; the edits stay in the buffer for *Save As* or *Discard Edits*.
 - Quit and window close ask about each unsaved document (Zed's `prepare_windows_to_quit`);
