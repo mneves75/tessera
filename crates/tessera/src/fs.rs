@@ -62,24 +62,39 @@ impl Bindings {
     /// Writes `bytes` to `path` through the bound writer and binds the file written, which it
     /// returns.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<FileBinding, SaveError> {
-        let binding = Self::binding_for(path, self.0.binding(path))?;
+        let binding = Self::binding_for(path, self.0.binding(path), true)?;
         let written = safe_save::write_atomically(path, bytes, &binding)?;
         self.0.bind(path, written.clone());
         Ok(written)
     }
 
     /// A document's save, checked against the file its bytes are based on (ADR 0018, the one
-    /// rule); the binding written is the document's from now on ([`Documents::landed`]).
-    fn write_document(&self, ticket: &Ticket) -> Result<FileBinding, SaveError> {
+    /// rule); the binding written is the document's from now on ([`Documents::landed`]). `made`
+    /// is the binding of a Save As into folders the door just made ([`Unmade::make`]).
+    fn write_document(
+        &self,
+        ticket: &Ticket,
+        made: Option<FileBinding>,
+    ) -> Result<FileBinding, SaveError> {
         let path = ticket.path();
-        let binding = Self::binding_for(path, Some(self.0.save_binding(ticket)?))?;
+        let known = match made {
+            Some(made) => made,
+            None => self.0.save_binding(ticket)?,
+        };
+        // Only a Save of the document's own file recreates it once deleted; a Save As whose
+        // destination was deleted after its panel is refused (Codex review of e49ba0b, P2).
+        let binding = Self::binding_for(path, Some(known), !ticket.save_as())?;
         // The write is decided; the one-rule checker plays another program here, before it lands.
         #[cfg(test)]
         gate::between();
         safe_save::write_atomically(path, &ticket.bytes, &binding)
     }
 
-    fn binding_for(path: &Path, known: Option<FileBinding>) -> Result<FileBinding, SaveError> {
+    fn binding_for(
+        path: &Path,
+        known: Option<FileBinding>,
+        recreate: bool,
+    ) -> Result<FileBinding, SaveError> {
         let Some(known) = known else {
             // A path Tessera never read (Save As, a new file): bound to what is there now.
             return FileBinding::destination(path);
@@ -93,7 +108,7 @@ impl Bindings {
                 Ok(FileBinding::Absent {
                     folder: Some(now), ..
                 }),
-            ) if *folder == now => Ok(known.after_deletion()),
+            ) if recreate && *folder == now => Ok(known.after_deletion()),
             _ => Ok(known),
         }
     }
@@ -179,20 +194,27 @@ impl Door {
             return Err(Refused::Document(refusal));
         }
         // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
-        // safe_save then writes the file itself in the folder as it finds it.
-        if let Some(folder) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(folder)
-        {
-            return Err(Refused::Writer(SaveError::WriteFailed {
-                path: path.to_path_buf(),
-                reason: format!("its folder could not be created: {error}"),
-            }));
-        }
+        // safe_save then writes the file itself in the folder as it finds it. A Save As whose
+        // folders were not made when its panel returned makes each one new, and writes only there.
+        let made = match ticket.and_then(Ticket::unmade) {
+            Some(unmade) => Some(unmade.make(path).map_err(Refused::Writer)?),
+            None => {
+                if let Some(folder) = path.parent()
+                    && let Err(error) = std::fs::create_dir_all(folder)
+                {
+                    return Err(Refused::Writer(SaveError::WriteFailed {
+                        path: path.to_path_buf(),
+                        reason: format!("its folder could not be created: {error}"),
+                    }));
+                }
+                None
+            }
+        };
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
         let written = match ticket {
-            Some(ticket) => self.bindings.write_document(ticket),
+            Some(ticket) => self.bindings.write_document(ticket, made),
             None => self.bindings.write(path, bytes),
         }
         .map_err(Refused::Writer)?;

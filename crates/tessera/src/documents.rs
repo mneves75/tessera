@@ -29,7 +29,7 @@ use npp_core::{
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::{FileBinding, FileId, SaveError};
+use safe_save::{FileBinding, FileId, NodeIdentity, SaveError};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -127,6 +127,89 @@ struct Queued {
     base: FileBinding,
 }
 
+/// What a Save As panel approved at the path it returned, taken in the panel's turn
+/// ([`Documents::approve`]).
+#[derive(Clone)]
+enum Approved {
+    /// The file there, or no file in the folder there.
+    Entry(FileBinding),
+    /// No folder there yet.
+    Unmade(Unmade),
+    /// The destination could not be looked up: the save is refused.
+    Refused(SaveError),
+}
+
+/// The nearest folder above a Save As destination that existed when its panel returned, by
+/// identity. Its write makes the missing folders itself, so a folder or a link someone else puts
+/// in their place is refused rather than followed (Codex review of e49ba0b, P2).
+#[derive(Clone, Debug)]
+pub(crate) struct Unmade {
+    ancestor: PathBuf,
+    folder: NodeIdentity,
+}
+
+impl Unmade {
+    /// The nearest existing folder above `path`, when `path`'s own folder does not exist.
+    fn of(path: &Path) -> Option<Unmade> {
+        let parent = path.parent()?;
+        let mut at = parent;
+        loop {
+            match std::fs::metadata(at) {
+                Ok(found) if found.is_dir() && at != parent => {
+                    return Some(Unmade {
+                        ancestor: at.to_path_buf(),
+                        folder: NodeIdentity::of_metadata(&found),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => at = at.parent()?,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether the folder above is still the one the panel saw.
+    fn holds(&self) -> bool {
+        std::fs::metadata(&self.ancestor)
+            .is_ok_and(|found| found.is_dir() && NodeIdentity::of_metadata(&found) == self.folder)
+    }
+
+    /// Makes every folder between the one above and `path`, each one new, and binds `path` to no
+    /// file in the last of them. Anything already at one of their names, a link included, refuses
+    /// the write: no folder Tessera did not make here is written into. Call it under the door's
+    /// lock.
+    pub(crate) fn make(&self, path: &Path) -> Result<FileBinding, SaveError> {
+        let changed = || SaveError::FileChangedOnDisk {
+            path: path.to_path_buf(),
+        };
+        let rest = path
+            .parent()
+            .and_then(|parent| parent.strip_prefix(&self.ancestor).ok())
+            .ok_or_else(changed)?;
+        if !self.holds() {
+            return Err(changed());
+        }
+        let mut at = self.ancestor.clone();
+        for name in rest.components() {
+            at.push(name);
+            std::fs::create_dir(&at).map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => changed(),
+                _ => SaveError::WriteFailed {
+                    path: path.to_path_buf(),
+                    reason: format!("its folder could not be created: {error}"),
+                },
+            })?;
+        }
+        let made = std::fs::symlink_metadata(&at)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .ok_or_else(changed)?;
+        Ok(FileBinding::Absent {
+            folder: Some(NodeIdentity::of_metadata(&made)),
+            previous: None,
+        })
+    }
+}
+
 /// A claim on a file: its name, and the file that name stood for when Tessera last read or wrote
 /// it (`None` when it did not resolve then).
 #[derive(Clone)]
@@ -153,8 +236,11 @@ pub struct Ticket {
     /// The file the bytes are based on, taken as they were frozen: the document's binding for a
     /// Save, the destination as the Save As panel left it for a Save As (no file, or the file the
     /// user chose to replace), or why that destination could not be looked up (a Save As into a
-    /// folder not made yet then accepts only no file, [`Documents::save_binding`]).
+    /// folder not made yet then writes only in the folders it makes, [`Ticket::unmade`]).
     base: Result<FileBinding, SaveError>,
+    /// A Save As whose folder did not exist when its panel returned: the folder above it that
+    /// did, which the write makes the rest under.
+    unmade: Option<Unmade>,
     /// Set once the save failed or was dropped (`SaveClaim`): its write must claim nothing.
     abandoned: Arc<AtomicBool>,
     #[cfg(test)]
@@ -168,6 +254,16 @@ impl Ticket {
 
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
+    }
+
+    /// Whether this is a Save As, which never recreates a deleted file (`fs::Bindings`).
+    pub(crate) fn save_as(&self) -> bool {
+        self.save_as
+    }
+
+    /// The folder a Save As into folders not made yet makes them under ([`Unmade::make`]).
+    pub(crate) fn unmade(&self) -> Option<&Unmade> {
+        self.unmade.as_ref()
     }
 
     /// Whether the save was dropped or failed before its write.
@@ -539,7 +635,7 @@ struct State {
     bound: HashMap<PathBuf, FileBinding>,
     /// The destination each buffer's Save As panel returned, as it was the moment the panel
     /// returned: the file the user chose to replace, or none ([`Documents::approve`]).
-    approved: HashMap<EntityId, Result<FileBinding, SaveError>>,
+    approved: HashMap<EntityId, Approved>,
 }
 
 impl State {
@@ -836,18 +932,9 @@ impl Documents {
         {
             return Ok(queued.base.clone());
         }
-        match &ticket.base {
-            Ok(base) => Ok(base.clone()),
-            // A Save As into a folder that did not exist yet (Zed creates it, `fs.rs:1027`): no
-            // file could have been there, so none may be there now.
-            Err(_) if ticket.save_as => match FileBinding::destination(&ticket.path)? {
-                absent @ FileBinding::Absent { .. } => Ok(absent),
-                _ => Err(SaveError::FileChangedOnDisk {
-                    path: ticket.path.clone(),
-                }),
-            },
-            Err(error) => Err(error.clone()),
-        }
+        // A Save As into folders not made yet is bound by the door as it makes them
+        // ([`Unmade::make`]); any other base that could not be looked up refuses the save.
+        ticket.base.clone()
     }
 
     /// The Save As panel returned `path` for `buffer`: what is there now is what the user
@@ -855,8 +942,11 @@ impl Documents {
     /// before Zed looks the path up in a worktree, so nothing put there meanwhile is approved;
     /// [`Documents::begin_save`] refuses a Save As whose destination is no longer this.
     pub(crate) fn approve(&self, buffer: EntityId, path: &Path) {
-        let destination = FileBinding::destination(path);
-        self.lock().approved.insert(buffer, destination);
+        let approved = match FileBinding::destination(path) {
+            Ok(destination) => Approved::Entry(destination),
+            Err(error) => Unmade::of(path).map_or(Approved::Refused(error), Approved::Unmade),
+        };
+        self.lock().approved.insert(buffer, approved);
     }
 
     /// The binding a write that is no document's save is checked against (`fs::Bindings`).
@@ -917,7 +1007,7 @@ impl Documents {
         // The file these bytes are based on. A Save writes over the file the document last read
         // and took, or last wrote; one whose base is unknown (a conflicted read, a rename onto
         // another file) is refused. A Save As writes where the panel's destination was.
-        let base = if save_as {
+        let (base, unmade) = if save_as {
             // The destination as the panel returned it, which it must still be: the user approved
             // replacing that file, or writing where there was none (Codex review of e49ba0b, P1).
             let approved = state
@@ -925,27 +1015,36 @@ impl Documents {
                 .get(&id)
                 .ok_or_else(|| refused(Refusal::Unapproved))?;
             let now = FileBinding::destination(path);
-            let unchanged = match (approved, &now) {
-                (Ok(approved), Ok(now)) => same_entry(approved, now),
-                // A folder not made yet (Zed creates it, `fs.rs:1027`): still not made.
-                (Err(_), Err(_)) => true,
-                _ => false,
-            };
-            if !unchanged {
-                return Err(refused(Refusal::Unapproved));
+            match approved {
+                Approved::Entry(approved) => {
+                    if !now.is_ok_and(|now| same_entry(approved, &now)) {
+                        return Err(refused(Refusal::Unapproved));
+                    }
+                    (Ok(approved.clone()), None)
+                }
+                // Folders not made yet (Zed would create them, `fs.rs:1027`): still not made, under
+                // the same folder; the write makes them (`Unmade::make`).
+                Approved::Unmade(unmade) => {
+                    if now.is_ok() || !unmade.holds() {
+                        return Err(refused(Refusal::Unapproved));
+                    }
+                    let unmade_yet = SaveError::WriteFailed {
+                        path: path.to_path_buf(),
+                        reason: "its folder is not made yet".into(),
+                    };
+                    (Err(unmade_yet), Some(unmade.clone()))
+                }
+                Approved::Refused(error) => (Err(error.clone()), None),
             }
-            approved.clone()
         } else if document.path.as_deref() == Some(path) {
             let bound = document.binding.as_ref();
-            Ok(bound
-                .ok_or_else(|| refused(Refusal::Unbound))?
-                .binding
-                .clone())
+            let bound = bound.ok_or_else(|| refused(Refusal::Unbound))?;
+            (Ok(bound.binding.clone()), None)
         } else {
             let saved = document.saved_as.iter().rev();
             let mut written = saved.filter(|(_, claim, _)| claim.path == path);
             let (_, _, bound) = written.next().ok_or_else(|| refused(Refusal::Unbound))?;
-            Ok(bound.binding.clone())
+            (Ok(bound.binding.clone()), None)
         };
         let from = document.path.clone();
         let save = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
@@ -972,6 +1071,7 @@ impl Documents {
             snapshot,
             save,
             base,
+            unmade,
             abandoned: Arc::default(),
             #[cfg(test)]
             seq: self.1.next(),

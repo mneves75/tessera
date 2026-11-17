@@ -1497,6 +1497,21 @@ async fn chained_saves_stay_on_their_entry(cx: &mut TestAppContext) {
     check(named(&["chained save as through a retargeted link"]), cx);
 }
 
+/// Finding 3 (Codex review of e49ba0b, P2): a Save As never rebinds after its panel: it does not
+/// recreate a destination deleted since, nor write into a folder a link took, and a Save still
+/// recreates its own deleted file.
+#[gpui::test]
+async fn save_as_never_rebinds_after_its_panel(cx: &mut TestAppContext) {
+    check(
+        named(&[
+            "save as onto a deleted destination",
+            "save as into a folder a link took",
+            "save of a deleted file",
+        ]),
+        cx,
+    );
+}
+
 #[gpui::test]
 #[ignore = "red until r2 lands"]
 async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {

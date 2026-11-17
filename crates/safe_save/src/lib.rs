@@ -33,7 +33,7 @@ impl NodeIdentity {
     }
 
     /// As `std::fs::Metadata` reports it.
-    pub(crate) fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
+    pub fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
         use std::os::unix::fs::MetadataExt as _;
         NodeIdentity::from_raw(found.dev(), found.ino())
     }
