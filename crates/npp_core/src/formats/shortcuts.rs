@@ -732,25 +732,22 @@ mod tests {
         ShortcutsFile::parse(&bytes).expect("the rewrite reads back");
     }
 
-    /// SHORT-WRITE-1: a write whose output the reader would refuse is refused itself. Compact
-    /// actions (no `wParam`, `lParam`) pass the reader's caps, but the writer spells out all
-    /// five attributes: three macros of 73,000 steps grow past 16 MiB and a million attributes.
-    /// One such macro is within every cap and round-trips.
+    /// SHORT-WRITE-1: a write whose output the reader would refuse is refused itself, with the
+    /// reader's error. Compact actions (no `wParam`, `lParam`) pass the reader's caps, but the
+    /// writer spells out all five attributes (`Parameters.cpp:4751-4761`), so a file can grow past
+    /// 16 MiB, or past a million attributes while under 16 MiB. At the attribute boundary the
+    /// largest write reads back and one step more is refused.
     #[test]
     fn a_write_past_the_readers_caps_is_refused() {
         let action = "<Action type=\"1\" message=\"2170\" sParam=\"a\"/>";
-        let file_of = |macros: usize| {
-            let one = format!(
-                "<Macro name=\"m\" Key=\"0\">{}</Macro>",
-                action.repeat(73_000)
-            );
-            format!(
-                "<NotepadPlus><Macros>{}</Macros></NotepadPlus>",
-                one.repeat(macros)
-            )
-        };
-        let changed = |macros: usize| {
-            let mut file = ShortcutsFile::parse(file_of(macros).as_bytes()).expect("parses");
+        let changed = |steps: &[usize]| {
+            let macros: String = steps
+                .iter()
+                .map(|&n| format!("<Macro name=\"m\" Key=\"0\">{}</Macro>", action.repeat(n)))
+                .collect();
+            let input = format!("<NotepadPlus><Macros>{macros}</Macros></NotepadPlus>");
+            let mut file = ShortcutsFile::parse(input.as_bytes()).expect("parses");
+            // One Shortcut row: five attributes.
             file.shortcuts.commands.push(CommandKey {
                 command: 41001,
                 nth: 0,
@@ -758,17 +755,30 @@ mod tests {
             });
             file
         };
-        let big = changed(3);
-        assert!(big.changed_bytes().is_err());
-        assert!(big.written().is_err());
-
-        let one = changed(1);
-        let bytes = one
+        // Past 16 MiB: three macros of 73,000 steps write 17.7 MB.
+        assert!(matches!(
+            changed(&[73_000; 3]).written(),
+            Err(FormatError::TooLarge(_))
+        ));
+        // Under 16 MiB but past a million attributes: five per step, five per macro (name, Ctrl,
+        // Alt, Shift, Key) and five for the Shortcut row, so 5 × steps + 15 for two macros.
+        assert!(matches!(
+            changed(&[100_000, 100_000]).changed_bytes(),
+            Err(FormatError::TooManyAttributes)
+        ));
+        // 5 × 199,997 + 15 = 1,000,000 attributes reads back; one step more is refused.
+        let largest = changed(&[100_000, 99_997]);
+        let bytes = largest
             .changed_bytes()
             .expect("within the caps")
             .expect("changed");
+        assert!(bytes.len() < MAX_BYTES);
         let again = ShortcutsFile::parse(&bytes).expect("reads back");
-        assert_eq!(again.shortcuts, one.shortcuts);
+        assert_eq!(again.shortcuts, largest.shortcuts);
+        assert!(matches!(
+            changed(&[100_000, 99_998]).written(),
+            Err(FormatError::TooManyAttributes)
+        ));
     }
 
     /// SHORT-PARSE-1: a file Tessera will not read is refused whole, so the caller keeps it and

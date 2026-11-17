@@ -242,6 +242,36 @@ mod tests {
         });
     }
 
+    /// Notepad++'s defaults give Ctrl+1..5 to Next style of the nth style and Ctrl+Numpad1..5 to
+    /// the nth tab, one GPUI keystroke each. The markers are missing until M3, so the tabs keep
+    /// ⌘1..⌘5.
+    #[gpui::test]
+    fn the_tab_keys_keep_cmd_digits_while_the_markers_are_missing(cx: &mut TestAppContext) {
+        crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            for n in 1..=5 {
+                let keystroke = format!("cmd-{n}");
+                let owners: Vec<&str> = defaults(cx)
+                    .iter()
+                    .filter(|binding| {
+                        binding.keystrokes()[0]
+                            .inner()
+                            .unparse(gpui::OperatingSystem::Mac)
+                            == keystroke
+                    })
+                    .filter_map(|binding| {
+                        binding
+                            .action()
+                            .as_any()
+                            .downcast_ref::<NppCommand>()
+                            .map(|command| command.id.name)
+                    })
+                    .collect();
+                assert_eq!(owners, [format!("IDM_VIEW_TAB{n}")], "{keystroke}");
+            }
+        });
+    }
+
     /// No base key is also a Notepad++ default's, in any context: GPUI ranks a no-context binding
     /// with the deepest context (`Z/gpui/src/keymap.rs:150-160`), so the two would compete.
     #[gpui::test]
