@@ -4127,7 +4127,7 @@ mod tests {
 
     /// Quit asks about an edit made before Edit › Read-Only (`fileCloseAll`, `NppIO.cpp:1228-1266`),
     /// and Cancel keeps it. Save offers Save As ([`cancel_save_as`]); Notepad++ refuses it and the
-    /// quit stops (`1260-1261`), as it stops here when the panel is cancelled: `b.txt`, asked about
+    /// quit stops (`1277-1278`), as it stops here when the panel is cancelled: `b.txt`, asked about
     /// after it, is not saved. (The test platform's quit leaves the windows, so they prove nothing.)
     #[gpui::test]
     async fn quit_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
@@ -4206,7 +4206,7 @@ mod tests {
     }
 
     /// Closing the tab asks (`fileClose`, `NppIO.cpp:1155-1172`): Cancel keeps it, and so does
-    /// Save with the Save As panel cancelled, as Notepad++'s refused Save does (`1163-1164`).
+    /// Save with the Save As panel cancelled, as Notepad++'s refused Save does (`1165-1166`).
     #[gpui::test]
     async fn closing_a_read_only_tab_asks(cx: &mut TestAppContext) {
         let (_folder, paths, window, workspace, buffer) =

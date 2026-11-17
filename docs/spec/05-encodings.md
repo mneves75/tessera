@@ -419,7 +419,7 @@ and the unlock enumerates the editors again however the command ends, so a split
   `unfinished_watcher_reload_never_keeps_a_later_conversion`, `abandoned_reload_keeps_the_document`.
 - ENC-EX-9 — Save chosen when a close or a quit asks about a read-only document opens the Save
   As panel. Notepad++ refuses it with ENC-RO-1's message and keeps the tab, or stops the quit
-  (`NppIO.cpp:1163-1164`, `1260-1261`). Zed offers Save As for an item it cannot save
+  (`NppIO.cpp:1165-1166`, `1277-1278`). Zed offers Save As for an item it cannot save
   (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), and matching
   Notepad++ would need a vendored `workspace` or `editor`. Cancelling the panel keeps the
   document and stops the close or the quit, and a file chosen there receives the edit, so nothing
