@@ -339,7 +339,10 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   list is *Global Styles*, then every lexer by `desc` in the sorted order
   (`loadLangListFromNppParam`, `WordStyleDlg.cpp:626–647`); the style list is the selected
   entry's styles in file order, the first selected (`setStyleListFromLexer`, `:1003–1052`). The
-  user extensions box shows for a lexer only (`:1037–1041`).
+  user extensions box shows for a lexer only (`:1037–1041`). There is one dialog, as Notepad++
+  has one `WordStyleDlg` (`Notepad_plus.h:363`) that the command shows again
+  (`WordStyleDlg.cpp:1372–1384`): with it open, the command in its window or another brings it
+  forward and opens no second one, so one dialog owns the preview.
 - STYLE-CONF-5. Each edit applies at once (`apply(GENERAL_CHANGE)`, `:285–327`, `:495–508`):
   every view repaints with the edited styles (`highlight::set_styles`), the user extensions
   included (upstream applies those with `NO_VISUAL_CHANGE`; the next file opened is detected with

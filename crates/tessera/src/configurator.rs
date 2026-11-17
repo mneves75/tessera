@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Subscription,
-    Window,
+    AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    Global, Render, Subscription, WeakEntity, Window,
 };
 use npp_core::{
     formats::{
@@ -19,6 +19,7 @@ use npp_core::{
     style_config::{self, FONT_SIZES, FontStyle, Panel},
 };
 use ui::{Button, Checkbox, Label, LabelSize, ListItem, ToggleState, prelude::*};
+use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
 
 use crate::highlight::{self, Defaults};
@@ -228,10 +229,40 @@ pub struct StyleConfigurator {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The open Style Configurator, the one owner of the preview: Notepad++ has a single
+/// `WordStyleDlg` (`Notepad_plus.h:363`).
+struct Open {
+    dialog: WeakEntity<StyleConfigurator>,
+    window: AnyWindowHandle,
+}
+
+impl Global for Open {}
+
 impl StyleConfigurator {
-    /// `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp`, `_configStyleDlg.doDialog`).
-    pub fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        workspace.toggle_modal(window, cx, StyleConfigurator::new);
+    /// `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp:3898-3912`): `doDialog` shows the one dialog
+    /// (`WordStyleDlg.cpp:1372-1384`). With it open, in this window or another, the command
+    /// brings it forward instead of opening a second.
+    pub fn show(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        let open = cx
+            .try_global::<Open>()
+            .and_then(|open| Some((open.dialog.upgrade()?, open.window)));
+        let Some((dialog, handle)) = open else {
+            workspace.toggle_modal(window, cx, StyleConfigurator::new);
+            return;
+        };
+        if handle == window.window_handle() {
+            window.focus(&dialog.focus_handle(cx), cx);
+            return;
+        }
+        // Another window cannot be updated from inside this one's update.
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    window.focus(&dialog.focus_handle(cx), cx);
+                })
+                .log_err();
+        });
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -265,6 +296,10 @@ impl StyleConfigurator {
             saved: false,
             _subscriptions: subscriptions,
         };
+        cx.set_global(Open {
+            dialog: cx.entity().downgrade(),
+            window: window.window_handle(),
+        });
         this.fill(window, cx);
         this
     }
@@ -468,6 +503,21 @@ impl StyleConfigurator {
         }
     }
 
+    /// The dialog goes, by Save & Close or Cancel: anything unsaved is
+    /// restored (`IDCANCEL`, `:338-380`), and the preview has no owner any more.
+    fn dismissed(&mut self, cx: &mut Context<Self>) {
+        if !self.saved {
+            self.session.restore(cx);
+        }
+        let this = cx.entity().downgrade();
+        if cx
+            .try_global::<Open>()
+            .is_some_and(|open| open.dialog == this)
+        {
+            cx.remove_global::<Open>();
+        }
+    }
+
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
@@ -493,9 +543,7 @@ impl Focusable for StyleConfigurator {
 
 impl ModalView for StyleConfigurator {
     fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
-        if !self.saved {
-            self.session.restore(cx);
-        }
+        self.dismissed(cx);
         DismissDecision::Dismiss(true)
     }
 }
@@ -722,6 +770,58 @@ mod tests {
             })
             .expect("window");
         cx.run_until_parked();
+    }
+
+    /// STYLE-CONF-4: there is one Style Configurator, as Notepad++ has one `WordStyleDlg`
+    /// (`Notepad_plus.h:363`) that the command shows again (`WordStyleDlg.cpp:1372-1384`). The
+    /// command with it open, in its window or another, opens no second one and does not close
+    /// it, so two dialogs never hold the preview: A's cancel can never undo what B saved.
+    #[gpui::test]
+    async fn one_configurator_owns_the_preview(cx: &mut TestAppContext) {
+        let (folder, path) = file("styled.cpp", "int x;\n");
+        let (window, workspace, _) = window_with(path, cx).await;
+        let dialog = open(window, &workspace, cx);
+        edit(&dialog, window, cx);
+        menu(command("IDM_LANGSTYLE_CONFIG_DLG"), window, &workspace, cx);
+        let active = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<StyleConfigurator>(cx)
+        });
+        assert_eq!(active, Some(dialog.clone()), "the same dialog, still open");
+
+        let other = folder.path().join("other.cpp");
+        std::fs::write(&other, "int y;\n").expect("write");
+        let app_state = workspace.read_with(cx, |workspace, _| workspace.app_state().clone());
+        cx.update(|cx| crate::open_in_new_window(vec![other], app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let second = cx
+            .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+            .expect("a second window");
+        assert_ne!(second, window);
+        let second_workspace = second
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        menu(
+            command("IDM_LANGSTYLE_CONFIG_DLG"),
+            second,
+            &second_workspace,
+            cx,
+        );
+        assert!(
+            second_workspace
+                .read_with(cx, |workspace, cx| workspace
+                    .active_modal::<StyleConfigurator>(cx))
+                .is_none(),
+            "no second dialog"
+        );
+        assert!(
+            workspace
+                .read_with(cx, |workspace, cx| workspace
+                    .active_modal::<StyleConfigurator>(cx))
+                .is_some(),
+            "the first stays open"
+        );
     }
 
     /// STYLE-CONF-4..6: an edit repaints every view at once; dismissing the dialog restores

@@ -15,6 +15,6 @@ pub(crate) fn run(
 ) {
     // `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp:3898-3912`): the Style Configurator.
     if name == "IDM_LANGSTYLE_CONFIG_DLG" {
-        crate::configurator::StyleConfigurator::toggle(workspace, window, cx);
+        crate::configurator::StyleConfigurator::show(workspace, window, cx);
     }
 }
