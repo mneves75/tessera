@@ -158,8 +158,10 @@ commands all run this (`:2107–2175`; menu `NppCommands.cpp:1601–1634`):
    around, one more search over the whole document, reporting `FSEndReached` (down) or
    `FSTopReached` (up). A match is shown by `displaySectionCentered` (`:257–296`): lines unfolded,
    the match centered when off screen, the anchor at its start and the caret at its end, whatever
-   the direction. A zero-length match shows the calltip `^ zero length match`. Macro recording is
-   paused around the selection change.
+   the direction. A zero-length match shows the calltip `^ zero length match` at it
+   (`:3161-3166`); each search cancels the last one first (`:3009`), and Close does (`:2088`).
+   Macro recording is paused around the selection change. App test:
+   `find_window::tests::zero_length_match_shows_the_calltip`.
 5. Status line: `FSEndReached` → "Find: Reached document end, first occurrence from the top found."
    `FSTopReached` → "Find:  Reached document beginning, first occurrence from the bottom found." (two
    spaces, `FindReplaceDlg.h:59–60`). Not found and invalid regex come from the extract (SRCH-STAT-1).
@@ -568,6 +570,11 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
   loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
   changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).
+- The zero-length calltip is a one-line block under the match's line at its column, since Zed's
+  editor has no call tip over the text (an exception: the lines below move down while it shows).
+  Scintilla cancels a call tip on most key commands and on clicks (`ScintillaBase.cxx:185-201`,
+  `:587`); Tessera cancels it on an edit or when the caret leaves the match, so Left and Right,
+  which keep Scintilla's, cancel Tessera's (an exception).
 - `FSNotFound` beeps with `NSSound.beep()` unless `muteSounds` is on. Notepad++ also flashes the
   window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an exception).
 - Count's digit grouping comes from the user's locale (`Locale.current`), because `std::locale("")`

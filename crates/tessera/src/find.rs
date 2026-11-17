@@ -9,11 +9,20 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
-use gpui::{App, BorrowAppContext, Entity, EntityId, Global, WeakEntity, Window};
+use std::sync::Arc;
+
+use editor::display_map::{
+    BlockContext, BlockPlacement, BlockProperties, BlockStyle, CustomBlockId,
+};
+use editor::{Editor, EditorEvent, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
+use gpui::{
+    App, BorrowAppContext, Entity, EntityId, Global, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+};
 use language::Buffer;
 use npp_core::doc::{self, Format, View};
 use npp_core::search::{Direction, Error, Options, Searcher, Status, word_at};
+use ui::{Label, LabelCommon as _, LabelSize};
 
 /// A buffer's view and search document, valid while the buffer is at `based_on` in `format`.
 pub(crate) struct Engine {
@@ -208,7 +217,7 @@ pub(crate) fn find_next(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(String, Outcome)> {
-    with_view(editor, window, cx, |engine, mut selections| {
+    let result = with_view(editor, window, cx, |engine, mut selections| {
         let (text, expanded) = match query {
             Query::Text(text) => (text, false),
             Query::Selected { limit } => selections.take_text(engine, limit),
@@ -229,7 +238,95 @@ pub(crate) fn find_next(
         };
         (kept, Some((text, outcome)))
     })
-    .flatten()
+    .flatten();
+    if result.is_some() {
+        // `SCI_CALLTIPCANCEL` before each search (`FindReplaceDlg.cpp:3009`).
+        cancel_call_tip(cx);
+    }
+    if let Some((_, Outcome::Found(_))) = &result {
+        show_call_tip_if_empty(editor, cx);
+    }
+    result
+}
+
+/// The calltip a zero-length match shows, while it does.
+struct CallTip {
+    editor: WeakEntity<Editor>,
+    block: CustomBlockId,
+    _subscription: Subscription,
+}
+
+#[derive(Default)]
+struct CallTips(Option<CallTip>);
+
+impl Global for CallTips {}
+
+/// "^ zero length match" under a zero-length match (`FindReplaceDlg.cpp:3161-3166`,
+/// `SCI_CALLTIPSHOW` at the match). Scintilla draws a call tip over the text; Tessera puts it
+/// in a one-line block under the line, at the match's column (an exception). It goes with
+/// the next search, Close, an edit or the caret moving off the match (Scintilla cancels it on
+/// key commands and clicks, `ScintillaBase.cxx:185-201`, `:587`).
+fn show_call_tip_if_empty(editor: &Entity<Editor>, cx: &mut App) {
+    let head = editor.update(cx, |editor, _| {
+        let newest = editor.selections.newest_anchor();
+        (newest.start == newest.end).then(|| newest.head())
+    });
+    let Some(head) = head else {
+        return;
+    };
+    let block = editor.update(cx, |editor, cx| {
+        let render = Arc::new(|cx: &mut BlockContext| {
+            div()
+                .debug_selector(|| "zero-length-calltip".to_owned())
+                .pl(cx.anchor_x)
+                .child(Label::new("^ zero length match").size(LabelSize::Small))
+                .into_any_element()
+        });
+        editor.insert_blocks(
+            [BlockProperties {
+                placement: BlockPlacement::Below(head),
+                height: Some(1),
+                style: BlockStyle::Flex,
+                render,
+                priority: 0,
+            }],
+            None,
+            cx,
+        )[0]
+    });
+    let subscription = cx.subscribe(editor, move |editor, event: &EditorEvent, cx| {
+        let moved = match event {
+            EditorEvent::BufferEdited => true,
+            EditorEvent::SelectionsChanged { .. } => {
+                let newest = editor.read(cx).selections.newest_anchor();
+                newest.start != newest.end || newest.head() != head
+            }
+            _ => false,
+        };
+        if moved {
+            cx.defer(cancel_call_tip);
+        }
+    });
+    cx.set_global(CallTips(Some(CallTip {
+        editor: editor.downgrade(),
+        block,
+        _subscription: subscription,
+    })));
+}
+
+/// `SCI_CALLTIPCANCEL`: removes the zero-length calltip, if one is shown.
+pub(crate) fn cancel_call_tip(cx: &mut App) {
+    if !cx.has_global::<CallTips>() {
+        return;
+    }
+    let Some(tip) = cx.global_mut::<CallTips>().0.take() else {
+        return;
+    };
+    if let Some(editor) = tip.editor.upgrade() {
+        editor.update(cx, |editor, cx| {
+            editor.remove_blocks([tip.block].into_iter().collect(), None, cx)
+        });
+    }
 }
 
 /// `getSelectedTextToWChar` with `expand` (`ScintillaEditView.cpp:2862-2872`): the selected text,

@@ -517,6 +517,8 @@ impl FindWindow {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `IDCANCEL` cancels the call tip and clears the status line (`:2087-2089`).
+        find::cancel_call_tip(cx);
         self.state.update(cx, |state, _| state.status = None);
         window.remove_window();
     }
@@ -1059,6 +1061,50 @@ mod tests {
         cx.simulate_keystrokes(find.into(), "enter");
         cx.run_until_parked();
         assert_eq!(history(cx), ["a", "b"]);
+    }
+
+    /// A zero-length match shows the calltip "^ zero length match" at it (`:3161-3166`); the
+    /// next Find Next cancels it first (`:3009`), and so do Close (`:2088`) and moving the caret
+    /// (Scintilla's key commands, `ScintillaBase.cxx:185-201`).
+    #[gpui::test]
+    async fn zero_length_match_shows_the_calltip(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a\n\nb\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        select(window, &editor, 0..0, cx);
+        type_query("^$", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 2..2);
+        assert!(call_tip_shown(window, cx), "the calltip under the match");
+        type_query("b", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 3..4);
+        assert!(
+            !call_tip_shown(window, cx),
+            "a match with length cancels it"
+        );
+
+        type_query("^$", cx);
+        select(window, &editor, 0..0, cx);
+        in_find_window(super::FindNext, cx);
+        assert!(call_tip_shown(window, cx));
+        select(window, &editor, 0..0, cx);
+        assert!(!call_tip_shown(window, cx), "moving the caret cancels it");
+
+        select(window, &editor, 0..0, cx);
+        in_find_window(super::FindNext, cx);
+        assert!(call_tip_shown(window, cx));
+        in_find_window(super::Close, cx);
+        assert!(!call_tip_shown(window, cx), "Close cancels it");
+    }
+
+    fn call_tip_shown(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> bool {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual.debug_bounds("zero-length-calltip").is_some()
     }
 
     /// The status line's reason is its tooltip (`setStatusbarMessage`, `:4433-4440`): the
