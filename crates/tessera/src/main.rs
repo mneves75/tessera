@@ -4,6 +4,7 @@ mod ai_panel;
 mod commands;
 mod documents;
 mod fs;
+mod lifecycle;
 mod menus;
 mod quit_event;
 #[cfg(test)]
@@ -68,9 +69,14 @@ fn main() -> anyhow::Result<()> {
 
     // Before anything reads a Zed path: Zed's state lives under Tessera's folder, so the user's
     // own Zed settings, keymap and database are never read or written (ADR 0011).
-    let data_dir = match std::env::var_os("TESSERA_DATA_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => paths::home_dir().join("Library/Application Support/Tessera/zed"),
+    // Notepad++'s settings tree (`session.xml`, `backup/`) is Tessera's folder; a throwaway
+    // `TESSERA_DATA_DIR` keeps it inside, so a test run never touches the user's session.
+    let (data_dir, settings_dir) = match std::env::var_os("TESSERA_DATA_DIR") {
+        Some(dir) => (PathBuf::from(&dir), PathBuf::from(dir).join("npp")),
+        None => {
+            let tessera = paths::home_dir().join("Library/Application Support/Tessera");
+            (tessera.join("zed"), tessera)
+        }
     };
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
 
@@ -110,6 +116,8 @@ fn main() -> anyhow::Result<()> {
         tessera_fs.install(cx);
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
+        lifecycle::init(settings_dir, cx);
+        lifecycle::start_timer(cx);
 
         settings::init(cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {

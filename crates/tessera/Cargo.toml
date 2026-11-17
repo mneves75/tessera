@@ -15,6 +15,7 @@ async-tar.workspace = true
 async-trait.workspace = true
 encoding_rs.workspace = true
 futures.workspace = true
+libc.workspace = true
 smol.workspace = true
 urlencoding.workspace = true
 env_logger.workspace = true

@@ -9826,6 +9826,7 @@ dependencies = [
  "language",
  "language_selector",
  "languages",
+ "libc",
  "log",
  "menu",
  "node_runtime",
