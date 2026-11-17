@@ -93,6 +93,17 @@ pub struct Format {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
+/// Edits of the LF text and the exceptions after them: what an edit of the Notepad++ view (the
+/// text with each break's real bytes, M3 plan "Coordinates") becomes for the editor's buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Applied {
+    /// Ranges of the LF text before the edits, ascending and disjoint, with their new text. An
+    /// edit that changes only break bytes changes no LF text and is left out.
+    pub edits: Vec<(std::ops::Range<usize>, String)>,
+    /// `Format::exceptions` for the edited text, against the same EOL mode.
+    pub exceptions: Vec<(usize, Eol)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     /// No BOM, not UTF-16 and not UTF-8 (`uni8Bit`): the caller picks the code page (ENC-SYS-1).

@@ -259,6 +259,9 @@ struct Document {
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
 struct Conversion {
     eol: Eol,
+    /// How many of the document's exceptions it overrides: those placed before it. A break given
+    /// its own ending later ([`Documents::apply_view_edits`]) keeps it while the conversion applies.
+    overrides: usize,
     /// The character the marker transaction replaced with itself: while the marker is applied
     /// that character is hidden, so undo and redo of the marker switch the conversion. None when
     /// the conversion changed no break and so made no marker; it then always applies.
@@ -278,17 +281,16 @@ impl Document {
         let mut format = self.format.clone()?;
         // Undo is last in, first out, so the newest conversion that applies decides; after it no
         // break differs from its EOL.
-        if let Some(conversion) = self
+        let conversion = self
             .conversions
             .iter()
             .rev()
-            .find(|conversion| conversion.applies(snapshot))
-        {
+            .find(|conversion| conversion.applies(snapshot));
+        if let Some(conversion) = conversion {
             format.eol = Some(conversion.eol);
-            return Some(format);
         }
-        let mut exceptions: Vec<(usize, Eol)> = self
-            .exceptions
+        let overridden = conversion.map_or(0, |conversion| conversion.overrides);
+        let mut exceptions: Vec<(usize, Eol)> = self.exceptions[overridden..]
             .iter()
             .filter(|(anchor, _)| anchor.is_valid(snapshot))
             .map(|(anchor, eol)| (anchor.to_offset(snapshot), *eol))
@@ -308,6 +310,9 @@ pub enum Refusal {
     Unclaimed(PathBuf),
     /// The document opened read-only (ENC-EX-7).
     ReadOnly(PathBuf, String),
+    /// Edit › Read-Only, or a file Tessera may not write, refused as Notepad++'s `fileSave` refuses
+    /// it (`NppIO.cpp:1777-1787`).
+    ReadOnlyFile(PathBuf),
     /// A write through `Fs`, not the document writer, reached an open document's path, so its
     /// format would be lost.
     Raw(PathBuf),
@@ -317,6 +322,12 @@ pub enum Refusal {
     Lossy(PathBuf, String),
     /// Save As chose a file another tab has open (`NppIO.cpp:2048-2088`).
     Open(PathBuf),
+    /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
+    )]
+    Stale(PathBuf),
 }
 
 /// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
@@ -380,6 +391,13 @@ impl std::fmt::Display for Refusal {
                 "“{}” is open read-only: {reason}. It was not saved",
                 path.display()
             ),
+            Refusal::ReadOnlyFile(path) => write!(
+                f,
+                "{}",
+                safe_save::SaveError::NotWritable { path: path.clone() }
+                    .to_string()
+                    .trim_end_matches('.')
+            ),
             Refusal::Raw(path) => write!(
                 f,
                 "“{}” would have been saved without its encoding and line endings. It was not saved",
@@ -393,6 +411,11 @@ impl std::fmt::Display for Refusal {
             Refusal::Open(path) => write!(
                 f,
                 "“{}” is already open in another tab or is being loaded. It was not saved; try again after the load finishes",
+                path.display()
+            ),
+            Refusal::Stale(path) => write!(
+                f,
+                "“{}” changed while it was searched. Nothing was replaced",
                 path.display()
             ),
             Refusal::Unencodable(path, reason) => write!(
@@ -628,7 +651,7 @@ impl Documents {
     }
 
     /// A save starts: the buffer's text and format now, encoded, or why it is not written. Refused
-    /// are a buffer that is no document, a read-only one, text its code page cannot hold that
+    /// are a buffer that is no document, a read-only one (ENC-EX-7, or any but a Save As), text its code page cannot hold that
     /// nobody chose to save anyway (MAC-SAVE-1), and a Save As onto a file another tab has open
     /// (`NppIO.cpp:2048-2088`).
     pub fn begin_save(
@@ -648,6 +671,11 @@ impl Documents {
             .ok_or_else(|| refused(Refusal::Unclaimed))?;
         if let Some(reason) = &document.read_only {
             return Err(Refusal::ReadOnly(path.to_path_buf(), reason.clone()));
+        }
+        // Zed's Save, Save All and close never save it (`Editor::can_save`), but a direct save
+        // does: the Encoding menu's "Save Current Modification" (`NppCommands.cpp:3169-3172`).
+        if !save_as && buffer.read(cx).capability() != Capability::ReadWrite {
+            return Err(refused(Refusal::ReadOnlyFile));
         }
         if state.claimant(path, Some(id)).is_some() {
             return Err(refused(Refusal::Open));
@@ -1046,6 +1074,7 @@ impl Documents {
             if current.eol != Some(eol) {
                 document.conversions.push(Conversion {
                     eol,
+                    overrides: document.exceptions.len(),
                     replaced: None,
                 });
             }
@@ -1057,6 +1086,7 @@ impl Documents {
             // Nothing left of the loaded text: the conversion applies at once, outside undo.
             document.conversions.push(Conversion {
                 eol,
+                overrides: document.exceptions.len(),
                 replaced: None,
             });
             drop(state);
@@ -1069,6 +1099,7 @@ impl Documents {
             .retain(|conversion| conversion.applies(&snapshot));
         document.conversions.push(Conversion {
             eol,
+            overrides: document.exceptions.len(),
             replaced: Some(snapshot.anchor_after(marker.0)),
         });
         drop(state);
@@ -1226,6 +1257,141 @@ impl Documents {
         }
     }
 
+    /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
+    /// Edit › Read-Only or a file Tessera may not write. None for a buffer that is no document;
+    /// an undecodable document has no format.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
+    )]
+    pub(crate) fn format_of(
+        &self,
+        buffer: &Entity<Buffer>,
+        cx: &App,
+    ) -> Option<(Option<Format>, bool)> {
+        let (format, read_only) = self.current(buffer, cx)?;
+        Some((
+            format,
+            read_only || buffer.read(cx).capability() != Capability::ReadWrite,
+        ))
+    }
+
+    /// Applies `applied`, edits of the Notepad++ view of `based_on` in `format` turned into LF
+    /// edits and exceptions (M3 plan, "Coordinates"), to `buffer` as one undoable edit that leaves the
+    /// document unsaved. A break whose bytes change but whose `\n` stays is replaced with itself,
+    /// so its old ending goes and comes back with Undo, as an edited break's does. Refused, with
+    /// the buffer unchanged: a read-only document, as [`Documents::begin_save`] refuses it, a
+    /// buffer that is no document, and one whose text or format changed since: an EOL conversion
+    /// of text no marker can carry changes the format alone (`convert_eol`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
+    )]
+    pub(crate) fn apply_view_edits(
+        &self,
+        buffer: &Entity<Buffer>,
+        based_on: &BufferSnapshot,
+        format: &Format,
+        applied: &npp_core::doc::Applied,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        if let Some(refusal) = self.read_only(buffer, cx) {
+            return Err(refusal);
+        }
+        let (edits, new_breaks) = {
+            let state = self.lock();
+            let id = buffer.entity_id();
+            let path = name(state.documents.get(&id), buffer, cx);
+            let document = state
+                .documents
+                .get(&id)
+                .ok_or_else(|| Refusal::Unclaimed(path.clone()))?;
+            if buffer.read(cx).version() != *based_on.version() {
+                return Err(Refusal::Stale(path));
+            }
+            // The version is `based_on`'s, so this is the format now.
+            if document.format_at(based_on).as_ref() != Some(format) {
+                return Err(Refusal::Stale(path));
+            }
+            let format = format.clone();
+            let mode = format.eol.unwrap_or(Eol::Unix);
+            let old: HashMap<usize, Eol> = format.exceptions.into_iter().collect();
+            let new: HashMap<usize, Eol> = applied.exceptions.iter().copied().collect();
+            let ending =
+                |map: &HashMap<usize, Eol>, at: usize| map.get(&at).copied().unwrap_or(mode);
+            // Every break outside the edits keeps its `\n`; one whose ending changes is replaced
+            // with itself, its offset after the edits being `at + delta`.
+            let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+            let mut pending = applied.edits.iter().peekable();
+            let mut delta: isize = 0;
+            for (at, _) in based_on.text().match_indices('\n') {
+                while let Some((range, text)) = pending.next_if(|(range, _)| range.end <= at) {
+                    delta += text.len() as isize - range.len() as isize;
+                    edits.push((range.clone(), text.clone()));
+                }
+                if pending.peek().is_some_and(|(range, _)| range.start <= at) {
+                    continue;
+                }
+                let after = (at as isize + delta) as usize;
+                if ending(&old, at) != ending(&new, after) {
+                    edits.push((at..at + 1, "\n".to_string()));
+                }
+            }
+            edits.extend(pending.cloned());
+            // The breaks the edits write: the exceptions there need anchors in the new text.
+            let mut delta: isize = 0;
+            let written: Vec<std::ops::Range<usize>> = edits
+                .iter()
+                .map(|(range, text)| {
+                    let start = (range.start as isize + delta) as usize;
+                    delta += text.len() as isize - range.len() as isize;
+                    start..start + text.len()
+                })
+                .collect();
+            let new_breaks: Vec<(usize, Eol)> = applied
+                .exceptions
+                .iter()
+                .copied()
+                .filter(|(at, _)| written.iter().any(|range| range.contains(at)))
+                .collect();
+            (edits, new_breaks)
+        };
+        if edits.is_empty() {
+            return Ok(());
+        }
+        buffer.update(cx, |buffer, cx| {
+            buffer.finalize_last_transaction();
+            buffer.start_transaction();
+            buffer.edit(edits, None, cx);
+            buffer.end_transaction(cx);
+            buffer.finalize_last_transaction();
+        });
+        let snapshot = buffer.read(cx).text_snapshot();
+        let mut state = self.lock();
+        if let Some(document) = state.documents.get_mut(&buffer.entity_id()) {
+            document.exceptions.extend(
+                new_breaks
+                    .into_iter()
+                    .map(|(at, eol)| (snapshot.anchor_after(at), eol)),
+            );
+        }
+        Ok(())
+    }
+
+    /// Why `buffer` may be neither changed nor saved but by Save As, as `fileSave` refuses it
+    /// before its untitled branch (`NppIO.cpp:1777-1792`): ENC-EX-7's reason, or Edit › Read-Only
+    /// and a file Tessera may not write.
+    fn read_only(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<Refusal> {
+        let state = self.lock();
+        let document = state.documents.get(&buffer.entity_id());
+        let path = name(document, buffer, cx);
+        if let Some(reason) = document.and_then(|document| document.read_only.clone()) {
+            return Some(Refusal::ReadOnly(path, reason));
+        }
+        (buffer.read(cx).capability() != Capability::ReadWrite)
+            .then_some(Refusal::ReadOnlyFile(path))
+    }
+
     fn current(&self, buffer: &Entity<Buffer>, cx: &App) -> Option<(Option<Format>, bool)> {
         let snapshot = buffer.read(cx).text_snapshot();
         let state = self.lock();
@@ -1352,6 +1518,35 @@ fn open_elsewhere(state: &State, buffer: EntityId, path: &Path) -> Option<Entity
                 })
         })
         .map(|(&id, _)| id)
+}
+
+/// Notepad++'s refusal to save a read-only document with unsaved edits (`fileSave`,
+/// `NppIO.cpp:1775-1787`, `Buffer.h:238`): Edit › Read-Only, or a file Tessera may not write.
+/// It names the file, or the tab of an untitled one, and has no final period, as Zed's prompt adds
+/// one. A clean document is never refused: `fileSave` does nothing for it (`1775`).
+pub fn read_only_refusal(editor: &Entity<Editor>, cx: &App) -> Option<String> {
+    let multi = editor.read(cx).buffer().read(cx);
+    let buffer = multi.as_singleton()?;
+    let read = buffer.read(cx);
+    if read.capability() == Capability::ReadWrite || !read.is_dirty() {
+        return None;
+    }
+    let path = abs_path(&buffer, cx).unwrap_or_else(|| PathBuf::from(multi.title(cx).as_ref()));
+    Some(Refusal::ReadOnlyFile(path).to_string())
+}
+
+/// The name a refusal gives a document: its path, or "new N" while it is untitled.
+fn name(document: Option<&Document>, buffer: &Entity<Buffer>, cx: &App) -> PathBuf {
+    document
+        .and_then(|document| {
+            document.path.clone().or_else(|| {
+                document
+                    .untitled
+                    .map(|number| PathBuf::from(format!("new {number}")))
+            })
+        })
+        .or_else(|| abs_path(buffer, cx))
+        .unwrap_or_default()
 }
 
 fn abs_path(buffer: &Entity<Buffer>, cx: &App) -> Option<PathBuf> {
@@ -1634,6 +1829,10 @@ pub fn run_encoding(
                     if !ask(cx, "Save Current Modification").await? {
                         return Ok(());
                     }
+                    // `fileSave` refuses a read-only document, untitled or not (`NppIO.cpp:1777-1792`).
+                    if let Some(refusal) = cx.update(|_, cx| documents.read_only(&buffer, cx))? {
+                        return Err(anyhow::anyhow!("{refusal}"));
+                    }
                     if cx.update(|_, cx| buffer.read(cx).file().is_some())? {
                         project
                             .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
@@ -1697,7 +1896,7 @@ pub fn run_encoding(
 /// (`NppIO.cpp:2048-2088`).
 pub fn register(workspace: &mut Workspace) {
     // Ahead of Zed's own Save, which it lets run when there is nothing to ask.
-    workspace.register_action(ask_before_lossy_save);
+    workspace.register_action(ask_before_save);
     workspace.set_prompt_for_new_path(Box::new(|_, _, suggested_name, window, cx| {
         let (answer, answered) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workspace, cx| {
@@ -1873,23 +2072,40 @@ fn show_document(document: EntityId, cx: &mut App) {
     }
 }
 
-fn global(cx: &App) -> Option<Arc<Documents>> {
+/// The registry every window shares: the one `init` installed.
+pub(crate) fn global(cx: &App) -> Option<Arc<Documents>> {
     cx.try_global::<GlobalDocuments>()
         .map(|global| global.0.clone())
 }
 
-/// MAC-SAVE-1: before Save writes text its code page cannot hold, ask. Registered ahead of Zed's
-/// own Save, which runs when there is nothing to ask.
-fn ask_before_lossy_save(
+/// Save's own messages, registered ahead of Zed's Save, which runs when there is nothing to say: a
+/// read-only document with unsaved edits is refused in Notepad++'s words (`NppIO.cpp:1777-1787`),
+/// where Zed's Save skips it in silence (`pane.rs:2283-2288`); and MAC-SAVE-1, before Save writes
+/// text its code page cannot hold, asks.
+fn ask_before_save(
     workspace: &mut Workspace,
     save: &workspace::Save,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let editor = workspace.active_item_as::<Editor>(cx);
+    if let Some(refusal) = editor
+        .as_ref()
+        .and_then(|editor| read_only_refusal(editor, cx))
+    {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Save failed - File is Read-Only",
+            Some(&format!("{refusal}.")),
+            &["OK"],
+            cx,
+        );
+        cx.spawn_in(window, async move |_, _| answer.await.map(drop))
+            .detach_and_log_err(cx);
+        return;
+    }
     let documents = cx.try_global::<GlobalDocuments>().map(|g| g.0.clone());
-    let buffer = workspace
-        .active_item_as::<Editor>(cx)
-        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+    let buffer = editor.and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
     let (Some(documents), Some(buffer)) = (documents, buffer) else {
         cx.propagate();
         return;
@@ -3830,6 +4046,324 @@ mod tests {
             .expect("window");
         assert!(buffer.read_with(cx, |b, _| b.text()).contains('z'));
         assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\n");
+    }
+
+    /// Opens `names` (each holding `a\n`), types `x` into each, and sets the first read-only with
+    /// Edit › Read-Only, leaving it the active tab.
+    async fn edited_then_read_only(
+        names: &[&str],
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Vec<PathBuf>,
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Buffer>,
+    ) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, "a\n").expect("write");
+        }
+        let (window, workspace) = window_on(paths.clone(), cx).await;
+        for index in 0..names.len() {
+            let buffer = buffer_of(&editor_at(index, &workspace, cx), cx);
+            edit(&buffer, 0, "x", cx);
+        }
+        let index = tab_named(names[0], &workspace, cx);
+        window
+            .update(cx, |_, window, cx| {
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(index, true, true, window, cx)
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let buffer = buffer_of(&active_editor(&workspace, cx), cx);
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "the edit is still unsaved"
+        );
+        (folder, paths, window, workspace, buffer)
+    }
+
+    /// Waits for a prompt, checks that its text contains `contains`, answers `button`, and returns
+    /// the text.
+    fn answer(cx: &mut TestAppContext, contains: &str, button: &str) -> String {
+        run_until(cx, |cx| cx.has_pending_prompt());
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        let text = format!("{message}\n{detail}");
+        assert!(text.contains(contains), "{text}");
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+        text
+    }
+
+    /// The edit is still there, unsaved, and the file still holds what it held.
+    fn kept(buffer: &Entity<Buffer>, path: &Path, cx: &mut TestAppContext) {
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "xa\n");
+        assert!(buffer.read_with(cx, |b, _| b.is_dirty()), "still unsaved");
+        assert_eq!(std::fs::read(path).expect("read"), b"a\n");
+    }
+
+    /// Save chosen at a close or a quit: Zed offers the Save As panel for an item it cannot save
+    /// (`Editor::can_save`, `editor/src/items.rs:949-952`; `pane.rs:2474-2493`), where Notepad++
+    /// refuses (`NppIO.cpp:1777-1787`). Cancelling the panel stops the close or the quit.
+    fn cancel_save_as(cx: &mut TestAppContext) {
+        run_until(cx, |cx| cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Quit asks about an edit made before Edit › Read-Only (`fileCloseAll`, `NppIO.cpp:1228-1266`),
+    /// and Cancel keeps it. Save offers Save As ([`cancel_save_as`]); Notepad++ refuses it and the
+    /// quit stops (`1277-1278`), as it stops here when the panel is cancelled: `b.txt`, asked about
+    /// after it, is not saved. (The test platform's quit leaves the windows, so they prove nothing.)
+    #[gpui::test]
+    async fn quit_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
+        let (folder, mut paths, window, workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        // `b.txt` opens after `a.txt`, so its tab, and the quit's question, come after it: files
+        // opened together take their tabs in the order their loads finish.
+        let later = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("b.txt");
+        std::fs::write(&later, "a\n").expect("write");
+        let open = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_paths(
+                        vec![later.clone()],
+                        workspace::OpenOptions {
+                            visible: Some(workspace::OpenVisible::None),
+                            ..Default::default()
+                        },
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        open.await;
+        run_until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == 2)
+        });
+        assert_eq!(tab_named("a.txt", &workspace, cx), 0);
+        assert_eq!(tab_named("b.txt", &workspace, cx), 1);
+        edit(&buffer_of(&editor_at(1, &workspace, cx), cx), 0, "x", cx);
+        paths.push(later);
+        cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
+        answer(cx, "save all changes", "Cancel");
+        kept(&buffer, &paths[0], cx);
+
+        cx.update(|cx| crate::menus::quit(&crate::menus::Quit, cx));
+        answer(cx, "save all changes", "Save all");
+        cancel_save_as(cx);
+        assert_eq!(
+            std::fs::read(&paths[1]).expect("read"),
+            b"a\n",
+            "the quit stopped"
+        );
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// The window's close button asks the same way (`NppBigSwitch.cpp:2965`), and Cancel, or
+    /// Save with the Save As panel cancelled, keeps the window and the edit.
+    #[gpui::test]
+    async fn window_close_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        let close = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |multi, window, cx| {
+                    multi.close_window(&workspace::CloseWindow, window, cx)
+                })
+                .expect("window");
+        };
+        close(cx);
+        answer(cx, "unsaved edits", "Cancel");
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+        kept(&buffer, &paths[0], cx);
+
+        close(cx);
+        answer(cx, "unsaved edits", "Save");
+        cancel_save_as(cx);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Closing the tab asks (`fileClose`, `NppIO.cpp:1155-1172`): Cancel keeps it, and so does
+    /// Save with the Save As panel cancelled, as Notepad++'s refused Save does (`1165-1166`).
+    #[gpui::test]
+    async fn closing_a_read_only_tab_asks(cx: &mut TestAppContext) {
+        let (_folder, paths, window, workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        let tabs = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count())
+        };
+        let close = workspace::CloseActiveItem::default;
+        cx.dispatch_action(window.into(), close());
+        answer(cx, "unsaved edits", "Cancel");
+        assert_eq!(tabs(cx), 1, "the tab stays");
+        kept(&buffer, &paths[0], cx);
+
+        cx.dispatch_action(window.into(), close());
+        answer(cx, "unsaved edits", "Save");
+        cancel_save_as(cx);
+        assert_eq!(tabs(cx), 1, "the tab stays");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Save on a read-only document with an unsaved edit says so in Notepad++'s words
+    /// (`NppIO.cpp:1777-1787`, `english.xml:1639`) and writes nothing.
+    #[gpui::test]
+    async fn save_on_a_read_only_edit_says_why(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        let text = answer(cx, "Save failed - File is Read-Only", "OK");
+        assert!(
+            text.contains("a.txt")
+                && text.contains("The file is read-only and cannot be saved.")
+                && text.contains("Please remove read-only then save your file."),
+            "{text}"
+        );
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// Save All saves every other document and refuses the read-only one, as `fileSaveAll` runs
+    /// `fileSave` on every tab (`NppIO.cpp:1972-1988`).
+    #[gpui::test]
+    async fn save_all_saves_past_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt", "b.txt"], cx).await;
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::menus::save_all(workspace, &crate::menus::SaveAllDocuments, window, cx)
+                });
+            })
+            .expect("window");
+        let refused = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(
+            refused.contains("a.txt") && !refused.contains("b.txt"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&paths[1]).expect("read"), b"xa\n");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// A file made unwritable after it opened is refused too: Notepad++ rereads the attribute
+    /// (`Buffer.cpp:530-536`) and `fileSave` refuses it (`NppIO.cpp:1777`).
+    #[gpui::test]
+    async fn save_refuses_a_file_made_unwritable(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let (_folder, path) = copy("a.txt", b"a\n");
+        let (window, _workspace, buffer) = window_with(path.clone(), cx).await;
+        edit(&buffer, 0, "x", cx);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+        cx.dispatch_action(window.into(), workspace::Save { save_intent: None });
+        let text = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(
+            text.contains("a.txt") && text.contains("Please remove read-only then save your file"),
+            "{text}"
+        );
+        let bytes = std::fs::read(&path).expect("read");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        kept(&buffer, &path, cx);
+        assert_eq!(bytes, b"a\n");
+    }
+
+    /// The Encoding menu's "Save Current Modification" saves through `fileSave`
+    /// (`NppCommands.cpp:3169-3172`), which refuses a read-only document (`NppIO.cpp:1777-1787`):
+    /// nothing is written and nothing is read again.
+    #[gpui::test]
+    async fn character_set_does_not_save_a_read_only_edit(cx: &mut TestAppContext) {
+        let (_folder, paths, window, workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        answer(cx, "Save Current Modification", "Yes");
+        let refused = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(refused.contains("a.txt"), "{refused}");
+        kept(&buffer, &paths[0], cx);
+    }
+
+    /// The same on an untitled document: `fileSave` refuses read-only before its untitled branch
+    /// would ask for a file (`NppIO.cpp:1777-1792`), so no Save As panel opens.
+    #[gpui::test]
+    async fn character_set_does_not_save_an_untitled_read_only_edit(cx: &mut TestAppContext) {
+        let (window, workspace) = window_on(Vec::new(), cx).await;
+        let editor = active_editor(&workspace, cx);
+        let buffer = buffer_of(&editor, cx);
+        edit(&buffer, 0, "x", cx);
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        menu("IDM_FORMAT_WIN_1251", window, &workspace, cx);
+        answer(cx, "Save Current Modification", "Yes");
+        let refused = answer(cx, "read-only and cannot be saved", "OK");
+        assert!(refused.contains("new 1"), "{refused}");
+        assert!(!cx.did_prompt_for_new_path(), "no Save As panel");
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "x");
+        assert!(buffer.read_with(cx, |b, _| b.is_dirty()));
+    }
+
+    /// Save chosen at a close, then a file chosen in the Save As panel (ENC-EX-9): the edit is
+    /// written there and the read-only file is untouched.
+    #[gpui::test]
+    async fn closing_a_read_only_tab_saves_as_the_chosen_file(cx: &mut TestAppContext) {
+        let (folder, paths, window, _workspace, buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        cx.dispatch_action(window.into(), workspace::CloseActiveItem::default());
+        answer(cx, "unsaved edits", "Save");
+        run_until(cx, |cx| cx.did_prompt_for_new_path());
+        let chosen = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("b.txt");
+        let target = chosen.clone();
+        cx.simulate_new_path_selection(move |_| Some(target));
+        run_until(cx, |_| {
+            std::fs::read(&chosen).is_ok_and(|bytes| bytes == b"xa\n")
+        });
+        assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
+        run_until(cx, |cx| {
+            cx.update(|cx| editors_of(buffer.entity_id(), cx).is_empty())
+        });
+    }
+
+    /// A window close answered Don't Save goes through, so the window count the close test checks
+    /// would change had the close not stopped.
+    #[gpui::test]
+    async fn window_close_with_dont_save_closes(cx: &mut TestAppContext) {
+        let (_folder, paths, window, _workspace, _buffer) =
+            edited_then_read_only(&["a.txt"], cx).await;
+        window
+            .update(cx, |multi, window, cx| {
+                multi.close_window(&workspace::CloseWindow, window, cx)
+            })
+            .expect("window");
+        answer(cx, "unsaved edits", "Don't Save");
+        run_until(cx, |cx| cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
     }
 
     /// A file Tessera cannot write back as it read it opens read-only and the status bar says so:
