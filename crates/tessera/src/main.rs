@@ -21,16 +21,14 @@ use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
-use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, KeyBinding, PromptLevel, Window, WindowHandle,
-};
+use gpui::{AppContext as _, BorrowAppContext as _, KeyBinding, PromptLevel, WindowHandle};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
 use settings::{KeymapFile, KeymapFileLoadResult, SettingsStore};
 use workspace::{
-    AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Pane, Workspace, WorkspaceStore,
+    AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Workspace, WorkspaceStore,
 };
 
 /// Tessera's defaults on top of Zed's. Nothing reaches the network unless the user asks (spec R7;
@@ -157,8 +155,6 @@ fn main() -> anyhow::Result<()> {
         editor::init(cx);
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
-        search::init(cx);
-        add_search_bars(cx);
         go_to_line::init(cx);
         language_selector::init(cx);
 
@@ -263,32 +259,6 @@ fn color_syntax(languages: Arc<LanguageRegistry>, cx: &mut gpui::App) {
         .detach();
 }
 
-/// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
-/// Search > Replace opens until M3 ticket 5 (spec R2, R5). Zed adds it in its `zed` crate, which Tessera
-/// does not link.
-fn add_search_bars(cx: &mut gpui::App) {
-    fn add(workspace: &Workspace, pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::App) {
-        let languages = workspace.project().read(cx).languages().clone();
-        pane.update(cx, |pane, cx| {
-            pane.toolbar().update(cx, |toolbar, cx| {
-                let bar = cx.new(|cx| search::BufferSearchBar::new(Some(languages), window, cx));
-                toolbar.add_item(bar, window, cx);
-            });
-        });
-    }
-    cx.observe_new(|workspace: &mut Workspace, window, cx| {
-        let Some(window) = window else { return };
-        add(workspace, &workspace.active_pane().clone(), window, cx);
-        cx.subscribe_in(&cx.entity(), window, |workspace, _, event, window, cx| {
-            if let workspace::Event::PaneAdded(pane) = event {
-                add(workspace, pane, window, cx);
-            }
-        })
-        .detach();
-    })
-    .detach();
-}
-
 /// Zed's macOS keymap, with Tessera's own app commands bound after it so they take precedence.
 fn load_keymap(cx: &mut gpui::App) {
     let keymap = util::asset_str::<settings::SettingsAssets>(settings::DEFAULT_KEYMAP_PATH);
@@ -329,6 +299,8 @@ fn find_bindings() -> Vec<KeyBinding> {
     let editor = Some("Editor && mode == full");
     let mut bindings = vec![
         KeyBinding::new("cmd-f", command("IDM_SEARCH_FIND"), editor),
+        // Replace… is Ctrl+H in Notepad++; ⌘H hides the app, so ⌥⌘F (chapter 04).
+        KeyBinding::new("alt-cmd-f", command("IDM_SEARCH_REPLACE"), editor),
         KeyBinding::new("cmd-g", command("IDM_SEARCH_FINDNEXT"), editor),
         KeyBinding::new("f3", command("IDM_SEARCH_FINDNEXT"), editor),
         KeyBinding::new("cmd-shift-g", command("IDM_SEARCH_FINDPREV"), editor),
@@ -527,65 +499,6 @@ mod tests {
         tx.unbounded_send(vec![PathBuf::from("/f/d.txt")])
             .expect("queued");
         assert_eq!(rx.try_recv().ok(), Some(vec![PathBuf::from("/f/d.txt")]));
-    }
-
-    /// Search > Replace opens Zed's in-document search bar, and a split pane has one too (spec
-    /// R2); Find has Tessera's Find window (`find_window`), Replace moves there in M3 ticket 5.
-    #[gpui::test]
-    async fn replace_opens_a_search_bar_in_every_pane(cx: &mut gpui::TestAppContext) {
-        isolate_zed_folders();
-        use gpui::VisualTestContext;
-        use search::BufferSearchBar;
-        use workspace::{MultiWorkspace, NewFile, SplitDirection};
-
-        cx.update(|cx| {
-            let store = settings::SettingsStore::test(cx);
-            cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            search::init(cx);
-            super::add_search_bars(cx);
-        });
-        let fs = ::fs::FakeFs::new(cx.executor());
-        let project = project::Project::test(fs, [], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |multi, _| multi.workspace().clone())
-            .expect("window");
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            editor::Editor::new_file(workspace, &NewFile, window, cx)
-        });
-        cx.run_until_parked();
-        cx.dispatch_action(zed_actions::buffer_search::Deploy::replace());
-        cx.run_until_parked();
-        workspace.update_in(cx, |workspace, window, cx| {
-            let bar = workspace
-                .active_pane()
-                .read(cx)
-                .toolbar()
-                .read(cx)
-                .item_of_type::<BufferSearchBar>()
-                .expect("the first pane has a search bar");
-            assert!(
-                !bar.read(cx).is_dismissed(),
-                "Replace opened the search bar"
-            );
-            workspace.split_pane(
-                workspace.active_pane().clone(),
-                SplitDirection::Right,
-                window,
-                cx,
-            );
-        });
-        workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(workspace.panes().len(), 2);
-            for pane in workspace.panes() {
-                let toolbar = pane.read(cx).toolbar().read(cx);
-                assert!(toolbar.item_of_type::<BufferSearchBar>().is_some());
-            }
-        });
     }
 
     /// A launch opens a file as a tab without Zed's trust prompt, and a folder's own settings

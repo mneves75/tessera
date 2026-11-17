@@ -574,9 +574,11 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   Find what, history) is the session's, held apart from the window, so closing the window keeps
   it and Find Next works with the window closed; the status line is set only while the window is
   open. It shows the Find tab (Find Next, Find Previous, Count, the options) and the Replace tab
-  (Replace with, with its own history and arrow recall, and Replace All); single Replace and
-  Search > Replace stay on Zed's search bar until ticket 5's next slice, Mark until ticket 6. It is not modal. Tests:
-  `find_window::tests::*`.
+  (Replace with, with its own history and arrow recall, Replace and Replace All). Search > Find
+  and Search > Replace open it on their tab (`doDialog`, `NppCommands.cpp:1556-1575`); Mark
+  stays missing until ticket 6. Zed's in-document search bar and the `search` crate are not
+  linked. It is not modal. Tests: `find_window::tests::*`, among them
+  `search_replace_opens_the_replace_tab`.
 - Regex backward message box: OK shows the Find window but does not focus the Regular expression
   radio, which the GPUI window does not have as a focusable control (an exception).
 - Menus from the Find window: GPUI sends a menu item's action to the active window
@@ -584,7 +586,7 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   key its root forwards the menu bar's actions to the workspace window that owns it; `NppMissing`
   is never forwarded, so missing commands stay disabled. A listener receives the action only as
   `&dyn Any`, so a type the menu bar sends with several values (`NppCommand`, `SelectNext`,
-  `buffer_search::Deploy`, `pane::ActivateItem`, `MoveItemToPaneInDirection`) is forwarded by its
+  `pane::ActivateItem`, `MoveItemToPaneInDirection`) is forwarded by its
   concrete type, value and all; the others by one stored value. Probe:
   `search_seams::menu_reaches_workspace_from_find_window`, which fails when a new type carries
   several values.
@@ -595,9 +597,11 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   finalized transactions is one Undo: `search_seams::edit_batch_is_one_undo`.
 - Return activates the default button. Shift+Return reverses the direction for that search
   (SRCH-FIND-1 step 2). Inside the window ⌘G/F3 are Find Next (down) and ⇧⌘G/⇧F3 Find Previous
-  (up), adding to the history as the buttons do (`:2092-2105`); Escape closes it. ⌘F, ⌘G, F3,
-  ⇧⌘G and ⇧F3 in a document are bound over Zed's search bar keys (`find_bindings` in
-  `main.rs`). Test: `cmd_f_opens_the_find_window_and_return_finds`.
+  (up), adding to the history as the buttons do (`:2092-2105`); Escape closes it. ⌘F, ⌥⌘F, ⌘G,
+  F3, ⇧⌘G and ⇧F3 in a document are bound over Zed's keymap (`find_bindings` in `main.rs`).
+  Zed's keymap entries for its search bar's actions no longer load, and the keymap load logs
+  them as skipped. Tests: `cmd_f_opens_the_find_window_and_return_finds`,
+  `search_replace_opens_the_replace_tab`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
   loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
   changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).

@@ -7233,23 +7233,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "picker_preview"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "editor",
- "gpui",
- "language",
- "multi_buffer",
- "picker",
- "project",
- "rope",
- "settings",
- "ui",
- "util",
-]
-
-[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8717,44 +8700,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
-name = "search"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "any_vec",
- "anyhow",
- "bitflags 2.13.1",
- "collections",
- "db",
- "editor",
- "file_icons",
- "fs",
- "futures",
- "gpui",
- "itertools 0.14.0",
- "language",
- "log",
- "menu",
- "multi_buffer",
- "picker",
- "picker_preview",
- "project",
- "regex",
- "serde_json",
- "settings",
- "smol",
- "text",
- "theme",
- "theme_settings",
- "tracing",
- "ui",
- "util",
- "workspace",
- "zed_actions",
- "ztracing",
-]
-
-[[package]]
 name = "security-framework"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9846,7 +9791,6 @@ dependencies = [
  "release_channel",
  "rope",
  "safe_save",
- "search",
  "serde_json",
  "session",
  "settings",

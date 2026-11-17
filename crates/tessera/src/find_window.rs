@@ -23,7 +23,6 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
-use zed_actions::buffer_search::Deploy;
 
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
 use crate::menus::{NppCommand, NppMissing};
@@ -117,16 +116,17 @@ impl FindDialog {
     }
 }
 
-/// Find… (`IDM_SEARCH_FIND`, `NppCommands.cpp:1556-1575`): opens the dialog on the Find tab for
-/// `owner`, the workspace window, and fills Find what from `editor`'s selection
-/// (`setSearchTextWithSettings`, `:5718-5733`, SRCH-FILL-1).
-pub(crate) fn open(editor: Option<Entity<Editor>>, owner: &mut Window, cx: &mut App) {
+/// Find… and Replace… (`IDM_SEARCH_FIND`, `IDM_SEARCH_REPLACE`, `NppCommands.cpp:1556-1575`):
+/// opens the dialog on `tab` (`doDialog`) for `owner`, the workspace window, and fills Find what
+/// from `editor`'s selection (`setSearchTextWithSettings`, `:5718-5733`, SRCH-FILL-1).
+pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window, cx: &mut App) {
     let fill = editor.and_then(|editor| {
         find::selected_text(&editor, FILL_THRESHOLD, owner, cx).filter(|text| !text.is_empty())
     });
     let state = dialog_or_create(cx);
     let handle = owner.window_handle();
     state.update(cx, |state, _| {
+        state.dialog.tab = tab;
         state.owner = Some(handle);
         if let Some(text) = &fill {
             state.text = text.clone();
@@ -876,11 +876,10 @@ fn field_text(field: &Entity<Editor>, cx: &App) -> String {
 /// The menu bar's action types that carry several values. GPUI hands an action listener the
 /// action only as `&dyn Any`, so a type-wide listener (`on_boxed_action`) sends the one value it
 /// was built with; these are forwarded by their concrete type instead, value and all.
-pub(crate) fn typed_forwards() -> [TypeId; 5] {
+pub(crate) fn typed_forwards() -> [TypeId; 4] {
     [
         TypeId::of::<NppCommand>(),
         TypeId::of::<SelectNext>(),
-        TypeId::of::<Deploy>(),
         TypeId::of::<ActivateItem>(),
         TypeId::of::<MoveItemToPaneInDirection>(),
     ]
@@ -908,7 +907,6 @@ pub(crate) fn forward_menu_actions(
 ) -> gpui::Div {
     root = forward_typed::<NppCommand>(root, owner);
     root = forward_typed::<SelectNext>(root, owner);
-    root = forward_typed::<Deploy>(root, owner);
     root = forward_typed::<ActivateItem>(root, owner);
     root = forward_typed::<MoveItemToPaneInDirection>(root, owner);
     for action in menu_actions {
@@ -1266,16 +1264,37 @@ mod tests {
         cx.read(|cx| buffer.read(cx).text())
     }
 
-    /// Search > Replace opens the dialog on its Replace tab (`NppCommands.cpp:1561-1566`), here
-    /// by setting the tab, as ticket 5's menu move is a later slice.
+    /// Search > Replace opens the dialog on its Replace tab (`NppCommands.cpp:1561-1566`).
     fn open_replace(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        send(window, command("IDM_SEARCH_REPLACE"), cx);
+    }
+
+    /// Search > Replace and ⌥⌘F open the dialog on the Replace tab, and Search > Find puts it
+    /// back on the Find tab (`doDialog(dlgID)`, `NppCommands.cpp:1556-1575`).
+    #[gpui::test]
+    async fn search_replace_opens_the_replace_tab(cx: &mut TestAppContext) {
+        use npp_core::search::dialog::Tab;
+        let (window, editor, _folder) = setup(b"a b a\n", cx).await;
+        let tab = |cx: &mut TestAppContext| {
+            let state = state(cx);
+            cx.read(|cx| state.read(cx).dialog.tab)
+        };
+        open_replace(window, cx);
+        assert_eq!(tab(cx), Tab::Replace);
+        assert_eq!(
+            cx.update(|cx| cx.active_window()),
+            Some(find_window(cx).into())
+        );
         send(window, command("IDM_SEARCH_FIND"), cx);
-        let state = state(cx);
-        state.update(cx, |state, cx| {
-            state.dialog.tab = npp_core::search::dialog::Tab::Replace;
-            cx.notify();
-        });
+        assert_eq!(tab(cx), Tab::Find);
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.simulate_keystrokes(window.into(), "alt-cmd-f");
         cx.run_until_parked();
+        assert_eq!(tab(cx), Tab::Replace, "alt-cmd-f is Replace");
     }
 
     /// Replace All is one Undo (`SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION` around `processAll`,

@@ -46,7 +46,6 @@ paths.workspace = true
 project.workspace = true
 release_channel.workspace = true
 rope.workspace = true
-search.workspace = true
 session.workspace = true
 settings.workspace = true
 text.workspace = true

@@ -4,11 +4,13 @@
 use editor::Editor;
 use gpui::{Context, Window};
 use npp_core::search::Direction;
+use npp_core::search::dialog::Tab;
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_SEARCH_FIND",
+    "IDM_SEARCH_REPLACE",
     "IDM_SEARCH_FINDNEXT",
     "IDM_SEARCH_FINDPREV",
     "IDM_SEARCH_SETANDFINDNEXT",
@@ -24,9 +26,14 @@ pub(crate) fn run(
     cx: &mut Context<Workspace>,
 ) {
     let editor = workspace.active_item_as::<Editor>(cx);
-    if name == "IDM_SEARCH_FIND" {
-        // NppCommands.cpp:1556-1575.
-        crate::find_window::open(editor, window, cx);
+    // NppCommands.cpp:1556-1575: Find and Replace open the dialog on their tab.
+    let tab = match name {
+        "IDM_SEARCH_FIND" => Some(Tab::Find),
+        "IDM_SEARCH_REPLACE" => Some(Tab::Replace),
+        _ => None,
+    };
+    if let Some(tab) = tab {
+        crate::find_window::open(editor, tab, window, cx);
         return;
     }
     let Some(editor) = editor else {

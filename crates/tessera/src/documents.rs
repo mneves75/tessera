@@ -3452,8 +3452,6 @@ mod tests {
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
         let items = paths.len().max(1);
         let app_state = crate::tests::real_app_state(cx);
-        // As in the app: each pane's search bar holds editors that are not documents.
-        cx.update(crate::add_search_bars);
         cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
             .await
             .expect("window");
@@ -3634,7 +3632,6 @@ mod tests {
         std::fs::write(dir.join("q.txt"), "q\n").expect("write");
         std::fs::write(dir.join("a.txt"), "a\n").expect("write");
         let app_state = crate::tests::real_app_state(cx);
-        cx.update(crate::add_search_bars);
         let mut windows = Vec::new();
         for paths in [
             vec![dir.join("p.txt"), dir.join("q.txt")],

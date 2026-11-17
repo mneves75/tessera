@@ -86,7 +86,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             Box::new(editor_actions::SelectAll),
             Some(OsAction::SelectAll),
         )),
-        "IDM_SEARCH_REPLACE" => plain(Box::new(zed_actions::buffer_search::Deploy::replace())),
         "IDM_SEARCH_GOTOLINE" => plain(Box::new(editor_actions::ToggleGoToLine)),
         "IDM_VIEW_WRAP" => plain(Box::new(editor_actions::ToggleSoftWrap)),
         "IDM_VIEW_ZOOMIN" => plain(Box::new(zed_actions::IncreaseBufferFontSize {
@@ -728,14 +727,10 @@ mod tests {
     async fn every_zed_mapped_command_is_handled_in_a_workspace_window(
         cx: &mut gpui::TestAppContext,
     ) {
-        // Handled outside the workspace by `main` (`cx.on_action`, the search bar, Go to Line),
-        // and checked by the tests of those paths.
-        const OUTSIDE_THE_WORKSPACE: &[&str] = &[
-            "IDM_FILE_EXIT",
-            "IDM_ABOUT",
-            "IDM_SEARCH_REPLACE",
-            "IDM_SEARCH_GOTOLINE",
-        ];
+        // Handled outside the workspace by `main` (`cx.on_action`, Go to Line), and checked by
+        // the tests of those paths.
+        const OUTSIDE_THE_WORKSPACE: &[&str] =
+            &["IDM_FILE_EXIT", "IDM_ABOUT", "IDM_SEARCH_GOTOLINE"];
         let (window, _, editor) = window_with_an_editor(cx).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         editor.update_in(cx, |editor, window, cx| {

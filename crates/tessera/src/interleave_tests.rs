@@ -950,7 +950,6 @@ async fn open_window(
 #[gpui::test]
 async fn random_interleavings_keep_formats_and_text(cx: &mut TestAppContext) {
     let app_state = crate::tests::real_app_state(cx);
-    cx.update(crate::add_search_bars);
     let documents = registry(cx);
     let requests = record_requests(documents.clone(), cx);
     // Document writes that landed, over every seed: refusals alone must not pass the run.
@@ -1069,7 +1068,6 @@ async fn two_windows(
     cx: &mut TestAppContext,
 ) -> (Win, Win) {
     let app_state = crate::tests::real_app_state(cx);
-    cx.update(crate::add_search_bars);
     let one = open_window(first, &app_state, cx).await;
     let two = open_window(second, &app_state, cx).await;
     (one, two)
