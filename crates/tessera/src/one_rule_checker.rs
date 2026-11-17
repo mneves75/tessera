@@ -6,22 +6,30 @@
 //! real `TesseraFs` and safe_save, in a fresh temporary folder, with buffers Zed's own reload
 //! drives. A model kept here, apart from the product, judges each step:
 //!
-//! - a write that lands replaced the file its ticket's bytes were based on when it was frozen (the
-//!   file its document last read and took, or last wrote itself, whichever came later), or a file
-//!   its own document's later writes put in that file's place; a Save As replaced what its
-//!   destination held when it was frozen: nothing, or the file the user chose to replace;
+//! - a write that lands replaced the entry its ticket's bytes were based on when it was frozen
+//!   (folder, final name and file: the one its document last read and took, or last wrote itself,
+//!   whichever came later), or an entry its own document's later write put in that entry's place;
+//!   a Save As replaced what its destination held when the panel returned: nothing in that
+//!   folder, or the file the user chose to replace;
 //! - a refused write leaves every file in the folder as it was;
-//! - no document is ever bound to a file it never read and took, nor wrote.
+//! - each document's binding is exactly the entry its own latest adopted read or landed write
+//!   produced, or none.
+//!
+//! Each write is two steps, its decision and its landing, and another program may act between
+//! them: replace, rewrite, rename, link or delete a file, or swap a link in for a folder.
 //!
 //! The stated limit: another program rewriting a file in place keeps its inode, so identity cannot
 //! see it (ticket 5's modification-time check owns that). Each write that landed over such a file
 //! is counted and printed, neither failed on nor hidden.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsString,
     io::Read as _,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -34,14 +42,70 @@ use safe_save::FileBinding;
 use settings::WorktreeId;
 use util::{paths::PathStyle, rel_path::RelPath};
 
-use super::{BOM, Documents, Loading, SaveClaim, Ticket, abs_path};
-use crate::fs::TesseraFs;
+use super::{BOM, Documents, Loading, PENDING_READS, SaveClaim, Ticket, abs_path};
+use crate::fs::{TesseraFs, gate};
 
 /// A file as the file system names it: device (low 32 bits, as safe_save keeps it) and inode.
 type Node = (u64, u64);
 
 fn node_of(metadata: &std::fs::Metadata) -> Node {
     (u64::from(metadata.dev() as u32), metadata.ino())
+}
+
+/// Where a write to a path lands, as the model resolves it with std alone: the real folder, the
+/// final name there (a link at the path followed), and the file at that name, if any.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Place {
+    Entry {
+        folder: Node,
+        name: OsString,
+        file: Option<Node>,
+    },
+    /// A name whose folder does not exist yet: a write may only land in a folder it made.
+    Unmade,
+}
+
+impl Place {
+    /// `None` for a name no write may land at: a link that leads nowhere.
+    fn of(path: &Path) -> Option<Place> {
+        if let Ok(real) = std::fs::canonicalize(path) {
+            return Some(Place::Entry {
+                folder: node_of(&std::fs::metadata(real.parent()?).ok()?),
+                name: real.file_name()?.to_owned(),
+                file: Some(node_of(&std::fs::metadata(&real).ok()?)),
+            });
+        }
+        if std::fs::symlink_metadata(path).is_ok() {
+            return None;
+        }
+        match std::fs::canonicalize(path.parent()?) {
+            Ok(folder) => Some(Place::Entry {
+                folder: node_of(&std::fs::metadata(folder).ok()?),
+                name: path.file_name()?.to_owned(),
+                file: None,
+            }),
+            Err(_) => Some(Place::Unmade),
+        }
+    }
+
+    fn file(&self) -> Option<Node> {
+        match self {
+            Place::Entry { file, .. } => *file,
+            Place::Unmade => None,
+        }
+    }
+
+    /// The same folder and name with no file in it.
+    fn emptied(&self) -> Place {
+        match self {
+            Place::Entry { folder, name, .. } => Place::Entry {
+                folder: *folder,
+                name: name.clone(),
+                file: None,
+            },
+            Place::Unmade => Place::Unmade,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +124,11 @@ enum Name {
     Q,
     /// `new/q.txt`, in a folder that does not exist until something is written there.
     Deep,
+    /// `a.txt` and `b.txt`: two hard links of one file, once linked.
+    LinkA,
+    LinkB,
+    /// `s.txt`: a symbolic link.
+    S,
 }
 
 impl Name {
@@ -69,6 +138,9 @@ impl Name {
             Name::CaseP => "P.txt",
             Name::Q => "q.txt",
             Name::Deep => "new/q.txt",
+            Name::LinkA => "a.txt",
+            Name::LinkB => "b.txt",
+            Name::S => "s.txt",
         }
     }
 }
@@ -79,6 +151,8 @@ const SEED: &[u8] = b"twin\n";
 enum Content {
     /// Other text.
     Theirs,
+    /// The seed's very bytes, in another file.
+    Same,
     /// The seed's text in UTF-16 LE with a BOM: other bytes, the same text.
     Twin16,
 }
@@ -87,6 +161,7 @@ impl Content {
     fn bytes(self) -> Vec<u8> {
         match self {
             Content::Theirs => b"theirs\n".to_vec(),
+            Content::Same => SEED.to_vec(),
             Content::Twin16 => {
                 let mut bytes = vec![0xFF, 0xFE];
                 for unit in "twin\n".encode_utf16() {
@@ -108,20 +183,40 @@ enum Op {
     Edit(Doc),
     /// A Save's start: its bytes and ticket are frozen.
     Freeze(Doc, usize),
-    /// A frozen ticket's write through the door, then Zed's tail.
+    /// A frozen ticket's write through the door, decided and landed in one step, then Zed's tail.
     Run(usize),
+    /// A frozen ticket's write is decided under the door's lock; only another program acts until
+    /// it lands.
+    Check(usize),
+    /// The checked write lands, or is refused, then Zed's tail.
+    Commit(usize),
     /// A Save, start to finish.
     Save(Doc),
     /// Save As to the name, start to finish.
     SaveAs(Doc, Name),
-    /// A Save As's start to the name: its bytes and its destination are frozen.
+    /// The Save As panel returns the name for the save numbered: what the user approved.
+    Panel(Doc, Name, usize),
+    /// A Save As's start to the name: its bytes are frozen, after Zed's worktree lookup.
     FreezeAs(Doc, Name, usize),
+    /// The panel returns the name and the Save As starts, with nothing between.
+    StartAs(Doc, Name, usize),
     /// Another program replaces the file atomically: a new inode.
     Replace(Name, Content),
     /// Another program rewrites the file in place: the same inode, new bytes.
     Overwrite(Name, Content),
     /// Another program renames a file.
     Rename(Name, Name),
+    /// Another program makes the second name a hard link of the first's file, atomically.
+    Link(Name, Name),
+    /// Another program points the first name, a symbolic link, at the second, atomically.
+    Symlink(Name, Name),
+    /// Another program deletes the file.
+    Delete(Name),
+    /// Another program puts a link to the folder `other` where the folder `new` is or would be.
+    SwapParent,
+    /// Project search reads another file until the oldest read waiting for a buffer would be
+    /// dropped from the queue.
+    Evict,
     /// Zed tells the buffer its file is now at the name (`FileHandleChanged`).
     Deliver(Doc, Name),
     /// A reload starts and its read is made through `load_bytes`.
@@ -132,6 +227,23 @@ enum Op {
     Abandon(Doc),
     /// The document's tab closes: its buffer is released.
     Close(Doc),
+}
+
+impl Op {
+    /// Another program's act on the folder: the only kind that can run while a write is checked
+    /// and not landed, since Tessera's own reads and writes wait for the door's lock.
+    fn outside(self) -> bool {
+        matches!(
+            self,
+            Op::Replace(..)
+                | Op::Overwrite(..)
+                | Op::Rename(..)
+                | Op::Link(..)
+                | Op::Symlink(..)
+                | Op::Delete(..)
+                | Op::SwapParent
+        )
+    }
 }
 
 struct Scenario {
@@ -305,7 +417,7 @@ fn scenarios() -> Vec<Scenario> {
             name: "save as against a replaced destination",
             setup: a_dirty(),
             threads: vec![
-                vec![FreezeAs(A, Q, 0), Run(0)],
+                vec![StartAs(A, Q, 0), Run(0)],
                 vec![Replace(Q, Theirs), Replace(Q, Twin16)],
             ],
             after: vec![],
@@ -316,7 +428,7 @@ fn scenarios() -> Vec<Scenario> {
             name: "save as into a folder not made yet",
             setup: a_dirty(),
             threads: vec![
-                vec![FreezeAs(A, Deep, 0), Run(0)],
+                vec![StartAs(A, Deep, 0), Run(0)],
                 vec![Replace(Deep, Theirs), Replace(Deep, Twin16)],
             ],
             after: vec![],
@@ -338,13 +450,152 @@ fn scenarios() -> Vec<Scenario> {
     ]
 }
 
-/// Whether `op` may run after `done`: a ticket runs after its freeze, and Zed delivers a rename
-/// after the file system made it.
+/// The scenarios of Codex's review of 2521491..e49ba0b: each Save As is approved by its panel
+/// before Zed's worktree lookup freezes it, and each write is decided before it lands.
+fn r2_scenarios() -> Vec<Scenario> {
+    use Content::*;
+    use Doc::*;
+    use Name::*;
+    use Op::*;
+    let a_dirty = || [open(A).to_vec(), vec![Edit(A)]].concat();
+    let save_as = |name, k| vec![Panel(A, name, k), FreezeAs(A, name, k), Check(k), Commit(k)];
+    vec![
+        // Finding 1: the destination is replaced after the panel returned, before the lookup.
+        Scenario {
+            name: "save as onto a destination replaced after the panel",
+            setup: [a_dirty(), vec![Replace(Q, Theirs)]].concat(),
+            threads: vec![save_as(Q, 0), vec![Replace(Q, Same)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        Scenario {
+            name: "save as onto a destination made after the panel",
+            setup: a_dirty(),
+            threads: vec![save_as(Q, 0), vec![Replace(Q, Theirs)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // Finding 2: two Save As through s, which points at a, then at b, hard links of one file.
+        Scenario {
+            name: "chained save as through a retargeted link",
+            setup: [
+                a_dirty(),
+                vec![
+                    Replace(LinkA, Theirs),
+                    Link(LinkA, LinkB),
+                    Symlink(S, LinkA),
+                ],
+            ]
+            .concat(),
+            threads: vec![
+                vec![StartAs(A, S, 0), StartAs(A, S, 1), Run(0), Run(1)],
+                vec![Symlink(S, LinkB), Symlink(S, LinkA)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // Finding 3: the destination is deleted, or a link to another folder is put where its
+        // folder was to be made, after the panel returned.
+        Scenario {
+            name: "save as onto a deleted destination",
+            setup: [a_dirty(), vec![Replace(Q, Theirs)]].concat(),
+            threads: vec![save_as(Q, 0), vec![Delete(Q)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        Scenario {
+            name: "save as into a folder a link took",
+            setup: a_dirty(),
+            threads: vec![save_as(Deep, 0), vec![SwapParent]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // A Save of its own file still recreates it when it was deleted (VIEW-EXT-1, K9), and
+        // only then.
+        Scenario {
+            name: "save of a deleted file",
+            setup: a_dirty(),
+            threads: vec![
+                vec![Freeze(A, 0), Check(0), Commit(0)],
+                vec![Delete(P), Replace(P, Same)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // Finding 4: A's open read I; J, the same text, replaces it and B's open reads J; search
+        // reads push I out of the queue before A's buffer adopts.
+        Scenario {
+            name: "eviction of a read waiting for its buffer",
+            setup: vec![],
+            threads: vec![
+                vec![OpenRead(A), Evict, OpenAdopt(A)],
+                vec![Replace(P, Same)],
+                vec![OpenRead(B), OpenAdopt(B)],
+            ],
+            after: vec![Edit(A), Save(A), Edit(B), Save(B)],
+            live: false,
+            case_only: false,
+        },
+        // A Save decided, then the file replaced, renamed over, or relinked before it lands.
+        Scenario {
+            name: "replacement between a save's decision and its landing",
+            setup: [a_dirty(), vec![Replace(Q, Same)]].concat(),
+            threads: vec![
+                vec![Freeze(A, 0), Check(0), Commit(0)],
+                vec![Link(Q, P), Rename(Q, P)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+    ]
+}
+
+/// Every write in the threads in two steps, its decision and its landing.
+fn split(scenarios: Vec<Scenario>) -> Vec<Scenario> {
+    scenarios
+        .into_iter()
+        .map(|mut scenario| {
+            for thread in &mut scenario.threads {
+                *thread = thread
+                    .iter()
+                    .flat_map(|&op| match op {
+                        Op::Run(k) => vec![Op::Check(k), Op::Commit(k)],
+                        op => vec![op],
+                    })
+                    .collect();
+            }
+            scenario
+        })
+        .collect()
+}
+
+/// Whether `op` may run after `done`: a ticket is decided after its freeze and lands after its
+/// decision, only another program acts while a decided write waits to land, and Zed delivers a
+/// rename after the file system made it.
 fn enabled(op: Op, done: &[Op]) -> bool {
+    let frozen = |k| {
+        done.iter().any(
+            |op| matches!(op, Op::Freeze(_, frozen) | Op::FreezeAs(_, _, frozen) | Op::StartAs(_, _, frozen) if *frozen == k),
+        )
+    };
+    let checked = |k| done.contains(&Op::Check(k));
+    let waiting = done.iter().find_map(|op| match op {
+        Op::Check(k) if !done.contains(&Op::Commit(*k)) => Some(*k),
+        _ => None,
+    });
+    if let Some(k) = waiting {
+        return op.outside() || op == Op::Commit(k);
+    }
     match op {
-        Op::Run(k) => done.iter().any(
-            |op| matches!(op, Op::Freeze(_, frozen) | Op::FreezeAs(_, _, frozen) if *frozen == k),
-        ),
+        Op::Run(k) | Op::Check(k) => frozen(k),
+        Op::Commit(k) => checked(k),
         Op::Deliver(_, to) => done
             .iter()
             .any(|op| matches!(op, Op::Rename(_, renamed) if *renamed == to)),
@@ -458,7 +709,7 @@ impl LocalFile for DiskFile {
 /// A read made and not yet taken: the decoded bytes, and what the file system held then.
 struct Pending {
     decoded: anyhow::Result<Vec<u8>>,
-    node: Option<Node>,
+    place: Option<Place>,
     raw: Vec<u8>,
     at: u64,
 }
@@ -466,10 +717,8 @@ struct Pending {
 /// The model's view of a document.
 #[derive(Default)]
 struct Model {
-    /// The file its bytes are based on, and when that was decided (a read's time, or a write's).
-    base: Option<(Node, u64)>,
-    /// Every file it read and took, or wrote.
-    seen: HashSet<Node>,
+    /// The entry its bytes are based on, and when that was decided (a read's time, or a write's).
+    base: Option<(Place, u64)>,
     /// Its path, as Zed last gave it.
     path: Option<PathBuf>,
 }
@@ -488,16 +737,19 @@ struct Frozen {
     doc: Doc,
     ticket: Ticket,
     claim: SaveClaim,
-    /// What the write may replace: the files, or `None` for no file.
-    allowed: HashSet<Option<Node>>,
+    /// What the write may replace.
+    allowed: HashSet<Place>,
     save_as: bool,
 }
 
-/// One file in the folder.
+/// The folder and the place a write lands at, as they were when the write was decided.
+type Decided = (BTreeMap<String, Entry>, Option<Place>);
+
+/// One entry in the folder: a file, or a link and where it points.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    node: Node,
-    bytes: Vec<u8>,
+enum Entry {
+    File { node: Node, bytes: Vec<u8> },
+    Link(PathBuf),
 }
 
 struct World {
@@ -506,6 +758,8 @@ struct World {
     documents: Arc<Documents>,
     actors: HashMap<Doc, Actor>,
     tickets: BTreeMap<usize, Option<Frozen>>,
+    /// What each Save As panel approved, by save number.
+    approved: HashMap<usize, Option<Place>>,
     /// The bytes Tessera read from or wrote to each file.
     content: HashMap<Node, Vec<u8>>,
     clock: u64,
@@ -529,34 +783,103 @@ impl World {
         })
     }
 
-    fn look(path: &Path) -> Option<Entry> {
+    /// The file a path leads to (links followed): its identity and bytes.
+    fn look(path: &Path) -> Option<(Node, Vec<u8>)> {
         let metadata = std::fs::metadata(path).ok()?;
-        Some(Entry {
-            node: node_of(&metadata),
-            bytes: std::fs::read(path).ok()?,
-        })
+        Some((node_of(&metadata), std::fs::read(path).ok()?))
     }
 
-    /// Every file in the folder and its subfolders, by path inside it.
-    fn snapshot(&self) -> BTreeMap<String, Entry> {
-        fn walk(folder: &Path, prefix: &str, out: &mut BTreeMap<String, Entry>) {
+    /// Every entry in the folder and its subfolders, by path inside it, links not followed, and
+    /// every folder's identity.
+    fn snapshot(root: &Path) -> (BTreeMap<String, Entry>, HashSet<Node>) {
+        fn walk(
+            folder: &Path,
+            prefix: &str,
+            out: &mut BTreeMap<String, Entry>,
+            folders: &mut HashSet<Node>,
+        ) {
+            if let Ok(metadata) = std::fs::metadata(folder) {
+                folders.insert(node_of(&metadata));
+            }
             for entry in std::fs::read_dir(folder).expect("the folder").flatten() {
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
                 let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, &format!("{prefix}{name}/"), out);
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_symlink() {
+                    let target = std::fs::read_link(&path).expect("a link");
+                    out.insert(format!("{prefix}{name}"), Entry::Link(target));
+                } else if metadata.is_dir() {
+                    walk(&path, &format!("{prefix}{name}/"), out, folders);
                 } else if !name.ends_with(".incoming")
-                    && let Some(found) = World::look(&path)
+                    && let Ok(bytes) = std::fs::read(&path)
                 {
-                    out.insert(format!("{prefix}{name}"), found);
+                    let node = node_of(&metadata);
+                    out.insert(format!("{prefix}{name}"), Entry::File { node, bytes });
                 }
             }
         }
         let mut out = BTreeMap::new();
-        walk(&self.root, "", &mut out);
-        out
+        let mut folders = HashSet::new();
+        walk(root, "", &mut out, &mut folders);
+        (out, folders)
+    }
+
+    /// Another program's act on the folder.
+    fn outside(root: &Path, op: Op) {
+        let path = |name: Name| root.join(name.file());
+        let incoming = |name: Name| {
+            let incoming = root.join(format!("{}.incoming", name.file()));
+            std::fs::create_dir_all(incoming.parent().expect("a folder")).expect("folder");
+            std::fs::remove_file(&incoming).ok();
+            incoming
+        };
+        match op {
+            Op::Replace(name, content) => {
+                let incoming = incoming(name);
+                std::fs::write(&incoming, content.bytes()).expect("write the replacement");
+                std::fs::rename(&incoming, path(name)).ok();
+            }
+            Op::Overwrite(name, content) => {
+                use std::io::Write as _;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(path(name))
+                {
+                    file.write_all(&content.bytes()).expect("rewrite in place");
+                }
+            }
+            Op::Rename(from, to) => {
+                std::fs::rename(path(from), path(to)).ok();
+            }
+            Op::Link(from, to) => {
+                let incoming = incoming(to);
+                if std::fs::hard_link(path(from), &incoming).is_ok() {
+                    std::fs::rename(&incoming, path(to)).expect("rename the link over");
+                }
+            }
+            Op::Symlink(link, target) => {
+                let incoming = incoming(link);
+                std::os::unix::fs::symlink(target.file(), &incoming).expect("a link");
+                std::fs::rename(&incoming, path(link)).expect("rename the link over");
+            }
+            Op::Delete(name) => {
+                std::fs::remove_file(path(name)).ok();
+            }
+            Op::SwapParent => {
+                let new = root.join("new");
+                std::fs::create_dir_all(root.join("other")).expect("the other folder");
+                if std::fs::symlink_metadata(&new).is_ok_and(|found| found.is_dir()) {
+                    std::fs::rename(&new, root.join("new.old")).expect("move the folder aside");
+                }
+                std::os::unix::fs::symlink("other", &new).expect("a link to a folder");
+            }
+            _ => unreachable!("{op:?} is Tessera's"),
+        }
     }
 
     fn buffer(&self, doc: Doc) -> Option<Entity<Buffer>> {
@@ -572,6 +895,7 @@ impl World {
         match op {
             Op::OpenRead(doc) => {
                 let path = self.path(Name::P);
+                let place = Place::of(&path);
                 let found = Self::look(&path);
                 let loading = self.documents.loading(&path);
                 let decoded = smol::block_on(async {
@@ -582,8 +906,8 @@ impl World {
                 });
                 let pending = Pending {
                     decoded,
-                    node: found.as_ref().map(|found| found.node),
-                    raw: found.map(|found| found.bytes).unwrap_or_default(),
+                    place,
+                    raw: found.map(|(_, bytes)| bytes).unwrap_or_default(),
                     at: self.clock,
                 };
                 self.actor(doc).open = Some((pending, loading));
@@ -607,9 +931,9 @@ impl World {
                 let actor = self.actor(doc);
                 actor.buffer = Some(buffer);
                 actor.model.path = Some(path);
-                if let Some(node) = pending.node {
-                    actor.model.base = Some((node, pending.at));
-                    actor.model.seen.insert(node);
+                if let Some(place) = pending.place.filter(|place| place.file().is_some()) {
+                    let node = place.file().expect("a file");
+                    actor.model.base = Some((place, pending.at));
                     self.content.insert(node, pending.raw);
                 }
             }
@@ -630,46 +954,61 @@ impl World {
             }
             Op::Run(k) => {
                 if let Some(frozen) = self.tickets.remove(&k).flatten() {
-                    self.write(frozen, cx)?;
+                    self.write(frozen, &[], cx)?;
                 }
             }
+            Op::Check(_) | Op::Commit(_) => unreachable!("a write's two steps run in `run`"),
             Op::Save(doc) => match self.freeze(doc, None, cx) {
-                Some(frozen) => self.write(frozen, cx)?,
+                Some(frozen) => self.write(frozen, &[], cx)?,
                 None if self.live => {
                     return Err(format!("{doc:?}'s save was refused at its start"));
                 }
                 None => {}
             },
+            Op::Panel(doc, name, k) => {
+                let path = self.path(name);
+                self.approve(doc, &path, cx);
+                self.approved.insert(k, Place::of(&path));
+            }
             Op::FreezeAs(doc, name, k) => {
                 let path = self.path(name);
-                let frozen = self.freeze(doc, Some(path), cx);
+                let approved = self.approved.remove(&k);
+                let frozen = self.freeze(doc, Some((path, approved)), cx);
                 self.tickets.insert(k, frozen);
+            }
+            Op::StartAs(doc, name, k) => {
+                self.apply(Op::Panel(doc, name, k), cx)?;
+                self.clock -= 1;
+                self.apply(Op::FreezeAs(doc, name, k), cx)?;
+                self.clock -= 1;
             }
             Op::SaveAs(doc, name) => {
                 let path = self.path(name);
-                if let Some(frozen) = self.freeze(doc, Some(path), cx) {
-                    self.write(frozen, cx)?;
+                self.approve(doc, &path, cx);
+                let approved = Some(Place::of(&path));
+                if let Some(frozen) = self.freeze(doc, Some((path, approved)), cx) {
+                    self.write(frozen, &[], cx)?;
                 }
             }
-            Op::Replace(name, content) => {
-                let path = self.path(name);
-                let incoming = self.root.join(format!("{}.incoming", name.file()));
-                std::fs::create_dir_all(incoming.parent().expect("a folder")).expect("folder");
-                std::fs::write(&incoming, content.bytes()).expect("write the replacement");
-                std::fs::rename(&incoming, &path).expect("rename it over the path");
-            }
-            Op::Overwrite(name, content) => {
-                use std::io::Write as _;
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(self.path(name))
-                {
-                    file.write_all(&content.bytes()).expect("rewrite in place");
+            Op::Replace(..)
+            | Op::Overwrite(..)
+            | Op::Rename(..)
+            | Op::Link(..)
+            | Op::Symlink(..)
+            | Op::Delete(..)
+            | Op::SwapParent => Self::outside(&self.root, op),
+            Op::Evict => {
+                let search = self.root.join("search.txt");
+                std::fs::write(&search, b"searched\n").expect("a searched file");
+                let reads = self.documents.lock().reads.len();
+                for _ in reads..=PENDING_READS {
+                    smol::block_on(async {
+                        let mut reader = self.fs.open_sync(&search).await?;
+                        reader.read_to_end(&mut Vec::new())?;
+                        anyhow::Ok(())
+                    })
+                    .expect("a search read");
                 }
-            }
-            Op::Rename(from, to) => {
-                std::fs::rename(self.path(from), self.path(to)).ok();
             }
             Op::Deliver(doc, name) => {
                 if let Some(buffer) = self.buffer(doc) {
@@ -677,7 +1016,16 @@ impl World {
                     let file = self.file(doc, &path);
                     buffer.update(cx, |buffer, cx| buffer.file_updated(file, cx));
                     cx.run_until_parked();
-                    self.actor(doc).model.path = Some(path);
+                    // The document follows its file only onto that very file.
+                    let now = Place::of(&path);
+                    let model = &mut self.actor(doc).model;
+                    model.path = Some(path);
+                    if let (Some((base, at)), Some(now)) = (&model.base, now)
+                        && base.file().is_some()
+                        && base.file() == now.file()
+                    {
+                        model.base = Some((now, *at));
+                    }
                 }
             }
             Op::ReloadRead(doc) => {
@@ -685,6 +1033,7 @@ impl World {
                     return Ok(());
                 };
                 let path = self.actors[&doc].model.path.clone().expect("a path");
+                let place = Place::of(&path);
                 let found = Self::look(&path);
                 buffer.update(cx, |buffer, cx| drop(buffer.reload(cx)));
                 cx.run_until_parked();
@@ -695,8 +1044,8 @@ impl World {
                 let decoded = smol::block_on(self.fs.load_bytes(&path));
                 self.actor(doc).reload = Some(Pending {
                     decoded,
-                    node: found.as_ref().map(|found| found.node),
-                    raw: found.map(|found| found.bytes).unwrap_or_default(),
+                    place,
+                    raw: found.map(|(_, bytes)| bytes).unwrap_or_default(),
                     at: self.clock,
                 });
             }
@@ -720,11 +1069,11 @@ impl World {
                 cx.run_until_parked();
                 let taken = matches!(op, Op::Adopt(_))
                     && text.is_some_and(|text| buffer.read_with(cx, |b, _| b.text()) == text);
-                if taken && let Some(node) = pending.node {
+                if taken && let Some(place) = pending.place.filter(|place| place.file().is_some()) {
+                    let node = place.file().expect("a file");
                     let model = &mut self.actor(doc).model;
-                    model.seen.insert(node);
-                    if model.base.is_none_or(|(_, at)| at < pending.at) {
-                        model.base = Some((node, pending.at));
+                    if model.base.as_ref().is_none_or(|(_, at)| *at < pending.at) {
+                        model.base = Some((place, pending.at));
                     }
                     self.content.insert(node, pending.raw);
                 }
@@ -759,29 +1108,39 @@ impl World {
         self.actor(doc).subscriptions = subscriptions;
     }
 
-    /// A save's start: a Save of the document's file, or a Save As to `target`.
+    /// The Save As panel returned `path` for the document: what the user approved replacing.
+    fn approve(&mut self, _doc: Doc, _path: &Path, _cx: &mut TestAppContext) {}
+
+    /// A save's start: a Save of the document's file, or a Save As to a target with what its
+    /// panel approved there.
     fn freeze(
         &mut self,
         doc: Doc,
-        target: Option<PathBuf>,
+        target: Option<(PathBuf, Option<Option<Place>>)>,
         cx: &mut TestAppContext,
     ) -> Option<Frozen> {
         let buffer = self.buffer(doc)?;
         let save_as = target.is_some();
-        let path = target.or_else(|| cx.update(|cx| abs_path(&buffer, cx)))?;
+        let (path, approved) = match target {
+            Some((path, approved)) => (path, approved),
+            None => (cx.update(|cx| abs_path(&buffer, cx))?, None),
+        };
         let documents = self.documents.clone();
         let ticket = cx
             .update(|cx| documents.begin_save(&buffer, save_as, &path, cx))
             .ok()?;
         let claim = self.documents.claim_of(&ticket);
         let allowed = if save_as {
-            HashSet::from([Self::look(&path).map(|found| found.node)])
-        } else {
-            self.actors[&doc]
-                .model
-                .base
-                .map(|(node, _)| Some(node))
+            // A Save As with no panel of its own is approved as it starts.
+            approved
+                .unwrap_or_else(|| Place::of(&path))
                 .into_iter()
+                .collect()
+        } else {
+            // A Save replaces its base, or recreates it where it was deleted (VIEW-EXT-1, K9).
+            let base = self.actors[&doc].model.base.as_ref();
+            base.into_iter()
+                .flat_map(|(place, _)| [place.clone(), place.emptied()])
                 .collect()
         };
         Some(Frozen {
@@ -793,14 +1152,49 @@ impl World {
         })
     }
 
-    /// A frozen ticket's write through the door, judged by the model, then Zed's tail.
-    fn write(&mut self, frozen: Frozen, cx: &mut TestAppContext) -> Result<(), String> {
+    /// A frozen ticket's write through the door, judged by the model, then Zed's tail. `between`
+    /// is what another program does after the write is decided and before it lands.
+    fn write(
+        &mut self,
+        frozen: Frozen,
+        between: &[Op],
+        cx: &mut TestAppContext,
+    ) -> Result<(), String> {
         let doc = frozen.doc;
         let path = frozen.ticket.path().to_path_buf();
-        let before = self.snapshot();
-        let replaced = Self::look(&path);
-        let result = self.fs.write_ticket(&frozen.ticket);
-        let after = self.snapshot();
+        let (start, folders) = Self::snapshot(&self.root);
+        // Taken at the decision, after the other program acted: what the landing replaces.
+        let decided: Rc<RefCell<Option<Decided>>> = Rc::default();
+        let result = {
+            let (root, ops, decided, path) = (
+                self.root.clone(),
+                between.to_vec(),
+                decided.clone(),
+                path.clone(),
+            );
+            let _between = gate::between_writes(move || {
+                for &op in &ops {
+                    Self::outside(&root, op);
+                }
+                *decided.borrow_mut() = Some((Self::snapshot(&root).0, Place::of(&path)));
+            });
+            self.fs.write_ticket(&frozen.ticket)
+        };
+        let after = Self::snapshot(&self.root).0;
+        let decided = decided.borrow_mut().take();
+        let (before, replaced) = match decided {
+            Some((before, replaced)) => (before, replaced),
+            None => {
+                // Refused before its decision: the other program acts afterwards.
+                for &op in between {
+                    Self::outside(&self.root, op);
+                }
+                if result.is_ok() {
+                    return Err(format!("{doc:?}'s write landed without being decided"));
+                }
+                (start, None)
+            }
+        };
         if let Err(why) = result {
             if before != after {
                 return Err(format!(
@@ -812,46 +1206,76 @@ impl World {
             }
             return Ok(());
         }
-        let from = replaced.as_ref().map(|found| found.node);
-        if !frozen.allowed.contains(&from) {
+        let Some(replaced) = replaced else {
             return Err(format!(
-                "{doc:?}'s write replaced {from:?} at {}, but its bytes are based on {:?}",
+                "{doc:?}'s write landed at {}, which leads nowhere",
+                path.display()
+            ));
+        };
+        // A folder made for a Save As is one no file system entry was before the write.
+        let made = |place: &Place| match place {
+            Place::Entry {
+                folder,
+                file: None,
+                name,
+            } => !folders.contains(folder) && Some(name.as_os_str()) == path.file_name(),
+            _ => false,
+        };
+        let fits = frozen.allowed.contains(&replaced)
+            || frozen.allowed.contains(&Place::Unmade) && made(&replaced);
+        if !fits {
+            return Err(format!(
+                "{doc:?}'s write replaced {replaced:?} at {}, but its bytes are based on {:?}",
                 path.display(),
                 frozen.allowed
             ));
         }
-        if let Some(replaced) = &replaced
-            && let Some(known) = self.content.get(&replaced.node)
-            && *known != replaced.bytes
+        if let Some(node) = replaced.file()
+            && let Some(known) = self.content.get(&node)
+            && before.values().any(
+                |entry| matches!(entry, Entry::File { node: at, bytes } if *at == node && bytes != known),
+            )
         {
             self.limit += 1;
         }
-        let Some(written) = Self::look(&path).filter(|found| found.bytes == frozen.ticket.bytes)
+        let Some((written, bytes)) =
+            Self::look(&path).filter(|(_, bytes)| *bytes == frozen.ticket.bytes)
         else {
             return Err(format!(
                 "{doc:?}'s write landed, but {} does not hold its bytes",
                 path.display()
             ));
         };
+        let landed_at = std::fs::canonicalize(&path)
+            .ok()
+            .and_then(|real| {
+                real.strip_prefix(&self.root)
+                    .ok()
+                    .map(|inside| inside.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default();
         for (name, entry) in &before {
-            if Some(entry.node) != from && after.get(name) != Some(entry) {
+            if *name != landed_at && after.get(name) != Some(entry) {
                 return Err(format!(
                     "{doc:?}'s write to {} changed {name}",
                     path.display()
                 ));
             }
         }
+        let Some(written_place) = Place::of(&path) else {
+            return Err(format!("{} leads nowhere after the write", path.display()));
+        };
         for other in self.tickets.values_mut().flatten() {
-            if other.doc == doc && other.ticket.path() == path && other.allowed.contains(&from) {
-                other.allowed.insert(Some(written.node));
+            if other.doc == doc && other.ticket.path() == path && other.allowed.contains(&replaced)
+            {
+                other.allowed.insert(written_place.clone());
             }
         }
-        self.content.insert(written.node, written.bytes);
+        self.content.insert(written, bytes);
         let clock = self.clock;
         let model = &mut self.actor(doc).model;
-        model.seen.insert(written.node);
         if frozen.save_as || model.path.as_deref() == Some(path.as_path()) {
-            model.base = Some((written.node, clock));
+            model.base = Some((written_place, clock));
         }
         if let Some(buffer) = self.buffer(doc) {
             if frozen.save_as {
@@ -867,7 +1291,8 @@ impl World {
         Ok(())
     }
 
-    /// No document is bound to a file it never read and took, nor wrote.
+    /// Each document's binding is exactly the entry its own latest adopted read or landed write
+    /// produced, or none: never another file, nor one it saw earlier.
     fn check_bindings(&self, cx: &mut TestAppContext) -> Result<(), String> {
         cx.run_until_parked();
         let state = self.documents.lock();
@@ -879,14 +1304,21 @@ impl World {
                 continue;
             };
             if let Some(bound) = &document.binding
-                && let FileBinding::File { file, .. } = &bound.binding
-                && !actor.model.seen.contains(&(file.dev, file.ino))
+                && let FileBinding::File {
+                    folder, file, name, ..
+                } = &bound.binding
             {
-                return Err(format!(
-                    "{doc:?} is bound to {:?}, which it never read and took, nor wrote (it did {:?})",
-                    (file.dev, file.ino),
-                    actor.model.seen
-                ));
+                let bound = Place::Entry {
+                    folder: (folder.dev, folder.ino),
+                    name: name.clone(),
+                    file: Some((file.dev, file.ino)),
+                };
+                let base = actor.model.base.as_ref().map(|(place, _)| place);
+                if base != Some(&bound) {
+                    return Err(format!(
+                        "{doc:?} is bound to {bound:?}, but its own latest read or write was {base:?}"
+                    ));
+                }
             }
         }
         Ok(())
@@ -911,17 +1343,46 @@ fn run(
         documents,
         actors: HashMap::from([(Doc::A, Actor::default()), (Doc::B, Actor::default())]),
         tickets: BTreeMap::new(),
+        approved: HashMap::new(),
         content: HashMap::new(),
         clock: 0,
         limit: 0,
         live,
     };
     let mut outcome = Ok(());
-    for (step, &op) in ops.iter().enumerate() {
-        if let Err(failure) = world.apply(op, cx) {
+    let mut step = 0;
+    while step < ops.len() {
+        let op = ops[step];
+        let (applied, next) = match op {
+            // The write is decided now and lands at its Commit; the ops between are another
+            // program's, which act at its decision.
+            Op::Check(k) => {
+                let commit = step
+                    + ops[step..]
+                        .iter()
+                        .position(|op| *op == Op::Commit(k))
+                        .expect("a commit after its check");
+                let between = &ops[step + 1..commit];
+                world.clock += 1;
+                let applied = match world.tickets.remove(&k).flatten() {
+                    Some(frozen) => world.write(frozen, between, cx),
+                    None => {
+                        for &op in between {
+                            World::outside(&world.root, op);
+                        }
+                        Ok(())
+                    }
+                }
+                .and_then(|()| world.check_bindings(cx));
+                (applied, commit + 1)
+            }
+            op => (world.apply(op, cx), step + 1),
+        };
+        if let Err(failure) = applied {
             outcome = Err(format!("step {step} ({op:?}): {failure}"));
             break;
         }
+        step = next;
     }
     let limit = world.limit;
     world.tickets.clear();
@@ -942,15 +1403,16 @@ fn ignores_case() -> bool {
     folder.path().join("PROBE").exists()
 }
 
-#[gpui::test]
-async fn every_ordering_keeps_the_one_rule(cx: &mut TestAppContext) {
+/// Runs every ordering of every scenario: the orderings checked, or the first failing ordering
+/// of each scenario that failed.
+fn check(scenarios: Vec<Scenario>, cx: &mut TestAppContext) {
     let _app_state = crate::tests::real_app_state(cx);
     let real = cx.update(|cx| RealFs::new(None, cx.background_executor().clone()));
     let ignoring_case = ignores_case();
     let started = Instant::now();
     let (mut checked, mut limit) = (0, 0);
     let mut failures = Vec::new();
-    for scenario in scenarios() {
+    for scenario in split(scenarios) {
         if scenario.case_only && !ignoring_case {
             println!(
                 "skipped {:?}: this volume tells p.txt from P.txt, so a case-only rename is a \
@@ -992,7 +1454,18 @@ async fn every_ordering_keeps_the_one_rule(cx: &mut TestAppContext) {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(
-        elapsed < Duration::from_secs(60),
+        elapsed < Duration::from_secs(45),
         "the checker took {elapsed:?}"
     );
+}
+
+#[gpui::test]
+async fn every_ordering_keeps_the_one_rule(cx: &mut TestAppContext) {
+    check(scenarios(), cx);
+}
+
+#[gpui::test]
+#[ignore = "red until r2 lands"]
+async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {
+    check(r2_scenarios(), cx);
 }

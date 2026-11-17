@@ -73,6 +73,9 @@ impl Bindings {
     fn write_document(&self, ticket: &Ticket) -> Result<FileBinding, SaveError> {
         let path = ticket.path();
         let binding = Self::binding_for(path, Some(self.0.save_binding(ticket)?))?;
+        // The write is decided; the one-rule checker plays another program here, before it lands.
+        #[cfg(test)]
+        gate::between();
         safe_save::write_atomically(path, &ticket.bytes, &binding)
     }
 
@@ -835,6 +838,37 @@ pub(crate) mod gate {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .any(|failing| failing == path)
+    }
+
+    std::thread_local! {
+        /// What runs on this thread between a document write's decision and its landing.
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            std::cell::RefCell::new(None);
+    }
+
+    /// Runs `between` on this thread after the next document writes are decided and before they
+    /// land, until the result is dropped.
+    pub fn between_writes(between: impl FnMut() + 'static) -> Between {
+        BETWEEN.with(|slot| *slot.borrow_mut() = Some(Box::new(between)));
+        Between
+    }
+
+    pub struct Between;
+
+    impl Drop for Between {
+        fn drop(&mut self) {
+            BETWEEN.with(|slot| slot.borrow_mut().take());
+        }
+    }
+
+    pub(crate) fn between() {
+        let taken = BETWEEN.with(|slot| slot.borrow_mut().take());
+        if let Some(mut between) = taken {
+            between();
+            BETWEEN.with(|slot| {
+                slot.borrow_mut().get_or_insert(between);
+            });
+        }
     }
 
     pub(crate) fn pass(path: &Path, call: Call) {
