@@ -12,6 +12,7 @@ use workspace::Workspace;
 pub(crate) const COMMANDS: &[&str] = &[
     "IDM_SEARCH_FIND",
     "IDM_SEARCH_REPLACE",
+    "IDM_SEARCH_FINDINFILES",
     "IDM_SEARCH_FINDNEXT",
     "IDM_SEARCH_FINDPREV",
     "IDM_SEARCH_SETANDFINDNEXT",
@@ -71,6 +72,8 @@ pub(crate) fn run(
         "IDM_SEARCH_FIND" => Some(Tab::Find),
         "IDM_SEARCH_REPLACE" => Some(Tab::Replace),
         "IDM_SEARCH_MARK" => Some(Tab::Mark),
+        // NppCommands.cpp:1577-1599.
+        "IDM_SEARCH_FINDINFILES" => Some(Tab::FindInFiles),
         _ => None,
     };
     if let Some(tab) = tab {

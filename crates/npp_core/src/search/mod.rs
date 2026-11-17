@@ -10,6 +10,7 @@
 pub mod chars_in_range;
 pub mod dialog;
 mod extended;
+pub mod files;
 pub mod filters;
 pub mod finder;
 pub mod incremental;

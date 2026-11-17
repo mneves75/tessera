@@ -4,6 +4,7 @@ mod ai_panel;
 mod commands;
 mod documents;
 mod find;
+mod find_in_files;
 mod find_window;
 mod fs;
 mod marks;

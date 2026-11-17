@@ -579,6 +579,30 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   unverified until a Windows oracle runs.
 - Fixture: `filters_exclude` and its neighbours in `crates/npp_core/tests/filters.rs`
   (source-derived except the `PathMatchSpec` cases).
+- Tessera half (`crates/tessera/src/find_in_files.rs`, M3 ticket 9), deciding the open points:
+  the listing is sorted by name ignoring case (as NTFS lists); hidden means a name starting with
+  `.` or `UF_HIDDEN`; symbolic links to folders are not entered. Each file is searched whole
+  (`isEntire`, `findInFiles`, `Notepad_plus.cpp:2266-2400`): an open one in its buffer, any
+  other through `npp_core::search::files` on bytes read with `safe_save::read_bound` and loaded
+  as opening it would; a file that does not load is skipped (an exception). `searched` counts
+  the files the filters matched.
+- Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
+  (`replaceInFilesConfirmCheck`, `FindReplaceDlg.cpp:5645-5663`): an open document is replaced
+  in its buffer as one Undo and saved when something changed (`saveBuffer`), through the save
+  path that ends in `safe_save`; any other file is written with `safe_save::write_atomically`
+  against the binding of the very file read, so a file changed in between is not overwritten.
+  A file that does not load back to its own bytes (`Loaded::lossless`), or whose replacement
+  its code page cannot hold, is never rewritten (data safety, an exception: Notepad++ saves
+  what it decoded). Status: `Replace in Files: 1 occurrence was replaced.` or `… <n>
+  occurrences were replaced.` (`:2158-2166`).
+- Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
+  asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
+  read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
+- Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
+  `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
+  `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).
+  Not done yet: the Find in Projects tab (M6), "Follow current doc." and filling Directory from
+  the active document, the replace progress window.
 
 ## SRCH-CHAR-1 — Find Characters in Range
 

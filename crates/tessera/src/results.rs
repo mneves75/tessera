@@ -50,6 +50,21 @@ pub(crate) struct Document {
     path: Option<PathBuf>,
 }
 
+impl Document {
+    /// A file that is not open.
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Document {
+            buffer: None,
+            path: Some(path),
+        }
+    }
+}
+
+/// The document `editor` shows.
+pub(crate) fn document_of(editor: &Entity<Editor>, cx: &App) -> Document {
+    name_of(editor, cx).1
+}
+
 /// One searched document, for the block's text.
 pub(crate) struct Searched {
     pub(crate) name: String,
@@ -92,6 +107,11 @@ impl ResultsPanel {
             position: DockPosition::Bottom,
             _subscriptions: vec![enter],
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text(&self, cx: &App) -> String {
+        self.editor.read(cx).text(cx)
     }
 
     pub(crate) fn has_results(&self) -> bool {
@@ -381,7 +401,6 @@ pub(crate) fn find_all(
             }
         }
     }
-    let panel = workspace.read(cx).panel::<ResultsPanel>(cx)?;
     let summary = Summary {
         query,
         options: &options,
@@ -390,8 +409,25 @@ pub(crate) fn find_all(
         searched: editors.len(),
         grouping,
     };
+    workspace.read(cx).panel::<ResultsPanel>(cx)?;
+    Some(show(workspace, &summary, &searched, error, window, cx))
+}
+
+/// Puts a search's block in the panel (`finishFilesSearch`), then shows the panel, focused
+/// when something was found (`findAllIn`, `:3990-4002`).
+pub(crate) fn show(
+    workspace: &Entity<Workspace>,
+    summary: &Summary,
+    searched: &[Searched],
+    error: Option<Error>,
+    window: &mut Window,
+    cx: &mut App,
+) -> FindAll {
+    let Some(panel) = workspace.read(cx).panel::<ResultsPanel>(cx) else {
+        return FindAll { hits: 0, error };
+    };
     let hits = panel.update(cx, |panel, cx| {
-        panel.add_search(&summary, &searched, window, cx)
+        panel.add_search(summary, searched, window, cx)
     });
     workspace.update(cx, |workspace, cx| {
         if hits > 0 {
@@ -400,7 +436,7 @@ pub(crate) fn find_all(
             workspace.open_panel::<ResultsPanel>(window, cx);
         }
     });
-    Some(FindAll { hits, error })
+    FindAll { hits, error }
 }
 
 impl EventEmitter<PanelEvent> for ResultsPanel {}

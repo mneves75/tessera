@@ -1,0 +1,481 @@
+//! Find in Files, Replace in Files and Replace All in All Opened Documents (SRCH-FIF-1, M3
+//! ticket 9). The folder walk follows `getMatchedFileNames` (`Notepad_plus.cpp:1944-1995`) over
+//! a listing sorted by name ignoring case, as NTFS lists; a name starting with `.` or carrying
+//! `UF_HIDDEN` is hidden. Symbolic links to folders are not entered. An open document is
+//! searched (and replaced) in its buffer, every other file through `npp_core::search::files`
+//! on its bytes, read and written with `safe_save`, so a file changed between the two is not
+//! overwritten; a file that does not load back to its own bytes is never rewritten.
+
+use std::path::{Path, PathBuf};
+
+use editor::Editor;
+use gpui::{App, AppContext as _, Entity, Task, Window};
+use npp_core::search::files::{self, Rewrite};
+use npp_core::search::filters::{self, Entry, Filters, Walk};
+use npp_core::search::finder::Summary;
+use npp_core::search::{Error, Options};
+use workspace::Workspace;
+
+use crate::find::Replaced;
+use crate::results::{FindAll, Searched};
+
+/// The Find in Files tab's fields.
+#[derive(Clone, Debug)]
+pub(crate) struct Scope {
+    pub(crate) folder: PathBuf,
+    pub(crate) filters: Filters,
+    pub(crate) walk: Walk,
+}
+
+/// The files of `scope` in walk order (`getMatchedFileNames`).
+pub(crate) fn files_of(scope: &Scope) -> Vec<PathBuf> {
+    let root = scope.folder.clone();
+    filters::walk(&scope.filters, scope.walk, |relative| {
+        list(&root.join(relative))
+    })
+    .into_iter()
+    .map(|relative| scope.folder.join(relative))
+    .collect()
+}
+
+fn list(folder: &Path) -> Vec<Entry> {
+    use std::os::macos::fs::MetadataExt as _;
+    /// `UF_HIDDEN` (`sys/stat.h`).
+    const UF_HIDDEN: u32 = 0x8000;
+    let Ok(read) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Entry> = read
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let kind = entry.file_type().ok()?;
+            let metadata = entry.metadata().ok()?;
+            Some(Entry {
+                folder: kind.is_dir(),
+                hidden: name.starts_with('.') || metadata.st_flags() & UF_HIDDEN != 0,
+                name,
+            })
+        })
+        .collect();
+    entries.sort_by_key(|entry| entry.name.to_lowercase());
+    entries
+}
+
+/// The open documents by path, each with the editor that shows it.
+fn open_by_path(workspace: &Entity<Workspace>, cx: &App) -> Vec<(PathBuf, Entity<Editor>)> {
+    workspace
+        .read(cx)
+        .items_of_type::<Editor>(cx)
+        .filter_map(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+            Some((path, editor))
+        })
+        .collect()
+}
+
+fn load_options() -> npp_core::doc::LoadOptions {
+    crate::documents::load_options(npp_core::doc::Encoding::Undecided)
+}
+
+/// Find in Files (`findInFiles`, `Notepad_plus.cpp:2266-2400`): every file of `scope` searched
+/// whole, its block in the results panel. None when the folder does not exist.
+pub(crate) fn find_in_files(
+    workspace: &Entity<Workspace>,
+    scope: Scope,
+    query: String,
+    options: Options,
+    grouping: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<Option<FindAll>>> {
+    if !scope.folder.is_dir() {
+        return None;
+    }
+    let open = open_by_path(workspace, cx);
+    let whole = Options {
+        in_selection: false,
+        ..options.clone()
+    };
+    let mut in_buffers = Vec::new();
+    for (path, editor) in &open {
+        if let Some(found) = crate::find::find_all(editor, &query, &whole, window, cx) {
+            in_buffers.push((path.clone(), found, crate::results::document_of(editor, cx)));
+        }
+    }
+    let workspace = workspace.downgrade();
+    let task = cx.background_spawn({
+        let query = query.clone();
+        let options = options.clone();
+        async move {
+            let paths = files_of(&scope);
+            let mut found: Vec<(PathBuf, Option<Result<files::Found, Error>>)> = Vec::new();
+            for path in paths {
+                if in_buffers.iter().any(|(open, _, _)| *open == path) {
+                    found.push((path, None));
+                    continue;
+                }
+                let result = safe_save::read_bound(&path).ok().and_then(|(bytes, _)| {
+                    files::search(&bytes, &load_options(), &query, &options)
+                });
+                if let Some(result) = result {
+                    found.push((path, Some(result)));
+                }
+            }
+            (found, in_buffers)
+        }
+    });
+    Some(window.spawn(cx, async move |cx| {
+        let (found, mut in_buffers) = task.await;
+        let files = found.len();
+        cx.update(|window, cx| {
+            let mut searched = Vec::new();
+            let mut error = None;
+            for (path, result) in found {
+                let name = path.to_string_lossy().into_owned();
+                let (view, hits, document) = match result {
+                    Some(Ok(found)) => (
+                        found.view,
+                        Ok(found.hits),
+                        crate::results::Document::at(path),
+                    ),
+                    Some(Err(failure)) => (
+                        String::new(),
+                        Err(failure),
+                        crate::results::Document::at(path),
+                    ),
+                    None => {
+                        let at = in_buffers.iter().position(|(open, _, _)| *open == path)?;
+                        let (_, found, document) = in_buffers.swap_remove(at);
+                        (found.view, found.hits, document)
+                    }
+                };
+                match hits {
+                    Ok(hits) => searched.push(Searched {
+                        name,
+                        view,
+                        hits,
+                        document,
+                    }),
+                    Err(failure) => {
+                        error = Some(failure);
+                        break;
+                    }
+                }
+            }
+            let workspace = workspace.upgrade()?;
+            let summary = Summary {
+                query: &query,
+                options: &options,
+                selection: false,
+                line_filter: false,
+                searched: files,
+                grouping: &grouping,
+            };
+            Some(crate::results::show(
+                &workspace, &summary, &searched, error, window, cx,
+            ))
+        })
+        .ok()
+        .flatten()
+    }))
+}
+
+/// What a replace across documents did, for the status line.
+pub(crate) enum ReplacedIn {
+    Done(usize),
+    Failed(Error),
+}
+
+/// Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
+/// each open buffer once, whole, as one Undo; read-only ones are skipped; nothing is saved.
+pub(crate) fn replace_in_open_documents(
+    workspace: &Entity<Workspace>,
+    query: &str,
+    replacement: &str,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> ReplacedIn {
+    let whole = Options {
+        wrap: true,
+        in_selection: false,
+        ..options.clone()
+    };
+    let mut seen = Vec::new();
+    let editors: Vec<Entity<Editor>> = workspace.read(cx).items_of_type::<Editor>(cx).collect();
+    let mut total = 0;
+    for editor in editors {
+        let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+            continue;
+        };
+        if seen.contains(&buffer.entity_id()) {
+            continue;
+        }
+        seen.push(buffer.entity_id());
+        match crate::find::replace_all(&editor, query, replacement, &whole, window, cx) {
+            Some(Replaced::Done(count, None)) => total += count,
+            Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
+                return ReplacedIn::Failed(error);
+            }
+            Some(Replaced::ReadOnly) | None => {}
+        }
+    }
+    ReplacedIn::Done(total)
+}
+
+/// Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2180`): every file of `scope`
+/// replaced whole. An open document is replaced in its buffer, then saved when something was
+/// replaced (`MainFileManager.saveBuffer`); any other file is written back through
+/// `safe_save` against the very file read, and only when it loaded losslessly.
+pub(crate) fn replace_in_files(
+    workspace: &Entity<Workspace>,
+    scope: Scope,
+    query: String,
+    replacement: String,
+    options: Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<ReplacedIn>> {
+    if !scope.folder.is_dir() {
+        return None;
+    }
+    let paths = files_of(&scope);
+    let open = open_by_path(workspace, cx);
+    let whole = Options {
+        wrap: true,
+        in_selection: false,
+        ..options.clone()
+    };
+    let mut total = 0;
+    let mut on_disk = Vec::new();
+    for path in paths {
+        let Some((_, editor)) = open.iter().find(|(open, _)| *open == path) else {
+            on_disk.push(path);
+            continue;
+        };
+        match crate::find::replace_all(editor, &query, &replacement, &whole, window, cx) {
+            Some(Replaced::Done(count, None)) if count > 0 => {
+                total += count;
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+                let project = workspace.read(cx).project().clone();
+                if let Some(buffer) = buffer {
+                    let save = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+                    cx.spawn(async move |_| {
+                        if let Err(error) = save.await {
+                            log::error!("Replace in Files: saving an open document: {error:#}");
+                        }
+                    })
+                    .detach();
+                }
+            }
+            Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
+                return Some(Task::ready(ReplacedIn::Failed(error)));
+            }
+            _ => {}
+        }
+    }
+    Some(cx.background_spawn(async move {
+        for path in on_disk {
+            let Ok((bytes, binding)) = safe_save::read_bound(&path) else {
+                continue;
+            };
+            match files::replace(&bytes, &load_options(), &query, &replacement, &options) {
+                Ok(Rewrite::Replaced { bytes, count }) => {
+                    match safe_save::write_atomically(&path, &bytes, &binding) {
+                        Ok(_) => total += count,
+                        Err(refused) => {
+                            log::warn!("Replace in Files: {path:?} not written: {refused}")
+                        }
+                    }
+                }
+                Ok(Rewrite::Skipped) => {
+                    log::info!("Replace in Files: {path:?} does not load losslessly; not rewritten")
+                }
+                Ok(Rewrite::Unchanged | Rewrite::Unencodable) => {}
+                Err(error) => return ReplacedIn::Failed(error),
+            }
+        }
+        ReplacedIn::Done(total)
+    }))
+}
+
+/// `Replace in Files: …` and `Replace in Opened Files: …` (`Notepad_plus.cpp:1413-1421`,
+/// `:2158-2166`).
+pub(crate) fn replaced_status(prefix: &str, count: usize) -> String {
+    if count == 1 {
+        format!("{prefix}: 1 occurrence was replaced.")
+    } else {
+        format!("{prefix}: {count} occurrences were replaced.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::path::{Path, PathBuf};
+
+    use gpui::{Entity, TestAppContext};
+    use workspace::Workspace;
+
+    use crate::find::tests::{command, open, send};
+    use crate::find_window::tests::{in_find_window, state, type_files_fields, type_query};
+    use crate::find_window::{FindInFiles, ReplaceInFiles};
+    use crate::results::ResultsPanel;
+
+    fn write(folder: &Path, name: &str, bytes: &[u8]) {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("folder");
+        std::fs::write(path, bytes).expect("write");
+    }
+
+    /// Waits on real file system threads until `done` holds.
+    fn wait(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    fn panel_text(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> String {
+        let panel = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<ResultsPanel>(cx))
+            .expect("the results panel");
+        panel.update(cx, |panel, cx| panel.text(cx))
+    }
+
+    /// Opens a.txt holding "ab", writes `files` beside it, and runs Find All on the Find in
+    /// Files tab with `filters` over that folder.
+    async fn find_in(
+        files: &[(&str, &[u8])],
+        query: &str,
+        filters: &str,
+        cx: &mut TestAppContext,
+    ) -> (String, PathBuf, tempfile::TempDir) {
+        let (window, workspace, _editor, folder) = open(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        for (name, bytes) in files {
+            write(&root, name, bytes);
+        }
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        let dialog = state(cx);
+        let tab = cx.read(|cx| dialog.read(cx).dialog.tab);
+        assert_eq!(tab, npp_core::search::dialog::Tab::FindInFiles);
+        type_query(query, cx);
+        type_files_fields("", filters, &root.to_string_lossy(), cx);
+        in_find_window(FindInFiles, cx);
+        wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
+        (panel_text(&workspace, cx), root, folder)
+    }
+
+    /// Search > Find in Files opens the tab; Find All walks the folder in name order,
+    /// sub-folders where they are reached, skipping hidden folders, the excluded ones
+    /// (`!+\skip` at every level) and every name the filters do not match (SRCH-FIF-1). The
+    /// open a.txt is searched in its buffer.
+    #[gpui::test]
+    async fn filters_exclude(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 5] = [
+            ("b.log", b"x ab\n"),
+            ("sub/c.txt", b"x ab\n"),
+            (".hid/d.txt", b"x ab\n"),
+            ("sub/skip/e.txt", b"x ab\n"),
+            ("skip/f.txt", b"x ab\n"),
+        ];
+        let (text, root, _folder) = find_in(&files, "ab", "*.txt !+\\skip", cx).await;
+        assert_eq!(
+            text,
+            format!(
+                "Search \"ab\" (2 hits in 2 files of 2 searched) [Normal]\n  {} (1 hit)\n\
+                 \tLine 1: ab\n  {} (1 hit)\n\tLine 1: x ab\n",
+                root.join("a.txt").display(),
+                root.join("sub/c.txt").display()
+            )
+        );
+    }
+
+    /// A Windows-1252 file on disk is decoded as opening it would, so "café" finds its 0xE9.
+    #[gpui::test]
+    async fn cp1252_file_is_found(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 1] = [("w.txt", b"caf\xE9 au lait\r\n")];
+        let (text, _, _folder) = find_in(&files, "café", "w.txt", cx).await;
+        assert!(
+            text.ends_with(" (1 hit)\n\tLine 1: café au lait\n"),
+            "{text}"
+        );
+    }
+
+    /// Opens a.txt, writes `files` beside it, and runs a confirmed Replace in Files of "ab"
+    /// with "é" over `filters`; returns the status line.
+    async fn replace_in(
+        files: &[(&str, &[u8])],
+        filters: &str,
+        before: impl FnOnce(&Path),
+        cx: &mut TestAppContext,
+    ) -> (String, PathBuf, tempfile::TempDir) {
+        let (window, _workspace, _editor, folder) = open(b"x\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        for (name, bytes) in files {
+            write(&root, name, bytes);
+        }
+        before(&root);
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("ab", cx);
+        type_files_fields("é", filters, &root.to_string_lossy(), cx);
+        in_find_window(ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("OK");
+        let state = state(cx);
+        wait(cx, |cx| cx.read(|cx| state.read(cx).status.is_some()));
+        let status = cx.read(|cx| state.read(cx).status.clone().expect("status").text);
+        (status, root, folder)
+    }
+
+    /// Replace in Files writes with `safe_save`: the new bytes are swapped in (another inode),
+    /// the file keeps its mode, its encoding (é as 0xE9) and its breaks; the status counts.
+    #[gpui::test]
+    async fn replace_writes_through_safe_save(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 1] = [("r.txt", b"caf\xE9 ab\r\nab\n")];
+        let mut inode = 0;
+        let (status, root, _folder) = replace_in(
+            &files,
+            "r.txt",
+            |root| {
+                let path = root.join("r.txt");
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
+                    .expect("mode");
+                inode = std::fs::metadata(&path).expect("metadata").ino();
+            },
+            cx,
+        )
+        .await;
+        assert_eq!(status, "Replace in Files: 2 occurrences were replaced.");
+        let path = root.join("r.txt");
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            b"caf\xE9 \xE9\r\n\xE9\n"
+        );
+        let after = std::fs::metadata(&path).expect("metadata");
+        assert_ne!(after.ino(), inode, "swapped in, not written over");
+        assert_eq!(after.mode() & 0o777, 0o640, "the mode is kept");
+    }
+
+    /// A file Tessera cannot decode losslessly is never rewritten, though it matches; the
+    /// others are. Here a UTF-8 BOM before an invalid byte, which does not decode at all; the
+    /// lossy-decode guard itself is `npp_core`'s `lossy_file_is_not_rewritten`.
+    #[gpui::test]
+    async fn lossy_file_is_not_rewritten(cx: &mut TestAppContext) {
+        let lossy: &[u8] = b"\xEF\xBB\xBFab \xFF\n";
+        let files: [(&str, &[u8]); 2] = [("l.txt", lossy), ("m.txt", b"ab\n")];
+        let (status, root, _folder) = replace_in(&files, "l.txt m.txt", |_| {}, cx).await;
+        assert_eq!(std::fs::read(root.join("l.txt")).expect("read"), lossy);
+        assert_eq!(
+            std::fs::read(root.join("m.txt")).expect("read"),
+            "é\n".as_bytes()
+        );
+        assert_eq!(status, "Replace in Files: 1 occurrence was replaced.");
+    }
+}

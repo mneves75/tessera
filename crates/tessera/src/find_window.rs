@@ -25,6 +25,7 @@ use util::ResultExt as _;
 use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
+use crate::find_in_files::{ReplacedIn, Scope};
 use crate::menus::{NppCommand, NppMissing};
 use crate::results::{FindAll, InWhat};
 
@@ -62,6 +63,13 @@ actions!(
         /// Find All in All Opened Documents (`IDC_FINDALL_OPENEDFILES`, `:2355-2370`), on the
         /// Find tab.
         FindAllOpened,
+        /// Find All on the Find in Files tab (`IDD_FINDINFILES_FIND_BUTTON`, `:2386-2435`).
+        FindInFiles,
+        /// Replace in Files (`IDD_FINDINFILES_REPLACEINFILES`, `:2437-2476`).
+        ReplaceInFiles,
+        /// Replace All in All Opened Documents (`IDC_REPLACE_OPENEDFILES`, `:2517-2540`), on the
+        /// Replace tab.
+        ReplaceInOpened,
     ]
 );
 
@@ -87,6 +95,11 @@ pub(crate) struct FindDialog {
     pub(crate) replacement: String,
     /// Replace with's history, newest first (SRCH-HIST-1).
     pub(crate) replace_history: Vec<String>,
+    /// The Find in Files tab's Filters and Directory, as the fields show them.
+    pub(crate) filters: String,
+    pub(crate) directory: String,
+    /// "In all sub-folders" (`isFifRecuisive`, on by default) and "In hidden folders" (off).
+    pub(crate) walk: npp_core::search::filters::Walk,
     /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
     pub(crate) status: Option<Line>,
     /// The workspace window the dialog acts on.
@@ -113,6 +126,12 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
         history: Vec::new(),
         replacement: String::new(),
         replace_history: Vec::new(),
+        filters: String::new(),
+        directory: String::new(),
+        walk: npp_core::search::filters::Walk {
+            sub_folders: true,
+            hidden_folders: false,
+        },
         status: None,
         owner: None,
         window: None,
@@ -407,6 +426,8 @@ pub(crate) struct FindWindow {
     state: Entity<FindDialog>,
     find_what: Entity<Editor>,
     replace_with: Entity<Editor>,
+    filters_field: Entity<Editor>,
+    directory_field: Entity<Editor>,
     focus: FocusHandle,
     menu_actions: Vec<Box<dyn Action>>,
     _subscriptions: Vec<Subscription>,
@@ -416,6 +437,20 @@ impl FindWindow {
     fn new(state: Entity<FindDialog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find_what = cx.new(|cx| Editor::single_line(window, cx));
         let replacement = state.read(cx).replacement.clone();
+        let (filters, directory) = {
+            let state = state.read(cx);
+            (state.filters.clone(), state.directory.clone())
+        };
+        let filters_field = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            field.set_text(filters, window, cx);
+            field
+        });
+        let directory_field = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            field.set_text(directory, window, cx);
+            field
+        });
         let replace_with = cx.new(|cx| {
             let mut field = Editor::single_line(window, cx);
             field.set_text(replacement, window, cx);
@@ -435,6 +470,18 @@ impl FindWindow {
                     this.state.update(cx, |state, _| state.replacement = text);
                 }
             }),
+            cx.subscribe(&filters_field, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.filters = text);
+                }
+            }),
+            cx.subscribe(&directory_field, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.directory = text);
+                }
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.activate(cx);
@@ -449,6 +496,8 @@ impl FindWindow {
             state,
             find_what,
             replace_with,
+            filters_field,
+            directory_field,
             focus: cx.focus_handle(),
             menu_actions,
             _subscriptions: subscriptions,
@@ -708,6 +757,216 @@ impl FindWindow {
         }
     }
 
+    /// The Find in Files tab's scope: Filters cut at 511 units and parsed (`getAndValidatePatterns`,
+    /// `:4368-4380`; an empty field becomes `*.*`), and the trimmed Directory. None, with the
+    /// Directory field focused, when it is empty (`:2423-2427`).
+    fn files_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Scope> {
+        let filters = field_text(&self.filters_field, cx);
+        let units: Vec<u16> = filters.encode_utf16().take(511).collect();
+        let filters = String::from_utf16_lossy(&units);
+        let parsed = npp_core::search::filters::Filters::parse(&filters);
+        if filters.trim().is_empty() {
+            self.filters_field
+                .update(cx, |field, cx| field.set_text("*.*", window, cx));
+        }
+        let directory = field_text(&self.directory_field, cx).trim().to_owned();
+        if directory.is_empty() {
+            window.focus(&self.directory_field.focus_handle(cx), cx);
+            return None;
+        }
+        Some(Scope {
+            folder: std::path::PathBuf::from(directory),
+            filters: parsed,
+            walk: self.state.read(cx).walk,
+        })
+    }
+
+    /// The owner window's workspace.
+    fn owner(&self, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+        self.state
+            .read(cx)
+            .owner
+            .and_then(|owner| owner.downcast::<MultiWorkspace>())
+    }
+
+    /// Find All on the Find in Files tab (`IDD_FINDINFILES_FIND_BUTTON`, `:2386-2435`): the
+    /// files' block goes to the owner's results panel; with a hit the dialog hides. A folder
+    /// that does not exist focuses the Directory field.
+    fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).dialog.tab != Tab::FindInFiles {
+            return;
+        }
+        self.state.update(cx, |state, _| state.status = None);
+        let Some(scope) = self.files_scope(window, cx) else {
+            return;
+        };
+        let text = self.take_query(cx);
+        let options = self.state.read(cx).dialog.options.clone();
+        let Some(owner) = self.owner(cx) else {
+            return;
+        };
+        let grouping = grouping_separator();
+        let task = owner
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().clone();
+                crate::find_in_files::find_in_files(
+                    &workspace, scope, text, options, grouping, window, cx,
+                )
+            })
+            .log_err()
+            .flatten();
+        let Some(task) = task else {
+            window.focus(&self.directory_field.focus_handle(cx), cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let done = task.await;
+            this.update_in(cx, |this, window, cx| match done {
+                Some(FindAll {
+                    error: Some(error), ..
+                }) => {
+                    let line = status::invalid_regex(&match error {
+                        npp_core::search::Error::InvalidRegex(message) => message,
+                        error => error.to_string(),
+                    });
+                    set_status(&this.state, Some(line), cx);
+                }
+                Some(FindAll { hits, .. }) if hits > 0 => {
+                    owner
+                        .update(cx, |_, window, _| window.activate_window())
+                        .log_err();
+                    this.close(window, cx);
+                }
+                _ => {}
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Replace in Files (`IDD_FINDINFILES_REPLACEINFILES`, `:2437-2476`): asked first
+    /// (`replaceInFilesConfirmCheck`, `:5645-5663`), then every file of the scope is replaced
+    /// and the status line counts the occurrences (`Notepad_plus.cpp:2158-2170`).
+    fn replace_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).dialog.tab != Tab::FindInFiles {
+            return;
+        }
+        self.state.update(cx, |state, _| state.status = None);
+        let Some(scope) = self.files_scope(window, cx) else {
+            return;
+        };
+        let filters = field_text(&self.filters_field, cx);
+        let message = format!(
+            "Are you sure you want to replace all occurrences in:\n\n{}\n\nFor file type:\n\n{}",
+            scope.folder.display(),
+            if filters.is_empty() { "*.*" } else { &filters }
+        );
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Are you sure?",
+            Some(&message),
+            &["OK", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let task = this
+                .update(cx, |this, cx| {
+                    let text = field_text(&this.find_what, cx);
+                    let replacement = field_text(&this.replace_with, cx);
+                    this.state.update(cx, |state, _| {
+                        state.text = text.clone();
+                        status::add_to_history(&mut state.history, &text);
+                        status::add_to_history(&mut state.replace_history, &replacement);
+                    });
+                    let options = this.state.read(cx).dialog.options.clone();
+                    let owner = this.owner(cx)?;
+                    owner
+                        .update(cx, |multi, window, cx| {
+                            let workspace = multi.workspace().clone();
+                            crate::find_in_files::replace_in_files(
+                                &workspace,
+                                scope,
+                                text,
+                                replacement,
+                                options,
+                                window,
+                                cx,
+                            )
+                        })
+                        .log_err()
+                        .flatten()
+                })
+                .ok()
+                .flatten();
+            let Some(task) = task else {
+                return;
+            };
+            let done = task.await;
+            this.update(cx, |this, cx| {
+                let line = replaced_line("Replace in Files", done);
+                set_status(&this.state, Some(line), cx);
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Replace All in All Opened Documents (`IDC_REPLACE_OPENEDFILES`, `:2517-2540`): asked
+    /// first (`confirmReplaceInAllOpenDocs`, on by default, `:5678-5685`).
+    fn replace_in_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).dialog.tab != Tab::Replace {
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Are you sure?",
+            Some("Are you sure you want to replace all occurrences in all open documents?"),
+            &["OK", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.state.update(cx, |state, _| state.status = None);
+                let text = field_text(&this.find_what, cx);
+                let replacement = field_text(&this.replace_with, cx);
+                this.state.update(cx, |state, _| {
+                    status::add_to_history(&mut state.replace_history, &replacement);
+                    state.text = text.clone();
+                    status::add_to_history(&mut state.history, &text);
+                });
+                let options = this.state.read(cx).dialog.options.clone();
+                let Some(owner) = this.owner(cx) else {
+                    return;
+                };
+                let done = owner
+                    .update(cx, |multi, window, cx| {
+                        let workspace = multi.workspace().clone();
+                        crate::find_in_files::replace_in_open_documents(
+                            &workspace,
+                            &text,
+                            &replacement,
+                            &options,
+                            window,
+                            cx,
+                        )
+                    })
+                    .log_err();
+                if let Some(done) = done {
+                    let line = replaced_line("Replace in Opened Files", done);
+                    set_status(&this.state, Some(line), cx);
+                }
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
     /// The dialog's Find Next (`:2107-2175`): `direction`, or the dialog's own reversed when
     /// `reverse`; up with Regex is refused. On the Mark tab the default button is Mark All
     /// (`setDefaultButton(IDCMARKALL)`, `:5527`).
@@ -879,6 +1138,17 @@ impl Render for FindWindow {
             .on_action(cx.listener(|this, _: &FindAllOpened, window, cx| {
                 this.find_all(InWhat::OpenDocuments, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ReplaceInFiles, window, cx| {
+                    this.replace_in_files(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReplaceInOpened, window, cx| {
+                this.replace_in_opened(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
                 this.recall(status::Step::Older, window, cx)
@@ -893,6 +1163,7 @@ impl Render for FindWindow {
         let find_previous = dialog.enabled(Control::FindPrevious);
         let replace_tab = dialog.tab == Tab::Replace;
         let mark_tab = dialog.tab == Tab::Mark;
+        let files_tab = dialog.tab == Tab::FindInFiles;
         let status = self.state.read(cx).status.clone();
         let field = |label: &'static str, editor: &Entity<Editor>, cx: &App| {
             h_flex()
@@ -914,11 +1185,46 @@ impl Render for FindWindow {
                 .gap_1()
                 .child(self.tab_button("tab-find", "Find", Tab::Find, cx))
                 .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx))
+                .child(self.tab_button("tab-files", "Find in Files", Tab::FindInFiles, cx))
                 .child(self.tab_button("tab-mark", "Mark", Tab::Mark, cx)),
         )
         .child(field("Find what:", &self.find_what, cx))
-        .when(replace_tab, |this| {
+        .when(replace_tab || files_tab, |this| {
             this.child(field("Replace with:", &self.replace_with, cx))
+        })
+        .when(files_tab, |this| {
+            let walk = self.state.read(cx).walk;
+            let state = self.state.clone();
+            let toggle = move |sub: bool| {
+                let state = state.clone();
+                move |toggled: &ToggleState, _: &mut Window, cx: &mut App| {
+                    let on = *toggled == ToggleState::Selected;
+                    state.update(cx, |state, cx| {
+                        if sub {
+                            state.walk.sub_folders = on;
+                        } else {
+                            state.walk.hidden_folders = on;
+                        }
+                        cx.notify();
+                    });
+                }
+            };
+            this.child(field("Filters:", &self.filters_field, cx))
+                .child(field("Directory:", &self.directory_field, cx))
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .child(
+                            Checkbox::new("sub-folders", ToggleState::from(walk.sub_folders))
+                                .label("In all sub-folders")
+                                .on_click(toggle(true)),
+                        )
+                        .child(
+                            Checkbox::new("hidden-folders", ToggleState::from(walk.hidden_folders))
+                                .label("In hidden folders")
+                                .on_click(toggle(false)),
+                        ),
+                )
         })
         .child(
             h_flex()
@@ -978,7 +1284,7 @@ impl Render for FindWindow {
                         .gap_1()
                         // The Mark tab hides Find Next, Find Previous and Count
                         // (`enableMarkFunc`, `:5496-5530`).
-                        .when(!mark_tab, |this| {
+                        .when(!mark_tab && !files_tab, |this| {
                             this.child(
                                 Button::new("find-next", "Find Next").on_click(
                                     cx.listener(|this, _, _, cx| this.find(None, false, cx)),
@@ -1006,7 +1312,7 @@ impl Render for FindWindow {
                                     .on_click(cx.listener(|this, _, _, cx| this.copy_marked(cx))),
                             )
                         })
-                        .when(!replace_tab && !mark_tab, |this| {
+                        .when(!replace_tab && !mark_tab && !files_tab, |this| {
                             this.child(
                                 Button::new("count", "Count")
                                     .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
@@ -1032,6 +1338,27 @@ impl Render for FindWindow {
                             .child(
                                 Button::new("replace-all", "Replace All")
                                     .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
+                            )
+                            .child(
+                                Button::new(
+                                    "replace-opened",
+                                    "Replace All in All Opened Documents",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.replace_in_opened(window, cx),
+                                )),
+                            )
+                        })
+                        .when(files_tab, |this| {
+                            this.child(Button::new("files-find-all", "Find All").on_click(
+                                cx.listener(|this, _, window, cx| this.find_in_files(window, cx)),
+                            ))
+                            .child(
+                                Button::new("files-replace", "Replace in Files").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.replace_in_files(window, cx)
+                                    }),
+                                ),
                             )
                         })
                         .child(
@@ -1063,6 +1390,21 @@ impl Render for FindWindow {
                 None => status,
             })
         })
+    }
+}
+
+/// The status line after a replace across documents.
+fn replaced_line(prefix: &str, done: ReplacedIn) -> Line {
+    match done {
+        ReplacedIn::Done(count) => Line {
+            text: crate::find_in_files::replaced_status(prefix, count),
+            kind: Kind::Message,
+            reason: None,
+        },
+        ReplacedIn::Failed(npp_core::search::Error::InvalidRegex(message)) => {
+            status::invalid_regex(&message)
+        }
+        ReplacedIn::Failed(error) => status::invalid_regex(&error.to_string()),
     }
 }
 
@@ -1209,6 +1551,29 @@ pub(crate) mod tests {
             .update(cx, |find, window, cx| {
                 find.find_what
                     .update(cx, |field, cx| field.set_text(text, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// Types `replacement`, `filters` and `directory` into the Find in Files tab's fields.
+    pub(crate) fn type_files_fields(
+        replacement: &str,
+        filters: &str,
+        directory: &str,
+        cx: &mut TestAppContext,
+    ) {
+        let texts = [replacement, filters, directory].map(str::to_owned);
+        find_window(cx)
+            .update(cx, |find, window, cx| {
+                let fields = [
+                    find.replace_with.clone(),
+                    find.filters_field.clone(),
+                    find.directory_field.clone(),
+                ];
+                for (field, text) in fields.iter().zip(texts) {
+                    field.update(cx, |field, cx| field.set_text(text, window, cx));
+                }
             })
             .expect("window");
         cx.run_until_parked();

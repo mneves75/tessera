@@ -49,7 +49,7 @@ const SNAPSHOTS: usize = 8;
 const PENDING_READS: usize = 64;
 
 /// ENC-LOAD-1 with Preferences > MISC > Autodetect character encoding on, as Notepad++ ships.
-fn load_options(encoding: Encoding) -> LoadOptions {
+pub(crate) fn load_options(encoding: Encoding) -> LoadOptions {
     LoadOptions {
         encoding,
         autodetect: true,
