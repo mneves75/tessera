@@ -37,6 +37,14 @@ pub(crate) struct Selections {
 }
 
 impl Selections {
+    /// One range, which is the main one: what a match selects.
+    pub(crate) fn one(range: Range<usize>) -> Self {
+        Selections {
+            ranges: vec![range],
+            main: 0,
+        }
+    }
+
     pub(crate) fn main(&self) -> Range<usize> {
         self.ranges[self.main].clone()
     }
@@ -63,14 +71,14 @@ impl Selections {
 }
 
 /// Runs `search` on the view of `editor`'s document with its selections in view offsets,
-/// then selects the view range it returns, unfolded and centered as `displaySectionCentered` shows a match
-/// (`FindReplaceDlg.cpp:257-296`). None, with nothing done, for an editor that shows no single
+/// then selects the view ranges it returns, the main one newest, unfolded and centered as
+/// `displaySectionCentered` shows a match (`FindReplaceDlg.cpp:257-296`). None, with nothing done, for an editor that shows no single
 /// document, a document Tessera could not decode, or one with no view (a lone CR in its text).
 pub(crate) fn with_view<R>(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
-    search: impl FnOnce(&mut Engine, Selections) -> (Option<Range<usize>>, R),
+    search: impl FnOnce(&mut Engine, Selections) -> (Option<Selections>, R),
 ) -> Option<R> {
     let (buffer, mut selections) = editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?;
@@ -95,16 +103,26 @@ pub(crate) fn with_view<R>(
             *range = engine.view.to_view(range.start)..engine.view.to_view(range.end);
         }
         let (select, result) = search(engine, selections);
-        let select =
-            select.map(|range| engine.view.to_lf(range.start)..engine.view.to_lf(range.end));
+        let select = select.map(|mut selections| {
+            for range in &mut selections.ranges {
+                *range = engine.view.to_lf(range.start)..engine.view.to_lf(range.end);
+            }
+            selections
+        });
         Some((select, result))
     })?;
-    if let Some(range) = select {
+    if let Some(Selections { mut ranges, main }) = select {
+        // Zed's newest selection, the last one made, is Notepad++'s main one.
+        let main = ranges.remove(main);
+        ranges.push(main);
         editor.update(cx, |editor, cx| {
             let effects = SelectionEffects::scroll(Autoscroll::center()).unfold();
             editor.change_selections(effects, window, cx, |selections| {
-                selections
-                    .select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)])
+                selections.select_ranges(
+                    ranges
+                        .into_iter()
+                        .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end)),
+                )
             });
         });
     }
@@ -172,10 +190,10 @@ pub(crate) fn volatile(
             .searcher
             .find_next(&text, &options, selection.clone())
         {
-            Ok(Some(found)) => (Some(found.selection), Some(found.status)),
-            // Not found, or a failure Normal text cannot cause: the selections stay, the word
-            // taken at a caret selected (Tessera keeps no other range beside it then).
-            Ok(None) | Err(_) => (expanded.then_some(selection), None),
+            Ok(Some(found)) => (Some(Selections::one(found.selection)), Some(found.status)),
+            // Not found, or a failure Normal text cannot cause: every range stays, the word
+            // taken at a caret selected as the main one (`FindReplaceDlg.cpp:3141-3142`).
+            Ok(None) | Err(_) => (expanded.then_some(selections), None),
         }
     })
     .flatten()
@@ -308,6 +326,39 @@ mod tests {
             .expect("window");
         send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
         assert_eq!(selection(&editor, cx), 11..19);
+    }
+
+    /// A caret main selection expands to its word and the others stay; when the joined text is
+    /// not found, every range stays selected, the expanded one included (`SCI_SETSELECTIONSTART`
+    /// changes only the main range, `Editor.cxx:668`; a failed search returns before selecting,
+    /// `FindReplaceDlg.cpp:3141-3142`). "foo\nbar\n" does not occur in "foo xx bar\n".
+    #[gpui::test]
+    async fn volatile_not_found_keeps_every_selection(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"foo xx bar\n", cx).await;
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            MultiBufferOffset(0)..MultiBufferOffset(3),
+                            MultiBufferOffset(8)..MultiBufferOffset(8),
+                        ])
+                    })
+                })
+            })
+            .expect("window");
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        let all = editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            editor
+                .selections
+                .all::<MultiBufferOffset>(&display)
+                .iter()
+                .map(|selection| selection.start.0..selection.end.0)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(all, vec![0..3, 7..10]);
+        assert_eq!(selection(&editor, cx), 7..10, "the word is the main one");
     }
 
     /// A match inside a fold is shown: the lines of both its ends are unfolded first

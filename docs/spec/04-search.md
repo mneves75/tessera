@@ -180,7 +180,9 @@ Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`) search for the s
   sets the main range only, `Editor.cxx:6900-6909`). With no word beside the caret nothing happens.
 - Several selections give their texts joined in the order they were made, each followed by the
   document's EOL (`SCI_GETSELTEXT`, `Editor.cxx:4493-4514`); the search starts from the main one.
-  Test: `find::tests::volatile_joins_every_selection`.
+  Test: `find::tests::volatile_joins_every_selection`. When that text is not found, every range
+  stays selected, the expanded word as the main one (a failed search returns before selecting,
+  `:3141-3142`). Test: `find::tests::volatile_not_found_keeps_every_selection`.
 - The search is Normal, ignoring case and whole word, with wrap around, in the command's
   direction; its status goes to the dialog's status line.
 
