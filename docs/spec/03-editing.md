@@ -411,7 +411,10 @@ and `sql.xml`.
     description, but the parameters of the overload it switched from (`:394`).
   - Between updates the loaded function stays while the name before the caret starts with it
     (`strncmp` over its length, `:277-299`): the overload is kept, only the parameter moves,
-    and the name shown is the loaded one. Another name loads afresh at the first overload. A
+    and the name shown is the loaded one. Another name loads afresh at the first overload and
+    the first parameter, wherever the caret is: `loadFunction`'s `reset` clears the
+    `_currentParam` just set (`:276-307`, `:453-456`), so Function Parameters Hint after
+    `convert(a, ` first highlights `str`, and the next update moves it. A
     name with no function loads nothing; a longer name that starts with it is then a call with
     nothing to show (`:387-391`). A language change clears it (`setLanguageXML`, `:76-88`)
     (`api::update_call_tip`, `calltip_update_keeps_the_loaded_function`).

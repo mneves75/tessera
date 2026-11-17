@@ -570,10 +570,13 @@ pub struct Shown {
     pub highlight: Option<Range<usize>>,
 }
 
-/// `getCursorFunction` then `loadFunction` with nothing loaded before, for the caret at byte
-/// `caret` of `line` (the line without its line break): the tip, when there is one to show.
+/// The tip for the caret at byte `caret` of `line` (the line without its line break) once its
+/// function is loaded, when there is one to show: `getCursorFunction` twice from nothing loaded,
+/// the first loading the function at parameter 0 ([`update_call_tip`]), the second taking the
+/// caret's parameter.
 pub fn call_tip(api: &Api, line: &str, caret: usize) -> Option<CallTip> {
     let mut loaded = None;
+    update_call_tip(api, &mut loaded, line, caret).then_some(())?;
     update_call_tip(api, &mut loaded, line, caret).then_some(())?;
     loaded.filter(|tip| !tip.overloads.is_empty())
 }
@@ -585,7 +588,9 @@ pub fn call_tip(api: &Api, line: &str, caret: usize) -> Option<CallTip> {
 /// While the name before the caret starts with the loaded name (`strncmp` over the loaded
 /// name's length, `:277-285`), the loaded function stays, with its overload, and only the
 /// parameter changes. Any other name is loaded (`loadFunction`, `:305-383`) with the first
-/// overload; one with no function is loaded with no overloads and is no call, but the next
+/// overload and the first parameter, whichever the caret is on: `loadFunction`'s `reset` clears
+/// the `_currentParam` just set (`:276-307`, `:453-456`), so the next update moves it; one with
+/// no function is loaded with no overloads and is no call, but the next
 /// name that starts with it counts as a call with nothing to show (`showCalltip`, `:387-391`).
 pub fn update_call_tip(api: &Api, loaded: &mut Option<CallTip>, line: &str, caret: usize) -> bool {
     let Some((name, param)) = cursor_function(api, line, caret) else {
@@ -609,7 +614,7 @@ pub fn update_call_tip(api: &Api, loaded: &mut Option<CallTip>, line: &str, care
     *loaded = Some(CallTip {
         name: String::from_utf8_lossy(name).into_owned(),
         overloads,
-        param,
+        param: 0,
         overload: 0,
         start_func: api.start_func,
         stop_func: api.stop_func,

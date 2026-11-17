@@ -596,6 +596,10 @@ fn ten_thousand_keywords_stay_fast() {
 fn calltip_update_keeps_the_loaded_function() {
     let sql = sql();
     let mut loaded = None;
+    // A new function loads at the first parameter, whatever the caret is on: `loadFunction`
+    // resets `_currentParam` after `getCursorFunction` set it (`:276-307`, `:453-456`).
+    assert!(update_call_tip(&sql, &mut loaded, "convert(a, ", 11));
+    assert_eq!(loaded.as_ref().map(|tip| tip.param), Some(0));
     assert!(update_call_tip(&sql, &mut loaded, "convert(a, ", 11));
     let tip = loaded.as_mut().expect("loaded");
     tip.next_overload();
