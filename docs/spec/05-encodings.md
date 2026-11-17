@@ -307,9 +307,17 @@ and the unlock enumerates the editors again however the command ends, so a split
   folder; every user-folder path is refused with its name and “Tessera doesn't let Zed change
   user files”. This applies even to a file no tab has open. Resolved ancestors, rather than
   lexical prefixes, define the boundary. The full caller audit is in ADR 0018. No performed
-  Notepad++ feature requires a raw user mutation: Rename, Move to Recycle Bin and Save a Copy As
-  were already missing/disabled, and remain so. A future implementation must use an explicit
-  Documents operation under the save door and update its claims, not call raw Fs.
+  Notepad++ feature requires a raw user mutation. Save a Copy As and Move to Recycle Bin are
+  Documents operations under the save door (`crate::fs::save_copy`, `crate::fs::trash`):
+  - Save a Copy As (`NppCommands.cpp:452-454`; `NppIO.cpp:2048-2055`) encodes the buffer as
+    Save does and writes it through safe_save. The document's path, binding, unsaved state and
+    title stay (`Buffer.cpp:1706-1710` returns before renaming or cleaning the buffer). A
+    destination another document claims is refused; a new or unclaimed file, or its own, is
+    written.
+  - Move to Recycle Bin (`NppIO.cpp:2346-2380`) trashes the file only when the document is its
+    sole claimant and the name still holds the inode the document is bound to; then its claim
+    and binding go and its tabs close in every window without asking.
+  - Rename stays missing; it must be such an operation too, not a raw Fs call.
 - Within the internal folders, the same shared raw boundary also refuses claimed files and
   folders containing them. A document opened from a temporary folder keeps the same protection.
 - A pending buffer load blocks **every** writer on that file, including its current owner's
