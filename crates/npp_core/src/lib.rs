@@ -5,3 +5,4 @@ pub mod menu;
 mod menu_table;
 pub mod codepage;
 pub mod doc;
+pub mod function_list;

@@ -10,4 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+npp_regex = { path = "../npp_regex" }
+quick-xml = "0.41"
 uchardet = { path = "../uchardet" }

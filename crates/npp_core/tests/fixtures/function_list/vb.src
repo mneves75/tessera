@@ -1,0 +1,6 @@
+Class Greeter
+    Public Function Hello(name)
+    End Function
+End Class
+Sub Main()
+End Sub

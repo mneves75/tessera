@@ -5865,6 +5865,8 @@ dependencies = [
 name = "npp_core"
 version = "0.3.0"
 dependencies = [
+ "npp_regex",
+ "quick-xml 0.41.0",
  "uchardet",
 ]
 

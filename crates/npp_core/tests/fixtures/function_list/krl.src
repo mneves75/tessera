@@ -1,0 +1,5 @@
+DEF main()
+END
+; DEF hidden()
+GLOBAL DEFFCT INT add(a:IN, b:IN)
+ENDFCT

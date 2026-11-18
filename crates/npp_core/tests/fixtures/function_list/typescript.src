@@ -1,0 +1,5 @@
+function greet(name: string): void {
+}
+// function hidden() {
+const add = function (a, b) {
+}
