@@ -7,6 +7,7 @@ use gpui::{App, Global, KeyBinding};
 use npp_core::formats::shortcuts::ShortcutsFile;
 use npp_core::keys::{OptionLayout, bindings};
 use settings::{KeymapFile, KeymapFileLoadResult};
+use workspace::notifications::NotificationId;
 
 use crate::menus::{Coverage, NppCommand, coverage};
 
@@ -17,13 +18,88 @@ pub struct UserShortcuts(pub ShortcutsFile);
 
 impl Global for UserShortcuts {}
 
-/// Replaces every binding with Tessera's layers.
-pub fn load(cx: &mut App) {
+/// A base binding a menu key hides (CMD-KEY-2): the menu key, loaded last and with no context,
+/// wins wherever the base binding's context holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shadowed {
+    /// GPUI keystroke text, as `cmd-backspace`.
+    pub keystroke: String,
+    /// The menu command now on the keystroke.
+    pub command: &'static str,
+    /// The base binding's action, as `editor::DeleteToBeginningOfLine`.
+    pub action: &'static str,
+    /// The base binding's context, as `Editor`; `None` for a binding with none.
+    pub context: Option<String>,
+}
+
+/// Replaces every binding with Tessera's layers, and returns the base bindings the menu keys
+/// hide.
+pub fn load(cx: &mut App) -> Vec<Shadowed> {
     let base = base(cx);
     let defaults = defaults(cx);
+    let shadowed = shadowed(&base, &defaults);
+    for hidden in &shadowed {
+        log::warn!(
+            "keymap: {} is {}'s; it hides {} ({})",
+            hidden.keystroke,
+            hidden.command,
+            hidden.action,
+            hidden.context.as_deref().unwrap_or("every context")
+        );
+    }
     cx.clear_key_bindings();
     cx.bind_keys(base);
     cx.bind_keys(defaults);
+    shadowed
+}
+
+/// The base bindings a menu key hides, as GPUI resolves a keystroke: a binding with no context
+/// ranks with the deepest context, and of two at one depth the later wins
+/// (`Z/gpui/src/keymap.rs:150-160`). The menu keys have no context and load last, so each takes
+/// its keystroke from every base binding whose keystrokes it matches.
+fn shadowed(base: &[KeyBinding], menu: &[KeyBinding]) -> Vec<Shadowed> {
+    menu.iter()
+        .filter_map(|menu| {
+            let command = menu.action().as_any().downcast_ref::<NppCommand>()?.id.name;
+            Some((menu, command))
+        })
+        .flat_map(|(menu, command)| {
+            base.iter()
+                .filter(|binding| binding.match_keystrokes(menu.keystrokes()) == Some(false))
+                .map(move |binding| Shadowed {
+                    keystroke: menu.keystrokes()[0]
+                        .inner()
+                        .unparse(gpui::OperatingSystem::Mac),
+                    command,
+                    action: binding.action().name(),
+                    context: binding.predicate().map(|predicate| predicate.to_string()),
+                })
+        })
+        .collect()
+}
+
+/// Shows the hidden base bindings once, as a notice in the first workspace window that opens.
+pub fn notify_once(shadowed: Vec<Shadowed>, cx: &mut App) {
+    if shadowed.is_empty() {
+        return;
+    }
+    let mut message = String::from("Keyboard shortcuts that hide an editing key:");
+    for hidden in &shadowed {
+        message.push_str(&format!(
+            "\n{} is {}'s, so {} no longer runs",
+            hidden.keystroke, hidden.command, hidden.action
+        ));
+    }
+    let pending = std::cell::Cell::new(Some(message));
+    cx.observe_new(move |workspace: &mut workspace::Workspace, _, cx| {
+        if let Some(message) = pending.take() {
+            workspace.show_toast(
+                workspace::Toast::new(NotificationId::unique::<Shadowed>(), message),
+                cx,
+            );
+        }
+    })
+    .detach();
 }
 
 fn base(cx: &App) -> Vec<KeyBinding> {
@@ -270,6 +346,69 @@ mod tests {
                 assert_eq!(owners, [format!("IDM_VIEW_TAB{n}")], "{keystroke}");
             }
         });
+    }
+
+    /// Windows Ctrl+Backspace given to New is ⌘⌫, the base editor's Delete to Beginning of Line:
+    /// `load` reports that binding as hidden.
+    #[gpui::test]
+    fn a_menu_key_on_a_base_keystroke_is_reported(cx: &mut TestAppContext) {
+        crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            let file = ShortcutsFile::parse(
+                b"<NotepadPlus><InternalCommands>\
+                  <Shortcut id=\"41001\" Ctrl=\"yes\" Alt=\"no\" Shift=\"no\" Key=\"8\" />\
+                  </InternalCommands></NotepadPlus>",
+            )
+            .expect("parses");
+            cx.set_global(UserShortcuts(file));
+            assert_eq!(
+                load(cx),
+                [Shadowed {
+                    keystroke: "cmd-backspace".to_string(),
+                    command: "IDM_FILE_NEW",
+                    action: "editor::DeleteToBeginningOfLine",
+                    context: Some("Editor".to_string()),
+                }]
+            );
+        });
+    }
+
+    /// The notice is shown in the first workspace only.
+    #[gpui::test]
+    async fn the_hidden_bindings_are_shown_once(cx: &mut TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            notify_once(
+                vec![Shadowed {
+                    keystroke: "cmd-backspace".to_string(),
+                    command: "IDM_FILE_NEW",
+                    action: "editor::DeleteToBeginningOfLine",
+                    context: Some("Editor".to_string()),
+                }],
+                cx,
+            )
+        });
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+            let window = cx
+                .add_window(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+            cx.run_until_parked();
+            let workspace = window
+                .read_with(cx, |multi, _| multi.workspace().clone())
+                .expect("window");
+            shown.push(workspace.read_with(cx, |workspace, _| {
+                workspace.has_notification(&NotificationId::unique::<Shadowed>())
+            }));
+        }
+        assert_eq!(shown, [true, false]);
+    }
+
+    /// Notepad++'s own defaults hide no base binding.
+    #[gpui::test]
+    fn the_defaults_hide_no_base_binding(cx: &mut TestAppContext) {
+        crate::tests::real_app_state(cx);
+        cx.update(|cx| assert_eq!(load(cx), []));
     }
 
     /// No base key is also a Notepad++ default's, in any context: GPUI ranks a no-context binding

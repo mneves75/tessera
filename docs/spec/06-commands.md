@@ -139,6 +139,17 @@ ends; ⌃H is Replace (Ctrl+H moved off ⌘H, which is Hide), not delete-backwar
 Notepad++'s, so pickers lose Secondary Confirm and the replace field loses Replace All by key. Tests `keymap_holds_no_zed_binding` (exactly the two layers,
 no chord, ⌘C ⌘V ⌘X ⌘Z ⌘A ⌘S ⌘F ⌘W bound), `no_base_binding_shadows_a_default`.
 
+**A menu key over a base key (CMD-KEY-2).** The user's `shortcuts.xml` can put a menu command on
+a keystroke the base layer uses: New on Windows Ctrl+Backspace is ⌘⌫, the editor's Delete to
+Beginning of Line. GPUI ranks a binding with no context as the deepest context and, at equal depth,
+the later one first (`Z/gpui/src/keymap.rs:150-160`); the menu keys have no context and load last,
+so the menu key wins wherever the base binding's context holds. Notepad++ has the same order (its
+accelerator table sees a key before Scintilla does, `shortcut.cpp:709-784`) and says nothing;
+Tessera keeps the order and reports it: `keymap::load` returns every base binding a menu key's
+keystroke matches (GPUI's own `KeyBinding::match_keystrokes`), logs each, and the first workspace
+window shows them once as a notice. Tests `a_menu_key_on_a_base_keystroke_is_reported`,
+`the_defaults_hide_no_base_binding`, `the_hidden_bindings_are_shown_once`.
+
 **Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line
 start and so on, the Windows conventions. On macOS the same motions are ⌥← and ⌘←. Tessera keeps
 macOS-native navigation from its base layer; a `ScintillaKeys` entry the user's file changes is

@@ -218,7 +218,8 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         cx.on_action(menus::perform_without_a_window);
-        keymap::load(cx);
+        let shadowed = keymap::load(cx);
+        keymap::notify_once(shadowed, cx);
         menus::refresh(cx);
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
