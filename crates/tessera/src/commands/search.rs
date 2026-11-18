@@ -59,6 +59,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_SEARCH_GOTONEXTFOUND",
     "IDM_SEARCH_GOTOPREVFOUND",
     "IDM_SEARCH_FINDINCREMENT",
+    "IDM_SEARCH_FINDCHARINRANGE",
 ];
 
 pub(crate) fn run(
@@ -79,6 +80,11 @@ pub(crate) fn run(
     };
     if let Some(tab) = tab {
         crate::find_window::open(editor, tab, window, cx);
+        return;
+    }
+    // NppCommands.cpp:1908.
+    if name == "IDM_SEARCH_FINDCHARINRANGE" {
+        crate::chars_in_range::open(workspace, window, cx);
         return;
     }
     // NppCommands.cpp:1584-1599.

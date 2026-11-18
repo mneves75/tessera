@@ -91,3 +91,25 @@ fn the_dialog_ranges() {
         Some((1, 2))
     );
 }
+
+/// Tessera's widening (an exception): a byte inside a character or a CR LF is selected with the
+/// rest of it, in the search's direction, so the next search starts past it.
+#[test]
+fn widen_selects_the_whole_character() {
+    use npp_core::search::chars_in_range::widen;
+    let view = "aé\r\nb";
+    assert_eq!(widen(view, (1, 2)), (1, 3), "C3 down: the whole é");
+    assert_eq!(widen(view, (3, 2)), (3, 1), "A9 up: the whole é, backwards");
+    assert_eq!(widen(view, (3, 4)), (3, 5), "the CR: the whole CR LF");
+    assert_eq!(widen(view, (5, 4)), (5, 3), "the LF up: the whole CR LF");
+    assert_eq!(widen(view, (0, 1)), (0, 1), "an ASCII byte stays");
+    // Down from the widened caret finds the next character, not the trail byte.
+    let next = npp_core::search::chars_in_range::find_char_in_range(
+        view.as_bytes(),
+        3,
+        NON_ASCII,
+        Down,
+        false,
+    );
+    assert_eq!(next, None);
+}

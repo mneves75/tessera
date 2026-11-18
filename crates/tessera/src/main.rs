@@ -1,6 +1,7 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
 mod ai_panel;
+mod chars_in_range;
 mod commands;
 mod documents;
 mod find;
@@ -313,6 +314,13 @@ fn find_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-g", command("IDM_SEARCH_FINDPREV"), editor),
         KeyBinding::new("shift-f3", command("IDM_SEARCH_FINDPREV"), editor),
     ];
+    for context in ["CharsInRange", "CharsInRange > Editor"] {
+        let context = Some(context);
+        bindings.extend([
+            KeyBinding::new("enter", chars_in_range::Find, context),
+            KeyBinding::new("escape", chars_in_range::Close, context),
+        ]);
+    }
     for context in ["IncrementalBar", "IncrementalBar > Editor"] {
         let context = Some(context);
         bindings.extend([

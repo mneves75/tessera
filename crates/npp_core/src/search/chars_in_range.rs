@@ -59,3 +59,25 @@ pub fn find_char_in_range(
         Direction::Up => (found + 1, found),
     })
 }
+
+/// Tessera's selection of a found byte (an exception, SRCH-CHAR-1): Zed cannot hold an end
+/// inside a character, so each end of `(anchor, caret)` is moved outward to the edge of the
+/// character it splits, and out of a CR LF it splits, keeping the direction. A two-byte
+/// character is then found once, not once per byte, and so is a CR LF.
+pub fn widen(view: &str, (anchor, caret): (usize, usize)) -> (usize, usize) {
+    let bytes = view.as_bytes();
+    let (mut low, mut high) = (anchor.min(caret), anchor.max(caret));
+    low = view.floor_char_boundary(low);
+    high = view.ceil_char_boundary(high);
+    if low > 0 && bytes[low - 1] == b'\r' && bytes.get(low) == Some(&b'\n') {
+        low -= 1;
+    }
+    if high > 0 && bytes[high - 1] == b'\r' && bytes.get(high) == Some(&b'\n') {
+        high += 1;
+    }
+    if anchor <= caret {
+        (low, high)
+    } else {
+        (high, low)
+    }
+}

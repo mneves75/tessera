@@ -655,12 +655,18 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   `scintilla/src/Editor.cxx:657-671`). A UTF-8 character of two bytes is therefore found twice,
   once per byte. Not found does nothing: no message, no beep. A caret past the end finds nothing
   (`:161-162`).
-- Open points for the Tessera half: Zed cannot hold a selection inside a character, so selecting
-  a lone lead or trail byte needs a decision (an exception or widening to the character); and
-  for an ANSI document Notepad++ scans code-page bytes (é is one byte, 0xE9), while Tessera's
-  view holds UTF-8 (é is C3 A9).
+- In the app (`crates/tessera/src/chars_in_range.rs`, M3 ticket 11) the dialog is a workspace
+  modal (an exception: Notepad++'s is modeless), Return is Find and Escape Close. Zed cannot hold
+  a selection end inside a character, so the byte found is selected with the rest of its
+  character, and a CR or LF with the rest of its CR LF, in the search's direction
+  (`chars_in_range::widen`, an exception): a two-byte character is found once, not once per
+  byte. The scan runs on the view's UTF-8 bytes for every document, so in an ANSI document a
+  custom range meant for its code-page bytes (é as 0xE9) does not match them (an exception);
+  the Non-ASCII and ASCII choices find the same characters there. A custom field that is not a
+  number is `GetDlgItemInt`'s failure.
 - Fixture: `non_ascii_range_wraps` and its neighbours in `crates/npp_core/tests/chars_in_range.rs`
-  (source-derived).
+  (source-derived), `widen_selects_the_whole_character`; app: `chars_in_range::tests::non_ascii_range_wraps`,
+  `custom_range_is_checked`.
 
 ## SRCH-MAC-1 — macOS adaptation
 
