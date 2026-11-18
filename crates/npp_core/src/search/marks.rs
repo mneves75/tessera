@@ -235,6 +235,14 @@ impl Marks {
             self.layers[FOUND].len(),
             "marks over another text"
         );
+        // A blank Find what returns before Purge (`:3507-3511`).
+        if query.is_empty() {
+            return Ok(MarkAll {
+                count: 0,
+                empty_found: false,
+                stopped: None,
+            });
+        }
         if mark.purge {
             self.clear(
                 searcher.text(),

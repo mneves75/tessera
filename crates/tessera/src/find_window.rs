@@ -2256,6 +2256,27 @@ pub(crate) mod tests {
         assert!(!call_tip_shown(window, cx), "Close cancels it");
     }
 
+    /// The calltip tests the raw match, not the selection made of it (`:3152-3166`): an
+    /// Extended `\n` matches the LF of a CR LF, whose selection is moved out of the pair and
+    /// may collapse to a caret, but the match has a length, so no calltip shows, on Find Next or
+    /// on Replace's first click.
+    #[gpui::test]
+    async fn a_match_inside_crlf_shows_no_calltip(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a\r\nb\r\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Extended));
+        select(window, &editor, 0..0, cx);
+        type_query("\\n", cx);
+        in_find_window(super::FindNext, cx);
+        assert!(!call_tip_shown(window, cx), "Find Next");
+        open_replace(window, cx);
+        select(window, &editor, 0..0, cx);
+        type_replacement("x", cx);
+        in_find_window(super::Replace, cx);
+        assert!(!call_tip_shown(window, cx), "Replace");
+    }
+
     fn call_tip_shown(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> bool {
         let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();

@@ -323,10 +323,20 @@ SRCH-MARK-2:
 - In the app (`crates/tessera/src/marks.rs`) each document keeps its six layers as anchor ranges,
   so edits move them; each command rebuilds the model over the view and stores its runs back.
   Every full editor of the document paints them, one opened later too, in `stylers.model.xml`'s
-  colours (`:2003-2011`) at alpha 100 (`ScintillaEditView.cpp:454-463`) until M4. Marker 20 is
-  Zed's bookmark, which a file has and an untitled document does not. App tests:
-  `find_window::tests::mark_all_marks_bookmarks_and_purges`,
-  `copy_marked_text_and_jump_find_mark_style`.
+  colours (`:2003-2011`) at alpha 100 (`ScintillaEditView.cpp:454-463`) until M4. A run end
+  between the CR and the LF of a CR LF is kept as that break plus a flag, so a mark over the CR
+  alone or the LF alone copies exactly that byte (`ScintillaEditView.cpp:4765-4787`). After an
+  edit that deletes text, two runs it brings together become one, as `RunStyles::DeleteRange`
+  merges them (`RunStyles.cxx:235-253`), so text typed at the join, or replacing the text
+  between in one edit, is marked (`InsertSpace`, `:199-224`). A blank Find what returns before
+  Purge clears anything (`FindReplaceDlg.cpp:3507-3511`, fixture SRCH-MARK-06). Marker 20 is
+  Zed's bookmark; Clear all marks with Bookmark line deletes every bookmark of a line, two that
+  a join put on one included (`:4869-4875`, `Document.cxx:497-501`). Zed keeps bookmarks for
+  files only, so Bookmark line bookmarks nothing in an untitled document (an exception:
+  Notepad++ adds marker 20 to any document, `:3733-3745`; recorded in the portability ledger).
+  App tests: `find_window::tests::mark_all_marks_bookmarks_and_purges`,
+  `copy_marked_text_and_jump_find_mark_style`, `marks::tests::joined_runs_mark_text_typed_at_the_join`,
+  `clear_all_marks_removes_every_bookmark`, `copy_keeps_marks_inside_a_crlf`.
 
 ## SRCH-STYLE-1 — Token styles and jumping between marks
 

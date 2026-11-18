@@ -351,11 +351,12 @@ pub(crate) fn replace(
             .and_then(|(format, _)| format);
         cx.update_global(|engines: &mut Engines, cx| engines.rebase(&buffer, format, cx));
     }
-    let (select, found) = match &done {
+    // The calltip tests the raw match (`FindReplaceDlg.cpp:3152-3166`), not its selection.
+    let (select, empty) = match &done {
         Replace::NotFound => (None, false),
-        Replace::Selected(found) => (Some(found.selection.clone()), true),
+        Replace::Selected(found) => (Some(found.selection.clone()), found.target.is_empty()),
         Replace::Replaced { caret, next, .. } => match next {
-            Next::Found(found) => (Some(found.selection.clone()), true),
+            Next::Found(found) => (Some(found.selection.clone()), found.target.is_empty()),
             Next::Stopped | Next::NotFound | Next::Failed(_) => (Some(*caret..*caret), false),
         },
     };
@@ -363,8 +364,8 @@ pub(crate) fn replace(
         with_view(editor, window, cx, |_, _| {
             (Some(Selections::one(range)), ())
         });
-        if found {
-            show_call_tip_if_empty(editor, cx);
+        if empty {
+            show_call_tip(editor, cx);
         }
     }
     Some(ReplacedOne::Done(done))
@@ -453,6 +454,7 @@ pub(crate) fn find_next(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(String, Outcome)> {
+    let mut empty = false;
     let result = with_view(editor, window, cx, |engine, mut selections| {
         let (text, expanded) = match query {
             Query::Text(text) => (text, false),
@@ -464,6 +466,7 @@ pub(crate) fn find_next(
         }
         let outcome = match engine.searcher.find_next(&text, options, selections.main()) {
             Ok(Some(found)) => {
+                empty = found.target.is_empty();
                 return (
                     Some(Selections::one(found.selection)),
                     Some((text, Outcome::Found(found.status))),
@@ -479,8 +482,12 @@ pub(crate) fn find_next(
         // `SCI_CALLTIPCANCEL` before each search (`FindReplaceDlg.cpp:3009`).
         cancel_call_tip(cx);
     }
-    if let Some((_, Outcome::Found(_))) = &result {
-        show_call_tip_if_empty(editor, cx);
+    // The raw match, not its selection: a match on the LF of a CR LF has a length though its
+    // selection may collapse (`FindReplaceDlg.cpp:3152-3166`).
+    if let Some((_, Outcome::Found(_))) = &result
+        && empty
+    {
+        show_call_tip(editor, cx);
     }
     result
 }
@@ -497,19 +504,13 @@ struct CallTips(Option<CallTip>);
 
 impl Global for CallTips {}
 
-/// "^ zero length match" under a zero-length match (`FindReplaceDlg.cpp:3161-3166`,
+/// "^ zero length match" under a zero-length match, at the caret (`FindReplaceDlg.cpp:3161-3166`,
 /// `SCI_CALLTIPSHOW` at the match). Scintilla draws a call tip over the text; Tessera puts it
 /// in a one-line block under the line, at the match's column (an exception). It goes with
 /// the next search, Close, an edit or the caret moving off the match (Scintilla cancels it on
 /// key commands and clicks, `ScintillaBase.cxx:185-201`, `:587`).
-fn show_call_tip_if_empty(editor: &Entity<Editor>, cx: &mut App) {
-    let head = editor.update(cx, |editor, _| {
-        let newest = editor.selections.newest_anchor();
-        (newest.start == newest.end).then(|| newest.head())
-    });
-    let Some(head) = head else {
-        return;
-    };
+fn show_call_tip(editor: &Entity<Editor>, cx: &mut App) {
+    let head = editor.update(cx, |editor, _| editor.selections.newest_anchor().head());
     let block = editor.update(cx, |editor, cx| {
         let render = Arc::new(|cx: &mut BlockContext| {
             div()

@@ -11,8 +11,8 @@ use std::ops::Range;
 
 use editor::{Editor, HighlightKey, MultiBufferOffset};
 use gpui::{
-    App, BorrowAppContext as _, ClipboardItem, Context, Entity, EntityId, Global, Hsla, WeakEntity,
-    Window,
+    App, BorrowAppContext as _, ClipboardItem, Context, Entity, EntityId, Global, Hsla,
+    Subscription, WeakEntity, Window,
 };
 use language::Buffer;
 use npp_core::search::marks::{Indicator, LAYERS, MarkAll, MarkOptions, Marks};
@@ -32,10 +32,25 @@ fn colour(layer: usize) -> Hsla {
     gpui::rgba(COLOURS[layer]).into()
 }
 
-/// One document's layers, in buffer anchors.
+/// One run in buffer anchors. An end between the CR and the LF of a CR LF has no LF offset of
+/// its own: it is kept as that break's LF offset with `mid` set, so a run over the CR alone or
+/// the LF alone keeps its exact view span (`markedTextToClipboard` copies it,
+/// `ScintillaEditView.cpp:4765-4787`).
+#[derive(Clone)]
+struct Run {
+    range: Range<text::Anchor>,
+    mid: [bool; 2],
+}
+
+/// A run in LF offsets, with its ends' `mid`.
+type LfRun = (Range<usize>, [bool; 2]);
+
+/// One document's layers, in buffer anchors, and the snapshot they were last joined at.
 struct Stored {
     buffer: WeakEntity<Buffer>,
-    layers: [Vec<Range<text::Anchor>>; LAYERS],
+    layers: [Vec<Run>; LAYERS],
+    since: text::BufferSnapshot,
+    _edits: Subscription,
 }
 
 #[derive(Default)]
@@ -70,8 +85,8 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// `buffer`'s layers in LF offsets, None when it has no marks.
-fn lf_layers(buffer: &Entity<Buffer>, cx: &App) -> Option<[Vec<Range<usize>>; LAYERS]> {
+/// `buffer`'s runs in LF offsets, as stored, None when it has no marks.
+fn stored_runs(buffer: &Entity<Buffer>, cx: &App) -> Option<[Vec<LfRun>; LAYERS]> {
     let stored = cx
         .try_global::<Registry>()?
         .documents
@@ -80,10 +95,86 @@ fn lf_layers(buffer: &Entity<Buffer>, cx: &App) -> Option<[Vec<Range<usize>>; LA
     Some(stored.layers.each_ref().map(|layer| {
         layer
             .iter()
-            .map(|range| range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot))
-            .filter(|range| !range.is_empty())
+            .map(|run| {
+                (
+                    run.range.start.to_offset(&snapshot)..run.range.end.to_offset(&snapshot),
+                    run.mid,
+                )
+            })
             .collect()
     }))
+}
+
+/// `buffer`'s layers in LF offsets, for painting, None when it has no marks.
+fn lf_layers(buffer: &Entity<Buffer>, cx: &App) -> Option<[Vec<Range<usize>>; LAYERS]> {
+    Some(stored_runs(buffer, cx)?.map(|layer| {
+        layer
+            .into_iter()
+            .map(|(range, _)| range)
+            .filter(|range| range.start < range.end)
+            .collect()
+    }))
+}
+
+/// The view offset of a stored end: `lf`'s, or the LF of the CR LF there when `mid` and that
+/// break is still a CR LF.
+fn view_offset(view: &npp_core::doc::View, lf: usize, mid: bool) -> usize {
+    let at = view.to_view(lf);
+    let bytes = view.text().as_bytes();
+    if mid && bytes.get(at) == Some(&b'\r') && bytes.get(at + 1) == Some(&b'\n') {
+        at + 1
+    } else {
+        at
+    }
+}
+
+/// After an edit that deleted text, two runs it brought together become one, as Scintilla
+/// merges equal runs a deletion joins (`RunStyles::DeleteRange`, `RunStyles.cxx:235-253`), so
+/// what is typed at the join is inside the run (`InsertSpace`, `:199-224`). An edit replacing
+/// the text between two runs is Scintilla's deletion, then its insertion: its new text joins
+/// them too.
+fn join_runs(buffer: &Entity<Buffer>, cx: &mut App) {
+    let snapshot = buffer.read(cx).text_snapshot();
+    let joined = cx.update_global(|registry: &mut Registry, _| {
+        let Some(stored) = registry.documents.get_mut(&buffer.entity_id()) else {
+            return false;
+        };
+        let deletions: Vec<Range<usize>> = snapshot
+            .edits_since::<usize>(stored.since.version())
+            .filter(|edit| !edit.old.is_empty())
+            .map(|edit| edit.new)
+            .collect();
+        stored.since = snapshot.clone();
+        let mut joined = false;
+        for layer in &mut stored.layers {
+            for edit in &deletions {
+                let offsets = |run: &Run| {
+                    run.range.start.to_offset(&snapshot)..run.range.end.to_offset(&snapshot)
+                };
+                let left = layer.iter().position(|run| {
+                    let range = offsets(run);
+                    !run.mid[1] && range.end == edit.start && range.start < range.end
+                });
+                let right = layer.iter().position(|run| {
+                    let range = offsets(run);
+                    !run.mid[0] && range.start == edit.end && range.start < range.end
+                });
+                if let (Some(left), Some(right)) = (left, right)
+                    && left != right
+                {
+                    let removed = layer.remove(right);
+                    let left = &mut layer[if right < left { left - 1 } else { left }];
+                    left.range.end = removed.range.end;
+                    left.mid[1] = removed.mid[1];
+                    joined = true;
+                }
+            }
+        }
+        joined
+    });
+    if joined {
+        paint(buffer, cx);
+    }
 }
 
 fn paint_one(editor: &mut Editor, layers: &[Vec<Range<usize>>; LAYERS], cx: &mut Context<Editor>) {
@@ -173,8 +264,17 @@ fn set_bookmark_rows(
     let snapshot = buffer.read(cx).text_snapshot();
     for &row in before.symmetric_difference(now) {
         let anchor = snapshot.anchor_before(Point::new(row as u32, 0));
+        let removing = before.contains(&row);
         store.update(cx, |store, cx| {
-            store.toggle_bookmark(buffer.clone(), anchor, String::new(), cx)
+            if !removing {
+                store.toggle_bookmark(buffer.clone(), anchor, String::new(), cx);
+                return;
+            }
+            // Every bookmark of the row: two land on one after lines join, and Notepad++
+            // deletes each marker (`FindReplaceDlg.cpp:4869-4875`, `Document.cxx:497-501`).
+            while store.find_bookmark(buffer, anchor, cx).is_some() {
+                store.toggle_bookmark(buffer.clone(), anchor, String::new(), cx);
+            }
         });
     }
 }
@@ -198,14 +298,17 @@ fn with_marks<R>(
             .head()
             .0
     });
-    let stored = lf_layers(&buffer, cx).unwrap_or_default();
+    let stored = stored_runs(&buffer, cx).unwrap_or_default();
     let rows = bookmark_rows(editor, &buffer, cx);
     let (layers, now, result) = find::with_view(editor, window, cx, |engine, selections| {
         let mut marks = Marks::new(engine.view.text().len());
-        for (layer, ranges) in stored.iter().enumerate() {
-            for range in ranges {
-                marks.layers[layer]
-                    .fill(engine.view.to_view(range.start)..engine.view.to_view(range.end));
+        for (layer, runs) in stored.iter().enumerate() {
+            for (range, mid) in runs {
+                let start = view_offset(&engine.view, range.start, mid[0]);
+                let end = view_offset(&engine.view, range.end, mid[1]);
+                if start < end {
+                    marks.layers[layer].fill(start..end);
+                }
             }
         }
         marks.bookmarks = rows.clone();
@@ -215,8 +318,14 @@ fn with_marks<R>(
             layer
                 .runs()
                 .iter()
-                .map(|run| engine.view.to_lf(run.start)..engine.view.to_lf(run.end))
-                .collect::<Vec<_>>()
+                .map(|run| {
+                    let mid = |at: usize| engine.view.to_view(engine.view.to_lf(at)) != at;
+                    (
+                        engine.view.to_lf(run.start)..engine.view.to_lf(run.end),
+                        [mid(run.start), mid(run.end)],
+                    )
+                })
+                .collect::<Vec<LfRun>>()
         });
         (select, (layers, marks.bookmarks, result))
     })?;
@@ -224,8 +333,16 @@ fn with_marks<R>(
     let anchors = layers.map(|layer| {
         layer
             .into_iter()
-            .map(|range| snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end))
+            .map(|(range, mid)| Run {
+                range: snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end),
+                mid,
+            })
             .collect::<Vec<_>>()
+    });
+    let edits = cx.subscribe(&buffer, |buffer, event: &language::BufferEvent, cx| {
+        if matches!(event, language::BufferEvent::Edited { .. }) {
+            join_runs(&buffer, cx);
+        }
     });
     cx.update_global(|registry: &mut Registry, _| {
         registry
@@ -239,6 +356,8 @@ fn with_marks<R>(
                 Stored {
                     buffer: buffer.downgrade(),
                     layers: anchors,
+                    since: snapshot,
+                    _edits: edits,
                 },
             );
         }
@@ -517,6 +636,118 @@ pub(crate) mod tests {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".to_owned()));
         send(window, command("IDM_SEARCH_STYLE5TOCLIP"), cx);
         assert_eq!(clipboard(cx), "kept", "nothing styled, nothing copied");
+    }
+
+    fn mark_all_of(
+        window: WindowHandle<MultiWorkspace>,
+        query: &str,
+        set: impl FnOnce(&mut npp_core::search::dialog::Dialog),
+        cx: &mut TestAppContext,
+    ) {
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        let state = crate::find_window::tests::state(cx);
+        state.update(cx, |state, _| set(&mut state.dialog));
+        crate::find_window::tests::type_query(query, cx);
+        crate::find_window::tests::in_find_window(crate::find_window::MarkAll, cx);
+    }
+
+    fn edit(editor: &Entity<Editor>, range: Range<usize>, text: &str, cx: &mut TestAppContext) {
+        let buffer = cx
+            .read(|cx| editor.read(cx).buffer().read(cx).as_singleton())
+            .expect("one document");
+        buffer.update(cx, |buffer, cx| buffer.edit([(range, text)], None, cx));
+        cx.run_until_parked();
+    }
+
+    /// Two marked runs an edit joins become one, as Scintilla merges them when the text between
+    /// is deleted (`RunStyles::DeleteRange`, `RunStyles.cxx:235-253`), so text typed at the join
+    /// is inside the run and marked (`InsertSpace`, `:199-224`); so is text replacing the gap in
+    /// one edit, which Scintilla makes as a deletion, then an insertion. Text typed at the end of
+    /// a run with no run after it stays unmarked.
+    #[gpui::test]
+    async fn joined_runs_mark_text_typed_at_the_join(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"cat cat cat\n", cx).await;
+        mark_all_of(window, "cat", |_| {}, cx);
+        assert_eq!(runs(&editor, FOUND, cx), [0..3, 4..7, 8..11]);
+        edit(&editor, 3..4, "", cx);
+        edit(&editor, 3..3, "x", cx);
+        assert_eq!(runs(&editor, FOUND, cx), [0..7, 8..11]);
+        edit(&editor, 7..8, "yy", cx);
+        assert_eq!(runs(&editor, FOUND, cx), [0..12]);
+        assert_eq!(painted(window, &editor, FOUND, cx), [(0, 0)..(0, 12)]);
+        edit(&editor, 12..12, "z", cx);
+        assert_eq!(
+            runs(&editor, FOUND, cx),
+            [0..12],
+            "typed after the last run"
+        );
+    }
+
+    /// Clear all marks with Bookmark line over the whole document deletes every bookmark
+    /// (`clearMarks`, `FindReplaceDlg.cpp:4869-4875`; `SCI_MARKERDELETEALL`, `Document.cxx:
+    /// 497-501`), two on one line after a join included.
+    #[gpui::test]
+    async fn clear_all_marks_removes_every_bookmark(cx: &mut TestAppContext) {
+        use npp_core::search::dialog::Check;
+        let (window, _, editor, _folder) = open(b"a\nb\n", cx).await;
+        mark_all_of(
+            window,
+            "[ab]",
+            |dialog| {
+                dialog.set_mode(npp_core::search::Mode::Regex);
+                dialog.toggle(Check::BookmarkLine, true);
+            },
+            cx,
+        );
+        assert_eq!(bookmarks(&editor, cx), [0, 1]);
+        edit(&editor, 1..2, "", cx);
+        crate::find_window::tests::in_find_window(crate::find_window::ClearMarks, cx);
+        assert_eq!(bookmark_count(&editor, cx), 0);
+    }
+
+    /// Copy Marked Text copies the exact view span of each run (`markedTextToClipboard`,
+    /// `ScintillaEditView.cpp:4765-4787`): a mark over the CR of a CR LF alone copies "\r", one
+    /// over its LF alone copies "\n".
+    #[gpui::test]
+    async fn copy_keeps_marks_inside_a_crlf(cx: &mut TestAppContext) {
+        use npp_core::search::dialog::Check;
+        let (window, _, editor, _folder) = open(b"ab\r\ncd", cx).await;
+        let extended = |dialog: &mut npp_core::search::dialog::Dialog| {
+            dialog.set_mode(npp_core::search::Mode::Extended);
+            dialog.toggle(Check::Purge, true);
+        };
+        for (query, copied) in [("\\r", "\r"), ("\\n", "\n")] {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".to_owned()));
+            mark_all_of(window, query, extended, cx);
+            crate::find_window::tests::in_find_window(crate::find_window::CopyMarked, cx);
+            assert_eq!(clipboard(cx), copied, "{query}");
+        }
+        let _ = editor;
+    }
+
+    /// How many bookmarks `editor`'s document holds, two on one row counted twice.
+    fn bookmark_count(editor: &Entity<Editor>, cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| {
+            let buffer = editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("one document");
+            let store = editor
+                .read(cx)
+                .project()
+                .expect("a project")
+                .read(cx)
+                .bookmark_store();
+            let snapshot = buffer.read(cx).text_snapshot();
+            let range = snapshot.anchor_before(0usize)..snapshot.anchor_after(snapshot.len());
+            store.update(cx, |store, cx| {
+                store
+                    .bookmarks_for_buffer(buffer.clone(), range, &snapshot, cx)
+                    .len()
+            })
+        })
     }
 
     use editor::Editor;

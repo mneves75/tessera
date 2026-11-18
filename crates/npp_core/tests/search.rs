@@ -46,6 +46,7 @@ const EXPECTED_IDS: &[&str] = &[
     "SRCH-MARK-03",
     "SRCH-MARK-04",
     "SRCH-MARK-05",
+    "SRCH-MARK-06",
     "SRCH-NUL-01",
     "SRCH-NUL-02",
     "SRCH-NUL-03",
