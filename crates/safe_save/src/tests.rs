@@ -2481,6 +2481,27 @@ fn a_folder_renamed_around_the_move_redirects_nothing() {
     }
 }
 
+/// Codex on 97c9b96, P2: a link at the Trash's name is refused, never followed, so nothing lands
+/// in the folder it leads to and the file stays at its name.
+#[test]
+fn a_link_at_the_trash_name_is_refused() {
+    let (dir, docs, _bin) = trash_fixture();
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).expect("a folder");
+    let link = dir.path().join("LinkedTrash");
+    symlink(&elsewhere, &link).expect("link");
+    let path = write(&docs, "a.txt", "a");
+    assert_eq!(
+        trash(&path, &load(&path), &link),
+        Err(SaveError::WriteFailed {
+            path: path.clone(),
+            reason: NO_TRASH.to_owned()
+        })
+    );
+    assert_eq!(read(&path), "a");
+    assert_eq!(entries(&elsewhere), Vec::<String>::new());
+}
+
 /// A crash right after the move leaves the file in the Trash and no private folder anywhere.
 #[test]
 fn a_crash_after_the_move_leaves_the_file_in_the_trash() {

@@ -665,14 +665,27 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
             && NodeIdentity::of(&info).dev == volume)
             .then_some(OpenedTrash { fd, path })
     };
-    let open = |path: &Path| {
-        let real = real(path).ok()?;
-        let fd = Fd::open(
-            &sys::c_path(&real).ok()?,
+    // The folder holding the Trash is resolved once and opened with every link refused; the
+    // Trash itself is opened from that descriptor without following, so a link at its name, or
+    // anywhere in the resolved path afterwards, is refused, never followed.
+    let open = |trash: &Path| {
+        let (Some(parent), Some(name)) = (trash.parent(), trash.file_name()) else {
+            return None;
+        };
+        let parent = real(parent).ok()?;
+        let parent_fd = Fd::open(
+            &sys::c_path(&parent).ok()?,
             libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         )
         .ok()?;
-        owned(fd, real)
+        let fd = Fd::open_at(
+            parent_fd.raw(),
+            &sys::c_bytes(name.as_bytes()).ok()?,
+            libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0,
+        )
+        .ok()?;
+        owned(fd, parent.join(name))
     };
     if let Some(stand_in) = &seams.trash {
         return open(stand_in).ok_or(NO_TRASH);
