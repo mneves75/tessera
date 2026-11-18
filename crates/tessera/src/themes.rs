@@ -180,8 +180,9 @@ fn parse(root: &Root, rel: &Path) -> Result<StylersFile, Refusal> {
 /// `themes`, under its own file name, replacing a file of that name as upstream's `CopyFile`
 /// does (`Notepad_plus.cpp:7261-7300`). Upstream copies without reading; Tessera first refuses a
 /// file that is no styles file, so a theme it lists always loads. The source, which the user
-/// picked, is read never through a link: through the settings door when it is in the settings
-/// folder, opened `O_NOFOLLOW_ANY` otherwise; the copy goes in through the door. A source that
+/// picked, is resolved once (links on its path followed: that is the file chosen), then read
+/// with nothing followed: through the settings door when it is in the settings folder, opened
+/// `O_NOFOLLOW_ANY` otherwise; the copy goes in through the door. A source that
 /// already is the target's entry (not followed, one name only) is left as it is.
 pub fn import(root: &Root, source: &Path) -> Result<PathBuf, Refusal> {
     if !is_theme_file(source) {
@@ -631,12 +632,11 @@ pub(crate) mod tests {
             "the link is not replaced with the outside bytes"
         );
 
+        // A pick through a linked folder is the file it leads to.
         std::os::unix::fs::symlink(&elsewhere, elsewhere.join("alias")).expect("alias");
-        assert!(matches!(
-            import(&root, &elsewhere.join("alias/Outside.xml")),
-            Err(Refusal::Settings(door::Error::Link(_)))
-        ));
-        assert!(!folder.join("themes/Outside.xml").exists());
+        let copied = import(&root, &elsewhere.join("alias/Outside.xml")).expect("imported");
+        assert_eq!(std::fs::read(&copied).expect("copied"), MODEL);
+        std::fs::remove_file(&copied).expect("removed");
 
         std::fs::hard_link(&outside, folder.join("themes/Outside.xml")).expect("hard link");
         let copied = import(&root, &outside).expect("imported");

@@ -283,10 +283,11 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
   name, opened without waiting (`O_NONBLOCK`) and never through a link, checked on that handle,
   and read from it to at most the limit. A link to `/dev/zero` or a FIFO is refused at once,
   never read to its end or waited on (`styles_reads_are_bounded`; the door's checker covers
-  swaps). The file the user picks to import is read never through a link: through the door when
-  it is in the settings folder, opened `O_NOFOLLOW_ANY` otherwise
-  (`Root::read_source`, `an_import_reads_its_source_without_links`). A source whose path has a
-  link on it is refused; the user picks it by its real path.
+  swaps). The file the user picks to import is resolved once with `realpath` (links on its path
+  followed, since `/tmp`, `/var` and many user folders are links), and that file is read with
+  nothing followed: through the door when it is in the settings folder, opened
+  `O_NOFOLLOW_ANY | O_NONBLOCK` and checked by `fstat` otherwise, so a link swapped in after the
+  pick is refused (`Root::read_source`, `an_import_reads_its_source_without_links`).
   The copy goes in through the door's write, so a target that is a link (even one leading to
   the very file imported), or a linked `themes` folder, is refused (`Refusal::Settings`), and an
   import never writes a file elsewhere. A link swapped in before the bytes land is replaced as

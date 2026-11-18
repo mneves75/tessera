@@ -166,30 +166,19 @@ impl Root {
         Ok(source)
     }
 
-    /// The file the user picked to import, at most `limit` bytes, never through a link. One in
-    /// the settings folder (by its path, `.` and `..` taken as written) is read through the door,
-    /// as [`Root::read`] reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK`, so a
-    /// link anywhere on its path is refused, and its descriptor's `fstat` must show a regular
-    /// file.
+    /// The file the user picked to import, at most `limit` bytes. The picked path is resolved
+    /// once (`realpath`, links on it followed: `/tmp` and `/var` are links on macOS), and that is
+    /// the file the user chose. One in the settings folder is then read through the door, as
+    /// [`Root::read`] reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by
+    /// its descriptor's `fstat`, so nothing swapped in after the pick redirects the read.
     pub fn read_source(&self, path: &Path, limit: usize) -> Result<Source> {
-        if !path.is_absolute() {
-            return Err(Error::Name(path.to_owned()));
-        }
-        let mut spelled = PathBuf::new();
-        for part in path.components() {
-            match part {
-                Component::ParentDir => {
-                    spelled.pop();
-                }
-                Component::CurDir => {}
-                part => spelled.push(part),
-            }
-        }
-        if let Ok(rel) = spelled.strip_prefix(&self.path) {
+        let real = std::fs::canonicalize(path).map_err(|error| Error::io(path, error))?;
+        at(Step::Open, &real);
+        if let Ok(rel) = real.strip_prefix(&self.path) {
             return self.read_entry(rel, limit);
         }
-        let c_path = sys::c_path(path).map_err(|_| Error::Name(path.to_owned()))?;
-        read_regular(libc::AT_FDCWD, &c_path, limit, path, path)
+        let c_path = sys::c_path(&real).map_err(|_| Error::Name(real.clone()))?;
+        read_regular(libc::AT_FDCWD, &c_path, limit, &real, &real)
     }
 
     /// The regular files of the folder `rel`, by name; links in it are skipped and named in

@@ -257,13 +257,16 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
     file an import read. A hard-linked destination is no shortcut, as reads refuse one: the
     import copies the bytes in under a name of its own.
-  - `read_source(path, limit)` reads an import's source, never through a link. A source in the
-    settings folder (by its path, `.` and `..` taken as written) is read through the door as
-    `read` reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by its
-    descriptor's `fstat`, so a link anywhere on its path is refused
-    (`an_import_reads_its_source_without_links`).
+  - `read_source(path, limit)` reads an import's source. The picked path is resolved once with
+    `realpath`, links on it followed, and that file is the user's choice: macOS's `/tmp` and
+    `/var` are links, and user folders behind links are common, so refusing them would break
+    ordinary picks. A resolved path in the settings folder is read through the door as `read`
+    reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by its descriptor's
+    `fstat`, so a link swapped in after the pick was resolved is refused, never followed
+    (`a_picked_source_is_resolved_once`, `an_import_reads_its_source_without_links`).
   - Tests: the checker `the_settings_door_holds_under_every_interleaving`,
-    `the_door_refuses_links_and_names` and `a_write_stages_owner_only_and_keeps_the_mode_and_acl`
+    `the_door_refuses_links_and_names`, `a_write_stages_owner_only_and_keeps_the_mode_and_acl` and
+    `a_picked_source_is_resolved_once`
     (safe_save `settings_checker.rs`). Six scenarios run in a fresh folder per ordering: seed,
     write, read, list then read, import from outside, and import from inside. Each runs once
     before the root is opened and before each of the door's steps (open, staged, check, rename).
@@ -285,8 +288,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
       reports writing left exactly its bytes;
     - a reported write left a regular file with its bytes in the original folder.
 
-    427 orderings run in about 12 s. The 14 that move the staged file out are counted as the
-    stated limit below; their only allowed change outside is that moved file.
+    451 orderings run in about 12 s on an idle machine. The 11 that move the staged file out
+    are counted as the stated limit below; their only allowed change outside is that moved
+    file.
   - Limits. These are recorded, not fixed:
     - A folder of the settings folder moved out of it by another program, after the door opened
       it for one operation, still receives that operation's bytes. It is the original folder,

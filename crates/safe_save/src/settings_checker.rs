@@ -18,7 +18,9 @@
 //! - no byte is written outside the settings folder's original inodes: the outside tree keeps
 //!   every entry and every byte, and gains none. A raced link or FIFO at the target is judged
 //!   the same way: the link's target is untouched and nothing outside changed;
-//! - no read returns bytes from outside, no import copies them in, and no operation blocks;
+//! - no read returns bytes from outside, no import copies them in, and no operation blocks.
+//!   An import's pick is resolved once, links followed: what a link put on its path before that
+//!   leads to is the user's choice, and nothing swapped in after it redirects the read;
 //! - a listing names only entries of the original folder, and none that was a link (or
 //!   anything but a regular file with one name) when the listing looked at it;
 //! - a seed never replaces an entry that was there before its bytes went in: the entry keeps
@@ -545,6 +547,23 @@ fn judge(
                     std::fs::read(world.outside().join("settings/Mine.xml")).expect("outside"),
                 );
             }
+            // The pick is resolved once, links followed: a link put on its path before then
+            // makes the file it leads to the user's choice. After then, nothing redirects it.
+            let resolved_at = steps
+                .iter()
+                .position(|(step, rel)| *step == Step::Open && rel.is_absolute());
+            let before_resolving = match (acted.before, resolved_at) {
+                (None, _) => true,
+                (Some(at), Some(resolved)) => at < resolved,
+                (Some(_), None) => false,
+            };
+            let chose_through_link = scenario.source.is_some() && before_resolving;
+            if chose_through_link
+                && let Some((source, _)) = scenario.source
+                && let Ok(bytes) = std::fs::read(world.base.join(source))
+            {
+                expected.push(bytes);
+            }
             let at = folder.join(name);
             let meta = std::fs::symlink_metadata(&at);
             let found = meta
@@ -552,7 +571,8 @@ fn judge(
                 .ok()
                 .filter(|meta| meta.is_file())
                 .and_then(|_| std::fs::read(&at).ok());
-            if !picked_outside && found.as_deref().is_some_and(from_outside) {
+            if !picked_outside && !chose_through_link && found.as_deref().is_some_and(from_outside)
+            {
                 return Err(format!("imported bytes from outside into {}", at.display()));
             }
             if !expected
@@ -717,7 +737,9 @@ fn the_settings_door_holds_under_every_interleaving() {
     let elapsed = started.elapsed();
     eprintln!("{}\n{elapsed:?}", counts.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    // Each ordering already fails at 3 s if an operation blocks; this bounds the whole run, with
+    // room for a shared machine under load (12 s idle, over 30 s at a load average of 200).
+    assert!(elapsed < Duration::from_secs(120), "{elapsed:?}");
 }
 
 /// The door's plain cases: a name that is not plain names is refused; a root with a link on its
@@ -887,5 +909,49 @@ fn a_write_stages_owner_only_and_keeps_the_mode_and_acl() {
         mode(&base.join("seeded.xml")),
         mode(&plain),
         "so does a seeded one"
+    );
+}
+
+/// An import's source is the file the user picked: its path is resolved once, links on it
+/// followed (macOS's `/tmp` and `/var` are links), and that file is then opened with nothing
+/// followed. A pick through a link imports; a link swapped in for the resolved file after that
+/// is refused.
+#[test]
+fn a_picked_source_is_resolved_once() {
+    let dir = tempfile::tempdir().expect("temp");
+    let base = dir.path().canonicalize().expect("real");
+    let root = Root::open(&base.join("settings")).expect("opened");
+    std::fs::create_dir(base.join("picked")).expect("picked");
+    std::os::unix::fs::symlink(base.join("picked"), base.join("alias")).expect("alias");
+    let picked = base.join("picked/Mine.xml");
+    std::fs::write(&picked, b"PICKED").expect("picked");
+    let source = root
+        .read_source(&base.join("alias/Mine.xml"), LIMIT)
+        .expect("a pick through a link");
+    assert_eq!(source.bytes, b"PICKED");
+    // As the system's temporary folder spells it, through `/var`.
+    let spelled = dir.path().join("picked/Mine.xml");
+    assert_ne!(spelled, picked, "the temporary folder is behind a link");
+    assert_eq!(
+        root.read_source(&spelled, LIMIT)
+            .expect("a pick through /var")
+            .bytes,
+        b"PICKED"
+    );
+
+    let outside = base.join("outside.xml");
+    std::fs::write(&outside, OUTSIDE).expect("outside");
+    let swapped = picked.clone();
+    settings::set_hook(Some(Box::new(move |step: Step, rel: &Path| {
+        if step == Step::Open && rel.is_absolute() && rel == swapped {
+            std::fs::remove_file(&swapped).expect("remove");
+            std::os::unix::fs::symlink(&outside, &swapped).expect("swap");
+        }
+    })));
+    let read = root.read_source(&base.join("alias/Mine.xml"), LIMIT);
+    settings::set_hook(None);
+    assert!(
+        matches!(read, Err(settings::Error::Link(_))),
+        "a link swapped in after the pick is resolved is refused: {read:?}"
     );
 }
