@@ -1766,12 +1766,17 @@ fn locale_order(keys: &[&str], descending: bool) -> Vec<usize> {
         CFStringCompareWithOptionsAndLocale, kCFCompareCaseInsensitive, kCFCompareLocalized,
         kCFCompareNumerically,
     };
+    // Windows' word sort passes over hyphens and apostrophes (LCMapStringEx without
+    // SORT_STRINGSORT); CF does not, so each key is compared without them first and whole on a tie.
+    let words: Vec<CFString> = keys
+        .iter()
+        .map(|key| CFString::new(&key.replace(['-', '\''], "")))
+        .collect();
     let strings: Vec<CFString> = keys.iter().map(|key| CFString::new(key)).collect();
     let flags = kCFCompareCaseInsensitive | kCFCompareNumerically | kCFCompareLocalized;
     // SAFETY: CFLocaleCopyCurrent returns an owned (+1) locale, released below after its last use.
     let locale = unsafe { CFLocaleCopyCurrent() };
-    let order = npp_core::sort::locale_order(keys.len(), descending, |a, b| {
-        let (a, b) = (&strings[a], &strings[b]);
+    let compare = |a: &CFString, b: &CFString| -> std::cmp::Ordering {
         // The range is the whole of the first string, as the function compares that range of it
         // with all of the second.
         let range = CFRange::init(0, a.char_len());
@@ -1786,6 +1791,9 @@ fn locale_order(keys: &[&str], descending: bool) -> Vec<usize> {
             )
         }
         .into()
+    };
+    let order = npp_core::sort::locale_order(keys.len(), descending, |a, b| {
+        compare(&words[a], &words[b]).then_with(|| compare(&strings[a], &strings[b]))
     });
     // SAFETY: `locale` is the owned reference from CFLocaleCopyCurrent, not used after this.
     unsafe { CFRelease(locale.cast()) };
@@ -3642,6 +3650,14 @@ pub(super) mod tests {
         ),
         ("IDM_EDIT_SORTLINES_LOCALE_ASCENDING", "bˇ", "bˇ"),
         ("IDM_EDIT_SORTLINES_LOCALE_ASCENDING", "bˇ\n", "bˇ\n"),
+        // Windows' word sort, LCMapStringEx without SORT_STRINGSORT (SortLocale.cpp:31, 203),
+        // passes over hyphens and apostrophes, so co-op sits by coop, not before coo; keys
+        // equal without them are ordered by the whole key.
+        (
+            "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+            "coopˇ\nco-op\ncoo\ncant\ncan't",
+            "can't\ncant\ncoo\nco-op\ncoop",
+        ),
         // A block sorts by each line's own selected span (163-167).
         (
             "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",

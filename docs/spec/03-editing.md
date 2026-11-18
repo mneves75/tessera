@@ -363,8 +363,10 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
     stable sort both ways (210-212). Tessera's counterpart is macOS's
     `CFStringCompareWithOptionsAndLocale` with `kCFCompareLocalized`, `kCFCompareCaseInsensitive`
     and `kCFCompareNumerically` under `CFLocaleCopyCurrent()`, the user's current locale
-    (`commands/edit.rs`, `locale_order`). The two tables can disagree on symbols and on ties
-    Windows breaks; unverified until a Windows fixture exists.
+    (`commands/edit.rs`, `locale_order`). Windows' word sort (no `SORT_STRINGSORT`) passes over
+    hyphens and apostrophes and CF does not, so keys compare first without them and whole on a
+    tie: `co-op` sorts beside `coop`, after `coo`. The two tables can still disagree on other
+    symbols and on ties Windows breaks; unverified until a Windows fixture exists.
   - Afterwards a selection covers the sorted lines in its direction, and a caret follows its line
     at the same offset (250-260, 304-316). Deviation: a block's selections stay where the edit
     leaves them, as for the other sorts; Notepad++ restores the rectangle with its virtual space,
