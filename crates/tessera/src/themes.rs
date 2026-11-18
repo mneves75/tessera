@@ -180,13 +180,14 @@ fn parse(root: &Root, rel: &Path) -> Result<StylersFile, Refusal> {
 /// `themes`, under its own file name, replacing a file of that name as upstream's `CopyFile`
 /// does (`Notepad_plus.cpp:7261-7300`). Upstream copies without reading; Tessera first refuses a
 /// file that is no styles file, so a theme it lists always loads. The source, which the user
-/// picked, is read as an ordinary bounded file; the copy goes in through the settings door. A
-/// source that already is the target's entry (not followed) is left as it is.
+/// picked, is read never through a link: through the settings door when it is in the settings
+/// folder, opened `O_NOFOLLOW_ANY` otherwise; the copy goes in through the door. A source that
+/// already is the target's entry (not followed, one name only) is left as it is.
 pub fn import(root: &Root, source: &Path) -> Result<PathBuf, Refusal> {
     if !is_theme_file(source) {
         return Err(Refusal::NotXml);
     }
-    let read = door::read_source(source, MAX_FILE_BYTES)?;
+    let read = root.read_source(source, MAX_FILE_BYTES)?;
     StylersFile::parse(&read.bytes).map_err(Refusal::Format)?;
     let name = source
         .file_name()
@@ -526,11 +527,11 @@ pub(crate) mod tests {
         let (_dir, folder) = real_temp();
         std::fs::create_dir_all(folder.join("themes")).expect("themes");
         std::fs::write(folder.join("themes/Old.xml"), MODEL).expect("old");
-        let sources = tempfile::tempdir().expect("sources");
-        let other = tempfile::tempdir().expect("other");
-        let mine = sources.path().join("Mine.xml");
-        let again = other.path().join("Mine.xml");
-        let bad = sources.path().join("Bad.xml");
+        let (_sources, sources) = real_temp();
+        let (_other, other) = real_temp();
+        let mine = sources.join("Mine.xml");
+        let again = other.join("Mine.xml");
+        let bad = sources.join("Bad.xml");
         std::fs::write(&mine, MODEL).expect("mine");
         std::fs::write(&again, MODEL).expect("again");
         std::fs::write(&bad, b"").expect("bad");
@@ -587,8 +588,8 @@ pub(crate) mod tests {
         let victim = elsewhere.path().join("victim.xml");
         std::fs::write(&victim, b"keep").expect("victim");
         std::os::unix::fs::symlink(&victim, folder.join("themes/Mine.xml")).expect("link");
-        let sources = tempfile::tempdir().expect("sources");
-        let mine = sources.path().join("Mine.xml");
+        let (_sources, sources) = real_temp();
+        let mine = sources.join("Mine.xml");
         std::fs::write(&mine, MODEL).expect("mine");
         assert!(matches!(
             import(&root, &mine),
@@ -601,6 +602,52 @@ pub(crate) mod tests {
             import(&root, &mine),
             Err(Refusal::Settings(door::Error::Link(_)))
         ));
+    }
+
+    /// STYLE-THEME-3: an import's source is never read through a link. One in the settings
+    /// folder goes through the door (here a theme that links out is refused, and its outside
+    /// bytes are not copied in), and one outside is opened with no link on its path. A
+    /// destination that is a hard link to the source is no shortcut: the import copies the bytes
+    /// in under a name of its own, and the source keeps its own.
+    #[test]
+    fn an_import_reads_its_source_without_links() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_dir, folder, root) = settings_root();
+        let (_elsewhere, elsewhere) = real_temp();
+        let outside = elsewhere.join("Outside.xml");
+        std::fs::write(&outside, MODEL).expect("outside");
+        std::fs::create_dir(folder.join("themes")).expect("themes");
+        let inside = folder.join("themes/Evil.xml");
+        std::os::unix::fs::symlink(&outside, &inside).expect("link");
+        assert!(matches!(
+            import(&root, &inside),
+            Err(Refusal::Settings(door::Error::Link(_)))
+        ));
+        assert!(
+            std::fs::symlink_metadata(&inside)
+                .expect("still there")
+                .file_type()
+                .is_symlink(),
+            "the link is not replaced with the outside bytes"
+        );
+
+        std::os::unix::fs::symlink(&elsewhere, elsewhere.join("alias")).expect("alias");
+        assert!(matches!(
+            import(&root, &elsewhere.join("alias/Outside.xml")),
+            Err(Refusal::Settings(door::Error::Link(_)))
+        ));
+        assert!(!folder.join("themes/Outside.xml").exists());
+
+        std::fs::hard_link(&outside, folder.join("themes/Outside.xml")).expect("hard link");
+        let copied = import(&root, &outside).expect("imported");
+        let meta = std::fs::metadata(&copied).expect("copied");
+        assert_eq!(meta.nlink(), 1, "a name of its own");
+        assert_ne!(
+            meta.ino(),
+            std::fs::metadata(&outside).expect("outside").ino()
+        );
+        assert_eq!(std::fs::read(&copied).expect("copied"), MODEL);
+        assert_eq!(std::fs::read(&outside).expect("outside"), MODEL);
     }
 
     /// STYLE-CONF-6: a styles file that is a link, or sits in a linked `themes` folder, is not
@@ -712,12 +759,12 @@ pub(crate) mod tests {
     #[test]
     fn import_takes_xml_only() {
         let (_dir, folder, root) = settings_root();
-        let sources = tempfile::tempdir().expect("sources");
-        let text = sources.path().join("Mine.txt");
+        let (_sources, sources) = real_temp();
+        let text = sources.join("Mine.txt");
         std::fs::write(&text, MODEL).expect("text");
         assert!(matches!(import(&root, &text), Err(Refusal::NotXml)));
         assert!(!folder.join("themes/Mine.txt").exists());
-        let upper = sources.path().join("Mine.XML");
+        let upper = sources.join("Mine.XML");
         std::fs::write(&upper, MODEL).expect("upper");
         import(&root, &upper).expect("an XML file in any case");
     }
@@ -764,9 +811,9 @@ pub(crate) mod tests {
     #[test]
     fn import_rejects_blank_malformed_huge() {
         let (_dir, folder, root) = settings_root();
-        let sources = tempfile::tempdir().expect("sources");
+        let (_sources, sources) = real_temp();
         let write = |name: &str, bytes: &[u8]| {
-            let path = sources.path().join(name);
+            let path = sources.join(name);
             std::fs::write(&path, bytes).expect("write");
             path
         };
@@ -777,7 +824,7 @@ pub(crate) mod tests {
 
         let blank = write("Blank.xml", b"");
         let malformed = write("Bad.xml", b"<NotepadPlus><LexerStyles>");
-        let huge = sources.path().join("Huge.xml");
+        let huge = sources.join("Huge.xml");
         std::fs::File::create(&huge)
             .and_then(|file| file.set_len(MAX_FILE_BYTES as u64 + 1))
             .expect("sparse file");
@@ -795,7 +842,7 @@ pub(crate) mod tests {
                 "{name:?} not copied"
             );
         }
-        let missing = sources.path().join("Missing.xml");
+        let missing = sources.join("Missing.xml");
         assert!(matches!(
             import(&root, &missing),
             Err(Refusal::Settings(error)) if error.is_not_found()

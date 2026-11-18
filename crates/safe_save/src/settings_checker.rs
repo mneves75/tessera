@@ -279,7 +279,7 @@ fn run(kind: Kind, root: &Path, source: &Path) -> Outcome {
         })()),
         Kind::Import => Outcome::Wrote((|| {
             let root = Root::open(root)?;
-            let source = settings::read_source(source, LIMIT)?;
+            let source = root.read_source(source, LIMIT)?;
             root.create_dir(&rel("themes"))?;
             let target = rel("themes/Mine.xml");
             if root.holds(&target, &source) {

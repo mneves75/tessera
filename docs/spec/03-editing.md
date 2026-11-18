@@ -245,9 +245,14 @@ whatever the path names at save time): Save stays bound to the file that was ope
     between, is kept (`Seeded::Kept`). A volume without the exclusive rename refuses the seed.
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
-  - `holds(rel, source)` tells whether the entry, not followed, is the very file an import read.
-  - An import's source, outside the folder, is read by `settings::read_source`: an ordinary
-    bounded `O_NONBLOCK` read of a regular file. Only the destination goes through the door.
+  - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
+    file an import read. A hard-linked destination is no shortcut, as reads refuse one: the
+    import copies the bytes in under a name of its own.
+  - `read_source(path, limit)` reads an import's source, never through a link. A source in the
+    settings folder (by its path, `.` and `..` taken as written) is read through the door as
+    `read` reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by its
+    descriptor's `fstat`, so a link anywhere on its path is refused
+    (`an_import_reads_its_source_without_links`).
   - Tests: the checker `the_settings_door_holds_under_every_interleaving` and
     `the_door_refuses_links_and_names` (safe_save `settings_checker.rs`). Five scenarios (seed,
     write, read, list then read, import) run in a fresh folder per ordering, before the root is

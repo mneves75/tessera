@@ -92,6 +92,7 @@ pub enum Seeded {
 pub struct Source {
     pub bytes: Vec<u8>,
     node: NodeIdentity,
+    names: libc::nlink_t,
 }
 
 /// The settings folder, open for the app's lifetime.
@@ -141,25 +142,45 @@ impl Root {
     /// waiting (a FIFO would wait for a writer) and its own descriptor decides: anything but a
     /// regular file with one name is refused before a byte is read.
     pub fn read(&self, rel: &Path, limit: usize) -> Result<Vec<u8>> {
+        Ok(self.read_entry(rel, limit)?.bytes)
+    }
+
+    /// [`Root::read`], with the file's identity.
+    fn read_entry(&self, rel: &Path, limit: usize) -> Result<Source> {
         let path = self.path.join(rel);
         let c_rel = plain(rel)?;
         at(Step::Open, rel);
-        let fd = Fd::open_at(
-            self.fd.raw(),
-            &c_rel,
-            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
-            0,
-        )
-        .map_err(|code| Error::code(&path, code))?;
-        at(Step::Check, rel);
-        let info = sys::fstat(fd.raw()).map_err(|code| Error::code(&path, code))?;
-        if info.st_mode & libc::S_IFMT != libc::S_IFREG {
-            return Err(Error::NotAFile(path));
-        }
-        if info.st_nlink > 1 {
+        let source = read_regular(self.fd.raw(), &c_rel, limit, &path, rel)?;
+        if source.names > 1 {
             return Err(Error::Link(path));
         }
-        bounded(fd.into_file(), limit, &path)
+        Ok(source)
+    }
+
+    /// The file the user picked to import, at most `limit` bytes, never through a link. One in
+    /// the settings folder (by its path, `.` and `..` taken as written) is read through the door,
+    /// as [`Root::read`] reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK`, so a
+    /// link anywhere on its path is refused, and its descriptor's `fstat` must show a regular
+    /// file.
+    pub fn read_source(&self, path: &Path, limit: usize) -> Result<Source> {
+        if !path.is_absolute() {
+            return Err(Error::Name(path.to_owned()));
+        }
+        let mut spelled = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::ParentDir => {
+                    spelled.pop();
+                }
+                Component::CurDir => {}
+                part => spelled.push(part),
+            }
+        }
+        if let Ok(rel) = spelled.strip_prefix(&self.path) {
+            return self.read_entry(rel, limit);
+        }
+        let c_path = sys::c_path(path).map_err(|_| Error::Name(path.to_owned()))?;
+        read_regular(libc::AT_FDCWD, &c_path, limit, path, path)
     }
 
     /// The regular files of the folder `rel`, by name; links in it are skipped and named in
@@ -273,8 +294,12 @@ impl Root {
         let Ok((folder, name)) = self.folder_of(rel) else {
             return false;
         };
+        // A hard link is no shortcut, as reads refuse one: the import then copies the bytes in
+        // under a name of the folder's own.
         sys::lstat_at(folder.raw(), &name).is_ok_and(|info| {
-            info.st_mode & libc::S_IFMT == libc::S_IFREG && NodeIdentity::of(&info) == source.node
+            info.st_mode & libc::S_IFMT == libc::S_IFREG
+                && info.st_nlink == 1
+                && NodeIdentity::of(&info) == source.node
         })
     }
 
@@ -380,25 +405,32 @@ impl Drop for Staged<'_> {
     }
 }
 
-/// The regular file at `path`, which the user picked outside the settings folder (an import): an
-/// ordinary read, a link at the path followed as the open panel follows one, opened without
-/// waiting for a FIFO's writer, at most `limit` bytes, regular files only.
-pub fn read_source(path: &Path, limit: usize) -> Result<Source> {
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path)
-            .map_err(|error| Error::io(path, error))?
-    };
-    let metadata = file.metadata().map_err(|error| Error::io(path, error))?;
-    if !metadata.is_file() {
+/// The regular file `name` in `directory`, opened `O_NONBLOCK | O_NOFOLLOW_ANY` (a FIFO never
+/// waits for a writer; a link anywhere on the way is refused) and judged by its descriptor's
+/// `fstat`, then read to at most `limit` bytes from that descriptor.
+fn read_regular(
+    directory: c_int,
+    name: &CStr,
+    limit: usize,
+    path: &Path,
+    rel: &Path,
+) -> Result<Source> {
+    let fd = Fd::open_at(
+        directory,
+        name,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|code| Error::code(path, code))?;
+    at(Step::Check, rel);
+    let info = sys::fstat(fd.raw()).map_err(|code| Error::code(path, code))?;
+    if info.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(Error::NotAFile(path.to_owned()));
     }
     Ok(Source {
-        bytes: bounded(file, limit, path)?,
-        node: NodeIdentity::of_metadata(&metadata),
+        bytes: bounded(fd.into_file(), limit, path)?,
+        node: NodeIdentity::of(&info),
+        names: info.st_nlink,
     })
 }
 
