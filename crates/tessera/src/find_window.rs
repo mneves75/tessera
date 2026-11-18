@@ -350,7 +350,7 @@ fn beep() {
 
 /// The user's digit group separator (`Locale.current`, SRCH-MAC-1): `std::locale("")` in an app
 /// started from Finder reads no `LANG`.
-fn grouping_separator() -> String {
+pub(crate) fn grouping_separator() -> String {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     // SAFETY: class methods of NSLocale and NSString that return autoreleased objects or a C

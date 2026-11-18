@@ -7,6 +7,7 @@ mod find;
 mod find_in_files;
 mod find_window;
 mod fs;
+mod incremental;
 mod marks;
 mod menus;
 mod quit_event;
@@ -210,6 +211,7 @@ fn main() -> anyhow::Result<()> {
             });
             ai_panel::register(workspace, window, cx);
             results::register(workspace, window, cx);
+            incremental::register(workspace, window, cx);
         })
         .detach();
 
@@ -311,6 +313,16 @@ fn find_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-g", command("IDM_SEARCH_FINDPREV"), editor),
         KeyBinding::new("shift-f3", command("IDM_SEARCH_FINDPREV"), editor),
     ];
+    for context in ["IncrementalBar", "IncrementalBar > Editor"] {
+        let context = Some(context);
+        bindings.extend([
+            KeyBinding::new("enter", incremental::Next, context),
+            KeyBinding::new("shift-enter", incremental::Previous, context),
+            KeyBinding::new("f3", incremental::Next, context),
+            KeyBinding::new("shift-f3", incremental::Previous, context),
+            KeyBinding::new("escape", incremental::Close, context),
+        ]);
+    }
     for context in ["FindWindow", "FindWindow > Editor"] {
         let context = Some(context);
         bindings.extend([
@@ -653,6 +665,7 @@ mod tests {
                 if let Some(window) = window {
                     crate::documents::add_status_item(workspace, window, cx);
                     crate::results::register(workspace, window, cx);
+                    crate::incremental::register(workspace, window, cx);
                 }
             })
             .detach();

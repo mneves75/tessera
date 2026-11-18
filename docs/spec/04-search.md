@@ -490,9 +490,18 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
   its own toggle. It marks the selected text's matches over the whole text
   (`markAllInc`, `:3335-3339`), not the typed text's, and clears when the field is empty or the box
   is off. Next and Previous leave it. Escape clears it and the counts (`:6535-6540`).
-- Tests: `typing_moves_selection`, `highlight_all_counts`,
-  `match_case_off_to_on_drops_a_match_to_its_start`. Still the app's: the bar itself
-  (`ToolbarItemView`), the red field, FINDINCREMENT.
+- Search > Incremental Search (`IDM_SEARCH_FINDINCREMENT`, `NppCommands.cpp:1584-1599`) puts
+  the selected text, if any, in the field, which searches it (`setSearchText`'s `WM_SETTEXT`,
+  `FindReplaceDlg.h:590-592`), and shows the bar with the field focused and its text selected
+  (`display`, `:6432-6446`). In the app (`crates/tessera/src/incremental.rs`) the bar is a
+  toolbar item of each pane, at the top of the pane (an exception: Notepad++'s sits at the
+  bottom unless `incrementalSearchBarAtTop`, and its ˄/˅ button is not offered). The field turns
+  red when nothing is found; the highlight is "Incremental highlight all" (`bgColor 0080FF`,
+  `stylers.model.xml:2012`) on the document's active editor. The three boxes start off until
+  M7 reads them from `config.xml`.
+- Tests: `npp_core::search::incremental::tests::typing_moves_selection`, `highlight_all_counts`,
+  `match_case_off_to_on_drops_a_match_to_its_start`; app: `incremental::tests::typing_moves_selection`,
+  `highlight_all_counts`.
 
 ## SRCH-FINDER-1 — Search results text
 
