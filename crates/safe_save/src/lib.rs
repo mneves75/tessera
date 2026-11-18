@@ -720,14 +720,25 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
 }
 
 /// The name a Trash entry gets on its `attempt`th try, as Finder names it: the name itself, then
-/// "a 2.txt", "a 3.txt"…
+/// "a 2.txt", "a 3.txt"… A stem too long for the suffix within `NAME_MAX` (255 bytes) is cut,
+/// at a character boundary when it is UTF-8.
 fn trash_name(name: &OsString, attempt: u32) -> OsString {
+    const NAME_MAX: usize = 255;
     if attempt == 1 {
         return name.clone();
     }
     let path = Path::new(name);
-    let mut unique = path.file_stem().unwrap_or(name).to_os_string();
-    unique.push(format!(" {attempt}"));
+    let stem = path.file_stem().unwrap_or(name).as_bytes();
+    let suffix = format!(" {attempt}");
+    let tail = path.extension().map_or(0, |extension| extension.len() + 1);
+    let mut room = NAME_MAX.saturating_sub(suffix.len() + tail).min(stem.len());
+    if let Ok(text) = std::str::from_utf8(stem) {
+        while !text.is_char_boundary(room) {
+            room -= 1;
+        }
+    }
+    let mut unique = std::ffi::OsStr::from_bytes(&stem[..room]).to_os_string();
+    unique.push(suffix);
     if let Some(extension) = path.extension() {
         unique.push(".");
         unique.push(extension);

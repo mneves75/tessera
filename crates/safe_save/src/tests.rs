@@ -2421,6 +2421,26 @@ fn a_move_to_the_trash_refuses_a_replaced_file() {
     assert_eq!(entries(&bin), Vec::<String>::new());
 }
 
+/// Codex on 97c9b96, P3: a name at `NAME_MAX` (255 bytes) still goes to the Trash beside one of
+/// the same name: its stem is cut, never inside a UTF-8 character, so the suffix fits.
+#[test]
+fn a_name_at_name_max_gets_a_suffix_that_fits() {
+    let (_dir, docs, bin) = trash_fixture();
+    let name = format!("{}a.txt", "é".repeat(125));
+    assert_eq!(name.len(), 255);
+    write(&bin, &name, "older");
+    let path = write(&docs, &name, "a");
+    let at = trash(&path, &load(&path), &bin).expect("trashed");
+    let unique = at
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("UTF-8");
+    assert_eq!(unique, format!("{} 2.txt", "é".repeat(124)));
+    assert!(unique.len() <= 255);
+    assert_eq!(read(&at), "a");
+    assert_eq!(read(&bin.join(&name)), "older");
+}
+
 /// Codex on d82a7e1, P1: another program swaps the entry just before the move, or swaps the one
 /// that arrived in the Trash before it is checked. The swapped-in file never stays in the Trash,
 /// and the file read is at its name or in the Trash.
