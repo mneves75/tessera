@@ -99,12 +99,20 @@ GPUI reports a keypad key as its character (`gpui_macos/src/events.rs:360-420`),
 (Ctrl+Numpad+, zoom) binds the main key that types the same character. A keystroke two rows reach
 goes to the first, decided after that mapping, so keys Notepad++ tells apart (Ctrl+1, Ctrl+Numpad1)
 are never bound twice; each later row of another command is a `ChordConflict` the keymap logs, as the
-Shortcut Mapper marks a conflict (`ShortcutMapper.h:103-109`). Notepad++'s own defaults meet five
-times: Ctrl+1..5 (Next style of the nth style) and Ctrl+Numpad1..5 (go to tab n) are `cmd-1`..`cmd-5`,
-and the markers come first (test `shared_keystrokes_bind_once_and_are_reported`). The markers are
-missing until M3, so today the tabs keep `cmd-1`..`cmd-5` and nothing is logged (test
-`the_tab_keys_keep_cmd_digits_while_the_markers_are_missing`); once M3 performs them, Go to Tab 1-5
-lose their keys, which is the owner's call (collisions.md). The user's `shortcuts.xml` changes the keys before they are mapped: an
+Shortcut Mapper marks a conflict (`ShortcutMapper.h:103-109`). The first row wins because that is
+Notepad++'s rule for two commands on one key: `Accelerator::updateShortcuts` puts every enabled row in
+the accelerator table in table order with "no validation performed"
+(`WinControls/shortcut/shortcut.cpp:731-748`), and `TranslateAccelerator` acts on the first entry that
+matches. Windows documents no tie rule ("About Keyboard Accelerators", Microsoft Learn); Wine's
+`NtUserTranslateAccelerator` (`dlls/win32u/menu.c`) stops at the first match, and still takes the key
+when that entry's menu item is disabled. Tessera departs on that last point: a command it does not
+perform is left out before keystrokes are shared out (above), since its menu item is not merely
+greyed but missing. Notepad++'s own defaults meet five times on a Mac, though not on Windows:
+Ctrl+1..5 (Next style of the nth style) and Ctrl+Numpad1..5 (go to tab n) are different keys there
+and both `cmd-1`..`cmd-5` in GPUI. The markers come first in the table, so they take them once
+performed; until M3 performs them the tabs keep `cmd-1`..`cmd-5` and nothing is logged (tests
+`a_shared_keystroke_goes_to_the_first_accelerator_entry`,
+`the_tab_keys_keep_cmd_digits_while_the_markers_are_missing`). The user's `shortcuts.xml` changes the keys before they are mapped: an
 `InternalCommands` row replaces the key of the row it names, so the default key is gone
 (SHORT-CMD-1), and a `ScintillaKeys` entry replaces the keys of a Scintilla command linked to a
 menu command (SHORT-SCI-1), still through the ⌘-only rule above. A `ScintillaKeys` entry for a

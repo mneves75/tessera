@@ -1427,6 +1427,30 @@ mod binding_tests {
         );
     }
 
+    /// Two commands on one keystroke: the one earlier in the accelerator table takes it
+    /// (`shortcut.cpp:731-748`; `TranslateAccelerator` acts on the first match). The defaults'
+    /// Ctrl+1..5 markers precede Ctrl+Numpad1..5 tabs, one GPUI keystroke each; with the markers
+    /// left out, as while Tessera does not perform them, the tabs take the keystrokes.
+    #[test]
+    fn a_shared_keystroke_goes_to_the_first_accelerator_entry() {
+        let defaults = crate::formats::shortcuts::Shortcuts::default();
+        let owner = |b: &Bindings, n: u8| -> Vec<&str> {
+            b.bound
+                .iter()
+                .filter(|(_, chord)| chord.keystroke() == format!("cmd-{n}"))
+                .map(|(id, _)| id.name)
+                .collect()
+        };
+        let all = bindings(OptionLayout::TypesCharacters, &defaults, |_| true);
+        let no_markers = bindings(OptionLayout::TypesCharacters, &defaults, |id| {
+            !id.name.starts_with("IDM_SEARCH_GONEXTMARKER")
+        });
+        for n in 1..=5 {
+            assert_eq!(owner(&all, n), [format!("IDM_SEARCH_GONEXTMARKER{n}")]);
+            assert_eq!(owner(&no_markers, n), [format!("IDM_VIEW_TAB{n}")]);
+        }
+    }
+
     /// The file's keys replace the rows they name (SHORT-CMD-1, SHORT-SCI-1): the old key is
     /// gone, the new one is the command's, and a key given to nothing frees the chord.
     #[test]
