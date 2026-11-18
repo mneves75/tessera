@@ -45,6 +45,27 @@ pub(crate) fn register(
     workspace.register_action(|workspace, _: &ToggleSearchResults, window, cx| {
         workspace.toggle_panel_focus::<ResultsPanel>(window, cx);
     });
+    workspace.register_action_renderer(|div, workspace, _, cx| {
+        let has_results = workspace
+            .panel::<ResultsPanel>(cx)
+            .is_some_and(|panel| panel.read(cx).has_results());
+        div.when(has_results, |div| {
+            div.on_action(cx.listener(
+                |workspace, action: &crate::menus::NppOnResults, window, cx| {
+                    crate::menus::run(workspace, action.id, window, cx);
+                },
+            ))
+        })
+    });
+}
+
+/// Whether the command `name` acts on the results panel's search, and so waits for one: Next
+/// and Previous Search Result do nothing before the `Finder` exists (`NppCommands.cpp:1671-1690`).
+pub(crate) fn needs_results(name: &str) -> bool {
+    matches!(
+        name,
+        "IDM_SEARCH_GOTONEXTFOUND" | "IDM_SEARCH_GOTOPREVFOUND"
+    )
 }
 
 /// The document a panel line opens: its buffer while it lives, else its path.
@@ -457,6 +478,13 @@ impl Render for ResultsPanel {
             .key_context("SearchResults")
             .size_full()
             .bg(cx.theme().colors().editor_background)
+            // A double-click opens the hit (`SCN_DOUBLECLICK`, `FindReplaceDlg.cpp:583-612`),
+            // once the editor has put its caret there.
+            .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, window, cx| {
+                if event.button == gpui::MouseButton::Left && event.click_count == 2 {
+                    cx.defer_in(window, |panel, window, cx| panel.enter(window, cx));
+                }
+            }))
             .child(self.editor.clone())
     }
 }
@@ -674,6 +702,105 @@ mod tests {
             (Point::new(3, 14), Point::new(3, 16))
         );
         assert!(!text_changed(&panel, cx), "the panel stays read-only");
+    }
+
+    /// A double-click on a found line opens its hit (`Finder::notify`'s `SCN_DOUBLECLICK`,
+    /// `FindReplaceDlg.cpp:583-612`, `gotoFoundLine`): past the line's end, the last hit, whose
+    /// segment ends there.
+    #[gpui::test]
+    async fn double_click_opens_hit(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+        let (window, workspace, editor, _folder) =
+            find_all_of(b"ab\r\nx ab ab\r\n", "ab", cx).await;
+        select(window, &editor, 0..0, cx);
+        let panel = panel(&workspace, cx);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let bounds = visual
+            .read(|cx| panel.read(cx).editor.read(cx).last_bounds().copied())
+            .expect("the panel is drawn");
+        let caret = |visual: &mut gpui::VisualTestContext| {
+            panel.update(visual, |panel, cx| {
+                panel.editor.update(cx, |editor, cx| {
+                    let display = editor.display_snapshot(cx);
+                    editor.selections.newest::<Point>(&display).head()
+                })
+            })
+        };
+        // Find a point on "\tLine 2: x ab ab" (row 3), past its end, by clicking down the panel.
+        let mut at = None;
+        for dy in (0..400).step_by(3) {
+            let position = bounds.origin + point(bounds.size.width / 2., px(dy as f32));
+            visual.simulate_click(position, Modifiers::none());
+            match caret(&mut visual).row {
+                3 => {
+                    at = Some(position);
+                    break;
+                }
+                row if row > 3 => break,
+                _ => {}
+            }
+        }
+        let position = at.expect("a point on the found line");
+        select(window, &editor, 0..0, cx);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        visual.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+        });
+        visual.run_until_parked();
+        assert_eq!(selection(&editor, cx), 8..10, "the hit at the line's end");
+        assert_eq!(
+            panel_selection(&panel, cx),
+            (Point::new(3, 14), Point::new(3, 16))
+        );
+    }
+
+    /// The menu item Search > `label`'s action.
+    fn menu_action(label: &str) -> Box<dyn gpui::Action> {
+        fn find(items: &[gpui::MenuItem], label: &str) -> Option<Box<dyn gpui::Action>> {
+            items.iter().find_map(|item| match item {
+                gpui::MenuItem::Action { name, action, .. } if name.as_ref() == label => {
+                    Some(action.boxed_clone())
+                }
+                gpui::MenuItem::Submenu(menu) => find(&menu.items, label),
+                _ => None,
+            })
+        }
+        crate::menus::app_menus()
+            .iter()
+            .find_map(|menu| find(&menu.items, label))
+            .unwrap_or_else(|| panic!("{label} is a menu item"))
+    }
+
+    /// Next and Previous Search Result are disabled until a search has filled the panel
+    /// (`Finder` not yet created: `NppCommands.cpp:1671-1690` does nothing).
+    #[gpui::test]
+    async fn search_result_commands_wait_for_a_search(cx: &mut TestAppContext) {
+        let available = |window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext| {
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+            ["Next Search Result", "Previous Search Result"].map(|label| {
+                let action = menu_action(label);
+                visual.update(|window, cx| window.is_action_available(action.as_ref(), cx))
+            })
+        };
+        let (window, _, _, _folder) = open(b"ab\n", cx).await;
+        assert_eq!(available(window, cx), [false, false], "before a search");
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("ab", cx);
+        in_find_window(FindAllCurrent, cx);
+        assert_eq!(available(window, cx), [true, true], "after one");
     }
 
     fn text_changed(panel: &Entity<ResultsPanel>, cx: &mut TestAppContext) -> bool {

@@ -43,6 +43,15 @@ pub struct NppCommand {
     pub id: CommandId,
 }
 
+/// A Notepad++ command that needs search results (Next and Previous Search Result): its own
+/// action type, which the workspace handles only while the results panel holds a search
+/// (`crate::results::register`), so its menu item is disabled before the first search.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = tessera, no_json, no_register)]
+pub struct NppOnResults {
+    pub id: CommandId,
+}
+
 /// A Notepad++ command Tessera does not perform yet. Nothing handles it, and that is what shows its
 /// item disabled: GPUI's `validateMenuItem:` enables an item while its action type has a handler,
 /// whatever the item's `disabled` flag says.
@@ -282,6 +291,9 @@ fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
                 // The same test the coverage table counts with, so the two cannot disagree.
                 None if coverage(*id) == Coverage::Missing => {
                     item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
+                }
+                None if crate::results::needs_results(id.name) => {
+                    item(label(name), Box::new(NppOnResults { id: *id }), None)
                 }
                 None => item(label(name), Box::new(NppCommand { id: *id }), None),
             },
@@ -534,7 +546,7 @@ mod tests {
     use gpui::Focusable as _;
 
     /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
-    /// missing, and `NppCommand` exactly for Tessera's own.
+    /// missing, and `NppCommand` or `NppOnResults` exactly for Tessera's own.
     #[test]
     fn missing_commands_carry_an_action_nothing_handles() {
         fn walk(items: &[MenuItem], names: &mut Vec<&'static str>) {
@@ -558,7 +570,15 @@ mod tests {
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
         assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing));
-        assert_eq!(named("tessera::NppCommand"), count(Coverage::Tessera));
+        assert_eq!(
+            named("tessera::NppCommand") + named("tessera::NppOnResults"),
+            count(Coverage::Tessera)
+        );
+        assert_eq!(
+            named("tessera::NppOnResults"),
+            2,
+            "Next and Previous Search Result"
+        );
     }
 
     #[test]
