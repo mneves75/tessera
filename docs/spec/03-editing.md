@@ -242,8 +242,12 @@ whatever the path names at save time): Save stays bound to the file that was ope
     bits and its explicit ACL (`acl_get_fd_np` on the file's own descriptor, opened without
     following, then `acl_set_fd_np`). A new name gets the mode a plain create gives (`0666`
     less the umask), read from an empty probe file because reading `umask` means setting it,
-    which races other threads (`a_write_stages_owner_only_and_keeps_the_mode_and_acl`). Then `renameatx_np(..., 0)` replaces the entry,
-    never following it. The temporary name ends in `.tmp`, so a crash leftover is never listed as
+    which races other threads (`a_write_stages_owner_only_and_keeps_the_mode_and_acl`). Then
+    `renameatx_np(..., 0)` replaces the entry, never following it: a link or FIFO raced in after
+    the check is replaced as an entry, and a link's target is left untouched. The staged name
+    must still be the door's own file just before the rename, and the name must hold it just
+    after; an entry another program swapped in for the staged file is `Error::Replaced`, never
+    reported written. The temporary name ends in `.tmp`, so a crash leftover is never listed as
     a theme or a UDL, and it is removed on every failure.
   - `seed(rel, bytes)` is the same, staged `0600` and given the create mode, with
     `RENAME_EXCL`: an entry that is there, or appears in
@@ -258,23 +262,43 @@ whatever the path names at save time): Save stays bound to the file that was ope
     `read` reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by its
     descriptor's `fstat`, so a link anywhere on its path is refused
     (`an_import_reads_its_source_without_links`).
-  - Tests: the checker `the_settings_door_holds_under_every_interleaving` and
-    `the_door_refuses_links_and_names` (safe_save `settings_checker.rs`). Five scenarios (seed,
-    write, read, list then read, import) run in a fresh folder per ordering, before the root is
-    opened and before each of the door's steps (open, check, rename). In each ordering another
-    program swaps the root, its parent or the target's folder for a link to a mirror outside;
-    swaps the target for a link, a FIFO, a folder or a hard link to an outside file; or creates or
-    deletes the target. The oracle:
-    - the outside tree gains no entry and changes no byte;
-    - no read returns outside bytes or blocks;
-    - a seed keeps an entry put there before its rename;
+  - Tests: the checker `the_settings_door_holds_under_every_interleaving`,
+    `the_door_refuses_links_and_names` and `a_write_stages_owner_only_and_keeps_the_mode_and_acl`
+    (safe_save `settings_checker.rs`). Six scenarios run in a fresh folder per ordering: seed,
+    write, read, list then read, import from outside, and import from inside. Each runs once
+    before the root is opened and before each of the door's steps (open, staged, check, rename).
+    In each ordering another program does one thing:
+    - swaps the root, its parent or the target's folder for a link to a mirror outside;
+    - swaps the target for a link, a FIFO, a folder or a hard link to an outside file;
+    - creates or deletes the target;
+    - moves the staged file out of the folder, or replaces it with a link;
+    - swaps an import's source for a link, a hard link to an outside file or a FIFO, or deletes
+      it.
+
+    The oracle:
+    - the outside tree gains no entry and changes no byte. A raced link or FIFO at the target is
+      judged this way: the link's target is untouched and nothing outside changed;
+    - no read returns outside bytes, no import from inside copies them in, and nothing blocks;
+    - a listing names only the original folder's entries, and not the target as a file when it
+      was a link, FIFO, folder or hard link as the listing looked;
+    - a seed keeps an entry put there before its rename, inode and bytes, and a seed that
+      reports writing left exactly its bytes;
     - a reported write left a regular file with its bytes in the original folder.
 
-    216 orderings run, in about 4 s.
-  - Limits. A folder of the settings folder moved out of it by another program, after the door
-    opened it for one operation, still receives that operation's bytes: it is the original folder,
-    wherever it now is. Settings files hard-linked on purpose are refused on read, and a write
-    replaces the shared entry with a file of its own.
+    427 orderings run in about 12 s. The 14 that move the staged file out are counted as the
+    stated limit below; their only allowed change outside is that moved file.
+  - Limits. These are recorded, not fixed:
+    - A folder of the settings folder moved out of it by another program, after the door opened
+      it for one operation, still receives that operation's bytes. It is the original folder,
+      wherever it now is.
+    - A process of the same user that moves the staged file out of the folder while it is being
+      written takes the bytes written to it there, outside the folder. The rename then finds no
+      staged file and the write fails, but those bytes are where that process put them.
+    - A process of the same user that unlinks a hard link's in-folder name between the read's
+      `openat` and its `fstat` leaves the file with one name, outside. The one-name check then
+      passes and the read returns that file's bytes.
+    - Settings files hard-linked on purpose are refused on read, and a write replaces the shared
+      entry with a file of its own.
 - Limits. What remains for a local user who controls the folder and races the save:
   - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
     ExFAT, some network volumes), the name is checked once more through the folder's descriptor,

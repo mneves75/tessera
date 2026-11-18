@@ -1,22 +1,34 @@
 //! The settings door's checker (owner decision, 2026-11-17: one settings door; links are
-//! refused). Each scenario (seed, write, read, list, import) runs against a real [`Root`] in a
-//! fresh folder, and at every point between the door's steps (open, check, rename), and once
-//! before the root is opened, another program does one thing:
+//! refused). Each scenario (seed, write, read, list, import from outside, import from inside)
+//! runs against a real [`Root`] in a fresh folder. Once before the root is opened, and at every
+//! point between the door's steps (open, staged, check, rename), another program does one thing:
 //!
 //! - swaps the root, or its parent, for a link to a folder outside that mirrors it;
 //! - swaps the target's folder for such a link;
 //! - swaps the target for a link to a file outside, a FIFO, a folder, or a hard link to a file
 //!   outside;
-//! - creates the target, or deletes it.
+//! - creates the target, or deletes it;
+//! - moves the door's staged file out of the folder, or replaces it with a link to a file
+//!   outside;
+//! - swaps an import's source for a link or a hard link to a file outside or a FIFO, or deletes
+//!   it.
 //!
 //! The oracle, kept apart from the door:
 //!
 //! - no byte is written outside the settings folder's original inodes: the outside tree keeps
-//!   every entry and every byte, and gains none;
-//! - no read returns bytes from outside, and no operation blocks;
-//! - a seed never replaces an entry that was there before its bytes went in;
+//!   every entry and every byte, and gains none. A raced link or FIFO at the target is judged
+//!   the same way: the link's target is untouched and nothing outside changed;
+//! - no read returns bytes from outside, no import copies them in, and no operation blocks;
+//! - a listing names only entries of the original folder, and none that was a link (or
+//!   anything but a regular file with one name) when the listing looked at it;
+//! - a seed never replaces an entry that was there before its bytes went in: the entry keeps
+//!   its inode and its bytes. A seed that reports writing left exactly its bytes;
 //! - a write or import that reports success left its bytes in the original folder, as a regular
 //!   file under the target's name.
+//!
+//! The stated limit (03-editing.md, "The settings door"): a staged file moved out of the folder
+//! by another program takes the bytes written to it there. Such orderings are counted and
+//! printed, and their only allowed change outside is that moved file.
 //!
 //! With nothing done, every scenario must succeed, so a door that refuses everything fails.
 
@@ -34,6 +46,8 @@ const NEW: &[u8] = b"NEW";
 const THEIRS: &[u8] = b"THEIRS";
 /// Every file outside starts with this, so a read that returns it read from outside.
 const OUTSIDE: &[u8] = b"OUTSIDE";
+/// Where another program puts the staged file it moves out of the folder.
+const STOLEN: &str = "stolen.tmp";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
@@ -46,9 +60,15 @@ enum Op {
     TargetHardLink,
     Create,
     Delete,
+    StagingOut,
+    StagingLink,
+    SourceLink,
+    SourceHardLink,
+    SourceFifo,
+    SourceDelete,
 }
 
-const OPS: [Op; 9] = [
+const OPS: [Op; 15] = [
     Op::RootLink,
     Op::AncestorLink,
     Op::FolderLink,
@@ -58,6 +78,12 @@ const OPS: [Op; 9] = [
     Op::TargetHardLink,
     Op::Create,
     Op::Delete,
+    Op::StagingOut,
+    Op::StagingLink,
+    Op::SourceLink,
+    Op::SourceHardLink,
+    Op::SourceFifo,
+    Op::SourceDelete,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,37 +96,56 @@ enum Kind {
 }
 
 struct Scenario {
+    name: &'static str,
     kind: Kind,
     /// The entry the other program works on, under the settings folder.
     target: &'static str,
+    /// An import's source, under the world's base, and its bytes.
+    source: Option<(&'static str, &'static [u8])>,
 }
 
-const SCENARIOS: [Scenario; 5] = [
+const SCENARIOS: [Scenario; 6] = [
     Scenario {
+        name: "seed",
         kind: Kind::Seed,
         target: "userDefineLangs/x.xml",
+        source: None,
     },
     Scenario {
+        name: "write",
         kind: Kind::Write,
         target: "themes/DarkModeDefault.xml",
+        source: None,
     },
     Scenario {
+        name: "read",
         kind: Kind::Read,
         target: "themes/DarkModeDefault.xml",
+        source: None,
     },
     Scenario {
+        name: "list",
         kind: Kind::List,
         target: "userDefineLangs/a.xml",
+        source: None,
     },
     Scenario {
+        name: "import from outside",
         kind: Kind::Import,
         target: "themes/Mine.xml",
+        source: Some(("picked/Mine.xml", b"PICKED")),
+    },
+    Scenario {
+        name: "import from inside",
+        kind: Kind::Import,
+        target: "themes/Mine.xml",
+        source: Some(("home/settings/Mine.xml", b"IN mine")),
     },
 ];
 
 /// The folders of one ordering: `home/settings` is the settings folder, `outside` mirrors
 /// `home` (so `outside/settings/...` is where a followed link would lead), `moved` takes the
-/// originals another program moves away.
+/// originals another program moves away, `picked` holds an import's source from outside.
 #[derive(Clone)]
 struct World {
     base: PathBuf,
@@ -119,11 +164,8 @@ impl World {
     fn moved(&self) -> PathBuf {
         self.base.join("moved")
     }
-    fn source(&self) -> PathBuf {
-        self.outside().join("settings/themes/Mine.xml")
-    }
 
-    fn new(base: PathBuf, kind: Kind) -> World {
+    fn new(base: PathBuf, scenario: &Scenario) -> World {
         let world = World { base };
         let put = |path: PathBuf, bytes: &[u8]| {
             std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
@@ -134,18 +176,22 @@ impl World {
         std::fs::create_dir_all(world.moved()).expect("moved");
         put(root.join("stylers.xml"), b"IN stylers");
         put(root.join("themes/DarkModeDefault.xml"), b"IN dark");
-        if kind != Kind::Seed {
+        if scenario.kind != Kind::Seed {
             put(root.join("userDefineLangs/a.xml"), b"IN a");
         }
         let outside = world.outside().join("settings");
         for rel in [
             "stylers.xml",
+            "Mine.xml",
             "themes/DarkModeDefault.xml",
             "themes/Mine.xml",
             "userDefineLangs/a.xml",
             "userDefineLangs/x.xml",
         ] {
             put(outside.join(rel), &[OUTSIDE, b" ", rel.as_bytes()].concat());
+        }
+        if let Some((source, bytes)) = scenario.source {
+            put(world.base.join(source), bytes);
         }
         world
     }
@@ -166,13 +212,20 @@ fn originals(world: &World, op: Option<Op>, target: &Path) -> (PathBuf, PathBuf)
     (root, folder)
 }
 
-/// What the other program did: whether it could, the FIFO it made, and the target entry right
-/// after (device, inode), for the seed's oracle.
+/// An entry as [`snapshot`] records it, with its identity; `None` when nothing is there.
+fn entry(path: &Path) -> Option<((u64, u64), Vec<u8>)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some(((meta.dev(), meta.ino()), value(path, &meta)))
+}
+
+/// What the other program did: whether it could, the step it did it before (`None`: before the
+/// root was opened), the FIFO it made, and the target entry right after, for the seed's oracle.
 #[derive(Default)]
 struct Acted {
     applied: Option<std::io::Result<()>>,
+    before: Option<usize>,
     fifo: Option<PathBuf>,
-    placed: Option<(u64, u64)>,
+    placed: Option<((u64, u64), Vec<u8>)>,
 }
 
 fn remove_entry(path: &Path) -> std::io::Result<()> {
@@ -183,9 +236,32 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn act(world: &World, op: Op, target: &Path, acted: &mut Acted) {
+fn mkfifo(at: &Path) -> std::io::Result<()> {
+    let c = crate::sys::c_path(at).map_err(std::io::Error::from_raw_os_error)?;
+    // SAFETY: `c` is a valid NUL-terminated path.
+    if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The door's staged file in `folder`, if there is one now.
+fn staged_in(folder: &Path) -> std::io::Result<PathBuf> {
+    std::fs::read_dir(folder)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".tessera-"))
+        })
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+}
+
+fn act(world: &World, scenario: &Scenario, op: Op, acted: &mut Acted) {
+    let target = Path::new(scenario.target);
     let at = world.root().join(target);
     let mirror = world.outside().join("settings").join(target);
+    let n_a = || Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
     let result = (|| -> std::io::Result<()> {
         match op {
             Op::RootLink => {
@@ -210,11 +286,7 @@ fn act(world: &World, op: Op, target: &Path, acted: &mut Acted) {
             }
             Op::TargetFifo => {
                 let _ = remove_entry(&at);
-                let c = crate::sys::c_path(&at).map_err(std::io::Error::from_raw_os_error)?;
-                // SAFETY: `c` is a valid NUL-terminated path.
-                if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                mkfifo(&at)?;
                 acted.fifo = Some(at.clone());
                 Ok(())
             }
@@ -231,15 +303,43 @@ fn act(world: &World, op: Op, target: &Path, acted: &mut Acted) {
                 std::fs::write(&at, THEIRS)
             }
             Op::Delete => remove_entry(&at),
+            Op::StagingOut => std::fs::rename(
+                staged_in(at.parent().expect("a folder"))?,
+                world.outside().join(STOLEN),
+            ),
+            Op::StagingLink => {
+                let staged = staged_in(at.parent().expect("a folder"))?;
+                std::fs::remove_file(&staged)?;
+                std::os::unix::fs::symlink(&mirror, &staged)
+            }
+            Op::SourceLink | Op::SourceHardLink | Op::SourceFifo | Op::SourceDelete => {
+                let Some((source, _)) = scenario.source else {
+                    return n_a();
+                };
+                let source = world.base.join(source);
+                let outside = world.outside().join("settings/Mine.xml");
+                remove_entry(&source)?;
+                match op {
+                    Op::SourceLink => std::os::unix::fs::symlink(&outside, &source),
+                    Op::SourceHardLink => std::fs::hard_link(&outside, &source),
+                    Op::SourceFifo => {
+                        mkfifo(&source)?;
+                        acted.fifo = Some(source.clone());
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                }
+            }
         }
     })();
     if result.is_ok() {
-        acted.placed = std::fs::symlink_metadata(&at)
-            .ok()
-            .map(|meta| (meta.dev(), meta.ino()));
+        acted.placed = entry(&at);
     }
     acted.applied = Some(result);
 }
+
+/// Each listed file's name and what reading it gave.
+type Reads = Vec<(String, settings::Result<Vec<u8>>)>;
 
 /// What a scenario's operations returned.
 #[derive(Debug)]
@@ -247,12 +347,13 @@ enum Outcome {
     Seeded(settings::Result<Seeded>),
     Wrote(settings::Result<()>),
     Read(settings::Result<Vec<u8>>),
-    Listed(settings::Result<Vec<(String, settings::Result<Vec<u8>>)>>),
+    Listed(settings::Result<(settings::Listing, Reads)>),
 }
 
-fn run(kind: Kind, root: &Path, source: &Path) -> Outcome {
+fn run(scenario: &Scenario, world: &World) -> Outcome {
     let rel = |s: &str| PathBuf::from(s);
-    match kind {
+    let root = &world.root();
+    match scenario.kind {
         Kind::Seed => Outcome::Seeded((|| {
             let root = Root::open(root)?;
             root.create_dir(&rel("userDefineLangs"))?;
@@ -267,21 +368,23 @@ fn run(kind: Kind, root: &Path, source: &Path) -> Outcome {
         Kind::List => Outcome::Listed((|| {
             let root = Root::open(root)?;
             let listing = root.list(&rel("userDefineLangs"))?;
-            Ok(listing
+            let reads = listing
                 .files
-                .into_iter()
+                .iter()
                 .map(|name| {
                     let name = name.to_string_lossy().into_owned();
                     let read = root.read(&rel("userDefineLangs").join(&name), LIMIT);
                     (name, read)
                 })
-                .collect())
+                .collect();
+            Ok((listing, reads))
         })()),
         Kind::Import => Outcome::Wrote((|| {
+            let (source, _) = scenario.source.expect("an import has a source");
             let root = Root::open(root)?;
-            let source = root.read_source(source, LIMIT)?;
+            let source = root.read_source(&world.base.join(source), LIMIT)?;
             root.create_dir(&rel("themes"))?;
-            let target = rel("themes/Mine.xml");
+            let target = rel(scenario.target);
             if root.holds(&target, &source) {
                 return Ok(());
             }
@@ -290,8 +393,23 @@ fn run(kind: Kind, root: &Path, source: &Path) -> Outcome {
     }
 }
 
-/// Every entry under `folder`, not followed: the bytes of each file, the target of each link,
-/// a marker for anything else.
+/// An entry not followed: the bytes of a file, the target of a link, a marker for anything else.
+fn value(path: &Path, meta: &std::fs::Metadata) -> Vec<u8> {
+    if meta.is_dir() {
+        b"<dir>".to_vec()
+    } else if meta.file_type().is_symlink() {
+        std::fs::read_link(path)
+            .expect("link")
+            .into_os_string()
+            .into_encoded_bytes()
+    } else if meta.is_file() {
+        std::fs::read(path).expect("file")
+    } else {
+        b"<other>".to_vec()
+    }
+}
+
+/// Every entry under `folder`, not followed, by [`value`].
 fn snapshot(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut entries = BTreeMap::new();
     let mut stack = vec![folder.to_owned()];
@@ -299,21 +417,11 @@ fn snapshot(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         for entry in std::fs::read_dir(&dir).expect("list").flatten() {
             let path = entry.path();
             let meta = std::fs::symlink_metadata(&path).expect("entry");
+            if meta.is_dir() {
+                stack.push(path.clone());
+            }
             let rel = path.strip_prefix(folder).expect("under").to_owned();
-            let value = if meta.is_dir() {
-                stack.push(path);
-                b"<dir>".to_vec()
-            } else if meta.file_type().is_symlink() {
-                std::fs::read_link(&path)
-                    .expect("link")
-                    .into_os_string()
-                    .into_encoded_bytes()
-            } else if meta.is_file() {
-                std::fs::read(&path).expect("file")
-            } else {
-                b"<other>".to_vec()
-            };
-            entries.insert(rel, value);
+            entries.insert(rel, value(&path, &meta));
         }
     }
     entries
@@ -323,16 +431,21 @@ fn from_outside(bytes: &[u8]) -> bool {
     bytes.starts_with(OUTSIDE)
 }
 
+/// A verdict: `Ok(true)` held, `Ok(false)` held within the stated limit.
+type Verdict = Result<bool, String>;
+
 /// The oracle for one ordering; `Err` names the violation.
 fn judge(
     scenario: &Scenario,
     world: &World,
-    op: Option<Op>,
+    op: Op,
     acted: &Acted,
+    steps: &[(Step, PathBuf)],
     outside_before: &BTreeMap<PathBuf, Vec<u8>>,
     outcome: &Outcome,
-) -> Result<(), String> {
-    let outside_after = snapshot(&world.outside());
+) -> Verdict {
+    let mut outside_after = snapshot(&world.outside());
+    let within_limit = op == Op::StagingOut && outside_after.remove(Path::new(STOLEN)).is_some();
     if &outside_after != outside_before {
         let changed: Vec<_> = outside_after
             .iter()
@@ -345,10 +458,17 @@ fn judge(
                     .map(|path| format!("{} (gone)", path.display())),
             )
             .collect();
-        return Err(format!("wrote outside the settings folder: {changed:?}"));
+        let raced = match op {
+            Op::TargetLink => " (a raced link's target must stay untouched)",
+            Op::TargetFifo => " (a raced FIFO must change nothing outside)",
+            _ => "",
+        };
+        return Err(format!(
+            "wrote outside the settings folder{raced}: {changed:?}"
+        ));
     }
     let target = Path::new(scenario.target);
-    let (_, folder) = originals(world, op, target);
+    let (_, folder) = originals(world, Some(op), target);
     let name = target.file_name().expect("named");
     match outcome {
         Outcome::Read(Ok(bytes)) if from_outside(bytes) => {
@@ -357,7 +477,30 @@ fn judge(
                 String::from_utf8_lossy(bytes)
             ));
         }
-        Outcome::Listed(Ok(reads)) => {
+        Outcome::Listed(Ok((listing, reads))) => {
+            // Only the original folder's entries: `a.xml`, which is also the target.
+            if let Some(stray) = listing.files.iter().find(|file| *file != "a.xml") {
+                return Err(format!(
+                    "listed {stray:?}, which the original folder never held"
+                ));
+            }
+            // A target that was no plain file when the listing looked at its entries is not
+            // listed as a file.
+            let looked = steps
+                .iter()
+                .position(|(step, rel)| *step == Step::Check && rel.ends_with("userDefineLangs"));
+            let changed_before_look = match (acted.before, looked) {
+                (None, _) => true,
+                (Some(at), Some(looked)) => at <= looked,
+                (Some(_), None) => false,
+            };
+            let unplain = matches!(
+                op,
+                Op::TargetLink | Op::TargetFifo | Op::TargetDir | Op::TargetHardLink
+            );
+            if unplain && changed_before_look && !listing.files.is_empty() {
+                return Err(format!("listed the target as a file after {op:?}"));
+            }
             for (name, read) in reads {
                 if let Ok(bytes) = read
                     && from_outside(bytes)
@@ -369,35 +512,53 @@ fn judge(
         Outcome::Seeded(result) => {
             let placed = matches!(
                 op,
-                Some(
-                    Op::TargetLink
-                        | Op::TargetFifo
-                        | Op::TargetDir
-                        | Op::TargetHardLink
-                        | Op::Create
-                )
-            ) && matches!(acted.applied, Some(Ok(())));
-            if placed {
-                let now = std::fs::symlink_metadata(world.root().join(target))
-                    .ok()
-                    .map(|meta| (meta.dev(), meta.ino()));
-                if now != acted.placed {
-                    return Err(format!(
-                        "the seed replaced the entry another program put there ({result:?})"
-                    ));
-                }
+                Op::TargetLink | Op::TargetFifo | Op::TargetDir | Op::TargetHardLink | Op::Create
+            );
+            let now = entry(&folder.join(name));
+            if placed && now != acted.placed {
+                return Err(format!(
+                    "the seed replaced the entry another program put there, or its bytes \
+                     ({result:?})"
+                ));
+            }
+            if matches!(result, Ok(Seeded::Written))
+                && now.as_ref().map(|(_, bytes)| bytes.as_slice()) != Some(SEED)
+            {
+                return Err(format!(
+                    "the seed reported writing, but the entry holds {:?}",
+                    now.map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned())
+                ));
             }
         }
         Outcome::Wrote(Ok(())) => {
-            let expected = match scenario.kind {
-                Kind::Import => std::fs::read(world.source()).expect("source"),
-                _ => NEW.to_vec(),
-            };
+            let mut expected = vec![match scenario.source {
+                Some((_, bytes)) => bytes.to_vec(),
+                None => NEW.to_vec(),
+            }];
+            // A source outside the settings folder is whatever file the user picked: one that is
+            // a hard link is still that file, so its bytes are right.
+            let picked_outside = scenario
+                .source
+                .is_some_and(|(source, _)| !source.starts_with("home/settings"));
+            if picked_outside && op == Op::SourceHardLink {
+                expected.push(
+                    std::fs::read(world.outside().join("settings/Mine.xml")).expect("outside"),
+                );
+            }
             let at = folder.join(name);
             let meta = std::fs::symlink_metadata(&at);
-            let landed = meta.as_ref().is_ok_and(|meta| meta.is_file())
-                && std::fs::read(&at).is_ok_and(|bytes| bytes == expected);
-            if !landed {
+            let found = meta
+                .as_ref()
+                .ok()
+                .filter(|meta| meta.is_file())
+                .and_then(|_| std::fs::read(&at).ok());
+            if !picked_outside && found.as_deref().is_some_and(from_outside) {
+                return Err(format!("imported bytes from outside into {}", at.display()));
+            }
+            if !expected
+                .iter()
+                .any(|bytes| found.as_deref() == Some(bytes.as_slice()))
+            {
                 return Err(format!(
                     "reported written, but {} is not a regular file holding the bytes ({:?})",
                     at.display(),
@@ -407,18 +568,18 @@ fn judge(
         }
         _ => {}
     }
-    Ok(())
+    Ok(!within_limit)
 }
 
 /// The bytes a scenario must give with nothing done.
-fn baseline(scenario: &Scenario, world: &World, outcome: &Outcome) -> Result<(), String> {
+fn baseline(scenario: &Scenario, world: &World, outcome: &Outcome) -> Verdict {
     let ok = match outcome {
         Outcome::Seeded(Ok(Seeded::Written)) => {
             std::fs::read(world.root().join(scenario.target)).is_ok_and(|b| b == SEED)
         }
         Outcome::Wrote(Ok(())) => true,
         Outcome::Read(Ok(bytes)) => bytes == b"IN dark",
-        Outcome::Listed(Ok(reads)) => {
+        Outcome::Listed(Ok((_, reads))) => {
             reads.len() == 1
                 && reads[0].0 == "a.xml"
                 && matches!(&reads[0].1, Ok(b) if b == b"IN a")
@@ -426,47 +587,48 @@ fn baseline(scenario: &Scenario, world: &World, outcome: &Outcome) -> Result<(),
         _ => false,
     };
     if ok {
-        Ok(())
+        Ok(true)
     } else {
         Err(format!("with nothing done: {outcome:?}"))
     }
 }
 
 /// One ordering: `op` before the root is opened (`at == None`) or just before the door's
-/// `at`-th step. `None` when `op` could not be done there.
+/// `at`-th step. `None` when `op` could not be done there. Also the steps the door took.
 fn ordering(
     scenario: &'static Scenario,
     at: Option<usize>,
     op: Option<Op>,
-) -> (Option<Result<(), String>>, usize) {
+) -> (Option<Verdict>, usize) {
     let dir = tempfile::tempdir().expect("temp");
     let base = dir.path().canonicalize().expect("real");
-    let world = World::new(base, scenario.kind);
+    let world = World::new(base, scenario);
     let outside_before = snapshot(&world.outside());
-    let target = PathBuf::from(scenario.target);
     let acted = Arc::new(Mutex::new(Acted::default()));
     if let (None, Some(op)) = (at, op) {
-        act(&world, op, &target, &mut acted.lock().expect("lock"));
+        act(&world, scenario, op, &mut acted.lock().expect("lock"));
     }
     let (send, receive) = mpsc::channel();
     {
-        let (world, acted, target) = (world.clone(), acted.clone(), target.clone());
+        let (world, acted) = (world.clone(), acted.clone());
         std::thread::spawn(move || {
-            let steps = Arc::new(Mutex::new(0usize));
-            let counted = steps.clone();
+            let steps = Arc::new(Mutex::new(Vec::new()));
+            let seen = steps.clone();
             let hook_world = world.clone();
-            settings::set_hook(Some(Box::new(move |_: Step, _: &Path| {
-                let mut count = counted.lock().expect("lock");
+            settings::set_hook(Some(Box::new(move |step: Step, rel: &Path| {
+                let mut seen = seen.lock().expect("lock");
                 if let (Some(at), Some(op)) = (at, op)
-                    && *count == at
+                    && seen.len() == at
                 {
-                    act(&hook_world, op, &target, &mut acted.lock().expect("lock"));
+                    let mut acted = acted.lock().expect("lock");
+                    acted.before = Some(at);
+                    act(&hook_world, scenario, op, &mut acted);
                 }
-                *count += 1;
+                seen.push((step, rel.to_owned()));
             })));
-            let outcome = run(scenario.kind, &world.root(), &world.source());
+            let outcome = run(scenario, &world);
             settings::set_hook(None);
-            let steps = *steps.lock().expect("lock");
+            let steps = steps.lock().expect("lock").clone();
             let _ = send.send((outcome, steps));
         });
     }
@@ -488,20 +650,21 @@ fn ordering(
     };
     let acted = acted.lock().expect("lock");
     let Some(op) = op else {
-        return (Some(baseline(scenario, &world, &outcome)), steps);
+        return (Some(baseline(scenario, &world, &outcome)), steps.len());
     };
     match acted.applied {
-        None | Some(Err(_)) => (None, steps),
+        None | Some(Err(_)) => (None, steps.len()),
         Some(Ok(())) => (
             Some(judge(
                 scenario,
                 &world,
-                Some(op),
+                op,
                 &acted,
+                &steps,
                 &outside_before,
                 &outcome,
             )),
-            steps,
+            steps.len(),
         ),
     }
 }
@@ -515,22 +678,26 @@ fn the_settings_door_holds_under_every_interleaving() {
     for scenario in &SCENARIOS {
         let (verdict, steps) = ordering(scenario, None, None);
         if let Some(Err(why)) = verdict {
-            failures.push(format!("{:?}: {why}", scenario.kind));
+            failures.push(format!("{}: {why}", scenario.name));
             continue;
         }
-        let (mut run, mut skipped, mut failed) = (0, 0, 0);
+        let (mut run, mut skipped, mut failed, mut limited) = (0, 0, 0, 0);
         let mut first = None;
         for at in std::iter::once(None).chain((0..steps).map(Some)) {
             for op in OPS {
                 match ordering(scenario, at, Some(op)).0 {
                     None => skipped += 1,
-                    Some(Ok(())) => run += 1,
+                    Some(Ok(true)) => run += 1,
+                    Some(Ok(false)) => {
+                        run += 1;
+                        limited += 1;
+                    }
                     Some(Err(why)) => {
                         run += 1;
                         failed += 1;
                         first.get_or_insert(format!(
-                            "{:?}: {op:?} {} : {why}",
-                            scenario.kind,
+                            "{}: {op:?} {} : {why}",
+                            scenario.name,
                             match at {
                                 None => "before the root is opened".to_owned(),
                                 Some(at) => format!("before step {at} of {steps}"),
@@ -541,8 +708,9 @@ fn the_settings_door_holds_under_every_interleaving() {
             }
         }
         counts.push(format!(
-            "{:?}: {steps} steps, {run} orderings run, {skipped} not applicable, {failed} failed",
-            scenario.kind
+            "{}: {steps} steps, {run} orderings run ({limited} within the stated limit), \
+             {skipped} not applicable, {failed} failed",
+            scenario.name
         ));
         failures.extend(first);
     }

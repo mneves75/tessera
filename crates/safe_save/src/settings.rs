@@ -20,6 +20,9 @@ use libc::c_int;
 use crate::NodeIdentity;
 use crate::sys::{self, Fd};
 
+/// The stand-in errno a rename gives when the staged file was replaced ([`Error::Replaced`]).
+const REPLACED: c_int = -1;
+
 /// How the door opens a folder: never through a link, anywhere on the way.
 const FOLDER: c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
 
@@ -37,6 +40,10 @@ pub enum Error {
     /// The file holds more than the limit the read was given.
     #[error("“{}” is too large: more than {limit} bytes.", path.display())]
     TooLarge { path: PathBuf, limit: usize },
+    /// Another program replaced the door's staged file while it was being written: nothing it
+    /// staged was put in place, and the entry at the name may be that program's.
+    #[error("“{}” was replaced while it was being written, so it was not saved.", .0.display())]
+    Replaced(PathBuf),
     /// A relative path that is not plain names under the settings folder (`..`, absolute, empty).
     #[error("“{}” is not a name inside the settings folder.", .0.display())]
     Name(PathBuf),
@@ -60,10 +67,12 @@ impl Error {
         }
     }
 
-    /// A failed call's errno: ELOOP, which `O_NOFOLLOW_ANY` gives for a link, is [`Error::Link`].
+    /// A failed call's errno: ELOOP, which `O_NOFOLLOW_ANY` gives for a link, is [`Error::Link`],
+    /// and [`REPLACED`] is [`Error::Replaced`].
     fn code(path: &Path, code: c_int) -> Error {
         match code {
             libc::ELOOP => Error::Link(path.to_owned()),
+            REPLACED => Error::Replaced(path.to_owned()),
             _ => Error::io(path, std::io::Error::from_raw_os_error(code)),
         }
     }
@@ -239,7 +248,7 @@ impl Root {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
-        let staged = Staged::new(&folder, bytes, &path)?;
+        let staged = Staged::new(&folder, bytes, &path, rel)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
             Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
@@ -271,7 +280,7 @@ impl Root {
     pub fn seed(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
-        let staged = Staged::new(&folder, bytes, &path)?;
+        let staged = Staged::new(&folder, bytes, &path, rel)?;
         staged
             .chmod(create_mode(&folder).map_err(|code| Error::code(&path, code))?)
             .map_err(|code| Error::code(&path, code))?;
@@ -376,7 +385,7 @@ struct Staged<'f> {
 }
 
 impl<'f> Staged<'f> {
-    fn new(folder: &'f Fd, bytes: &[u8], path: &Path) -> Result<Staged<'f>> {
+    fn new(folder: &'f Fd, bytes: &[u8], path: &Path, rel: &Path) -> Result<Staged<'f>> {
         let refused = |code| Error::code(path, code);
         let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())
             .map_err(refused)?;
@@ -394,6 +403,7 @@ impl<'f> Staged<'f> {
             fd,
             renamed: false,
         };
+        at(Step::Staged, rel);
         let failed = |error| Error::io(path, error);
         // A `File` over the staged descriptor, never closed by it: the `Fd` owns it.
         let file = {
@@ -412,8 +422,19 @@ impl<'f> Staged<'f> {
         sys::check(unsafe { libc::fchmod(self.fd.raw(), mode) })
     }
 
-    /// `renameatx_np` of the staged file to `name` in the same folder, with `flags`.
+    /// `renameatx_np` of the staged file to `name` in the same folder, with `flags`. The staged
+    /// name must still be this very file just before, and `name` must be it just after: an entry
+    /// another program swapped in for the staged file is [`REPLACED`], never reported written.
     fn rename(mut self, name: &CStr, flags: libc::c_uint) -> std::result::Result<(), c_int> {
+        let ours = NodeIdentity::of(&sys::fstat(self.fd.raw())?);
+        let is_ours = |entry: &CStr| {
+            sys::lstat_at(self.folder.raw(), entry).is_ok_and(|info| {
+                info.st_mode & libc::S_IFMT == libc::S_IFREG && NodeIdentity::of(&info) == ours
+            })
+        };
+        if !is_ours(&self.name) {
+            return Err(REPLACED);
+        }
         let code = sys::renameatx(
             self.folder.raw(),
             &self.name,
@@ -425,6 +446,9 @@ impl<'f> Staged<'f> {
             return Err(code);
         }
         self.renamed = true;
+        if !is_ours(name) {
+            return Err(REPLACED);
+        }
         // SAFETY: `fsync` on an open descriptor; the folder's entry is now durable too.
         unsafe { libc::fsync(self.folder.raw()) };
         Ok(())
@@ -491,6 +515,8 @@ fn bounded(file: std::fs::File, limit: usize, path: &Path) -> Result<Vec<u8>> {
 pub(crate) enum Step {
     /// Before the operation opens its folder or file.
     Open,
+    /// A write's or seed's staged file is created, empty; before its bytes are written.
+    Staged,
     /// The folder or file is open; before what was opened is checked.
     Check,
     /// Checked; before the bytes go in by name.
