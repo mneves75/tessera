@@ -2372,6 +2372,19 @@ fn trash_hooked(
             ..Seams::default()
         },
     )
+    .map(|trashed| trashed.at)
+}
+
+fn trash_record(path: &Path, trash: &Path) -> Trashed {
+    trash_bound_with(
+        path,
+        &load(path),
+        &mut Seams {
+            trash: Some(trash.to_path_buf()),
+            ..Seams::default()
+        },
+    )
+    .expect("trashed")
 }
 
 fn trash(path: &Path, binding: &FileBinding, trash: &Path) -> Result<PathBuf, SaveError> {
@@ -2615,12 +2628,35 @@ fn a_move_to_the_trash_takes_a_relative_link_in_the_same_folder() {
 fn a_trashed_entry_goes_back_only_to_a_free_name() {
     let (_dir, docs, bin) = trash_fixture();
     let path = write(&docs, "a.txt", "a");
-    let at = trash(&path, &load(&path), &bin).expect("trashed");
+    let trashed = trash_record(&path, &bin);
     write(&docs, "a.txt", "newer");
-    assert_eq!(restore_trashed(&at, &path), Err(libc::EEXIST));
+    assert_eq!(restore_trashed(&trashed, &path), Err(libc::EEXIST));
     assert_eq!(read(&path), "newer");
     fs::remove_file(&path).expect("freed");
-    restore_trashed(&at, &path).expect("put back");
+    restore_trashed(&trashed, &path).expect("put back");
     assert_eq!(read(&path), "a");
     assert_eq!(entries(&bin), Vec::<String>::new());
+}
+
+/// Codex on 97c9b96, P2: an old Trash record never restores a newer entry at its Trash name, nor
+/// into a folder put where the one it left was.
+#[test]
+fn a_restore_checks_the_entry_and_the_folder_it_left() {
+    let (_dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let trashed = trash_record(&path, &bin);
+    rename(&trashed.at, &bin.join("emptied.txt"));
+    write(&bin, "a.txt", "newer");
+    assert_eq!(restore_trashed(&trashed, &path), Err(libc::ESTALE));
+    assert!(!path.exists());
+    assert_eq!(read(&bin.join("a.txt")), "newer");
+
+    let (dir, docs, bin) = trash_fixture();
+    let path = write(&docs, "a.txt", "a");
+    let trashed = trash_record(&path, &bin);
+    rename(&docs, &dir.path().join("docs-old"));
+    fs::create_dir(&docs).expect("a new folder at the name");
+    assert_eq!(restore_trashed(&trashed, &path), Err(libc::ESTALE));
+    assert_eq!(entries(&docs), Vec::<String>::new());
+    assert_eq!(read(&trashed.at), "a");
 }

@@ -153,9 +153,10 @@ struct Door {
     saving: Arc<Mutex<()>>,
     /// The last save this door refused, for the quit.
     refused: RefusedSave,
-    /// What this door moved to the Trash, by the id it gave: the path it was at and where it is in
-    /// the Trash. `Fs::restore` puts it back ([`Door::restore`]).
-    trashed: Arc<Mutex<Vec<(TrashId, PathBuf, PathBuf)>>>,
+    /// What this door moved to the Trash, by the id it gave: the path it was at, and the entry,
+    /// the folder it left and where it is in the Trash. `Fs::restore` puts it back
+    /// ([`Door::restore`]).
+    trashed: Arc<Mutex<Vec<(TrashId, PathBuf, safe_save::Trashed)>>>,
 }
 
 /// The door's Trash ids sit in a version range Zed's slotmap of `RealFs` trash ids never reaches
@@ -303,7 +304,7 @@ impl Door {
             .unwrap_or(FileBinding::Unknown);
         #[cfg(test)]
         gate::pass(path, gate::Call::Checked);
-        let at = safe_save::trash_bound(path, &bound).map_err(|error| match error {
+        let moved = safe_save::trash_bound(path, &bound).map_err(|error| match error {
             SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotTrashed(
                 path.to_path_buf(),
                 "changed on disk since Tessera last read or saved it",
@@ -315,7 +316,7 @@ impl Door {
         let mut trashed = self.trashed.lock().unwrap_or_else(PoisonError::into_inner);
         let index = u64::from(NEXT_TRASH.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
         let id = TrashId::from_proto(DOOR_TRASH_VERSION << 32 | index);
-        trashed.push((id, path.to_path_buf(), at));
+        trashed.push((id, path.to_path_buf(), moved));
         Ok(id)
     }
 
@@ -330,7 +331,8 @@ impl Door {
     }
 
     /// Puts a file this door trashed back at its path, under the save lock, only while no
-    /// document claims the path and nothing is at it (`safe_save::restore_trashed`).
+    /// document claims the path, nothing is at it, and the Trash entry and the folder are still
+    /// the ones the door moved and left (`safe_save::restore_trashed`).
     fn restore(&self, id: TrashId) -> std::result::Result<PathBuf, TrashRestoreError> {
         let _one_at_a_time = self.lock();
         let mut trashed = self.trashed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -338,18 +340,23 @@ impl Door {
             .iter()
             .position(|(trashed, _, _)| *trashed == id)
             .ok_or(TrashRestoreError::AlreadyRestored)?;
-        let (_, from, at) = trashed[index].clone();
+        let (_, from, moved) = trashed[index].clone();
         if let Some(claim) = self.documents.claimant(&from, None) {
             return Err(TrashRestoreError::Unknown {
                 description: format!("“{}” is open in Tessera", claim.display()),
             });
         }
-        safe_save::restore_trashed(&at, &from).map_err(|code| {
+        safe_save::restore_trashed(&moved, &from).map_err(|code| {
             let error = std::io::Error::from_raw_os_error(code);
             match error.kind() {
                 std::io::ErrorKind::AlreadyExists => {
                     TrashRestoreError::Collision { path: from.clone() }
                 }
+                std::io::ErrorKind::StaleNetworkFileHandle => TrashRestoreError::Unknown {
+                    description: "its Trash entry or its folder is no longer the one Tessera \
+                                  moved it from"
+                        .to_owned(),
+                },
                 std::io::ErrorKind::Unsupported => TrashRestoreError::Unknown {
                     description: safe_save::NO_EXCLUSIVE_RENAME.to_owned(),
                 },

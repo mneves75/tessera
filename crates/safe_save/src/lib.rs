@@ -764,15 +764,24 @@ fn rename_exclusive(
 /// renamed back to the name (`RENAME_EXCL`) and the move is refused (`FileChangedOnDisk`), or,
 /// when the name was taken by then, left in the Trash and named (`NotPutBack`). A crash at any
 /// point leaves the entry at its name or in the Trash.
-pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<PathBuf, SaveError> {
+pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<Trashed, SaveError> {
     trash_bound_with(path, binding, &mut Seams::default())
+}
+
+/// What [`trash_bound`] moved: where it is in the Trash, the entry itself (never followed: the
+/// file, or the link that went) and the folder it left, which [`restore_trashed`] checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trashed {
+    pub at: PathBuf,
+    pub entry: NodeIdentity,
+    pub folder: NodeIdentity,
 }
 
 pub(crate) fn trash_bound_with(
     path: &Path,
     binding: &FileBinding,
     seams: &mut Seams<'_>,
-) -> Result<PathBuf, SaveError> {
+) -> Result<Trashed, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
         path: path.to_path_buf(),
     };
@@ -826,7 +835,11 @@ pub(crate) fn trash_bound_with(
     // A crash or another program here: the entry is in the Trash, under `unique`.
     let _ = seams.at(Step::Trashed);
     match identity_at(trash.fd.raw(), &c_unique) {
-        Some(moved) if moved == entry => Ok(at),
+        Some(moved) if moved == entry => Ok(Trashed {
+            at,
+            entry,
+            folder: folder.identity,
+        }),
         None => Err(changed()),
         Some(_) => Err(
             match rename_exclusive(trash.fd.raw(), &c_unique, folder.fd.raw(), &name, None) {
@@ -841,29 +854,42 @@ pub(crate) fn trash_bound_with(
     }
 }
 
-/// Puts an entry [`trash_bound`] moved back at `to`, only while `to` is free (`RENAME_EXCL`).
-/// Returns the errno: EEXIST when `to` is taken, ENOTSUP on a volume without `RENAME_EXCL`.
-pub fn restore_trashed(at: &Path, to: &Path) -> Result<(), c_int> {
-    let (Some(from_folder), Some(from_name), Some(to_folder), Some(to_name)) =
-        (at.parent(), at.file_name(), to.parent(), to.file_name())
-    else {
+/// Puts an entry [`trash_bound`] moved back at `to`, only while it is still that entry, `to`'s
+/// folder is still the folder it left, both checked by descriptor, and `to` is free
+/// (`RENAME_EXCL`). An entry swapped in at its Trash name between the check and the move is
+/// moved back into the Trash. Returns the errno: ESTALE when the entry or the folder is another
+/// by now, EEXIST when `to` is taken, ENOTSUP on a volume without `RENAME_EXCL`.
+pub fn restore_trashed(trashed: &Trashed, to: &Path) -> Result<(), c_int> {
+    let (Some(trash_folder), Some(trash_name), Some(to_folder), Some(to_name)) = (
+        trashed.at.parent(),
+        trashed.at.file_name(),
+        to.parent(),
+        to.file_name(),
+    ) else {
         return Err(libc::EINVAL);
     };
     let open = |folder: &Path| {
         Fd::open(
-            &sys::c_path(folder)?,
+            &sys::c_path(&real(folder)?)?,
             libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
         )
     };
-    let from_fd = open(&real(from_folder)?)?;
-    let to_fd = open(&real(to_folder)?)?;
-    rename_exclusive(
-        from_fd.raw(),
-        &sys::c_bytes(from_name.as_bytes())?,
-        to_fd.raw(),
-        &sys::c_bytes(to_name.as_bytes())?,
-        None,
-    )
+    let trash_fd = open(trash_folder)?;
+    let to_fd = open(to_folder)?;
+    let trash_name = sys::c_bytes(trash_name.as_bytes())?;
+    let to_name = sys::c_bytes(to_name.as_bytes())?;
+    if NodeIdentity::of(&sys::fstat(to_fd.raw())?) != trashed.folder
+        || identity_at(trash_fd.raw(), &trash_name) != Some(trashed.entry)
+    {
+        return Err(libc::ESTALE);
+    }
+    rename_exclusive(trash_fd.raw(), &trash_name, to_fd.raw(), &to_name, None)?;
+    if identity_at(to_fd.raw(), &to_name) != Some(trashed.entry) {
+        // Best effort: it goes back where it was taken from, never over anything.
+        let _ = rename_exclusive(to_fd.raw(), &to_name, trash_fd.raw(), &trash_name, None);
+        return Err(libc::ESTALE);
+    }
+    Ok(())
 }
 
 /// Resolves `path` once to a real folder and a final name, and opens the folder with
