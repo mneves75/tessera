@@ -2344,3 +2344,48 @@ fn a_negative_dev_t_is_one_identity() {
         NodeIdentity::from_raw(zero_extended, 9)
     );
 }
+
+/// `read_bound_nofollow` reads the path as written and refuses a link anywhere in it: at the
+/// final name, or as one of its folders (`O_NOFOLLOW_ANY`). A plain path reads and binds, and a
+/// save through that binding is refused once the folder has been swapped for a link.
+#[test]
+fn read_bound_nofollow_refuses_a_link_in_any_component() {
+    let directory = temp();
+    let root = directory.path().canonicalize().expect("canonical");
+    let outside = temp();
+    let outside_root = outside.path().canonicalize().expect("canonical");
+    fs::create_dir(root.join("sub")).expect("mkdir");
+    let document = write(&root.join("sub"), "doc.txt", "mine\n");
+    let target = write(&outside_root, "doc.txt", "theirs\n");
+    symlink(&target, root.join("file-link.txt")).expect("ln -s");
+    symlink(&outside_root, root.join("folder-link")).expect("ln -s");
+
+    assert_eq!(
+        read_bound_nofollow(&root.join("file-link.txt")),
+        Err(SaveError::ThroughLink {
+            path: root.join("file-link.txt")
+        })
+    );
+    let through = root.join("folder-link").join("doc.txt");
+    assert_eq!(
+        read_bound_nofollow(&through),
+        Err(SaveError::ThroughLink { path: through })
+    );
+    let spelled_with_link = directory.path().join("sub/doc.txt");
+    if spelled_with_link != document {
+        // The temporary folder itself sits behind a link (`/var` on macOS): refused too.
+        assert!(matches!(
+            read_bound_nofollow(&spelled_with_link),
+            Err(SaveError::ThroughLink { .. })
+        ));
+    }
+
+    let (bytes, binding) = read_bound_nofollow(&document).expect("a plain path reads");
+    assert_eq!(bytes, b"mine\n");
+    fs::rename(root.join("sub"), root.join("sub.aside")).expect("mv");
+    fs::create_dir(outside_root.join("sub")).expect("mkdir");
+    write(&outside_root.join("sub"), "doc.txt", "theirs\n");
+    symlink(outside_root.join("sub"), root.join("sub")).expect("ln -s");
+    assert_eq!(save(&document, "new\n", &binding), Err(changed(&document)));
+    assert_eq!(read(&outside_root.join("sub/doc.txt")), "theirs\n");
+}

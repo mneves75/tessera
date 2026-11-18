@@ -184,6 +184,9 @@ pub enum SaveError {
         kept_at.display()
     )]
     FileChangedOnDiskKeptAside { path: PathBuf, kept_at: PathBuf },
+    /// [`read_bound_nofollow`] met a link in the path: at its name or as one of its folders.
+    #[error("“{}” is reached through a link.", path.display())]
+    ThroughLink { path: PathBuf },
 }
 
 fn write_failed(path: &Path, code: c_int) -> SaveError {
@@ -299,6 +302,45 @@ pub fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding), SaveError> {
     read_bound_with(path, &mut Seams::default())
 }
 
+/// [`read_bound`] for a path that must hold no link at all: the path is taken as written, never
+/// resolved, its folder opened `O_NOFOLLOW_ANY` and its name `O_NOFOLLOW`, so a link at the name
+/// or as any folder on the way is [`SaveError::ThroughLink`]. The binding holds the identity of
+/// the folder actually opened, so a save through it is refused once that folder is replaced. For
+/// a write that must stay inside a folder (Replace in Files, SRCH-FIF-1).
+pub fn read_bound_nofollow(path: &Path) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    let failure = |code| {
+        if code == libc::ELOOP {
+            SaveError::ThroughLink {
+                path: path.to_path_buf(),
+            }
+        } else {
+            SaveError::NotReadable {
+                path: path.to_path_buf(),
+                reason: strerror(code),
+            }
+        }
+    };
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(failure(libc::EINVAL));
+    };
+    if !path.is_absolute() {
+        return Err(failure(libc::EINVAL));
+    }
+    let fd = Fd::open(
+        &sys::c_path(parent).map_err(failure)?,
+        libc::O_SEARCH | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+    )
+    .map_err(failure)?;
+    let identity = NodeIdentity::of(&sys::fstat(fd.raw()).map_err(failure)?);
+    let folder = OpenedFolder {
+        fd,
+        identity,
+        path: parent.to_path_buf(),
+        name: name.to_os_string(),
+    };
+    read_in(path, folder, failure, &mut Seams::default())
+}
+
 pub(crate) fn read_bound_with(
     path: &Path,
     seams: &mut Seams<'_>,
@@ -308,7 +350,18 @@ pub(crate) fn read_bound_with(
         reason: strerror(code),
     };
     let folder = open_folder(path, true, &mut Seams::default()).map_err(failure)?;
-    let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
+    read_in(path, folder, failure, seams)
+}
+
+/// Reads the regular file `folder.name` in the opened folder, never following a link there, and
+/// binds the bytes to it.
+fn read_in(
+    path: &Path,
+    folder: OpenedFolder,
+    failure: impl Fn(c_int) -> SaveError,
+    seams: &mut Seams<'_>,
+) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    let name = sys::c_bytes(folder.name.as_bytes()).map_err(&failure)?;
     // O_NONBLOCK: a FIFO at the path must not hang the caller; it is refused below.
     let file = Fd::open_at(
         folder.fd.raw(),
@@ -316,8 +369,8 @@ pub(crate) fn read_bound_with(
         libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         0,
     )
-    .map_err(failure)?;
-    let info = sys::fstat(file.raw()).map_err(failure)?;
+    .map_err(&failure)?;
+    let info = sys::fstat(file.raw()).map_err(&failure)?;
     if info.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(SaveError::NotReadable {
             path: path.to_path_buf(),
@@ -352,7 +405,7 @@ pub(crate) fn read_bound_with(
         }
         bytes.extend_from_slice(&chunk[..count.unsigned_abs()]);
     }
-    seams.at(Step::Read).map_err(failure)?;
+    seams.at(Step::Read).map_err(&failure)?;
     Ok((
         bytes,
         FileBinding::File {
