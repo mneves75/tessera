@@ -872,3 +872,154 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("vhdl.xml", include_str!("../data/functionList/vhdl.xml")),
     ("xml.xml", include_str!("../data/functionList/xml.xml")),
 ];
+/// Each language's `ext` list, in `langs.model.xml` order (v8.9.9, the cited line), for
+/// [`lang_from_extension`].
+const EXTENSIONS: &[(&str, &str)] = &[
+    ("normal", "txt"),                                       // :8
+    ("actionscript", "as mx"),                               // :9
+    ("ada", "ada ads adb"),                                  // :21
+    ("asm", "asm"),                                          // :24
+    ("asn1", "mib"),                                         // :36
+    ("asp", "asp aspx"),                                     // :42
+    ("autoit", "au3"),                                       // :53
+    ("avs", "avs avsi"),                                     // :62
+    ("baanc", "bc cln"),                                     // :70
+    ("bash", "bash sh bsh csh bash_profile bashrc profile"), // :90
+    ("batch", "bat cmd nt"),                                 // :101
+    ("blitzbasic", "bb"),                                    // :104
+    ("c", "c lex"),                                          // :110
+    ("caml", "ml mli sml thy"),                              // :122
+    ("cmake", "cmake"),                                      // :127
+    ("cobol", "cbl cbd cdb cdc cob cpy copy lst"),           // :132
+    ("csound", "orc sco csd"),                               // :140
+    ("coffeescript", "coffee litcoffee"),                    // :145
+    ("cpp", "cpp cxx cc h hh hpp hxx ino"),                  // :150
+    ("cs", "cs"),                                            // :163
+    ("css", "css"),                                          // :175
+    ("d", "d"),                                              // :181
+    ("diff", "diff patch"),                                  // :185
+    ("erlang", "erl hrl"),                                   // :186
+    ("errorlist", "err"),                                    // :194
+    ("escseq", "ans"),                                       // :195
+    ("escript", "src em"),                                   // :196
+    ("forth", "forth"),                                      // :201
+    ("fortran", "f for f90 f95 f2k f23"),                    // :209
+    ("fortran77", "f77"),                                    // :214
+    ("freebasic", "bas bi"),                                 // :219
+    ("go", "go"),                                            // :225
+    ("gui4cli", "gui"),                                      // :238
+    ("haskell", "hs lhs las"),                               // :245
+    ("hollywood", "hws"),                                    // :248
+    ("html", "html htm shtml shtm xhtml xht hta"),           // :254
+    ("ini", "ini inf url wer"),                              // :266
+    ("inno", "iss"),                                         // :267
+    ("ihex", "hex"),                                         // :275
+    ("java", "java"),                                        // :276
+    ("javascript", ""),                                      // :289
+    ("javascript.js", "js jsm jsx mjs vue"),                 // :300
+    ("json", "json"),                                        // :313
+    ("json5", "json5 jsonc"),                                // :317
+    ("jsp", "jsp"),                                          // :318
+    ("kix", "kix"),                                          // :328
+    ("lisp", "lsp lisp"),                                    // :333
+    ("latex", "tex sty"),                                    // :337
+    ("makefile", "mak mk"),                                  // :352
+    ("matlab", "m"),                                         // :353
+    ("mssql", "tsql"),                                       // :356
+    ("mmixal", "mms"),                                       // :364
+    ("nim", "nim"),                                          // :369
+    ("nncrontab", "tab spf"),                                // :372
+    ("nfo", "nfo"),                                          // :377
+    ("nsis", "nsi nsh"),                                     // :378
+    ("oscript", "osx"),                                      // :384
+    ("objc", "mm"),                                          // :392
+    ("pascal", "pas pp p inc lpr dpr"),                      // :398
+    ("perl", "pl pm plx t"),                                 // :401
+    ("php", "php php3 php4 php5 phps phpt phtml"),           // :404
+    ("postscript", "ps"),                                    // :440
+    ("powershell", "ps1 psm1 psd1"),                         // :446
+    (
+        "props",
+        "properties conf cf cfg gitattributes gitconfig gitmodules editorconfig",
+    ), // :454
+    ("purebasic", "pb"),                                     // :455
+    ("python", "py pyw pyx pxd pxi pyi"),                    // :461
+    ("gdscript", "gd"),                                      // :473
+    ("r", "r s splus"),                                      // :485
+    ("raku", "raku rakumod rakudoc rakutest p6 pm6 pod6 t6"), // :490
+    ("rebol", "r2 r3 reb"),                                  // :500
+    ("registry", "reg"),                                     // :509
+    ("rc", "rc"),                                            // :510
+    ("ruby", "rb rbw"),                                      // :521
+    ("rust", "rs"),                                          // :524
+    ("sas", "sas"),                                          // :533
+    ("scheme", "scm smd ss"),                                // :539
+    ("smalltalk", "st"),                                     // :543
+    ("fcST", "stx"),                                         // :546
+    ("spice", "scp out"),                                    // :554
+    ("sql", "sql"),                                          // :559
+    ("srec", "mot srec"),                                    // :564
+    ("swift", "swift"),                                      // :565
+    ("tcl", "tcl itcl"),                                     // :578
+    ("tehex", "tek"),                                        // :589
+    ("tex", "tex"),                                          // :590
+    ("toml", "toml"),                                        // :591
+    ("vb", "vb vba vbs"),                                    // :594
+    ("txt2tags", "t2t"),                                     // :597
+    ("typescript", "ts tsx"),                                // :598
+    ("verilog", "v sv vh svh"),                              // :610
+    ("vhdl", "vhd vhdl"),                                    // :614
+    ("visualprolog", "pro cl i pack ph"),                    // :622
+    (
+        "xml",
+        "xml xaml xsl xslt xsd xul kml svg mxml xsml wsdl xlf xliff xbl sxbl sitemap gml gpx plist slnx targets vcproj vcxproj csproj csxproj vbproj dbproj dproj wxs wixproj ilproj",
+    ), // :628
+    ("yaml", "yml yaml"),                                    // :639
+    ("searchResult", ""),                                    // :642
+];
+
+/// The `LangType` Notepad++ gives a file with this extension (no dot): the first language whose
+/// `ext` list has it, ignoring ASCII case (`Notepad_plus::getLangFromExt`, `Notepad_plus.cpp`).
+pub fn lang_from_extension(ext: &str) -> Option<usize> {
+    if ext.is_empty() {
+        return None;
+    }
+    let (name, _) = EXTENSIONS.iter().find(|(_, list)| {
+        list.split_ascii_whitespace()
+            .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+    })?;
+    LANG_NAMES.iter().position(|lang| lang == name)
+}
+
+/// `markEntry` (panel:374-436): the leaf the caret is in, as the index path from the root. Each
+/// leaf's line is `line_of(pos)`; the first leaf (in tree order) with the greatest line on the
+/// caret's line or above wins.
+pub fn mark(
+    items: &[Item],
+    caret_line: usize,
+    line_of: impl Fn(usize) -> usize,
+) -> Option<Vec<usize>> {
+    fn walk(
+        items: &[Item],
+        caret: usize,
+        line_of: &dyn Fn(usize) -> usize,
+        path: &mut Vec<usize>,
+        best: &mut Option<(usize, Vec<usize>)>,
+    ) {
+        for (ix, item) in items.iter().enumerate() {
+            path.push(ix);
+            if !item.children.is_empty() {
+                walk(&item.children, caret, line_of, path, best);
+            } else if let Some(pos) = item.pos {
+                let line = line_of(pos);
+                if caret >= line && best.as_ref().is_none_or(|(found, _)| line > *found) {
+                    *best = Some((line, path.clone()));
+                }
+            }
+            path.pop();
+        }
+    }
+    let mut best = None;
+    walk(items, caret_line, &line_of, &mut Vec::new(), &mut best);
+    best.map(|(_, path)| path)
+}

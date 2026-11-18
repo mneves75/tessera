@@ -1,0 +1,40 @@
+# 07 — Panels
+
+Notepad++ v8.9.9's docked panels on Zed's docks (M6, [the plan](../specs/m6-panels/plan.md)).
+Paths are under `PowerEditor/` at tag `v8.9.9`; `fp:` is
+`src/WinControls/FunctionList/functionParser.cpp`, `panel:` is `functionListPanel.cpp` beside it.
+There is no Windows oracle yet: the fixtures are written from the rules and run on Notepad++'s own
+regex wrapper, so every row is "unverified against the reference build" (00-overview).
+
+## Function List
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| FL-LOAD-1 | `overrideMap.xml` maps a `langID` or a UDL name to a rule file; an entry needs an `id`; `langID` reads as pugixml's `as_int` with −1 when absent; each UDL takes the next slot after `L_EXTERNAL`, up to the table's size | fp:253-304 | `the_shipped_override_map_names_the_four_udl_parsers`, `an_association_overrides_the_lexer_named_file` |
+| FL-LOAD-2 | Without an entry, a language reads `<lexer name>.xml` (`_langNameInfoArray`, `src/ScintillaComponent/ScintillaEditView.cpp:99-200`); `L_JS_EMBEDDED` reads JavaScript's rules; a UDL reads only its entry | fp:151-180, panel:276-277 | same |
+| FL-LOAD-3 | The user's `functionList/` folder first, then the installed one (Tessera: the 48 shipped files, embedded unchanged); a file that does not load falls back | fp:35-48, :334-338 | `a_rule_file_needs_its_layout_and_an_id` |
+| FL-LOAD-4 | Rule files load with `parse_cdata \| parse_escapes \| parse_eol` and no `parse_wconv_attribute`: an attribute keeps its line breaks and tabs, which `(?x)` rules with `#` comments need | `src/NppXml.h:89-91` | `attribute_line_breaks_survive_so_free_spacing_comments_end` |
+| FL-LOAD-5 | A parser needs `NotepadPlus/functionList/parser` with an `id`; `displayName` defaults to the id; `classRange` and `function` make a mix parser, either alone a zone or unit parser; a zone's functions are named by `functionName/funcNameExpr` | fp:50-149, :188-250 | `a_rule_file_needs_its_layout_and_an_id` |
+| FL-RUN-1 | Every search is `SCI_SEARCHINTARGET` with `SCFIND_REGEXP \| SCFIND_POSIX \| SCFIND_REGEXP_DOTMATCHESNL`, no `SCFIND_MATCHCASE` (M3's `npp_regex`, ADR 0013); a pattern Boost refuses finds nothing | fp:397, :476, :540, :591, :636 | `rules_match_without_regard_to_case`, `an_invalid_pattern_finds_nothing` |
+| FL-RUN-2 | A match past its range, or ending exactly at its end, stops the loop | fp:407-413, :610-617, :645-652 | `a_match_ending_at_the_documents_end_is_dropped` |
+| FL-RUN-3 | Comment zones split the document; the zones between them start one byte after a comment and end one byte before the next | fp:671-697 | `the_byte_after_a_comment_is_outside_every_zone` |
+| FL-RUN-4 | Names are a chain of searches, each inside the last match; a name is the text of the last one, cut at 1023 bytes or its first NUL | fp:465-500, `ScintillaEditView.cpp:2733-2738` | `a_name_is_cut_at_1023_bytes` |
+| FL-RUN-5 | A class range ends where its open and close symbols balance, skipping symbols inside comments; the mix parser runs the class search again inside each class, then the unit parser in the text no class covers | fp:518-578, :580-628, :722-746 | the fixtures |
+| FL-FIX-1 | One fixture per shipped rule file (47): a source written for the rules and the expected tree | `installer/functionList/*.xml` | `every_shipped_rule_file_has_a_fixture_that_matches` |
+| FL-TREE-1 | An entry with a class goes under the root's first node of that exact name (compared through a `MAX_PATH` buffer, so a name over 259 UTF-16 units never matches), made with the entry's position | panel:55-82, `src/WinControls/TreeView/TreeView.cpp:284-305` | `the_tree_groups_by_class_sorts_and_filters` |
+| FL-TREE-2 | Unsorted is by position at every level; Sort is by name at every level, ignoring case | panel:123-172, `TreeView.cpp:820-845` | same |
+| FL-TREE-3 | The search box shows every leaf whose label contains the text, ignoring case, flat, in the current order | panel:582-628, `TreeView.cpp:713-756` | same, `the_function_list_lists_jumps_sorts_filters_and_hides` |
+| FL-TREE-4 | The caret marks the first leaf with the greatest line at or above the caret's | panel:374-436 | `the_caret_marks_the_nearest_entry_above_it` |
+| FL-PANEL-1 | View > Function List (`IDM_VIEW_FUNC_LIST`) shows the panel or hides it; showing, switching documents and saving reload it; a leaf click moves the caret to its position and centers it, unfolding it; a document whose language has no parser shows no root | `src/NppCommands.cpp:1288-1303`, `src/Notepad_plus.cpp:6997-6998`, `src/NppIO.cpp:844-847`, panel:480-505 | `the_function_list_lists_jumps_sorts_filters_and_hides`, `a_language_without_a_parser_shows_no_root` |
+| FL-PANEL-2 | Search text and Sort are kept per document across switches | panel:89-121, :318-334 | not yet tested |
+| FL-LANG-1 | A document's language is the first `langs.model.xml` language listing its extension, ignoring ASCII case; otherwise the Zed language the Language menu set | `src/langs.model.xml` | `an_extension_names_its_languages_parser` |
+
+### Deviations
+
+- **Sort order** compares Unicode lowercase, not the Windows locale's `TVM_SORTCHILDREN`.
+- **Folding state** of class nodes is not kept: nodes are always expanded (`retrieveFoldingStateTo`,
+  `TreeView.cpp:759-818`).
+- **Language** follows the extension before a Language menu choice; Notepad++ follows the
+  buffer's `LangType`, which the menu changes. Tessera has no per-buffer `LangType` before M4 merges.
+- The panel's toolbar has no preferences menu (`panel:348-372`: sort by default and
+  `funcListKeepState` belong to M7's `config.xml`).

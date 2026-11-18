@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[];
+pub(crate) const COMMANDS: &[&str] = &["IDM_VIEW_FUNC_LIST"];
 
 pub(crate) fn run(
     name: &str,
@@ -13,5 +13,10 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let _ = (name, workspace, window, cx);
+    // NppCommands.cpp:1288-1303: shows the panel when hidden, hides it when shown.
+    if name == "IDM_VIEW_FUNC_LIST" {
+        crate::panels::toggle::<crate::panels::function_list::FunctionListPanel>(
+            workspace, window, cx,
+        );
+    }
 }

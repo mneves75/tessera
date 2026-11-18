@@ -244,3 +244,42 @@ fn the_tree_groups_by_class_sorts_and_filters() {
     assert_eq!(hits, ["one", "zed"]);
     assert!(filter(&tree, "B").is_empty(), "class nodes are not leaves");
 }
+
+/// A file's language comes from its extension as `langs.model.xml` lists them; the first
+/// language that lists an extension owns it (`.tex` is LaTeX's, `langs.model.xml:337`, `:590`).
+#[test]
+fn an_extension_names_its_languages_parser() {
+    use npp_core::function_list::{LANG_NAMES, lang_from_extension};
+    let name = |ext| lang_from_extension(ext).map(|lang| LANG_NAMES[lang]);
+    assert_eq!(name("py"), Some("python"));
+    assert_eq!(name("H"), Some("cpp"));
+    assert_eq!(name("tex"), Some("latex"));
+    assert_eq!(name("js"), Some("javascript.js"));
+    assert_eq!(name("pas"), Some("pascal"));
+    assert_eq!(name("rs"), Some("rust"));
+    // Plain text is a language too (`langs.model.xml:8`); it ships no parser.
+    assert_eq!(name("txt"), Some("normal"));
+    assert_eq!(name("zzz"), None);
+    assert_eq!(name(""), None);
+}
+
+/// The caret's entry: the last leaf, in tree order, whose line is the caret's or above it
+/// (functionListPanel.cpp:374-436); none when the caret is above every leaf.
+#[test]
+fn the_caret_marks_the_nearest_entry_above_it() {
+    use npp_core::function_list::mark;
+    let rules = unit("def \\w+", &["\\w+$"], "");
+    let text = "def a\n\ndef b\nx\n";
+    let tree = build_tree(&parse(&rules, text));
+    let line = |pos: usize| {
+        text.as_bytes()[..pos]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count()
+    };
+    assert_eq!(mark(&tree, 0, line), Some(vec![0]));
+    assert_eq!(mark(&tree, 1, line), Some(vec![0]));
+    assert_eq!(mark(&tree, 3, line), Some(vec![1]));
+    let tree = build_tree(&parse(&rules, "\ndef a\nx\n"));
+    assert_eq!(mark(&tree, 0, |_| 1), None);
+}

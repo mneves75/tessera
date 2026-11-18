@@ -5,6 +5,7 @@ mod commands;
 mod documents;
 mod fs;
 mod menus;
+mod panels;
 mod quit_event;
 #[cfg(test)]
 mod scale;
@@ -205,6 +206,7 @@ fn main() -> anyhow::Result<()> {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
+            panels::register(workspace, window, cx);
         })
         .detach();
 
@@ -685,6 +687,7 @@ mod tests {
                 crate::menus::register(workspace);
                 if let Some(window) = window {
                     crate::documents::add_status_item(workspace, window, cx);
+                    crate::panels::register(workspace, window, cx);
                 }
             })
             .detach();
