@@ -69,6 +69,8 @@ struct Read {
     own: bool,
     /// The file the path named at this read: the remembered place the document claims.
     place: Option<FileId>,
+    /// This read's binding: the file the document that adopts the read saves to (K1).
+    binding: FileBinding,
 }
 
 /// What Tessera last wrote for a document: the path, the bytes, the format, exceptions placed,
@@ -88,6 +90,9 @@ struct Wrote {
 struct Claim {
     path: PathBuf,
     remembered: Option<FileId>,
+    /// A Save As claim's binding: the file its write left, which the document saves to once Zed
+    /// gives it the path. `None` for a load.
+    binding: Option<FileBinding>,
 }
 
 /// One save of one buffer, taken in the turn Zed starts it (`buffer_store.rs:402-406`, ADR 0018):
@@ -225,6 +230,10 @@ struct Document {
     path: Option<PathBuf>,
     /// The file `path` named when Tessera last read or wrote it.
     place: Option<FileId>,
+    /// What its save is bound to (K1): the file this document last read or wrote, from its own
+    /// read or write only, never another document's read of the same path. `None` while untitled
+    /// or when its path was never read or written by it.
+    binding: Option<FileBinding>,
     /// "new N" while untitled, once an editor shows it (`Buffer.cpp:1747`).
     untitled: Option<usize>,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
@@ -575,7 +584,7 @@ impl Documents {
     }
 
     /// `open_sync`: every text read decodes (plan, "Read doors").
-    pub fn open(&self, path: &Path, bytes: &[u8], read: Option<FileId>) -> Vec<u8> {
+    pub fn open(&self, path: &Path, bytes: &[u8], read: FileBinding) -> Vec<u8> {
         self.decode(path, bytes, read, load_options(Encoding::Undecided), None)
     }
 
@@ -586,7 +595,7 @@ impl Documents {
     /// later save). Notepad++ never reloads its own save, so bytes that are exactly what Tessera
     /// last wrote keep the format that wrote them instead of being detected again (an EOL mode
     /// re-read from a file whose first break is an exception would change).
-    pub fn reload(&self, path: &Path, bytes: Vec<u8>, read: Option<FileId>) -> Vec<u8> {
+    pub fn reload(&self, path: &Path, bytes: Vec<u8>, read: FileBinding) -> Vec<u8> {
         let claimed = self
             .lock()
             .documents
@@ -615,15 +624,17 @@ impl Documents {
         }
     }
 
-    /// `place` is the file the bound read read (`FileId::bound`): the place a claim remembers.
+    /// `binding` is the bound read's, and the file it read (`FileId::bound`) is the place a claim
+    /// remembers.
     fn decode(
         &self,
         path: &Path,
         bytes: &[u8],
-        place: Option<FileId>,
+        binding: FileBinding,
         options: LoadOptions,
         kept: Option<Format>,
     ) -> Vec<u8> {
+        let place = FileId::bound(path, &binding);
         let loaded = doc::load(bytes, &options);
         let (text, format, read_only, own) = match loaded {
             Ok(loaded)
@@ -665,6 +676,7 @@ impl Documents {
             read_only,
             own,
             place,
+            binding,
         });
         drop(state);
         [BOM, text.as_bytes()].concat()
@@ -721,15 +733,16 @@ impl Documents {
     /// only while they are its file's: a save that lands after its buffer moved to another path
     /// vouches for nothing. A Save As's file is the document's from now on, though Zed gives the
     /// buffer the file only later ([`Documents::file_changed`]).
-    /// `written` is the file the write published (`FileId::bound` of its binding).
-    pub fn landed(&self, ticket: &Ticket, written: Option<FileId>) {
-        let place = written.or_else(|| ticket.place.clone());
+    /// `written` is the binding of the file the write published, which the document saves to next.
+    pub fn landed(&self, ticket: &Ticket, written: &FileBinding) {
+        let place = FileId::bound(&ticket.path, written).or_else(|| ticket.place.clone());
         let mut state = self.lock();
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
         if document.path.as_deref() == Some(ticket.path.as_path()) {
             document.place = place.clone();
+            document.binding = Some(written.clone());
         }
         // An abandoned save's flag is set under this lock too, so its claim never outlives it.
         if ticket.save_as
@@ -741,6 +754,7 @@ impl Documents {
                 Claim {
                     path: ticket.path.clone(),
                     remembered: place,
+                    binding: Some(written.clone()),
                 },
             ));
         }
@@ -810,20 +824,40 @@ impl Documents {
             .claimant_of(destination, bound, Some(copy.buffer), Some(own))
     }
 
-    /// The path of the document a copy is of, whose binding decides whether the destination is
-    /// its own file.
-    pub(crate) fn copy_source(&self, copy: &Copy) -> Option<PathBuf> {
-        let state = self.lock();
-        state.documents.get(&copy.buffer)?.path.clone()
+    /// The binding of the document a copy is of, which decides whether the destination is its
+    /// own file.
+    pub(crate) fn copy_binding(&self, copy: &Copy) -> Option<FileBinding> {
+        self.binding_of(copy.buffer)
     }
 
-    /// A copy landed on its own document's file, under the door's lock: the document now
-    /// remembers the file written, so its next Save meets that inode.
+    /// What `buffer`'s document's save is bound to: its own last read or write.
+    pub(crate) fn binding_of(&self, buffer: EntityId) -> Option<FileBinding> {
+        let state = self.lock();
+        state.documents.get(&buffer)?.binding.clone()
+    }
+
+    /// What a save's write is bound to: the document's own binding when it saves to its path, a
+    /// landed Save As's binding when it saves to that file again, otherwise nothing (what is
+    /// there at the write).
+    pub(crate) fn save_binding(&self, ticket: &Ticket) -> Option<FileBinding> {
+        let state = self.lock();
+        let document = state.documents.get(&ticket.buffer)?;
+        if document.path.as_deref() == Some(ticket.path.as_path()) {
+            return document.binding.clone();
+        }
+        let (_, claim) =
+            (document.saved_as.iter().rev()).find(|(_, claim)| claim.path == ticket.path)?;
+        claim.binding.clone()
+    }
+
+    /// A copy landed on its own document's file, under the door's lock: the document is bound to
+    /// the file written and remembers it, so its next Save meets that inode.
     pub(crate) fn copied(&self, copy: &Copy, written: &FileBinding) {
         if let Some(document) = self.lock().documents.get_mut(&copy.buffer)
             && let Some(path) = document.path.as_deref()
         {
             document.place = FileId::bound(path, written);
+            document.binding = Some(written.clone());
         }
     }
 
@@ -867,6 +901,7 @@ impl Documents {
             Claim {
                 path: path.to_path_buf(),
                 remembered: None,
+                binding: None,
             },
         ));
         Loading {
@@ -928,6 +963,7 @@ impl Documents {
             && let Some(document) = state.documents.get_mut(&buffer.entity_id())
         {
             document.place = read.place;
+            document.binding = Some(read.binding);
             if document
                 .snapshots
                 .back()
@@ -991,6 +1027,7 @@ impl Documents {
             Document {
                 path: Some(path),
                 place: read.place,
+                binding: Some(read.binding),
                 untitled: None,
                 format,
                 exceptions,
@@ -1063,6 +1100,7 @@ impl Documents {
             Document {
                 path: None,
                 place: None,
+                binding: None,
                 untitled: None,
                 format: Some(Format {
                     mode: UniMode::Utf8NoBom,
@@ -1109,13 +1147,13 @@ impl Documents {
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
             if document.path.as_ref() != Some(&path) {
-                // A Save As's file is the place its write left; any other is what is there now.
-                document.place = document
-                    .saved_as
-                    .iter()
-                    .rev()
-                    .find(|(_, claim)| claim.path == path)
-                    .map_or_else(|| FileId::of(&path), |(_, claim)| claim.remembered.clone());
+                // A Save As's file is the place its write left; any other is what is there now,
+                // with no binding of its own until the document reads or writes it.
+                let landed = (document.saved_as.iter().rev()).find(|(_, claim)| claim.path == path);
+                (document.place, document.binding) = landed.map_or_else(
+                    || (FileId::of(&path), None),
+                    |(_, claim)| (claim.remembered.clone(), claim.binding.clone()),
+                );
             }
             document.path = Some(path);
             document.untitled = None;
@@ -3210,6 +3248,19 @@ mod tests {
         Entity<Buffer>,
     ) {
         let app_state = crate::tests::real_app_state(cx);
+        window_in(app_state, path, cx).await
+    }
+
+    /// A new window of the app `app_state` belongs to, showing `path` in its own project.
+    pub(super) async fn window_in(
+        app_state: Arc<AppState>,
+        path: PathBuf,
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<Buffer>,
+    ) {
         cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
             .await
             .expect("window");
@@ -4999,6 +5050,31 @@ mod tests {
         edit(&buffer, 0, "w", cx);
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&a).expect("read"), b"wzyxa\n");
+    }
+
+    /// Codex on 97c9b96, P1: two windows on one path, the second opened after another program
+    /// replaced the file. Each document keeps the binding of its own read: the second window's
+    /// read never rebinds the first, so a copy from the first through a link to the replacement,
+    /// the second document's file, is refused and that file stays byte for byte as it was.
+    #[gpui::test]
+    async fn save_a_copy_never_takes_another_windows_read_as_its_own(cx: &mut TestAppContext) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let app_state = crate::tests::real_app_state(cx);
+        let (_first_window, _first_workspace, first) =
+            window_in(app_state.clone(), a.clone(), cx).await;
+        // Unsaved, so Zed's watcher does not read the replacement into it.
+        edit(&first, 0, "x", cx);
+        let incoming = a.with_file_name("incoming");
+        std::fs::write(&incoming, b"theirs\n").expect("write");
+        std::fs::rename(&incoming, &a).expect("replace");
+        let (_second_window, _second_workspace, second) = window_in(app_state, a.clone(), cx).await;
+        assert_ne!(first.entity_id(), second.entity_id(), "two documents");
+        let alias = a.with_file_name("alias.txt");
+        std::os::unix::fs::symlink(&a, &alias).expect("link");
+        cx.update(|cx| crate::fs::save_copy(&first, &alias, cx))
+            .await
+            .expect_err("refused");
+        assert_eq!(std::fs::read(&a).expect("read"), b"theirs\n");
     }
 
     /// Move to Recycle Bin trashes the file, closes the document's tabs and drops its claim,

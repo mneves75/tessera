@@ -34,76 +34,44 @@ use util::rel_path::RelPath;
 
 use crate::documents::{Copy, Documents, Refusal, Ticket};
 
-/// What each path named when Tessera last read or wrote it (hardening K1), and the save decision
-/// made from it. Synchronous: `TesseraFs` runs it on a blocking thread.
-#[derive(Default)]
-pub(crate) struct Bindings(Mutex<HashMap<PathBuf, FileBinding>>);
+/// Reads `path` and binds it to the very file read, which the bytes come back with: the binding
+/// is the reading document's own (hardening K1), never shared by path. A path Tessera cannot
+/// bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives, whose kind Zed's
+/// callers check. Synchronous: `TesseraFs` runs it on a blocking thread.
+fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
+    safe_save::read_bound(path).map_err(|refused| match std::fs::metadata(path) {
+        Err(io) => anyhow::Error::new(io).context(format!("reading {path:?}")),
+        Ok(_) => anyhow::Error::new(refused),
+    })
+}
 
-impl Bindings {
-    /// Reads `path` and binds it to the very file read, which the bytes come back with. A path
-    /// Tessera cannot bind (missing, a folder, unreadable) gets the `io::Error` a plain read gives,
-    /// whose kind Zed's callers check.
-    fn read(&self, path: &Path) -> Result<(Vec<u8>, Option<FileId>)> {
-        match safe_save::read_bound(path) {
-            Ok((bytes, binding)) => {
-                let read = FileId::bound(path, &binding);
-                self.lock().insert(path.to_path_buf(), binding);
-                Ok((bytes, read))
-            }
-            Err(refused) => match std::fs::metadata(path) {
-                Err(io) => Err(anyhow::Error::new(io).context(format!("reading {path:?}"))),
-                Ok(_) => Err(anyhow::Error::new(refused)),
-            },
-        }
-    }
+/// Writes `bytes` to `path` through the bound writer against `known`, the binding of the document
+/// writing it, and returns the file written. `None` is a path the writer never read (Save As, a
+/// new file, a raw write), bound to what is there now.
+fn write_bound(
+    path: &Path,
+    bytes: &[u8],
+    known: Option<FileBinding>,
+) -> Result<FileBinding, SaveError> {
+    let binding = binding_for(path, known)?;
+    safe_save::write_atomically(path, bytes, &binding)
+}
 
-    /// Writes `bytes` to `path` through the bound writer and binds the file written, which it
-    /// returns.
-    fn write(&self, path: &Path, bytes: &[u8]) -> Result<FileBinding, SaveError> {
-        let binding = self.binding_for(path)?;
-        let written = safe_save::write_atomically(path, bytes, &binding)?;
-        self.lock().insert(path.to_path_buf(), written.clone());
-        Ok(written)
-    }
-
-    fn binding_for(&self, path: &Path) -> Result<FileBinding, SaveError> {
-        let known = self.lock().get(path).cloned();
-        let Some(known) = known else {
-            // A path Tessera never read (Save As, a new file): bound to what is there now.
-            return FileBinding::destination(path);
-        };
-        // Zed keeps a file deleted while open in its tab. Saving it recreates it owner-only, as
-        // Notepad++ does once "Keep this file in editor?" is answered Yes (VIEW-EXT-1, K9). A file
-        // put in its place is still a change, which the writer refuses.
-        match (&known, FileBinding::destination(path)) {
-            (
-                FileBinding::File { folder, .. },
-                Ok(FileBinding::Absent {
-                    folder: Some(now), ..
-                }),
-            ) if *folder == now => Ok(known.after_deletion()),
-            _ => Ok(known),
-        }
-    }
-
-    /// `path` was written over `before` and now names `written`. Every name bound to the entry
-    /// written over (the same file under the same name in the same folder: a link to it, or
-    /// another spelling), and `path` if it was bound, names `written` and is bound to it. A name
-    /// never bound stays unbound, so no name keeps a binding nothing refreshes.
-    fn rebind(&self, path: &Path, before: &FileBinding, written: &FileBinding) {
-        let replaced = entry(before);
-        for (name, binding) in self.lock().iter_mut() {
-            if name == path || replaced.is_some() && entry(binding) == replaced {
-                *binding = written.clone();
-            }
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileBinding>> {
-        // The map is only inserted into and read; a panic elsewhere leaves it whole.
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn binding_for(path: &Path, known: Option<FileBinding>) -> Result<FileBinding, SaveError> {
+    let Some(known) = known else {
+        return FileBinding::destination(path);
+    };
+    // Zed keeps a file deleted while open in its tab. Saving it recreates it owner-only, as
+    // Notepad++ does once "Keep this file in editor?" is answered Yes (VIEW-EXT-1, K9). A file
+    // put in its place is still a change, which the writer refuses.
+    match (&known, FileBinding::destination(path)) {
+        (
+            FileBinding::File { folder, .. },
+            Ok(FileBinding::Absent {
+                folder: Some(now), ..
+            }),
+        ) if *folder == now => Ok(known.after_deletion()),
+        _ => Ok(known),
     }
 }
 
@@ -146,8 +114,11 @@ pub struct TesseraFs {
 /// document writer.
 #[derive(Clone, Default)]
 struct Door {
-    bindings: Arc<Bindings>,
     documents: Arc<Documents>,
+    /// What each path named when Tessera last read it or a raw write (`Fs::save`, `Fs::write`)
+    /// wrote it, for raw writes only (K1 for Zed's own files): a document's save is bound by the
+    /// document's own binding (`Documents::save_binding`) and never looks here.
+    raw: Arc<Mutex<HashMap<PathBuf, FileBinding>>>,
     /// One write at a time from the disk to the record, so the registry's last write is the one
     /// on disk.
     saving: Arc<Mutex<()>>,
@@ -221,11 +192,21 @@ impl Door {
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        let written = self.bindings.write(path, bytes).map_err(Refused::Writer)?;
+        // A document's save is bound to what that document last read or wrote (K1); a raw write
+        // to what Tessera last read or raw-wrote at the path.
+        let known = match ticket {
+            Some(ticket) => self.documents.save_binding(ticket),
+            None => self.raw_bindings().get(path).cloned(),
+        };
+        let written = write_bound(path, bytes, known).map_err(Refused::Writer)?;
+        if ticket.is_none() {
+            self.raw_bindings()
+                .insert(path.to_path_buf(), written.clone());
+        }
         #[cfg(test)]
         gate::pass(path, gate::Call::Landing);
         if let Some(ticket) = ticket {
-            self.documents.landed(ticket, FileId::bound(path, &written));
+            self.documents.landed(ticket, &written);
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
@@ -242,9 +223,10 @@ impl Door {
     /// what everything is decided on: it is the document's own file only when it is the entry the
     /// document is bound to ([`is_entry`]), never because a path resolves there; the claims are
     /// checked against its inode; and the writer writes to it, so a file put at the name after
-    /// the check is a change the writer refuses (K1). Written over the document's own file, the
-    /// document and every name bound to that file are bound to the file written
-    /// (`Bindings::rebind`, `Documents::copied`); no Save As claim comes of it.
+    /// the check is a change the writer refuses (K1). The document's binding is its own, from its
+    /// own read or write, never another window's read of the same path (Codex on 97c9b96, P1).
+    /// Written over the document's own file, the document is bound to the file written
+    /// (`Documents::copied`); no Save As claim comes of it.
     fn write_copy(&self, path: &Path, copy: &Copy) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
@@ -252,10 +234,8 @@ impl Door {
         let binding = FileBinding::destination(path).map_err(Refused::Writer)?;
         #[cfg(test)]
         gate::pass(path, gate::Call::Bound);
-        let source = self.documents.copy_source(copy);
-        let own = source.as_deref().is_some_and(|source| {
-            (self.bindings.lock().get(source)).is_some_and(|mine| is_entry(mine, &binding, path))
-        });
+        let own =
+            (self.documents.copy_binding(copy)).is_some_and(|mine| is_entry(&mine, &binding, path));
         if self
             .documents
             .copy_claimant(copy, path, FileId::bound(path, &binding), own)
@@ -271,9 +251,7 @@ impl Door {
         let mut journal = self.documents.1.lock();
         let written =
             safe_save::write_atomically(path, &copy.bytes, &binding).map_err(Refused::Writer)?;
-        self.bindings.rebind(path, &binding, &written);
-        if own && let Some(source) = source {
-            self.bindings.lock().insert(source, written.clone());
+        if own {
             self.documents.copied(copy, &written);
         }
         #[cfg(test)]
@@ -296,12 +274,7 @@ impl Door {
         self.documents
             .sole_claimant(buffer, path)
             .map_err(Refused::Document)?;
-        let bound = self
-            .bindings
-            .lock()
-            .get(path)
-            .cloned()
-            .unwrap_or(FileBinding::Unknown);
+        let bound = (self.documents.binding_of(buffer)).unwrap_or(FileBinding::Unknown);
         #[cfg(test)]
         gate::pass(path, gate::Call::Checked);
         let moved = safe_save::trash_bound(path, &bound).map_err(|error| match error {
@@ -311,7 +284,6 @@ impl Door {
             )),
             other => Refused::Writer(other),
         })?;
-        self.bindings.lock().remove(path);
         self.documents.trashed(buffer);
         let mut trashed = self.trashed.lock().unwrap_or_else(PoisonError::into_inner);
         let index = u64::from(NEXT_TRASH.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
@@ -371,6 +343,10 @@ impl Door {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn raw_bindings(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FileBinding>> {
+        self.raw.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -545,7 +521,6 @@ impl TesseraFs {
     /// reloads one after a change on disk with `load_bytes`, so both rebind the path.
     async fn read_bytes(&self, path: &Path, door: ReadDoor) -> Result<Vec<u8>> {
         let door_lock = self.door.clone();
-        let bindings = self.door.bindings.clone();
         let documents = self.door.documents.clone();
         let target = path.to_path_buf();
         smol::unblock(move || {
@@ -554,8 +529,13 @@ impl TesseraFs {
             // An open's read is recorded as the path's pending owner before any later write is
             // decided (`Door::write`); a reload's path is already owned.
             let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
-            let (bytes, read) = match bindings.read(&target) {
-                Ok(read) => read,
+            let (bytes, read) = match read_bound(&target) {
+                Ok((bytes, read)) => {
+                    door_lock
+                        .raw_bindings()
+                        .insert(target.clone(), read.clone());
+                    (bytes, read)
+                }
                 Err(error) => {
                     if let ReadDoor::Load = door {
                         documents.read_failed(&target);
@@ -1181,9 +1161,9 @@ mod tests {
         let dir = folder();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
-        let bindings = Bindings::default();
-        assert_eq!(bindings.read(&path).expect("read").0, b"old");
-        bindings.write(&path, b"new").expect("save");
+        let (bytes, binding) = read_bound(&path).expect("read");
+        assert_eq!(bytes, b"old");
+        write_bound(&path, b"new", Some(binding)).expect("save");
         assert_eq!(on_disk(&path), b"new");
     }
 
@@ -1194,18 +1174,16 @@ mod tests {
         let dir = folder();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
-        let bindings = Bindings::default();
-        bindings.read(&path).expect("read");
+        let (_, binding) = read_bound(&path).expect("read");
         replace(&path, b"theirs");
         assert!(matches!(
-            bindings.write(&path, b"mine"),
+            write_bound(&path, b"mine", Some(binding)),
             Err(SaveError::FileChangedOnDisk { .. })
         ));
         assert_eq!(on_disk(&path), b"theirs");
-        assert_eq!(bindings.read(&path).expect("reload").0, b"theirs");
-        bindings
-            .write(&path, b"mine")
-            .expect("save after the reload");
+        let (bytes, binding) = read_bound(&path).expect("reload");
+        assert_eq!(bytes, b"theirs");
+        write_bound(&path, b"mine", Some(binding)).expect("save after the reload");
         assert_eq!(on_disk(&path), b"mine");
     }
 
@@ -1217,10 +1195,9 @@ mod tests {
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-        let bindings = Bindings::default();
-        bindings.read(&path).expect("read");
+        let (_, binding) = read_bound(&path).expect("read");
         std::fs::remove_file(&path).expect("delete");
-        bindings.write(&path, b"kept").expect("save recreates");
+        write_bound(&path, b"kept", Some(binding)).expect("save recreates");
         assert_eq!(on_disk(&path), b"kept");
         let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -1231,12 +1208,11 @@ mod tests {
         let dir = folder();
         let path = dir.path().join("a.txt");
         std::fs::write(&path, b"old").expect("seed");
-        let bindings = Bindings::default();
-        bindings.read(&path).expect("read");
+        let (_, binding) = read_bound(&path).expect("read");
         std::fs::remove_file(&path).expect("delete");
         std::fs::write(&path, b"newcomer").expect("someone else creates the name");
         assert!(matches!(
-            bindings.write(&path, b"mine"),
+            write_bound(&path, b"mine", Some(binding)),
             Err(SaveError::FileChangedOnDisk { .. })
         ));
         assert_eq!(on_disk(&path), b"newcomer");
@@ -1249,11 +1225,8 @@ mod tests {
         let fresh = dir.path().join("new.txt");
         let existing = dir.path().join("existing.txt");
         std::fs::write(&existing, b"theirs").expect("seed");
-        let bindings = Bindings::default();
-        bindings.write(&fresh, b"one").expect("save a new file");
-        bindings
-            .write(&existing, b"two")
-            .expect("save over a confirmed destination");
+        write_bound(&fresh, b"one", None).expect("save a new file");
+        write_bound(&existing, b"two", None).expect("save over a confirmed destination");
         assert_eq!(on_disk(&fresh), b"one");
         assert_eq!(on_disk(&existing), b"two");
     }
@@ -1262,9 +1235,7 @@ mod tests {
     #[test]
     fn a_missing_file_reads_as_not_found() {
         let dir = folder();
-        let error = Bindings::default()
-            .read(&dir.path().join("missing.txt"))
-            .expect_err("nothing to read");
+        let error = read_bound(&dir.path().join("missing.txt")).expect_err("nothing to read");
         let io = error
             .downcast_ref::<std::io::Error>()
             .expect("an io::Error");
@@ -1285,9 +1256,7 @@ mod tests {
     #[test]
     fn a_folder_is_refused_not_read_unbound() {
         let dir = folder();
-        let error = Bindings::default()
-            .read(dir.path())
-            .expect_err("not a file");
+        let error = read_bound(dir.path()).expect_err("not a file");
         assert!(matches!(
             error.downcast_ref::<SaveError>(),
             Some(SaveError::NotReadable { .. })
