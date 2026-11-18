@@ -8,6 +8,7 @@ mod documents;
 mod fs;
 mod highlight;
 mod menus;
+mod preferences;
 mod quit_event;
 #[cfg(test)]
 mod scale;
@@ -144,6 +145,7 @@ fn main() -> anyhow::Result<()> {
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
+        preferences::init(cx);
         autocomplete::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -684,6 +686,7 @@ mod tests {
                 crate::themes::init(&settings, cx),
                 cx,
             );
+            crate::preferences::init(cx);
             crate::autocomplete::init(cx);
             tessera_fs.install(cx);
             cx.set_global(tessera_fs.refused_save());
