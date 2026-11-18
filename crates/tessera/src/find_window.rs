@@ -1431,9 +1431,10 @@ fn field_text(field: &Entity<Editor>, cx: &App) -> String {
 /// The menu bar's action types that carry several values. GPUI hands an action listener the
 /// action only as `&dyn Any`, so a type-wide listener (`on_boxed_action`) sends the one value it
 /// was built with; these are forwarded by their concrete type instead, value and all.
-pub(crate) fn typed_forwards() -> [TypeId; 4] {
+pub(crate) fn typed_forwards() -> [TypeId; 5] {
     [
         TypeId::of::<NppCommand>(),
+        TypeId::of::<crate::menus::NppOnResults>(),
         TypeId::of::<SelectNext>(),
         TypeId::of::<ActivateItem>(),
         TypeId::of::<MoveItemToPaneInDirection>(),
@@ -1461,6 +1462,7 @@ pub(crate) fn forward_menu_actions(
     menu_actions: &[Box<dyn Action>],
 ) -> gpui::Div {
     root = forward_typed::<NppCommand>(root, owner);
+    root = forward_typed::<crate::menus::NppOnResults>(root, owner);
     root = forward_typed::<SelectNext>(root, owner);
     root = forward_typed::<ActivateItem>(root, owner);
     root = forward_typed::<MoveItemToPaneInDirection>(root, owner);
