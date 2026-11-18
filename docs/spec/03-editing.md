@@ -236,12 +236,17 @@ whatever the path names at save time): Save stays bound to the file that was ope
     It keeps regular files with one name and names the links it skipped, so the caller can report
     them.
   - `write(rel, bytes)` creates `.tessera-<uuid>.tmp` in the target's folder with
-    `O_CREAT | O_EXCL | O_NOFOLLOW_ANY`, writes and fsyncs it, then checks the name with
-    `fstatat(AT_SYMLINK_NOFOLLOW)`. A link, a folder or a FIFO there is refused, and a regular
-    file gives the new one its permission bits. Then `renameatx_np(..., 0)` replaces the entry,
+    `O_CREAT | O_EXCL | O_NOFOLLOW_ANY` and mode `0600`, so the bytes are owner-only while
+    staged. It writes and fsyncs them, then checks the name with `fstatat(AT_SYMLINK_NOFOLLOW)`.
+    A link, a folder or a FIFO there is refused. A regular file gives the new one its permission
+    bits and its explicit ACL (`acl_get_fd_np` on the file's own descriptor, opened without
+    following, then `acl_set_fd_np`). A new name gets the mode a plain create gives (`0666`
+    less the umask), read from an empty probe file because reading `umask` means setting it,
+    which races other threads (`a_write_stages_owner_only_and_keeps_the_mode_and_acl`). Then `renameatx_np(..., 0)` replaces the entry,
     never following it. The temporary name ends in `.tmp`, so a crash leftover is never listed as
     a theme or a UDL, and it is removed on every failure.
-  - `seed(rel, bytes)` is the same with `RENAME_EXCL`: an entry that is there, or appears in
+  - `seed(rel, bytes)` is the same, staged `0600` and given the create mode, with
+    `RENAME_EXCL`: an entry that is there, or appears in
     between, is kept (`Seeded::Kept`). A volume without the exclusive rename refuses the seed.
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.

@@ -242,18 +242,26 @@ impl Root {
         let staged = Staged::new(&folder, bytes, &path)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
-            Err(libc::ENOENT) => {}
+            Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
             Err(code) => return Err(refused(code)),
             Ok(info) => match info.st_mode & libc::S_IFMT {
                 libc::S_IFREG => {
-                    // SAFETY: `fchmod` on an open descriptor.
-                    sys::check(unsafe { libc::fchmod(staged.fd.raw(), info.st_mode & 0o777) })
-                        .map_err(refused)?;
+                    // The destination's explicit ACL, from its own descriptor, never followed.
+                    let original = Fd::open_at(
+                        folder.raw(),
+                        &name,
+                        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                        0,
+                    )
+                    .map_err(refused)?;
+                    sys::copy_acl(original.raw(), staged.fd.raw()).map_err(refused)?;
+                    staged.chmod(info.st_mode & 0o777)
                 }
                 libc::S_IFLNK => return Err(Error::Link(path)),
                 _ => return Err(Error::NotAFile(path)),
             },
         }
+        .map_err(refused)?;
         at(Step::Rename, rel);
         staged.rename(&name, 0).map_err(refused)
     }
@@ -264,6 +272,9 @@ impl Root {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
         let staged = Staged::new(&folder, bytes, &path)?;
+        staged
+            .chmod(create_mode(&folder).map_err(|code| Error::code(&path, code))?)
+            .map_err(|code| Error::code(&path, code))?;
         at(Step::Rename, rel);
         match staged.rename(&name, libc::RENAME_EXCL) {
             Ok(()) => Ok(Seeded::Written),
@@ -338,6 +349,23 @@ fn make_dir(folder: &Fd, name: &CStr) -> std::result::Result<(), c_int> {
     sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o777) })
 }
 
+/// The mode a plain create gives a new file in `folder` (`0666` less the umask), read from an
+/// empty probe file made and removed there: `umask` itself can only be read by setting it, which
+/// races every other thread's creates.
+fn create_mode(folder: &Fd) -> std::result::Result<libc::mode_t, c_int> {
+    let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())?;
+    let probe = Fd::open_at(
+        folder.raw(),
+        &name,
+        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        0o666,
+    )?;
+    let mode = sys::fstat(probe.raw()).map(|info| info.st_mode & 0o777);
+    // SAFETY: `name` is a valid NUL-terminated string in the open folder.
+    unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), 0) };
+    mode
+}
+
 /// A new file of the door's own in a settings folder, holding the bytes, removed unless renamed.
 /// Its name ends in `.tmp`, so a leftover from a crash is never listed as a theme or a UDL.
 struct Staged<'f> {
@@ -356,7 +384,8 @@ impl<'f> Staged<'f> {
             folder.raw(),
             &name,
             libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
-            0o666,
+            // Owner-only while it holds the bytes; the caller gives it its mode before the rename.
+            0o600,
         )
         .map_err(refused)?;
         let staged = Staged {
@@ -375,6 +404,12 @@ impl<'f> Staged<'f> {
         (&*file).write_all(bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         Ok(staged)
+    }
+
+    /// `fchmod` of the staged file to `mode`.
+    fn chmod(&self, mode: libc::mode_t) -> std::result::Result<(), c_int> {
+        // SAFETY: `fchmod` on an open descriptor.
+        sys::check(unsafe { libc::fchmod(self.fd.raw(), mode) })
     }
 
     /// `renameatx_np` of the staged file to `name` in the same folder, with `flags`.

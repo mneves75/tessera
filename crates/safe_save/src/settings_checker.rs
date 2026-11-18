@@ -641,3 +641,83 @@ fn the_door_refuses_links_and_names() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+/// A write stages its bytes owner-only: the temporary file is `0600` while it holds them, so a
+/// private settings file is never readable by others in between. Before the rename it gets the
+/// destination's mode and explicit ACL, or for a new file the mode a plain create gives.
+#[test]
+fn a_write_stages_owner_only_and_keeps_the_mode_and_acl() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("temp");
+    let base = dir.path().canonicalize().expect("real");
+    let root = Root::open(&base).expect("opened");
+    let private = base.join("private.xml");
+    std::fs::write(&private, b"old").expect("private");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    assert!(
+        std::process::Command::new("chmod")
+            .args(["+a", "user:nobody allow read"])
+            .arg(&private)
+            .status()
+            .expect("chmod +a")
+            .success()
+    );
+    let staged = Arc::new(Mutex::new(Vec::new()));
+    let seen = staged.clone();
+    let folder = base.clone();
+    settings::set_hook(Some(Box::new(move |step: Step, _: &Path| {
+        if step != Step::Rename && step != Step::Check {
+            return;
+        }
+        for entry in std::fs::read_dir(&folder).expect("list").flatten() {
+            if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                let meta = std::fs::symlink_metadata(entry.path()).expect("staged");
+                seen.lock().expect("lock").push((
+                    step,
+                    meta.len(),
+                    meta.permissions().mode() & 0o777,
+                ));
+            }
+        }
+    })));
+    root.write(Path::new("private.xml"), NEW).expect("written");
+    settings::set_hook(None);
+    let staged = staged.lock().expect("lock").clone();
+    let holding = staged
+        .iter()
+        .find(|(step, len, _)| *step == Step::Check && *len > 0);
+    assert_eq!(
+        holding.map(|(_, _, mode)| *mode),
+        Some(0o600),
+        "the staged bytes are owner-only: {staged:?}"
+    );
+    let mode = |path: &Path| std::fs::metadata(path).expect("there").permissions().mode() & 0o777;
+    assert_eq!(mode(&private), 0o600, "the destination's mode is kept");
+    let acl = std::process::Command::new("ls")
+        .arg("-le")
+        .arg(&private)
+        .output()
+        .expect("ls -le");
+    assert!(
+        String::from_utf8_lossy(&acl.stdout).contains("user:nobody allow read"),
+        "the ACL is kept: {}",
+        String::from_utf8_lossy(&acl.stdout)
+    );
+    let plain = base.join("plain.xml");
+    std::fs::write(&plain, b"plain").expect("plain");
+    root.write(Path::new("new.xml"), NEW).expect("a new file");
+    assert_eq!(
+        mode(&base.join("new.xml")),
+        mode(&plain),
+        "a new file gets the create mode"
+    );
+    assert_eq!(
+        root.seed(Path::new("seeded.xml"), SEED).expect("seed"),
+        Seeded::Written
+    );
+    assert_eq!(
+        mode(&base.join("seeded.xml")),
+        mode(&plain),
+        "so does a seeded one"
+    );
+}
