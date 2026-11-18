@@ -1,0 +1,434 @@
+# 02 — `config.xml` (M7)
+
+Owner of the format in Notepad++ v8.9.9 (`P/` = `PowerEditor/src/`): `NppParameters::load`
+(`P/Parameters.cpp:1495-1517`) opens it; the readers are `feedGUIParameters` (`:6036-7149`),
+`feedScintillaParam` (`:7151-7355`), `feedFindHistoryParameters` (`:3927-4040`),
+`feedFileListParameters` (`:3757-3777`) and `feedProjectPanelsParameters` (`:3834-3851`); the
+writers are `createXmlTreeFromGUIParams` (`:7624-8298`), `writeScintillaParams` (`:7484-7622`),
+`writeFindHistory` (`:8306-8382`), `writeRecentFileHistorySettings` and `writeHistory`
+(`:5532-5550`, `:5729-5745`) and `writeProjectPanelsSettings` (`:5646-5672`). Tessera's code is
+`npp_core::formats::config`; the field table below is generated from its `FIELDS`.
+
+## Location and load (CFG-LOAD-1)
+
+- `<settings>/config.xml`, read and written only through the settings door
+  (`safe_save::settings::Root`, [03-editing.md](../03-editing.md), "The settings door").
+- A missing file: Notepad++ copies `config.model.xml` from its program folder
+  (`:1500-1504`), but v8.9.9 ships no such file, so it starts from `NppGUI`'s member defaults
+  (`P/Parameters.h:719-971`) and writes the file at exit. Tessera starts from the same defaults.
+- A file that does not load (malformed XML, not UTF-8, over the bounds below, no
+  `<NotepadPlus>`): Notepad++ keeps the defaults and says nothing (`:1508-1513`), then its exit
+  write replaces the file. Tessera keeps the defaults, shows a notice naming the file and the
+  error, and does not write over that file until the user changes a preference (CFG-DEV-3).
+
+## Bounds (CFG-BOUND-1)
+
+The other formats' caps (`formats::MAX_FILE_BYTES`, 64 levels of nesting, 256 attributes per
+element, a million nodes and attributes in all). Lists stop where Notepad++'s readers stop:
+30 recent files (`NB_MAX_LRF_FILE`, `:3769`), 30 find paths, 20 filters, 30 finds and 30 replaces
+(`:78-81`, `:3934-3994`). A list is read only when its `nbMaxFindHistory*` bound is above 0
+(`:3934`).
+
+## Reader (CFG-READ-1..6)
+
+1. **Kinds.** Each field follows one of the reader's helpers (`:716-805`):
+   `getBoolAttribute` takes exactly `yes` or `no` (`show`/`hide`, `docked`/`undocked` where
+   named) and otherwise keeps the value when the call passes the member as default, or gives
+   `no` when it passes none; `getRangeDefaultAttribute` keeps the value outside its range;
+   `getRangeClampAttribute` clamps a value other than the current one; pugixml's integer parse
+   reads the leading number (`" 5x"` is 5, `"abc"` is 0). An absent attribute keeps the value
+   unless the call names another default (the table's Rule column).
+2. **Order.** `<GUIConfig>` entries are read in file order, so a repeated entry's later values win;
+   `<FindHistory>`, `<History>`, `<ProjectPanels>` and `<GUIConfigs>` are each the first of their
+   name (`firstChildElement`).
+3. **Groups.** `TabBar`'s thirteen flags (`:6118-6166`), `UserDefineDlg`'s text and position
+   (`:6370-6424`) and the `AppPosition` / `FindWindowPosition` rectangles (`:6442-6504`) are all or
+   nothing: one absent or bad value keeps them all. A rectangle value that `std::stoi` cannot
+   read throws in Notepad++; Tessera keeps the rectangle (CFG-DEV-4).
+4. **First child.** `SmartHighLight`, `TagsMatchHighLight` and `noUpdate` read nothing without a
+   first child (`if (n)`, `:6279`, `:6293`, `:6848`). An entry's text is its first child's value,
+   of any node type (an element there reads as empty).
+5. **Old spellings, consumed.** `MaitainIndent` is read as `MaintainIndent` (`:6243`);
+   `Searching stopFillingFindField` sets both fill options (`:6980-6987`);
+   `ScintillaPrimaryView currentLineHilitingShow` wins over `currentLineIndicator`
+   (`:7252-7262`); `isChangeHistoryEnabled="yes"` is 1 (`:7163-7170`). These are not written
+   back, so they cannot override a later change. The later layout's
+   `FindHistory incrementalSearchBarAtTop` sets the `Searching` field (00-overview, writer rule).
+6. **Special rows** (Rule "see CFG-READ"): `TabSetting size` 0 and -1 are 4 (`:6429-6431`);
+   `URL` is `std::stoi`, 0–4 taken, other numbers kept, no number 2 (`:6311-6336`);
+   `noUpdate`'s text sets `autoUpdateMode` to 0 for `yes` and 1 otherwise, then a present
+   `autoUpdateMode` other than -1 wins, clamped to 0–2 (`:6845-6869`); `NewDocDefaultSettings
+   format` outside 0–2 is 0 (`:6519-6537`); `encoding` 0 (ANSI) is 1 (UTF-8 with BOM) and
+   `openAnsiAsUTF8` is always `no`, the UTF-8 system code page branches Tessera runs (ADR 0006,
+   `:6540-6569`); `langsExcluded grN` takes 0–255 (-1 and above 255 give 0), adds those language
+   bits to the excluded ones, and drops `L_EXTERNAL` (97) and after (`:6585-6714`, `:8473-8476`);
+   `delimiterSelection` takes 1–255 (`:6907-6919`); `DarkMode colorTone` is 0–6 or 32, else 0
+   (`:7043-7049`); an empty `darkThemeName` is `DarkModeDefault.xml` (`:7068-7070`);
+   `edgeMultiColumnPos` keeps only spaces and digits (anything else gives none), and numbers of
+   one to four digits (`Common.cpp:851-880`); `nbMaxFindHistory*` above their bounds are the
+   bounds (`:3931-3933`); `History customLength` is at most 259 (`:3765-3766`).
+
+## Writer (CFG-WRITE-1..2)
+
+1. **Layout.** The entries in the writer's order (`:7670-8291`), each entry's attributes in the
+   order it sets them, then its text, in the bytes `formats::xml` writes for every Notepad++ file
+   (four-space indent, CR LF). Two rows are written from others: `noUpdate`'s text is `yes` when
+   `autoUpdateMode` is 0 (`:7806`), and `columnSel2MultiEdit` is `yes` only with
+   `multiSelection` (`:7618-7619`); the model holds them as written. `shortcutsXmlHMAC` is written
+   only when it holds a value (`:8191-8196`). `<ProjectPanels>` always has the three panels
+   (`:5667-5672`).
+2. **Unknowns kept.** Notepad++ deletes `<GUIConfigs>` and writes it anew (`:7660-7666`), losing
+   what it does not know. Tessera writes, after the known entries, each known entry's unknown
+   attributes and children, then the unknown entries (another name, no name, comments,
+   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (`FileBrowser`,
+   `ColumnEditor`, a repeated section), the root's attributes and top-level comments stay where
+   they were. Missing sections are added in the order `FindHistory`, `History`, `ProjectPanels`,
+   `GUIConfigs`.
+
+## Deviations
+
+- **CFG-DEV-1.** `openAnsiAsUTF8` starts `no`: Notepad++'s member starts true
+  (`Parameters.h:500`) but its reader always turns it off on the UTF-8 code page, so its first
+  `yes` never takes effect.
+- **CFG-DEV-2.** A delimiter of 128–255 is written as that number. Notepad++ stores it in a signed
+  `char` and writes a negative number (`:8101-8102`), which its next read drops; the number Tessera
+  writes is read by Notepad++ as the same character.
+- **CFG-DEV-3.** A file that does not load gives a notice and is not overwritten silently
+  (CFG-LOAD-1).
+- **CFG-DEV-4.** A rectangle value `std::stoi` cannot read keeps the rectangle instead of throwing.
+- `DockingManager` is kept as written: Tessera has no docking panels to write it from.
+- `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
+  which only its updater reads.
+
+## Fields (CFG-FIELD-1)
+
+Generated from `npp_core::formats::config::FIELDS` (`config_doc_is_current`;
+`TESSERA_UPDATE_CONFIG_DOC=1` rewrites it). Read is the reader branch, Write the writer block.
+"Kept, no effect" fields are read and written so the file round-trips; "applied" names what the
+field changes in Tessera.
+
+<!-- fields:begin -->
+| Entry | Field | Rule | Default | Read | Write | Tessera |
+|---|---|---|---|---|---|---|
+| ToolBar | `visible` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
+| ToolBar | `fluentColor` | 0–9, else kept | `0` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
+| ToolBar | `fluentCustomColor` | int | `0` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
+| ToolBar | `fluentMono` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
+| ToolBar | (text) | one of `small` `large` `small2` `large2` `standard`, else `standard` | `standard` | `Parameters.cpp:6061` | `:7670` | kept, no effect on macOS: Tessera has no toolbar |
+| StatusBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6097` | `:7720` | kept, no effect yet: Zed's status bar is always shown |
+| TabBar | `dragAndDrop` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `drawTopBar` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `drawInactiveTab` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `reduce` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `closeButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `pinButton` | `yes`/`no`, else kept; all or none | `yes` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `showOnlyPinnedButton` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `buttonsOninactiveTabs` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `doubleClick2Close` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `vertical` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `multiLine` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `hide` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `quitOnEmpty` | `yes`/`no`, else kept; all or none | `no` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| TabBar | `tabCompactLabelLen` | clamped 0–257 | `0` | `Parameters.cpp:6115` | `:7729` | kept, no effect yet: Zed draws the tabs |
+| ScintillaViewsSplitter | (text) | one of `vertical` `horizontal` | `vertical` | `Parameters.cpp:6354` | `:7751` | kept, no effect yet: Zed's pane split |
+| UserDefineDlg | `position` | `docked`/`undocked`, else kept; all or none | `docked` | `Parameters.cpp:6370` | `:7758` | kept, no effect on macOS: the UDL editor is a window, not a docked panel |
+| UserDefineDlg | (text) | `show`/`hide`, else kept; all or none | `hide` | `Parameters.cpp:6370` | `:7758` | kept, no effect on macOS: the UDL editor is a window, not a docked panel |
+| TabSetting | `replaceBySpace` | `yes`/`no`, else no | `no` | `Parameters.cpp:6426` | `:7766` | kept; M7 ticket 4 applies it: Zed's `tab_size` and `hard_tabs` |
+| TabSetting | `size` | see CFG-READ | `4` | `Parameters.cpp:6426` | `:7766` | kept; M7 ticket 4 applies it: Zed's `tab_size` and `hard_tabs` |
+| TabSetting | `backspaceUnindent` | `yes`/`no`, else no | `no` | `Parameters.cpp:6426` | `:7766` | kept; M7 ticket 4 applies it: Zed's `tab_size` and `hard_tabs` |
+| AppPosition | `x` | `stoi`, all or none | `0` | `Parameters.cpp:6442` | `:7775` | kept, no effect on macOS: Zed restores window bounds itself |
+| AppPosition | `y` | `stoi`, all or none | `0` | `Parameters.cpp:6442` | `:7775` | kept, no effect on macOS: Zed restores window bounds itself |
+| AppPosition | `width` | `stoi`, all or none | `1024` | `Parameters.cpp:6442` | `:7775` | kept, no effect on macOS: Zed restores window bounds itself |
+| AppPosition | `height` | `stoi`, all or none | `700` | `Parameters.cpp:6442` | `:7775` | kept, no effect on macOS: Zed restores window bounds itself |
+| AppPosition | `isMaximized` | `yes`/`no`, else no | `no` | `Parameters.cpp:6442` | `:7775` | kept, no effect on macOS: Zed restores window bounds itself |
+| FindWindowPosition | `left` | `stoi`, all or none | `0` | `Parameters.cpp:6473` | `:7786` | kept, no effect on macOS: Tessera's find bar is in the window |
+| FindWindowPosition | `top` | `stoi`, all or none | `0` | `Parameters.cpp:6473` | `:7786` | kept, no effect on macOS: Tessera's find bar is in the window |
+| FindWindowPosition | `right` | `stoi`, all or none | `0` | `Parameters.cpp:6473` | `:7786` | kept, no effect on macOS: Tessera's find bar is in the window |
+| FindWindowPosition | `bottom` | `stoi`, all or none | `0` | `Parameters.cpp:6473` | `:7786` | kept, no effect on macOS: Tessera's find bar is in the window |
+| FindWindowPosition | `isLessModeOn` | `yes`/`no`, else no | `no` | `Parameters.cpp:6473` | `:7786` | kept, no effect on macOS: Tessera's find bar is in the window |
+| FinderConfig | `wrappedLines` | `yes`/`no`, else no | `no` | `Parameters.cpp:6506` | `:7797` | kept, no effect yet: the search results panel (M3) |
+| FinderConfig | `purgeBeforeEverySearch` | `yes`/`no`, else no | `no` | `Parameters.cpp:6506` | `:7797` | kept, no effect yet: the search results panel (M3) |
+| FinderConfig | `showOnlyOneEntryPerFoundLine` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6506` | `:7797` | kept, no effect yet: the search results panel (M3) |
+| FinderConfig | `FiF_ignoreunsavedChangesInOpenedFiles` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6506` | `:7797` | kept, no effect yet: the search results panel (M3) |
+| noUpdate | (text) | see CFG-READ | `no` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
+| noUpdate | `intervalDays` | int | `15` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
+| noUpdate | `nextUpdateDate` | string | `20080426` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
+| noUpdate | `autoUpdateMode` | see CFG-READ | `1` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
+| Auto-detection | (text) | one of `yesOld` `autoOld` `Update2EndOld` `autoUpdate2EndOld` `yes` `auto` `Update2End` `autoUpdate2End`, else `no` | `yes` | `Parameters.cpp:6170` | `:7860` | kept, no effect yet: VIEW-EXT-1 decides reloads |
+| CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | kept, no effect yet |
+| TrayIcon | (text) | one of `no` `0` `yes` `1` `2` `3`, else `0` | `0` | `Parameters.cpp:6200` | `:7872` | kept, no effect on macOS: no tray (windows-mapping) |
+| MaintainIndent | (text) | one of `yes` `no` `0` `1` `2`, else `1` | `1` | `Parameters.cpp:6242` | `:7880` | kept; M7 ticket 4 applies it: Zed's `auto_indent` |
+| TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
+| TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
+| TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
+| RememberLastSession | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6222` | `:7893` | kept; M7 ticket 4 applies it: session restore at launch (VIEW-SNAP-1) |
+| KeepSessionAbsentFileEntries | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6227` | `:7898` | kept, no effect yet |
+| DetectEncoding | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6232` | `:7903` | kept, no effect yet: detection always runs (05-encodings) |
+| SaveAllConfirm | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6237` | `:7908` | kept, no effect yet |
+| NewDocDefaultSettings | `format` | see CFG-READ | `0` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `encoding` | see CFG-READ | `4` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `lang` | int, absent 0 | `0` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `udl` | string, absent `` | "" | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `codepage` | int | `-1` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `openAnsiAsUTF8` | see CFG-READ | `no` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `addNewDocumentOnStartup` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| NewDocDefaultSettings | `useContentAsTabName` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept; M7 ticket 4 applies it: EOL and encoding of a new document |
+| langsExcluded | `gr0` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr1` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr2` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr3` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr4` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr5` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr6` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr7` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr8` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr9` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr10` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr11` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr12` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `langMenuCompact` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| Print | `lineNumber` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `formFeedPageBreak` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `printOption` | 0–3, else kept | `3` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `footerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `footerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `footerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `footerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `footerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `footerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `margeLeft` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `margeRight` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `margeTop` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `margeBottom` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Backup | `action` | 0–2, else kept | `0` | `Parameters.cpp:6751` | `:7945` | kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save |
+| Backup | `useCustumDir` | `yes`/`no`, else no | `no` | `Parameters.cpp:6751` | `:7945` | kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save |
+| Backup | `dir` | string, absent `` | "" | `Parameters.cpp:6751` | `:7945` | kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save |
+| Backup | `isSnapshotMode` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6751` | `:7945` | kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save |
+| Backup | `snapshotBackupTiming` | 64-bit unsigned | `7000` | `Parameters.cpp:6751` | `:7945` | kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save |
+| TaskList | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6301` | `:7956` | kept, no effect on macOS: no Ctrl+Tab document switcher |
+| MRU | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6306` | `:7961` | kept, no effect on macOS: no Ctrl+Tab document switcher |
+| URL | (text) | see CFG-READ | `2` | `Parameters.cpp:6311` | `:7967` | kept, no effect yet |
+| uriCustomizedSchemes | (text) | text | `svn:// cvs:// git:// imap:// irc:// irc6:// ircs:// ldap:// ldaps:// news: telnet:// gopher:// ssh:// sftp:// smb:// skype: snmp:// spotify: steam:// sms: slack:// chrome:// bitcoin:` | `Parameters.cpp:6338` | `:7975` | kept, no effect yet |
+| globalOverride | `fg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `bg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `font` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `fontSize` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `bold` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `italic` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `underline` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| auto-completion | `autoCAction` | 0–3, else kept | `3` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-completion | `triggerFromNbChar` | clamped 1–9 | `1` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-completion | `autoCIgnoreNumbers` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-completion | `insertSelectedItemUseENTER` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-completion | `insertSelectedItemUseTAB` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-completion | `autoCBrief` | `yes`/`no`, else no | `no` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-completion | `funcParams` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4) |
+| auto-insert | `parentheses` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| auto-insert | `brackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| auto-insert | `curlyBrackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| auto-insert | `quotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| auto-insert | `doubleQuotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| auto-insert | `htmlXmlTag` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| sessionExt | (text) | text | "" | `Parameters.cpp:6823` | `:8031` | kept, no effect yet |
+| workspaceExt | (text) | text | "" | `Parameters.cpp:6834` | `:8038` | kept, no effect yet |
+| MenuBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6102` | `:8045` | kept, no effect on macOS: the menu bar is the system's |
+| DialogFont | `size` | 16-bit unsigned | `8` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |
+| DialogFont | `fontName` | string, absent `MS Shell Dlg` | `MS Shell Dlg` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |
+| Caret | `width` | int | `1` | `Parameters.cpp:6436` | `:8060` | kept; M7 ticket 4 applies it: Zed's cursor blink |
+| Caret | `blinkRate` | int | `600` | `Parameters.cpp:6436` | `:8060` | kept; M7 ticket 4 applies it: Zed's cursor blink |
+| openSaveDir | `value` | 0–2, else kept | `0` | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
+| openSaveDir | `defaultDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
+| openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
+| titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet |
+| insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet |
+| insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet |
+| wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
+| wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
+| delimiterSelection | `leftmostDelimiter` | see CFG-READ | `40` | `Parameters.cpp:6907` | `:8100` | kept; M7 ticket 4 applies it: the delimiters of Select between delimiters |
+| delimiterSelection | `rightmostDelimiter` | see CFG-READ | `41` | `Parameters.cpp:6907` | `:8100` | kept; M7 ticket 4 applies it: the delimiters of Select between delimiters |
+| delimiterSelection | `delimiterSelectionOnEntireDocument` | `yes`/`no`, else no | `no` | `Parameters.cpp:6907` | `:8100` | kept; M7 ticket 4 applies it: the delimiters of Select between delimiters |
+| largeFileRestriction | `fileSizeMB` | 1–4096, else kept | `200` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `isEnabled` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `allowAutoCompletion` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `allowBraceMatch` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `allowSmartHilite` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `allowClickableLink` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `deactivateWordWrap` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| largeFileRestriction | `suppress2GBWarning` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
+| multiInst | `setting` | 0–2, else kept | `0` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `clipboardHistory` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `documentList` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `characterPanel` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `folderAsWorkspace` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `projectPanels` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `documentMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `fuctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| multiInst | `pluginPanels` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
+| MISC | `fileSwitcherWithoutExtColumn` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `fileSwitcherExtWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `fileSwitcherWithoutPathColumn` | `yes`/`no`, else no | `yes` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `fileSwitcherPathWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `fileSwitcherNoGroups` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `backSlashIsEscapeCharacterForSql` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `writeTechnologyEngine` | 0–5, else kept | `1` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `isFolderDroppedOpenFiles` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `docPeekOnTab` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `docPeekOnMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `sortFunctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `saveDlgExtFilterToAllTypes` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `muteSounds` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `enableFoldCmdToggable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `hideMenuRightShortcuts` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `isFawSymlinkAllowed` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7002` | `:8143` | kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| Searching | `monospacedFontFindDlg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `fillFindFieldWithSelected` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `fillFindFieldSelectCaret` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `findDlgAlwaysVisible` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `confirmReplaceInAllOpenDocs` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `replaceStopsWithoutFindingNext` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `inSelectionAutocheckThreshold` | 0–1024, else kept | `1024` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `fillFindWhatThreshold` | 1–16383, else kept | `1024` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `fillDirFieldFromActiveDoc` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| Searching | `incrementalSearchBarAtTop` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | kept, no effect yet: the find bar (M3) |
+| searchEngine | `searchEngineChoice` | 0–5, else kept | `2` | `Parameters.cpp:6963` | `:8185` | kept; used only when the user runs Search on Internet, never on its own |
+| searchEngine | `searchEngineCustom` | string, if not empty | "" | `Parameters.cpp:6963` | `:8185` | kept; used only when the user runs Search on Internet, never on its own |
+| shortcutsXmlHMAC | `value` | string, if not empty | "" | `Parameters.cpp:6937` | `:8194` | kept byte for byte: M5's `shortcuts.xml` check reads it |
+| MarkAll | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet |
+| MarkAll | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet |
+| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
+| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
+| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
+| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
+| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
+| DarkMode | `enable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `colorTone` | see CFG-READ | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorTop` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorMenuHotTrack` | int, absent 4539717 | `4539717` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorActive` | int, absent 3684408 | `3684408` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorMain` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorError` | int, absent 176 | `176` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorText` | int, absent 14737632 | `14737632` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorDarkText` | int, absent 12632256 | `12632256` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorDisabledText` | int, absent 8421504 | `8421504` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorLinkText` | int, absent 65535 | `65535` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorEdge` | int, absent 6579300 | `6579300` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorHotEdge` | int, absent 10197915 | `10197915` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `customColorDisabledEdge` | int, absent 4737096 | `4737096` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `enableWindowsMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkThemeName` | see CFG-READ | `DarkModeDefault.xml` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkToolBarIconSet` | 0–4, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkTabIconSet` | 0–2, else kept | `2` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `darkTabUseTheme` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightThemeName` | string, absent `` | "" | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightToolBarIconSet` | 0–4, else kept | `4` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightTabIconSet` | 0–2, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| DarkMode | `lightTabUseTheme` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| ColorPickerCustomColors | `color0` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color1` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color2` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color3` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color4` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color5` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color6` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color7` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color8` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color9` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color10` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color11` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color12` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color13` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color14` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ColorPickerCustomColors | `color15` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
+| ScintillaPrimaryView | `lineNumberMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `lineNumberDynamicWidth` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `bookMarkMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `folderMarkStyle` | one of `box` `circle` `arrow` `simple` `none`, else `box` | `box` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `lineWrapMethod` | one of `default` `aligned` `indent`, else `aligned` | `aligned` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `currentLineIndicator` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `currentLineFrameWidth` | clamped 1–6 | `1` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `virtualSpace` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `scrollBeyondLastLine` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `rightClickKeepsSelection` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `selectedTextForegroundSingleColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `disableAdvancedScrolling` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `wrapSymbolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `Wrap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `borderEdge` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `isEdgeBgMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `edgeMultiColumnPos` | see CFG-READ | "" | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `zoom` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `zoom2` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `zoomSync` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `whiteSpaceShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `eolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `eolMode` | 0–3, else kept | `1` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `npcShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `npcMode` | 0–2, else kept | `1` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `npcCustomColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `npcIncludeCcUniEOL` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `npcNoInputC0` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `ccShow` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `borderWidth` | clamped 0–30 | `2` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `smoothFont` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `paddingLeft` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `paddingRight` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `distractionFreeDivPart` | clamped 3–9 | `4` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `lineCopyCutWithoutSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `disableSelectedTextDragDrop` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `multiSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| ScintillaPrimaryView | `columnSel2MultiEdit` | see CFG-READ | `yes` | `Parameters.cpp:7151` | `:7484` | kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet |
+| FindHistory | `nbMaxFindHistoryPath` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `nbMaxFindHistoryFilter` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `nbMaxFindHistoryFind` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `nbMaxFindHistoryReplace` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `matchWord` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `wrap` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `directionDown` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `fifRecuisive` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `fifInHiddenFolder` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `fifProjectPanel1` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `fifProjectPanel2` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `fifProjectPanel3` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `fifFilterFollowsDoc` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `searchMode` | 0–2, else kept | `0` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `transparencyMode` | 0–2, else kept | `1` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `transparency` | 1–200, else kept | `150` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `dotMatchesNewline` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `isSearch2ButtonsMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `regexBackward4PowerUser` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `bookmarkLine` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `purge` | `yes`/`no`, else no | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `incrementalMatchCase` | `yes`/`no`, else kept | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `incrementalHighlightAll` | `yes`/`no`, else kept | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| FindHistory | `incrementalCount` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
+| History | `nbMaxFile` | clamped 0–30 | `10` | `Parameters.cpp:3757` | `:5532` | kept; M7 ticket 4 applies it: Open Recent |
+| History | `inSubMenu` | `yes`/`no`, else no | `no` | `Parameters.cpp:3757` | `:5532` | kept; M7 ticket 4 applies it: Open Recent |
+| History | `customLength` | see CFG-READ | `-1` | `Parameters.cpp:3757` | `:5532` | kept; M7 ticket 4 applies it: Open Recent |
+<!-- fields:end -->
+
+## Fixtures and tests
+
+- `crates/npp_core/tests/fixtures/config/v899-layout.xml`: v8.9.9 ships no `config.model.xml`, so
+  the fixture is the layout comment above each writer block, copied verbatim, with
+  `ColorPickerCustomColors`, `FindHistory`, `History`, `ProjectPanels` and `DockingManager` in
+  their writers' layouts. A `config.xml` captured from the reference build
+  ([14-conformance.md](../14-conformance.md)) is still to come.
+- `crates/npp_core/tests/config.rs`: the fixture reads as documented and round-trips
+  (CFG-FIX-1); every row is written and read back (CFG-ROW-1); unknowns survive (CFG-WRITE-2);
+  the reader's rules (CFG-READ-*); bounds (CFG-BOUND-1); and a round-trip property over 300
+  generated files with valid, invalid, absent and repeated values (CFG-PROP-1).

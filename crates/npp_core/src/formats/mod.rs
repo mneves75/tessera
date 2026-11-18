@@ -1,4 +1,4 @@
-//! Notepad++ v8.9.9's XML files: `langs.xml` ([`langs`]), `stylers.xml` and the themes, which are
+//! Notepad++ v8.9.9's XML files: `config.xml` ([`config`]), `langs.xml` ([`langs`]), `stylers.xml` and the themes, which are
 //! styles files ([`stylers`]), and `session.xml` ([`session`]). Chapters
 //! `docs/spec/02-formats/langs.md`, `stylers.md` and `session.md` own the rules.
 //!
@@ -8,6 +8,7 @@
 //! elements the model does not hold survive. `session.xml` is written new from the model, as
 //! Notepad++ does, with the unknown attributes and elements of the file it was read from.
 
+pub mod config;
 pub mod langs;
 pub mod session;
 pub mod stylers;

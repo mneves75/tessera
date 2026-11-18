@@ -263,6 +263,29 @@ impl Tree {
         first
     }
 
+    /// The document node's children, in order.
+    pub(crate) fn top(&self) -> &[usize] {
+        &self.top
+    }
+
+    /// Whether `index` is an element (not text, CDATA, a comment or the declaration).
+    pub(crate) fn is_element(&self, index: usize) -> bool {
+        matches!(self.nodes[index].kind, Kind::Element { .. })
+    }
+
+    /// Whether `index` is the `<?xml …?>` declaration.
+    pub(crate) fn is_declaration(&self, index: usize) -> bool {
+        matches!(self.nodes[index].kind, Kind::Declaration(_))
+    }
+
+    /// [`Tree::append_copy`] at the top of the document.
+    pub(crate) fn append_top_copy(&mut self, from: &Tree, node: usize) {
+        let holder = self.push(Kind::Text(String::new()));
+        let copy = self.append_copy(holder, from, node);
+        self.nodes[holder].children.clear();
+        self.top.push(copy);
+    }
+
     /// The first top-level element called `name` (`NppXml::firstChildElement(doc, name)`,
     /// `NppXml.h:126-131`).
     pub(crate) fn root_element(&self, name: &str) -> Option<usize> {
@@ -966,6 +989,12 @@ fn string_to_integer(value: &str, bits: u32, min_magnitude: u64, max: u64) -> u6
 /// give 0.
 pub(crate) fn pugi_int(value: &str) -> i32 {
     string_to_integer(value, 32, 1 << 31, i32::MAX as u64) as u32 as i32
+}
+
+/// pugixml's `get_value_uint` (`pugixml.cpp:4711-4714`): saturating at `unsigned int`, a negative
+/// value is 0.
+pub(crate) fn pugi_uint(value: &str) -> u32 {
+    string_to_integer(value, 32, 0, u64::from(u32::MAX)) as u32
 }
 
 /// pugixml's `get_value_llong` (`pugixml.cpp:4762-4765`).

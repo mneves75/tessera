@@ -1,0 +1,1873 @@
+//! Notepad++ v8.9.9's `config.xml` (chapter `docs/spec/02-formats/config.md`, CFG-*).
+//!
+//! The reader is `feedGUIParameters` (`Parameters.cpp:6036-7149`), `feedScintillaParam`
+//! (`:7151-7355`), `feedFindHistoryParameters` (`:3927-4040`), `feedFileListParameters`
+//! (`:3757-3777`) and `feedProjectPanelsParameters` (`:3834-3851`). The writer is
+//! `createXmlTreeFromGUIParams` (`:7624-8298`), `writeScintillaParams` (`:7484-7622`),
+//! `writeFindHistory` (`:8306-8382`), `writeRecentFileHistorySettings` with `writeHistory`
+//! (`:5532-5550`, `:5729-5745`) and `writeProjectPanelsSettings` (`:5646-5672`).
+//!
+//! Every field is one row of [`FIELDS`]: where it lives, the reader's rule, and the value
+//! `NppGUI` starts with (`Parameters.h:719-971`, `:1155-1199`, `:1829-1831`). The model is the
+//! rows' values in the form the writer writes them, so reading a value and writing it back is the
+//! identity, and a value Notepad++'s reader would not take never enters the model.
+//!
+//! Notepad++ deletes `<GUIConfigs>` and writes it anew (`:7660-7666`), so it drops what it does
+//! not know. Tessera writes the same entries in the same order, then each entry's unknown
+//! attributes and children, then the unknown entries, so a later Notepad++'s fields survive
+//! (CFG-WRITE-2).
+
+use std::collections::BTreeMap;
+
+use super::FormatError;
+use super::langs::LangType;
+use super::xml::{Tree, pugi_int, pugi_llong, pugi_uint, pugi_ullong};
+
+/// How the reader turns an attribute (or the entry's text) into the model's value. `None` from a
+/// rule keeps the value the model had, as Notepad++'s readers keep the member's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// `getBoolAttribute` / `getBoolChildTextNode` (`Parameters.cpp:719-730`, `:772-787`): exactly
+    /// `yes` (or `show`, `docked`), exactly `no` (or `hide`, `undocked`); anything else, or no
+    /// value, keeps the model's value when `keep`, otherwise gives `no`.
+    Bool {
+        yes: &'static str,
+        no: &'static str,
+        keep: bool,
+    },
+    /// `NppXml::intAttribute(elem, name, default)` (`NppXml.h:185-187`): pugixml's integer
+    /// parse; when absent, `absent` or (`None`) the model's value.
+    Int { absent: Option<&'static str> },
+    /// `static_cast<WORD>(uintAttribute(…))`: unsigned, cut to 16 bits.
+    Word,
+    /// `int64Attribute` (pugixml `as_llong`).
+    I64,
+    /// `uint64Attribute` (pugixml `as_ullong`).
+    U64,
+    /// `getRangeDefaultAttribute` (`Parameters.cpp:756-765`): outside `min..=max` keeps the value.
+    Range { min: i64, max: i64 },
+    /// `getRangeClampAttribute` (`Parameters.cpp:745-754`): a value other than the model's is
+    /// clamped to `min..=max`.
+    Clamp { min: i64, max: i64 },
+    /// `NppXml::attribute(elem, name, absent)`: taken as written; when absent, `absent` or (`None`)
+    /// the model's value.
+    Str { absent: Option<&'static str> },
+    /// Taken only when present and not empty (`if (val && val[0])`).
+    NonEmpty,
+    /// The first child's value, taken as written, when there is a first child.
+    Text,
+    /// An exact match in `map` gives its value; any other value gives `other` (`None`: keeps).
+    /// No value keeps.
+    Choice {
+        map: &'static [(&'static str, &'static str)],
+        other: Option<&'static str>,
+    },
+    /// `std::stoi`, in an all-or-nothing group (AppPosition, FindWindowPosition).
+    Stoi,
+    /// A rule of its own, in [`special`]; the row's citation names it.
+    Special,
+}
+
+/// One `config.xml` field.
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    /// The `GUIConfig` name, or `FindHistory` / `History` for those elements' own attributes.
+    pub entry: &'static str,
+    /// The attribute, or `None` for the entry's text.
+    pub attr: Option<&'static str>,
+    pub rule: Rule,
+    /// The value `NppGUI` starts with, as the writer writes it.
+    pub default: &'static str,
+    /// Read all-or-nothing with the entry's other group fields (`TabBar`, `UserDefineDlg`, the
+    /// window rectangles): one bad value keeps them all.
+    pub group: bool,
+}
+
+/// One element the reader and writer know.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub name: &'static str,
+    /// `<FindHistory>` or `<History>`, not a `<GUIConfig>`.
+    pub root: bool,
+    /// The reader's and the writer's `Parameters.cpp` lines.
+    pub read: u32,
+    pub write: u32,
+    /// The reader takes nothing unless the entry has a first child (`if (n)`).
+    pub needs_child: bool,
+}
+
+const fn entry(name: &'static str, read: u32, write: u32) -> Entry {
+    Entry {
+        name,
+        root: false,
+        read,
+        write,
+        needs_child: false,
+    }
+}
+
+const YN: (&str, &str) = ("yes", "no");
+const SH: (&str, &str) = ("show", "hide");
+
+const fn b(entry: &'static str, attr: &'static str, keep: bool, default: &'static str) -> Field {
+    Field {
+        entry,
+        attr: Some(attr),
+        rule: Rule::Bool {
+            yes: YN.0,
+            no: YN.1,
+            keep,
+        },
+        default,
+        group: false,
+    }
+}
+
+const fn sh(entry: &'static str, attr: &'static str, default: &'static str) -> Field {
+    Field {
+        entry,
+        attr: Some(attr),
+        rule: Rule::Bool {
+            yes: SH.0,
+            no: SH.1,
+            keep: true,
+        },
+        default,
+        group: false,
+    }
+}
+
+const fn f(entry: &'static str, attr: &'static str, rule: Rule, default: &'static str) -> Field {
+    Field {
+        entry,
+        attr: Some(attr),
+        rule,
+        default,
+        group: false,
+    }
+}
+
+const fn text(entry: &'static str, rule: Rule, default: &'static str) -> Field {
+    Field {
+        entry,
+        attr: None,
+        rule,
+        default,
+        group: false,
+    }
+}
+
+const fn grouped(field: Field) -> Field {
+    Field {
+        group: true,
+        ..field
+    }
+}
+
+const fn int(absent: Option<&'static str>) -> Rule {
+    Rule::Int { absent }
+}
+
+const KEEP_INT: Rule = Rule::Int { absent: None };
+const fn range(min: i64, max: i64) -> Rule {
+    Rule::Range { min, max }
+}
+const fn clamp(min: i64, max: i64) -> Rule {
+    Rule::Clamp { min, max }
+}
+const fn s(absent: Option<&'static str>) -> Rule {
+    Rule::Str { absent }
+}
+const TEXT_YN_KEEP: Rule = Rule::Bool {
+    yes: "yes",
+    no: "no",
+    keep: true,
+};
+const TEXT_YN: Rule = Rule::Bool {
+    yes: "yes",
+    no: "no",
+    keep: false,
+};
+const TEXT_SH: Rule = Rule::Bool {
+    yes: "show",
+    no: "hide",
+    keep: true,
+};
+
+/// The URI schemes `NppGUI::_uriSchemes` starts with (`Parameters.h:804`).
+pub const DEFAULT_URI_SCHEMES: &str = "svn:// cvs:// git:// imap:// irc:// irc6:// ircs:// ldap:// ldaps:// news: telnet:// gopher:// ssh:// sftp:// smb:// skype: snmp:// spotify: steam:// sms: slack:// chrome:// bitcoin:";
+
+/// `NB_MAX_LRF_FILE` (`NppConstants.h:337`): recent files read and kept.
+pub const MAX_RECENT_FILES: usize = 30;
+/// `NB_MAX_FINDHISTORY_*` (`Parameters.cpp:78-81`).
+pub const MAX_FIND_PATHS: usize = 30;
+pub const MAX_FIND_FILTERS: usize = 20;
+pub const MAX_FIND_FINDS: usize = 30;
+pub const MAX_FIND_REPLACES: usize = 30;
+/// `NB_MAX_LRF_CUSTOMLENGTH` (`NppConstants.h:343`, `MAX_PATH - 1`).
+const MAX_CUSTOM_LENGTH: i64 = 259;
+
+/// The entries, in the writer's order (`Parameters.cpp:7670-8291`), then the three root elements.
+/// `DockingManager` is not one: Tessera has no docking panels and keeps it as written
+/// (CFG-WRITE-2), where Notepad++ rewrites it from its model (`:8386-8420`).
+pub const ENTRIES: &[Entry] = &[
+    entry("ToolBar", 6061, 7670),
+    entry("StatusBar", 6097, 7720),
+    entry("TabBar", 6115, 7729),
+    entry("ScintillaViewsSplitter", 6354, 7751),
+    entry("UserDefineDlg", 6370, 7758),
+    entry("TabSetting", 6426, 7766),
+    entry("AppPosition", 6442, 7775),
+    entry("FindWindowPosition", 6473, 7786),
+    entry("FinderConfig", 6506, 7797),
+    Entry {
+        needs_child: true,
+        ..entry("noUpdate", 6845, 7806)
+    },
+    entry("Auto-detection", 6170, 7860),
+    entry("CheckHistoryFiles", 6349, 7866),
+    entry("TrayIcon", 6200, 7872),
+    entry("MaintainIndent", 6242, 7880),
+    Entry {
+        needs_child: true,
+        ..entry("TagsMatchHighLight", 6290, 7886)
+    },
+    entry("RememberLastSession", 6222, 7893),
+    entry("KeepSessionAbsentFileEntries", 6227, 7898),
+    entry("DetectEncoding", 6232, 7903),
+    entry("SaveAllConfirm", 6237, 7908),
+    entry("NewDocDefaultSettings", 6515, 7914),
+    entry("langsExcluded", 6577, 7928),
+    entry("Print", 6717, 7938),
+    entry("Backup", 6751, 7945),
+    entry("TaskList", 6301, 7956),
+    entry("MRU", 6306, 7961),
+    entry("URL", 6311, 7967),
+    entry("uriCustomizedSchemes", 6338, 7975),
+    entry("globalOverride", 6771, 7982),
+    entry("auto-completion", 6783, 7996),
+    entry("auto-insert", 6802, 8010),
+    entry("sessionExt", 6823, 8031),
+    entry("workspaceExt", 6834, 8038),
+    entry("MenuBar", 6102, 8045),
+    entry("DialogFont", 6107, 8052),
+    entry("Caret", 6436, 8060),
+    entry("openSaveDir", 6871, 8068),
+    entry("titleBar", 6890, 8077),
+    entry("insertDateTime", 6895, 8084),
+    entry("wordCharList", 6901, 8092),
+    entry("delimiterSelection", 6907, 8100),
+    entry("largeFileRestriction", 6921, 8110),
+    entry("multiInst", 6948, 8125),
+    entry("MISC", 7002, 8143),
+    entry("Searching", 6975, 8168),
+    entry("searchEngine", 6963, 8185),
+    entry("shortcutsXmlHMAC", 6937, 8194),
+    entry("MarkAll", 6270, 8202),
+    Entry {
+        needs_child: true,
+        ..entry("SmartHighLight", 6276, 8209)
+    },
+    entry("DarkMode", 7040, 8224),
+    entry("ColorPickerCustomColors", 6051, 8274),
+    entry("ScintillaPrimaryView", 7151, 7484),
+    Entry {
+        root: true,
+        ..entry("FindHistory", 3927, 8306)
+    },
+    Entry {
+        root: true,
+        ..entry("History", 3757, 5532)
+    },
+];
+
+const FOLDER_STYLES: &[(&str, &str)] = &[
+    ("box", "box"),
+    ("circle", "circle"),
+    ("arrow", "arrow"),
+    ("simple", "simple"),
+    ("none", "none"),
+];
+const WRAP_METHODS: &[(&str, &str)] = &[
+    ("default", "default"),
+    ("aligned", "aligned"),
+    ("indent", "indent"),
+];
+const TOOLBAR_SETS: &[(&str, &str)] = &[
+    ("small", "small"),
+    ("large", "large"),
+    ("small2", "small2"),
+    ("large2", "large2"),
+    ("standard", "standard"),
+];
+const AUTO_DETECTION: &[(&str, &str)] = &[
+    ("yesOld", "yesOld"),
+    ("autoOld", "autoOld"),
+    ("Update2EndOld", "Update2EndOld"),
+    ("autoUpdate2EndOld", "autoUpdate2EndOld"),
+    ("yes", "yes"),
+    ("auto", "auto"),
+    ("Update2End", "Update2End"),
+    ("autoUpdate2End", "autoUpdate2End"),
+];
+const TRAY: &[(&str, &str)] = &[
+    ("no", "0"),
+    ("0", "0"),
+    ("yes", "1"),
+    ("1", "1"),
+    ("2", "2"),
+    ("3", "3"),
+];
+const MAINTAIN_INDENT: &[(&str, &str)] = &[
+    ("yes", "1"),
+    ("no", "0"),
+    ("0", "0"),
+    ("1", "1"),
+    ("2", "2"),
+];
+const SPLITTER: &[(&str, &str)] = &[("vertical", "vertical"), ("horizontal", "horizontal")];
+
+/// Every field, entry by entry in [`ENTRIES`] order, each entry's in the writer's order.
+pub const FIELDS: &[Field] = &[
+    // ToolBar (`:6061-6095`, `:7670-7715`)
+    b("ToolBar", "visible", true, "yes"),
+    f("ToolBar", "fluentColor", range(0, 9), "0"),
+    f("ToolBar", "fluentCustomColor", KEEP_INT, "0"),
+    b("ToolBar", "fluentMono", true, "no"),
+    text(
+        "ToolBar",
+        Rule::Choice {
+            map: TOOLBAR_SETS,
+            other: Some("standard"),
+        },
+        "standard",
+    ),
+    text("StatusBar", TEXT_SH, "show"),
+    // TabBar: all thirteen flags or none (`:6118-6166`).
+    grouped(b("TabBar", "dragAndDrop", true, "yes")),
+    grouped(b("TabBar", "drawTopBar", true, "yes")),
+    grouped(b("TabBar", "drawInactiveTab", true, "yes")),
+    grouped(b("TabBar", "reduce", true, "yes")),
+    grouped(b("TabBar", "closeButton", true, "yes")),
+    grouped(b("TabBar", "pinButton", true, "yes")),
+    grouped(b("TabBar", "showOnlyPinnedButton", true, "no")),
+    grouped(b("TabBar", "buttonsOninactiveTabs", true, "no")),
+    grouped(b("TabBar", "doubleClick2Close", true, "no")),
+    grouped(b("TabBar", "vertical", true, "no")),
+    grouped(b("TabBar", "multiLine", true, "no")),
+    grouped(b("TabBar", "hide", true, "no")),
+    grouped(b("TabBar", "quitOnEmpty", true, "no")),
+    f("TabBar", "tabCompactLabelLen", clamp(0, 257), "0"),
+    text(
+        "ScintillaViewsSplitter",
+        Rule::Choice {
+            map: SPLITTER,
+            other: None,
+        },
+        "vertical",
+    ),
+    grouped(f(
+        "UserDefineDlg",
+        "position",
+        Rule::Bool {
+            yes: "docked",
+            no: "undocked",
+            keep: true,
+        },
+        "docked",
+    )),
+    grouped(text("UserDefineDlg", TEXT_SH, "hide")),
+    b("TabSetting", "replaceBySpace", false, "no"),
+    f("TabSetting", "size", Rule::Special, "4"),
+    b("TabSetting", "backspaceUnindent", false, "no"),
+    grouped(f("AppPosition", "x", Rule::Stoi, "0")),
+    grouped(f("AppPosition", "y", Rule::Stoi, "0")),
+    grouped(f("AppPosition", "width", Rule::Stoi, "1024")),
+    grouped(f("AppPosition", "height", Rule::Stoi, "700")),
+    b("AppPosition", "isMaximized", false, "no"),
+    grouped(f("FindWindowPosition", "left", Rule::Stoi, "0")),
+    grouped(f("FindWindowPosition", "top", Rule::Stoi, "0")),
+    grouped(f("FindWindowPosition", "right", Rule::Stoi, "0")),
+    grouped(f("FindWindowPosition", "bottom", Rule::Stoi, "0")),
+    b("FindWindowPosition", "isLessModeOn", false, "no"),
+    b("FinderConfig", "wrappedLines", false, "no"),
+    b("FinderConfig", "purgeBeforeEverySearch", false, "no"),
+    b("FinderConfig", "showOnlyOneEntryPerFoundLine", true, "yes"),
+    b(
+        "FinderConfig",
+        "FiF_ignoreunsavedChangesInOpenedFiles",
+        true,
+        "no",
+    ),
+    // noUpdate: the text and autoUpdateMode are one value, `_doAutoUpdate` (`:6845-6869`).
+    text("noUpdate", Rule::Special, "no"),
+    f("noUpdate", "intervalDays", KEEP_INT, "15"),
+    f("noUpdate", "nextUpdateDate", s(None), "20080426"),
+    f("noUpdate", "autoUpdateMode", Rule::Special, "1"),
+    text(
+        "Auto-detection",
+        Rule::Choice {
+            map: AUTO_DETECTION,
+            other: Some("no"),
+        },
+        "yes",
+    ),
+    text("CheckHistoryFiles", TEXT_YN, "no"),
+    text(
+        "TrayIcon",
+        Rule::Choice {
+            map: TRAY,
+            other: Some("0"),
+        },
+        "0",
+    ),
+    text(
+        "MaintainIndent",
+        Rule::Choice {
+            map: MAINTAIN_INDENT,
+            other: Some("1"),
+        },
+        "1",
+    ),
+    text("TagsMatchHighLight", TEXT_YN_KEEP, "yes"),
+    b("TagsMatchHighLight", "TagAttrHighLight", true, "yes"),
+    b("TagsMatchHighLight", "HighLightNonHtmlZone", false, "no"),
+    text("RememberLastSession", TEXT_YN_KEEP, "yes"),
+    text("KeepSessionAbsentFileEntries", TEXT_YN, "no"),
+    text("DetectEncoding", TEXT_YN_KEEP, "yes"),
+    text("SaveAllConfirm", TEXT_YN_KEEP, "yes"),
+    f("NewDocDefaultSettings", "format", Rule::Special, "0"),
+    f("NewDocDefaultSettings", "encoding", Rule::Special, "4"),
+    f("NewDocDefaultSettings", "lang", int(Some("0")), "0"),
+    f("NewDocDefaultSettings", "udl", s(Some("")), ""),
+    f("NewDocDefaultSettings", "codepage", KEEP_INT, "-1"),
+    // `_openAnsiAsUtf8` starts true (`Parameters.h:500`), but on the UTF-8 system code page the
+    // reader always sets it off (`:6567-6571`), so Notepad++'s first "yes" never takes effect;
+    // Tessera starts from the value every later read gives (CFG-DEV-1).
+    f(
+        "NewDocDefaultSettings",
+        "openAnsiAsUTF8",
+        Rule::Special,
+        "no",
+    ),
+    b(
+        "NewDocDefaultSettings",
+        "addNewDocumentOnStartup",
+        false,
+        "no",
+    ),
+    b("NewDocDefaultSettings", "useContentAsTabName", false, "no"),
+    f("langsExcluded", "gr0", Rule::Special, "0"),
+    f("langsExcluded", "gr1", Rule::Special, "0"),
+    f("langsExcluded", "gr2", Rule::Special, "0"),
+    f("langsExcluded", "gr3", Rule::Special, "0"),
+    f("langsExcluded", "gr4", Rule::Special, "0"),
+    f("langsExcluded", "gr5", Rule::Special, "0"),
+    f("langsExcluded", "gr6", Rule::Special, "0"),
+    f("langsExcluded", "gr7", Rule::Special, "0"),
+    f("langsExcluded", "gr8", Rule::Special, "0"),
+    f("langsExcluded", "gr9", Rule::Special, "0"),
+    f("langsExcluded", "gr10", Rule::Special, "0"),
+    f("langsExcluded", "gr11", Rule::Special, "0"),
+    f("langsExcluded", "gr12", Rule::Special, "0"),
+    b("langsExcluded", "langMenuCompact", true, "yes"),
+    // Print (`:6717-6744`, `writePrintSetting` `:8425-8452`).
+    b("Print", "lineNumber", true, "yes"),
+    b("Print", "formFeedPageBreak", true, "no"),
+    f("Print", "printOption", range(0, 3), "3"),
+    f("Print", "headerLeft", s(Some("")), ""),
+    f("Print", "headerMiddle", s(Some("")), ""),
+    f("Print", "headerRight", s(Some("")), ""),
+    f("Print", "footerLeft", s(Some("")), ""),
+    f("Print", "footerMiddle", s(Some("")), ""),
+    f("Print", "footerRight", s(Some("")), ""),
+    f("Print", "headerFontName", s(Some("")), ""),
+    f("Print", "headerFontStyle", int(Some("0")), "0"),
+    f("Print", "headerFontSize", int(Some("0")), "0"),
+    f("Print", "footerFontName", s(Some("")), ""),
+    f("Print", "footerFontStyle", int(Some("0")), "0"),
+    f("Print", "footerFontSize", int(Some("0")), "0"),
+    f("Print", "margeLeft", int(Some("0")), "0"),
+    f("Print", "margeRight", int(Some("0")), "0"),
+    f("Print", "margeTop", int(Some("0")), "0"),
+    f("Print", "margeBottom", int(Some("0")), "0"),
+    f("Backup", "action", range(0, 2), "0"),
+    b("Backup", "useCustumDir", false, "no"),
+    f("Backup", "dir", s(Some("")), ""),
+    b("Backup", "isSnapshotMode", true, "yes"),
+    f("Backup", "snapshotBackupTiming", Rule::U64, "7000"),
+    text("TaskList", TEXT_YN_KEEP, "yes"),
+    text("MRU", TEXT_YN_KEEP, "yes"),
+    text("URL", Rule::Special, "2"),
+    text("uriCustomizedSchemes", Rule::Text, DEFAULT_URI_SCHEMES),
+    b("globalOverride", "fg", false, "no"),
+    b("globalOverride", "bg", false, "no"),
+    b("globalOverride", "font", false, "no"),
+    b("globalOverride", "fontSize", false, "no"),
+    b("globalOverride", "bold", false, "no"),
+    b("globalOverride", "italic", false, "no"),
+    b("globalOverride", "underline", false, "no"),
+    f("auto-completion", "autoCAction", range(0, 3), "3"),
+    f("auto-completion", "triggerFromNbChar", clamp(1, 9), "1"),
+    b("auto-completion", "autoCIgnoreNumbers", true, "yes"),
+    b("auto-completion", "insertSelectedItemUseENTER", true, "yes"),
+    b("auto-completion", "insertSelectedItemUseTAB", true, "yes"),
+    b("auto-completion", "autoCBrief", false, "no"),
+    b("auto-completion", "funcParams", true, "yes"),
+    b("auto-insert", "parentheses", false, "no"),
+    b("auto-insert", "brackets", false, "no"),
+    b("auto-insert", "curlyBrackets", false, "no"),
+    b("auto-insert", "quotes", false, "no"),
+    b("auto-insert", "doubleQuotes", false, "no"),
+    b("auto-insert", "htmlXmlTag", false, "no"),
+    text("sessionExt", Rule::Text, ""),
+    text("workspaceExt", Rule::Text, ""),
+    text("MenuBar", TEXT_SH, "show"),
+    f("DialogFont", "size", Rule::Word, "8"),
+    f(
+        "DialogFont",
+        "fontName",
+        s(Some("MS Shell Dlg")),
+        "MS Shell Dlg",
+    ),
+    f("Caret", "width", KEEP_INT, "1"),
+    f("Caret", "blinkRate", KEEP_INT, "600"),
+    f("openSaveDir", "value", range(0, 2), "0"),
+    f("openSaveDir", "defaultDirPath", Rule::NonEmpty, ""),
+    f("openSaveDir", "lastUsedDirPath", Rule::NonEmpty, ""),
+    b("titleBar", "short", false, "no"),
+    f(
+        "insertDateTime",
+        "customizedFormat",
+        s(Some("")),
+        "yyyy-MM-dd HH:mm:ss",
+    ),
+    b("insertDateTime", "reverseDefaultOrder", false, "no"),
+    b("wordCharList", "useDefault", true, "yes"),
+    f("wordCharList", "charsAdded", s(Some("")), ""),
+    f(
+        "delimiterSelection",
+        "leftmostDelimiter",
+        Rule::Special,
+        "40",
+    ),
+    f(
+        "delimiterSelection",
+        "rightmostDelimiter",
+        Rule::Special,
+        "41",
+    ),
+    b(
+        "delimiterSelection",
+        "delimiterSelectionOnEntireDocument",
+        false,
+        "no",
+    ),
+    f("largeFileRestriction", "fileSizeMB", range(1, 4096), "200"),
+    b("largeFileRestriction", "isEnabled", true, "yes"),
+    b("largeFileRestriction", "allowAutoCompletion", false, "no"),
+    b("largeFileRestriction", "allowBraceMatch", false, "no"),
+    b("largeFileRestriction", "allowSmartHilite", false, "no"),
+    b("largeFileRestriction", "allowClickableLink", false, "no"),
+    b("largeFileRestriction", "deactivateWordWrap", true, "yes"),
+    b("largeFileRestriction", "suppress2GBWarning", false, "no"),
+    f("multiInst", "setting", range(0, 2), "0"),
+    b("multiInst", "clipboardHistory", false, "no"),
+    b("multiInst", "documentList", false, "no"),
+    b("multiInst", "characterPanel", false, "no"),
+    b("multiInst", "folderAsWorkspace", false, "no"),
+    b("multiInst", "projectPanels", false, "no"),
+    b("multiInst", "documentMap", false, "no"),
+    b("multiInst", "fuctionList", false, "no"),
+    b("multiInst", "pluginPanels", false, "no"),
+    b("MISC", "fileSwitcherWithoutExtColumn", false, "no"),
+    f("MISC", "fileSwitcherExtWidth", KEEP_INT, "50"),
+    b("MISC", "fileSwitcherWithoutPathColumn", false, "yes"),
+    f("MISC", "fileSwitcherPathWidth", KEEP_INT, "50"),
+    b("MISC", "fileSwitcherNoGroups", false, "no"),
+    b("MISC", "backSlashIsEscapeCharacterForSql", true, "yes"),
+    f("MISC", "writeTechnologyEngine", range(0, 5), "1"),
+    b("MISC", "isFolderDroppedOpenFiles", false, "no"),
+    b("MISC", "docPeekOnTab", false, "no"),
+    b("MISC", "docPeekOnMap", false, "no"),
+    b("MISC", "sortFunctionList", false, "no"),
+    b("MISC", "saveDlgExtFilterToAllTypes", false, "no"),
+    b("MISC", "muteSounds", false, "no"),
+    b("MISC", "enableFoldCmdToggable", false, "no"),
+    b("MISC", "hideMenuRightShortcuts", false, "no"),
+    b("MISC", "isFawSymlinkAllowed", true, "no"),
+    b("Searching", "monospacedFontFindDlg", false, "no"),
+    b("Searching", "fillFindFieldWithSelected", true, "yes"),
+    b("Searching", "fillFindFieldSelectCaret", true, "yes"),
+    b("Searching", "findDlgAlwaysVisible", false, "no"),
+    b("Searching", "confirmReplaceInAllOpenDocs", true, "yes"),
+    b("Searching", "replaceStopsWithoutFindingNext", false, "no"),
+    f(
+        "Searching",
+        "inSelectionAutocheckThreshold",
+        range(0, 1024),
+        "1024",
+    ),
+    f(
+        "Searching",
+        "fillFindWhatThreshold",
+        range(1, 16383),
+        "1024",
+    ),
+    b("Searching", "fillDirFieldFromActiveDoc", false, "no"),
+    b("Searching", "incrementalSearchBarAtTop", false, "no"),
+    f("searchEngine", "searchEngineChoice", range(0, 5), "2"),
+    f("searchEngine", "searchEngineCustom", Rule::NonEmpty, ""),
+    f("shortcutsXmlHMAC", "value", Rule::NonEmpty, ""),
+    b("MarkAll", "matchCase", false, "no"),
+    b("MarkAll", "wholeWordOnly", true, "yes"),
+    text("SmartHighLight", TEXT_YN_KEEP, "yes"),
+    b("SmartHighLight", "matchCase", false, "no"),
+    b("SmartHighLight", "wholeWordOnly", true, "yes"),
+    b("SmartHighLight", "useFindSettings", false, "no"),
+    b("SmartHighLight", "onAnotherView", false, "no"),
+    b("DarkMode", "enable", false, "no"),
+    f("DarkMode", "colorTone", Rule::Special, "0"),
+    f(
+        "DarkMode",
+        "customColorTop",
+        int(Some("2105376")),
+        "2105376",
+    ),
+    f(
+        "DarkMode",
+        "customColorMenuHotTrack",
+        int(Some("4539717")),
+        "4539717",
+    ),
+    f(
+        "DarkMode",
+        "customColorActive",
+        int(Some("3684408")),
+        "3684408",
+    ),
+    f(
+        "DarkMode",
+        "customColorMain",
+        int(Some("2105376")),
+        "2105376",
+    ),
+    f("DarkMode", "customColorError", int(Some("176")), "176"),
+    f(
+        "DarkMode",
+        "customColorText",
+        int(Some("14737632")),
+        "14737632",
+    ),
+    f(
+        "DarkMode",
+        "customColorDarkText",
+        int(Some("12632256")),
+        "12632256",
+    ),
+    f(
+        "DarkMode",
+        "customColorDisabledText",
+        int(Some("8421504")),
+        "8421504",
+    ),
+    f(
+        "DarkMode",
+        "customColorLinkText",
+        int(Some("65535")),
+        "65535",
+    ),
+    f(
+        "DarkMode",
+        "customColorEdge",
+        int(Some("6579300")),
+        "6579300",
+    ),
+    f(
+        "DarkMode",
+        "customColorHotEdge",
+        int(Some("10197915")),
+        "10197915",
+    ),
+    f(
+        "DarkMode",
+        "customColorDisabledEdge",
+        int(Some("4737096")),
+        "4737096",
+    ),
+    b("DarkMode", "enableWindowsMode", false, "no"),
+    f(
+        "DarkMode",
+        "darkThemeName",
+        Rule::Special,
+        "DarkModeDefault.xml",
+    ),
+    f("DarkMode", "darkToolBarIconSet", range(0, 4), "0"),
+    f("DarkMode", "darkTbFluentColor", range(0, 9), "0"),
+    f("DarkMode", "darkTbFluentCustomColor", KEEP_INT, "0"),
+    b("DarkMode", "darkTbFluentMono", false, "no"),
+    f("DarkMode", "darkTabIconSet", range(0, 2), "2"),
+    b("DarkMode", "darkTabUseTheme", false, "no"),
+    f("DarkMode", "lightThemeName", s(Some("")), ""),
+    f("DarkMode", "lightToolBarIconSet", range(0, 4), "4"),
+    f("DarkMode", "lightTbFluentColor", range(0, 9), "0"),
+    f("DarkMode", "lightTbFluentCustomColor", KEEP_INT, "0"),
+    b("DarkMode", "lightTbFluentMono", false, "no"),
+    f("DarkMode", "lightTabIconSet", range(0, 2), "0"),
+    b("DarkMode", "lightTabUseTheme", true, "yes"),
+    f("ColorPickerCustomColors", "color0", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color1", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color2", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color3", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color4", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color5", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color6", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color7", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color8", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color9", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color10", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color11", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color12", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color13", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color14", KEEP_INT, "16777215"),
+    f("ColorPickerCustomColors", "color15", KEEP_INT, "16777215"),
+    // ScintillaPrimaryView (`feedScintillaParam` `:7151-7355`, `writeScintillaParams` `:7484-7622`).
+    sh("ScintillaPrimaryView", "lineNumberMargin", "show"),
+    b(
+        "ScintillaPrimaryView",
+        "lineNumberDynamicWidth",
+        true,
+        "yes",
+    ),
+    sh("ScintillaPrimaryView", "bookMarkMargin", "show"),
+    sh("ScintillaPrimaryView", "indentGuideLine", "show"),
+    f(
+        "ScintillaPrimaryView",
+        "folderMarkStyle",
+        Rule::Choice {
+            map: FOLDER_STYLES,
+            other: Some("box"),
+        },
+        "box",
+    ),
+    f(
+        "ScintillaPrimaryView",
+        "isChangeHistoryEnabled",
+        Rule::Special,
+        "1",
+    ),
+    f(
+        "ScintillaPrimaryView",
+        "lineWrapMethod",
+        Rule::Choice {
+            map: WRAP_METHODS,
+            other: Some("aligned"),
+        },
+        "aligned",
+    ),
+    f(
+        "ScintillaPrimaryView",
+        "currentLineIndicator",
+        Rule::Special,
+        "1",
+    ),
+    f(
+        "ScintillaPrimaryView",
+        "currentLineFrameWidth",
+        clamp(1, 6),
+        "1",
+    ),
+    b("ScintillaPrimaryView", "virtualSpace", false, "no"),
+    b("ScintillaPrimaryView", "scrollBeyondLastLine", true, "yes"),
+    b(
+        "ScintillaPrimaryView",
+        "rightClickKeepsSelection",
+        false,
+        "no",
+    ),
+    b(
+        "ScintillaPrimaryView",
+        "selectedTextForegroundSingleColor",
+        false,
+        "no",
+    ),
+    b(
+        "ScintillaPrimaryView",
+        "disableAdvancedScrolling",
+        false,
+        "no",
+    ),
+    sh("ScintillaPrimaryView", "wrapSymbolShow", "hide"),
+    b("ScintillaPrimaryView", "Wrap", false, "no"),
+    b("ScintillaPrimaryView", "borderEdge", true, "yes"),
+    b("ScintillaPrimaryView", "isEdgeBgMode", false, "no"),
+    f(
+        "ScintillaPrimaryView",
+        "edgeMultiColumnPos",
+        Rule::Special,
+        "",
+    ),
+    f("ScintillaPrimaryView", "zoom", Rule::I64, "0"),
+    f("ScintillaPrimaryView", "zoom2", Rule::I64, "0"),
+    b("ScintillaPrimaryView", "zoomSync", true, "no"),
+    sh("ScintillaPrimaryView", "whiteSpaceShow", "hide"),
+    sh("ScintillaPrimaryView", "eolShow", "hide"),
+    f("ScintillaPrimaryView", "eolMode", range(0, 3), "1"),
+    sh("ScintillaPrimaryView", "npcShow", "hide"),
+    f("ScintillaPrimaryView", "npcMode", range(0, 2), "1"),
+    b("ScintillaPrimaryView", "npcCustomColor", false, "no"),
+    b("ScintillaPrimaryView", "npcIncludeCcUniEOL", false, "no"),
+    b("ScintillaPrimaryView", "npcNoInputC0", true, "yes"),
+    b("ScintillaPrimaryView", "ccShow", true, "yes"),
+    f("ScintillaPrimaryView", "borderWidth", clamp(0, 30), "2"),
+    b("ScintillaPrimaryView", "smoothFont", false, "no"),
+    f("ScintillaPrimaryView", "paddingLeft", clamp(0, 30), "0"),
+    f("ScintillaPrimaryView", "paddingRight", clamp(0, 30), "0"),
+    f(
+        "ScintillaPrimaryView",
+        "distractionFreeDivPart",
+        clamp(3, 9),
+        "4",
+    ),
+    b(
+        "ScintillaPrimaryView",
+        "lineCopyCutWithoutSelection",
+        true,
+        "yes",
+    ),
+    b(
+        "ScintillaPrimaryView",
+        "disableSelectedTextDragDrop",
+        true,
+        "no",
+    ),
+    b("ScintillaPrimaryView", "multiSelection", true, "yes"),
+    f(
+        "ScintillaPrimaryView",
+        "columnSel2MultiEdit",
+        Rule::Special,
+        "yes",
+    ),
+    // FindHistory (`:3927-4040`, `:8306-8382`).
+    f("FindHistory", "nbMaxFindHistoryPath", Rule::Special, "10"),
+    f("FindHistory", "nbMaxFindHistoryFilter", Rule::Special, "10"),
+    f("FindHistory", "nbMaxFindHistoryFind", Rule::Special, "10"),
+    f(
+        "FindHistory",
+        "nbMaxFindHistoryReplace",
+        Rule::Special,
+        "10",
+    ),
+    b("FindHistory", "matchWord", false, "no"),
+    b("FindHistory", "matchCase", false, "no"),
+    b("FindHistory", "wrap", true, "yes"),
+    b("FindHistory", "directionDown", true, "yes"),
+    b("FindHistory", "fifRecuisive", true, "yes"),
+    b("FindHistory", "fifInHiddenFolder", false, "no"),
+    b("FindHistory", "fifProjectPanel1", false, "no"),
+    b("FindHistory", "fifProjectPanel2", false, "no"),
+    b("FindHistory", "fifProjectPanel3", false, "no"),
+    b("FindHistory", "fifFilterFollowsDoc", false, "no"),
+    f("FindHistory", "searchMode", range(0, 2), "0"),
+    f("FindHistory", "transparencyMode", range(0, 2), "1"),
+    f("FindHistory", "transparency", range(1, 200), "150"),
+    b("FindHistory", "dotMatchesNewline", false, "no"),
+    b("FindHistory", "isSearch2ButtonsMode", false, "no"),
+    b("FindHistory", "regexBackward4PowerUser", false, "no"),
+    b("FindHistory", "bookmarkLine", false, "no"),
+    b("FindHistory", "purge", false, "no"),
+    b("FindHistory", "incrementalMatchCase", true, "no"),
+    b("FindHistory", "incrementalHighlightAll", true, "no"),
+    b("FindHistory", "incrementalCount", true, "yes"),
+    // History (`:3757-3777`, `:5532-5550`).
+    f(
+        "History",
+        "nbMaxFile",
+        clamp(0, MAX_RECENT_FILES as i64),
+        "10",
+    ),
+    b("History", "inSubMenu", false, "no"),
+    f("History", "customLength", Rule::Special, "-1"),
+];
+
+/// Attributes the reader takes from older files and the writer never writes; consumed, so they
+/// cannot override a later change (`Parameters.cpp:6980-6987`, `:7252-7262`), and the later
+/// layout's `FindHistory incrementalSearchBarAtTop` (00-overview, writer rule).
+const CONSUMED: &[(&str, &str)] = &[
+    ("Searching", "stopFillingFindField"),
+    ("ScintillaPrimaryView", "currentLineHilitingShow"),
+    ("FindHistory", "incrementalSearchBarAtTop"),
+];
+
+/// A field's index in [`FIELDS`].
+pub fn field_index(entry: &str, attr: Option<&str>) -> Option<usize> {
+    FIELDS
+        .iter()
+        .position(|f| f.entry == entry && f.attr == attr)
+}
+
+/// What a known element carries that the model does not: kept and written after the model's.
+#[derive(Clone, Debug, Default)]
+struct Extra {
+    attributes: Vec<(String, String)>,
+    /// Nodes of the source tree.
+    children: Vec<usize>,
+}
+
+/// A child of `<NotepadPlus>`, in the file's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Top {
+    GuiConfigs,
+    FindHistory,
+    History,
+    ProjectPanels,
+    /// A node of the source tree, kept as written.
+    Other(usize),
+}
+
+/// The four lists of `<FindHistory>`, most recent first, as read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FindLists {
+    pub paths: Vec<String>,
+    pub filters: Vec<String>,
+    pub finds: Vec<String>,
+    pub replaces: Vec<String>,
+}
+
+/// `config.xml`: the model, and what of the file it came from the model does not hold.
+#[derive(Clone, Debug)]
+pub struct Config {
+    values: Vec<String>,
+    pub find_lists: FindLists,
+    /// `<History><File filename>`, most recent first.
+    pub recent_files: Vec<String>,
+    /// `<ProjectPanels>`: the three panels' workspace files, `""` when none.
+    pub workspace_files: [String; 3],
+    /// `auto-insert`'s `<UserDefinePair open close>`, as characters 0–127.
+    pub matched_pairs: Vec<(u8, u8)>,
+    source: Tree,
+    layout: Vec<Top>,
+    extra: BTreeMap<&'static str, Extra>,
+    /// The children of `<GUIConfigs>` the model does not hold, in order.
+    unknown_entries: Vec<usize>,
+    root_attributes: Vec<(String, String)>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            values: FIELDS.iter().map(|f| f.default.to_owned()).collect(),
+            find_lists: FindLists::default(),
+            recent_files: Vec::new(),
+            workspace_files: Default::default(),
+            matched_pairs: Vec::new(),
+            source: Tree::with_declaration(),
+            layout: Vec::new(),
+            extra: BTreeMap::new(),
+            unknown_entries: Vec::new(),
+            root_attributes: Vec::new(),
+        }
+    }
+}
+
+impl PartialEq for Config {
+    /// Equal models write the same file.
+    fn eq(&self, other: &Self) -> bool {
+        self.to_bytes() == other.to_bytes()
+    }
+}
+
+impl Config {
+    /// Reads `config.xml` as `getUserParametersFromXmlTree` does. A file Notepad++ could not load
+    /// is an error (its `load()` then keeps the defaults, `Parameters.cpp:1508-1513`); so is one
+    /// with no `<NotepadPlus>`, whose fields Notepad++ would not read either.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        let source = Tree::parse(bytes)?;
+        let root = source
+            .root_element("NotepadPlus")
+            .ok_or(FormatError::WrongRoot)?;
+        let mut config = Config {
+            root_attributes: source.attributes(root).to_vec(),
+            ..Config::default()
+        };
+        let mut seen = [false; 4];
+        for &child in source.children(root) {
+            let name = source.element_name(child);
+            let top = match name {
+                Some("GUIConfigs") if !seen[0] => Top::GuiConfigs,
+                Some("FindHistory") if !seen[1] => Top::FindHistory,
+                Some("History") if !seen[2] => Top::History,
+                Some("ProjectPanels") if !seen[3] => Top::ProjectPanels,
+                _ => Top::Other(child),
+            };
+            match top {
+                Top::GuiConfigs => {
+                    seen[0] = true;
+                    config.read_gui_configs(&source, child);
+                }
+                Top::FindHistory => {
+                    seen[1] = true;
+                    config.read_find_history(&source, child);
+                }
+                Top::History => {
+                    seen[2] = true;
+                    config.read_history(&source, child);
+                }
+                Top::ProjectPanels => {
+                    seen[3] = true;
+                    config.read_project_panels(&source, child);
+                }
+                Top::Other(_) => {}
+            }
+            config.layout.push(top);
+        }
+        config.source = source;
+        config.derive();
+        Ok(config)
+    }
+
+    /// The field's value, as the writer writes it.
+    pub fn value(&self, entry: &str, attr: Option<&str>) -> Option<&str> {
+        field_index(entry, attr).map(|i| self.values[i].as_str())
+    }
+
+    /// Sets a field from `raw` as the reader would read it from the file; a value the reader would
+    /// not take leaves the field as it was. Returns whether the field exists.
+    pub fn set(&mut self, entry: &str, attr: Option<&str>, raw: &str) -> bool {
+        let Some(index) = field_index(entry, attr) else {
+            return false;
+        };
+        if let Some(value) = self.read_field(index, Some(raw), None) {
+            self.values[index] = value;
+        }
+        self.derive();
+        true
+    }
+
+    fn read_gui_configs(&mut self, tree: &Tree, element: usize) {
+        self.extra.entry("GUIConfigs").or_default().attributes = tree.attributes(element).to_vec();
+        for &child in tree.children(element) {
+            let known = (tree.element_name(child) == Some("GUIConfig"))
+                .then(|| tree.attribute(child, "name"))
+                .flatten()
+                .map(|name| {
+                    if name == "MaitainIndent" {
+                        "MaintainIndent"
+                    } else {
+                        name
+                    }
+                })
+                .and_then(|name| ENTRIES.iter().find(|e| !e.root && e.name == name));
+            match known {
+                Some(entry) => self.read_entry(entry, tree, child),
+                None => self.unknown_entries.push(child),
+            }
+        }
+    }
+
+    fn read_entry(&mut self, entry: &Entry, tree: &Tree, element: usize) {
+        let has_text_field = FIELDS
+            .iter()
+            .any(|f| f.entry == entry.name && f.attr.is_none());
+        let children = tree.children(element);
+        // The text is the first child's value; an element there is kept, not read as text.
+        let text_child = children.first().copied().filter(|&c| !tree.is_element(c));
+        let extra = self.extra.entry(entry.name).or_default();
+        for (name, value) in tree.attributes(element) {
+            let known = (!entry.root && name == "name")
+                || FIELDS
+                    .iter()
+                    .any(|f| f.entry == entry.name && f.attr == Some(name.as_str()))
+                || CONSUMED.contains(&(entry.name, name.as_str()));
+            if !known {
+                match extra.attributes.iter_mut().find(|(n, _)| n == name) {
+                    Some(slot) => slot.1.clone_from(value),
+                    None => extra.attributes.push((name.clone(), value.clone())),
+                }
+            }
+        }
+        for &child in children {
+            let owned = (has_text_field && Some(child) == text_child)
+                || (entry.name == "auto-insert"
+                    && tree.element_name(child) == Some("UserDefinePair"))
+                || (entry.name == "FindHistory"
+                    && matches!(
+                        tree.element_name(child),
+                        Some("Path" | "Filter" | "Find" | "Replace")
+                    ))
+                || (entry.name == "History" && tree.element_name(child) == Some("File"));
+            if !owned {
+                extra.children.push(child);
+            }
+        }
+        if entry.needs_child && children.is_empty() {
+            return;
+        }
+        if entry.name == "Searching" {
+            // `stopFillingFindField`, an option of earlier versions (`:6980-6987`).
+            if let Some(old) = tree.attribute(element, "stopFillingFindField") {
+                let fill = if old == "no" { "yes" } else { "no" };
+                for attr in ["fillFindFieldWithSelected", "fillFindFieldSelectCaret"] {
+                    if let Some(i) = field_index("Searching", Some(attr)) {
+                        fill.clone_into(&mut self.values[i]);
+                    }
+                }
+            }
+        }
+        // `firstChild` of any type: an element there reads as "".
+        let text = tree.first_child_value(element);
+        let mut group: Vec<(usize, Option<String>)> = Vec::new();
+        for index in (0..FIELDS.len()).filter(|&i| FIELDS[i].entry == entry.name) {
+            let field = &FIELDS[index];
+            let raw = match field.attr {
+                Some(attr) => tree.attribute(element, attr),
+                None => text,
+            };
+            let value = self.read_field(index, raw, Some((tree, element)));
+            if field.group {
+                group.push((index, value));
+            } else if let Some(value) = value {
+                self.values[index] = value;
+            }
+        }
+        if group.iter().all(|(_, v)| v.is_some()) {
+            for (index, value) in group {
+                if let Some(value) = value {
+                    self.values[index] = value;
+                }
+            }
+        }
+        if entry.name == "auto-insert" {
+            for pair in tree.children_named(element, "UserDefinePair") {
+                let char_of = |name| {
+                    let v = tree.attribute(pair, name).map_or(-1, pugi_int);
+                    u8::try_from(v).ok().filter(|v| *v <= 127)
+                };
+                if let (Some(open), Some(close)) = (char_of("open"), char_of("close")) {
+                    self.matched_pairs.push((open, close));
+                }
+            }
+        }
+    }
+
+    /// One field's new value, or `None` to keep the model's.
+    fn read_field(
+        &mut self,
+        index: usize,
+        raw: Option<&str>,
+        element: Option<(&Tree, usize)>,
+    ) -> Option<String> {
+        let field = &FIELDS[index];
+        let current = self.values[index].as_str();
+        let current_int = || current.parse::<i64>().unwrap_or(0);
+        match field.rule {
+            Rule::Bool { yes, no, keep } => match raw {
+                Some(v) if v == yes => Some(yes.to_owned()),
+                Some(v) if v == no => Some(no.to_owned()),
+                _ if keep => None,
+                _ => Some(no.to_owned()),
+            },
+            Rule::Int { absent } => match raw {
+                Some(v) => Some(pugi_int(v).to_string()),
+                None => absent.map(str::to_owned),
+            },
+            Rule::Word => raw.map(|v| (pugi_uint(v) as u16).to_string()),
+            Rule::I64 => raw.map(|v| pugi_llong(v).to_string()),
+            Rule::U64 => raw.map(|v| pugi_ullong(v).to_string()),
+            Rule::Range { min, max } => {
+                let v = raw.map_or(current_int(), |v| i64::from(pugi_int(v)));
+                (min..=max).contains(&v).then(|| v.to_string())
+            }
+            Rule::Clamp { min, max } => {
+                let v = raw.map_or(current_int(), |v| i64::from(pugi_int(v)));
+                Some(
+                    if v == current_int() {
+                        v
+                    } else {
+                        v.clamp(min, max)
+                    }
+                    .to_string(),
+                )
+            }
+            Rule::Str { absent } => raw.or(absent).map(str::to_owned),
+            Rule::NonEmpty => raw.filter(|v| !v.is_empty()).map(str::to_owned),
+            Rule::Text => raw.map(str::to_owned),
+            Rule::Choice { map, other } => {
+                let raw = raw?;
+                map.iter()
+                    .find(|(from, _)| *from == raw)
+                    .map(|(_, to)| *to)
+                    .or(other)
+                    .map(str::to_owned)
+            }
+            Rule::Stoi => raw.and_then(stoi).map(|v| v.to_string()),
+            Rule::Special => self.special(index, raw, element),
+        }
+    }
+
+    /// The rows whose rule is [`Rule::Special`].
+    fn special(
+        &mut self,
+        index: usize,
+        raw: Option<&str>,
+        element: Option<(&Tree, usize)>,
+    ) -> Option<String> {
+        let field = &FIELDS[index];
+        let int_or = |absent: i32| raw.map_or(absent, pugi_int);
+        match (field.entry, field.attr) {
+            // `:6429-6431`: 0 and -1 become 4.
+            ("TabSetting", Some("size")) => {
+                let v = raw.map(pugi_int)?;
+                Some(if v == 0 || v == -1 { 4 } else { v }.to_string())
+            }
+            // `:6311-6336`: `std::stoi`; not a number gives 2, a number outside 0–4 keeps.
+            ("URL", None) => match stoi(raw?) {
+                Some(v) if (0..=4).contains(&v) => Some(v.to_string()),
+                Some(_) => None,
+                None => Some("2".to_owned()),
+            },
+            // `:6851-6856`: the text sets `_doAutoUpdate`; the writer derives it back (`:7806`).
+            ("noUpdate", None) => {
+                let mode = if raw? == "yes" { "0" } else { "1" };
+                if let Some(i) = field_index("noUpdate", Some("autoUpdateMode")) {
+                    mode.clone_into(&mut self.values[i]);
+                }
+                None
+            }
+            ("noUpdate", Some("autoUpdateMode")) => {
+                let v = int_or(-1);
+                (v != -1).then(|| v.clamp(0, 2).to_string())
+            }
+            // `:6519-6537`: 0, 1 and 2 are kept; anything else is `osdefault` (0).
+            ("NewDocDefaultSettings", Some("format")) => {
+                let v = int_or(0);
+                Some(if (0..=2).contains(&v) { v } else { 0 }.to_string())
+            }
+            // `:6540-6547`: ANSI becomes UTF-8 with BOM (1) on the UTF-8 system code page,
+            // which Tessera runs (ADR 0006).
+            ("NewDocDefaultSettings", Some("encoding")) => {
+                let v = int_or(4);
+                Some(if v == 0 { 1 } else { v }.to_string())
+            }
+            // `:6567-6571`: always off on the UTF-8 system code page.
+            ("NewDocDefaultSettings", Some("openAnsiAsUTF8")) => Some("no".to_owned()),
+            // `:6585-6714`: values above 255 and -1 give 0; the low eight bits name languages,
+            // added to those already excluded; the writer drops `L_EXTERNAL` and after
+            // (`:8473-8476`).
+            ("langsExcluded", Some(attr)) => {
+                let group: usize = attr.trim_start_matches("gr").parse().ok()?;
+                let v = int_or(-1);
+                let bits = if v != -1 && v <= 255 { v as u8 } else { 0 };
+                let mut mask = 0u8;
+                for bit in 0..8 {
+                    if group * 8 + bit < LangType::ALL.len() {
+                        mask |= 1 << bit;
+                    }
+                }
+                let current: u8 = self.values[index].parse().unwrap_or(0);
+                Some(((current | bits) & mask).to_string())
+            }
+            // `:6909-6914`: 1–255. Notepad++ stores it in a signed `char` and writes that
+            // `char`'s number (`:8101-8102`), so 128–255 come out negative and its next read
+            // drops them; Tessera writes the number read, which Notepad++ reads as the same
+            // character (CFG-DEV-2).
+            ("delimiterSelection", Some(_)) => {
+                let v = int_or(-1);
+                (1..=255).contains(&v).then(|| v.to_string())
+            }
+            // `:7043-7049`: 0–6 and 32 are tones; anything else, or no value, is 0.
+            ("DarkMode", Some("colorTone")) => {
+                let v = int_or(0);
+                Some(
+                    if v == 32 || (0..=6).contains(&v) {
+                        v
+                    } else {
+                        0
+                    }
+                    .to_string(),
+                )
+            }
+            // `:7068-7070`.
+            ("DarkMode", Some("darkThemeName")) => Some(
+                match raw.unwrap_or("DarkModeDefault.xml") {
+                    "" => "DarkModeDefault.xml",
+                    v => v,
+                }
+                .to_owned(),
+            ),
+            // `:7163-7170`: `yes`, from earlier versions, is 1 (margin).
+            ("ScintillaPrimaryView", Some("isChangeHistoryEnabled")) => {
+                if raw == Some("yes") {
+                    return Some("1".to_owned());
+                }
+                let v = raw.map_or(self.values[index].parse().unwrap_or(1), pugi_int);
+                (0..=3).contains(&v).then(|| v.to_string())
+            }
+            // `:7252-7262`: `currentLineHilitingShow`, from earlier versions, wins.
+            ("ScintillaPrimaryView", Some("currentLineIndicator")) => {
+                if let Some(old) =
+                    element.and_then(|(t, e)| t.attribute(e, "currentLineHilitingShow"))
+                {
+                    return Some(if old == "show" { "1" } else { "0" }.to_owned());
+                }
+                let v = raw.map_or(self.values[index].parse().unwrap_or(1), pugi_int);
+                (0..=2).contains(&v).then(|| v.to_string())
+            }
+            // `str2numberVector` (`Common.cpp:851-880`): only spaces and digits, else none;
+            // numbers of one to four digits; written each followed by a space (`:7590-7594`).
+            ("ScintillaPrimaryView", Some("edgeMultiColumnPos")) => {
+                let raw = raw?;
+                if !raw.bytes().all(|c| c == b' ' || c.is_ascii_digit()) {
+                    return Some(String::new());
+                }
+                Some(
+                    raw.split(' ')
+                        .filter(|n| !n.is_empty() && n.len() < 5)
+                        .filter_map(|n| n.parse::<u32>().ok())
+                        .map(|n| format!("{n} "))
+                        .collect(),
+                )
+            }
+            ("ScintillaPrimaryView", Some("columnSel2MultiEdit")) => match raw {
+                Some("yes") => Some("yes".to_owned()),
+                Some("no") => Some("no".to_owned()),
+                _ => None,
+            },
+            // `:3931-3933` and the three like it: above the bound is the bound.
+            ("FindHistory", Some(attr)) => {
+                let max = match attr {
+                    "nbMaxFindHistoryPath" => MAX_FIND_PATHS,
+                    "nbMaxFindHistoryFilter" => MAX_FIND_FILTERS,
+                    "nbMaxFindHistoryFind" => MAX_FIND_FINDS,
+                    _ => MAX_FIND_REPLACES,
+                } as i32;
+                let v = raw.map(pugi_int)?;
+                Some(v.min(max).to_string())
+            }
+            // `:3765-3766`.
+            ("History", Some("customLength")) => {
+                Some(i64::from(int_or(-1)).min(MAX_CUSTOM_LENGTH).to_string())
+            }
+            _ => None,
+        }
+    }
+
+    fn read_find_history(&mut self, tree: &Tree, element: usize) {
+        let Some(entry) = ENTRIES.iter().find(|e| e.name == "FindHistory") else {
+            return;
+        };
+        self.read_entry(entry, tree, element);
+        // The later layout's `incrementalSearchBarAtTop` (00-overview, writer rule).
+        if let Some(v @ ("yes" | "no")) = tree.attribute(element, "incrementalSearchBarAtTop") {
+            self.set("Searching", Some("incrementalSearchBarAtTop"), v);
+        }
+        let lists: [(&str, &str, usize); 4] = [
+            ("nbMaxFindHistoryPath", "Path", MAX_FIND_PATHS),
+            ("nbMaxFindHistoryFilter", "Filter", MAX_FIND_FILTERS),
+            ("nbMaxFindHistoryFind", "Find", MAX_FIND_FINDS),
+            ("nbMaxFindHistoryReplace", "Replace", MAX_FIND_REPLACES),
+        ];
+        for (attr, name, max) in lists {
+            let bound: i64 = self
+                .value("FindHistory", Some(attr))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            if bound <= 0 {
+                continue;
+            }
+            let read: Vec<String> = tree
+                .children_named(element, name)
+                .filter_map(|c| tree.attribute(c, "name").map(str::to_owned))
+                .take(max)
+                .collect();
+            let list = match name {
+                "Path" => &mut self.find_lists.paths,
+                "Filter" => &mut self.find_lists.filters,
+                "Find" => &mut self.find_lists.finds,
+                _ => &mut self.find_lists.replaces,
+            };
+            *list = read;
+        }
+    }
+
+    fn read_history(&mut self, tree: &Tree, element: usize) {
+        let Some(entry) = ENTRIES.iter().find(|e| e.name == "History") else {
+            return;
+        };
+        self.read_entry(entry, tree, element);
+        // `:3769-3776`: up to 30 non-empty names.
+        self.recent_files = tree
+            .children_named(element, "File")
+            .filter_map(|c| tree.attribute(c, "filename").filter(|v| !v.is_empty()))
+            .take(MAX_RECENT_FILES)
+            .map(str::to_owned)
+            .collect();
+    }
+
+    fn read_project_panels(&mut self, tree: &Tree, element: usize) {
+        let extra = self.extra.entry("ProjectPanels").or_default();
+        extra.attributes = tree.attributes(element).to_vec();
+        for &child in tree.children(element) {
+            if tree.element_name(child) != Some("ProjectPanel") {
+                extra.children.push(child);
+                continue;
+            }
+            // `:3840-3849`: `id` 0–2 (0 when absent), a non-empty `workSpaceFile`.
+            let id = tree.attribute(child, "id").map_or(0, pugi_int);
+            if let (Ok(id @ 0..=2), Some(file)) = (
+                usize::try_from(id),
+                tree.attribute(child, "workSpaceFile")
+                    .filter(|f| !f.is_empty()),
+            ) {
+                self.workspace_files[id] = file.to_owned();
+            }
+        }
+    }
+
+    /// The file, as v8.9.9 lays it out (CFG-WRITE-1) with what it does not know kept
+    /// (CFG-WRITE-2), in the bytes `Tree::to_bytes` writes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Tree::with_declaration();
+        let mut wrote_root = false;
+        let source_root = self.source.root_element("NotepadPlus");
+        for &node in self.source.top() {
+            if self.source.is_declaration(node) {
+                continue;
+            }
+            if Some(node) == source_root {
+                self.write_root(&mut out);
+                wrote_root = true;
+            } else {
+                out.append_top_copy(&self.source, node);
+            }
+        }
+        if !wrote_root {
+            self.write_root(&mut out);
+        }
+        out.to_bytes()
+    }
+
+    fn write_root(&self, out: &mut Tree) {
+        let root = out.append_element(None, "NotepadPlus");
+        for (name, value) in &self.root_attributes {
+            out.set_attribute(root, name, value);
+        }
+        let mut written = Vec::new();
+        for &top in &self.layout {
+            self.write_top(out, root, top);
+            written.push(top);
+        }
+        for top in [
+            Top::FindHistory,
+            Top::History,
+            Top::ProjectPanels,
+            Top::GuiConfigs,
+        ] {
+            if !written.contains(&top) {
+                self.write_top(out, root, top);
+            }
+        }
+    }
+
+    fn write_top(&self, out: &mut Tree, root: usize, top: Top) {
+        match top {
+            Top::Other(node) => {
+                out.append_copy(root, &self.source, node);
+            }
+            Top::FindHistory => {
+                let element = self.write_entry(out, root, "FindHistory");
+                let lists = [
+                    ("Path", &self.find_lists.paths),
+                    ("Filter", &self.find_lists.filters),
+                    ("Find", &self.find_lists.finds),
+                    ("Replace", &self.find_lists.replaces),
+                ];
+                for (name, list) in lists {
+                    for item in list {
+                        let child = out.append_element(Some(element), name);
+                        out.set_attribute(child, "name", item);
+                    }
+                }
+                self.write_extra_children(out, element, "FindHistory");
+            }
+            Top::History => {
+                let element = self.write_entry(out, root, "History");
+                for file in &self.recent_files {
+                    let child = out.append_element(Some(element), "File");
+                    out.set_attribute(child, "filename", file);
+                }
+                self.write_extra_children(out, element, "History");
+            }
+            Top::ProjectPanels => {
+                let element = out.append_element(Some(root), "ProjectPanels");
+                self.write_extra_attributes(out, element, "ProjectPanels");
+                for (id, file) in self.workspace_files.iter().enumerate() {
+                    let child = out.append_element(Some(element), "ProjectPanel");
+                    out.set_attribute(child, "id", &id.to_string());
+                    out.set_attribute(child, "workSpaceFile", file);
+                }
+                self.write_extra_children(out, element, "ProjectPanels");
+            }
+            Top::GuiConfigs => {
+                let element = out.append_element(Some(root), "GUIConfigs");
+                self.write_extra_attributes(out, element, "GUIConfigs");
+                for entry in ENTRIES.iter().filter(|e| !e.root) {
+                    // `:8191-8196`: only a stored HMAC is written.
+                    if entry.name == "shortcutsXmlHMAC"
+                        && self.value("shortcutsXmlHMAC", Some("value")) == Some("")
+                    {
+                        continue;
+                    }
+                    let gui = self.write_entry(out, element, entry.name);
+                    if entry.name == "auto-insert" {
+                        for &(open, close) in &self.matched_pairs {
+                            let pair = out.append_element(Some(gui), "UserDefinePair");
+                            out.set_attribute(pair, "open", &open.to_string());
+                            out.set_attribute(pair, "close", &close.to_string());
+                        }
+                    }
+                    self.write_extra_children(out, gui, entry.name);
+                }
+                for &node in &self.unknown_entries {
+                    out.append_copy(element, &self.source, node);
+                }
+            }
+        }
+    }
+
+    /// The entry's element with its fields' attributes in the writer's order, its unknown
+    /// attributes, and its text.
+    fn write_entry(&self, out: &mut Tree, parent: usize, name: &'static str) -> usize {
+        let root = ENTRIES.iter().any(|e| e.root && e.name == name);
+        let element = if root {
+            out.append_element(Some(parent), name)
+        } else {
+            let element = out.append_element(Some(parent), "GUIConfig");
+            out.set_attribute(element, "name", name);
+            element
+        };
+        let mut text = None;
+        for (index, field) in FIELDS.iter().enumerate().filter(|(_, f)| f.entry == name) {
+            let value = self.values[index].as_str();
+            match field.attr {
+                Some(attr) => out.set_attribute(element, attr, value),
+                None => text = Some(value),
+            }
+        }
+        self.write_extra_attributes(out, element, name);
+        if let Some(text) = text {
+            out.set_last_child_value(element, text);
+        }
+        element
+    }
+
+    /// Two rows are written from others; the model holds them as written, so that a value read
+    /// back is the value set.
+    fn derive(&mut self) {
+        let get = |config: &Self, entry, attr| config.value(entry, attr) == Some("yes");
+        // `:7806`: `yes` when updates are off.
+        let off = self.value("noUpdate", Some("autoUpdateMode")) == Some("0");
+        // `:7618-7619`: column selection to multi-edit needs multi-selection.
+        let column = get(self, "ScintillaPrimaryView", Some("multiSelection"))
+            && get(self, "ScintillaPrimaryView", Some("columnSel2MultiEdit"));
+        for (entry, attr, on) in [
+            ("noUpdate", None, off),
+            ("ScintillaPrimaryView", Some("columnSel2MultiEdit"), column),
+        ] {
+            if let Some(i) = field_index(entry, attr) {
+                if on { "yes" } else { "no" }.clone_into(&mut self.values[i]);
+            }
+        }
+    }
+
+    fn write_extra_attributes(&self, out: &mut Tree, element: usize, name: &str) {
+        if let Some(extra) = self.extra.get(name) {
+            for (attr, value) in &extra.attributes {
+                out.set_attribute(element, attr, value);
+            }
+        }
+    }
+
+    fn write_extra_children(&self, out: &mut Tree, element: usize, name: &str) {
+        if let Some(extra) = self.extra.get(name) {
+            for &child in &extra.children {
+                out.append_copy(element, &self.source, child);
+            }
+        }
+    }
+}
+
+/// What Tessera does with an entry's fields on macOS, for the field table of
+/// `docs/spec/02-formats/config.md` (CFG-EFFECT-1). An entry missing here is kept with no effect.
+const EFFECTS: &[(&str, &str)] = &[
+    (
+        "ToolBar",
+        "kept, no effect on macOS: Tessera has no toolbar",
+    ),
+    (
+        "StatusBar",
+        "kept, no effect yet: Zed's status bar is always shown",
+    ),
+    ("TabBar", "kept, no effect yet: Zed draws the tabs"),
+    (
+        "ScintillaViewsSplitter",
+        "kept, no effect yet: Zed's pane split",
+    ),
+    (
+        "UserDefineDlg",
+        "kept, no effect on macOS: the UDL editor is a window, not a docked panel",
+    ),
+    (
+        "TabSetting",
+        "kept; M7 ticket 4 applies it: Zed's `tab_size` and `hard_tabs`",
+    ),
+    (
+        "AppPosition",
+        "kept, no effect on macOS: Zed restores window bounds itself",
+    ),
+    (
+        "FindWindowPosition",
+        "kept, no effect on macOS: Tessera's find bar is in the window",
+    ),
+    (
+        "FinderConfig",
+        "kept, no effect yet: the search results panel (M3)",
+    ),
+    (
+        "noUpdate",
+        "kept, never acted on: Tessera has no updater and reaches no network (00-overview)",
+    ),
+    (
+        "Auto-detection",
+        "kept, no effect yet: VIEW-EXT-1 decides reloads",
+    ),
+    ("CheckHistoryFiles", "kept, no effect yet"),
+    (
+        "TrayIcon",
+        "kept, no effect on macOS: no tray (windows-mapping)",
+    ),
+    (
+        "MaintainIndent",
+        "kept; M7 ticket 4 applies it: Zed's `auto_indent`",
+    ),
+    ("TagsMatchHighLight", "kept, no effect yet"),
+    (
+        "RememberLastSession",
+        "kept; M7 ticket 4 applies it: session restore at launch (VIEW-SNAP-1)",
+    ),
+    ("KeepSessionAbsentFileEntries", "kept, no effect yet"),
+    (
+        "DetectEncoding",
+        "kept, no effect yet: detection always runs (05-encodings)",
+    ),
+    ("SaveAllConfirm", "kept, no effect yet"),
+    (
+        "NewDocDefaultSettings",
+        "kept; M7 ticket 4 applies it: EOL and encoding of a new document",
+    ),
+    (
+        "langsExcluded",
+        "kept, no effect yet: the Language menu shows every language",
+    ),
+    ("Print", "kept, no effect yet: printing is not performed"),
+    (
+        "Backup",
+        "kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save",
+    ),
+    (
+        "TaskList",
+        "kept, no effect on macOS: no Ctrl+Tab document switcher",
+    ),
+    (
+        "MRU",
+        "kept, no effect on macOS: no Ctrl+Tab document switcher",
+    ),
+    ("URL", "kept, no effect yet"),
+    ("uriCustomizedSchemes", "kept, no effect yet"),
+    (
+        "globalOverride",
+        "kept, no effect yet: the Style Configurator writes it (M4)",
+    ),
+    (
+        "auto-completion",
+        "kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4)",
+    ),
+    ("auto-insert", "kept, no effect yet"),
+    ("sessionExt", "kept, no effect yet"),
+    ("workspaceExt", "kept, no effect yet"),
+    (
+        "MenuBar",
+        "kept, no effect on macOS: the menu bar is the system's",
+    ),
+    (
+        "DialogFont",
+        "kept, no effect on macOS: dialogs use the system font",
+    ),
+    ("Caret", "kept; M7 ticket 4 applies it: Zed's cursor blink"),
+    (
+        "openSaveDir",
+        "kept, no effect yet: the open and save panels start where macOS left them",
+    ),
+    ("titleBar", "kept, no effect yet"),
+    ("insertDateTime", "kept, no effect yet"),
+    ("wordCharList", "kept, no effect yet"),
+    (
+        "delimiterSelection",
+        "kept; M7 ticket 4 applies it: the delimiters of Select between delimiters",
+    ),
+    (
+        "largeFileRestriction",
+        "kept, no effect yet: large-file mode",
+    ),
+    (
+        "multiInst",
+        "kept, no effect on macOS: one instance, as a macOS app",
+    ),
+    (
+        "MISC",
+        "kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher)",
+    ),
+    ("Searching", "kept, no effect yet: the find bar (M3)"),
+    (
+        "searchEngine",
+        "kept; used only when the user runs Search on Internet, never on its own",
+    ),
+    (
+        "shortcutsXmlHMAC",
+        "kept byte for byte: M5's `shortcuts.xml` check reads it",
+    ),
+    ("MarkAll", "kept, no effect yet"),
+    ("SmartHighLight", "kept, no effect yet"),
+    (
+        "DarkMode",
+        "kept, no effect yet: the theme follows the system appearance (M4)",
+    ),
+    (
+        "ColorPickerCustomColors",
+        "kept, no effect on macOS: the system colour panel keeps its own",
+    ),
+    (
+        "ScintillaPrimaryView",
+        "kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet",
+    ),
+    (
+        "FindHistory",
+        "kept, no effect yet: the find bar's history (M3)",
+    ),
+    ("History", "kept; M7 ticket 4 applies it: Open Recent"),
+];
+
+/// The field table of `docs/spec/02-formats/config.md`: one row per field.
+pub fn doc_rows() -> String {
+    let mut rows = String::from(
+        "| Entry | Field | Rule | Default | Read | Write | Tessera |\n|---|---|---|---|---|---|---|\n",
+    );
+    for field in FIELDS {
+        let Some(entry) = ENTRIES.iter().find(|e| e.name == field.entry) else {
+            continue;
+        };
+        let rule = match field.rule {
+            Rule::Bool { yes, no, keep } => {
+                format!("`{yes}`/`{no}`, else {}", if keep { "kept" } else { no })
+            }
+            Rule::Int { absent: Some(v) } => format!("int, absent {v}"),
+            Rule::Int { absent: None } => "int".to_owned(),
+            Rule::Word => "16-bit unsigned".to_owned(),
+            Rule::I64 => "64-bit int".to_owned(),
+            Rule::U64 => "64-bit unsigned".to_owned(),
+            Rule::Range { min, max } => format!("{min}–{max}, else kept"),
+            Rule::Clamp { min, max } => format!("clamped {min}–{max}"),
+            Rule::Str { absent: Some(v) } => format!("string, absent `{v}`"),
+            Rule::Str { absent: None } => "string".to_owned(),
+            Rule::NonEmpty => "string, if not empty".to_owned(),
+            Rule::Text => "text".to_owned(),
+            Rule::Choice { map, other } => format!(
+                "one of {}{}",
+                map.iter()
+                    .map(|(from, _)| format!("`{from}`"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                other.map_or(String::new(), |o| format!(", else `{o}`"))
+            ),
+            Rule::Stoi => "`stoi`, all or none".to_owned(),
+            Rule::Special => "see CFG-READ".to_owned(),
+        };
+        let rule = if field.group && !matches!(field.rule, Rule::Stoi) {
+            format!("{rule}; all or none")
+        } else {
+            rule
+        };
+        let default = if field.default.is_empty() {
+            "\"\"".to_owned()
+        } else {
+            format!("`{}`", field.default)
+        };
+        let effect = EFFECTS
+            .iter()
+            .find(|(name, _)| *name == field.entry)
+            .map_or("kept, no effect", |(_, effect)| effect);
+        rows.push_str(&format!(
+            "| {} | {} | {rule} | {default} | `Parameters.cpp:{}` | `:{}` | {effect} |\n",
+            field.entry,
+            field.attr.map_or("(text)".to_owned(), |a| format!("`{a}`")),
+            entry.read,
+            entry.write,
+        ));
+    }
+    rows
+}
+
+/// `std::stoi`: optional leading white space and sign, then digits; `None` where it throws (no
+/// digits, or outside `int`).
+fn stoi(value: &str) -> Option<i32> {
+    let value = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let (negative, rest) = match value.as_bytes().first() {
+        Some(b'-') => (true, &value[1..]),
+        Some(b'+') => (false, &value[1..]),
+        _ => (false, value),
+    };
+    let digits: &str = &rest[..rest.bytes().take_while(u8::is_ascii_digit).count()];
+    if digits.is_empty() {
+        return None;
+    }
+    let magnitude: i64 = digits.parse().ok()?;
+    i32::try_from(if negative { -magnitude } else { magnitude }).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_field_belongs_to_an_entry_in_writer_order() {
+        let mut last = 0;
+        for field in FIELDS {
+            let position = ENTRIES
+                .iter()
+                .position(|e| e.name == field.entry)
+                .unwrap_or_else(|| panic!("{} has no entry", field.entry));
+            assert!(position >= last, "{} out of order", field.entry);
+            last = position;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for field in FIELDS {
+            assert!(seen.insert((field.entry, field.attr)), "{field:?} twice");
+        }
+    }
+
+    #[test]
+    fn l_external_is_97() {
+        // `Notepad_plus_msgs.h:27-44`: L_EXTERNAL follows L_STTXT.
+        assert_eq!(LangType::ALL.len(), 97);
+    }
+
+    #[test]
+    fn stoi_follows_the_c_library() {
+        assert_eq!(stoi(" 42px"), Some(42));
+        assert_eq!(stoi("-7"), Some(-7));
+        assert_eq!(stoi("+3"), Some(3));
+        assert_eq!(stoi("x1"), None);
+        assert_eq!(stoi(""), None);
+        assert_eq!(stoi("99999999999"), None);
+    }
+}
