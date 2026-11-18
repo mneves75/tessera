@@ -154,6 +154,9 @@ list together (deviation).
   ScintillaKeys, after every comment and unknown element the root holds. Those survive; comments
   inside the sections are lost, as in Notepad++. Tessera writes when the model differs from the
   one it read, which a change undone before saving is not.
+- A file with two sections of one name (two `<Macros>`): only the first is read and only the first
+  is deleted, so the second stays in place before the appended sections, as `firstChildElement`
+  then `deleteChild` leave it (`Parameters.cpp:5033-5037`, the same for each section).
 - Deviation: a section made again keeps the `xmlns` and `xmlns:` declarations the old one had.
   Notepad++'s new element has none, and pugixml does not mind; Tessera's reader refuses an
   undeclared prefix, so a kept plugin entry or unknown Shortcut with a prefixed attribute would
