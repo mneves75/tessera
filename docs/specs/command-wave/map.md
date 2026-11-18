@@ -388,11 +388,11 @@ Counts: ZED 51, SMALL 94, MILESTONE 283 (M1 56, M2 10, M3 42, M4 95, M5 61, M6 1
 | Edit › Comment/Uncomment | Block Uncomment | `IDM_EDIT_STREAM_UNCOMMENT` | MILESTONE M4 | Moved from SMALL (C1b): undoStreamComment (Notepad_plus.cpp:9008) searches for `langs.xml`'s stream delimiters (M4) | NppCommands.cpp:2217 | — |
 | File | Print... | `IDM_FILE_PRINT` | MILESTONE M5 | NSPrintOperation over the styled text (no dedicated milestone; M5 owns full coverage) | NppCommands.cpp:469 | — |
 | File | Print Now | `IDM_FILE_PRINTNOW` | MILESTONE M5 | as Print, without the dialog | NppCommands.cpp:465 | — |
-| Edit › Line Operations | Sort Lines In Locale Order Ascending | `IDM_EDIT_SORTLINES_LOCALE_ASCENDING` | MILESTONE M5 | ICU collation per windows-mapping.md (`SortLocale.cpp`) | NppCommands.cpp:1069 | — |
+| Edit › Line Operations | Sort Lines In Locale Order Ascending | `IDM_EDIT_SORTLINES_LOCALE_ASCENDING` | MILESTONE M5 | macOS localized compare (`CFStringCompareWithOptionsAndLocale`) per windows-mapping.md (`SortLocale.cpp`) | NppCommands.cpp:1069 | — |
 | Edit › Line Operations | Sort Lines As Integers Ascending | `IDM_EDIT_SORTLINES_INTEGER_ASCENDING` | MILESTONE M5 | port `IntegerSorter` (Sorters.h, ~170 lines) to `npp_core` | NppCommands.cpp:940 | — |
 | Edit › Line Operations | Sort Lines As Decimals (Comma) Ascending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING` | MILESTONE M5 | port `DecimalCommaSorter` to `npp_core` | NppCommands.cpp:942 | — |
 | Edit › Line Operations | Sort Lines As Decimals (Dot) Ascending | `IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING` | MILESTONE M5 | port `DecimalDotSorter` to `npp_core` | NppCommands.cpp:944 | — |
-| Edit › Line Operations | Sort Lines In Locale Order Descending | `IDM_EDIT_SORTLINES_LOCALE_DESCENDING` | MILESTONE M5 | ICU collation, descending | NppCommands.cpp:1070 | — |
+| Edit › Line Operations | Sort Lines In Locale Order Descending | `IDM_EDIT_SORTLINES_LOCALE_DESCENDING` | MILESTONE M5 | macOS localized compare, descending | NppCommands.cpp:1070 | — |
 | Edit › Line Operations | Sort Lines As Integers Descending | `IDM_EDIT_SORTLINES_INTEGER_DESCENDING` | MILESTONE M5 | IntegerSorter port, descending | NppCommands.cpp:941 | — |
 | Edit › Line Operations | Sort Lines As Decimals (Comma) Descending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING` | MILESTONE M5 | DecimalCommaSorter port, descending | NppCommands.cpp:943 | — |
 | Edit › Line Operations | Sort Lines As Decimals (Dot) Descending | `IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING` | MILESTONE M5 | DecimalDotSorter port, descending | NppCommands.cpp:945 | — |
