@@ -35,6 +35,10 @@ pub(crate) fn register(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    // Once per workspace: a dock refuses two panels with one activation priority.
+    if workspace.panel::<ResultsPanel>(cx).is_some() {
+        return;
+    }
     let weak = cx.entity().downgrade();
     let panel = cx.new(|cx| ResultsPanel::new(weak, window, cx));
     workspace.add_panel(panel, window, cx);
