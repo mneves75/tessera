@@ -581,7 +581,12 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   (source-derived except the `PathMatchSpec` cases).
 - Tessera half (`crates/tessera/src/find_in_files.rs`, M3 ticket 9), deciding the open points:
   the listing is sorted by name ignoring case (as NTFS lists); hidden means a name starting with
-  `.` or `UF_HIDDEN`; symbolic links to folders are not entered. Each file is searched whole
+  `.` or `UF_HIDDEN`; symbolic links to folders are not entered (an exception: Notepad++
+  enters every entry with `FILE_ATTRIBUTE_DIRECTORY`, junctions and folder links included,
+  `Notepad_plus.cpp:1957-1972`). A link to a file is read, so Find in Files searches its
+  target, but Replace in Files never writes one: it writes only a file whose final entry is
+  not a link and whose folder is, canonically, the walked folder under the chosen one; each
+  skipped file is named in the status line (`Skipped (link): …`). Each file is searched whole
   (`isEntire`, `findInFiles`, `Notepad_plus.cpp:2266-2400`): an open one in its buffer, any
   other through `npp_core::search::files` on bytes read with `safe_save::read_bound` and loaded
   as opening it would; a file that does not load is skipped (an exception). `searched` counts

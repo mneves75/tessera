@@ -184,7 +184,9 @@ pub(crate) fn find_in_files(
 
 /// What a replace across documents did, for the status line.
 pub(crate) enum ReplacedIn {
-    Done(usize),
+    /// The occurrences replaced, and the files left alone because they are links or no longer
+    /// in the folder the walk listed.
+    Done(usize, Vec<PathBuf>),
     Failed(Error),
 }
 
@@ -222,7 +224,29 @@ pub(crate) fn replace_in_open_documents(
             Some(Replaced::ReadOnly) | None => {}
         }
     }
-    ReplacedIn::Done(total)
+    ReplacedIn::Done(total, Vec::new())
+}
+
+/// Whether Replace in Files may write `path`, found under `root` by the walk: its final entry is
+/// not a link, and its folder is the one the walk listed, every component between them a real
+/// folder (the canonical folder is the canonical root joined with the walk's relative folder).
+/// `safe_save` then writes only into the very file it read, not following a link put there
+/// later.
+fn writable_under(root: &Path, canonical_root: &Path, path: &Path) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return false;
+    }
+    let (Some(folder), Ok(relative)) = (path.parent(), path.strip_prefix(root)) else {
+        return false;
+    };
+    let expected = match relative.parent() {
+        Some(inner) => canonical_root.join(inner),
+        None => canonical_root.to_path_buf(),
+    };
+    folder.canonicalize().is_ok_and(|folder| folder == expected)
 }
 
 /// Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2180`): every file of `scope`
@@ -242,6 +266,9 @@ pub(crate) fn replace_in_files(
         return None;
     }
     let paths = files_of(&scope);
+    let Ok(canonical_root) = scope.folder.canonicalize() else {
+        return None;
+    };
     let open = open_by_path(workspace, cx);
     let whole = Options {
         wrap: true,
@@ -277,7 +304,12 @@ pub(crate) fn replace_in_files(
         }
     }
     Some(cx.background_spawn(async move {
+        let mut skipped = Vec::new();
         for path in on_disk {
+            if !writable_under(&scope.folder, &canonical_root, &path) {
+                skipped.push(path);
+                continue;
+            }
             let Ok((bytes, binding)) = safe_save::read_bound(&path) else {
                 continue;
             };
@@ -297,7 +329,7 @@ pub(crate) fn replace_in_files(
                 Err(error) => return ReplacedIn::Failed(error),
             }
         }
-        ReplacedIn::Done(total)
+        ReplacedIn::Done(total, skipped)
     }))
 }
 
@@ -477,5 +509,62 @@ mod tests {
             "é\n".as_bytes()
         );
         assert_eq!(status, "Replace in Files: 1 occurrence was replaced.");
+    }
+
+    /// A link inside the folder to a file outside it is never written: the outside file stays
+    /// byte-identical and the status names the link as skipped. The real file beside it is
+    /// replaced.
+    #[gpui::test]
+    async fn replace_skips_a_link_to_an_outside_file(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        let target = outside
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("o.txt");
+        std::fs::write(&target, b"ab\n").expect("write");
+        let files: [(&str, &[u8]); 1] = [("m.txt", b"ab\n")];
+        let link_to = target.clone();
+        let (status, root, _folder) = replace_in(
+            &files,
+            "*.txt",
+            move |root| std::os::unix::fs::symlink(&link_to, root.join("l.txt")).expect("link"),
+            cx,
+        )
+        .await;
+        assert_eq!(std::fs::read(&target).expect("read"), b"ab\n");
+        assert_eq!(
+            std::fs::read(root.join("m.txt")).expect("read"),
+            "é\n".as_bytes()
+        );
+        assert_eq!(
+            status,
+            format!(
+                "Replace in Files: 1 occurrence was replaced. Skipped (link): {}",
+                root.join("l.txt").display()
+            )
+        );
+    }
+
+    /// A link to a folder outside the chosen one is not walked (Tessera's choice: Notepad++
+    /// enters junctions, `Notepad_plus.cpp:1957-1972`; see SRCH-FIF-1).
+    #[gpui::test]
+    async fn a_linked_folder_is_not_walked(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        std::fs::write(outside.path().join("c.txt"), b"ab\n").expect("write");
+        let scope_root = tempfile::tempdir().expect("folder");
+        let root = scope_root.path().canonicalize().expect("canonical");
+        std::fs::write(root.join("a.txt"), b"ab\n").expect("write");
+        std::os::unix::fs::symlink(outside.path(), root.join("out")).expect("link");
+        let scope = super::Scope {
+            folder: root.clone(),
+            filters: npp_core::search::filters::Filters::parse("*.txt"),
+            walk: npp_core::search::filters::Walk {
+                sub_folders: true,
+                hidden_folders: true,
+            },
+        };
+        let _ = cx;
+        assert_eq!(super::files_of(&scope), [root.join("a.txt")]);
     }
 }
