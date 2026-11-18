@@ -143,6 +143,59 @@ pub(crate) fn renameatx(
     if result == 0 { 0 } else { errno() }
 }
 
+/// `fstatat` following a link at `name`: what it leads to.
+pub(crate) fn stat_at(directory: c_int, name: &CStr) -> Result<libc::stat, c_int> {
+    // SAFETY: `stat` is plain old data; all zeroes is a valid value.
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is NUL-terminated and `info` is a valid, writable `stat`.
+    check(unsafe { libc::fstatat(directory, name.as_ptr(), &mut info, 0) })?;
+    Ok(info)
+}
+
+/// The path the system has for an open descriptor now (`F_GETPATH`).
+pub(crate) fn descriptor_path(descriptor: c_int) -> Result<std::path::PathBuf, c_int> {
+    let mut buffer = [0 as c_char; libc::PATH_MAX as usize];
+    // SAFETY: `F_GETPATH` writes at most `PATH_MAX` bytes, NUL included, into `buffer`.
+    check(unsafe { libc::fcntl(descriptor, libc::F_GETPATH, buffer.as_mut_ptr()) })?;
+    // SAFETY: on success the buffer holds a NUL-terminated path.
+    let bytes = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes();
+    Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+/// The names in `directory` besides `.` and `..`, listed through a descriptor of its own so the
+/// caller's keeps its offset.
+pub(crate) fn names_in(directory: c_int) -> Result<Vec<std::ffi::OsString>, c_int> {
+    let listing = Fd::open_at(
+        directory,
+        c".",
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        0,
+    )?;
+    // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
+    let stream = unsafe { libc::fdopendir(listing.raw()) };
+    if stream.is_null() {
+        return Err(errno());
+    }
+    // The stream owns the descriptor now and `closedir` closes it.
+    std::mem::forget(listing);
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is a valid open directory stream.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: `readdir` returned a valid entry whose `d_name` is NUL-terminated.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name != c"." && name != c".." {
+            names.push(std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string());
+        }
+    }
+    // SAFETY: `stream` is valid and closed exactly once.
+    unsafe { libc::closedir(stream) };
+    Ok(names)
+}
+
 /// Whether `directory` holds no entry besides `.` and `..`, listed through a descriptor of its own
 /// so the caller's keeps its offset.
 pub(crate) fn is_empty_directory(directory: c_int) -> bool {

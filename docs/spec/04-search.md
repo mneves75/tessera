@@ -608,22 +608,32 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   enters every entry with `FILE_ATTRIBUTE_DIRECTORY`, junctions and folder links included
   (`Notepad_plus.cpp:1957-1972`), except a link to a folder already being walked (the chosen
   folder or one between it and the link), which Notepad++ would walk until the path is too
-  long (an exception). A link to a file is read, so Find in Files searches its target. Replace
-  in Files never writes a file reached through a link, at its name or as any folder under the
-  chosen one (data safety, an exception): it reads each file at the canonical chosen folder
-  joined with the walked path through `safe_save::read_bound_nofollow`, which opens the
-  folder `O_NOFOLLOW_ANY` and the name `O_NOFOLLOW`, and writes through that read's binding,
-  which holds the identity of the folder the read opened, so a folder swapped for a link after
-  the read is refused (`find_in_files::tests::a_folder_swapped_for_a_link_is_not_written_through`).
+  long (an exception). A link to a file is read, so Find in Files searches its target. The
+  chosen folder is opened once (`safe_save::Folder::open`, `O_DIRECTORY`, links in the path the
+  user gave followed and the path canonicalized by that one open), and the walk goes down from
+  that descriptor, one `openat(O_DIRECTORY|O_NOFOLLOW)` per folder; a link to a folder is
+  opened through and marked linked. Each file is read from its folder's descriptor
+  (`openat(O_NOFOLLOW|O_NONBLOCK)` and `fstat`; a search follows a link at the name). Nothing is
+  resolved by path once the walk has started, so a chosen folder swapped for a link meanwhile
+  changes nothing the walk reads or writes
+  (`find_in_files::tests::a_root_swapped_for_a_link_after_the_walk_starts_is_not_written_through`).
+  Replace in Files never writes a file reached through a link, at its name or as any folder
+  under the chosen one (data safety, an exception): it writes with `safe_save::Folder::write`,
+  through the folder's descriptor and against the read's binding (the folder's identity and the
+  file's), and only while every folder between it and the chosen one is still the entry of its
+  name in the one above, so a folder moved away after the read is refused even when a link puts
+  it back on the old path (`a_folder_relocated_after_its_read_is_not_written`,
+  `a_folder_swapped_for_a_link_is_not_written_through`). That last check and the write are two
+  calls; a folder moved between them is written where it now is (a limit).
   Each skipped file is named in the status line (`Skipped (link): …`). Each file is searched whole
   (`isEntire`, `findInFiles`, `Notepad_plus.cpp:2266-2400`): an open one in its buffer, any
-  other through `npp_core::search::files` on bytes read with `safe_save::read_bound` and loaded
+  other through `npp_core::search::files` on bytes read through the walk's descriptors and loaded
   as opening it would; a file that does not load is skipped (an exception). `searched` counts
   the files the filters matched.
 - Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
   (`replaceInFilesConfirmCheck`, `FindReplaceDlg.cpp:5645-5663`): an open document is replaced
   in its buffer as one Undo and saved when something changed (`saveBuffer`), through the save
-  path that ends in `safe_save`; any other file is written with `safe_save::write_atomically`
+  path that ends in `safe_save`; any other file is written with `safe_save::Folder::write`
   against the binding of the very file read, so a file changed in between is not overwritten.
   A file that does not load back to its own bytes (`Loaded::lossless`), or whose replacement
   its code page cannot hold, is never rewritten (data safety, an exception: Notepad++ saves

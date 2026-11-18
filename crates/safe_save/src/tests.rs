@@ -2345,47 +2345,90 @@ fn a_negative_dev_t_is_one_identity() {
     );
 }
 
-/// `read_bound_nofollow` reads the path as written and refuses a link anywhere in it: at the
-/// final name, or as one of its folders (`O_NOFOLLOW_ANY`). A plain path reads and binds, and a
-/// save through that binding is refused once the folder has been swapped for a link.
+/// A `Folder` reads by name from its descriptor and refuses a link at the file's name; a folder
+/// reached through a link is read but never written; a write is refused once the folder has left
+/// the place it was opened at, even when a link puts it back on the old path.
 #[test]
-fn read_bound_nofollow_refuses_a_link_in_any_component() {
+fn a_folder_reads_and_writes_only_where_it_was_opened() {
     let directory = temp();
     let root = directory.path().canonicalize().expect("canonical");
     let outside = temp();
     let outside_root = outside.path().canonicalize().expect("canonical");
     fs::create_dir(root.join("sub")).expect("mkdir");
-    let document = write(&root.join("sub"), "doc.txt", "mine\n");
+    write(&root.join("sub"), "doc.txt", "mine\n");
     let target = write(&outside_root, "doc.txt", "theirs\n");
     symlink(&target, root.join("file-link.txt")).expect("ln -s");
     symlink(&outside_root, root.join("folder-link")).expect("ln -s");
 
+    let top = Folder::open(directory.path()).expect("the root opens");
     assert_eq!(
-        read_bound_nofollow(&root.join("file-link.txt")),
+        top.path(),
+        root,
+        "the path the root was opened at, links resolved once"
+    );
+    let mut entries = top.entries().expect("entries");
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let names: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.folder.is_some(), entry.link))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("file-link.txt".into(), false, true),
+            ("folder-link".into(), true, true),
+            ("sub".into(), true, false),
+        ]
+    );
+    assert_eq!(
+        top.read(OsStr::new("file-link.txt")),
         Err(SaveError::ThroughLink {
             path: root.join("file-link.txt")
         })
     );
-    let through = root.join("folder-link").join("doc.txt");
+    let (bytes, followed) = top
+        .read_followed(OsStr::new("file-link.txt"))
+        .expect("a search reads the link's target");
+    assert_eq!(bytes, b"theirs\n");
     assert_eq!(
-        read_bound_nofollow(&through),
-        Err(SaveError::ThroughLink { path: through })
+        top.write(OsStr::new("file-link.txt"), b"new\n", &followed),
+        Err(changed(&root.join("file-link.txt"))),
+        "the target's binding names another folder"
     );
-    let spelled_with_link = directory.path().join("sub/doc.txt");
-    if spelled_with_link != document {
-        // The temporary folder itself sits behind a link (`/var` on macOS): refused too.
-        assert!(matches!(
-            read_bound_nofollow(&spelled_with_link),
-            Err(SaveError::ThroughLink { .. })
-        ));
-    }
+    let linked = top
+        .sub_folder(OsStr::new("folder-link"))
+        .expect("a linked folder opens");
+    assert!(linked.linked());
+    let (bytes, binding) = linked
+        .read(OsStr::new("doc.txt"))
+        .expect("read behind the link");
+    assert_eq!(bytes, b"theirs\n");
+    assert_eq!(
+        linked.write(OsStr::new("doc.txt"), b"new\n", &binding),
+        Err(SaveError::ThroughLink {
+            path: root.join("folder-link/doc.txt")
+        })
+    );
+    assert_eq!(read(&target), "theirs\n");
 
-    let (bytes, binding) = read_bound_nofollow(&document).expect("a plain path reads");
+    let sub = top.sub_folder(OsStr::new("sub")).expect("sub opens");
+    assert!(!sub.linked());
+    let (bytes, binding) = sub.read(OsStr::new("doc.txt")).expect("a plain file reads");
     assert_eq!(bytes, b"mine\n");
-    fs::rename(root.join("sub"), root.join("sub.aside")).expect("mv");
-    fs::create_dir(outside_root.join("sub")).expect("mkdir");
-    write(&outside_root.join("sub"), "doc.txt", "theirs\n");
+    // Moved out of the root, a link left at its old name: same folder, same file, refused.
+    fs::rename(root.join("sub"), outside_root.join("sub")).expect("mv");
     symlink(outside_root.join("sub"), root.join("sub")).expect("ln -s");
-    assert_eq!(save(&document, "new\n", &binding), Err(changed(&document)));
-    assert_eq!(read(&outside_root.join("sub/doc.txt")), "theirs\n");
+    assert_eq!(
+        sub.write(OsStr::new("doc.txt"), b"new\n", &binding),
+        Err(SaveError::FileChangedOnDisk {
+            path: root.join("sub/doc.txt")
+        })
+    );
+    assert_eq!(read(&outside_root.join("sub/doc.txt")), "mine\n");
+    // Back in place, the bound write goes through the descriptor.
+    fs::remove_file(root.join("sub")).expect("rm");
+    fs::rename(outside_root.join("sub"), root.join("sub")).expect("mv");
+    sub.write(OsStr::new("doc.txt"), b"new\n", &binding)
+        .expect("written in place");
+    assert_eq!(read(&root.join("sub/doc.txt")), "new\n");
 }
