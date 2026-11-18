@@ -2499,24 +2499,30 @@ fn a_crash_after_the_move_leaves_the_file_in_the_trash() {
     assert_eq!(read(&bin.join("a.txt")), "a");
 }
 
-/// Codex on d82a7e1, P3: a volume without `RENAME_EXCL` (ENOTSUP) still trashes, under a name
-/// `fstatat` found free, and never over an entry already in the Trash.
+/// Codex on 97c9b96, P1: a volume without `RENAME_EXCL` (ENOTSUP) refuses the move with a clear
+/// message: a plain rename could replace an entry made at the Trash name after a check. The file
+/// stays at its name and nothing in the Trash changes.
 #[test]
-fn a_volume_without_exclusive_rename_still_trashes() {
+fn a_volume_without_exclusive_rename_refuses_the_trash() {
     let (_dir, docs, bin) = trash_fixture();
     write(&bin, "a.txt", "older");
     let path = write(&docs, "a.txt", "a");
-    let at = trash_hooked(&path, &load(&path), &bin, &mut |step| {
+    let refused = trash_hooked(&path, &load(&path), &bin, &mut |step| {
         if step == Step::TrashMove {
             return Err(libc::ENOTSUP);
         }
         Ok(())
-    })
-    .expect("trashed");
-    assert_eq!(at.file_name(), Some(std::ffi::OsStr::new("a 2.txt")));
-    assert_eq!(read(&at), "a");
+    });
+    assert_eq!(
+        refused,
+        Err(SaveError::WriteFailed {
+            path: path.clone(),
+            reason: NO_EXCLUSIVE_RENAME.to_owned()
+        })
+    );
+    assert_eq!(read(&path), "a");
+    assert_eq!(entries(&bin), ["a.txt"]);
     assert_eq!(read(&bin.join("a.txt")), "older");
-    assert_eq!(entries(&docs), Vec::<String>::new());
 }
 
 /// When the name is taken by the time a swapped-in file goes back, it stays in the Trash and the

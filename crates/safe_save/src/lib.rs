@@ -648,6 +648,9 @@ struct OpenedTrash {
 }
 
 const NO_TRASH: &str = "the Trash of its volume could not be opened";
+/// What a move to or from the Trash says on a volume without `RENAME_EXCL`.
+pub const NO_EXCLUSIVE_RENAME: &str =
+    "its volume cannot move it without risking another file there (no exclusive rename)";
 
 fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static str> {
     let volume = sys::fstat(folder.raw())
@@ -719,10 +722,10 @@ fn trash_name(name: &OsString, attempt: u32) -> OsString {
     unique
 }
 
-/// Renames `from` in one folder to `to` in another only while `to` is free (`RENAME_EXCL`); a
-/// volume without it (ENOTSUP) gets a plain `renameat` once `fstatat` finds `to` free, which leaves
-/// a window in which an entry made at `to` meanwhile is replaced. `injected` stands in for the
-/// exclusive rename's errno. Returns the errno.
+/// Renames `from` in one folder to `to` in another only while `to` is free (`RENAME_EXCL`).
+/// There is no plain-rename fallback: on a volume without it (ENOTSUP) a check then a rename
+/// could replace an entry made at `to` in between, so the errno is the answer. `injected` stands
+/// in for the exclusive rename's errno. Returns the errno.
 fn rename_exclusive(
     from_directory: c_int,
     from: &CStr,
@@ -733,18 +736,7 @@ fn rename_exclusive(
     let code = injected.unwrap_or_else(|| {
         sys::renameatx(from_directory, from, to_directory, to, libc::RENAME_EXCL)
     });
-    match code {
-        0 => Ok(()),
-        libc::ENOTSUP => match sys::lstat_at(to_directory, to) {
-            Ok(_) => Err(libc::EEXIST),
-            // SAFETY: both names are NUL-terminated.
-            Err(libc::ENOENT) => check(unsafe {
-                libc::renameat(from_directory, from.as_ptr(), to_directory, to.as_ptr())
-            }),
-            Err(code) => Err(code),
-        },
-        code => Err(code),
-    }
+    if code == 0 { Ok(()) } else { Err(code) }
 }
 
 /// Moves the entry `path` names to the Trash of its volume, only if it is the file `binding`
@@ -813,6 +805,7 @@ pub(crate) fn trash_bound_with(
             Ok(()) => break (unique, c_unique),
             Err(libc::EEXIST) if attempt < 10_000 => attempt += 1,
             Err(libc::ENOENT) => return Err(changed()),
+            Err(libc::ENOTSUP) => return Err(write_failed_because(path, NO_EXCLUSIVE_RENAME)),
             Err(code) => return Err(failure(code)),
         }
     };
@@ -835,8 +828,8 @@ pub(crate) fn trash_bound_with(
     }
 }
 
-/// Puts an entry [`trash_bound`] moved back at `to`, only while `to` is free (`RENAME_EXCL`, or
-/// the ENOTSUP fallback of [`rename_exclusive`]). Returns the errno; EEXIST when `to` is taken.
+/// Puts an entry [`trash_bound`] moved back at `to`, only while `to` is free (`RENAME_EXCL`).
+/// Returns the errno: EEXIST when `to` is taken, ENOTSUP on a volume without `RENAME_EXCL`.
 pub fn restore_trashed(at: &Path, to: &Path) -> Result<(), c_int> {
     let (Some(from_folder), Some(from_name), Some(to_folder), Some(to_name)) =
         (at.parent(), at.file_name(), to.parent(), to.file_name())

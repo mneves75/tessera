@@ -350,6 +350,9 @@ impl Door {
                 std::io::ErrorKind::AlreadyExists => {
                     TrashRestoreError::Collision { path: from.clone() }
                 }
+                std::io::ErrorKind::Unsupported => TrashRestoreError::Unknown {
+                    description: safe_save::NO_EXCLUSIVE_RENAME.to_owned(),
+                },
                 _ => TrashRestoreError::Unknown {
                     description: error.to_string(),
                 },
