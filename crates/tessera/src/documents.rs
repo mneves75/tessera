@@ -734,9 +734,11 @@ impl Documents {
     /// vouches for nothing. A Save As's file is the document's from now on, though Zed gives the
     /// buffer the file only later ([`Documents::file_changed`]).
     /// `written` is the binding of the file the write published, which the document saves to next.
-    pub fn landed(&self, ticket: &Ticket, written: &FileBinding) {
+    /// `before` is what the write was bound to: every document bound to that entry is rebound.
+    pub fn landed(&self, ticket: &Ticket, before: &FileBinding, written: &FileBinding) {
         let place = FileId::bound(&ticket.path, written).or_else(|| ticket.place.clone());
         let mut state = self.lock();
+        rebind_entry(&mut state, before, written);
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
@@ -852,8 +854,10 @@ impl Documents {
 
     /// A copy landed on its own document's file, under the door's lock: the document is bound to
     /// the file written and remembers it, so its next Save meets that inode.
-    pub(crate) fn copied(&self, copy: &Copy, written: &FileBinding) {
-        if let Some(document) = self.lock().documents.get_mut(&copy.buffer)
+    pub(crate) fn copied(&self, copy: &Copy, before: &FileBinding, written: &FileBinding) {
+        let mut state = self.lock();
+        rebind_entry(&mut state, before, written);
+        if let Some(document) = state.documents.get_mut(&copy.buffer)
             && let Some(path) = document.path.as_deref()
         {
             document.place = FileId::bound(path, written);
@@ -1669,6 +1673,30 @@ fn touches(target: &FileId, path: &Path, claim: &Path, remembered: Option<&FileI
     claim == path
         || FileId::of(claim).is_some_and(|now| covers(&now))
         || remembered.is_some_and(covers)
+}
+
+/// Tessera's own write replaced the entry `before` names (the same file under the same name in the
+/// same folder) with `written`: every document bound to that entry, one file open in two windows
+/// included, is bound to the file written. Only a write through the door does this; a read never
+/// rebinds another document (Codex on 97c9b96, P1).
+fn rebind_entry(state: &mut State, before: &FileBinding, written: &FileBinding) {
+    let FileBinding::File {
+        folder, file, name, ..
+    } = before
+    else {
+        return;
+    };
+    for document in state.documents.values_mut() {
+        let bound_there = matches!(
+            &document.binding,
+            Some(FileBinding::File { folder: f, file: i, name: n, .. })
+                if f == folder && i == file && n == name
+        );
+        if bound_there && let Some(path) = document.path.as_deref() {
+            document.place = FileId::bound(path, written);
+            document.binding = Some(written.clone());
+        }
+    }
 }
 
 /// A document other than `buffer` whose file is `path`, compared as files, not spellings. A path

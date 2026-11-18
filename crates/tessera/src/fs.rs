@@ -46,15 +46,16 @@ fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
 }
 
 /// Writes `bytes` to `path` through the bound writer against `known`, the binding of the document
-/// writing it, and returns the file written. `None` is a path the writer never read (Save As, a
-/// new file, a raw write), bound to what is there now.
+/// writing it, and returns what the write was bound to and the file written. `None` is a path the
+/// writer never read (Save As, a new file, a raw write), bound to what is there now.
 fn write_bound(
     path: &Path,
     bytes: &[u8],
     known: Option<FileBinding>,
-) -> Result<FileBinding, SaveError> {
+) -> Result<(FileBinding, FileBinding), SaveError> {
     let binding = binding_for(path, known)?;
-    safe_save::write_atomically(path, bytes, &binding)
+    let written = safe_save::write_atomically(path, bytes, &binding)?;
+    Ok((binding, written))
 }
 
 fn binding_for(path: &Path, known: Option<FileBinding>) -> Result<FileBinding, SaveError> {
@@ -198,7 +199,7 @@ impl Door {
             Some(ticket) => self.documents.save_binding(ticket),
             None => self.raw_bindings().get(path).cloned(),
         };
-        let written = write_bound(path, bytes, known).map_err(Refused::Writer)?;
+        let (binding, written) = write_bound(path, bytes, known).map_err(Refused::Writer)?;
         if ticket.is_none() {
             self.raw_bindings()
                 .insert(path.to_path_buf(), written.clone());
@@ -206,7 +207,7 @@ impl Door {
         #[cfg(test)]
         gate::pass(path, gate::Call::Landing);
         if let Some(ticket) = ticket {
-            self.documents.landed(ticket, &written);
+            self.documents.landed(ticket, &binding, &written);
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
@@ -252,7 +253,7 @@ impl Door {
         let written =
             safe_save::write_atomically(path, &copy.bytes, &binding).map_err(Refused::Writer)?;
         if own {
-            self.documents.copied(copy, &written);
+            self.documents.copied(copy, &binding, &written);
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
