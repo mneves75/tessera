@@ -4,11 +4,14 @@
 use std::path::PathBuf;
 
 use editor::Editor;
-use gpui::{Entity, PromptLevel, Window};
+use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Window};
 use language::Buffer;
 use project::DirectoryLister;
+use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
-use workspace::{Item as _, Workspace};
+use workspace::{Item as _, ModalView, Workspace};
+
+use crate::dialog;
 
 type Context<'a> = gpui::Context<'a, Workspace>;
 
@@ -20,6 +23,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_FILE_RELOAD",
     "IDM_FILE_SAVECOPYAS",
     "IDM_FILE_DELETE",
+    "IDM_FILE_RENAME",
 ];
 
 pub(crate) fn run(
@@ -32,6 +36,7 @@ pub(crate) fn run(
         "IDM_FILE_RELOAD" => return reload(workspace, window, cx),
         "IDM_FILE_SAVECOPYAS" => return save_a_copy_as(workspace, window, cx),
         "IDM_FILE_DELETE" => return move_to_trash(workspace, window, cx),
+        "IDM_FILE_RENAME" => return rename(workspace, window, cx),
         "IDM_FILE_OPEN_DEFAULT_VIEWER" => {
             if let Some(path) = default_viewer_target(workspace, cx) {
                 cx.open_with_system(&path);
@@ -194,6 +199,238 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
         }
         Ok(())
     })
+}
+
+/// NppCommands.cpp:395 (`fileRename`, NppIO.cpp:2097-2210). A file on disk: a save panel picks
+/// the new name and the door moves the file there ([`crate::fs::rename`]); a refusal, a name
+/// that exists included, is "Rename failed" with the reason. An untitled document: the Rename
+/// Current Tab dialog names its tab.
+fn rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return super::done();
+    };
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return super::done();
+    };
+    let Some((_, _, path)) = existing_file(workspace, cx) else {
+        // `doesFileExist` is false for an untitled document (NppIO.cpp:2111, 2134).
+        if buffer.read(cx).file().is_none() {
+            let weak = cx.entity().downgrade();
+            dialog::open(workspace, window, cx, |window, cx| {
+                TabRename::new(buffer, weak, window, cx)
+            });
+        }
+        return super::done();
+    };
+    let project = workspace.project().clone();
+    let lister = DirectoryLister::Local(project.clone(), project.read(cx).fs().clone());
+    let suggested = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    let chosen = workspace.prompt_for_new_path(lister, suggested, window, cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let Some(to) = chosen.await.ok().flatten().into_iter().flatten().next() else {
+            return anyhow::Ok(());
+        };
+        if to == path {
+            return Ok(());
+        }
+        let renaming = cx.update(|_, cx| crate::fs::rename(&buffer, &project, &to, cx))?;
+        if let Err(error) = renaming.await {
+            let reason = error.to_string();
+            let failed = workspace.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Critical,
+                    "Rename failed",
+                    Some(&reason),
+                    &["OK"],
+                    cx,
+                )
+            })?;
+            failed.await.ok();
+        }
+        Ok(())
+    })
+}
+
+/// Notepad++'s "Rename Current Tab" dialog (`StringDlg`, NppIO.cpp:2139-2145).
+pub(crate) struct TabRename {
+    buffer: Entity<Buffer>,
+    /// The workspace it was opened over: its window is busy while the dialog acts, so it is not
+    /// reached through `cx.windows()`.
+    workspace: gpui::WeakEntity<Workspace>,
+    pub(crate) name: Entity<Editor>,
+}
+
+impl TabRename {
+    fn new(
+        buffer: Entity<Buffer>,
+        workspace: gpui::WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let current = crate::documents::global(cx)
+            .and_then(|documents| documents.untitled_title(&buffer))
+            .unwrap_or_default();
+        Self {
+            buffer,
+            workspace,
+            name: dialog::field(&current, window, cx),
+        }
+    }
+
+    /// NppIO.cpp:2148-2186: the name is trimmed; an unchanged name does nothing, an empty one or
+    /// one another tab shows is refused, otherwise the tab takes it.
+    pub(crate) fn confirm(
+        &mut self,
+        _: &menu::Confirm,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        cx.emit(DismissEvent);
+        let name = dialog::text(&self.name, cx).trim().to_owned();
+        let Some(documents) = crate::documents::global(cx) else {
+            return;
+        };
+        if documents.untitled_title(&self.buffer).as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let refusal = if name.is_empty() {
+            Some(
+                "The specified name cannot be empty, or it cannot contain only space(s) or TAB(s).",
+            )
+        } else if tab_names(&self.buffer, &self.workspace, cx).contains(&name) {
+            Some("The specified name is already in use on another tab.")
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            let answer = window.prompt(
+                PromptLevel::Critical,
+                "Rename failed",
+                Some(refusal),
+                &["OK"],
+                cx,
+            );
+            cx.background_spawn(answer).detach();
+            return;
+        }
+        documents.rename_tab(self.buffer.entity_id(), &name);
+        for editor in editors_of(&self.buffer, &self.workspace, cx) {
+            editor.update(cx, |editor, cx| {
+                editor.buffer().update(cx, |multi_buffer, cx| {
+                    multi_buffer.set_title(name.clone(), cx)
+                })
+            });
+        }
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut gpui::Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+/// Every workspace: `current`, whose window is busy, and those of every other window.
+fn workspaces(current: &gpui::WeakEntity<Workspace>, cx: &App) -> Vec<Entity<Workspace>> {
+    let mut all: Vec<Entity<Workspace>> = current.upgrade().into_iter().collect();
+    for window in cx.windows() {
+        let Some(multi) = window.downcast::<workspace::MultiWorkspace>() else {
+            continue;
+        };
+        let Ok(multi) = multi.read(cx) else { continue };
+        for workspace in multi.workspaces() {
+            if !all.contains(workspace) {
+                all.push(workspace.clone());
+            }
+        }
+    }
+    all
+}
+
+/// Every editor in any window showing `buffer`.
+fn editors_of(
+    buffer: &Entity<Buffer>,
+    current: &gpui::WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<Entity<Editor>> {
+    let mut editors = Vec::new();
+    {
+        for workspace in workspaces(current, cx) {
+            for item in workspace.read(cx).items(cx) {
+                if let Some(editor) = item.act_as::<Editor>(cx)
+                    && editor.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(buffer)
+                {
+                    editors.push(editor);
+                }
+            }
+        }
+    }
+    editors
+}
+
+/// The names the other tabs show, in both views of every window (`findBufferByName` on both
+/// tab bars, NppIO.cpp:2154-2158): a file's name, or an untitled document's.
+fn tab_names(
+    buffer: &Entity<Buffer>,
+    current: &gpui::WeakEntity<Workspace>,
+    cx: &App,
+) -> Vec<String> {
+    let documents = crate::documents::global(cx);
+    let mut names = Vec::new();
+    {
+        for workspace in workspaces(current, cx) {
+            for item in workspace.read(cx).items(cx) {
+                let Some(other) = item
+                    .act_as::<Editor>(cx)
+                    .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                else {
+                    continue;
+                };
+                if other == *buffer {
+                    continue;
+                }
+                let name = match other.read(cx).file() {
+                    Some(file) => Some(file.file_name(cx).to_string()),
+                    None => documents
+                        .as_ref()
+                        .and_then(|documents| documents.untitled_title(&other)),
+                };
+                names.extend(name);
+            }
+        }
+    }
+    names
+}
+
+impl EventEmitter<DismissEvent> for TabRename {}
+
+impl ModalView for TabRename {}
+
+impl Focusable for TabRename {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.name.focus_handle(cx)
+    }
+}
+
+impl Render for TabRename {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        dialog::frame("TabRename", "Rename Current Tab", cx)
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .child(dialog::row("New name", dialog::boxed(&self.name, cx)))
+            .child(
+                ui::h_flex()
+                    .justify_end()
+                    .gap_1()
+                    .child(
+                        ui::Button::new("tab-rename-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    )
+                    .child(ui::Button::new("tab-rename-ok", "OK").on_click(
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                    )),
+            )
+    }
 }
 
 #[cfg(test)]
@@ -406,12 +643,15 @@ pub(super) mod tests {
     }
 
     /// A window on Tessera's own file system over this Mac's disk, as `main` opens one, with
-    /// `paths` opened as tabs in order, the last one active.
+    /// `paths` opened as tabs in order, the last one active. A second call opens another window
+    /// in the same app.
     async fn window_on_disk(
         cx: &mut TestAppContext,
         paths: &[std::path::PathBuf],
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
-        let app_state = crate::tests::real_app_state(cx);
+        let app_state = cx
+            .update(|cx| workspace::AppState::try_global(cx))
+            .unwrap_or_else(|| crate::tests::real_app_state(cx));
         cx.update(|cx| crate::open_in_new_window(vec![paths[0].clone()], app_state, cx))
             .await
             .expect("window");
@@ -545,5 +785,159 @@ pub(super) mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(left.len(), 1);
         assert!(left[0].ends_with("b.txt"), "{left:?}");
+    }
+
+    /// Saves the active document as File › Save does; the save's error, if any.
+    async fn save_active(
+        cx: &mut TestAppContext,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+    ) -> anyhow::Result<()> {
+        let saving = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+                })
+            })
+            .expect("window");
+        saving.await
+    }
+
+    fn path_of(cx: &mut TestAppContext, editor: &Entity<Editor>) -> Option<std::path::PathBuf> {
+        editor.read_with(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton()?;
+            let file = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+            Some(file)
+        })
+    }
+
+    /// NppIO.cpp:2097-2133 and Buffer.cpp:1212-1237: Rename moves a saved file on disk and the
+    /// document follows, its unsaved edit kept; its next Save writes the new name, through the
+    /// door (`crate::fs::rename`), outside Tessera's own folders.
+    #[gpui::test]
+    async fn rename_moves_a_saved_file_and_the_document_follows(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "alpha").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let editor = active_editor(cx, &workspace);
+        type_text(cx, window, &editor, "x");
+        run(cx, window, &workspace, "IDM_FILE_RENAME");
+        let chosen = b.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        until(cx, |cx| {
+            path_of(cx, &editor).as_ref() == Some(&b) || cx.has_pending_prompt()
+        });
+        assert!(!cx.has_pending_prompt(), "the rename was not refused");
+        assert!(!a.exists(), "the old name is gone");
+        assert_eq!(std::fs::read(&b).expect("renamed"), b"alpha");
+        assert!(dirty(cx, &editor), "the edit is still unsaved");
+        assert_eq!(text(cx, &editor), "xalpha");
+        assert!(
+            tabs(cx, &workspace)[0].ends_with("b.txt"),
+            "{:?}",
+            tabs(cx, &workspace)
+        );
+        save_active(cx, window, &workspace)
+            .await
+            .expect("saved at the new name");
+        assert_eq!(std::fs::read(&b).expect("saved"), b"xalpha");
+        assert!(!a.exists(), "nothing written at the old name");
+    }
+
+    /// A name that exists is refused (`RENAME_EXCL`), never replaced; both files stay.
+    #[gpui::test]
+    async fn rename_onto_an_existing_name_is_refused(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "alpha").expect("seed");
+        std::fs::write(&b, "beta").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let editor = active_editor(cx, &workspace);
+        run(cx, window, &workspace, "IDM_FILE_RENAME");
+        let chosen = b.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        until(cx, |cx| cx.has_pending_prompt());
+        answer(cx, "OK");
+        assert_eq!(std::fs::read(&a).expect("kept"), b"alpha");
+        assert_eq!(std::fs::read(&b).expect("kept"), b"beta");
+        assert_eq!(path_of(cx, &editor), Some(a));
+    }
+
+    /// One file open in two windows: Rename in one moves the other window's document to the new
+    /// name too, and its Save writes there.
+    #[gpui::test]
+    async fn rename_moves_the_same_file_in_another_window(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "alpha").expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let (other_window, other) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        let editor = active_editor(cx, &workspace);
+        let twin = active_editor(cx, &other);
+        run(cx, window, &workspace, "IDM_FILE_RENAME");
+        let chosen = b.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        let followed = reached(cx, |cx| {
+            path_of(cx, &twin).as_ref() == Some(&b) || cx.has_pending_prompt()
+        });
+        assert!(followed, "the other window follows");
+        assert!(!cx.has_pending_prompt(), "the rename was not refused");
+        assert_eq!(path_of(cx, &editor).as_ref(), Some(&b));
+        type_text(cx, other_window, &twin, "y");
+        save_active(cx, other_window, &other)
+            .await
+            .expect("the other window saves at the new name");
+        assert_eq!(std::fs::read(&b).expect("saved"), b"yalpha");
+        assert!(!a.exists());
+    }
+
+    /// NppIO.cpp:2134-2186: an untitled document's Rename names its tab; an empty name and a
+    /// name another tab has are refused with Notepad++'s messages.
+    #[gpui::test]
+    async fn rename_names_an_untitled_tab(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    Editor::new_file(workspace, &workspace::NewFile, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let rename = |cx: &mut TestAppContext, name: &str| {
+            run(cx, window, &workspace, "IDM_FILE_RENAME");
+            let dialog = workspace
+                .read_with(cx, |workspace, cx| {
+                    workspace.active_modal::<super::TabRename>(cx)
+                })
+                .expect("the Rename Current Tab dialog");
+            window
+                .update(cx, |_, window, cx| {
+                    dialog.update(cx, |dialog, cx| {
+                        dialog
+                            .name
+                            .update(cx, |field, cx| field.set_text(name, window, cx));
+                        dialog.confirm(&menu::Confirm, window, cx);
+                    })
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        rename(cx, "  notes ");
+        assert_eq!(
+            tabs(cx, &workspace).last().map(String::as_str),
+            Some("notes")
+        );
+        rename(cx, " \t ");
+        assert!(cx.has_pending_prompt(), "an empty name is refused");
+        answer(cx, "OK");
+        rename(cx, "a.txt");
+        assert!(cx.has_pending_prompt(), "another tab's name is refused");
+        answer(cx, "OK");
+        assert_eq!(
+            tabs(cx, &workspace).last().map(String::as_str),
+            Some("notes")
+        );
     }
 }

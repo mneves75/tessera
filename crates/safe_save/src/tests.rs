@@ -2806,3 +2806,55 @@ fn a_folder_reads_and_writes_only_where_it_was_opened() {
         .expect("written in place");
     assert_eq!(read(&root.join("sub/doc.txt")), "new\n");
 }
+
+// MARK: - Rename (File › Rename, NppIO.cpp:2097-2133)
+
+/// The bound file moves to the new name in another folder, the same inode, and the binding
+/// returned is the file at its new name, which a later save is bound to.
+#[test]
+fn rename_bound_moves_the_bound_file_and_binds_its_new_name() {
+    let folder = temp();
+    let path = write(folder.path(), "a.txt", "alpha\n");
+    let binding = load(&path);
+    fs::create_dir(folder.path().join("sub")).expect("mkdir");
+    let to = folder.path().join("sub/b.txt");
+    let inode = fs::metadata(&path).expect("stat").ino();
+    let moved = rename_bound(&path, &binding, &to).expect("renamed");
+    assert!(!path.exists());
+    assert_eq!(read(&to), "alpha\n");
+    assert_eq!(fs::metadata(&to).expect("stat").ino(), inode);
+    assert_eq!(moved, load(&to));
+    save(&to, "beta\n", &moved).expect("saved at its new name");
+    assert_eq!(read(&to), "beta\n");
+}
+
+/// A name that exists is never replaced (`RENAME_EXCL`): refused, both files as they were.
+#[test]
+fn rename_bound_refuses_a_name_that_exists() {
+    let folder = temp();
+    let path = write(folder.path(), "a.txt", "alpha\n");
+    let other = write(folder.path(), "b.txt", "beta\n");
+    let binding = load(&path);
+    assert_eq!(
+        rename_bound(&path, &binding, &other),
+        Err(SaveError::NameTaken {
+            path: other.clone()
+        })
+    );
+    assert_eq!(read(&path), "alpha\n");
+    assert_eq!(read(&other), "beta\n");
+}
+
+/// A file put at the name since the binding is not the document's: refused, nothing moved.
+#[test]
+fn rename_bound_refuses_a_file_replaced_since_its_read() {
+    let folder = temp();
+    let path = write(folder.path(), "a.txt", "alpha\n");
+    let binding = load(&path);
+    let theirs = write(folder.path(), "theirs.txt", "theirs\n");
+    rename(&theirs, &path);
+    let to = folder.path().join("b.txt");
+    assert_eq!(rename_bound(&path, &binding, &to), Err(changed(&path)));
+    assert_eq!(read(&path), "theirs\n");
+    assert!(!to.exists());
+}

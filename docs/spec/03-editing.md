@@ -391,6 +391,35 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - Tests: `crates/safe_save/src/tests.rs` and the binding tests in `crates/tessera/src/fs.rs`; the
   Save As routes through the prompt gate come with plan tickets 5–7.
 
+## Rename (VIEW-RENAME-1)
+
+File › Rename (`IDM_FILE_RENAME`, `NppCommands.cpp:395`; `Notepad_plus::fileRename`,
+`NppIO.cpp:2097-2210`):
+
+- A document whose file exists on disk (`NppIO.cpp:2111-2133`): a save panel picks the new name,
+  and the file moves there (`FileManager::moveFile`, `Buffer.cpp:1212-1237`). The document keeps
+  its text, undo and unsaved state, and takes the new path.
+- An untitled document (`NppIO.cpp:2134-2186`): the Rename Current Tab dialog names its tab. The
+  name is trimmed. An unchanged name does nothing. An empty name is refused with
+  `The specified name cannot be empty, or it cannot contain only space(s) or TAB(s).`, and a name
+  another tab shows, in either view, with `The specified name is already in use on another tab.`,
+  both titled `Rename failed`.
+
+Tessera: the move goes through the door (`crate::fs::rename`, `Door::rename`), under the save lock,
+with `safe_save::rename_bound`. That opens both folders by descriptor and checks that the entry is
+the very file the document is bound to. It renames with `renameatx_np` `RENAME_EXCL`, then checks
+the entry that arrived. The document is rebound to the file at its new name before the lock is let
+go, as its own Save rebinds it. A load, Save As or reload in flight on the file, or any claim on the
+new name, refuses the rename. Every other window's document on the same file follows by identity
+(`Documents::file_changed`). Its Save then writes to the new name.
+
+Deviation: Notepad++'s save panel asks before replacing a file, and `MoveFileEx` then replaces it
+(`MOVEFILE_REPLACE_EXISTING`). Tessera never replaces an existing name. It refuses with
+`Rename failed` and the reason `“<path>” already exists.`. Notepad++'s elevated retry
+(`#UAC-MOVEFILE#`) has no macOS counterpart. Tests: `rename_moves_a_saved_file_and_the_document_follows`,
+`rename_onto_an_existing_name_is_refused`, `rename_moves_the_same_file_in_another_window`,
+`rename_names_an_untitled_tab`, and safe_save's `rename_bound_*`.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in

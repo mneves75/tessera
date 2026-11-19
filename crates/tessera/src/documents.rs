@@ -420,6 +420,8 @@ struct Document {
     place: Option<FileId>,
     /// "new N" while untitled, once an editor shows it (`Buffer.cpp:1747`).
     untitled: Option<usize>,
+    /// The name File › Rename gave an untitled tab (`NppIO.cpp:2134-2186`), in place of "new N".
+    tab_name: Option<String>,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
     format: Option<Format>,
     /// The breaks that differ from the EOL mode, each anchored to its `\n`, so edits elsewhere move
@@ -547,6 +549,8 @@ pub enum Refusal {
     Stale(PathBuf),
     /// File › Move to Recycle Bin refused, with the reason (`NppIO.cpp:2346-2380`).
     NotTrashed(PathBuf, &'static str),
+    /// File › Rename refused, with the reason (`NppIO.cpp:2097-2133`).
+    NotRenamed(PathBuf, &'static str),
 }
 
 /// The characters a code page cannot hold (MAC-SAVE-1): how many, and the first with its line.
@@ -657,6 +661,9 @@ impl std::fmt::Display for Refusal {
                 "“{}” {reason}. It was not moved to the Trash",
                 path.display()
             ),
+            Refusal::NotRenamed(path, reason) => {
+                write!(f, "“{}” {reason}. It was not renamed", path.display())
+            }
         }
     }
 }
@@ -1315,6 +1322,54 @@ impl Documents {
         Ok(())
     }
 
+    /// Under the door's lock, before File › Rename moves `from` to `to`: `from` must be `buffer`'s
+    /// document's file and claimed by no load, Save As or reload in flight (another window's
+    /// document on the same file follows the rename, [`Documents::file_changed`]), and no one may
+    /// claim `to`.
+    pub(crate) fn renaming(&self, buffer: EntityId, from: &Path, to: &Path) -> Result<(), Refusal> {
+        let refused = |reason| Refusal::NotRenamed(from.to_path_buf(), reason);
+        let state = self.lock();
+        if state
+            .documents
+            .get(&buffer)
+            .is_none_or(|document| document.path.as_deref() != Some(from))
+        {
+            return Err(refused("is not a document Tessera has open"));
+        }
+        let Some(target) = FileId::of(from) else {
+            return Err(refused("cannot be found"));
+        };
+        // A document's own path is the only claim that may stay on the file.
+        let busy = state.claims().any(|(holder, claim, remembered)| {
+            let own_path = holder.is_some_and(|holder| {
+                state
+                    .documents
+                    .get(&holder)
+                    .is_some_and(|document| document.path.as_deref() == Some(claim))
+            });
+            !own_path && touches(&target, from, claim, remembered)
+        });
+        if busy {
+            return Err(refused("is being loaded or saved"));
+        }
+        if state.claimant(to, None).is_some() {
+            return Err(Refusal::Open(to.to_path_buf()));
+        }
+        Ok(())
+    }
+
+    /// File › Rename moved `buffer`'s document's file to `to`, under the door's lock: the document
+    /// is at `to` from now on, bound to the file it moved (as after its own Save), before Zed gives
+    /// the buffer the new file.
+    pub(crate) fn renamed(&self, buffer: EntityId, to: &Path, moved: FileBinding) {
+        let mut state = self.lock();
+        if let Some(document) = state.documents.get_mut(&buffer) {
+            document.place = FileId::bound(to, &moved);
+            document.binding = Some(Bound::now(moved));
+            document.path = Some(to.to_path_buf());
+        }
+    }
+
     /// The document's file went to the Trash, under the door's lock: it claims nothing from now
     /// on, before Zed closes its tabs and drops the buffer.
     pub(crate) fn trashed(&self, buffer: EntityId) {
@@ -1528,6 +1583,7 @@ impl Documents {
                 path: Some(path),
                 place,
                 untitled: None,
+                tab_name: None,
                 format,
                 exceptions,
                 read_only,
@@ -1646,6 +1702,7 @@ impl Documents {
                 path: None,
                 place: None,
                 untitled: None,
+                tab_name: None,
                 format: Some(Format {
                     mode,
                     code_page: None,
@@ -1687,11 +1744,28 @@ impl Documents {
         let number = *document
             .untitled
             .get_or_insert_with(|| doc::next_untitled_number(&used));
-        Some(format!("new {number}"))
+        Some(
+            document
+                .tab_name
+                .clone()
+                .unwrap_or_else(|| format!("new {number}")),
+        )
+    }
+
+    /// File › Rename on an untitled document names its tab (`NppIO.cpp:2180`,
+    /// `buf->setFileName`); its "new N" number stays taken, as Notepad++ keeps it.
+    pub(crate) fn rename_tab(&self, buffer: EntityId, name: &str) {
+        if let Some(document) = self.lock().documents.get_mut(&buffer)
+            && document.path.is_none()
+        {
+            document.tab_name = Some(name.to_owned());
+        }
     }
 
     /// Zed gave the buffer a file (`buffer_store.rs:443`): the document's path is the buffer's.
-    fn file_changed(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+    /// File › Rename calls it too: Zed tells nothing when a single-file worktree's file moves,
+    /// since its path within the worktree stays empty (`Buffer::file_updated`).
+    pub(crate) fn file_changed(&self, buffer: &Entity<Buffer>, cx: &mut App) {
         if let Some(path) = abs_path(buffer, cx)
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
