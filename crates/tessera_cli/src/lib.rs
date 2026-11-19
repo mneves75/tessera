@@ -5,7 +5,7 @@
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -231,21 +231,90 @@ pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-/// Binds the socket at mode 0600. A socket file that no app answers on is stale and replaced; one
-/// that answers belongs to a running app and is left alone.
-pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                "another Tessera answers on the socket",
-            ));
-        }
-        std::fs::remove_file(path)?;
+/// Refuses a socket folder that is not this user's, is open to others or is a link (`lstat`), so
+/// no other user can swap the entries in it.
+fn check_folder(folder: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(folder)?;
+    let refuse = |why: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the socket folder {} {why}", folder.display()),
+        ))
+    };
+    if meta.file_type().is_symlink() {
+        return refuse("is a link");
     }
-    let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
+    if !meta.is_dir() {
+        return refuse("is not a folder");
+    }
+    // SAFETY: geteuid has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return refuse("belongs to another user");
+    }
+    if meta.mode() & 0o777 != 0o700 {
+        return refuse(&format!("has mode {:o}, not 0700", meta.mode() & 0o777));
+    }
+    Ok(())
+}
+
+/// What an entry at the socket path is, for a refusal.
+fn kind(meta: &std::fs::Metadata) -> &'static str {
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        "a link"
+    } else if kind.is_file() {
+        "a regular file"
+    } else if kind.is_dir() {
+        "a folder"
+    } else if kind.is_socket() {
+        "another user's socket"
+    } else {
+        "a special file"
+    }
+}
+
+/// Binds the socket at mode 0600 in a folder [`check_folder`] accepts. An entry already at the
+/// path is removed only when `lstat` shows a socket of this user that no app answers on (stale);
+/// one that answers belongs to a running app, and anything else is refused by kind.
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::other(format!("{} has no folder", path.display())))?;
+    check_folder(folder)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            // SAFETY: geteuid has no preconditions.
+            let mine = meta.uid() == unsafe { libc::geteuid() };
+            if !(meta.file_type().is_socket() && mine) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} is {}, not Tessera's socket; it is left alone",
+                        path.display(),
+                        kind(&meta)
+                    ),
+                ));
+            }
+            if UnixStream::connect(path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "another Tessera answers on the socket",
+                ));
+            }
+            std::fs::remove_file(path)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // The socket is 0600 from the moment it exists: no chmod by path afterwards, which a link
+    // swapped in could redirect. The umask is the process's; it is restored at once.
+    // SAFETY: umask has no preconditions.
+    let previous = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(path);
+    // SAFETY: as above.
+    unsafe { libc::umask(previous) };
+    bound
 }
 
 /// One accepted connection: its request, and the way to answer it once.
@@ -353,6 +422,7 @@ pub fn connect_or_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|a| a.to_string()).collect()
@@ -459,12 +529,14 @@ mod tests {
         if std::env::var_os(SOCKET_ENV).is_none() {
             assert!(path.starts_with("/var/folders") || path.starts_with("/private/var/folders"));
             assert!(path.ends_with(SOCKET_NAME));
+            check_folder(path.parent().expect("a folder"))
+                .expect("the per-user temp folder passes");
         }
     }
 
     #[test]
     fn a_request_round_trips_over_a_0600_socket() {
-        let folder = tempfile::tempdir().expect("folder");
+        let folder = private_folder();
         let path = folder.path().join("s.sock");
         let listener = bind(&path).expect("bind");
         let mode = std::fs::metadata(&path)
@@ -492,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_running_app_keeps_its_socket_and_a_stale_one_is_replaced() {
-        let folder = tempfile::tempdir().expect("folder");
+        let folder = private_folder();
         let path = folder.path().join("s.sock");
         let live = bind(&path).expect("bind");
         assert_eq!(
@@ -505,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_no_request_is_refused() {
-        let folder = tempfile::tempdir().expect("folder");
+        let folder = private_folder();
         let path = folder.path().join("s.sock");
         let listener = bind(&path).expect("bind");
         std::thread::spawn(move || serve(listener, |_| panic!("no request reaches the app")));
@@ -536,7 +608,7 @@ mod tests {
 
     #[test]
     fn nothing_answering_starts_the_app_and_waits_for_its_socket() {
-        let folder = tempfile::tempdir().expect("folder");
+        let folder = private_folder();
         let path = folder.path().join("s.sock");
         let mut started = false;
         let server_path = path.clone();
@@ -558,5 +630,62 @@ mod tests {
         call(stream, &Request::List).expect("reply");
         // A second call finds the app and does not start another.
         connect_or_start(&path, || panic!("not started twice"), Duration::ZERO).expect("connected");
+    }
+
+    /// A folder only this user can enter, as the per-user temp folder is.
+    fn private_folder() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        folder
+    }
+
+    /// A regular file at the socket path is not Tessera's: it is named and kept.
+    #[test]
+    fn a_regular_file_at_the_socket_path_is_refused_and_kept() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        std::fs::write(&path, b"keep").expect("file");
+        let error = bind(&path).expect_err("refused");
+        assert!(error.to_string().contains("regular file"), "{error}");
+        assert_eq!(std::fs::read(&path).expect("kept"), b"keep");
+    }
+
+    /// A link at the socket path is refused: neither it nor its target is touched.
+    #[test]
+    fn a_link_at_the_socket_path_is_refused_and_its_target_untouched() {
+        let folder = private_folder();
+        let target = folder.path().join("target");
+        std::fs::write(&target, b"keep").expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let path = folder.path().join("s.sock");
+        std::os::unix::fs::symlink(&target, &path).expect("link");
+        let error = bind(&path).expect_err("refused");
+        assert!(error.to_string().contains("link"), "{error}");
+        assert!(std::fs::symlink_metadata(&path).expect("kept").is_symlink());
+        let mode = std::fs::metadata(&target)
+            .expect("target")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    /// The socket's folder must be this user's, mode 0700 and no link, or nothing is bound.
+    #[test]
+    fn a_socket_folder_others_can_enter_or_a_linked_one_is_refused() {
+        let folder = private_folder();
+        let open = folder.path().join("open");
+        std::fs::create_dir(&open).expect("folder");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let error = bind(&open.join("s.sock")).expect_err("refused");
+        assert!(error.to_string().contains("0700"), "{error}");
+        assert!(!open.join("s.sock").exists());
+
+        let linked = folder.path().join("linked");
+        std::os::unix::fs::symlink(folder.path(), &linked).expect("link");
+        let error = bind(&linked.join("s.sock")).expect_err("refused");
+        assert!(error.to_string().contains("link"), "{error}");
+        assert!(!folder.path().join("s.sock").exists());
     }
 }
