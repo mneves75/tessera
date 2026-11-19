@@ -3635,6 +3635,7 @@ dependencies = [
  "gpui_linux",
  "gpui_macos",
  "gpui_web",
+ "gpui_wgpu",
  "gpui_windows",
 ]
 
@@ -3710,6 +3711,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -4857,26 +4859,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "language_selector"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "anyhow",
- "editor",
- "file_icons",
- "fuzzy",
- "gpui",
- "language",
- "open_path_prompt",
- "picker",
- "project",
- "settings",
- "ui",
- "util",
- "workspace",
-]
-
-[[package]]
 name = "languages"
 version = "0.1.0"
 source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
@@ -4947,6 +4929,13 @@ name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
+name = "lexilla"
+version = "0.3.0"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "libbz2-rs-sys"
@@ -6412,24 +6401,6 @@ name = "oorandom"
 version = "11.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
-
-[[package]]
-name = "open_path_prompt"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
-dependencies = [
- "file_icons",
- "futures",
- "fuzzy",
- "gpui",
- "picker",
- "project",
- "serde",
- "settings",
- "ui",
- "util",
- "workspace",
-]
 
 [[package]]
 name = "openssl"
@@ -9821,11 +9792,12 @@ dependencies = [
  "git",
  "go_to_line",
  "gpui",
+ "gpui_apple",
  "gpui_platform",
  "http_client",
  "language",
- "language_selector",
  "languages",
+ "lexilla",
  "libc",
  "log",
  "menu",

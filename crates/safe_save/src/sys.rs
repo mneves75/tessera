@@ -78,6 +78,17 @@ impl Fd {
     }
 }
 
+impl Fd {
+    /// The descriptor as a `File`, which owns and closes it from now on.
+    pub(crate) fn into_file(self) -> std::fs::File {
+        use std::os::fd::FromRawFd as _;
+        let descriptor = self.0;
+        std::mem::forget(self);
+        // SAFETY: the descriptor is open and owned by this value, which gives it up here.
+        unsafe { std::fs::File::from_raw_fd(descriptor) }
+    }
+}
+
 impl Drop for Fd {
     fn drop(&mut self) {
         // SAFETY: the descriptor is owned by this value and closed exactly once.

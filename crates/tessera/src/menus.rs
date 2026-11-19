@@ -9,6 +9,8 @@ use gpui::{
     actions,
 };
 use npp_core::doc::{Eol, UniMode};
+use npp_core::formats::langs::LangType;
+use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
@@ -197,26 +199,6 @@ pub(crate) fn zed_performs(name: &str) -> bool {
     zed_action(name).is_some()
 }
 
-/// Notepad++ languages that one of Zed's built-in grammars covers, by Zed's language name.
-fn zed_language(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "IDM_LANG_TEXT" => "Plain Text",
-        "IDM_LANG_BASH" => "Shell Script",
-        "IDM_LANG_C" => "C",
-        "IDM_LANG_CPP" => "C++",
-        "IDM_LANG_CSS" => "CSS",
-        "IDM_LANG_DIFF" => "Diff",
-        "IDM_LANG_GOLANG" => "Go",
-        "IDM_LANG_JS" => "JavaScript",
-        "IDM_LANG_JSON" => "JSON",
-        "IDM_LANG_PYTHON" => "Python",
-        "IDM_LANG_RUST" => "Rust",
-        "IDM_LANG_TYPESCRIPT" => "TypeScript",
-        "IDM_LANG_YAML" => "YAML",
-        _ => return None,
-    })
-}
-
 /// The line ending or encoding a Notepad++ format command sets.
 #[derive(Debug, PartialEq)]
 enum Conversion {
@@ -271,17 +253,19 @@ pub fn coverage(id: CommandId) -> Coverage {
 fn tessera_handles(id: CommandId) -> bool {
     crate::commands::handles(id.name)
         || id.name == "IDM_FILE_OPEN"
-        || zed_language(id.name).is_some()
+        || id.name == "IDM_SETTING_IMPORTSTYLETHEMES"
+        || lang_menu::pick(id.value).is_some()
         || conversion(id.name, id.value).is_some()
 }
 
-fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
+/// The items of `entries`, with the command `checked` checked.
+fn menu_items(entries: &'static [MenuEntry], checked: Option<u32>) -> Vec<MenuItem> {
     entries
         .iter()
         .map(|entry| match entry {
             MenuEntry::Separator => MenuItem::separator(),
             MenuEntry::Popup(name, items) => {
-                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items)))
+                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items, checked)))
             }
             MenuEntry::Item(name, id) => match zed_action(id.name) {
                 Some((action, os_action)) => item(label(name), action, os_action),
@@ -289,7 +273,13 @@ fn menu_items(entries: &'static [MenuEntry]) -> Vec<MenuItem> {
                 None if coverage(*id) == Coverage::Missing => {
                     item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
                 }
-                None => item(label(name), Box::new(NppCommand { id: *id }), None),
+                None => MenuItem::Action {
+                    name: label(name).into(),
+                    action: Box::new(NppCommand { id: *id }),
+                    os_action: None,
+                    checked: checked == Some(id.value),
+                    disabled: false,
+                },
             },
         })
         .collect()
@@ -305,7 +295,10 @@ fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>
     }
 }
 
-pub fn app_menus() -> Vec<Menu> {
+/// The menu bar, with the command `checked` checked: the Language menu's item for the active
+/// document (LANG-MENU-3). `udls` are the user-defined languages' names in load order, listed
+/// before "User-Defined", the menu's last item (LANG-MENU-2, `Notepad_plus.cpp:668-675`).
+pub fn app_menus(checked: Option<u32>, udls: &[String]) -> Vec<Menu> {
     let mut menus = vec![Menu::new("Tessera").items([
         item("About Tessera", Box::new(About), None),
         MenuItem::separator(),
@@ -319,7 +312,28 @@ pub fn app_menus() -> Vec<Menu> {
     ])];
     for entry in MAIN_MENU {
         if let MenuEntry::Popup(name, items) = entry {
-            let mut items = menu_items(items);
+            let mut items = menu_items(items, checked);
+            if *name == "Language" {
+                let at = items.len().saturating_sub(1);
+                items.splice(
+                    at..at,
+                    udls.iter().enumerate().map(|(index, name)| {
+                        let value = lang_menu::IDM_LANG_USER + 1 + index as u32;
+                        MenuItem::Action {
+                            name: name.clone().into(),
+                            action: Box::new(NppCommand {
+                                id: CommandId {
+                                    name: "IDM_LANG_USER",
+                                    value,
+                                },
+                            }),
+                            os_action: None,
+                            checked: checked == Some(value),
+                            disabled: false,
+                        }
+                    }),
+                );
+            }
             if *name == "Plugins" {
                 items.push(MenuItem::separator());
                 items.push(MenuItem::submenu(Menu::new("AI").items([item(
@@ -429,25 +443,30 @@ pub(crate) fn run(
         open_files(window, cx);
         return;
     }
+    if id.name == "IDM_SETTING_IMPORTSTYLETHEMES" {
+        crate::themes::import_command(window, cx);
+        return;
+    }
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
         return;
     };
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return;
     };
-    if let Some(name) = zed_language(id.name) {
-        let languages = workspace.app_state().languages.clone();
-        let project = workspace.project().clone();
-        let lookup = languages.language_for_name(name);
-        cx.spawn(async move |_, cx| {
-            let language = lookup.await?;
-            project.update(cx, |project, cx| {
-                project.set_language_for_buffer(&buffer, language, cx)
-            });
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-        return;
+    match lang_menu::pick(id.value) {
+        Some(Pick::Lang(lang)) => {
+            crate::highlight::pick(buffer, lang, cx);
+            return;
+        }
+        // LANG-MENU-2: a UDL item sets the language and name, not "picked"
+        // (`NppCommands.cpp:4312-4320`).
+        Some(Pick::User(index)) => {
+            if let Some(name) = crate::highlight::udl_names(cx).get(index) {
+                crate::highlight::set_language(&buffer, LangType::User, name, cx);
+            }
+            return;
+        }
+        None => {}
     }
     let Some(conversion) = conversion(id.name, id.value) else {
         return;
@@ -553,7 +572,7 @@ mod tests {
             }
         }
         let mut names = Vec::new();
-        for menu in app_menus() {
+        for menu in app_menus(None, &[]) {
             walk(&menu.items, &mut names);
         }
         let count = |kind| {

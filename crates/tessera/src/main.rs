@@ -1,9 +1,12 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
 mod ai_panel;
+mod autocomplete;
 mod commands;
+mod configurator;
 mod documents;
 mod fs;
+mod highlight;
 mod lifecycle;
 mod menus;
 mod quit_event;
@@ -11,6 +14,8 @@ mod quit_event;
 mod scale;
 #[cfg(test)]
 mod seams;
+mod themes;
+mod udls;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -34,7 +39,9 @@ use workspace::{
 /// the local side effects Zed keeps are in ADR 0011). A save writes the document as it is, with no
 /// whitespace trimmed or newline added (spec R4). A quit always asks about unsaved documents,
 /// because Tessera does not restore Zed's sessions. The status bar's line ending and encoding are
-/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. The path panels are Tessera's
+/// Tessera's own (`documents::DocumentStatus`), not Zed's selectors. Zed's buffer-word list is
+/// off while typing: the list is Notepad++'s (`autocomplete`, EDIT-AC-1); Word Completion still
+/// opens Zed's on request. The path panels are Tessera's
 /// (`documents::register`), so Save As can claim its path for the document it saves.
 const TESSERA_SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
@@ -43,6 +50,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "enable_language_server": false,
   "show_edit_predictions": false,
   "edit_predictions": { "provider": "none" },
+  "completions": { "words": "disabled" },
   "git": { "disable_git": true },
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
@@ -69,8 +77,9 @@ fn main() -> anyhow::Result<()> {
 
     // Before anything reads a Zed path: Zed's state lives under Tessera's folder, so the user's
     // own Zed settings, keymap and database are never read or written (ADR 0011).
-    // Notepad++'s settings tree (`session.xml`, `backup/`) is Tessera's folder; a throwaway
-    // `TESSERA_DATA_DIR` keeps it inside, so a test run never touches the user's session.
+    // Notepad++'s settings tree (`session.xml`, `backup/`, `stylers.xml`, `themes/`) is Tessera's
+    // folder; a throwaway `TESSERA_DATA_DIR` keeps it in its `npp` folder, so a test run never
+    // touches the user's files.
     let (data_dir, settings_dir) = match std::env::var_os("TESSERA_DATA_DIR") {
         Some(dir) => (PathBuf::from(&dir), PathBuf::from(dir).join("npp")),
         None => {
@@ -112,12 +121,13 @@ fn main() -> anyhow::Result<()> {
             None,
             cx.background_executor().clone(),
         ));
-        documents::init(tessera_fs.documents(), cx);
+        let registry = tessera_fs.documents();
+        documents::init(registry.clone(), cx);
         tessera_fs.install(cx);
         cx.set_global(tessera_fs.refused_save());
         let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
         <dyn ::fs::Fs>::set_global(fs.clone(), cx);
-        lifecycle::init(settings_dir, cx);
+        lifecycle::init(settings_dir.clone(), cx);
         lifecycle::start_timer(cx);
 
         settings::init(cx);
@@ -133,7 +143,8 @@ fn main() -> anyhow::Result<()> {
         let client = Client::production(cx);
         let node_runtime = NodeRuntime::unavailable();
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
-        color_syntax(languages.clone(), cx);
+        highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
+        autocomplete::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
@@ -164,7 +175,6 @@ fn main() -> anyhow::Result<()> {
         search::init(cx);
         add_search_bars(cx);
         go_to_line::init(cx);
-        language_selector::init(cx);
 
         // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
         // docs/spec/12-macos-integration.md). Zed's `zed` crate reads `on_last_window_closed`
@@ -202,17 +212,15 @@ fn main() -> anyhow::Result<()> {
                 let answer = window.prompt(PromptLevel::Info, "Tessera", Some(&detail), &["OK"], cx);
                 cx.background_spawn(answer).detach();
             });
-            let language = cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
             let cursor_position =
                 cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
-            workspace.status_bar().update(cx, |status_bar, cx| {
-                status_bar.add_right_item(language, window, cx);
-            });
+            highlight::add_status_item(workspace, window, cx);
             documents::add_status_item(workspace, window, cx);
             workspace.status_bar().update(cx, |status_bar, cx| {
                 status_bar.add_right_item(cursor_position, window, cx);
             });
             ai_panel::register(workspace, window, cx);
+            themes::show_notices(window, cx);
         })
         .detach();
 
@@ -221,7 +229,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         load_keymap(cx);
-        cx.set_menus(menus::app_menus());
+        cx.set_menus(menus::app_menus(None, &highlight::udl_names(cx)));
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
         let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
@@ -256,15 +264,6 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
-}
-
-/// Syntax colours come from the theme, which Zed's `zed` crate hands to the language registry
-/// and Tessera, which does not link it, hands here; kept in step when the theme changes.
-fn color_syntax(languages: Arc<LanguageRegistry>, cx: &mut gpui::App) {
-    use theme::ActiveTheme as _;
-    languages.set_theme(cx.theme().clone());
-    cx.observe_global::<theme::GlobalTheme>(move |cx| languages.set_theme(cx.theme().clone()))
-        .detach();
 }
 
 /// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
@@ -673,6 +672,19 @@ mod tests {
             let real = ::fs::RealFs::new(None, cx.background_executor().clone());
             let tessera_fs = crate::fs::TesseraFs::new(real);
             crate::documents::init(tessera_fs.documents(), cx);
+            // By its real path: the settings door refuses `/var`, a link.
+            let settings = tempfile::tempdir()
+                .expect("settings folder")
+                .keep()
+                .canonicalize()
+                .expect("real");
+            crate::highlight::init(
+                tessera_fs.documents(),
+                test.languages.clone(),
+                crate::themes::init(&settings, cx),
+                cx,
+            );
+            crate::autocomplete::init(cx);
             tessera_fs.install(cx);
             cx.set_global(tessera_fs.refused_save());
             let fs: Arc<dyn ::fs::Fs> = Arc::new(tessera_fs);
@@ -692,6 +704,7 @@ mod tests {
             cx.observe_new(|workspace: &mut Workspace, window, cx| {
                 crate::menus::register(workspace);
                 if let Some(window) = window {
+                    crate::highlight::add_status_item(workspace, window, cx);
                     crate::documents::add_status_item(workspace, window, cx);
                 }
             })
@@ -1074,23 +1087,5 @@ mod tests {
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\nb\n");
         assert!(!buffer.read_with(cx, |b, _| b.is_dirty()));
         assert_eq!(std::fs::read(&path).expect("read"), original);
-    }
-
-    /// A language gets the theme's syntax colours (a Rust keyword has a highlight), so source is
-    /// coloured as in Zed.
-    #[gpui::test]
-    fn languages_get_the_themes_syntax_colours(cx: &mut gpui::TestAppContext) {
-        isolate_zed_folders();
-        let languages = std::sync::Arc::new(language::LanguageRegistry::test(cx.executor()));
-        cx.update(|cx| {
-            let store = settings::SettingsStore::test(cx);
-            cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            super::color_syntax(languages.clone(), cx);
-        });
-        let rust = language::rust_lang();
-        languages.add(rust.clone());
-        let grammar = rust.grammar().expect("Rust has a grammar");
-        assert!(grammar.highlight_id_for_name("keyword").is_some());
     }
 }

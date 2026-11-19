@@ -27,6 +27,7 @@ use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
     codepage::CodePage,
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
+    formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
 use safe_save::{FileBinding, FileId, NodeIdentity, SaveError};
@@ -81,6 +82,8 @@ struct Read {
     place: Option<FileId>,
     /// The read's binding (hardening K1): the adopting document's from adoption on.
     binding: Bound,
+    /// LANG-HEAD-1 on the raw first block, before decoding (`Buffer.cpp:2239`, `:2275-2279`).
+    sniffed: LangType,
 }
 
 /// A K1 binding and when it was taken. Reads and writes take their stamps from one sequence under
@@ -433,6 +436,15 @@ struct Document {
     /// (`BufferEvent::ReloadNeeded`, `buffer.rs:1809`; `project.rs:4130-4133`), such as after
     /// Tessera's own write. Only that reload may keep the format Tessera wrote.
     watched: bool,
+    /// Notepad++'s language for the document (ADR 0017), which decides its colours; Zed's
+    /// `Language` is only the mapped built-in. A reload keeps it (`Buffer.cpp:1097`).
+    language: LangType,
+    /// The user-defined language's name when `language` is `LangType::User`, else empty
+    /// (`Buffer::_userLangExt`, `Buffer.cpp:319-327`). A reload keeps it.
+    user_name: String,
+    /// The language was picked from the Language menu, so a new name does not decide it again
+    /// (LANG-USER-1, `_hasLangBeenSetFromMenu`, `Buffer.cpp:349`).
+    picked: bool,
 }
 
 /// One EOL conversion: every break takes `eol` (`NppCommands.cpp:2974-2992`, `SCI_CONVERTEOLS`).
@@ -917,6 +929,7 @@ impl Documents {
         options: LoadOptions,
         kept: Option<Format>,
     ) -> (Vec<u8>, Read) {
+        let sniffed = lang_from_text_beginning(&bytes[..bytes.len().min(DETECT_BLOCK_BYTES)]);
         let loaded = doc::load(bytes, &options);
         let (text, format, read_only, own) = match loaded {
             Ok(loaded)
@@ -951,6 +964,7 @@ impl Documents {
             own,
             place: FileId::bound(path, &binding),
             binding: Bound::now(binding),
+            sniffed,
         };
         ([BOM, text.as_bytes()].concat(), read)
     }
@@ -1451,6 +1465,9 @@ impl Documents {
             }
             _ => (read.place, (!read.contested).then_some(read.binding)),
         };
+        let language = previous.map_or(read.sniffed, |document| document.language);
+        let picked = previous.is_some_and(|document| document.picked);
+        let user_name = previous.map_or_else(String::new, |document| document.user_name.clone());
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -1481,6 +1498,9 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                language,
+                user_name,
+                picked,
             },
         );
         drop(state);
@@ -1600,6 +1620,9 @@ impl Documents {
                 forced: None,
                 lossy_confirmed: None,
                 watched: false,
+                language: LangType::Text,
+                user_name: String::new(),
+                picked: false,
             },
         );
     }
@@ -2033,6 +2056,53 @@ impl Documents {
         let state = self.lock();
         let document = state.documents.get(&buffer.entity_id())?;
         Some((document.format_at(&snapshot), document.read_only.is_some()))
+    }
+
+    /// The document's language, or None when the buffer is no document (as `begin_save`
+    /// refuses it, `Refusal::Unclaimed`).
+    pub fn language(&self, buffer: EntityId) -> Option<LangType> {
+        Some(self.lock().documents.get(&buffer)?.language)
+    }
+
+    /// The document's user-defined language name, empty unless its language is
+    /// `LangType::User` with one; None when the buffer is no document.
+    pub fn user_name(&self, buffer: EntityId) -> Option<String> {
+        Some(self.lock().documents.get(&buffer)?.user_name.clone())
+    }
+
+    /// Sets the document's language and, for `LangType::User`, its UDL name (`user_name`, empty
+    /// for another language); false when the buffer is no document.
+    pub fn set_language(&self, buffer: EntityId, language: LangType, user_name: &str) -> bool {
+        match self.lock().documents.get_mut(&buffer) {
+            Some(document) => {
+                document.language = language;
+                document.user_name = if language == LangType::User {
+                    user_name.to_owned()
+                } else {
+                    String::new()
+                };
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the document's language was picked from the menu; None when the buffer is no
+    /// document.
+    pub fn picked(&self, buffer: EntityId) -> Option<bool> {
+        Some(self.lock().documents.get(&buffer)?.picked)
+    }
+
+    /// Marks the document's language as picked from the menu, or not; false when the buffer is
+    /// no document.
+    pub fn set_picked(&self, buffer: EntityId, picked: bool) -> bool {
+        match self.lock().documents.get_mut(&buffer) {
+            Some(document) => {
+                document.picked = picked;
+                true
+            }
+            None => false,
+        }
     }
 
     #[cfg(test)]
@@ -3368,6 +3438,67 @@ mod tests {
         assert_eq!(code_page(&documents), Some(932));
         save(&project, &buffer, cx).await;
         assert_eq!(std::fs::read(&path).expect("read"), b"\xC3\xA9\n");
+    }
+
+    /// LANG-HEAD-1: a new document's language is sniffed from the file's raw first block, before
+    /// decoding (`Buffer.cpp:2239`, `:2275-2279`): a UTF-16 file's `<?xml` matches no prefix.
+    #[gpui::test]
+    async fn open_sniffs_the_raw_first_block(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let documents = registry(cx);
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("<?xml?>\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        for (bytes, lang) in [
+            (b"<?xml?>\n".to_vec(), LangType::Xml),
+            (utf16, LangType::Text),
+        ] {
+            let (_folder, path) = copy("data.txt", &bytes);
+            let buffer = open(&project, &path, cx).await;
+            assert_eq!(documents.language(buffer.entity_id()), Some(lang));
+        }
+    }
+
+    /// A reload keeps the document's language (`Buffer.cpp:1088-1141`: `reloadBuffer` hands
+    /// the buffer's language to `loadFileData`, `:1097`, and never sets it). A new document is
+    /// Normal Text, and a buffer that is no document has none.
+    #[gpui::test]
+    async fn reload_keeps_language(cx: &mut TestAppContext) {
+        let (_, _window, project) = window(cx).await;
+        let (_folder, path) = copy("page.txt", b"first words\n");
+        let buffer = open(&project, &path, cx).await;
+        let documents = registry(cx);
+        let id = buffer.entity_id();
+        assert_eq!(documents.language(id), Some(LangType::Text));
+        assert!(documents.set_language(id, LangType::Php, ""));
+        std::fs::write(&path, b"plain\n").expect("rewrite");
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "plain\n")
+        });
+        drop(reload);
+        assert_eq!(documents.language(id), Some(LangType::Php));
+        assert_eq!(documents.picked(id), Some(false), "opened, not picked");
+        assert!(documents.set_picked(id, true));
+        std::fs::write(&path, b"again\n").expect("rewrite");
+        let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+        run_until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text() == "again\n")
+        });
+        drop(reload);
+        assert_eq!(documents.picked(id), Some(true), "a reload keeps the pick");
+
+        let untitled = project.update(cx, |project, cx| {
+            project.create_local_buffer("", None, false, cx)
+        });
+        assert_eq!(
+            documents.language(untitled.entity_id()),
+            Some(LangType::Text)
+        );
+        let loose = cx.new(|cx| Buffer::local("x", cx));
+        assert_eq!(documents.language(loose.entity_id()), None);
+        assert!(!documents.set_language(loose.entity_id(), LangType::Php, ""));
     }
 
     /// Notepad++ never reloads its own save. When Zed does, the bytes Tessera wrote keep the format

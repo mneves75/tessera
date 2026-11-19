@@ -8,6 +8,9 @@
 //!
 //! The writer receives the final bytes; encoding conversion happens before it.
 
+pub mod settings;
+#[cfg(test)]
+mod settings_checker;
 mod sys;
 #[cfg(test)]
 mod tests;

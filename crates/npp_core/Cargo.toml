@@ -10,6 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# Already in the lock through Zed; reads langs.xml, stylers.xml and themes (`formats`).
-roxmltree = "0.21.1"
+roxmltree.workspace = true
 uchardet = { path = "../uchardet" }

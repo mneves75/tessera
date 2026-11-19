@@ -1346,3 +1346,609 @@ mod m2 {
         cx.update(|cx| cx.reset_prompt_builder());
     }
 }
+
+// M4 probes (docs/specs/m4-languages/plan.md, ticket 0; red-team item 1): the Zed seams the
+// language design relies on, kept as bump canaries like the M1 probes above. A failing probe
+// means the seam moved and the plan's fallback for it applies.
+
+mod m4 {
+    use std::{ops::Range, sync::Arc};
+
+    use editor::{Anchor, MultiBufferOffset};
+    use editor::{
+        Editor, HighlightKey,
+        display_map::{BlockPlacement, BlockProperties, BlockStyle, DisplayRow},
+    };
+    use gpui::{
+        AppContext as _, BorrowAppContext as _, Entity, FontStyle, FontWeight, HighlightStyle,
+        Hsla, IntoElement as _, Styled as _, TestAppContext, VisualTestContext,
+    };
+    use language::{Buffer, LanguageAwareStyling};
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+    }
+
+    fn colour(hex: u32) -> Hsla {
+        gpui::rgb(hex).into()
+    }
+
+    /// A window holding one editor over `text`, with `language` if given.
+    fn editor_window<'a>(
+        text: &str,
+        language: Option<Arc<language::Language>>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Editor>, &'a mut VisualTestContext) {
+        let buffer = cx.new(|cx| {
+            let buffer = Buffer::local(text, cx);
+            match language {
+                Some(language) => buffer.with_language(language, cx),
+                None => buffer,
+            }
+        });
+        cx.run_until_parked();
+        let (editor, cx) =
+            cx.add_window_view(|window, cx| Editor::for_buffer(buffer, None, window, cx));
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    fn anchors(
+        editor: &Entity<Editor>,
+        range: Range<usize>,
+        cx: &mut VisualTestContext,
+    ) -> Range<Anchor> {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.anchor_after(MultiBufferOffset(range.start))
+                ..snapshot.anchor_before(MultiBufferOffset(range.end))
+        })
+    }
+
+    /// The style of each chunk of the first display row, as the editor's element shapes it.
+    fn row_styles(
+        editor: &Entity<Editor>,
+        syntax: &Arc<theme::SyntaxTheme>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(String, Option<HighlightStyle>)> {
+        let style = editor::EditorStyle {
+            syntax: syntax.clone(),
+            ..Default::default()
+        };
+        editor.update(cx, |editor, cx| {
+            editor
+                .display_snapshot(cx)
+                .highlighted_chunks(
+                    DisplayRow(0)..DisplayRow(1),
+                    LanguageAwareStyling {
+                        tree_sitter: true,
+                        diagnostics: false,
+                    },
+                    &style,
+                )
+                .map(|chunk| (chunk.text.to_owned(), chunk.style))
+                .collect()
+        })
+    }
+
+    fn style_of(chunks: &[(String, Option<HighlightStyle>)], text: &str) -> HighlightStyle {
+        chunks
+            .iter()
+            .find(|(chunk, _)| chunk == text)
+            .unwrap_or_else(|| panic!("a chunk {text:?} in {chunks:?}"))
+            .1
+            .unwrap_or_else(|| panic!("{text:?} has a style"))
+    }
+
+    /// Plan, "Seam": a `highlight_text_key` overlay under `ConsoleAnsiHighlight` beats the syntax
+    /// highlight field by field (`display_map.rs:1990-1997`, `HighlightStyle::highlight`): the
+    /// fields it sets (colour, weight, italic, background) win, the ones it leaves unset keep the
+    /// syntax value. Read from `highlighted_chunks`, which the editor element shapes runs from.
+    #[gpui::test]
+    async fn overlay_beats_syntax_keeps_bold_italic_bg(cx: &mut TestAppContext) {
+        init(cx);
+        let red = colour(0xcc0000);
+        let syntax = Arc::new(theme::SyntaxTheme::new([(
+            "keyword".to_owned(),
+            HighlightStyle {
+                color: Some(red),
+                font_weight: Some(FontWeight::LIGHT),
+                ..Default::default()
+            },
+        )]));
+        let rust = language::rust_lang();
+        rust.set_theme(&syntax);
+        let (editor, cx) = editor_window("fn main() {}\n", Some(rust), cx);
+
+        let fn_style = style_of(&row_styles(&editor, &syntax, cx), "fn");
+        assert_eq!(fn_style.color, Some(red), "the syntax colours `fn`");
+
+        let (blue, green, yellow) = (colour(0x0000cc), colour(0x00aa00), colour(0xdddd00));
+        let range = anchors(&editor, 0..2, cx);
+        editor.update(cx, |editor, cx| {
+            editor.highlight_text_key(
+                HighlightKey::ConsoleAnsiHighlight(1),
+                vec![range.clone()],
+                HighlightStyle {
+                    color: Some(blue),
+                    font_weight: Some(FontWeight::BOLD),
+                    font_style: Some(FontStyle::Italic),
+                    background_color: Some(green),
+                    ..Default::default()
+                },
+                false,
+                cx,
+            )
+        });
+        let full = style_of(&row_styles(&editor, &syntax, cx), "fn");
+        assert_eq!(full.color, Some(blue));
+        assert_eq!(full.font_weight, Some(FontWeight::BOLD));
+        assert_eq!(full.font_style, Some(FontStyle::Italic));
+        assert_eq!(full.background_color, Some(green));
+
+        editor.update(cx, |editor, cx| {
+            editor.clear_highlights(HighlightKey::ConsoleAnsiHighlight(1), cx);
+            editor.highlight_text_key(
+                HighlightKey::ConsoleAnsiHighlight(2),
+                vec![range],
+                HighlightStyle {
+                    background_color: Some(yellow),
+                    ..Default::default()
+                },
+                false,
+                cx,
+            )
+        });
+        let partial = style_of(&row_styles(&editor, &syntax, cx), "fn");
+        assert_eq!(partial.background_color, Some(yellow));
+        assert_eq!(
+            partial.color,
+            Some(red),
+            "an unset colour keeps the syntax colour"
+        );
+        assert_eq!(partial.font_weight, Some(FontWeight::LIGHT));
+    }
+
+    /// Plan, "Language identity": Zed re-detects a buffer's language when the registry changes
+    /// (a Plain Text buffer is detected again, `lsp_store.rs:5544-5550`) and when its path
+    /// changes (`lsp_store.rs:5138`), and says so with `BufferEvent::LanguageChanged`. A
+    /// subscriber that reasserts Tessera's choice on that event keeps it: here a `.rs` file the
+    /// user set to Normal Text (Zed's Plain Text) stays Plain Text through both.
+    #[gpui::test]
+    async fn zed_redetect_leaves_tessera_language(cx: &mut TestAppContext) {
+        init(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({ "a.rs": "fn main() {}\n" }))
+            .await;
+        let project = project::Project::test(fs, ["/root".as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::rust_lang())
+        });
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/root/a.rs", cx)
+            })
+            .await
+            .expect("buffer");
+        cx.run_until_parked();
+        let name = |buffer: &Entity<Buffer>, cx: &mut TestAppContext| {
+            buffer.read_with(cx, |buffer, _| {
+                buffer.language().map(|l| l.name().to_string())
+            })
+        };
+        assert_eq!(
+            name(&buffer, cx).as_deref(),
+            Some("Rust"),
+            "Zed detects Rust"
+        );
+
+        let tessera = language::PLAIN_TEXT.clone();
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _reassert = cx.update(|cx| {
+            let tessera = tessera.clone();
+            let changes = changes.clone();
+            cx.subscribe(&buffer, move |buffer, event, cx| {
+                if let language::BufferEvent::LanguageChanged(_) = event
+                    && buffer.read(cx).language() != Some(&tessera)
+                {
+                    changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let tessera = tessera.clone();
+                    buffer.update(cx, |buffer, cx| buffer.set_language(Some(tessera), cx));
+                }
+            })
+        });
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_language(Some(tessera.clone()), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(name(&buffer, cx).as_deref(), Some("Plain Text"));
+
+        // A registry change: Zed detects Rust again; the subscriber puts Plain Text back.
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::json_lang())
+        });
+        cx.run_until_parked();
+        assert_eq!(name(&buffer, cx).as_deref(), Some("Plain Text"));
+        let after_registry = changes.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            after_registry >= 1,
+            "the registry change re-detected the buffer"
+        );
+
+        // A path change (Save As).
+        let path = project
+            .read_with(cx, |project, cx| {
+                project.find_project_path("/root/b.rs", cx)
+            })
+            .expect("project path");
+        project
+            .update(cx, |project, cx| {
+                project.save_buffer_as(buffer.clone(), path, cx)
+            })
+            .await
+            .expect("save as");
+        cx.run_until_parked();
+        assert_eq!(name(&buffer, cx).as_deref(), Some("Plain Text"));
+        assert!(
+            changes.load(std::sync::atomic::Ordering::SeqCst) > after_registry,
+            "the path change re-detected the buffer"
+        );
+    }
+
+    /// Plan, "Themes": a `theme::Theme` built in code, inserted with
+    /// `ThemeRegistry::insert_themes` (`theme/src/registry.rs:174`) and named in the settings,
+    /// becomes the active theme and reaches the painted editor: its editor background is a
+    /// painted quad. Tessera's theme has an empty syntax table.
+    #[gpui::test]
+    async fn theme_from_struct_applies(cx: &mut TestAppContext) {
+        init(cx);
+        let (_editor, cx) = editor_window("text\n", None, cx);
+        let background = colour(0x123456);
+        cx.update(|_, cx| {
+            let mut theme = theme::ActiveTheme::theme(cx).as_ref().clone();
+            theme.id = "tessera-probe".into();
+            theme.name = "Tessera Probe".into();
+            theme.styles.colors.editor_background = background;
+            theme.styles.syntax = Arc::new(theme::SyntaxTheme::new([]));
+            theme::ThemeRegistry::global(cx).insert_themes([theme]);
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.theme = Some(settings::ThemeSelection::Static(
+                        settings::ThemeName("Tessera Probe".into()),
+                    ));
+                });
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let theme = theme::ActiveTheme::theme(cx);
+            assert_eq!(theme.name.as_ref(), "Tessera Probe");
+            assert_eq!(theme.colors().editor_background, background);
+            let painted = window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == background.into());
+            assert!(painted, "the editor background is painted");
+        });
+    }
+
+    /// Times one windowed refresh as `highlight.rs` will do it after a scroll: the visible rows
+    /// plus one screen above and below, each token a range under one of 40
+    /// `ConsoleAnsiHighlight` keys (Lexilla's style ids), every key replaced, then the visible
+    /// rows' `highlighted_chunks`, which the element shapes from the re-sorted highlights
+    /// (`display_map.rs:1140`). Returns each refresh's duration, sorted.
+    fn windowed_refreshes(
+        lines: usize,
+        scrolls: usize,
+        cx: &mut TestAppContext,
+    ) -> Vec<[std::time::Duration; 4]> {
+        init(cx);
+        let line = "    let value = call(argument, 42); // a note on it\n";
+        let (editor, cx) = editor_window(&line.repeat(lines), None, cx);
+        let visible = editor
+            .update(cx, |editor, _| editor.visible_row_count())
+            .unwrap_or(60) as usize;
+        let style = editor::EditorStyle {
+            syntax: Arc::new(theme::SyntaxTheme::new([])),
+            ..Default::default()
+        };
+        let styles: Vec<HighlightStyle> = (0..40u32)
+            .map(|key| HighlightStyle {
+                color: Some(gpui::rgb(0x10_0000 * (key + 1) + key).into()),
+                font_weight: (key % 3 == 0).then_some(FontWeight::BOLD),
+                background_color: (key % 5 == 0).then(|| gpui::rgb(0xeeeeee).into()),
+                ..Default::default()
+            })
+            .collect();
+        // Token offsets within one line: the runs between spaces.
+        let mut tokens = Vec::new();
+        let mut start = None;
+        for (i, ch) in line.char_indices() {
+            match (ch.is_whitespace(), start) {
+                (false, None) => start = Some(i),
+                (true, Some(s)) => {
+                    tokens.push(s..i);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        let mut times = Vec::new();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..scrolls {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let top = (seed % (lines - visible) as u64) as usize;
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., top as f64), window, cx);
+            });
+            let started = std::time::Instant::now();
+            let mut split = [std::time::Duration::ZERO; 3];
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let first = top.saturating_sub(visible);
+                let last = (top + 2 * visible).min(lines);
+                let mut ranges: Vec<Vec<Range<Anchor>>> = vec![Vec::new(); 40];
+                let mut key = 0;
+                for row in first..last {
+                    let base = row * line.len();
+                    for token in &tokens {
+                        ranges[key % 40].push(
+                            snapshot.anchor_after(MultiBufferOffset(base + token.start))
+                                ..snapshot.anchor_before(MultiBufferOffset(base + token.end)),
+                        );
+                        key += 1;
+                    }
+                }
+                split[0] = started.elapsed();
+                for (key, ranges) in ranges.into_iter().enumerate() {
+                    editor.highlight_text_key(
+                        HighlightKey::ConsoleAnsiHighlight(key),
+                        ranges,
+                        styles[key],
+                        false,
+                        cx,
+                    );
+                }
+                split[1] = started.elapsed();
+                let styled = editor
+                    .display_snapshot(cx)
+                    .highlighted_chunks(
+                        DisplayRow(top as u32)..DisplayRow((top + visible) as u32),
+                        LanguageAwareStyling {
+                            tree_sitter: false,
+                            diagnostics: false,
+                        },
+                        &style,
+                    )
+                    .filter(|chunk| chunk.style.is_some())
+                    .count();
+                assert!(styled >= visible, "the visible rows are styled");
+            });
+            let total = started.elapsed();
+            times.push([split[0], split[1] - split[0], total - split[1], total]);
+        }
+        times
+    }
+
+    /// Prints the medians of each part and the 95th percentile of the whole; returns the latter.
+    fn report(times: &[[std::time::Duration; 4]]) -> std::time::Duration {
+        let part = |i: usize, at: usize| {
+            let mut column: Vec<_> = times.iter().map(|t| t[i]).collect();
+            column.sort();
+            column[column.len() * at / 100]
+        };
+        let p95 = part(3, 95);
+        eprintln!(
+            "40 keys, 1,000,000 lines, {} scrolls: median anchors {:?}, 40 highlight_text_key {:?}, \
+             visible-row chunks {:?}, total {:?}; p95 total {p95:?}",
+            times.len(),
+            part(0, 50),
+            part(1, 50),
+            part(2, 50),
+            part(3, 50),
+        );
+        p95
+    }
+
+    /// Red-team item 1: with 40 keys over a 1,000,000-line buffer, a scroll's refresh fits the
+    /// frame budget: a quarter of a 60 Hz frame (4.2 ms) at the 95th percentile, leaving the
+    /// rest of the frame to Zed's layout and paint. The visible-row chunks are paid on every
+    /// frame, not only on a scroll (element.rs:3244).
+    ///
+    /// Ignored: the budget holds for an optimised build, and a debug build of Zed is far slower.
+    /// Measured on 2026-11-16 in debug (Apple silicon), 40 scrolls, 45 visible rows: anchors
+    /// 7-9 ms, the 40 calls 0.3-0.7 ms, visible-row chunks 19-28 ms (0.2-0.3 ms with no
+    /// highlights), p95 total 34.6 and 40.3 ms in two runs. Optimised on 2026-11-17 (`--release`,
+    /// thin LTO off, 16 codegen units): anchors 0.5 ms, the calls 0.025 ms, visible-row chunks
+    /// 1.7-1.8 ms, p95 total 2.92 and 2.67 ms: within budget. Run:
+    /// `cargo test --release -p tessera forty_keys -- --ignored --nocapture`.
+    #[gpui::test]
+    #[ignore = "frame budget for an optimised build (p95 2.7-2.9 ms); debug p95 is 35-40 ms"]
+    async fn forty_keys_window_within_frame_budget(cx: &mut TestAppContext) {
+        let p95 = report(&windowed_refreshes(1_000_000, 40, cx));
+        assert!(p95 < std::time::Duration::from_micros(4_200), "p95 {p95:?}");
+    }
+
+    /// Plan, "Decisions taken", call tips: a block placed below the caret's row
+    /// (`BlockPlacement::Below`) is laid out and painted under that row, and follows it. The
+    /// block's element sizes itself: a `h_full` child gets no height and is not painted.
+    #[gpui::test]
+    async fn block_below_caret_renders(cx: &mut TestAppContext) {
+        init(cx);
+        let (editor, cx) = editor_window("first\nsecond\nthird\n", None, cx);
+        let tip = colour(0xab12cd);
+        let block_top = |row: usize, cx: &mut VisualTestContext| {
+            // The caret at the end of `row`, where a call tip opens.
+            let at = editor.update_in(cx, |editor, window, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let offset = snapshot
+                    .text()
+                    .match_indices('\n')
+                    .nth(row)
+                    .map_or(0, |(i, _)| i);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(offset)..MultiBufferOffset(offset)])
+                });
+                snapshot.anchor_before(MultiBufferOffset(offset))
+            });
+            let ids = editor.update(cx, |editor, cx| {
+                editor.insert_blocks(
+                    [BlockProperties {
+                        placement: BlockPlacement::Below(at),
+                        height: Some(2),
+                        style: BlockStyle::Fixed,
+                        render: Arc::new(move |_| {
+                            gpui::div()
+                                .w(gpui::px(200.))
+                                .h(gpui::px(20.))
+                                .bg(tip)
+                                .into_any_element()
+                        }),
+                        priority: 0,
+                    }],
+                    None,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            let top = cx.update(|window, _| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .find(|quad| quad.background == tip.into())
+                    .map(|quad| quad.bounds.origin.y.as_f32())
+            });
+            editor.update(cx, |editor, cx| {
+                editor.remove_blocks(ids.into_iter().collect(), None, cx)
+            });
+            cx.run_until_parked();
+            top.expect("the block is painted")
+        };
+        let below_first = block_top(0, cx);
+        let below_second = block_top(1, cx);
+        // One row down per row: the block sits right under the caret's row.
+        assert!(below_first > 0.0, "the block is under the first row");
+        assert_eq!(
+            below_second - below_first,
+            below_first,
+            "the block follows the caret's row"
+        );
+    }
+}
+
+/// Plan, "Seam", paint order: Zed paints run backgrounds (`paint_lines_background`) before
+/// selections (`paint_highlights`, a layer above) and the text after both (element.rs:5952-5955),
+/// so a selection shows over a Lexilla style's background. Selections are paths, which the test
+/// window does not expose, so this renders the frame with Metal (`HeadlessAppContext`) and reads
+/// the pixels: inside the run background, a selected pixel differs from an unselected one.
+#[test]
+fn selection_paints_over_run_background() {
+    use editor::{Editor, HighlightKey, MultiBufferOffset};
+    use gpui::{AppContext as _, BorrowAppContext as _, HighlightStyle, Hsla, px, size};
+
+    // MacPlatform must be made on the main thread, which a test is not on; its text system alone
+    // need not.
+    let text_system: Arc<dyn gpui::PlatformTextSystem> =
+        Arc::new(gpui_apple::AppleTextSystem::new());
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        // Square selection corners, so the selected area is the whole run.
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.rounded_selection = Some(false);
+            });
+        });
+    });
+    let run_background: Hsla = gpui::rgb(0xff0000).into();
+    let line = "x".repeat(40);
+    let window = cx
+        .open_window(size(px(600.), px(200.)), |window, cx| {
+            cx.new(|cx| {
+                let buffer = cx.new(|cx| language::Buffer::local(format!("{line}\n{line}\n"), cx));
+                let mut editor = Editor::for_buffer(buffer, None, window, cx);
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                // Both rows carry the run background; only the first is selected.
+                let whole = snapshot.anchor_after(MultiBufferOffset(0))
+                    ..snapshot.anchor_before(MultiBufferOffset(2 * line.len() + 1));
+                editor.highlight_text_key(
+                    HighlightKey::ConsoleAnsiHighlight(0),
+                    vec![whole],
+                    HighlightStyle {
+                        background_color: Some(run_background),
+                        ..Default::default()
+                    },
+                    false,
+                    cx,
+                );
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(line.len())])
+                });
+                editor
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        let _ = window.draw(cx);
+    })
+    .expect("draw");
+    let image = cx
+        .capture_screenshot(window.into())
+        .expect("Metal renders headless");
+
+    // The unselected row is where the run background shows as itself; the selected row is the
+    // one above it, over the same columns. Each row's most common colour is its background.
+    let red = [255u8, 0, 0, 255];
+    let pure: Vec<(u32, u32)> = image
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p.0 == red)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(!pure.is_empty(), "the run background is painted");
+    let (top, bottom) = (
+        pure.iter().map(|p| p.1).min().unwrap_or(0),
+        pure.iter().map(|p| p.1).max().unwrap_or(0),
+    );
+    let (left, right) = (
+        pure.iter().map(|p| p.0).min().unwrap_or(0),
+        pure.iter().map(|p| p.0).max().unwrap_or(0),
+    );
+    let line_height = bottom + 1 - top;
+    assert!(top >= line_height, "the unselected run is the second row");
+    let most_common = |rows: std::ops::Range<u32>| {
+        let mut counts = std::collections::HashMap::<[u8; 4], usize>::new();
+        for y in rows {
+            for x in left..=right {
+                *counts.entry(image.get_pixel(x, y).0).or_default() += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(colour, _)| colour)
+            .unwrap_or_default()
+    };
+    let unselected = most_common(top..bottom + 1);
+    let selected = most_common(top - line_height..top);
+    assert_eq!(unselected, red);
+    // Over the run background, not under it (it would read pure red) nor replacing it (no red).
+    assert!(
+        selected != red && selected[0] > selected[1].max(selected[2]),
+        "{selected:?}"
+    );
+}

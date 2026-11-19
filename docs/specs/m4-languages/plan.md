@@ -42,7 +42,7 @@ from the roadmap's "Zed grammars where they exist"; ticket 0 edits that row.
   after start-up and reasserts its mapping on `LanguageChanged`. `language_selector` is removed.
 - **Lexer setup** (keyword-slot remaps, properties, substyles, STYLE-LEX-2..6) becomes a Rust table
   in `npp_core`, checked against goldens dumped from the archived extract
-  (`archive/swift/Sources/NppCore/editview`) by a recorder that links Lexilla. ADR 0015 records this
+  (`archive/swift/Sources/NppCore/editview`) by a recorder that links Lexilla. ADR 0017 records this
   reversal of ADR 0009.
 - **Themes.** `GlobalStyles` map onto a `theme::Theme` built in code (`ThemeRegistry::insert_themes`,
   `theme/src/registry.rs:174`): editor foreground and background, active line, line number, indent
@@ -78,7 +78,7 @@ for all three.
 
 | # | Slice | Tests that fail first | Map rows |
 |---|---|---|---|
-| 0 | ADR 0015, ledger rows, chapters `docs/spec/02-formats/{langs,stylers,udl}.md`, roadmap row, probes in `crates/tessera/src/seams.rs` | `overlay_beats_syntax_keeps_bold_italic_bg`, `selection_paints_over_run_background`, `forty_keys_window_within_frame_budget` (1M lines), `zed_redetect_leaves_tessera_language`, `theme_from_struct_applies`, `block_below_caret_renders` | none |
+| 0 | ADR 0017, ledger rows, chapters `docs/spec/02-formats/{langs,stylers,udl}.md`, roadmap row, probes in `crates/tessera/src/seams.rs` | `overlay_beats_syntax_keeps_bold_italic_bg`, `selection_paints_over_run_background`, `forty_keys_window_within_frame_budget` (1M lines), `zed_redetect_leaves_tessera_language`, `theme_from_struct_applies`, `block_below_caret_renders` | none |
 | 1 | `crates/lexilla` (`build.rs`, `SHA256SUMS`, shim) | `vendored_sources_match_sha256sums`, `upstream_examples_match_styled` (upstream `TestLexers.cxx` over the 60 example folders), `incremental_equals_full_relex`, fuzz, 50 MB | none |
 | 2 | `npp_core/src/{langs,stylers,lexer_setup}.rs`; `tools/gen_lexer_goldens [--check]`, built first | LANG-01..05 ported, `lexer_setup_matches_extract_goldens` (96 languages, light, dark, own keywords), `every_shipped_theme_round_trips`, blank, malformed, huge | none |
 | 3 | Colours: `crates/tessera/src/highlight.rs`, registry field, empty syntax theme, light or dark by appearance | `every_language_colours_its_sample` (all 96), `colours_follow_edit_and_scroll`, `split_panes_both_coloured` | none |

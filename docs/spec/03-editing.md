@@ -264,6 +264,92 @@ whatever the path names at save time): Save stays bound to the file that was ope
   looked up (a folder that cannot be searched, a link that leads nowhere) is refused and reported,
   never left unchecked. A folder or file swapped in after the approval is refused by the same
   writer and reported as a failed save; nothing new is asked.
+- The settings door (M4, owner decision 2026-11-17: one settings door; links are refused).
+  Every read, write, seed, listing and folder creation in Tessera's settings folder goes through
+  `safe_save::settings::Root`, so M5's `shortcuts.xml` writer uses it too:
+  - `Root::open(path)` walks down from `/` one name at a time, each opened
+    `O_DIRECTORY | O_NOFOLLOW_ANY`, and makes a missing one with `mkdirat` in its parent's
+    descriptor. A link anywhere on the path is refused. The descriptor is kept for the app's
+    lifetime and every later operation is relative to it, so the folder is never resolved by
+    path again: a folder above it, or the folder itself, swapped for a link later changes
+    nothing the door does.
+  - Inside it, a path is plain names (no `..`, `.`, nothing absolute) opened `O_NOFOLLOW_ANY`.
+    A link anywhere on the way is refused (`Error::Link`).
+  - `read(rel, limit)` opens `O_RDONLY | O_NONBLOCK`, so a FIFO never waits for a writer. The
+    descriptor's `fstat` decides: anything but a regular file is refused, and so is one with more
+    than one name (a hard link may be a file outside). At most `limit + 1` bytes are read, and
+    more than `limit` is refused.
+  - `list(rel)` lists through `fdopendir` and judges each entry with `fstatat(AT_SYMLINK_NOFOLLOW)`.
+    It keeps regular files with one name and names the links it skipped, so the caller can report
+    them.
+  - `write(rel, bytes)` creates `.tessera-<uuid>.tmp` in the target's folder with
+    `O_CREAT | O_EXCL | O_NOFOLLOW_ANY` and mode `0600`, so the bytes are owner-only while
+    staged. It writes and fsyncs them, then checks the name with `fstatat(AT_SYMLINK_NOFOLLOW)`.
+    A link, a folder or a FIFO there is refused. A regular file gives the new one its permission
+    bits and its explicit ACL (`acl_get_fd_np` on the file's own descriptor, opened without
+    following, then `acl_set_fd_np`). A new name gets the mode a plain create gives (`0666`
+    less the umask), read from an empty probe file because reading `umask` means setting it,
+    which races other threads (`a_write_stages_owner_only_and_keeps_the_mode_and_acl`). Then
+    `renameatx_np(..., 0)` replaces the entry, never following it: a link or FIFO raced in after
+    the check is replaced as an entry, and a link's target is left untouched. The staged name
+    must still be the door's own file just before the rename, and the name must hold it just
+    after; an entry another program swapped in for the staged file is `Error::Replaced`, never
+    reported written. The temporary name ends in `.tmp`, so a crash leftover is never listed as
+    a theme or a UDL, and it is removed on every failure.
+  - `seed(rel, bytes)` is the same, staged `0600` and given the create mode, with
+    `RENAME_EXCL`: an entry that is there, or appears in
+    between, is kept (`Seeded::Kept`). A volume without the exclusive rename refuses the seed.
+  - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
+    missing. UDL seeding goes ahead only when it was.
+  - `holds(rel, source)` tells whether the entry, not followed and with one name, is the very
+    file an import read. A hard-linked destination is no shortcut, as reads refuse one: the
+    import copies the bytes in under a name of its own.
+  - `read_source(path, limit)` reads an import's source. The picked path is resolved once with
+    `realpath`, links on it followed, and that file is the user's choice: macOS's `/tmp` and
+    `/var` are links, and user folders behind links are common, so refusing them would break
+    ordinary picks. A resolved path in the settings folder is read through the door as `read`
+    reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by its descriptor's
+    `fstat`, so a link swapped in after the pick was resolved is refused, never followed
+    (`a_picked_source_is_resolved_once`, `an_import_reads_its_source_without_links`).
+  - Tests: the checker `the_settings_door_holds_under_every_interleaving`,
+    `the_door_refuses_links_and_names`, `a_write_stages_owner_only_and_keeps_the_mode_and_acl` and
+    `a_picked_source_is_resolved_once`
+    (safe_save `settings_checker.rs`). Six scenarios run in a fresh folder per ordering: seed,
+    write, read, list then read, import from outside, and import from inside. Each runs once
+    before the root is opened and before each of the door's steps (open, staged, check, rename).
+    In each ordering another program does one thing:
+    - swaps the root, its parent or the target's folder for a link to a mirror outside;
+    - swaps the target for a link, a FIFO, a folder or a hard link to an outside file;
+    - creates or deletes the target;
+    - moves the staged file out of the folder, or replaces it with a link;
+    - swaps an import's source for a link, a hard link to an outside file or a FIFO, or deletes
+      it.
+
+    The oracle:
+    - the outside tree gains no entry and changes no byte. A raced link or FIFO at the target is
+      judged this way: the link's target is untouched and nothing outside changed;
+    - no read returns outside bytes, no import from inside copies them in, and nothing blocks;
+    - a listing names only the original folder's entries, and not the target as a file when it
+      was a link, FIFO, folder or hard link as the listing looked;
+    - a seed keeps an entry put there before its rename, inode and bytes, and a seed that
+      reports writing left exactly its bytes;
+    - a reported write left a regular file with its bytes in the original folder.
+
+    451 orderings run in about 12 s on an idle machine. The 11 that move the staged file out
+    are counted as the stated limit below; their only allowed change outside is that moved
+    file.
+  - Limits. These are recorded, not fixed:
+    - A folder of the settings folder moved out of it by another program, after the door opened
+      it for one operation, still receives that operation's bytes. It is the original folder,
+      wherever it now is.
+    - A process of the same user that moves the staged file out of the folder while it is being
+      written takes the bytes written to it there, outside the folder. The rename then finds no
+      staged file and the write fails, but those bytes are where that process put them.
+    - A process of the same user that unlinks a hard link's in-folder name between the read's
+      `openat` and its `fstat` leaves the file with one name, outside. The one-name check then
+      passes and the read returns that file's bytes.
+    - Settings files hard-linked on purpose are refused on read, and a write replaces the shared
+      entry with a file of its own.
 - Limits. What remains for a local user who controls the folder and races the save:
   - On a volume without `renameatx_np`'s swap and exclusive rename (it answers ENOTSUP: FAT,
     ExFAT, some network volumes), the name is checked once more through the folder's descriptor,
@@ -386,3 +472,127 @@ dirty; `VIEW-08` quit with dirty buffers with snapshot mode on and off and a del
 `VIEW-09` crash after edits in two tabs (Notepad++ snapshotted only the active one since the last
 switch; Tessera, under SES-EX-3, both);
 plus the session fixtures `SES-01…06`.
+
+## Comments (EDIT-CMT-1, M4)
+
+`npp_core::comment` ports the five Edit > Comment/Uncomment commands (`NppCommands.cpp:2201-2219`)
+over the text and the main selection. It returns the edits in Scintilla's order and the selection
+Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
+
+- **Line comment** (`doBlockComment`, `Notepad_plus.cpp:5529-5834`): toggle, comment and uncomment
+  work line by line from the indent. Empty and blank lines are skipped, and a selection ending at
+  column 0 leaves that line out. The space after the symbol is hard coded (`:5622-5627`) and there
+  is no setting for it. Uncomment matches the symbol without regard to case, and removes the space
+  if there is one. BaanC gets no space, comments at line start and comments empty lines; Fortran 77
+  comments at line start (`:5655-5658`).
+- **No line symbol, stream symbols present** (`:5578-5604`): toggle and comment do not call
+  `doStreamComment`. They wrap each selected line in `start` + space and space + `end`, and
+  toggle unwraps a line that is already wrapped. Uncomment delegates to
+  `undoStreamComment(false)`. An uncomment that finds no line comment delegates the same way
+  (`:5827-5831`). With neither symbol, nothing happens.
+- **Stream comment** (`doStreamComment`, `:5836-5928`): wraps the selection, or the line from its
+  indent when nothing is selected. With no stream symbols it makes a line comment.
+- **Stream uncomment** (`undoStreamComment`, `:9008-9217`): removes the stream comment around the
+  selection start, else the one around its end, else the first one inside the selection. A space
+  on the inner side of each symbol goes too. It repeats until none is left, so nested comments
+  unwrap. Symbols are matched without regard to case, and only at a word start
+  (`SCFIND_WORDSTART`), so a `*/` right after `)` is not found.
+
+## Auto-completion and call tips (EDIT-AC-1, M4)
+
+`npp_core::api` reads `autoCompletion/<language>.xml` and builds the completion list and the call
+tip. The fixtures are in `crates/npp_core/src/api/tests.rs`, which uses Notepad++'s own `c.xml`
+and `sql.xml`.
+
+- **File** (`AutoCompletion::setLanguage`, `AutoCompletion.cpp:1101-1234`): the file is used only
+  if it has a `NotepadPlus/AutoComplete/KeyWord`.
+  - The defaults are `ignoreCase` on and `( ) , ;`. `Environment` changes each of them by the
+    first byte of its value, and `additionalWordChar` adds call-tip identifier bytes.
+  - A keyword with a name is listed with a function or keyword icon (`func="yes"`). The list is
+    sorted together with the icon suffix `\x1E1000`/`\x1E1001`. With `ignoreCase` the sort
+    compares the upper case of signed chars (`:288-305`); without it, it compares unsigned bytes.
+- **Reading** (`NppXml.h:39-41`): Notepad++ uses pugixml, and Tessera uses roxmltree.
+  - The encoding is guessed as pugixml guesses it (`pugixml.cpp:2064-2117`).
+  - roxmltree is stricter. pugixml keeps an undefined entity or a bare `&` as text, skips a DTD
+    and its entities, and takes text after the root element. roxmltree refuses all of these, so
+    Tessera skips such a file where Notepad++ uses it.
+  - None of the 34 shipped files does any of this; `every_shipped_file_reads` parses each one.
+  - Tessera also refuses a file over 16 MiB or nested more than 64 elements deep
+    (`api::MAX_FILE_BYTES`, `api::MAX_DEPTH`). Notepad++ has no such limits.
+- **List** (`showAutoComplete`, `getWordArray`, `:308-457`, `:469-532`): the word is the run of
+  word characters before the caret.
+  - Function completion with brief mode off shows every keyword while that word is shorter than
+    the longest keyword.
+  - Brief mode shows the keywords that start with the word.
+  - Word completion adds the document's matches of `\<word[^ \t\n\r.,;:"(){}=<>'+!?\[\]]+`. The
+    word under the caret is left out, and an all-digit word is skipped when "ignore numbers" is
+    on. A document word gets a keyword's icon only on an exact match, and duplicates go.
+  - Case is matched as `ignoreCase` says, except that Normal Text always matches case.
+  - The list goes to Scintilla as one space-separated string, and its list box splits it at every
+    space (`ListBox.cxx:511-535`). So `using static` (`cs.xml:1013`) becomes `using`, with no
+    icon, and `static`, with one. Function completion's string ends in a space, which leaves an
+    empty last item.
+- **Call tip** (`FunctionCallTip.cpp:137-451`): it works from the caret's line, before the caret.
+  - It needs at least two bytes before the caret and a line under 253 bytes.
+  - String literals in `"` or `'` are skipped, escapes included.
+  - Nested calls and parenthesised expressions keep a stack, and `terminal` clears it.
+  - The function is the first `KeyWord` of that name with a `func` attribute. If that attribute is
+    not `yes`, there is no tip.
+  - The arrows cycle the overloads. A parameter index past the current overload switches to the
+    first overload with enough parameters. The tip then shows that overload's return value and
+    description, but the parameters of the overload it switched from (`:394`).
+  - Between updates the loaded function stays while the name before the caret starts with it
+    (`strncmp` over its length, `:277-299`): the overload is kept, only the parameter moves,
+    and the name shown is the loaded one. Another name loads afresh at the first overload and
+    the first parameter, wherever the caret is: `loadFunction`'s `reset` clears the
+    `_currentParam` just set (`:276-307`, `:453-456`), so Function Parameters Hint after
+    `convert(a, ` first highlights `str`, and the next update moves it. A
+    name with no function loads nothing; a longer name that starts with it is then a call with
+    nothing to show (`:387-391`). A language change clears it (`setLanguageXML`, `:76-88`)
+    (`api::update_call_tip`, `calltip_update_keeps_the_loaded_function`).
+- **In the app** (`tessera::autocomplete`; `api_xml_completes_function`,
+  `function_parameters_hint_and_overloads`, `typing_shows_tips_and_lists`,
+  `every_shipped_file_is_a_languages`):
+  - The file is `getApiFileName`'s (`AutoCompletion.cpp:1236-1260`): a UDL's own name,
+    JavaScript's embedded `javascript`, else the language's name, in any case. The 34 shipped
+    files are built in. CoffeeScript asks for `coffeescript.xml` (`ScintillaEditView.cpp:162`),
+    which the installer never ships (it ships `coffee.xml`, `autoCompletion.nsh:128`), so
+    CoffeeScript has no list or tip, as in Notepad++. There is no user `autoCompletion` folder
+    yet, so a UDL has none either.
+  - Function Completion (`IDM_EDIT_AUTOCOMPLETE`, `NppCommands.cpp:3874-3876`) opens the keyword
+    list in Zed's completion menu. Word Completion stays Zed's action; Zed's own word list while
+    typing is off (`completions.words`), so the list typed into is Notepad++'s.
+  - Typing follows Notepad++'s defaults (`Parameters.h:822-828`): a word character opens the
+    keyword and word list from the first character, and `(` or `,` shows and moves the call tip
+    (`AutoCompletion::update`, `:1047-1084`). A character the tip takes opens no list
+    (`:1056-1062`), and a list that opens closes the tip (`ScintillaBase.cxx:268-269`).
+  - The call tip is a block under the row where it opened (`_startPos`), its current parameter
+    in blue, `\x01`/`\x02` drawn as ▲/▼. Function Parameters Hint shows it whatever was typed;
+    Previous and Next cycle the overloads only while it shows (`NppCommands.cpp:3886-3896`,
+    `FunctionCallTip.cpp:108-125`). Closing it puts the overload back to the first (`:127-135`).
+  - It closes on Escape and on any key bound to an action other than the sideways arrows and
+    Backspace (`ScintillaBase.cxx:186-201`), on a caret that leaves its row or goes before where
+    it opened, and when the caret is no longer in a call. Any click in the text closes it,
+    also one on its row after where it opened or one that leaves the caret where it is, with
+    the left button, Shift held or not, or the right one (`ButtonDownWithModifiers`,
+    `RightButtonDownWithModifiers`, `CancelModes`, `ScintillaBase.cxx:585-598`): a selection
+    change that begins Zed's pending mouse selection is a click, and the selection ends with the
+    button, so a tip shown after a click still lives through a move sideways
+    (`a_click_closes_the_tip`, `clicks_of_every_kind_close_the_tip`). A right-click inside the
+    selection changes no selection in Zed (`mouse_context_menu.rs:193-199`), so the editor's
+    context menu opening closes it instead (`a_right_click_in_the_selection_closes_the_tip`).
+    A language change closes it and
+    forgets the loaded function, also for a language with no file, so Previous and Next have
+    nothing left to cycle (`setLanguageXML`, `FunctionCallTip.cpp:77-87`, from
+    `AutoCompletion.cpp:1180-1186`; `a_language_change_closes_the_tip`). A change to another
+    `LangType` that takes the same file (SQL to a UDL named `sql`) closes it too, since
+    `setLanguage` returns early only for the same `LangType` (`AutoCompletion.cpp:1101-1104`;
+    `a_language_change_to_the_same_file_closes_the_tip`).
+  - Tessera deviations. Zed's menu selects its first row and cannot select another, so the
+    keyword list starts at the first keyword the word starts, which Scintilla selects
+    (`AutoComplete.cxx:189-245`); with none, there is no list (`autoHide`). The rows above it
+    are not listed. Zed's fuzzy filter is off (it would re-sort by score): each character typed
+    builds the list again (the list is never reused, `is_incomplete`), from the typing
+    defaults, also after Function Completion. The list
+    has no function and keyword icons. Clicking the tip's arrows does not cycle it
+    (`SCN_CALLTIPCLICK`); the commands do.

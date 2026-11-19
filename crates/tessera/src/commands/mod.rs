@@ -7,7 +7,9 @@ use workspace::Workspace;
 mod edit;
 mod file;
 mod help;
+mod language;
 mod search;
+mod settings;
 mod view;
 mod window;
 
@@ -17,7 +19,9 @@ const MODULES: &[(&[&str], Run)] = &[
     (edit::COMMANDS, edit::run),
     (file::COMMANDS, file::run),
     (help::COMMANDS, help::run),
+    (language::COMMANDS, language::run),
     (search::COMMANDS, search::run),
+    (settings::COMMANDS, settings::run),
     (view::COMMANDS, view::run),
     (window::COMMANDS, window::run),
 ];

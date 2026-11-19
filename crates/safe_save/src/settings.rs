@@ -1,0 +1,538 @@
+//! The settings door (owner decision, 2026-11-17: one settings door; links are refused): every
+//! read, write, seed, listing and folder creation in Tessera's settings folder goes through a
+//! [`Root`]. Documented in docs/spec/03-editing.md, "The settings door".
+//!
+//! The folder is opened once, walking down from `/` one name at a time, each opened
+//! `O_NOFOLLOW_ANY` and a missing one made with `mkdirat` in its parent's descriptor, and the
+//! descriptor is kept. Every later operation is relative to it, so the folder is never resolved
+//! by path again: swapping it or a folder above it for a link changes nothing the door does.
+//! Inside it, every path is plain names opened `O_NOFOLLOW_ANY`, so a link anywhere on the way is
+//! refused (ELOOP), and bytes go in only by renaming a new file of the door's own over the name,
+//! which replaces the entry and never follows it.
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::io::{Read as _, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Component, Path, PathBuf};
+
+use libc::c_int;
+
+use crate::NodeIdentity;
+use crate::sys::{self, Fd};
+
+/// The stand-in errno a rename gives when the staged file was replaced ([`Error::Replaced`]).
+const REPLACED: c_int = -1;
+
+/// How the door opens a folder: never through a link, anywhere on the way.
+const FOLDER: c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
+
+/// Why a settings operation was refused. Every one leaves the settings folder as it was.
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    /// The entry, or a folder on the way to it, is a link (symbolic, or a hard link to a file
+    /// that has another name): links in the settings folder are refused.
+    #[error("“{}” is a link, and the settings folder takes no links.", .0.display())]
+    Link(PathBuf),
+    /// The entry is not a regular file (or, for a folder, not a folder): a FIFO, a device, a
+    /// folder where a file belongs.
+    #[error("“{}” is not a regular file.", .0.display())]
+    NotAFile(PathBuf),
+    /// The file holds more than the limit the read was given.
+    #[error("“{}” is too large: more than {limit} bytes.", path.display())]
+    TooLarge { path: PathBuf, limit: usize },
+    /// Another program replaced the door's staged file while it was being written: nothing it
+    /// staged was put in place, and the entry at the name may be that program's.
+    #[error("“{}” was replaced while it was being written, so it was not saved.", .0.display())]
+    Replaced(PathBuf),
+    /// A relative path that is not plain names under the settings folder (`..`, absolute, empty).
+    #[error("“{}” is not a name inside the settings folder.", .0.display())]
+    Name(PathBuf),
+    #[error("“{}”: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl Error {
+    /// Whether the entry (or a folder on the way to it) does not exist.
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    fn io(path: &Path, source: std::io::Error) -> Error {
+        Error::Io {
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    /// A failed call's errno: ELOOP, which `O_NOFOLLOW_ANY` gives for a link, is [`Error::Link`],
+    /// and [`REPLACED`] is [`Error::Replaced`].
+    fn code(path: &Path, code: c_int) -> Error {
+        match code {
+            libc::ELOOP => Error::Link(path.to_owned()),
+            REPLACED => Error::Replaced(path.to_owned()),
+            _ => Error::io(path, std::io::Error::from_raw_os_error(code)),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A folder's regular files, by name, and the links it holds, which are skipped.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub files: Vec<OsString>,
+    pub links: Vec<OsString>,
+}
+
+/// What a seed did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seeded {
+    /// No entry was there; the bytes are.
+    Written,
+    /// An entry was there, or appeared before the bytes went in; it is kept as it was.
+    Kept,
+}
+
+/// A file the user picked from outside the settings folder (an import), read once.
+#[derive(Debug)]
+pub struct Source {
+    pub bytes: Vec<u8>,
+    node: NodeIdentity,
+    names: libc::nlink_t,
+}
+
+/// The settings folder, open for the app's lifetime.
+#[derive(Debug)]
+pub struct Root {
+    path: PathBuf,
+    fd: Fd,
+}
+
+impl Root {
+    /// The settings folder at `path`, an absolute path with no link on it, made one folder at a
+    /// time when missing. A link anywhere on the path is refused.
+    pub fn open(path: &Path) -> Result<Root> {
+        at(Step::Open, Path::new(""));
+        let refused = |code| Error::code(path, code);
+        let mut parts = path.components();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(Error::Name(path.to_owned()));
+        }
+        let mut fd = Fd::open(c"/", FOLDER).map_err(refused)?;
+        for part in parts {
+            let Component::Normal(name) = part else {
+                return Err(Error::Name(path.to_owned()));
+            };
+            let name = sys::c_bytes(name.as_bytes()).map_err(refused)?;
+            fd = match Fd::open_at(fd.raw(), &name, FOLDER, 0) {
+                Err(libc::ENOENT) => {
+                    make_dir(&fd, &name).map_err(refused)?;
+                    Fd::open_at(fd.raw(), &name, FOLDER, 0)
+                }
+                opened => opened,
+            }
+            .map_err(refused)?;
+        }
+        Ok(Root {
+            path: path.to_owned(),
+            fd,
+        })
+    }
+
+    /// The folder's path, for messages and for opening it in the Finder; never for an operation.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The bytes of the regular file `rel`, at most `limit` of them. It is opened without
+    /// waiting (a FIFO would wait for a writer) and its own descriptor decides: anything but a
+    /// regular file with one name is refused before a byte is read.
+    pub fn read(&self, rel: &Path, limit: usize) -> Result<Vec<u8>> {
+        Ok(self.read_entry(rel, limit)?.bytes)
+    }
+
+    /// [`Root::read`], with the file's identity.
+    fn read_entry(&self, rel: &Path, limit: usize) -> Result<Source> {
+        let path = self.path.join(rel);
+        let c_rel = plain(rel)?;
+        at(Step::Open, rel);
+        let source = read_regular(self.fd.raw(), &c_rel, limit, &path, rel)?;
+        if source.names > 1 {
+            return Err(Error::Link(path));
+        }
+        Ok(source)
+    }
+
+    /// The file the user picked to import, at most `limit` bytes. The picked path is resolved
+    /// once (`realpath`, links on it followed: `/tmp` and `/var` are links on macOS), and that is
+    /// the file the user chose. One in the settings folder is then read through the door, as
+    /// [`Root::read`] reads it. One outside is opened `O_NOFOLLOW_ANY | O_NONBLOCK` and judged by
+    /// its descriptor's `fstat`, so nothing swapped in after the pick redirects the read.
+    pub fn read_source(&self, path: &Path, limit: usize) -> Result<Source> {
+        let real = std::fs::canonicalize(path).map_err(|error| Error::io(path, error))?;
+        at(Step::Open, &real);
+        if let Ok(rel) = real.strip_prefix(&self.path) {
+            return self.read_entry(rel, limit);
+        }
+        let c_path = sys::c_path(&real).map_err(|_| Error::Name(real.clone()))?;
+        read_regular(libc::AT_FDCWD, &c_path, limit, &real, &real)
+    }
+
+    /// The regular files of the folder `rel`, by name; links in it are skipped and named in
+    /// `links`, anything else (folders, FIFOs) skipped.
+    pub fn list(&self, rel: &Path) -> Result<Listing> {
+        let path = self.path.join(rel);
+        let refused = |code| Error::code(&path, code);
+        let c_rel = plain(rel)?;
+        at(Step::Open, rel);
+        let folder = Fd::open_at(self.fd.raw(), &c_rel, FOLDER, 0).map_err(refused)?;
+        let listing = Fd::open_at(folder.raw(), c".", FOLDER, 0).map_err(refused)?;
+        // SAFETY: `listing` is an open directory descriptor; on success the stream owns it.
+        let stream = unsafe { libc::fdopendir(listing.raw()) };
+        if stream.is_null() {
+            return Err(refused(sys::errno()));
+        }
+        // The stream owns the descriptor now and `closedir` closes it.
+        std::mem::forget(listing);
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: `stream` is a valid open directory stream.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            // SAFETY: `readdir` returned a valid entry whose `d_name` is NUL-terminated.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name != c"." && name != c".." {
+                names.push(name.to_owned());
+            }
+        }
+        // SAFETY: `stream` is valid and closed exactly once.
+        unsafe { libc::closedir(stream) };
+        let mut found = Listing::default();
+        for name in names {
+            at(Step::Check, rel);
+            let Ok(info) = sys::lstat_at(folder.raw(), &name) else {
+                continue;
+            };
+            let name = OsStr::from_bytes(name.as_bytes()).to_os_string();
+            match info.st_mode & libc::S_IFMT {
+                libc::S_IFREG if info.st_nlink == 1 => found.files.push(name),
+                libc::S_IFREG | libc::S_IFLNK => found.links.push(name),
+                _ => {}
+            }
+        }
+        found.files.sort();
+        found.links.sort();
+        Ok(found)
+    }
+
+    /// `bytes` as the file `rel`: a new file of the door's own in the same folder, written and
+    /// synced, renamed over the name. An entry there that is a link, a folder or anything but a
+    /// regular file is refused; a regular one gives the new file its permission bits.
+    pub fn write(&self, rel: &Path, bytes: &[u8]) -> Result<()> {
+        let path = self.path.join(rel);
+        let refused = |code| Error::code(&path, code);
+        let (folder, name) = self.folder_of(rel)?;
+        let staged = Staged::new(&folder, bytes, &path, rel)?;
+        at(Step::Check, rel);
+        match sys::lstat_at(folder.raw(), &name) {
+            Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
+            Err(code) => return Err(refused(code)),
+            Ok(info) => match info.st_mode & libc::S_IFMT {
+                libc::S_IFREG => {
+                    // The destination's explicit ACL, from its own descriptor, never followed.
+                    let original = Fd::open_at(
+                        folder.raw(),
+                        &name,
+                        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+                        0,
+                    )
+                    .map_err(refused)?;
+                    sys::copy_acl(original.raw(), staged.fd.raw()).map_err(refused)?;
+                    staged.chmod(info.st_mode & 0o777)
+                }
+                libc::S_IFLNK => return Err(Error::Link(path)),
+                _ => return Err(Error::NotAFile(path)),
+            },
+        }
+        .map_err(refused)?;
+        at(Step::Rename, rel);
+        staged.rename(&name, 0).map_err(refused)
+    }
+
+    /// `bytes` as the file `rel` only when no entry is there: the new file goes in with an
+    /// exclusive rename, so an entry that appears meanwhile, of any kind, is kept.
+    pub fn seed(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
+        let path = self.path.join(rel);
+        let (folder, name) = self.folder_of(rel)?;
+        let staged = Staged::new(&folder, bytes, &path, rel)?;
+        staged
+            .chmod(create_mode(&folder).map_err(|code| Error::code(&path, code))?)
+            .map_err(|code| Error::code(&path, code))?;
+        at(Step::Rename, rel);
+        match staged.rename(&name, libc::RENAME_EXCL) {
+            Ok(()) => Ok(Seeded::Written),
+            Err(libc::EEXIST) => Ok(Seeded::Kept),
+            Err(code) => Err(Error::code(&path, code)),
+        }
+    }
+
+    /// Makes the folder `rel` in its folder's descriptor; whether it was missing. A link there is
+    /// refused, as is an entry that is not a folder.
+    pub fn create_dir(&self, rel: &Path) -> Result<bool> {
+        let path = self.path.join(rel);
+        let (folder, name) = self.folder_of(rel)?;
+        match make_dir(&folder, &name) {
+            Ok(()) => Ok(true),
+            Err(libc::EEXIST) => match sys::lstat_at(folder.raw(), &name) {
+                Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFDIR => Ok(false),
+                Ok(info) if info.st_mode & libc::S_IFMT == libc::S_IFLNK => Err(Error::Link(path)),
+                Ok(_) => Err(Error::NotAFile(path)),
+                Err(code) => Err(Error::code(&path, code)),
+            },
+            Err(code) => Err(Error::code(&path, code)),
+        }
+    }
+
+    /// Whether the entry `rel`, not followed, is the very file `source` was read from.
+    pub fn holds(&self, rel: &Path, source: &Source) -> bool {
+        let Ok((folder, name)) = self.folder_of(rel) else {
+            return false;
+        };
+        // A hard link is no shortcut, as reads refuse one: the import then copies the bytes in
+        // under a name of the folder's own.
+        sys::lstat_at(folder.raw(), &name).is_ok_and(|info| {
+            info.st_mode & libc::S_IFMT == libc::S_IFREG
+                && info.st_nlink == 1
+                && NodeIdentity::of(&info) == source.node
+        })
+    }
+
+    /// The folder `rel` is in, opened without following, and its last name.
+    fn folder_of(&self, rel: &Path) -> Result<(Fd, CString)> {
+        plain(rel)?;
+        let path = self.path.join(rel);
+        let refused = |code| Error::code(&path, code);
+        at(Step::Open, rel);
+        let parent = rel.parent().filter(|parent| !parent.as_os_str().is_empty());
+        let folder = match parent {
+            Some(parent) => Fd::open_at(self.fd.raw(), &plain(parent)?, FOLDER, 0),
+            None => Fd::open_at(self.fd.raw(), c".", FOLDER, 0),
+        }
+        .map_err(refused)?;
+        let name = rel.file_name().ok_or_else(|| Error::Name(rel.to_owned()))?;
+        Ok((folder, sys::c_bytes(name.as_bytes()).map_err(refused)?))
+    }
+}
+
+/// `rel` as a C string when it is plain names: not empty, nothing absolute, no `.` or `..`.
+fn plain(rel: &Path) -> Result<CString> {
+    let named = rel.components().next().is_some()
+        && rel
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    if !named {
+        return Err(Error::Name(rel.to_owned()));
+    }
+    sys::c_path(rel).map_err(|_| Error::Name(rel.to_owned()))
+}
+
+/// `mkdirat`, with the mode `create_dir_all` gives (`0777` less the umask).
+fn make_dir(folder: &Fd, name: &CStr) -> std::result::Result<(), c_int> {
+    // SAFETY: `name` is a valid NUL-terminated string.
+    sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o777) })
+}
+
+/// The mode a plain create gives a new file in `folder` (`0666` less the umask), read from an
+/// empty probe file made and removed there: `umask` itself can only be read by setting it, which
+/// races every other thread's creates.
+fn create_mode(folder: &Fd) -> std::result::Result<libc::mode_t, c_int> {
+    let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())?;
+    let probe = Fd::open_at(
+        folder.raw(),
+        &name,
+        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        0o666,
+    )?;
+    let mode = sys::fstat(probe.raw()).map(|info| info.st_mode & 0o777);
+    // SAFETY: `name` is a valid NUL-terminated string in the open folder.
+    unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), 0) };
+    mode
+}
+
+/// A new file of the door's own in a settings folder, holding the bytes, removed unless renamed.
+/// Its name ends in `.tmp`, so a leftover from a crash is never listed as a theme or a UDL.
+struct Staged<'f> {
+    folder: &'f Fd,
+    name: CString,
+    fd: Fd,
+    renamed: bool,
+}
+
+impl<'f> Staged<'f> {
+    fn new(folder: &'f Fd, bytes: &[u8], path: &Path, rel: &Path) -> Result<Staged<'f>> {
+        let refused = |code| Error::code(path, code);
+        let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())
+            .map_err(refused)?;
+        let fd = Fd::open_at(
+            folder.raw(),
+            &name,
+            libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+            // Owner-only while it holds the bytes; the caller gives it its mode before the rename.
+            0o600,
+        )
+        .map_err(refused)?;
+        let staged = Staged {
+            folder,
+            name,
+            fd,
+            renamed: false,
+        };
+        at(Step::Staged, rel);
+        let failed = |error| Error::io(path, error);
+        // A `File` over the staged descriptor, never closed by it: the `Fd` owns it.
+        let file = {
+            use std::os::fd::FromRawFd as _;
+            // SAFETY: the descriptor is open, and the `File` is never dropped.
+            std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(staged.fd.raw()) })
+        };
+        (&*file).write_all(bytes).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        Ok(staged)
+    }
+
+    /// `fchmod` of the staged file to `mode`.
+    fn chmod(&self, mode: libc::mode_t) -> std::result::Result<(), c_int> {
+        // SAFETY: `fchmod` on an open descriptor.
+        sys::check(unsafe { libc::fchmod(self.fd.raw(), mode) })
+    }
+
+    /// `renameatx_np` of the staged file to `name` in the same folder, with `flags`. The staged
+    /// name must still be this very file just before, and `name` must be it just after: an entry
+    /// another program swapped in for the staged file is [`REPLACED`], never reported written.
+    fn rename(mut self, name: &CStr, flags: libc::c_uint) -> std::result::Result<(), c_int> {
+        let ours = NodeIdentity::of(&sys::fstat(self.fd.raw())?);
+        let is_ours = |entry: &CStr| {
+            sys::lstat_at(self.folder.raw(), entry).is_ok_and(|info| {
+                info.st_mode & libc::S_IFMT == libc::S_IFREG && NodeIdentity::of(&info) == ours
+            })
+        };
+        if !is_ours(&self.name) {
+            return Err(REPLACED);
+        }
+        let code = sys::renameatx(
+            self.folder.raw(),
+            &self.name,
+            self.folder.raw(),
+            name,
+            flags,
+        );
+        if code != 0 {
+            return Err(code);
+        }
+        self.renamed = true;
+        if !is_ours(name) {
+            return Err(REPLACED);
+        }
+        // SAFETY: `fsync` on an open descriptor; the folder's entry is now durable too.
+        unsafe { libc::fsync(self.folder.raw()) };
+        Ok(())
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if !self.renamed {
+            // SAFETY: `name` is a valid NUL-terminated string in the open folder.
+            unsafe { libc::unlinkat(self.folder.raw(), self.name.as_ptr(), 0) };
+        }
+    }
+}
+
+/// The regular file `name` in `directory`, opened `O_NONBLOCK | O_NOFOLLOW_ANY` (a FIFO never
+/// waits for a writer; a link anywhere on the way is refused) and judged by its descriptor's
+/// `fstat`, then read to at most `limit` bytes from that descriptor.
+fn read_regular(
+    directory: c_int,
+    name: &CStr,
+    limit: usize,
+    path: &Path,
+    rel: &Path,
+) -> Result<Source> {
+    let fd = Fd::open_at(
+        directory,
+        name,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|code| Error::code(path, code))?;
+    at(Step::Check, rel);
+    let info = sys::fstat(fd.raw()).map_err(|code| Error::code(path, code))?;
+    if info.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(Error::NotAFile(path.to_owned()));
+    }
+    Ok(Source {
+        bytes: bounded(fd.into_file(), limit, path)?,
+        node: NodeIdentity::of(&info),
+        names: info.st_nlink,
+    })
+}
+
+/// At most `limit` bytes of `file`, read from that one handle: more is refused.
+fn bounded(file: std::fs::File, limit: usize, path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::io(path, error))?;
+    if bytes.len() > limit {
+        return Err(Error::TooLarge {
+            path: path.to_owned(),
+            limit,
+        });
+    }
+    Ok(bytes)
+}
+
+// MARK: - The test seam
+
+/// The points between a door operation's steps where the checker plays another program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Before the operation opens its folder or file.
+    Open,
+    /// A write's or seed's staged file is created, empty; before its bytes are written.
+    Staged,
+    /// The folder or file is open; before what was opened is checked.
+    Check,
+    /// Checked; before the bytes go in by name.
+    Rename,
+}
+
+#[cfg(test)]
+type Hook = Box<dyn FnMut(Step, &Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs `hook` for this thread's door operations.
+#[cfg(test)]
+pub(crate) fn set_hook(hook: Option<Hook>) {
+    HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+fn at(step: Step, rel: &Path) {
+    #[cfg(test)]
+    HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(step, rel);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = (step, rel);
+}

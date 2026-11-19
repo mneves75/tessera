@@ -1,0 +1,898 @@
+//! The user's styles and themes (M4 ticket 5; chapter `docs/spec/02-formats/stylers.md`,
+//! STYLE-USER-1, STYLE-GLOBAL-4, STYLE-THEME-1..3): the styles files read from Tessera's settings
+//! folder, the Zed theme built from their global styles (ADR 0017), and the theme import.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{App, BorrowAppContext as _, Hsla, TaskExt as _};
+use npp_core::{
+    formats::{
+        FormatError, MAX_FILE_BYTES,
+        langs::{LangType, Langs},
+        stylers::{Stylers, StylersFile},
+    },
+    lexer_setup,
+    theme::global_colours,
+    view_style::{STYLE_DEFAULT, ViewStyles},
+};
+use safe_save::settings::{self as door, Root};
+
+use crate::highlight::Defaults;
+
+/// Why an imported file or a save was refused (STYLE-THEME-3, STYLE-CONF-6).
+#[derive(Debug)]
+pub enum Refusal {
+    /// The settings door refused it: a link, no regular file, too large, or a failed call.
+    Settings(door::Error),
+    /// It is not a styles file `StylersFile::parse` accepts: blank or malformed.
+    Format(FormatError),
+    /// Its extension is not `.xml`, so start-up would not list it.
+    NotXml,
+    /// The settings folder could not be opened at start-up.
+    NoFolder(PathBuf),
+}
+
+impl std::error::Error for Refusal {}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Settings(error) => write!(f, "{error}"),
+            Refusal::Format(error) => write!(f, "not a styles file: {error}"),
+            Refusal::NotXml => write!(f, "not an .xml file"),
+            Refusal::NoFolder(folder) => write!(
+                f,
+                "the settings folder “{}” could not be opened",
+                folder.display()
+            ),
+        }
+    }
+}
+
+impl From<door::Error> for Refusal {
+    fn from(error: door::Error) -> Refusal {
+        Refusal::Settings(error)
+    }
+}
+
+/// What start-up refused in the settings folder, for the notice the first window shows: each a
+/// settings file the door would not read (a link, no regular file, too large) and that was left
+/// for the shipped one.
+#[derive(Default)]
+pub struct Notices(pub Vec<String>);
+
+impl Notices {
+    /// Logs `error` and keeps it for the notice; a missing file is no refusal.
+    pub(crate) fn refused(&mut self, error: &door::Error) {
+        if error.is_not_found() {
+            return;
+        }
+        log::error!("{error}");
+        self.0.push(error.to_string());
+    }
+}
+
+/// The styles Tessera paints with, read from the settings folder `root` (STYLE-USER-1). The light
+/// styles are `stylers.xml`, seeded from the model when missing (`Parameters.cpp:1525-1530`); the
+/// dark are the user's `themes/DarkModeDefault.xml` when there is one (STYLE-APPEAR-1). A file
+/// that cannot be read or does not parse leaves the shipped styles: upstream says so in a message
+/// box and keeps none of it (`:1539-1557`); Tessera logs it, and keeps a file the settings door
+/// refuses for the first window's notice. The `themes` folder is made too, ahead of M7. The files
+/// read come back too, for the Style Configurator's save: the dark one is the shipped theme when
+/// the user has none.
+pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {
+    let mut defaults = Defaults::shipped();
+    let mut files = Files {
+        light: None,
+        dark: Some(StylersFile::parse(crate::highlight::DARK).expect("shipped theme parses")),
+    };
+    if let Err(error) = root.create_dir(Path::new(THEMES)) {
+        notices.refused(&error);
+    }
+    // Only where no entry is, a link leading nowhere included: the door's seed keeps any entry.
+    if let Err(error) = root.seed(Path::new(STYLERS), crate::highlight::STYLERS) {
+        notices.refused(&error);
+    }
+    defaults.udls = crate::udls::load(root, notices);
+    files.light = read(root, Path::new(STYLERS), notices);
+    if let Some(file) = &files.light {
+        defaults.light = file.stylers.clone();
+    }
+    match parse(root, &dark_rel()) {
+        Ok(file) => {
+            defaults.dark = file.stylers.clone();
+            files.dark = Some(file);
+        }
+        Err(Refusal::Settings(error)) if error.is_not_found() => {}
+        Err(refusal) => {
+            failed(root, &dark_rel(), &refusal, notices);
+            files.dark = None;
+        }
+    }
+    (defaults, files)
+}
+
+/// The styles files as read, light and dark; `None` for one that failed to load, which the Style
+/// Configurator never saves over.
+pub struct Files {
+    pub light: Option<StylersFile>,
+    pub dark: Option<StylersFile>,
+}
+
+/// The light styles file, `stylers.xml`.
+const STYLERS: &str = "stylers.xml";
+
+/// Where the dark styles are read and saved: the user's `themes/DarkModeDefault.xml`. An
+/// installed theme saves to the user's themes folder under its own file name
+/// (`Notepad_plus_Window.cpp:261-273`, `Parameters.cpp:8932-8937`).
+fn dark_rel() -> PathBuf {
+    Path::new(THEMES).join("DarkModeDefault.xml")
+}
+
+/// Where an appearance's styles are saved in the settings folder (STYLE-CONF-6).
+fn save_rel(dark: bool) -> PathBuf {
+    if dark {
+        dark_rel()
+    } else {
+        PathBuf::from(STYLERS)
+    }
+}
+
+/// Where an appearance's styles are saved, as a path for messages (STYLE-CONF-6).
+pub fn save_path(folder: &Path, dark: bool) -> PathBuf {
+    folder.join(save_rel(dark))
+}
+
+/// The settings folder's themes, `themes/` as Notepad++ names it.
+const THEMES: &str = "themes";
+
+/// A styles file, or `None` with the reason logged, and kept for the notice when the door
+/// refused it.
+fn read(root: &Root, rel: &Path, notices: &mut Notices) -> Option<StylersFile> {
+    match parse(root, rel) {
+        Ok(file) => Some(file),
+        Err(refusal) => {
+            failed(root, rel, &refusal, notices);
+            None
+        }
+    }
+}
+
+fn failed(root: &Root, rel: &Path, refusal: &Refusal, notices: &mut Notices) {
+    match refusal {
+        Refusal::Settings(error) => notices.refused(error),
+        _ => log::error!(
+            "Load \"{}\" failed: {refusal}",
+            root.path().join(rel).display()
+        ),
+    }
+}
+
+/// The settings file `rel` parsed as a styles file, read through the door to at most
+/// `MAX_FILE_BYTES`.
+fn parse(root: &Root, rel: &Path) -> Result<StylersFile, Refusal> {
+    let bytes = root.read(rel, MAX_FILE_BYTES)?;
+    StylersFile::parse(&bytes).map_err(Refusal::Format)
+}
+
+/// `IDM_SETTING_IMPORTSTYLETHEMES` (STYLE-THEME-3): copies `source` into the settings folder's
+/// `themes`, under its own file name, replacing a file of that name as upstream's `CopyFile`
+/// does (`Notepad_plus.cpp:7261-7300`). Upstream copies without reading; Tessera first refuses a
+/// file that is no styles file, so a theme it lists always loads. The source, which the user
+/// picked, is resolved once (links on its path followed: that is the file chosen), then read
+/// with nothing followed: through the settings door when it is in the settings folder, opened
+/// `O_NOFOLLOW_ANY` otherwise; the copy goes in through the door. A source that
+/// already is the target's entry (not followed, one name only) is left as it is.
+pub fn import(root: &Root, source: &Path) -> Result<PathBuf, Refusal> {
+    if !is_theme_file(source) {
+        return Err(Refusal::NotXml);
+    }
+    let read = root.read_source(source, MAX_FILE_BYTES)?;
+    StylersFile::parse(&read.bytes).map_err(Refusal::Format)?;
+    let name = source
+        .file_name()
+        .ok_or_else(|| Refusal::Settings(door::Error::Name(source.to_owned())))?;
+    root.create_dir(Path::new(THEMES))?;
+    let rel = Path::new(THEMES).join(name);
+    if !root.holds(&rel, &read) {
+        root.write(&rel, &read.bytes)?;
+    }
+    Ok(root.path().join(rel))
+}
+
+/// The Style Configurator's save (STYLE-CONF-6): `bytes` written through the settings door to
+/// the appearance's styles file ([`save_path`]).
+pub fn save_styles(root: &Root, dark: bool, bytes: &[u8]) -> Result<PathBuf, Refusal> {
+    let rel = save_rel(dark);
+    if dark {
+        root.create_dir(Path::new(THEMES))?;
+    }
+    root.write(&rel, bytes)?;
+    Ok(root.path().join(rel))
+}
+
+/// A file the theme list takes: an `.xml` one (`Notepad_plus_Window.cpp:215-240`), which is also
+/// what the import panel filters to (`NppCommands.cpp:3452`).
+fn is_theme_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+}
+
+/// The settings folder, its door, and the theme list (STYLE-THEME-2) for the app. `root` is
+/// `None` when the folder could not be opened: the shipped styles are used and nothing is saved.
+pub struct Themes {
+    pub folder: PathBuf,
+    pub root: Option<Root>,
+    pub list: Vec<npp_core::theme::Theme>,
+    pub files: Files,
+    /// What start-up refused, until the first window shows it ([`show_notices`]).
+    pub notices: Notices,
+}
+
+impl gpui::Global for Themes {}
+
+/// Sets the theme list up from the settings `folder` and returns its styles (STYLE-USER-1,
+/// STYLE-THEME-2). The user themes are the folder's `*.xml` files
+/// (`Notepad_plus_Window.cpp:215-240`), by name; a link there is skipped and noticed. No
+/// installed themes are listed: the app bundle ships no `themes` folder yet.
+pub fn init(folder: &Path, cx: &mut App) -> Defaults {
+    let mut notices = Notices::default();
+    let root = match Root::open(folder) {
+        Ok(root) => Some(root),
+        Err(error) => {
+            notices.refused(&error);
+            None
+        }
+    };
+    let (defaults, read, files) = match &root {
+        Some(root) => {
+            let (defaults, read) = load(root, &mut notices);
+            (defaults, read, theme_files(root, &mut notices))
+        }
+        None => (
+            Defaults::shipped(),
+            Files {
+                light: None,
+                dark: None,
+            },
+            Vec::new(),
+        ),
+    };
+    let themes = folder.join(THEMES);
+    let list = npp_core::theme::theme_list(&folder.join(STYLERS), Some((&themes, &files)), &[]);
+    cx.set_global(Themes {
+        folder: folder.to_owned(),
+        root,
+        list,
+        files: read,
+        notices,
+    });
+    defaults
+}
+
+/// The `themes` folder's `*.xml` files, by name, as paths; links skipped and noticed.
+fn theme_files(root: &Root, notices: &mut Notices) -> Vec<PathBuf> {
+    let listing = match root.list(Path::new(THEMES)) {
+        Ok(listing) => listing,
+        Err(error) => {
+            notices.refused(&error);
+            return Vec::new();
+        }
+    };
+    for link in &listing.links {
+        notices.refused(&door::Error::Link(root.path().join(THEMES).join(link)));
+    }
+    listing
+        .files
+        .iter()
+        .map(|name| root.path().join(THEMES).join(name))
+        .filter(|path| is_theme_file(path))
+        .collect()
+}
+
+/// The first window's notice of what start-up refused in the settings folder, once: each file
+/// named, and the shipped settings used in its place.
+pub fn show_notices(window: &mut gpui::Window, cx: &mut App) {
+    if !cx.has_global::<Themes>() {
+        return;
+    }
+    let refused = std::mem::take(&mut cx.global_mut::<Themes>().notices.0);
+    if refused.is_empty() {
+        return;
+    }
+    let answer = window.prompt(
+        gpui::PromptLevel::Warning,
+        "Some settings files were refused, and the shipped settings are used in their place.",
+        Some(&refused.join("\n")),
+        &["OK"],
+        cx,
+    );
+    gpui::AppContext::background_spawn(cx, answer).detach();
+}
+
+/// `IDM_SETTING_IMPORTSTYLETHEMES` for the chosen files (STYLE-THEME-3): each accepted file is
+/// copied, and listed when its name is new (`NppCommands.cpp:3449-3472`). Returns the refused
+/// files and why.
+pub fn import_files(paths: &[PathBuf], cx: &mut App) -> Vec<(PathBuf, Refusal)> {
+    let mut refused = Vec::new();
+    let themes = cx.global_mut::<Themes>();
+    for path in paths {
+        let imported = match &themes.root {
+            Some(root) => import(root, path),
+            None => Err(Refusal::NoFolder(themes.folder.clone())),
+        };
+        match imported {
+            Ok(copied) => {
+                npp_core::theme::import(&mut themes.list, &copied);
+            }
+            Err(refusal) => refused.push((path.clone(), refusal)),
+        }
+    }
+    refused
+}
+
+/// Settings > Import > Import style theme(s)...: the native panel, files only, several at once
+/// (`addNppComponents`, `Notepad_plus.cpp:7261-7300`), then [`import_files`]. A refused file is
+/// named in a warning; upstream copies without reading, so it has nothing to refuse.
+pub fn import_command(window: &mut gpui::Window, cx: &mut gpui::Context<workspace::Workspace>) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
+    cx.spawn_in(window, async move |_, cx| {
+        let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
+            return anyhow::Ok(());
+        };
+        let refused = cx.update(|_, cx| import_files(&paths, cx))?;
+        if refused.is_empty() {
+            return anyhow::Ok(());
+        }
+        let detail = refused
+            .iter()
+            .map(|(path, why)| format!("{}: {why}", path.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Some files are not style themes and were not imported.",
+                Some(&detail),
+                &["OK"],
+                cx,
+            )
+        })?;
+        answer.await.ok();
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Tessera's themes, one per appearance (STYLE-APPEAR-1).
+pub const LIGHT: &str = "Tessera Light";
+pub const DARK: &str = "Tessera Dark";
+
+/// `STYLE_LINENUMBER` and `STYLE_INDENTGUIDE` (`Scintilla.h`), set after `SCI_STYLECLEARALL`
+/// (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`), so a missing one is Default Style.
+const STYLE_LINENUMBER: u8 = 33;
+const STYLE_INDENTGUIDE: u8 = 37;
+
+/// Zed's theme for one appearance's styles (STYLE-GLOBAL-4, ADR 0017): Zed's own theme of that
+/// appearance with the editor's colours replaced and an empty syntax table, so grammars add none.
+fn zed_theme(
+    name: &str,
+    base: &theme::Theme,
+    appearance: theme::Appearance,
+    stylers: &Stylers,
+    langs: &Langs,
+) -> theme::Theme {
+    let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
+        LangType::Text,
+        langs,
+        stylers,
+        None,
+    ));
+    let global = global_colours(stylers);
+    let mut theme = base.clone();
+    theme.id = name.to_owned();
+    theme.name = name.to_owned().into();
+    theme.appearance = appearance;
+    theme.styles.syntax = Arc::new(theme::SyntaxTheme::new([]));
+    let colors = &mut theme.styles.colors;
+    let default = view.style(STYLE_DEFAULT);
+    colors.editor_background = hsla(default.bg);
+    colors.editor_foreground = hsla(default.fg);
+    let numbers = view.style(STYLE_LINENUMBER);
+    colors.editor_gutter_background = hsla(numbers.bg);
+    colors.editor_line_number = hsla(numbers.fg);
+    colors.editor_active_line_number = hsla(numbers.fg);
+    colors.editor_active_line_background = global.caret_line.map_or(hsla(default.bg), hsla);
+    let guide = view.style(STYLE_INDENTGUIDE).fg;
+    colors.editor_indent_guide = hsla(guide);
+    colors.editor_indent_guide_active = hsla(guide);
+    colors.editor_invisible = hsla(global.whitespace);
+    colors.editor_wrap_guide = hsla(global.edge);
+    colors.editor_active_wrap_guide = hsla(global.edge);
+    if let Some(local) = theme.styles.player.0.first_mut() {
+        local.cursor = hsla(global.caret);
+        local.selection = hsla(global.selection_back);
+    }
+    theme
+}
+
+fn hsla([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
+}
+
+/// STYLE-FONT-1 and -2: Default Style's face, Courier New and a face that is not installed
+/// mapped to Menlo, and its size in Windows points times 96/72.
+fn buffer_font(stylers: &Stylers, langs: &Langs, cx: &App) -> (String, f32) {
+    let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
+        LangType::Text,
+        langs,
+        stylers,
+        None,
+    ));
+    let default = view.style(STYLE_DEFAULT);
+    let face = match default.font.as_deref() {
+        None | Some("") | Some("Courier New") => "Menlo".to_owned(),
+        Some(face) if cx.text_system().all_font_names().iter().any(|n| n == face) => {
+            face.to_owned()
+        }
+        Some(_) => "Menlo".to_owned(),
+    };
+    // Scintilla's own default size is 10 points (`Style.h:50`).
+    let points = default.size.filter(|size| *size > 0).unwrap_or(10);
+    (face, (points as f32 * 96. / 72.).round())
+}
+
+/// Puts `defaults`' themes in Zed's registry and selects them by the system appearance, with
+/// the buffer font of the styles `dark` names.
+pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
+    let registry = theme::ThemeRegistry::global(cx);
+    let base = |name: &str| {
+        registry
+            .get(name)
+            .or_else(|_| registry.get(theme::DEFAULT_DARK_THEME))
+            .map(|theme| theme.as_ref().clone())
+    };
+    let (Ok(light_base), Ok(dark_base)) = (base("One Light"), base(theme::DEFAULT_DARK_THEME))
+    else {
+        log::error!("no Zed theme to build Tessera's on");
+        return;
+    };
+    registry.insert_themes([
+        zed_theme(
+            LIGHT,
+            &light_base,
+            theme::Appearance::Light,
+            &defaults.light,
+            &defaults.langs,
+        ),
+        zed_theme(
+            DARK,
+            &dark_base,
+            theme::Appearance::Dark,
+            &defaults.dark,
+            &defaults.langs,
+        ),
+    ]);
+    let stylers = if dark {
+        &defaults.dark
+    } else {
+        &defaults.light
+    };
+    let (face, size) = buffer_font(stylers, &defaults.langs, cx);
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |content| {
+            content.theme.theme = Some(settings::ThemeSelection::Dynamic {
+                mode: settings::ThemeAppearanceMode::System,
+                light: settings::ThemeName(LIGHT.into()),
+                dark: settings::ThemeName(DARK.into()),
+            });
+            content.theme.buffer_font_family = Some(settings::FontFamilyName(face.into()));
+            content.theme.buffer_font_size = Some(settings::FontSize(size));
+        });
+    });
+    theme_settings::reload_theme(cx);
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    const MODEL: &[u8] = include_bytes!("../../npp_core/tests/fixtures/npp/stylers.model.xml");
+
+    /// A temporary folder by its real path: the settings door refuses a path with a link on it,
+    /// and the system's temporary folder is under `/var`, a link.
+    pub(crate) fn real_temp() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("folder");
+        let real = dir.path().canonicalize().expect("real");
+        (dir, real)
+    }
+
+    /// A settings folder made in a new temporary folder, and its door.
+    fn settings_root() -> (tempfile::TempDir, PathBuf, Root) {
+        let (dir, real) = real_temp();
+        let root = Root::open(&real).expect("opened");
+        (dir, real, root)
+    }
+
+    /// STYLE-THEME-2 and -3: the list starts with the user `stylers.xml` and the user themes;
+    /// an import copies every accepted file and lists the new names only
+    /// (`NppCommands.cpp:3449-3472`), and says which files it refused.
+    #[gpui::test]
+    fn import_lists_new_names(cx: &mut gpui::TestAppContext) {
+        let (_dir, folder) = real_temp();
+        std::fs::create_dir_all(folder.join("themes")).expect("themes");
+        std::fs::write(folder.join("themes/Old.xml"), MODEL).expect("old");
+        let (_sources, sources) = real_temp();
+        let (_other, other) = real_temp();
+        let mine = sources.join("Mine.xml");
+        let again = other.join("Mine.xml");
+        let bad = sources.join("Bad.xml");
+        std::fs::write(&mine, MODEL).expect("mine");
+        std::fs::write(&again, MODEL).expect("again");
+        std::fs::write(&bad, b"").expect("bad");
+        let names = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<Themes>()
+                    .list
+                    .iter()
+                    .map(|theme| theme.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        cx.update(|cx| init(&folder, cx));
+        assert_eq!(names(cx), [npp_core::theme::DEFAULT_THEME, "Old"]);
+        let refused = cx.update(|cx| import_files(&[mine, bad.clone(), again], cx));
+        assert_eq!(names(cx), [npp_core::theme::DEFAULT_THEME, "Old", "Mine"]);
+        assert_eq!(
+            refused
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+            [bad]
+        );
+        assert!(folder.join("themes/Mine.xml").exists());
+    }
+
+    /// STYLE-THEME-3: importing a theme from the user `themes` folder itself, by any spelling,
+    /// names the file it would replace; the import leaves that file as it is, not rewritten: the
+    /// same inode.
+    #[test]
+    fn reimporting_an_installed_theme_keeps_it() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_dir, folder, root) = settings_root();
+        std::fs::create_dir_all(folder.join("themes")).expect("themes");
+        let mine = folder.join("themes/Mine.xml");
+        std::fs::write(&mine, MODEL).expect("mine");
+        let inode = |path: &Path| std::fs::metadata(path).expect("there").ino();
+        let before = inode(&mine);
+        assert_eq!(import(&root, &mine).expect("imported"), mine);
+        let spelled = folder.join("themes/../themes/Mine.xml");
+        import(&root, &spelled).expect("imported");
+        assert_eq!(inode(&mine), before, "not rewritten");
+        assert_eq!(std::fs::read(&mine).expect("still there"), MODEL);
+    }
+
+    /// STYLE-THEME-3: a theme in the user `themes` folder that is a link is not written through,
+    /// even when it leads to the very file imported: the import is refused as a link and the
+    /// link's target keeps its bytes.
+    #[test]
+    fn import_never_writes_through_a_link_in_themes() {
+        let (_dir, folder, root) = settings_root();
+        std::fs::create_dir_all(folder.join("themes")).expect("themes");
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let victim = elsewhere.path().join("victim.xml");
+        std::fs::write(&victim, b"keep").expect("victim");
+        std::os::unix::fs::symlink(&victim, folder.join("themes/Mine.xml")).expect("link");
+        let (_sources, sources) = real_temp();
+        let mine = sources.join("Mine.xml");
+        std::fs::write(&mine, MODEL).expect("mine");
+        assert!(matches!(
+            import(&root, &mine),
+            Err(Refusal::Settings(door::Error::Link(_)))
+        ));
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
+        std::fs::remove_file(folder.join("themes/Mine.xml")).expect("unlink");
+        std::os::unix::fs::symlink(&mine, folder.join("themes/Mine.xml")).expect("link");
+        assert!(matches!(
+            import(&root, &mine),
+            Err(Refusal::Settings(door::Error::Link(_)))
+        ));
+    }
+
+    /// STYLE-THEME-3: an import's source is never read through a link. One in the settings
+    /// folder goes through the door (here a theme that links out is refused, and its outside
+    /// bytes are not copied in), and one outside is opened with no link on its path. A
+    /// destination that is a hard link to the source is no shortcut: the import copies the bytes
+    /// in under a name of its own, and the source keeps its own.
+    #[test]
+    fn an_import_reads_its_source_without_links() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_dir, folder, root) = settings_root();
+        let (_elsewhere, elsewhere) = real_temp();
+        let outside = elsewhere.join("Outside.xml");
+        std::fs::write(&outside, MODEL).expect("outside");
+        std::fs::create_dir(folder.join("themes")).expect("themes");
+        let inside = folder.join("themes/Evil.xml");
+        std::os::unix::fs::symlink(&outside, &inside).expect("link");
+        assert!(matches!(
+            import(&root, &inside),
+            Err(Refusal::Settings(door::Error::Link(_)))
+        ));
+        assert!(
+            std::fs::symlink_metadata(&inside)
+                .expect("still there")
+                .file_type()
+                .is_symlink(),
+            "the link is not replaced with the outside bytes"
+        );
+
+        // A pick through a linked folder is the file it leads to.
+        std::os::unix::fs::symlink(&elsewhere, elsewhere.join("alias")).expect("alias");
+        let copied = import(&root, &elsewhere.join("alias/Outside.xml")).expect("imported");
+        assert_eq!(std::fs::read(&copied).expect("copied"), MODEL);
+        std::fs::remove_file(&copied).expect("removed");
+
+        std::fs::hard_link(&outside, folder.join("themes/Outside.xml")).expect("hard link");
+        let copied = import(&root, &outside).expect("imported");
+        let meta = std::fs::metadata(&copied).expect("copied");
+        assert_eq!(meta.nlink(), 1, "a name of its own");
+        assert_ne!(
+            meta.ino(),
+            std::fs::metadata(&outside).expect("outside").ino()
+        );
+        assert_eq!(std::fs::read(&copied).expect("copied"), MODEL);
+        assert_eq!(std::fs::read(&outside).expect("outside"), MODEL);
+    }
+
+    /// STYLE-CONF-6: a styles file that is a link, or sits in a linked `themes` folder, is not
+    /// written through: the save is refused and the link's target keeps its bytes.
+    #[test]
+    fn save_never_writes_through_a_link_in_the_settings_folder() {
+        let (_dir, folder, root) = settings_root();
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let victim = elsewhere.path().join("victim.xml");
+        std::fs::write(&victim, b"keep").expect("victim");
+        std::os::unix::fs::symlink(&victim, folder.join("stylers.xml")).expect("link");
+        std::os::unix::fs::symlink(elsewhere.path(), folder.join("themes")).expect("link");
+        let dark = elsewhere.path().join("DarkModeDefault.xml");
+        std::fs::write(&dark, b"keep").expect("dark");
+        for appearance in [false, true] {
+            assert!(matches!(
+                save_styles(&root, appearance, MODEL),
+                Err(Refusal::Settings(door::Error::Link(_)))
+            ));
+        }
+        assert_eq!(std::fs::read(&victim).expect("victim"), b"keep");
+        assert_eq!(std::fs::read(&dark).expect("dark"), b"keep");
+        let (_plain, _, plain) = settings_root();
+        for appearance in [false, true] {
+            let path = save_styles(&plain, appearance, MODEL).expect("saved");
+            assert_eq!(std::fs::read(path).expect("saved"), MODEL);
+        }
+    }
+
+    /// STYLE-USER-1: start-up seeds a missing `stylers.xml` only where no entry is: a
+    /// `stylers.xml` that is a link leading nowhere is left alone, its missing target is not
+    /// created, the shipped styles are used, and the link is in the notice.
+    #[test]
+    fn seeding_never_follows_a_dangling_link() {
+        let (_dir, folder, root) = settings_root();
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let missing = elsewhere.path().join("created.xml");
+        std::os::unix::fs::symlink(&missing, folder.join("stylers.xml")).expect("link");
+        let mut notices = Notices::default();
+        let (loaded, _) = load(&root, &mut notices);
+        assert!(!missing.exists(), "the link's target is not created");
+        assert!(
+            std::fs::symlink_metadata(folder.join("stylers.xml"))
+                .expect("still there")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(loaded.light, Defaults::shipped().light);
+        assert!(
+            notices
+                .0
+                .iter()
+                .any(|notice| notice.contains("stylers.xml")),
+            "{:?}",
+            notices.0
+        );
+    }
+
+    /// Runs `f` on another thread and fails when it has not returned within five seconds, so a
+    /// read that never ends is a failure, not a hang.
+    pub(crate) fn within_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(f()));
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read ends")
+    }
+
+    /// STYLE-USER-1, STYLE-THEME-3: a styles file that is no regular file (a link to
+    /// `/dev/zero`, a FIFO) is refused at once, never read to its end; one over the limit is
+    /// refused from the bytes read, not the size the file reports.
+    #[test]
+    fn styles_reads_are_bounded() {
+        let (_dir, folder) = real_temp();
+        std::os::unix::fs::symlink("/dev/zero", folder.join("Zero.xml")).expect("link");
+        let fifo = folder.join("Fifo.xml");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        let read = folder.clone();
+        let refused = within_seconds(move || {
+            let root = Root::open(&read).expect("opened");
+            [
+                parse(&root, Path::new("Zero.xml")).is_err(),
+                parse(&root, Path::new("Fifo.xml")).is_err(),
+            ]
+        });
+        assert_eq!(refused, [true, true], "a device and a FIFO are refused");
+        let root = Root::open(&folder).expect("opened");
+        std::fs::write(folder.join("Big.xml"), vec![b' '; 11]).expect("big");
+        assert!(matches!(
+            root.read(Path::new("Big.xml"), 10),
+            Err(door::Error::TooLarge { limit: 10, .. })
+        ));
+        assert_eq!(
+            root.read(Path::new("Big.xml"), 11)
+                .expect("at the limit")
+                .len(),
+            11
+        );
+    }
+
+    /// STYLE-THEME-3: only an `.xml` file is imported, the files start-up lists
+    /// (`NppCommands.cpp:3452`), so an imported theme is still listed after a restart.
+    #[test]
+    fn import_takes_xml_only() {
+        let (_dir, folder, root) = settings_root();
+        let (_sources, sources) = real_temp();
+        let text = sources.join("Mine.txt");
+        std::fs::write(&text, MODEL).expect("text");
+        assert!(matches!(import(&root, &text), Err(Refusal::NotXml)));
+        assert!(!folder.join("themes/Mine.txt").exists());
+        let upper = sources.join("Mine.XML");
+        std::fs::write(&upper, MODEL).expect("upper");
+        import(&root, &upper).expect("an XML file in any case");
+    }
+
+    /// STYLE-USER-1: a missing `stylers.xml` is the model, copied (`Parameters.cpp:1525-1530`);
+    /// a present one is read; one that does not parse leaves the shipped styles.
+    #[test]
+    fn user_stylers_are_read_or_seeded() {
+        let (_dir, folder, root) = settings_root();
+        let shipped = Defaults::shipped();
+        let mut notices = Notices::default();
+        let (loaded, _) = load(&root, &mut notices);
+        assert_eq!(
+            std::fs::read(folder.join("stylers.xml")).expect("seeded"),
+            MODEL
+        );
+        assert!(folder.join("themes").is_dir(), "the themes folder exists");
+        assert_eq!(loaded.light, shipped.light);
+        assert!(notices.0.is_empty(), "{:?}", notices.0);
+
+        let own = String::from_utf8(MODEL.to_vec()).expect("utf-8").replacen(
+            "bgColor=\"FFFFFF\"",
+            "bgColor=\"123456\"",
+            1,
+        );
+        std::fs::write(folder.join("stylers.xml"), &own).expect("write");
+        let (loaded, _) = load(&root, &mut notices);
+        assert_ne!(loaded.light, shipped.light, "the user's file is read");
+        assert_eq!(
+            loaded.light,
+            StylersFile::parse(own.as_bytes()).expect("parses").stylers
+        );
+
+        std::fs::write(folder.join("stylers.xml"), b"<NotepadPlus>").expect("write");
+        assert_eq!(
+            load(&root, &mut notices).0.light,
+            shipped.light,
+            "malformed falls back"
+        );
+    }
+
+    /// STYLE-THEME-3: an import copies a styles file into the user `themes` folder and refuses a
+    /// blank, malformed or oversized one, the size checked from the bytes read.
+    #[test]
+    fn import_rejects_blank_malformed_huge() {
+        let (_dir, folder, root) = settings_root();
+        let (_sources, sources) = real_temp();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = sources.join(name);
+            std::fs::write(&path, bytes).expect("write");
+            path
+        };
+        let good = write("Mine.xml", MODEL);
+        let copied = import(&root, &good).expect("imported");
+        assert_eq!(copied, folder.join("themes/Mine.xml"));
+        assert_eq!(std::fs::read(&copied).expect("copied"), MODEL);
+
+        let blank = write("Blank.xml", b"");
+        let malformed = write("Bad.xml", b"<NotepadPlus><LexerStyles>");
+        let huge = sources.join("Huge.xml");
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(MAX_FILE_BYTES as u64 + 1))
+            .expect("sparse file");
+        for path in [&blank, &malformed, &huge] {
+            assert!(
+                matches!(
+                    import(&root, path),
+                    Err(Refusal::Format(_) | Refusal::Settings(door::Error::TooLarge { .. }))
+                ),
+                "{path:?} refused"
+            );
+            let name = path.file_name().expect("a name");
+            assert!(
+                !folder.join("themes").join(name).exists(),
+                "{name:?} not copied"
+            );
+        }
+        let missing = sources.join("Missing.xml");
+        assert!(matches!(
+            import(&root, &missing),
+            Err(Refusal::Settings(error)) if error.is_not_found()
+        ));
+    }
+
+    /// A settings file the door refuses (here `stylers.xml` and a theme that are links) is named
+    /// in a notice the first window shows, once; the shipped styles are used. A settings folder
+    /// on a path with a link is refused the same way, and nothing is read or made through it.
+    #[gpui::test]
+    fn refused_settings_files_are_noticed_once(cx: &mut gpui::TestAppContext) {
+        let (_dir, folder) = real_temp();
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let outside = elsewhere.path().join("outside.xml");
+        std::fs::write(&outside, MODEL).expect("outside");
+        std::os::unix::fs::symlink(&outside, folder.join("stylers.xml")).expect("link");
+        std::fs::create_dir(folder.join("themes")).expect("themes");
+        std::os::unix::fs::symlink(&outside, folder.join("themes/Linked.xml")).expect("link");
+        let defaults = cx.update(|cx| init(&folder, cx));
+        assert_eq!(defaults.light, Defaults::shipped().light);
+        let names: Vec<String> = cx.update(|cx| {
+            cx.global::<Themes>()
+                .list
+                .iter()
+                .map(|theme| theme.name.clone())
+                .collect()
+        });
+        assert_eq!(
+            names,
+            [npp_core::theme::DEFAULT_THEME],
+            "the link is not listed"
+        );
+        let window = cx.add_empty_window();
+        window.update(show_notices);
+        let (message, detail) = window.pending_prompt().expect("a notice");
+        assert!(message.contains("refused"), "{message}");
+        assert!(detail.contains("stylers.xml"), "{detail}");
+        assert!(detail.contains("Linked.xml"), "{detail}");
+        window.simulate_prompt_answer("OK");
+        window.update(show_notices);
+        assert!(!window.has_pending_prompt(), "shown once");
+
+        let (_other, other) = real_temp();
+        let linked = other.join("alias");
+        std::os::unix::fs::symlink(&folder, &linked).expect("alias");
+        cx.update(|cx| init(&linked.join("settings"), cx));
+        assert!(
+            !folder.join("settings").exists(),
+            "nothing made through the link"
+        );
+        assert!(cx.update(|cx| cx.global::<Themes>().root.is_none()));
+    }
+}

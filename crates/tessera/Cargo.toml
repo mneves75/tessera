@@ -21,6 +21,7 @@ urlencoding.workspace = true
 env_logger.workspace = true
 log.workspace = true
 npp_core.workspace = true
+lexilla.workspace = true
 objc2 = "0.6.3"
 pi_rpc.workspace = true
 safe_save.workspace = true
@@ -39,7 +40,6 @@ gpui.workspace = true
 gpui_platform.workspace = true
 http_client.workspace = true
 language.workspace = true
-language_selector.workspace = true
 languages.workspace = true
 menu.workspace = true
 node_runtime.workspace = true
@@ -63,6 +63,9 @@ tempfile.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+# HeadlessAppContext with Metal, for the paint-order probe (src/seams.rs).
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_apple.workspace = true
 language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

@@ -67,7 +67,7 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   number is the Scintilla keyword-set number, and only the slots a language's wrapper names are
   sent. The C family, Objective-C, Tcl, TypeScript, JSON and the HTML/XML/PHP/ASP family use their
   own functions (`:971–1507`), which send slots to different set numbers and add embedded
-  languages; the extract keeps them as written.
+  languages; `npp_core::lexer_setup` ports each of them as written.
 - STYLE-LEX-4. The words sent for a set are the style's own keywords, a space, then the
   language's list for that slot (`concatToBuildKeywordList`, `:3614–3621`).
 - STYLE-LEX-5. Substyles: `SCI_ALLOCATESUBSTYLES` on the base style, then one
@@ -75,9 +75,146 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   `:1508–1522`).
 - STYLE-LEX-6. The generic path ends by setting the lexer properties `fold=1`, `fold.compact=0`
   and `fold.comment=1` (`:1582–1584`); language wrappers add their own.
+- STYLE-LEX-7. The setup, per language (`npp_core::lexer_setup::define_doc_type`, M4 ticket 2), is
+  the ordered list of what `defineDocType` sends: styles, `SCI_STYLECLEARALL`, the lexer name,
+  keyword sets, properties, substyle sets, `SCI_STYLESETEOLFILLED`, `SCI_STYLESETVISIBLE` and
+  `SCI_SETWORDCHARS`, from the switch at `:1837–2150`. Specifics:
+  - `L_ASCII` (`:1888–1922`) creates no lexer; `L_TEXT`, `searchResult` and every type without a
+    case create `null` (`:2143–2149`; the search panel sets its own, `ScintillaEditView.h:1107–1116`).
+  - `getWordList` (`Parameters.h:1445–1450`) is null only for a language `langs.xml` lacks; the
+    C family's doxygen set 2 is `getWordList(L_CPP, type2)`, sent only when not null, except by
+    `setObjCLexer`, which sends it anyway (`:1437–1470`).
+  - ASP's keywords are VB's list (`setEmbeddedAspLexer`, `:1081–1094`); `json5` uses `json`'s styles
+    and lists (`setJsonLexer`, `:1045–1064`).
+  - `sql.backslash.escapes` and the `SCI_STYLESETVISIBLE` value use Notepad++'s defaults
+    (`_backSlashIsEscapeCharacterForSql` and `_ccUniEolShow`, both true) until `config.xml` is read
+    (M7).
+  - Indicators, the fold margin, the isCJK code page, tab settings and indentation guides are not
+    part of it.
+
+  Checked against goldens recorded from the archived extract for the 96 languages with the light
+  model, the dark theme and the model with every keyword class given its own keywords (ADR 0017,
+  `lexer_setup_matches_extract_goldens`). `L_USER` is not among them.
+- STYLE-LEX-8. `L_USER` (`:1880–1886`, `setUserLexer` `:1096–1208`) creates `user`, then, when the
+  buffer has a UDL:
+  - properties `fold=1`, `userDefine.isCaseIgnored`, `.allowFoldOfComments`, `.foldCompact` and
+    `.prefixKeywords1`…`8`;
+  - each of the 28 lists in order: the 13 with a `setLexerMapper` name
+    (`UserDefineDialog.h:227–239`) raw to that property, the other 15 to keyword sets 0…14 after
+    unquoting (`:1129–1177`). In quotes, a space between two non-space bytes becomes `\v` (double)
+    or `\b` (single) and other spaces drop; `\` escapes `"`, `'` and itself. Bytes compare as
+    MSVC's signed `char`, so a UTF-8 byte inside quotes counts as a space;
+  - `userDefine.forcePureLC` and `.decimalSeparator`;
+  - for each style, `userDefine.nesting.NN`, then the style, its colours as `COLORREF`.
+
+  Tessera leaves out `userDefine.udlName` and `.currentBufferID` (`:1185–1189`), pointer values in
+  Notepad++: the lexilla crate sets one key per document. Tests derived by hand
+  (`lexer_setup::tests`).
 - STYLE-OVR-1. `setStyle` (`:896–969`) applies the *Global override* widget over every style
   according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
   default, so the override does nothing until `config.xml` is read (M7).
+
+### The view's styles (`npp_core::view_style`, M4 ticket 3)
+
+What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s style steps:
+`ViewStyles::from_calls` replays the setup's `Style` and `ClearAll` calls (STYLE-LEX-7) in order.
+
+- STYLE-VIEW-1. Start from Scintilla's style, black on white with no face or size of its own
+  (`scintilla/src/Style.h:48–49`). Apply the first widget with `styleID` 32 to `STYLE_DEFAULT`
+  with `colorStyle` forced to 3 (`ScintillaEditView.cpp:1752–1757`), then `SCI_STYLECLEARALL`
+  (`:1759`; `ViewStyle::ClearStyles`, `ViewStyle.cxx:467–479`). That copies style 32 to every
+  other style, sets style 33's background to `Platform::Chrome()` (`E0E0E0`,
+  `cocoa/PlatCocoa.mm:2288–2290`) and gives style 38 grey `808080` on white. A styles file with
+  no styles leaves exactly this.
+- STYLE-VIEW-2. `setSpecialStyle` (`:863–894`) sets only what a style names:
+  - the foreground if `colorStyle` has bit 1, and the background if it has bit 2;
+  - the face when it is not empty;
+  - bold, italic and underline from `fontStyle` unless it is −1;
+  - the size when it is above 0.
+
+  A colour that is applied is sent as its `COLORREF`, and Scintilla keeps the low 24 bits
+  (`ColourRGBA::FromIpRGB`, `Geometry.h:222–225`). So an absent or non-hex colour (`0xFFFFFFFF`)
+  that is applied paints white.
+- STYLE-VIEW-3. `makeStyle` (`:1587–1602`) applies every style of the language's `<LexerType>`
+  (`getLexerStylerByName`), once per language the setup names and in that order. A later
+  language overwrites an earlier one's style of the same ID. No `<LexerType>` applies nothing.
+  Two setters also call `setStyle` with styles they build:
+  - `setJsLexer` without a `javascript.js` lexer applies the `javascript` styles under C++ IDs
+    (`:1335–1351`, `SCE_HJ_DEFAULT` 41 to `SCE_C_DEFAULT` 0 and ten more) before its own
+    `makeStyle` (`:1356`);
+  - `setUserLexer` applies a UDL's styles (`:1196–1207`).
+
+  Each such style applies under its own ID, as STYLE-VIEW-2 says.
+- STYLE-VIEW-4. Then the widgets found by ID (`StyleArray::findByID`, `Parameters.h:392–397`, the
+  first of that ID): 37, 34 and 35 through `setStyle`, then 33 through `setSpecialStyle`
+  (`:2153–2172`). They override the lexer's styles of those IDs; no other ID is touched.
+- STYLE-VIEW-5. `L_ASCII` (`:1888–1922`) applies an extra style to `STYLE_DEFAULT` and clears
+  again before the widgets:
+  - The face is *Lucida Console* at 10, with the colours and `colorStyle` of the `nfo` lexer's
+    `DEFAULT`.
+  - When that `DEFAULT` names a face, its face and, unless −1, its size and font style replace
+    them.
+  - With no `nfo` lexer the colours are unset and still applied: white on white.
+- STYLE-VIEW-6 (Tessera deviations). A `styleID` outside 0–255 changes nothing; Scintilla would
+  grow its table (`ViewStyle.cxx:457–461`) for a style no lexer byte selects. Each view starts
+  from STYLE-VIEW-1's state, where Scintilla keeps whatever the previous language left in the
+  `STYLE_DEFAULT` fields the new Default Style does not name. With the shipped files Default
+  Style names every field, so the two agree.
+- STYLE-VIEW-7. The overlay for a style carries its foreground, bold, italic and underline, and
+  its background only where it differs from style 32's (plan decision, 2026-11-16). Faces and
+  sizes are not painted per style (Kept for round-trip, M4 plan).
+- STYLE-VIEW-8. A lexed range's style bytes become runs: maximal byte ranges of one style.
+
+### Painting (`crates/tessera/src/highlight.rs`, M4 ticket 3)
+
+- STYLE-PAINT-1. Each buffer has one Lexilla document holding its text, set up by the
+  `defineDocType` calls of its document's language (STYLE-LEX-7; the language is the per-buffer
+  registry's, ADR 0017). A setup is applied in order: `setLexerFromLangID` creates the document
+  (`ScintillaEditView.cpp:2331-2339`), then keyword sets, properties and substyles go to it; the
+  style calls make the view (STYLE-VIEW-1..5). A setup with no lexer (`L_ASCII`, `:1888-1922`)
+  lexes with `null`, which leaves every byte at style 0 as a view with no lexer does. A
+  language change, or a change of appearance (STYLE-APPEAR-1), sets the document up again from
+  the buffer's text; an edit is applied to it as the buffer took it (Scintilla's
+  `Document::ModifiedAt`, `Document.cxx:1446-1449`, moves the styled mark back to the edit).
+  Split panes share the buffer's document.
+- STYLE-PAINT-2. A run is painted only where its overlay (STYLE-VIEW-7) differs from Default
+  Style's (style 32): the editor's own colours are Default Style's (theme slice), so a run that
+  matches it adds nothing. Each style byte is one overlay key.
+- STYLE-PAINT-3. An editor paints its visible rows and one screen above and below (display rows:
+  a window's edge may fall inside a soft-wrapped line, and the range starts and ends there), styled first
+  up to the window's end, as Scintilla styles what it shows (`Editor::StyleToPositionInView`,
+  `scintilla/src/Editor.cxx:5376-5392`, `PositionAfterArea` `:5364-5373`, `EnsureStyledTo`). It
+  repaints after each edit of the buffer from any pane, each scroll, and each change of the
+  rows shown that emits no event (a fold, a resize, a new wrap width: the editor only notifies,
+  `editor/src/fold.rs:589-601`, `scroll.rs:401-410`); a notify that changes neither the range,
+  the text, the language nor the appearance paints nothing. Before its first layout, when its
+  height is not known, it paints 100 rows.
+  Styling is bounded as Notepad++'s is: it sets `SC_IDLESTYLING_ALL`
+  (`ScintillaEditView.cpp:396`), so Scintilla styles at most about 20 ms past the styled end per
+  paint (`StyleAreaBounded`, `scintilla/src/Editor.cxx:5428-5440`, `:5400`) and the rest in idle
+  time (`IdleStyle`, `:5442-5450`). Tessera styles at most 1 MiB (`STYLE_BUDGET`) per paint, then
+  paints again on a later turn of the main thread, after queued input, until the window is
+  styled. Past the styled end a cell keeps its last style, shifted by the edits since, as
+  Scintilla's cells do, so a far pane keeps its colours until the styling reaches it; a region
+  never styled paints as Default Style. The bound is in lines, as Scintilla's: it styles to a line
+  start and always at least one line on (`PositionAfterMaxStyling`, `Editor.cxx:5393-5410`;
+  `LineFromPositionAfter`, `Document.cxx:601-612`), so one line longer than the budget is styled
+  whole in one turn, in Tessera as in Notepad++. Styling part of a line would lex it again from
+  its start on every step (`EnsureStyledTo`, `Document.cxx:2652-2666`). A 52 MB single-line file
+  therefore takes the whole lex on its first paint, about a second optimised at the measured
+  rate. Deviation: idle styling stops at the window's end, not the document's.
+  Cost, measured optimised (`million_lines_first_paint_at_the_end`, 1,000,000 lines, 52 MB of
+  C++): one bounded step and its paint, 18.7 and 20.1 ms in two runs; an edit at the top and its
+  first screen, 2.3-2.9 ms. Unbounded, a far window took 0.9-1.2 s; bounded, it fills in about
+  50 such steps.
+- STYLE-PAINT-5. Zed's grammars add no colour: every theme Zed registers gets an empty syntax
+  table at start-up (ADR 0017), so a built-in grammar keeps brackets, indentation and outline
+  only. Which styles a view paints follows the system appearance (STYLE-APPEAR-1), read when Zed
+  reloads its theme on an appearance change (`workspace/src/workspace.rs:2060-2066`); every
+  editor is repainted then.
+- STYLE-PAINT-4. Normal Text, NFO and Search result colour nothing in an editor: each is lexed by
+  `null`. Search result has no case in `defineDocType` and falls to `L_TEXT`'s (`:2144-2150`);
+  its own lexer colours the Find results panel only (M3).
 
 ## Global styles
 
@@ -98,7 +235,7 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
 | White space symbol · EOL custom color · Non-printing characters custom color | whitespace and representation colours |
 
 - STYLE-GLOBAL-1. A widget missing from the file leaves the colour `performGlobalStyles`
-  initialises it with; the extract keeps those initial values.
+  initialises it with (`colors.h:35–39`); `npp_core::theme` keeps those initial values.
 - STYLE-GLOBAL-2. The view settings these functions read (`ScintillaViewParams`, `NppGUI`) take
   Notepad++'s defaults until `config.xml` is read (M7). Each default is set in the compat
   `NppParameters` with its upstream source line.
@@ -106,6 +243,144 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   *Inactive tabs*, *Tab color* and *Find status* families) are read and kept, and drive nothing:
   Tessera's chrome follows the system appearance
   ([12-macos-integration.md](../12-macos-integration.md)).
+- STYLE-GLOBAL-4. `npp_core::theme::global_colours` (M4 ticket 5) gives the colours ADR 0017
+  renders, each from the first widget of its name:
+  - the current line from *Current line background colour*'s background, only while the current
+    line is highlighted (`LINEHILITE_HILITE` by default, `Parameters.h:917`);
+  - the selection from *Selected text colour*'s background (grey `808080` without it); its
+    foreground only with "selected text foreground single colour", off by default (`:943`);
+  - the caret, the edge and white space from the foreground of *Caret colour* (black), *Edge
+    colour* (`C0C0C0`) and *White space symbol* (black).
+
+  An omitted attribute is `STYLE_NOT_USED` and paints white: Scintilla keeps a colour's low 24
+  bits (`setElementColour`, `ScintillaEditView.h:696`; `ColourRGBA::FromIpRGB`). The other rows of
+  the table are kept for round-trip and not rendered (ADR 0017).
+
+## Themes (`npp_core::theme`, M4 ticket 5)
+
+- STYLE-THEME-1. A theme's name is its file name without the extension `PathFindExtension` finds
+  (`getThemeFromXmlFileName`, `Parameters.cpp:902–909`; LANG-EXT-1): `my.theme.xml` is `my.theme`.
+- STYLE-THEME-2. The list (`Parameters.cpp:1563–1565`, `Notepad_plus_Window.cpp:229–275`), in this
+  order:
+  1. `Default (stylers.xml)`, the user `stylers.xml`;
+  2. every file of the user `themes` folder, with no check for a repeated name;
+  3. each installed theme whose name is not yet listed (`lstrcmp`, case matters), saved to a copy
+     of the same file name in the user folder.
+
+  When the user folder is the install folder, only the installed themes are listed, with no save
+  path. Upstream reads each folder in directory order; Tessera takes the caller's order.
+- STYLE-THEME-3. An imported file joins the list only when its name is new
+  (`IDM_SETTING_IMPORTSTYLETHEMES`, `NppCommands.cpp:3449–3472`). Upstream copies it into the
+  install `themes` folder, overwriting, and never parses it (`addNppComponents`,
+  `Notepad_plus.cpp:7261–7300`). Tessera copies it into the user `themes` folder, since the
+  app bundle is read-only, replacing a file of the same name, and first refuses a file
+  `StylersFile::parse` rejects (blank, malformed, or over 64 MB), naming each refused file in a warning (`themes::import`, `themes::import_command`).
+  A file that is already the one it would replace (picked from the user `themes` folder, by any
+  spelling) is left untouched, not rewritten: it keeps its inode. The door judges this on the
+  entry, not followed (`Root::holds`).
+  Every styles file Tessera reads in its settings folder (`stylers.xml`, a theme) goes through
+  the settings door (`03-editing.md`, "The settings door"). It must be a regular file with one
+  name, opened without waiting (`O_NONBLOCK`) and never through a link, checked on that handle,
+  and read from it to at most the limit. A link to `/dev/zero` or a FIFO is refused at once,
+  never read to its end or waited on (`styles_reads_are_bounded`; the door's checker covers
+  swaps). The file the user picks to import is resolved once with `realpath` (links on its path
+  followed, since `/tmp`, `/var` and many user folders are links), and that file is read with
+  nothing followed: through the door when it is in the settings folder, opened
+  `O_NOFOLLOW_ANY | O_NONBLOCK` and checked by `fstat` otherwise, so a link swapped in after the
+  pick is refused (`Root::read_source`, `an_import_reads_its_source_without_links`).
+  The copy goes in through the door's write, so a target that is a link (even one leading to
+  the very file imported), or a linked `themes` folder, is refused (`Refusal::Settings`), and an
+  import never writes a file elsewhere. A link swapped in before the bytes land is replaced as
+  an entry, never followed (`import_never_writes_through_a_link_in_themes`).
+  Only an `.xml` file is imported (`Refusal::NotXml`), the rule start-up lists themes by and
+  the filter of upstream's import panel (`NppCommands.cpp:3452`), so an imported theme is still
+  listed after a restart; Zed's panel has no filter.
+  The list holds no installed themes: the bundle ships no `themes` folder yet.
+- STYLE-USER-1. Tessera's styles come from its settings folder (`01-architecture.md`):
+  `stylers.xml`, copied from the shipped model when missing (`Parameters.cpp:1525-1530`), for
+  the light appearance, and `themes/DarkModeDefault.xml`, when the user has one, for the dark;
+  the shipped files otherwise. A file that cannot be read or does not parse leaves the shipped
+  styles and is logged: upstream shows a message box and keeps none of the file
+  (`Parameters.cpp:1539-1557`), and Tessera has no window yet. A file the settings door
+  refuses (a link, no regular file, too large) is shown instead: the first window names it in
+  a notice, once (`refused_settings_files_are_noticed_once`). `themes/` is made at start-up.
+  Tessera deviation (data safety): the copy is made only where no entry is, by the door's seed,
+  so a `stylers.xml` that is a link leading nowhere is left alone and its target is never
+  created. The shipped styles are then used (`seeding_never_follows_a_dangling_link`). Upstream checks `doesFileExist`, then
+  `CopyFile` with `bFailIfExists` (`Parameters.cpp:1526-1530`).
+- STYLE-ZED-1. Each appearance's styles become a Zed theme, *Tessera Light* and *Tessera Dark*,
+  selected by the system appearance (ADR 0017): Zed's own theme of that appearance with an
+  empty syntax table, whose editor colours are Default Style's foreground and background, the
+  line number margin's (style 33) foreground and background, the indent guide's (style 37)
+  foreground, and STYLE-GLOBAL-4's current line, selection, caret, edge and white space.
+  Styles 33 and 37 are set after `SCI_STYLECLEARALL`, so a missing one is Default Style
+  (`ScintillaEditView.cpp:1750-1760`, `:2154-2174`). The buffer font is Default Style's
+  (STYLE-FONT-1/2), with Scintilla's 10 points when the file gives none. New styles repaint
+  every editor (`highlight::set_styles`): the mirrors and paint records are dropped, which lets
+  the repaint past the guard that skips unchanged paints (STYLE-PAINT-3).
+
+## The Style Configurator's model (`npp_core::style_config`, M4 ticket 6)
+
+- STYLE-CONF-1. For a style, the controls show (`setVisualFromStyleList`,
+  `WordStyleDlg.cpp:1198–1354`):
+  - each colour well, enabled with the colour when its high byte is not `0xFF`, checked by its
+    `colorStyle` bit. *Selected text colour*'s foreground stays disabled while "selected text
+    foreground single colour" is off (`:1243–1251`). Tessera shows an unset well off; upstream
+    keeps the previous style's colour and check in it;
+  - the font name, size and style boxes, enabled when the style has a `fontName` attribute
+    (`_isFontEnabled`); bold, italic and underline from `fontStyle`, all clear when it is −1;
+  - for a style with a keyword class, the language's list for that class (`getWordList`, `""`
+    when `langs.xml` lacks the language) and the style's own keywords;
+  - the *Global override* controls for that style only (`:1202–1206`).
+- STYLE-CONF-2. The size list is `fontSizeStrs` (`NppConstants.h:300`), unsorted, blank first.
+  The item shown is the blank one for −1 or a size of 100 or more; otherwise the first item that
+  starts with the size's digits (`CB_FINDSTRING`, `:1278–1289`). So 1 shows `10`, 2 shows `20`, and
+  13 or 0 select nothing.
+- STYLE-CONF-3. Edits (`:806–912`):
+  - a colour sets the colour and its `colorStyle` bit from the well's check;
+  - picking the blank size makes it 0 (applied as nothing, STYLE-VIEW-2), any other the number;
+  - a font-style box first turns an unset `fontStyle` into 0, then sets or clears its bit, or
+    leaves it when indeterminate;
+  - the user extensions keep at most 255 UTF-16 units (`WM_GETTEXT` into 256). Tessera drops a
+    character cut in two rather than keep half a surrogate pair;
+  - the user keywords are the box's text.
+
+  Font names come from the host's font list. Saving is STYLE-WRITE's.
+
+## The Style Configurator (`tessera::configurator`, M4 ticket 6)
+
+- STYLE-CONF-4. Settings > Style Configurator... (`IDM_LANGSTYLE_CONFIG_DLG`,
+  `NppCommands.cpp:3898–3912`) opens a dialog over the current appearance's styles. The language
+  list is *Global Styles*, then every lexer by `desc` in the sorted order
+  (`loadLangListFromNppParam`, `WordStyleDlg.cpp:626–647`); the style list is the selected
+  entry's styles in file order, the first selected (`setStyleListFromLexer`, `:1003–1052`). The
+  user extensions box shows for a lexer only (`:1037–1041`). There is one dialog, as Notepad++
+  has one `WordStyleDlg` (`Notepad_plus.h:363`) that the command shows again
+  (`WordStyleDlg.cpp:1372–1384`): with it open, the command in its window or another brings it
+  forward and opens no second one, so one dialog owns the preview.
+- STYLE-CONF-5. Each edit applies at once (`apply(GENERAL_CHANGE)`, `:285–327`, `:495–508`):
+  every view repaints with the edited styles (`highlight::set_styles`), the user extensions
+  included (upstream applies those with `NO_VISUAL_CHANGE`; the next file opened is detected with
+  them either way). Refilling the boxes from a style is no edit (`:1022–1036`). Save & Close is
+  enabled once a style changed (`:1036`), so an unchanged file is never rewritten.
+- STYLE-CONF-6. Save & Close (`:382–415`) writes the styles through `writeStyles`'s patch of the
+  file they were read from (STYLE-WRITE), atomically through `safe_save`: the light styles to
+  `stylers.xml`, the dark to the user's `themes/DarkModeDefault.xml`, also when they came from
+  the shipped theme, as an installed theme saves to the user's themes folder
+  (`Notepad_plus_Window.cpp:261–273`, `Parameters.cpp:8932–8937`). Tessera deviation (data
+  safety): a user file that failed to load is not saved over, and the failure is shown; nor is
+  a file whose save would go through a link (a link at the file or a linked `themes` folder,
+  `Refusal::Settings`), whether it is there at the start or swapped in before the bytes land.
+  The save goes through the settings door's write, as the import does. Cancel,
+  Escape, a click outside the dialog and closing its window (which Zed does without dismissing
+  the modal, `multi_workspace.rs:555`) restore the styles at open, or at the last save, and
+  repaint (`IDCANCEL`, `:338–380`).
+- STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
+  a swatch, standing in for the colour picker: text that is not six hexadecimal digits changes
+  nothing, and a colour typed into an unset well turns its check on. The font name is a text
+  box, the size list a row of buttons. Not built yet: the theme picker (`IDC_SWITCH2THEME_COMBO`,
+  which meets Tessera's two appearances, a product decision), the *Global override* checks
+  (`config.xml`, M7), transparency and the Preferences link.
 
 ## Writing (M4)
 
@@ -165,8 +440,10 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 ## macOS adaptation
 
 - STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses
-  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`). A change of
-  the system appearance re-applies the language to every view. A theme picker is M4.
+  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`), the user's
+  when there is one (STYLE-USER-1). A change of the system appearance re-applies the language
+  to every view and sets the buffer font from that appearance's styles. The theme picker is
+  the Style Configurator's, not built yet (STYLE-CONF-7).
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
   (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
   `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and

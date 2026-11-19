@@ -89,5 +89,6 @@ Window (Zed MultiWorkspace)
 `~/Library/Application Support/Tessera/` holds the same file tree as Notepad++'s
 `%APPDATA%\Notepad++\`. Zed's own state (its settings, keymap and SQLite database) lives in
 `~/Library/Application Support/Tessera/zed/`, so the user's own Zed setup is never read or written.
-`TESSERA_DATA_DIR` moves Zed's state for tests, and the Notepad++ tree into its `npp` folder.
+`TESSERA_DATA_DIR` moves Zed's state for tests, and the Notepad++ tree with it into its `npp`
+folder, so a throwaway run reads and writes nothing of the user's.
 `-settingsDir=<path>` arrives with M7.

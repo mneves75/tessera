@@ -22,6 +22,7 @@ todo = "deny"
 [workspace.dependencies]
 # Tessera's own crates
 npp_core = { path = "crates/npp_core" }
+lexilla = { path = "crates/lexilla" }
 pi_rpc = { path = "crates/pi_rpc" }
 safe_save = { path = "crates/safe_save" }
 
@@ -34,6 +35,7 @@ env_logger = "0.11"
 futures = "0.3"
 libc = "0.2"
 log = "0.4"
+roxmltree = "0.21.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 smol = "2.0"
@@ -56,9 +58,9 @@ git = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 go_to_line = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["font-kit"] }
+gpui_apple = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 http_client = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 language = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
-language_selector = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 languages = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1", features = ["load-grammars"] }
 menu = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }

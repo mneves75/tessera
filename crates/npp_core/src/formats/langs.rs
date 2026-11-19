@@ -357,13 +357,13 @@ pub const DETECT_BLOCK_BYTES: usize = 128 * 1024 + 4;
 
 /// `PathFindFileName`: the text after the last `/` or `\` (Wine semantics, both separators, as
 /// the archived extract `archive/swift/Sources/NppCore/editview/BufferLanguage.cpp:18-32`).
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// `PathFindExtension` (Wine 10.0 `PathFindExtensionW`): the text after the last `.`, when no
 /// space or separator follows that dot anywhere; `None` when there is no such dot.
-fn extension(path: &str) -> Option<&str> {
+pub(crate) fn extension(path: &str) -> Option<&str> {
     let mut last_dot = None;
     for (at, c) in path.char_indices() {
         match c {
