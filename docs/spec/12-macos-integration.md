@@ -62,12 +62,19 @@ BBEdit ships a small tool separate from the app (`Contents/Helpers/bbedit_tool`,
 is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as `tessera`.
 
 - It reaches the running app over a Unix socket, `tessera-cli.sock` in the per-user temp folder
-  (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, Apple `confstr(3)`), created at mode 0600. Each end checks
-  the other's uid with `getpeereid(3)` against its own; a socket no app answers on is replaced.
+  (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, Apple `confstr(3)`). Its folder, also under
+  `TESSERA_CLI_SOCKET`, must be the user's, 0700 and no link (`lstat`); the socket is bound under
+  umask 0177, so it is 0600 when it appears. Each end checks the other's uid with `getpeereid(3)`
+  against its own. An entry at the path is replaced only when it is a socket of the user that no
+  app answers; anything else is refused and named. Replies leave the UI thread and a client that
+  reads nothing for 5 s is dropped.
 - Commands: `open <files>`, `list`, `goto <line> [col]`, `run <IDM_* name or id>`, `text <file>`,
   `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
   their own bytes, never the disk, and refuses a file that is not open. `run` goes through the
-  menu's funnel (CMD-FUNNEL-1) and refuses a command the menu shows disabled. `wait` replies once
+  menu's funnel (CMD-FUNNEL-1) and performs only the editor commands in `RUN_ALLOWED`: none
+  starts another program, opens a URL or reaches the network. It refuses, naming the command, one
+  the menu shows disabled and every other one (Search on Internet, View Current File in, Open
+  Containing Folder, Open in Default Viewer, the ? menu links, printing, macro playback). `wait` replies once
   every file it opened has no tab, so `EDITOR="tessera wait"` works (fixture MAC-05).
 - Notepad++'s own flags where they map, with their meaning: `-nLINE`, `-cCOL`
   (`winmain.cpp:759–760`; applied as `Notepad_plus.cpp:7162–7187` does: past the last line goes to
@@ -82,9 +89,10 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   binary beside it, and waits up to 60 s for the socket.
 - Not yet: standard input as an untitled buffer (fixture MAC-06), the install menu item and
   `tessera.1`. The symlink is never installed system-wide by Tessera.
-- Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, refusals, start), and
+- Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
+  an open or linked folder refused, a client that never reads, refusals, start), and
   `cli_server::tests` (caret and read-only, `text` from the buffer, `wait` until the tab closes,
-  `run` refusals).
+  `run` refusals, Search on Internet refused, the allowlist).
 
 ### MAC-AGENT-1 — AI agent mode (M9, landed; ADR 0021)
 
@@ -95,13 +103,22 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   `tessera_list_open_documents`, `tessera_read_document` (64 KiB a call), `tessera_propose_edit`
   and `tessera_find` (literal text; `npp_regex` is not on this branch yet). Built-ins are off by
   `--no-builtin-tools` and the `--tools` allowlist; `--no-mcp` and the other ADR 0012 flags stay.
+- pi loads only Tessera's extension: `--no-extensions`, a cleared environment keeping only what pi
+  needs (every `PI_*`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_*`, `DYLD_*` dropped) and
+  `PI_CODING_AGENT_DIR` at Tessera's `<data>/pi/agent` (ADR 0021). Agent mode therefore uses
+  provider keys from the environment, not logins or extension providers in the user's pi folder.
+- pi's stderr and non-JSON stdout are logged only as a byte count and a redacted 24-character
+  shape (`pi_rpc::redact`).
 - `agent::decide` answers each call. Refused: every call with the mode off; a document named by a
   path or by an id no open document has; any tool Tessera did not define (a built-in that starts
   anyway stops the request).
 - A proposal shows as old and new text with Apply and Reject. Apply is one undo step through
   `Documents::apply_view_edits` on the snapshot the proposal was made on, so a document changed
   since, or an edit whose range is not the proposed text, is refused.
-- Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered).
+- Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered, the
+  environment kept), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
+  load an extension in the inherited agent folder that registers `tessera_read_document`; a plain
+  pi with the same environment does), `pi_rpc/tests/logs.rs` (no document text in the log).
 
 ### MAC-OPEN-1 — Encoding in the Open and Save panels (M7)
 

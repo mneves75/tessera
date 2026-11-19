@@ -50,8 +50,6 @@ regenerated and `./init.sh` is green.
 - **Two pi children.** Switching mode restarts pi with the other flag set; the child never keeps
   agent flags while the mode is off.
 - **App Intents and Quick Look faked.** Not shipped unless they build, sign and register.
-</content>
-</invoke>
 
 ## Outcome (2026-11-19)
 

@@ -10,12 +10,25 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
 - A small binary in the bundle, `Contents/MacOS/tessera-cli` (crate `tessera_cli`, no Zed). The
   user may install a `tessera` symlink to it; Tessera never installs it system-wide.
 - It talks to the running app over a Unix socket, `tessera-cli.sock` in the per-user temp folder
-  (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, a folder only the user can enter). The socket is 0600, and
-  both ends check the peer's uid with `getpeereid(2)` against their own effective uid.
-  `TESSERA_CLI_SOCKET` names another path (tests use a temporary folder).
+  (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, a folder only the user can enter). Both ends check the
+  peer's uid with `getpeereid(2)` against their own effective uid. `TESSERA_CLI_SOCKET` names
+  another path (tests use a temporary folder).
+- The socket's folder, the default and an override's alike, must be the user's, mode 0700 and
+  not a link (`lstat`), or the app serves no CLI. The socket is bound under umask 0177, so it is
+  0600 from the moment it exists; nothing is chmodded by path afterwards. An entry already at the
+  path is removed only when `lstat` shows a socket of the user that no app answers (stale); a file,
+  link, folder or another user's socket is refused and named, never removed.
+- Replies are written off the UI thread, by a 5 s deadline; a client that stops reading is
+  dropped, so it cannot freeze the app.
 - Commands: `open <files> [-n line] [-c col]`, `list`, `goto <line> [col]`, `run <IDM_* name or
   id>`, `text <file>` (an open document's text, read-only), `wait <files>` (opens them and returns
   when each is closed, so `EDITOR="tessera wait"` works).
+- `run` performs only editor commands: an explicit allowlist (`RUN_ALLOWED` in
+  `crates/tessera/src/cli_server.rs`) of commands that start no other program, open no URL and
+  reach no network. Search on Internet, View Current File in a browser, Open Containing Folder
+  (Finder, Terminal), Open in Default Viewer, the ? menu links, printing and macro playback are
+  refused with an error naming the command. A command Tessera performs later stays refused until
+  it is added.
 - Bare file arguments take Notepad++'s own flags where they map (`winmain.cpp:340–345,
   722–760`): `-nLINE`, `-cCOL`, `-lLANG`, `-multiInst` (a new window), `-nosession` (accepted;
   Tessera restores no session), `-ro`.
@@ -44,6 +57,18 @@ entitlement.
   tools by default but keep extension/custom tools enabled") and `--tools <the four names>` (an
   allowlist; P `pi --help`, 1.5.2), plus every other ADR 0012 flag (`--no-mcp` included). Switching
   the mode restarts pi with the other flag set.
+- pi loads only Tessera's extension. A first registration of a tool name wins in pi
+  (`core/extensions/runner.js`), so an allowlist of names alone would let another extension that
+  registers `tessera_read_document` first run in its place. Agent mode's child therefore gets
+  `--no-extensions` ("Disable extension discovery and built-in extensions (explicit -e paths still
+  work)", P `pi --help`, 1.5.2), a cleared environment that keeps only what pi needs (system,
+  locale, proxy and certificate variables and provider keys; every `PI_*`, `NODE_OPTIONS`,
+  `NODE_PATH`, `BUN_*` and `DYLD_*` is dropped, `pi_rpc::child_env`), and
+  `PI_CODING_AGENT_DIR` set to Tessera's own `<data>/pi/agent`. Consequence: agent mode does not
+  see providers or logins kept in the user's pi agent folder or supplied by extensions; it works
+  with provider keys in the environment. Chat mode keeps the user's pi setup (ADR 0012).
+- pi's stderr and any stdout line that is not JSON reach the log only as a byte count and the
+  shape of the first 24 characters (`pi_rpc::redact`: letters `x`, digits `0`), never as text.
 - Refused by Tessera, whatever pi does: any call while the mode is off; a document that is not
   open, or a path; an edit whose text is not found exactly once, and applying a proposal to a
   document changed since; any tool name Tessera did not define (the request is stopped).
@@ -64,7 +89,3 @@ App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the Spotlight preference (MAC
 - **Tools in pi with Tessera's checks inside the extension.** The model's side would hold the
   policy; a second extension could change it. The host decides.
 - **Agent mode through Zed's agent panel and ACP** (ADR 0012, Rejected): it brings Zed's agent stack.
-</content>
-</invoke>
-<invoke name="Bash">
-<parameter name="command">cd /Users/mneves/dev/PROJETOS/notepad++_macos/.scratch/wt-m9 && git add docs/specs/m9-macos/plan.md docs/adr/0021-agent-cli-and-agent-mode.md && git commit -q -m "docs(m9): plan with tickets, seams and red-team; ADR 0021 for the agent CLI and agent mode" && git log --oneline -1; sed -n 1,60p Cargo.toml | rg -n 'members|crates/|libc|serde|tempfile|thiserror'
