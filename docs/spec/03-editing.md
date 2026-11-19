@@ -684,6 +684,26 @@ Edit > Paste Special > Copy, Cut and Paste Binary Content (`NppCommands.cpp:555-
 - Deviation: Scintilla joins a rectangular selection's rows with EOLs; Zed has no rectangular
   selection, so its multiple selections are concatenated as stream selections are.
 
+## Read-Only Attribute in Windows (EDIT-RO-2)
+
+Edit > Read-Only Attribute in Windows (`NppCommands.cpp:2301-2326`) toggles the file's
+`FILE_ATTRIBUTE_READONLY` (`toggleReadOnlyFlagFromFileAttributes`, `Common.cpp:1708-1748`) and
+then `buf->setFileReadOnly`. macOS's equivalent is the owner write bit (windows-mapping.md).
+
+- The bit is flipped through the document door (`crate::fs::toggle_owner_write`) by
+  `safe_save::toggle_owner_write_bound`: the path resolves as a save resolves it, the folder, the
+  name and the entry (opened without following a link) must be the document's bound ones, and the
+  mode is read and changed on that descriptor (`fstat`, `fchmod`). A set bit is cleared, a clear
+  one set; the other bits stay.
+- The buffer's read-only state follows: a cleared bit makes it read-only, a set bit makes it
+  editable. Zed keeps one read-only flag where Notepad++ keeps the file's and Edit > Read-Only's
+  apart, so making the file writable also ends Edit > Read-Only (deviation).
+- A refusal (another file at the name, no binding) or a failure shows Notepad++'s title
+  "Changing file read-only attribute failed" with the reason; the mode is untouched. Windows' UAC
+  retry has no macOS counterpart.
+- Only a document read from an existing file has the command; an untitled one does nothing
+  (`Notepad_plus.cpp:2788-2795` greys it).
+
 ## Date Time (customized) (EDIT-DATE-1)
 
 Edit > Insert > Date Time (customized) (`NppCommands.cpp:205-220`) replaces the selection with

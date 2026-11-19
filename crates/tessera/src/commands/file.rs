@@ -20,6 +20,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_FILE_RELOAD",
     "IDM_FILE_SAVECOPYAS",
     "IDM_FILE_DELETE",
+    "IDM_EDIT_TOGGLESYSTEMREADONLY",
 ];
 
 pub(crate) fn run(
@@ -32,6 +33,7 @@ pub(crate) fn run(
         "IDM_FILE_RELOAD" => return reload(workspace, window, cx),
         "IDM_FILE_SAVECOPYAS" => return save_a_copy_as(workspace, window, cx),
         "IDM_FILE_DELETE" => return move_to_trash(workspace, window, cx),
+        "IDM_EDIT_TOGGLESYSTEMREADONLY" => return toggle_system_read_only(workspace, window, cx),
         "IDM_FILE_OPEN_DEFAULT_VIEWER" => {
             if let Some(path) = default_viewer_target(workspace, cx) {
                 cx.open_with_system(&path);
@@ -191,6 +193,49 @@ fn move_to_trash(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                 )
             })?;
             failed.await.ok();
+        }
+        Ok(())
+    })
+}
+
+/// Edit › Read-Only Attribute in Windows (NppCommands.cpp:2301-2326; EDIT-RO-2): Windows'
+/// `FILE_ATTRIBUTE_READONLY` is macOS's owner write bit, flipped through the document door
+/// (`crate::fs::toggle_owner_write`), then the buffer's capability follows as
+/// `buf->setFileReadOnly` does. A failure is Notepad++'s "Changing file read-only attribute
+/// failed", with the reason.
+fn toggle_system_read_only(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context,
+) -> super::Done {
+    let Some((_, buffer, _)) = existing_file(workspace, cx) else {
+        return super::done();
+    };
+    let toggling = crate::fs::toggle_owner_write(&buffer, cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        match toggling.await {
+            Ok(read_only) => buffer.update(cx, |buffer, cx| {
+                use language::Capability;
+                // Zed keeps one read-only flag: a writable file clears Edit › Read-Only too.
+                match (read_only, buffer.capability()) {
+                    (true, Capability::ReadWrite) => buffer.set_capability(Capability::Read, cx),
+                    (false, Capability::Read) => buffer.set_capability(Capability::ReadWrite, cx),
+                    _ => {}
+                }
+            }),
+            Err(error) => {
+                let reason = error.to_string();
+                let failed = workspace.update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Changing file read-only attribute failed",
+                        Some(&reason),
+                        &["OK"],
+                        cx,
+                    )
+                })?;
+                failed.await.ok();
+            }
         }
         Ok(())
     })
@@ -507,6 +552,54 @@ pub(super) mod tests {
         let editor = active_editor(cx, &workspace);
         assert_eq!(text(cx, &editor), "bee", "b.txt is shown, unchanged");
         assert_eq!(std::fs::read(&b).expect("read"), b"bee");
+    }
+
+    /// EDIT-RO-2: Read-Only Attribute in Windows clears and sets the owner write bit of the bound
+    /// file by descriptor, and the buffer's read-only state follows (NppCommands.cpp:2301-2326).
+    #[gpui::test]
+    async fn read_only_attribute_flips_the_owner_write_bit(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "a").expect("seed");
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o640)).expect("chmod");
+        let (window, workspace) = window_on_disk(cx, &[a.clone()]).await;
+        let editor = active_editor(cx, &workspace);
+        let buffer = editor.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        let mode = || std::fs::metadata(&a).expect("stat").permissions().mode() & 0o7777;
+        let capability = |cx: &mut TestAppContext| buffer.read_with(cx, |b, _| b.capability());
+        run(cx, window, &workspace, "IDM_EDIT_TOGGLESYSTEMREADONLY");
+        assert!(reached(cx, |_| mode() == 0o440), "u-w: {:o}", mode());
+        assert!(reached(cx, |cx| capability(cx) == language::Capability::Read));
+        run(cx, window, &workspace, "IDM_EDIT_TOGGLESYSTEMREADONLY");
+        assert!(reached(cx, |_| mode() == 0o640), "u+w: {:o}", mode());
+        assert!(reached(cx, |cx| capability(cx) == language::Capability::ReadWrite));
+        assert!(!cx.has_pending_prompt());
+    }
+
+    /// EDIT-RO-2: a file replaced on disk since it was read is not the bound file: its mode stays
+    /// and Notepad++'s failure title says why.
+    #[gpui::test]
+    async fn read_only_attribute_refuses_a_replaced_file(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "a").expect("seed");
+        let (window, workspace) = window_on_disk(cx, &[a.clone()]).await;
+        let other = root.join("other.txt");
+        std::fs::write(&other, "b").expect("seed");
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        std::fs::rename(&other, &a).expect("replace");
+        run(cx, window, &workspace, "IDM_EDIT_TOGGLESYSTEMREADONLY");
+        assert!(
+            reached(cx, |cx| cx.has_pending_prompt()),
+            "the failure is said"
+        );
+        let mode = std::fs::metadata(&a).expect("stat").permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o644);
+        answer(cx, "OK");
     }
 
     /// NppIO.cpp:2346: Move to Recycle Bin asks; OK moves the file to this Mac's Trash through

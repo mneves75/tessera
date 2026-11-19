@@ -1040,6 +1040,58 @@ pub fn trash_bound(path: &Path, binding: &FileBinding) -> Result<Trashed, SaveEr
     trash_bound_with(path, binding, &mut Seams::default())
 }
 
+/// Edit › Read-Only Attribute in Windows on macOS (EDIT-RO-2): flips the owner write bit
+/// (`chmod u±w`) of the file `binding` names and returns whether it is now read-only, i.e. the
+/// bit is clear. The path is resolved as a save resolves it (a link at the name followed); the
+/// folder, the name and the entry, opened without following, must be the bound ones, and the
+/// mode is read and changed on that descriptor (`fstat`, `fchmod`), so no path is looked up after
+/// the check. Refused with [`SaveError::FileChangedOnDisk`] for any other file and for a binding
+/// that names none.
+pub fn toggle_owner_write_bound(path: &Path, binding: &FileBinding) -> Result<bool, SaveError> {
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
+    let FileBinding::File {
+        folder: bound_folder,
+        file: bound_file,
+        name: bound_name,
+        ..
+    } = binding
+    else {
+        return Err(changed());
+    };
+    let folder = open_folder(path, true, &mut Seams::default()).map_err(failure)?;
+    if folder.identity != *bound_folder || folder.name != *bound_name {
+        return Err(changed());
+    }
+    let name = sys::c_bytes(folder.name.as_bytes()).map_err(failure)?;
+    let file = match Fd::open_at(
+        folder.fd.raw(),
+        &name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        0,
+    ) {
+        Ok(file) => file,
+        Err(libc::ENOENT | libc::ELOOP) => return Err(changed()),
+        Err(code) => return Err(failure(code)),
+    };
+    let info = sys::fstat(file.raw()).map_err(failure)?;
+    if NodeIdentity::of(&info) != *bound_file || info.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(changed());
+    }
+    let mode = info.st_mode & 0o7777;
+    let read_only = mode & libc::S_IWUSR != 0;
+    let mode = if read_only {
+        mode & !libc::S_IWUSR
+    } else {
+        mode | libc::S_IWUSR
+    };
+    // SAFETY: `file` is an open descriptor.
+    check(unsafe { libc::fchmod(file.raw(), mode) }).map_err(failure)?;
+    Ok(read_only)
+}
+
 /// What [`trash_bound`] moved: where it is in the Trash, the entry itself (never followed: the
 /// file, or the link that went) and the folder it left, which [`restore_trashed`] checks.
 #[derive(Clone, Debug, PartialEq, Eq)]

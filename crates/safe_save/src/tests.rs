@@ -2806,3 +2806,56 @@ fn a_folder_reads_and_writes_only_where_it_was_opened() {
         .expect("written in place");
     assert_eq!(read(&root.join("sub/doc.txt")), "new\n");
 }
+
+/// EDIT-RO-2: the owner write bit flips on the bound file only, the other bits kept; a save is
+/// refused while it is clear, as Notepad++'s save of a read-only file is.
+#[test]
+fn owner_write_toggles_on_the_bound_file_only() {
+    let folder = temp();
+    let path = write(folder.path(), "doc.txt", "a\n");
+    chmod(&path, 0o640);
+    let binding = load(&path);
+    assert_eq!(toggle_owner_write_bound(&path, &binding), Ok(true));
+    assert_eq!(mode_of(&path), 0o440);
+    assert!(matches!(
+        save(&path, "b\n", &binding),
+        Err(SaveError::NotWritable { .. })
+    ));
+    assert_eq!(toggle_owner_write_bound(&path, &binding), Ok(false));
+    assert_eq!(mode_of(&path), 0o640);
+    save(&path, "b\n", &binding).expect("writable again");
+}
+
+/// Another file at the name, a hard link elsewhere, a link planted at the name and a binding
+/// with no file are refused, their modes untouched.
+#[test]
+fn owner_write_refuses_any_other_file() {
+    let folder = temp();
+    let path = write(folder.path(), "doc.txt", "a\n");
+    chmod(&path, 0o644);
+    let binding = load(&path);
+    // Replaced by another file.
+    let other = write(folder.path(), "other.txt", "x\n");
+    rename(&other, &path);
+    assert_eq!(
+        toggle_owner_write_bound(&path, &binding),
+        Err(changed(&path))
+    );
+    assert_eq!(mode_of(&path), 0o644);
+    // The bound file reached through a hard link in another folder.
+    let original = write(folder.path(), "orig.txt", "a\n");
+    let bound = load(&original);
+    let elsewhere = temp();
+    let linked = elsewhere.path().join("orig.txt");
+    fs::hard_link(&original, &linked).expect("hard link");
+    assert_eq!(
+        toggle_owner_write_bound(&linked, &bound),
+        Err(changed(&linked))
+    );
+    assert_eq!(mode_of(&original), 0o644);
+    // Nothing bound.
+    assert_eq!(
+        toggle_owner_write_bound(&original, &FileBinding::Unknown),
+        Err(changed(&original))
+    );
+}
