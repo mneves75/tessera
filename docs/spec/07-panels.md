@@ -4,7 +4,8 @@ Notepad++ v8.9.9's docked panels on Zed's docks (M6, [the plan](../specs/m6-pane
 Paths are under `PowerEditor/` at tag `v8.9.9`; `fp:` is
 `src/WinControls/FunctionList/functionParser.cpp`, `panel:` is `functionListPanel.cpp` beside it.
 There is no Windows oracle yet: the fixtures are written from the rules and run on Notepad++'s own
-regex wrapper, so every row is "unverified against the reference build" (00-overview).
+regex wrapper, so every row is "unverified against the reference build" (00-overview). The one
+exception is the parse itself, checked against Notepad++'s own expected results (FL-ORACLE-1).
 
 ## Function List
 
@@ -22,6 +23,7 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
 | FL-RUN-5 | A class range ends where its open and close symbols balance, skipping symbols inside comments; the mix parser runs the class search again inside each class, then the unit parser in the text no class covers | fp:518-578, :580-628, :722-746 | the fixtures |
 | FL-RUN-6 | Tessera's addition, Notepad++ has no limit (Boost bounds each match, not the parse): one parse may search 512 MiB in all (`WORK_BYTES`, each search spending the bytes from its start to its match's end or its range's end) and find at most 10,000 entries (`MAX_ENTRIES`, so the panel never lays out more rows); a parse past either shows the root and "Too large to list", never a partial list | none (hardening) | `a_parse_stops_at_its_budget_and_when_cancelled` |
 | FL-FIX-1 | One fixture per shipped rule file (47): a source written for the rules and the expected tree | `installer/functionList/*.xml` | `every_shipped_rule_file_has_a_fixture_that_matches` |
+| FL-ORACLE-1 | Notepad++'s own unit tests (`Test/FunctionList/<lang>[/<case>]`, 46 cases) parsed with the shipped rules (plus `installer/filesForTesting`, as `localUnitestLauncher.ps1:4-6` installs them) and serialized as `FunctionListPanel::serialize` writes them (keys `leaves`, `nodes`, `root`; entries in parse order) must equal `unitTest.expected.result`. The text is the CI's Windows checkout (`core.autocrlf=true`, `CI_build.yml:266-283`), so an LF file is parsed with CR LF line ends. Run with `TESSERA_NPP_ORACLE=<npp clone>`; skipped without it | `Test/FunctionList/unitTest.ps1:21-48`, panel:174-243 | `notepad_plus_plus_function_list_unit_tests` |
 | FL-TREE-1 | An entry with a class goes under the root's first node of that exact name (compared through a `MAX_PATH` buffer, so a name over 259 UTF-16 units never matches), made with the entry's position | panel:55-82, `src/WinControls/TreeView/TreeView.cpp:284-305` | `the_tree_groups_by_class_sorts_and_filters` |
 | FL-TREE-2 | Unsorted is by position at every level; Sort is by name at every level, ignoring case | panel:123-172, `TreeView.cpp:820-845` | same |
 | FL-TREE-3 | The search box shows every leaf whose label contains the text, ignoring case, flat, in the current order | panel:582-628, `TreeView.cpp:713-756` | same, `the_function_list_lists_jumps_sorts_filters_and_hides` |
