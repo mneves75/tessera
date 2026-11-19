@@ -202,11 +202,15 @@ pub(crate) struct Plugins {
     window_seen: bool,
     watched_buffers: HashSet<EntityId>,
     /// The paths the user let each plugin open, for this session (red team P1).
-    approved: HashMap<String, HashSet<PathBuf>>,
+    approved: HashMap<Instance, HashSet<PathBuf>>,
     /// The documents a plugin's `openFile` opened, by buffer: only that plugin, and plugins the
     /// user allowed the same path for, read them.
-    opened_by: HashMap<EntityId, String>,
+    opened_by: HashMap<EntityId, Instance>,
 }
+
+/// One run of a plugin: its folder and the slot's generation. What the user allows belongs to
+/// the run, so a restart, a disable or a changed plugin starts with nothing allowed.
+type Instance = (String, u64);
 
 impl Global for Plugins {}
 
@@ -255,6 +259,17 @@ impl Plugins {
             }
             _ => None,
         })
+    }
+
+    fn instance(&self, folder: &str) -> Option<Instance> {
+        let slot = self.slots.iter().find(|slot| slot.folder == folder)?;
+        Some((slot.folder.clone(), slot.generation))
+    }
+
+    /// Forgets the paths the user allowed `folder`'s earlier runs. The documents they opened
+    /// stay marked with the old run, which matches no later one.
+    fn forget(&mut self, folder: &str) {
+        self.approved.retain(|(allowed, _), _| allowed != folder);
     }
 
     fn running_plugin(&self, folder: &str) -> Option<Arc<Plugin>> {
@@ -483,7 +498,9 @@ fn start(folder: &str, cx: &mut App) {
         let slot = plugins.slot(&folder).expect("the slot just found");
         slot.generation += 1;
         slot.run = Run::Starting;
-        slot.generation
+        let generation = slot.generation;
+        plugins.forget(&folder);
+        generation
     });
     let login_task = match login {
         Some(path) => gpui::Task::ready(path),
@@ -812,10 +829,17 @@ fn open_file(
             return;
         }
     };
+    let Some(instance) = cx
+        .try_global::<Plugins>()
+        .and_then(|plugins| plugins.instance(folder))
+    else {
+        plugin.respond(id, Err("the plugin is not installed".into()));
+        return;
+    };
     let allowed = cx.try_global::<Plugins>().is_some_and(|plugins| {
         plugins
             .approved
-            .get(folder)
+            .get(&instance)
             .is_some_and(|paths| paths.contains(&path))
     });
     let asked = (!allowed).then(|| {
@@ -827,7 +851,6 @@ fn open_file(
             cx,
         )
     });
-    let folder = folder.to_owned();
     cx.spawn_in(window, async move |workspace, cx| {
         if let Some(asked) = asked
             && asked.await != Ok(0)
@@ -838,7 +861,7 @@ fn open_file(
         }
         let opening = workspace.update_in(cx, |workspace, window, cx| {
             cx.update_global::<Plugins, _>(|plugins, _| {
-                let paths = plugins.approved.entry(folder.clone()).or_default();
+                let paths = plugins.approved.entry(instance.clone()).or_default();
                 paths.insert(path.clone());
             });
             let before: HashSet<EntityId> = workspace
@@ -866,7 +889,7 @@ fn open_file(
                                 && !before.contains(&buffer.entity_id())
                             {
                                 cx.update_global::<Plugins, _>(|plugins, _| {
-                                    plugins.opened_by.insert(buffer.entity_id(), folder);
+                                    plugins.opened_by.insert(buffer.entity_id(), instance);
                                 });
                             }
                         })
@@ -886,19 +909,22 @@ fn open_file(
 const NOT_YOURS: &str =
     "another plugin opened this document; the user did not allow it for this one";
 
-/// Whether `folder` may read or change `buffer`:a document the user opened, or one this plugin
-/// opened or was allowed (red team P1).
+/// Whether `folder`'s current run may read or change `buffer`: a document the user opened, or
+/// one this run opened or was allowed (red team P1).
 fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return false;
     };
+    let Some(instance) = plugins.instance(folder) else {
+        return false;
+    };
     match plugins.opened_by.get(&buffer.entity_id()) {
         None => true,
-        Some(opener) if opener == folder => true,
+        Some(opener) if *opener == instance => true,
         Some(_) => path_of(buffer, cx).is_some_and(|path| {
             plugins
                 .approved
-                .get(folder)
+                .get(&instance)
                 .is_some_and(|paths| paths.contains(Path::new(&path)))
         }),
     }
@@ -1099,6 +1125,7 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
 pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.enabled.disable(folder);
+        plugins.forget(folder);
         plugins.enabled.save(&plugins.root)?;
         let slot = plugins.slot(folder);
         anyhow::Ok(slot.and_then(|slot| {

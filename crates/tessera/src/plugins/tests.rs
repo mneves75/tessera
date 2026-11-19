@@ -468,6 +468,20 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
         "allowed for the session without asking again"
     );
     assert!(cx.pending_prompt().is_none());
+
+    // A restart is a new instance: what the user allowed the old one is gone.
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the restart", |cx| running(cx, "upper").is_some());
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        other,
+        "the new instance may not read it"
+    );
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
 }
 
 fn command_value(name: &str) -> u32 {
