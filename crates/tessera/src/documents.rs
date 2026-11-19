@@ -52,7 +52,7 @@ const SNAPSHOTS: usize = 8;
 const PENDING_READS: usize = 64;
 
 /// ENC-LOAD-1 with Preferences > MISC > Autodetect character encoding on, as Notepad++ ships.
-fn load_options(encoding: Encoding) -> LoadOptions {
+pub(crate) fn load_options(encoding: Encoding) -> LoadOptions {
     LoadOptions {
         encoding,
         autodetect: true,
@@ -544,10 +544,6 @@ pub enum Refusal {
     /// there was none, or no panel at all, so it could replace a file nobody chose to replace.
     Unapproved(PathBuf),
     /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     Stale(PathBuf),
     /// File › Move to Recycle Bin refused, with the reason (`NppIO.cpp:2346-2380`).
     NotTrashed(PathBuf, &'static str),
@@ -1989,10 +1985,6 @@ impl Documents {
     /// the buffer unchanged: a read-only document, as [`Documents::begin_save`] refuses it, a
     /// buffer that is no document, and one whose text or format changed since: an EOL conversion
     /// of text no marker can carry changes the format alone (`convert_eol`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     pub(crate) fn apply_view_edits(
         &self,
         buffer: &Entity<Buffer>,
@@ -4410,8 +4402,6 @@ mod tests {
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
         let items = paths.len().max(1);
         let app_state = crate::tests::real_app_state(cx);
-        // As in the app: each pane's search bar holds editors that are not documents.
-        cx.update(crate::add_search_bars);
         cx.update(|cx| crate::open_in_new_window(paths, app_state, cx))
             .await
             .expect("window");
@@ -4592,7 +4582,6 @@ mod tests {
         std::fs::write(dir.join("q.txt"), "q\n").expect("write");
         std::fs::write(dir.join("a.txt"), "a\n").expect("write");
         let app_state = crate::tests::real_app_state(cx);
-        cx.update(crate::add_search_bars);
         let mut windows = Vec::new();
         for paths in [
             vec![dir.join("p.txt"), dir.join("q.txt")],

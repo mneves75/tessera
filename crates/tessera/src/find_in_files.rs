@@ -1,0 +1,950 @@
+//! Find in Files, Replace in Files and Replace All in All Opened Documents (SRCH-FIF-1, M3
+//! ticket 9). The folder walk follows `getMatchedFileNames` (`Notepad_plus.cpp:1944-1995`) over
+//! a listing sorted by name ignoring case, as NTFS lists; a name starting with `.` or carrying
+//! `UF_HIDDEN` is hidden. Symbolic links to folders are entered, as Notepad++ enters them, but
+//! Replace in Files never writes a file reached through a link. An open document is searched
+//! (and replaced) in its buffer, every other file through `npp_core::search::files` on its
+//! bytes, read and written with `safe_save`, so a file changed between the two is not
+//! overwritten; a file that does not load back to its own bytes is never rewritten.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use editor::Editor;
+use gpui::{App, AppContext as _, Entity, Task, Window};
+use npp_core::search::files::{self, Rewrite};
+use npp_core::search::filters::{self, Entry, Filters, Walk};
+use npp_core::search::finder::Summary;
+use npp_core::search::{Error, Options};
+use safe_save::{Folder, NodeIdentity};
+use workspace::Workspace;
+
+use crate::find::Replaced;
+use crate::results::{FindAll, Searched};
+
+/// The Find in Files tab's fields.
+#[derive(Clone, Debug)]
+pub(crate) struct Scope {
+    pub(crate) folder: PathBuf,
+    pub(crate) filters: Filters,
+    pub(crate) walk: Walk,
+}
+
+/// A file the walk found: the name it is shown by, the folder it was listed in, held open, and
+/// its name there.
+pub(crate) struct Listed {
+    pub(crate) path: PathBuf,
+    folder: Arc<Folder>,
+    name: OsString,
+}
+
+/// The files of `scope` in walk order (`getMatchedFileNames`); `None` when the folder does not
+/// open.
+pub(crate) fn files_of(scope: &Scope) -> Option<Vec<Listed>> {
+    walk(scope, &mut |_, _| {})
+}
+
+/// The walk opens the chosen folder once, links in the path the user gave followed, and every
+/// folder under it by name from the one above (`safe_save::Folder`): nothing is resolved by path
+/// once it has started, so a folder or link put at a path meanwhile is never walked into. `at`
+/// lets a test play another program before each folder is listed.
+fn walk(scope: &Scope, at: &mut dyn FnMut(&Path, Moment)) -> Option<Vec<Listed>> {
+    let root = Folder::open(&scope.folder).ok()?;
+    let shown = root.path().to_path_buf();
+    let mut folders: HashMap<String, Arc<Folder>> = HashMap::from([(String::new(), root)]);
+    let relative = filters::walk(&scope.filters, scope.walk, |relative| {
+        at(&shown.join(relative), Moment::Listing);
+        match opened(&mut folders, relative) {
+            Some(folder) => list(&folders, relative, &folder),
+            None => Vec::new(),
+        }
+    });
+    Some(
+        relative
+            .into_iter()
+            .filter_map(|relative| {
+                let (folder, name) = relative.split_at(relative.rfind('/').map_or(0, |at| at + 1));
+                Some(Listed {
+                    path: scope.folder.join(&relative),
+                    folder: Arc::clone(folders.get(folder)?),
+                    name: name.into(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The folder `relative` (`"src/"`), opened from its parent, which the walk opened before it.
+fn opened(folders: &mut HashMap<String, Arc<Folder>>, relative: &str) -> Option<Arc<Folder>> {
+    if let Some(folder) = folders.get(relative) {
+        return Some(Arc::clone(folder));
+    }
+    let trimmed = relative.strip_suffix('/')?;
+    let (parent, name) = trimmed.split_at(trimmed.rfind('/').map_or(0, |at| at + 1));
+    let folder = folders.get(parent)?.sub_folder(OsStr::new(name)).ok()?;
+    folders.insert(relative.to_owned(), Arc::clone(&folder));
+    Some(folder)
+}
+
+/// The entries of `folder`, the walk's `relative`. A link to a folder is a folder, as Notepad++
+/// enters every entry with `FILE_ATTRIBUTE_DIRECTORY` (`Notepad_plus.cpp:1957-1972`), except a
+/// link to a folder already being walked (the root or one between it and this one), which would
+/// never end.
+fn list(folders: &HashMap<String, Arc<Folder>>, relative: &str, folder: &Folder) -> Vec<Entry> {
+    /// `UF_HIDDEN` (`sys/stat.h`).
+    const UF_HIDDEN: u32 = 0x8000;
+    let Ok(read) = folder.entries() else {
+        return Vec::new();
+    };
+    let walking: Vec<NodeIdentity> = folders
+        .iter()
+        .filter(|(above, _)| relative.starts_with(above.as_str()))
+        .map(|(_, above)| above.identity())
+        .collect();
+    let mut entries: Vec<Entry> = read
+        .into_iter()
+        .filter_map(|entry| {
+            if entry.link && entry.folder.is_some_and(|found| walking.contains(&found)) {
+                return None;
+            }
+            let name = entry.name.into_string().ok()?;
+            // The entry itself, not its target: its own name and flags say whether it is hidden.
+            Some(Entry {
+                folder: entry.folder.is_some(),
+                hidden: name.starts_with('.') || entry.flags & UF_HIDDEN != 0,
+                name,
+            })
+        })
+        .collect();
+    entries.sort_by_key(|entry| entry.name.to_lowercase());
+    entries
+}
+
+impl Listed {
+    /// The file the walk found, a link at its name followed.
+    fn file(&self) -> Option<NodeIdentity> {
+        self.folder.file_identity(&self.name)
+    }
+}
+
+/// The open documents, each with the editor that shows it, by the file it shows now (device and
+/// inode, links followed): a walked file is matched by that, whatever path reached it.
+fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<(NodeIdentity, Entity<Editor>)> {
+    workspace
+        .read(cx)
+        .items_of_type::<Editor>(cx)
+        .filter_map(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+            let found = std::fs::metadata(path).ok()?;
+            Some((NodeIdentity::of_metadata(&found), editor))
+        })
+        .collect()
+}
+
+fn load_options() -> npp_core::doc::LoadOptions {
+    crate::documents::load_options(npp_core::doc::Encoding::Undecided)
+}
+
+/// Where Find in Files searched a walked file.
+enum Source {
+    /// Its bytes on disk.
+    Disk(Result<files::Found, Error>),
+    /// The open document at this index, in its buffer.
+    Open(usize),
+}
+
+/// Find in Files (`findInFiles`, `Notepad_plus.cpp:2266-2400`): every file of `scope` searched
+/// whole, its block in the results panel. None when the folder does not exist.
+pub(crate) fn find_in_files(
+    workspace: &Entity<Workspace>,
+    scope: Scope,
+    query: String,
+    options: Options,
+    grouping: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<Option<FindAll>>> {
+    let paths = files_of(&scope)?;
+    let open = open_documents(workspace, cx);
+    let whole = Options {
+        in_selection: false,
+        ..options.clone()
+    };
+    let mut in_buffers = Vec::new();
+    for (file, editor) in &open {
+        if let Some(found) = crate::find::find_all(editor, &query, &whole, window, cx) {
+            in_buffers.push((*file, found, crate::results::document_of(editor, cx)));
+        }
+    }
+    let workspace = workspace.downgrade();
+    let task = cx.background_spawn({
+        let query = query.clone();
+        let options = options.clone();
+        async move {
+            // Every listed file counts as searched, one that fails to load too (`filesCount`,
+            // `Notepad_plus.cpp:2300`, `:2380`).
+            let searched = paths.len();
+            let mut found: Vec<(PathBuf, Source)> = Vec::new();
+            for listed in paths {
+                let file = listed.file();
+                if let Some(at) = in_buffers
+                    .iter()
+                    .position(|(open, _, _)| Some(*open) == file)
+                {
+                    found.push((listed.path, Source::Open(at)));
+                    continue;
+                }
+                let path = listed.path;
+                // A link to a file is searched at its target, as Notepad++ opens it; nothing
+                // here writes.
+                let result =
+                    listed
+                        .folder
+                        .read_followed(&listed.name)
+                        .ok()
+                        .and_then(|(bytes, _)| {
+                            files::search(&bytes, &load_options(), &query, &options)
+                        });
+                if let Some(result) = result {
+                    found.push((path, Source::Disk(result)));
+                }
+            }
+            (found, in_buffers, searched)
+        }
+    });
+    Some(window.spawn(cx, async move |cx| {
+        let (found, in_buffers, files) = task.await;
+        cx.update(|window, cx| {
+            let mut searched = Vec::new();
+            let mut error = None;
+            for (path, result) in found {
+                let name = path.to_string_lossy().into_owned();
+                let (view, hits, document) = match result {
+                    Source::Disk(Ok(found)) => (
+                        found.view,
+                        Ok(found.hits),
+                        crate::results::Document::at(path),
+                    ),
+                    Source::Disk(Err(failure)) => (
+                        String::new(),
+                        Err(failure),
+                        crate::results::Document::at(path),
+                    ),
+                    // An open document, searched in its buffer, under the name the walk gave.
+                    Source::Open(at) => {
+                        let (_, found, document) = &in_buffers[at];
+                        (found.view.clone(), found.hits.clone(), document.clone())
+                    }
+                };
+                match hits {
+                    Ok(hits) => searched.push(Searched {
+                        name,
+                        view,
+                        hits,
+                        document,
+                    }),
+                    Err(failure) => {
+                        error = Some(failure);
+                        break;
+                    }
+                }
+            }
+            let workspace = workspace.upgrade()?;
+            let summary = Summary {
+                query: &query,
+                options: &options,
+                selection: false,
+                line_filter: false,
+                searched: files,
+                grouping: &grouping,
+            };
+            Some(crate::results::show(
+                &workspace, &summary, &searched, error, window, cx,
+            ))
+        })
+        .ok()
+        .flatten()
+    }))
+}
+
+/// What a replace across documents did, for the status line.
+pub(crate) enum ReplacedIn {
+    Done {
+        /// The occurrences replaced.
+        count: usize,
+        /// The open documents replaced in their buffers and saved, by the names the walk gave.
+        open: Vec<PathBuf>,
+        /// The files left alone because they are reached through a link, at their name or as a
+        /// folder, or their folder changed after the read.
+        skipped: Vec<PathBuf>,
+    },
+    Failed(Error),
+}
+
+/// Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
+/// each open buffer once, whole, as one Undo; read-only ones are skipped; nothing is saved.
+pub(crate) fn replace_in_open_documents(
+    workspace: &Entity<Workspace>,
+    query: &str,
+    replacement: &str,
+    options: &Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> ReplacedIn {
+    let whole = Options {
+        wrap: true,
+        in_selection: false,
+        ..options.clone()
+    };
+    let mut seen = Vec::new();
+    let editors: Vec<Entity<Editor>> = workspace.read(cx).items_of_type::<Editor>(cx).collect();
+    let mut total = 0;
+    for editor in editors {
+        let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+            continue;
+        };
+        if seen.contains(&buffer.entity_id()) {
+            continue;
+        }
+        seen.push(buffer.entity_id());
+        match crate::find::replace_all(&editor, query, replacement, &whole, window, cx) {
+            Some(Replaced::Done(count, None)) => total += count,
+            Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
+                return ReplacedIn::Failed(error);
+            }
+            Some(Replaced::ReadOnly) | None => {}
+        }
+    }
+    ReplacedIn::Done {
+        count: total,
+        open: Vec::new(),
+        skipped: Vec::new(),
+    }
+}
+
+/// Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2180`): every file of `scope`
+/// replaced whole. An open document is replaced in its buffer, then saved when something was
+/// replaced (`MainFileManager.saveBuffer`); any other file is written back through
+/// `safe_save` against the very file read, and only when it loaded losslessly.
+pub(crate) fn replace_in_files(
+    workspace: &Entity<Workspace>,
+    scope: Scope,
+    query: String,
+    replacement: String,
+    options: Options,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<ReplacedIn>> {
+    let paths = files_of(&scope)?;
+    let open = open_documents(workspace, cx);
+    let whole = Options {
+        wrap: true,
+        in_selection: false,
+        ..options.clone()
+    };
+    let mut total = 0;
+    let mut on_disk = Vec::new();
+    let mut replaced_open = Vec::new();
+    for listed in paths {
+        let file = listed.file();
+        let Some((_, editor)) = open.iter().find(|(open, _)| Some(*open) == file) else {
+            on_disk.push(listed);
+            continue;
+        };
+        match crate::find::replace_all(editor, &query, &replacement, &whole, window, cx) {
+            Some(Replaced::Done(count, None)) if count > 0 => {
+                total += count;
+                replaced_open.push(listed.path);
+                let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+                let project = workspace.read(cx).project().clone();
+                if let Some(buffer) = buffer {
+                    let save = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+                    cx.spawn(async move |_| {
+                        if let Err(error) = save.await {
+                            log::error!("Replace in Files: saving an open document: {error:#}");
+                        }
+                    })
+                    .detach();
+                }
+            }
+            Some(Replaced::Done(_, Some(error)) | Replaced::Failed(error)) => {
+                return Some(Task::ready(ReplacedIn::Failed(error)));
+            }
+            _ => {}
+        }
+    }
+    Some(cx.background_spawn(async move {
+        let done = replace_on_disk(
+            on_disk,
+            &Edit {
+                query: &query,
+                replacement: &replacement,
+                options: &options,
+            },
+            total,
+            |_, _| {},
+        );
+        match done {
+            ReplacedIn::Done { count, skipped, .. } => ReplacedIn::Done {
+                count,
+                open: replaced_open,
+                skipped,
+            },
+            failed => failed,
+        }
+    }))
+}
+
+/// What Replace in Files replaces, file after file.
+struct Edit<'a> {
+    query: &'a str,
+    replacement: &'a str,
+    options: &'a Options,
+}
+
+/// Where Replace in Files is, for the test hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moment {
+    /// The walk is about to list this folder.
+    Listing,
+    /// The walk listed the file; nothing of it is read yet.
+    Listed,
+    /// Its bytes are read; nothing is written yet.
+    Read,
+}
+
+/// Replace in Files on the files no document shows, `total` occurrences already replaced in
+/// open ones. Each file is read and written by name through the folder the walk opened, never by
+/// path: a file in a folder reached through a link is not touched, and a write is refused once
+/// its folder is no longer where the walk found it (`safe_save::Folder::write`). Both are named
+/// as skipped. `at(path, moment)` lets a test play another program.
+fn replace_on_disk(
+    on_disk: Vec<Listed>,
+    edit: &Edit<'_>,
+    mut total: usize,
+    mut at: impl FnMut(&Path, Moment),
+) -> ReplacedIn {
+    let mut skipped = Vec::new();
+    for listed in on_disk {
+        let path = listed.path;
+        if listed.folder.linked() {
+            skipped.push(path);
+            continue;
+        }
+        at(&path, Moment::Listed);
+        let (bytes, binding) = match listed.folder.read(&listed.name) {
+            Ok(read) => read,
+            Err(safe_save::SaveError::ThroughLink { .. }) => {
+                skipped.push(path);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        at(&path, Moment::Read);
+        match files::replace(
+            &bytes,
+            &load_options(),
+            edit.query,
+            edit.replacement,
+            edit.options,
+        ) {
+            Ok(Rewrite::Replaced { bytes, count }) => {
+                match listed.folder.write(&listed.name, &bytes, &binding) {
+                    Ok(_) => total += count,
+                    Err(
+                        safe_save::SaveError::FileChangedOnDisk { .. }
+                        | safe_save::SaveError::ThroughLink { .. },
+                    ) => skipped.push(path),
+                    Err(refused) => {
+                        log::warn!("Replace in Files: {path:?} not written: {refused}")
+                    }
+                }
+            }
+            Ok(Rewrite::Skipped) => {
+                log::info!("Replace in Files: {path:?} does not load losslessly; not rewritten")
+            }
+            Ok(Rewrite::Unchanged | Rewrite::Unencodable) => {}
+            Err(error) => return ReplacedIn::Failed(error),
+        }
+    }
+    ReplacedIn::Done {
+        count: total,
+        open: Vec::new(),
+        skipped,
+    }
+}
+
+/// `Replace in Files: …` and `Replace in Opened Files: …` (`Notepad_plus.cpp:1413-1421`,
+/// `:2158-2166`).
+pub(crate) fn replaced_status(prefix: &str, count: usize) -> String {
+    if count == 1 {
+        format!("{prefix}: 1 occurrence was replaced.")
+    } else {
+        format!("{prefix}: {count} occurrences were replaced.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::path::{Path, PathBuf};
+
+    use gpui::{Entity, TestAppContext};
+    use workspace::Workspace;
+
+    use crate::find::tests::{command, open, send};
+    use crate::find_window::tests::{in_find_window, state, type_files_fields, type_query};
+    use crate::find_window::{FindInFiles, ReplaceInFiles};
+    use crate::results::ResultsPanel;
+
+    fn write(folder: &Path, name: &str, bytes: &[u8]) {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("folder");
+        std::fs::write(path, bytes).expect("write");
+    }
+
+    /// Waits on real file system threads until `done` holds.
+    fn wait(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    fn panel_text(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> String {
+        let panel = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<ResultsPanel>(cx))
+            .expect("the results panel");
+        panel.update(cx, |panel, cx| panel.text(cx))
+    }
+
+    /// Opens a.txt holding "ab", writes `files` beside it, and runs Find All on the Find in
+    /// Files tab with `filters` over that folder.
+    async fn find_in(
+        files: &[(&str, &[u8])],
+        query: &str,
+        filters: &str,
+        before: impl FnOnce(&Path),
+        cx: &mut TestAppContext,
+    ) -> (String, PathBuf, tempfile::TempDir) {
+        let (window, workspace, _editor, folder) = open(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        for (name, bytes) in files {
+            write(&root, name, bytes);
+        }
+        before(&root);
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        let dialog = state(cx);
+        let tab = cx.read(|cx| dialog.read(cx).dialog.tab);
+        assert_eq!(tab, npp_core::search::dialog::Tab::FindInFiles);
+        type_query(query, cx);
+        type_files_fields("", filters, &root.to_string_lossy(), cx);
+        in_find_window(FindInFiles, cx);
+        wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
+        (panel_text(&workspace, cx), root, folder)
+    }
+
+    /// Search > Find in Files opens the tab; Find All walks the folder in name order,
+    /// sub-folders where they are reached, skipping hidden folders, the excluded ones
+    /// (`!+\skip` at every level) and every name the filters do not match (SRCH-FIF-1). The
+    /// open a.txt is searched in its buffer.
+    #[gpui::test]
+    async fn filters_exclude(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 5] = [
+            ("b.log", b"x ab\n"),
+            ("sub/c.txt", b"x ab\n"),
+            (".hid/d.txt", b"x ab\n"),
+            ("sub/skip/e.txt", b"x ab\n"),
+            ("skip/f.txt", b"x ab\n"),
+        ];
+        let (text, root, _folder) = find_in(&files, "ab", "*.txt !+\\skip", |_| {}, cx).await;
+        assert_eq!(
+            text,
+            format!(
+                "Search \"ab\" (2 hits in 2 files of 2 searched) [Normal]\n  {} (1 hit)\n\
+                 \tLine 1: ab\n  {} (1 hit)\n\tLine 1: x ab\n",
+                root.join("a.txt").display(),
+                root.join("sub/c.txt").display()
+            )
+        );
+    }
+
+    /// A file that fails to load still counts as searched, as Notepad++ counts every file of the
+    /// list (`filesCount`, `Notepad_plus.cpp:2300`, `:2380`).
+    #[gpui::test]
+    async fn a_file_that_fails_to_load_counts_as_searched(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 1] = [("u.txt", b"ab\n")];
+        let (text, _, _folder) = find_in(
+            &files,
+            "ab",
+            "*.txt",
+            |root| {
+                std::fs::set_permissions(
+                    root.join("u.txt"),
+                    std::fs::Permissions::from_mode(0o000),
+                )
+                .expect("mode");
+            },
+            cx,
+        )
+        .await;
+        assert!(
+            text.starts_with("Search \"ab\" (1 hit in 1 file of 2 searched) [Normal]\n"),
+            "{text}"
+        );
+    }
+
+    /// A Windows-1252 file on disk is decoded as opening it would, so "café" finds its 0xE9.
+    #[gpui::test]
+    async fn cp1252_file_is_found(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 1] = [("w.txt", b"caf\xE9 au lait\r\n")];
+        let (text, _, _folder) = find_in(&files, "café", "w.txt", |_| {}, cx).await;
+        assert!(
+            text.ends_with(" (1 hit)\n\tLine 1: café au lait\n"),
+            "{text}"
+        );
+    }
+
+    /// Opens a.txt, writes `files` beside it, and runs a confirmed Replace in Files of "ab"
+    /// with "é" over `filters`; returns the status line.
+    async fn replace_in(
+        files: &[(&str, &[u8])],
+        filters: &str,
+        before: impl FnOnce(&Path),
+        cx: &mut TestAppContext,
+    ) -> (String, PathBuf, tempfile::TempDir) {
+        let (window, _workspace, _editor, folder) = open(b"x\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        for (name, bytes) in files {
+            write(&root, name, bytes);
+        }
+        before(&root);
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("ab", cx);
+        type_files_fields("é", filters, &root.to_string_lossy(), cx);
+        in_find_window(ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("OK");
+        let state = state(cx);
+        wait(cx, |cx| cx.read(|cx| state.read(cx).status.is_some()));
+        let status = cx.read(|cx| state.read(cx).status.clone().expect("status").text);
+        (status, root, folder)
+    }
+
+    /// Replace in Files writes with `safe_save`: the new bytes are swapped in (another inode),
+    /// the file keeps its mode, its encoding (é as 0xE9) and its breaks; the status counts.
+    #[gpui::test]
+    async fn replace_writes_through_safe_save(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 1] = [("r.txt", b"caf\xE9 ab\r\nab\n")];
+        let mut inode = 0;
+        let (status, root, _folder) = replace_in(
+            &files,
+            "r.txt",
+            |root| {
+                let path = root.join("r.txt");
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
+                    .expect("mode");
+                inode = std::fs::metadata(&path).expect("metadata").ino();
+            },
+            cx,
+        )
+        .await;
+        assert_eq!(status, "Replace in Files: 2 occurrences were replaced.");
+        let path = root.join("r.txt");
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            b"caf\xE9 \xE9\r\n\xE9\n"
+        );
+        let after = std::fs::metadata(&path).expect("metadata");
+        assert_ne!(after.ino(), inode, "swapped in, not written over");
+        assert_eq!(after.mode() & 0o777, 0o640, "the mode is kept");
+    }
+
+    /// A file Tessera cannot decode losslessly is never rewritten, though it matches; the
+    /// others are. Here a UTF-8 BOM before an invalid byte, which does not decode at all; the
+    /// lossy-decode guard itself is `npp_core`'s `lossy_file_is_not_rewritten`.
+    #[gpui::test]
+    async fn lossy_file_is_not_rewritten(cx: &mut TestAppContext) {
+        let lossy: &[u8] = b"\xEF\xBB\xBFab \xFF\n";
+        let files: [(&str, &[u8]); 2] = [("l.txt", lossy), ("m.txt", b"ab\n")];
+        let (status, root, _folder) = replace_in(&files, "l.txt m.txt", |_| {}, cx).await;
+        assert_eq!(std::fs::read(root.join("l.txt")).expect("read"), lossy);
+        assert_eq!(
+            std::fs::read(root.join("m.txt")).expect("read"),
+            "é\n".as_bytes()
+        );
+        assert_eq!(status, "Replace in Files: 1 occurrence was replaced.");
+    }
+
+    /// A link inside the folder to a file outside it is never written: the outside file stays
+    /// byte-identical and the status names the link as skipped. The real file beside it is
+    /// replaced.
+    #[gpui::test]
+    async fn replace_skips_a_link_to_an_outside_file(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        let target = outside
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("o.txt");
+        std::fs::write(&target, b"ab\n").expect("write");
+        let files: [(&str, &[u8]); 1] = [("m.txt", b"ab\n")];
+        let link_to = target.clone();
+        let (status, root, _folder) = replace_in(
+            &files,
+            "*.txt",
+            move |root| std::os::unix::fs::symlink(&link_to, root.join("l.txt")).expect("link"),
+            cx,
+        )
+        .await;
+        assert_eq!(std::fs::read(&target).expect("read"), b"ab\n");
+        assert_eq!(
+            std::fs::read(root.join("m.txt")).expect("read"),
+            "é\n".as_bytes()
+        );
+        assert_eq!(
+            status,
+            format!(
+                "Replace in Files: 1 occurrence was replaced. Skipped (link): {}",
+                root.join("l.txt").display()
+            )
+        );
+    }
+
+    /// A link to a folder is walked, as Notepad++ enters every directory entry, junctions and
+    /// folder links included (`Notepad_plus.cpp:1957-1972`): Find in Files finds the hit
+    /// behind it, and behind a link to a file. A link back to a folder already being walked is
+    /// not entered again.
+    #[gpui::test]
+    async fn find_finds_a_hit_inside_a_linked_folder(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        let outside_root = outside.path().canonicalize().expect("canonical");
+        std::fs::write(outside_root.join("c.txt"), b"x ab\n").expect("write");
+        let (text, root, _folder) = find_in(
+            &[],
+            "ab",
+            "*.txt",
+            |root| {
+                std::os::unix::fs::symlink(&outside_root, root.join("out")).expect("link");
+                std::os::unix::fs::symlink(root, root.join("same")).expect("link");
+                std::os::unix::fs::symlink(outside_root.join("c.txt"), root.join("l.txt"))
+                    .expect("link");
+            },
+            cx,
+        )
+        .await;
+        assert_eq!(
+            text,
+            format!(
+                "Search \"ab\" (3 hits in 3 files of 3 searched) [Normal]\n  {} (1 hit)\n\
+                 \tLine 1: ab\n  {} (1 hit)\n\tLine 1: x ab\n  {} (1 hit)\n\tLine 1: x ab\n",
+                root.join("a.txt").display(),
+                root.join("l.txt").display(),
+                root.join("out/c.txt").display()
+            )
+        );
+    }
+
+    /// Replace in Files walks the linked folder but never writes behind it: the file there
+    /// stays byte-identical and is named as skipped; the real file beside it is replaced.
+    #[gpui::test]
+    async fn replace_leaves_the_file_behind_a_linked_folder(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        let outside_root = outside.path().canonicalize().expect("canonical");
+        std::fs::write(outside_root.join("c.txt"), b"ab\n").expect("write");
+        let files: [(&str, &[u8]); 1] = [("m.txt", b"ab\n")];
+        let link_to = outside_root.clone();
+        let (status, root, _folder) = replace_in(
+            &files,
+            "c.txt m.txt",
+            move |root| std::os::unix::fs::symlink(&link_to, root.join("out")).expect("link"),
+            cx,
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(outside_root.join("c.txt")).expect("read"),
+            b"ab\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("m.txt")).expect("read"),
+            "é\n".as_bytes()
+        );
+        assert_eq!(
+            status,
+            format!(
+                "Replace in Files: 1 occurrence was replaced. Skipped (link): {}",
+                root.join("out/c.txt").display()
+            )
+        );
+    }
+
+    /// An open document is edited as Notepad++ edits one (`Notepad_plus.cpp:2108-2140`): in its
+    /// buffer, then saved by its own save path, whatever path the walk reached it by, here a
+    /// folder link. The status names it as an open document.
+    #[gpui::test]
+    async fn replace_edits_an_open_document_reached_through_a_link(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        let outside_root = outside.path().canonicalize().expect("canonical");
+        let target = outside_root.join("c.txt");
+        std::fs::write(&target, b"ab\n").expect("write");
+        let (window, workspace, _editor, folder) = open(b"x\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&outside_root, root.join("out")).expect("link");
+        let opened = target.clone();
+        let task = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(opened, Default::default(), window, cx)
+                })
+            })
+            .expect("window");
+        wait(cx, |_| task.is_ready());
+        task.await.expect("opened");
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("ab", cx);
+        type_files_fields("é", "c.txt", &root.to_string_lossy(), cx);
+        in_find_window(ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("OK");
+        let state = state(cx);
+        wait(cx, |cx| cx.read(|cx| state.read(cx).status.is_some()));
+        let status = cx.read(|cx| state.read(cx).status.clone().expect("status").text);
+        assert_eq!(
+            status,
+            format!(
+                "Replace in Files: 1 occurrence was replaced. Open document: {}",
+                root.join("out/c.txt").display()
+            )
+        );
+        wait(cx, |_| {
+            std::fs::read(&target).expect("read") == "é\n".as_bytes()
+        });
+    }
+
+    /// Another program swaps a folder in the scope for a link to an outside folder after the
+    /// walk listed the file, and again after it was read: the file behind the link stays
+    /// byte-identical, nothing is counted, and the file is named as skipped.
+    #[test]
+    fn a_folder_swapped_for_a_link_is_not_written_through() {
+        for moment in [super::Moment::Listed, super::Moment::Read] {
+            let scope_root = tempfile::tempdir().expect("folder");
+            let root = scope_root.path().canonicalize().expect("canonical");
+            let outside = tempfile::tempdir().expect("folder");
+            let outside_root = outside.path().canonicalize().expect("canonical");
+            write(&root, "sub/doc.txt", b"ab\n");
+            write(&outside_root, "sub/doc.txt", b"ab\n");
+            let path = root.join("sub/doc.txt");
+            let done = replace_folder(&root, &mut |_, at| {
+                if at == moment {
+                    std::fs::rename(root.join("sub"), root.join("sub.aside")).expect("mv");
+                    std::os::unix::fs::symlink(outside_root.join("sub"), root.join("sub"))
+                        .expect("link");
+                }
+            });
+            assert_eq!(
+                std::fs::read(outside_root.join("sub/doc.txt")).expect("read"),
+                b"ab\n",
+                "{moment:?}"
+            );
+            assert_eq!(
+                std::fs::read(root.join("sub.aside/doc.txt")).expect("read"),
+                b"ab\n",
+                "{moment:?}"
+            );
+            assert!(
+                matches!(&done, super::ReplacedIn::Done { count: 0, skipped, .. } if *skipped == [path.clone()]),
+                "{moment:?}"
+            );
+        }
+    }
+
+    /// Replace in Files of "ab" with "zz" over the .txt files under `root`, on disk, with `at`
+    /// playing another program.
+    fn replace_folder(root: &Path, at: &mut dyn FnMut(&Path, super::Moment)) -> super::ReplacedIn {
+        let options = npp_core::search::Options::default();
+        let scope = super::Scope {
+            folder: root.to_path_buf(),
+            filters: npp_core::search::filters::Filters::parse("*.txt"),
+            walk: npp_core::search::filters::Walk {
+                sub_folders: true,
+                hidden_folders: false,
+            },
+        };
+        let listed = super::walk(&scope, at).expect("the folder opens");
+        super::replace_on_disk(
+            listed,
+            &super::Edit {
+                query: "ab",
+                replacement: "zz",
+                options: &options,
+            },
+            0,
+            |path, moment| at(path, moment),
+        )
+    }
+
+    /// The chosen folder is swapped for a link to an outside folder once the walk has started:
+    /// the walk and the writes stay in the folder opened at the start, and the file behind the
+    /// link stays byte-identical.
+    #[test]
+    fn a_root_swapped_for_a_link_after_the_walk_starts_is_not_written_through() {
+        let parent = tempfile::tempdir().expect("folder");
+        let base = parent.path().canonicalize().expect("canonical");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        write(&root, "sub/doc.txt", b"ab\n");
+        write(&outside, "sub/doc.txt", b"ab\n");
+        let mut swapped = false;
+        let done = replace_folder(&root, &mut |path, moment| {
+            if moment == super::Moment::Listing && path.ends_with("sub") && !swapped {
+                swapped = true;
+                std::fs::rename(&root, base.join("root.aside")).expect("mv");
+                std::os::unix::fs::symlink(&outside, &root).expect("link");
+            }
+        });
+        assert!(swapped);
+        assert_eq!(
+            std::fs::read(outside.join("sub/doc.txt")).expect("read"),
+            b"ab\n"
+        );
+        assert_eq!(
+            std::fs::read(base.join("root.aside/sub/doc.txt")).expect("read"),
+            b"zz\n",
+            "the folder opened at the start is the one written"
+        );
+        assert!(
+            matches!(done, super::ReplacedIn::Done { count: 1, ref skipped, .. } if skipped.is_empty())
+        );
+    }
+
+    /// A folder inside the scope is moved out of it after its file was read, and a link put at
+    /// its old name: the folder and the file are the very ones read, yet the write is refused,
+    /// the moved file stays byte-identical, and it is named as skipped.
+    #[test]
+    fn a_folder_relocated_after_its_read_is_not_written() {
+        let parent = tempfile::tempdir().expect("folder");
+        let base = parent.path().canonicalize().expect("canonical");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        write(&root, "sub/doc.txt", b"ab\n");
+        std::fs::create_dir(&outside).expect("mkdir");
+        let done = replace_folder(&root, &mut |_, moment| {
+            if moment == super::Moment::Read {
+                std::fs::rename(root.join("sub"), outside.join("sub")).expect("mv");
+                std::os::unix::fs::symlink(outside.join("sub"), root.join("sub")).expect("link");
+            }
+        });
+        assert_eq!(
+            std::fs::read(outside.join("sub/doc.txt")).expect("read"),
+            b"ab\n"
+        );
+        assert!(
+            matches!(&done, super::ReplacedIn::Done { count: 0, skipped, .. } if *skipped == [root.join("sub/doc.txt")])
+        );
+    }
+}

@@ -65,7 +65,8 @@ check() {
 	rm -f "$log"
 }
 
-# The menu table is generated from Notepad++'s own resource file, read from the reference clone.
+# The menu table and the search tables are generated from Notepad++'s own sources, read from the
+# reference clone.
 menu_table() {
 	local npp="$repo/.scratch/upstream/npp"
 	if [[ "$(git -C "$npp" describe --tags 2>/dev/null)" != "v8.9.9" ]]; then
@@ -76,7 +77,8 @@ menu_table() {
 		python3 -I tools/gen_char_category.py --check &&
 		print "character categories match Scintilla's CharacterCategoryMap.cxx v8.9.9" &&
 		python3 -I tools/gen_udl_expected.py --check &&
-		print "expected Markdown UDL model matches the shipped fixture"
+		print "expected Markdown UDL model matches the shipped fixture" &&
+		python3 -I tools/gen_search_tables.py --check && print "search tables match Scintilla v8.9.9"
 }
 
 if (( print_plan )); then

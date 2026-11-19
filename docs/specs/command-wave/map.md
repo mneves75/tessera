@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 56, SMALL 107, MILESTONE 265 (M1 56, M2 10, M3 44, M4 90, M5 47, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
 
 
 ## ZED
@@ -40,8 +40,6 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit | Undo the Latest Added Multi-Select | `IDM_EDIT_MULTISELECTUNDO` | ZED | `editor::UndoSelection` | NppCommands.cpp:2367 | Zed restores the previous selection set, whatever changed it; Notepad++ drops the newest selection |
 | Edit | Skip Current & Go to Next Multi-select | `IDM_EDIT_MULTISELECTSSKIP` | ZED | `editor::SelectNext { replace_newest: true }` | NppCommands.cpp:2375 | — |
 | Edit › Read-Only in Tessera | Read-Only on Current Document | `IDM_EDIT_TOGGLEREADONLY` | ZED | `workspace::ToggleReadOnlyFile` (handled by Editor::toggle_read_only) | NppCommands.cpp:2282 | a file the OS marks read-only stays read-only (`Capability::ReadOnly`) |
-| Search | Find (Volatile) Next | `IDM_SEARCH_VOLATILE_FINDNEXT` | ZED | `editor::FindNextMatch` | NppCommands.cpp:1693 | from a caret Zed takes the word, Notepad++ does nothing; case per `search.case_sensitive`, Notepad++ always ignores case |
-| Search | Find (Volatile) Previous | `IDM_SEARCH_VOLATILE_FINDPREV` | ZED | `editor::FindPreviousMatch` | NppCommands.cpp:1694 | same |
 | Search | Go to Matching Brace | `IDM_SEARCH_GOTOMATCHINGBRACE` | ZED | `editor::MoveToEnclosingBracket` | NppCommands.cpp:1943 | needs a grammar's bracket query (nothing in Plain Text); works from anywhere inside a pair, Notepad++ only next to a brace |
 | Search | Select All In-between {} [] or () | `IDM_SEARCH_SELECTMATCHINGBRACES` | ZED | `editor::SelectAroundDelimiters` | NppCommands.cpp:1944 | same grammar dependency |
 | Search › Bookmark | Toggle Bookmark | `IDM_SEARCH_TOGGLE_BOOKMARK` | ZED | `editor::ToggleBookmark` | NppCommands.cpp:1965 | Zed's BookmarkStore keys bookmarks by path and persists them in its own DB, not session.xml |
@@ -141,8 +139,8 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | Edit | Column Mode... | `IDM_EDIT_COLUMNMODETIP` | SMALL | info prompt with Notepad++'s column-mode text (⌥-drag on macOS) | NppCommands.cpp:1917 | — |
 | Edit › Read-Only in Tessera | Read-Only for All Documents | `IDM_EDIT_SETREADONLYFORALLDOCS` | SMALL | set every open buffer's capability to `Read` | NppCommands.cpp:2289 | — |
 | Edit › Read-Only in Tessera | Clear Read-Only for All Documents | `IDM_EDIT_CLEARREADONLYFORALLDOCS` | SMALL | set every `Read` buffer back to `ReadWrite` | NppCommands.cpp:2295 | — |
-| Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | SMALL | dispatch `buffer_search::UseSelectionForFind`, then `search::SelectNextMatch` | NppCommands.cpp:1636 | — |
-| Search | Select and Find Previous | `IDM_SEARCH_SETANDFINDPREV` | SMALL | same, then `search::SelectPreviousMatch` | NppCommands.cpp:1637 | — |
+| Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | MILESTONE M3 | `find_window::set_and_find`: the selection (a caret's word) becomes Find what, searched as Normal with the dialog's other options (was planned as Zed's search bar) | NppCommands.cpp:1636 | — |
+| Search | Select and Find Previous | `IDM_SEARCH_SETANDFINDPREV` | MILESTONE M3 | same, up | NppCommands.cpp:1637 | — |
 | Search › Bookmark | Clear All Bookmarks | `IDM_SEARCH_CLEAR_BOOKMARKS` | SMALL | toggle off each of `BookmarkStore::bookmarks_for_buffer(active)`; `workspace::ClearBookmarks` clears every file | NppCommands.cpp:1977 | — |
 | Search › Bookmark | Cut Bookmarked Lines | `IDM_SEARCH_CUTMARKEDLINES` | SMALL | rows from `bookmarks_for_buffer`; copy their lines to clipboard and delete them, one transaction | NppCommands.cpp:2388 | — |
 | Search › Bookmark | Copy Bookmarked Lines | `IDM_SEARCH_COPYMARKEDLINES` | SMALL | same rows, copy only | NppCommands.cpp:2392 | — |
@@ -259,6 +257,8 @@ Counts: ZED 58, SMALL 107, MILESTONE 263 (M1 56, M2 10, M3 42, M4 90, M5 47, M6 
 | View | Synchronize Vertical Scrolling | `IDM_VIEW_SYNSCROLLV` | MILESTONE M2 | main/sub view synchronized scrolling | NppCommands.cpp:2792 | — |
 | View | Synchronize Horizontal Scrolling | `IDM_VIEW_SYNSCROLLH` | MILESTONE M2 | main/sub view synchronized scrolling | NppCommands.cpp:2810 | — |
 | View | Monitoring (tail -f) | `IDM_VIEW_MONITORING` | MILESTONE M2 | VIEW-EXT-1 external changes: reload on change, read-only, scroll to end | NppCommands.cpp:2908 | — |
+| Search | Find (Volatile) Next | `IDM_SEARCH_VOLATILE_FINDNEXT` | MILESTONE M3 | `find::volatile` on the Notepad++ view (was `editor::FindNextMatch`, which searches the LF text with Zed's case setting) | NppCommands.cpp:1693 | — |
+| Search | Find (Volatile) Previous | `IDM_SEARCH_VOLATILE_FINDPREV` | MILESTONE M3 | same, up | NppCommands.cpp:1694 | — |
 | Search | Find in Files... | `IDM_SEARCH_FINDINFILES` | MILESTONE M3 | Find in Files | NppCommands.cpp:1578 | — |
 | Search | Incremental Search | `IDM_SEARCH_FINDINCREMENT` | MILESTONE M3 | incremental search bar | NppCommands.cpp:1584 | — |
 | Search | Search Results Window | `IDM_FOCUS_ON_FOUND_RESULTS` | MILESTONE M3 | search results panel | NppCommands.cpp:1683 | — |

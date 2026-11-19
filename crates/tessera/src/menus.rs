@@ -45,6 +45,15 @@ pub struct NppCommand {
     pub id: CommandId,
 }
 
+/// A Notepad++ command that needs search results (Next and Previous Search Result): its own
+/// action type, which the workspace handles only while the results panel holds a search
+/// (`crate::results::register`), so its menu item is disabled before the first search.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = tessera, no_json, no_register)]
+pub struct NppOnResults {
+    pub id: CommandId,
+}
+
 /// A Notepad++ command Tessera does not perform yet. Nothing handles it, and that is what shows its
 /// item disabled: GPUI's `validateMenuItem:` enables an item while its action type has a handler,
 /// whatever the item's `disabled` flag says.
@@ -88,10 +97,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             Box::new(editor_actions::SelectAll),
             Some(OsAction::SelectAll),
         )),
-        "IDM_SEARCH_FIND" => plain(Box::new(zed_actions::buffer_search::Deploy::find())),
-        "IDM_SEARCH_REPLACE" => plain(Box::new(zed_actions::buffer_search::Deploy::replace())),
-        "IDM_SEARCH_FINDNEXT" => plain(Box::new(search::SelectNextMatch)),
-        "IDM_SEARCH_FINDPREV" => plain(Box::new(search::SelectPreviousMatch)),
         "IDM_SEARCH_GOTOLINE" => plain(Box::new(editor_actions::ToggleGoToLine)),
         "IDM_VIEW_WRAP" => plain(Box::new(editor_actions::ToggleSoftWrap)),
         "IDM_VIEW_ZOOMIN" => plain(Box::new(zed_actions::IncreaseBufferFontSize {
@@ -153,8 +158,6 @@ fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
             replace_newest: true,
         })),
         "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
-        "IDM_SEARCH_VOLATILE_FINDNEXT" => plain(Box::new(editor_actions::FindNextMatch)),
-        "IDM_SEARCH_VOLATILE_FINDPREV" => plain(Box::new(editor_actions::FindPreviousMatch)),
         "IDM_SEARCH_GOTOMATCHINGBRACE" => plain(Box::new(editor_actions::MoveToEnclosingBracket)),
         "IDM_SEARCH_SELECTMATCHINGBRACES" => {
             plain(Box::new(editor_actions::SelectAroundDelimiters))
@@ -272,6 +275,9 @@ fn menu_items(entries: &'static [MenuEntry], checked: Option<u32>) -> Vec<MenuIt
                 // The same test the coverage table counts with, so the two cannot disagree.
                 None if coverage(*id) == Coverage::Missing => {
                     item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
+                }
+                None if crate::results::needs_results(id.name) => {
+                    item(label(name), Box::new(NppOnResults { id: *id }), None)
                 }
                 None => MenuItem::Action {
                     name: label(name).into(),
@@ -559,7 +565,7 @@ mod tests {
     use gpui::Focusable as _;
 
     /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
-    /// missing, and `NppCommand` exactly for Tessera's own.
+    /// missing, and `NppCommand` or `NppOnResults` exactly for Tessera's own.
     #[test]
     fn missing_commands_carry_an_action_nothing_handles() {
         fn walk(items: &[MenuItem], names: &mut Vec<&'static str>) {
@@ -583,7 +589,15 @@ mod tests {
         };
         let named = |name| names.iter().filter(|n| **n == name).count();
         assert_eq!(named("tessera::NppMissing"), count(Coverage::Missing));
-        assert_eq!(named("tessera::NppCommand"), count(Coverage::Tessera));
+        assert_eq!(
+            named("tessera::NppCommand") + named("tessera::NppOnResults"),
+            count(Coverage::Tessera)
+        );
+        assert_eq!(
+            named("tessera::NppOnResults"),
+            2,
+            "Next and Previous Search Result"
+        );
     }
 
     #[test]
@@ -752,17 +766,10 @@ mod tests {
     async fn every_zed_mapped_command_is_handled_in_a_workspace_window(
         cx: &mut gpui::TestAppContext,
     ) {
-        // Handled outside the workspace by `main` (`cx.on_action`, the search bar, Go to Line),
-        // and checked by the tests of those paths.
-        const OUTSIDE_THE_WORKSPACE: &[&str] = &[
-            "IDM_FILE_EXIT",
-            "IDM_ABOUT",
-            "IDM_SEARCH_FIND",
-            "IDM_SEARCH_REPLACE",
-            "IDM_SEARCH_FINDNEXT",
-            "IDM_SEARCH_FINDPREV",
-            "IDM_SEARCH_GOTOLINE",
-        ];
+        // Handled outside the workspace by `main` (`cx.on_action`, Go to Line), and checked by
+        // the tests of those paths.
+        const OUTSIDE_THE_WORKSPACE: &[&str] =
+            &["IDM_FILE_EXIT", "IDM_ABOUT", "IDM_SEARCH_GOTOLINE"];
         let (window, _, editor) = window_with_an_editor(cx).await;
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         editor.update_in(cx, |editor, window, cx| {

@@ -32,7 +32,7 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The Zed crates Tessera vendors, each with a row in docs/spec/portability-ledger.csv.
-CRATES = ("language", "project")
+CRATES = ("language", "paths", "project")
 ZED_URL = "https://github.com/zed-industries/zed"
 DROPPED_SECTIONS = {"lints", "dev-dependencies"}
 FILE_MODES = {"100644": 0o644, "100755": 0o755}

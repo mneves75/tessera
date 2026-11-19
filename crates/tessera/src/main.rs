@@ -2,18 +2,27 @@
 
 mod ai_panel;
 mod autocomplete;
+mod chars_in_range;
 mod commands;
 mod configurator;
 mod documents;
+mod find;
+mod find_in_files;
+mod find_window;
 mod fs;
 mod highlight;
+mod incremental;
 mod lifecycle;
+mod marks;
 mod menus;
 mod quit_event;
+mod results;
 #[cfg(test)]
 mod scale;
 #[cfg(test)]
 mod seams;
+#[cfg(test)]
+mod search_seams;
 mod themes;
 mod udls;
 
@@ -23,16 +32,14 @@ use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
-use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, KeyBinding, PromptLevel, Window, WindowHandle,
-};
+use gpui::{AppContext as _, BorrowAppContext as _, KeyBinding, PromptLevel, WindowHandle};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
 use settings::{KeymapFile, KeymapFileLoadResult, SettingsStore};
 use workspace::{
-    AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Pane, Workspace, WorkspaceStore,
+    AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Workspace, WorkspaceStore,
 };
 
 /// Tessera's defaults on top of Zed's. Nothing reaches the network unless the user asks (spec R7;
@@ -170,10 +177,9 @@ fn main() -> anyhow::Result<()> {
         AppState::set_global(app_state.clone(), cx);
 
         editor::init(cx);
+        marks::init(cx);
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
-        search::init(cx);
-        add_search_bars(cx);
         go_to_line::init(cx);
 
         // Closing the last window quits, as Notepad++ does (VIEW-WIN-1; owner decision in
@@ -221,6 +227,8 @@ fn main() -> anyhow::Result<()> {
             });
             ai_panel::register(workspace, window, cx);
             themes::show_notices(window, cx);
+            results::register(workspace, window, cx);
+            incremental::register(workspace, window, cx);
         })
         .detach();
 
@@ -266,32 +274,6 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every pane, the first and each one a split adds, gets Zed's in-document search bar, which
-/// Search > Find and Replace open (spec R2, R5). Zed adds it in its `zed` crate, which Tessera
-/// does not link.
-fn add_search_bars(cx: &mut gpui::App) {
-    fn add(workspace: &Workspace, pane: &Entity<Pane>, window: &mut Window, cx: &mut gpui::App) {
-        let languages = workspace.project().read(cx).languages().clone();
-        pane.update(cx, |pane, cx| {
-            pane.toolbar().update(cx, |toolbar, cx| {
-                let bar = cx.new(|cx| search::BufferSearchBar::new(Some(languages), window, cx));
-                toolbar.add_item(bar, window, cx);
-            });
-        });
-    }
-    cx.observe_new(|workspace: &mut Workspace, window, cx| {
-        let Some(window) = window else { return };
-        add(workspace, &workspace.active_pane().clone(), window, cx);
-        cx.subscribe_in(&cx.entity(), window, |workspace, _, event, window, cx| {
-            if let workspace::Event::PaneAdded(pane) = event {
-                add(workspace, pane, window, cx);
-            }
-        })
-        .detach();
-    })
-    .detach();
-}
-
 /// Zed's macOS keymap, with Tessera's own app commands bound after it so they take precedence.
 fn load_keymap(cx: &mut gpui::App) {
     let keymap = util::asset_str::<settings::SettingsAssets>(settings::DEFAULT_KEYMAP_PATH);
@@ -312,6 +294,65 @@ fn load_keymap(cx: &mut gpui::App) {
         KeyBinding::new("cmd-h", menus::Hide, None),
         KeyBinding::new("alt-cmd-h", menus::HideOthers, None),
     ]);
+    cx.bind_keys(find_bindings());
+}
+
+/// Find's keys (SRCH-MAC-1): ⌘F opens Tessera's Find window, ⌘G and F3 find next, ⇧⌘G and ⇧F3
+/// previous, in place of Zed's search bar (`Editor && mode == full` is where Zed binds them,
+/// so these, bound later at the same depth, win). In the Find window, Return is the default
+/// button, Shift+Return reverses it, Escape closes the window, and Down and Up step through
+/// Find what's history.
+fn find_bindings() -> Vec<KeyBinding> {
+    let command = |name: &str| {
+        let id = npp_core::menu::commands()
+            .iter()
+            .find(|(_, _, id)| id.name == name)
+            .unwrap_or_else(|| panic!("{name} is a command"))
+            .2;
+        menus::NppCommand { id }
+    };
+    let editor = Some("Editor && mode == full");
+    let mut bindings = vec![
+        KeyBinding::new("cmd-f", command("IDM_SEARCH_FIND"), editor),
+        // Replace… is Ctrl+H in Notepad++; ⌘H hides the app, so ⌥⌘F (chapter 04).
+        KeyBinding::new("alt-cmd-f", command("IDM_SEARCH_REPLACE"), editor),
+        KeyBinding::new("cmd-g", command("IDM_SEARCH_FINDNEXT"), editor),
+        KeyBinding::new("f3", command("IDM_SEARCH_FINDNEXT"), editor),
+        KeyBinding::new("cmd-shift-g", command("IDM_SEARCH_FINDPREV"), editor),
+        KeyBinding::new("shift-f3", command("IDM_SEARCH_FINDPREV"), editor),
+    ];
+    for context in ["CharsInRange", "CharsInRange > Editor"] {
+        let context = Some(context);
+        bindings.extend([
+            KeyBinding::new("enter", chars_in_range::Find, context),
+            KeyBinding::new("escape", chars_in_range::Close, context),
+        ]);
+    }
+    for context in ["IncrementalBar", "IncrementalBar > Editor"] {
+        let context = Some(context);
+        bindings.extend([
+            KeyBinding::new("enter", incremental::Next, context),
+            KeyBinding::new("shift-enter", incremental::Previous, context),
+            KeyBinding::new("f3", incremental::Next, context),
+            KeyBinding::new("shift-f3", incremental::Previous, context),
+            KeyBinding::new("escape", incremental::Close, context),
+        ]);
+    }
+    for context in ["FindWindow", "FindWindow > Editor"] {
+        let context = Some(context);
+        bindings.extend([
+            KeyBinding::new("enter", find_window::FindNext, context),
+            KeyBinding::new("shift-enter", find_window::FindNextReversed, context),
+            KeyBinding::new("cmd-g", find_window::FindDown, context),
+            KeyBinding::new("f3", find_window::FindDown, context),
+            KeyBinding::new("cmd-shift-g", find_window::FindUp, context),
+            KeyBinding::new("shift-f3", find_window::FindUp, context),
+            KeyBinding::new("escape", find_window::Close, context),
+            KeyBinding::new("down", find_window::HistoryOlder, context),
+            KeyBinding::new("up", find_window::HistoryNewer, context),
+        ]);
+    }
+    bindings
 }
 
 /// A Finder "Open With" that starts the app delivers its files before the first window exists:
@@ -492,61 +533,6 @@ mod tests {
         assert_eq!(rx.try_recv().ok(), Some(vec![PathBuf::from("/f/d.txt")]));
     }
 
-    /// Search > Find opens Zed's in-document search bar, and a split pane has one too (spec R2).
-    #[gpui::test]
-    async fn find_opens_a_search_bar_in_every_pane(cx: &mut gpui::TestAppContext) {
-        isolate_zed_folders();
-        use gpui::VisualTestContext;
-        use search::BufferSearchBar;
-        use workspace::{MultiWorkspace, NewFile, SplitDirection};
-
-        cx.update(|cx| {
-            let store = settings::SettingsStore::test(cx);
-            cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            search::init(cx);
-            super::add_search_bars(cx);
-        });
-        let fs = ::fs::FakeFs::new(cx.executor());
-        let project = project::Project::test(fs, [], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |multi, _| multi.workspace().clone())
-            .expect("window");
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            editor::Editor::new_file(workspace, &NewFile, window, cx)
-        });
-        cx.run_until_parked();
-        cx.dispatch_action(zed_actions::buffer_search::Deploy::find());
-        cx.run_until_parked();
-        workspace.update_in(cx, |workspace, window, cx| {
-            let bar = workspace
-                .active_pane()
-                .read(cx)
-                .toolbar()
-                .read(cx)
-                .item_of_type::<BufferSearchBar>()
-                .expect("the first pane has a search bar");
-            assert!(!bar.read(cx).is_dismissed(), "Find opened the search bar");
-            workspace.split_pane(
-                workspace.active_pane().clone(),
-                SplitDirection::Right,
-                window,
-                cx,
-            );
-        });
-        workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(workspace.panes().len(), 2);
-            for pane in workspace.panes() {
-                let toolbar = pane.read(cx).toolbar().read(cx);
-                assert!(toolbar.item_of_type::<BufferSearchBar>().is_some());
-            }
-        });
-    }
-
     /// A launch opens a file as a tab without Zed's trust prompt, and a folder's own settings
     /// wait for trust instead of overriding Tessera's (spec R1, R4, R7).
     #[gpui::test]
@@ -699,6 +685,7 @@ mod tests {
                 session: test.session.clone(),
             });
             editor::init(cx);
+            crate::marks::init(cx);
             workspace::init(app_state.clone(), cx);
             super::trust_no_folder(cx);
             cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -706,6 +693,8 @@ mod tests {
                 if let Some(window) = window {
                     crate::highlight::add_status_item(workspace, window, cx);
                     crate::documents::add_status_item(workspace, window, cx);
+                    crate::results::register(workspace, window, cx);
+                    crate::incremental::register(workspace, window, cx);
                 }
             })
             .detach();

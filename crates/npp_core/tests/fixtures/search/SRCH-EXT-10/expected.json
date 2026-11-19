@@ -1,0 +1,18 @@
+{
+  "id": "SRCH-EXT-10",
+  "rule": "SRCH-EXT-1",
+  "provenance": "source-derived",
+  "citation": "PowerEditor/src/ScintillaComponent/FindReplaceDlg.cpp:140-142, :214-216",
+  "why": "a trailing backslash with nothing left is literal",
+  "checks": [
+    {
+      "kind": "extended",
+      "query": "ab\\",
+      "units": [
+        97,
+        98,
+        92
+      ]
+    }
+  ]
+}

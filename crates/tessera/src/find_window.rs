@@ -1,0 +1,2499 @@
+//! Tessera's Find window (SRCH-MAC-1): one floating window per app, acting on the active
+//! document of the workspace window that last opened it. Its state, the dialog's options, the
+//! Find what text and history and the status line, lives in [`FindDialog`] for the session, so
+//! closing the window keeps it and Find Next keeps working (`NppCommands.cpp:1601-1634`).
+//! It shows the Find, Replace and Mark tabs (M3 tickets 4-6).
+
+use std::any::TypeId;
+use std::collections::HashMap;
+
+use editor::{Editor, EditorEvent, actions::SelectNext};
+use gpui::{
+    Action, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable,
+    Global, IntoElement, MenuItem, ParentElement as _, Render, Styled as _, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div,
+    px, size,
+};
+use npp_core::search::dialog::{Check, Control, Dialog, History, Tab};
+use npp_core::search::marks::{self, MarkOptions};
+use npp_core::search::status::{self, Kind, Line};
+use npp_core::search::{Direction, Mode};
+use ui::{
+    Button, Checkbox, Color, Label, LabelSize, ToggleState, Tooltip, h_flex, prelude::*, v_flex,
+};
+use util::ResultExt as _;
+use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
+
+use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
+use crate::find_in_files::{ReplacedIn, Scope};
+use crate::menus::{NppCommand, NppMissing};
+use crate::results::{FindAll, InWhat, ResultsPanel};
+
+actions!(
+    find_window,
+    [
+        /// The default button: the dialog's direction, reversed with Shift (`IDOK`, `:2127-2137`).
+        FindNext,
+        /// Shift+Return: the default button with the direction reversed.
+        FindNextReversed,
+        /// Find Next inside the dialog: down (`IDC_FINDNEXT`, `:2123-2126`).
+        FindDown,
+        /// Find Previous inside the dialog: up (`IDC_FINDPREV`, `:2119-2122`).
+        FindUp,
+        /// Count (`IDCCOUNTALL`, `:2605-2645`).
+        Count,
+        /// Close (`IDCANCEL`, `:2086-2090`): hides the dialog, clearing its status line.
+        Close,
+        /// Down in Find what: the next, older history entry (SRCH-MAC-1).
+        HistoryOlder,
+        /// Up in Find what: the previous, newer history entry (SRCH-MAC-1).
+        HistoryNewer,
+        /// Replace (`IDREPLACE`, `:2326-2345`), on the Replace tab.
+        Replace,
+        /// Replace All (`IDREPLACEALL`, `:2542-2604`), on the Replace tab.
+        ReplaceAll,
+        /// Mark All (`IDCMARKALL`, `:2659-2712`), on the Mark tab.
+        MarkAll,
+        /// Clear all marks (`IDC_CLEAR_ALL`, `:2713-2722`), on the Mark tab.
+        ClearMarks,
+        /// Copy Marked Text (`IDC_COPY_MARKED_TEXT`, `:2724-2728`), on the Mark tab.
+        CopyMarked,
+        /// Find All in Current Document (`IDC_FINDALL_CURRENTFILE`, `:2372-2384`).
+        FindAllCurrent,
+        /// Find All in All Opened Documents (`IDC_FINDALL_OPENEDFILES`, `:2355-2370`), on the
+        /// Find tab.
+        FindAllOpened,
+        /// Find All on the Find in Files tab (`IDD_FINDINFILES_FIND_BUTTON`, `:2386-2435`).
+        FindInFiles,
+        /// Replace in Files (`IDD_FINDINFILES_REPLACEINFILES`, `:2437-2476`).
+        ReplaceInFiles,
+        /// Replace All in All Opened Documents (`IDC_REPLACE_OPENEDFILES`, `:2517-2540`), on the
+        /// Replace tab.
+        ReplaceInOpened,
+    ]
+);
+
+/// `FINDREPLACE_MAXLENGTH` (`NppConstants.h:295`): Find what holds at most this many UTF-16 units.
+const MAX_LENGTH: usize = 16383;
+
+/// `fillFindWhatThreshold` and `inSelectionAutocheckThreshold` (SRCH-CFG-1 defaults; M7 reads
+/// them from `config.xml`).
+const FILL_THRESHOLD: usize = 1024;
+const IN_SELECTION_THRESHOLD: usize = 1024;
+/// `replaceStopsWithoutFindingNext`, off by default (SRCH-CFG-1); M7 reads it from `config.xml`.
+const REPLACE_STOPS: bool = false;
+
+/// The dialog's state for the session.
+pub(crate) struct FindDialog {
+    pub(crate) dialog: Dialog,
+    /// Find what, as the field shows it.
+    pub(crate) text: String,
+    /// Find what's history, newest first (SRCH-HIST-1).
+    pub(crate) history: Vec<String>,
+    /// Replace with, as the field shows it: kept when the window closes, which only hides
+    /// Notepad++'s dialog (`:2087-2090`).
+    pub(crate) replacement: String,
+    /// Replace with's history, newest first (SRCH-HIST-1).
+    pub(crate) replace_history: Vec<String>,
+    /// The Find in Files tab's Filters and Directory, as the fields show them.
+    pub(crate) filters: String,
+    pub(crate) directory: String,
+    /// "In all sub-folders" (`isFifRecuisive`, on by default) and "In hidden folders" (off).
+    pub(crate) walk: npp_core::search::filters::Walk,
+    /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
+    pub(crate) status: Option<Line>,
+    /// The workspace window the dialog acts on.
+    owner: Option<AnyWindowHandle>,
+    pub(crate) window: Option<WindowHandle<FindWindow>>,
+}
+
+struct Global_(Entity<FindDialog>);
+
+impl Global for Global_ {}
+
+/// The dialog's state, once it was opened this session (`isCreated`).
+pub(crate) fn dialog(cx: &App) -> Option<Entity<FindDialog>> {
+    cx.try_global::<Global_>().map(|global| global.0.clone())
+}
+
+fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
+    if let Some(dialog) = dialog(cx) {
+        return dialog;
+    }
+    let state = cx.new(|_| FindDialog {
+        dialog: Dialog::new(History::default(), false),
+        text: String::new(),
+        history: Vec::new(),
+        replacement: String::new(),
+        replace_history: Vec::new(),
+        filters: String::new(),
+        directory: String::new(),
+        walk: npp_core::search::filters::Walk {
+            sub_folders: true,
+            hidden_folders: false,
+        },
+        status: None,
+        owner: None,
+        window: None,
+    });
+    cx.set_global(Global_(state.clone()));
+    state
+}
+
+impl FindDialog {
+    fn is_open(&self, cx: &App) -> bool {
+        self.window
+            .is_some_and(|window| cx.windows().contains(&window.into()))
+    }
+}
+
+/// Find… and Replace… (`IDM_SEARCH_FIND`, `IDM_SEARCH_REPLACE`, `NppCommands.cpp:1556-1575`):
+/// opens the dialog on `tab` (`doDialog`) for `owner`, the workspace window, and fills Find what
+/// from `editor`'s selection (`setSearchTextWithSettings`, `:5718-5733`, SRCH-FILL-1).
+pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window, cx: &mut App) {
+    let fill = editor.and_then(|editor| {
+        find::selected_text(&editor, FILL_THRESHOLD, owner, cx).filter(|text| !text.is_empty())
+    });
+    let state = dialog_or_create(cx);
+    let handle = owner.window_handle();
+    state.update(cx, |state, _| {
+        state.dialog.tab = tab;
+        state.owner = Some(handle);
+        if let Some(text) = &fill {
+            state.text = text.clone();
+        }
+    });
+    cx.defer(move |cx| show(&state, cx));
+}
+
+/// Shows the window, opening it when it is not, with Find what's text selected and focused.
+fn show(state: &Entity<FindDialog>, cx: &mut App) {
+    if !state.read(cx).is_open(cx) {
+        let options = WindowOptions {
+            kind: WindowKind::Floating,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Find".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(560.), px(260.)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        let state = state.clone();
+        let window = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| FindWindow::new(state.clone(), window, cx))
+            })
+            .log_err();
+        state.update(cx, |state, _| {
+            state.window = window;
+            state.status = None;
+        });
+    }
+    let Some(window) = state.read(cx).window else {
+        return;
+    };
+    window
+        .update(cx, |find, window, cx| {
+            let text = find.state.read(cx).text.clone();
+            find.find_what.update(cx, |field, cx| {
+                if field.text(cx) != text {
+                    field.set_text(text, window, cx);
+                }
+                field.select_all(&editor::actions::SelectAll, window, cx);
+            });
+            window.focus(&find.find_what.focus_handle(cx), cx);
+            window.activate_window();
+            find.activate(cx);
+        })
+        .log_err();
+}
+
+/// Find Next and Find Previous from the menu (`NppCommands.cpp:1601-1634`): nothing until the
+/// dialog was opened this session; Find what with the dialog's options in `direction`, neither
+/// clearing the status line nor adding to the history. Up with Regex is refused.
+pub(crate) fn find_next_from_menu(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(state) = dialog(cx) else {
+        return;
+    };
+    let (text, mut options, regex_backward) = {
+        let state = state.read(cx);
+        (
+            state.text.clone(),
+            state.dialog.options.clone(),
+            state.dialog.regex_backward(),
+        )
+    };
+    if direction == Direction::Up && options.mode == Mode::Regex && !regex_backward {
+        regex_backward_refused(&state, window, cx);
+        return;
+    }
+    options.direction = direction;
+    let scope = state.read(cx).dialog.options.clone();
+    let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
+    report(&state, outcome, &scope, cx);
+}
+
+/// Select and Find Next and Previous (`NppCommands.cpp:1636-1670`): the dialog is created if it
+/// was not, without being shown; the selected text (the word at a caret, at most
+/// `fillFindWhatThreshold` characters) becomes Find what and is searched for as Normal text with
+/// the dialog's other options, in `direction`.
+pub(crate) fn set_and_find(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = dialog_or_create(cx);
+    let handle = window.window_handle();
+    let mut options = state.update(cx, |state, _| {
+        state.owner.get_or_insert(handle);
+        state.dialog.options.clone()
+    });
+    options.mode = Mode::Normal;
+    options.direction = direction;
+    let query = Query::Selected {
+        limit: FILL_THRESHOLD,
+    };
+    let scope = state.read(cx).dialog.options.clone();
+    let outcome = find::find_next(editor, query, &options, window, cx);
+    if let Some((text, _)) = &outcome {
+        state.update(cx, |state, _| state.text = text.clone());
+        if let Some(window) = state.read(cx).window {
+            let text = text.clone();
+            window
+                .update(cx, |find, window, cx| {
+                    find.find_what
+                        .update(cx, |field, cx| field.set_text(text, window, cx))
+                })
+                .log_err();
+        }
+    }
+    report(&state, outcome, &scope, cx);
+}
+
+/// Find (Volatile) Next and Previous: the status goes to the dialog's line, with the dialog's
+/// scope (`setStatusMessageNotFound` reads `_options`, `:4514`).
+pub(crate) fn volatile(
+    editor: &Entity<Editor>,
+    direction: Direction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let outcome = find::volatile(editor, direction, window, cx);
+    if let Some(state) = dialog(cx) {
+        let scope = state.read(cx).dialog.options.clone();
+        report(&state, outcome, &scope, cx);
+    }
+}
+
+/// The status line a Find Next leaves (`processFindNext`, `:3091-3156`, and the callers'
+/// wrap messages): wrapped, not found or an invalid regex; a plain match clears it. A not-found
+/// line names the scope of `scope`, the options `_options` held during the search: the dialog's
+/// own, with the direction its button switched to (`:2119-2137`, read at `:4514`).
+fn report(
+    state: &Entity<FindDialog>,
+    outcome: Option<(String, Outcome)>,
+    scope: &npp_core::search::Options,
+    cx: &mut App,
+) {
+    let Some((text, outcome)) = outcome else {
+        return;
+    };
+    let line = match outcome {
+        Outcome::Found(found) => status::found(found),
+        Outcome::NotFound => Some(status::not_found(&text, scope)),
+        Outcome::Failed(npp_core::search::Error::InvalidRegex(message)) => {
+            Some(status::invalid_regex(&message))
+        }
+        Outcome::Failed(error) => Some(status::invalid_regex(&error.to_string())),
+    };
+    set_status(state, line, cx);
+}
+
+/// `setStatusbarMessage` (`:4433-4484`): shown only while the dialog is; `FSNotFound` beeps.
+fn set_status(state: &Entity<FindDialog>, line: Option<Line>, cx: &mut App) {
+    if line
+        .as_ref()
+        .is_some_and(|line| line.kind == Kind::NotFound)
+    {
+        beep();
+    }
+    state.update(cx, |state, cx| {
+        if state.is_open(cx) {
+            state.status = line;
+            cx.notify();
+        }
+    });
+}
+
+/// `NSBeep`: `FSNotFound`'s `MessageBeep` (`muteSounds` is M7's; off by default). Silent in tests.
+fn beep() {
+    #[cfg(not(test))]
+    {
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        // SAFETY: NSBeep takes nothing and only plays the system alert sound.
+        unsafe { NSBeep() }
+    }
+}
+
+/// The user's digit group separator (`Locale.current`, SRCH-MAC-1): `std::locale("")` in an app
+/// started from Finder reads no `LANG`.
+pub(crate) fn grouping_separator() -> String {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    // SAFETY: class methods of NSLocale and NSString that return autoreleased objects or a C
+    // string they own; each is checked for null before use and copied at once.
+    unsafe {
+        let locale: *mut AnyObject = msg_send![class!(NSLocale), currentLocale];
+        if locale.is_null() {
+            return String::new();
+        }
+        let separator: *mut AnyObject = msg_send![locale, groupingSeparator];
+        if separator.is_null() {
+            return String::new();
+        }
+        let utf8: *const std::ffi::c_char = msg_send![separator, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(utf8)
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+/// `regexBackwardMsgBox` (`:4142-4170`): OK shows the dialog on its Find tab.
+fn regex_backward_refused(state: &Entity<FindDialog>, window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Info,
+        "Regex backward search disabled",
+        Some(
+            "By default, backward regex searching is disabled due to potentially unexpected \
+             results. To perform a backward search, open the Find dialog and select either normal \
+             or extended search mode instead of regular expression.\nPress the OK button to open \
+             the Find dialog or set focus on it.\n\nIf you require the backward regex searching \
+             feature, consult the user manual for instructions on enabling it.",
+        ),
+        &["OK", "Cancel"],
+        cx,
+    );
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| show(&state, cx));
+        }
+    })
+    .detach();
+}
+
+/// Runs `f` on the active editor of the dialog's workspace window.
+fn on_owner(
+    state: &Entity<FindDialog>,
+    cx: &mut App,
+    f: impl FnOnce(&Entity<Editor>, &mut Window, &mut App),
+) {
+    let Some(owner) = state
+        .read(cx)
+        .owner
+        .and_then(|owner| owner.downcast::<MultiWorkspace>())
+    else {
+        return;
+    };
+    owner
+        .update(cx, |multi, window, cx| {
+            let workspace = multi.workspace().clone();
+            if let Some(editor) = workspace.read(cx).active_item_as::<Editor>(cx) {
+                f(&editor, window, cx);
+            }
+        })
+        .log_err();
+}
+
+/// The Find window: a view of [`FindDialog`].
+pub(crate) struct FindWindow {
+    state: Entity<FindDialog>,
+    find_what: Entity<Editor>,
+    replace_with: Entity<Editor>,
+    filters_field: Entity<Editor>,
+    directory_field: Entity<Editor>,
+    focus: FocusHandle,
+    menu_actions: Vec<Box<dyn Action>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FindWindow {
+    fn new(state: Entity<FindDialog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find_what = cx.new(|cx| Editor::single_line(window, cx));
+        let replacement = state.read(cx).replacement.clone();
+        let (filters, directory) = {
+            let state = state.read(cx);
+            (state.filters.clone(), state.directory.clone())
+        };
+        let filters_field = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            field.set_text(filters, window, cx);
+            field
+        });
+        let directory_field = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            field.set_text(directory, window, cx);
+            field
+        });
+        let replace_with = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            field.set_text(replacement, window, cx);
+            field
+        });
+        let subscriptions = vec![
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe(&find_what, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.text = text);
+                }
+            }),
+            cx.subscribe(&replace_with, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.replacement = text);
+                }
+            }),
+            cx.subscribe(&filters_field, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.filters = text);
+                }
+            }),
+            cx.subscribe(&directory_field, |this, field, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    let text = field.read(cx).text(cx);
+                    this.state.update(cx, |state, _| state.directory = text);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.activate(cx);
+                }
+            }),
+        ];
+        let (menu_actions, several) = menu_actions_by_type();
+        if !several.is_empty() {
+            log::error!("menu actions with several values are not forwarded: {several:?}");
+        }
+        FindWindow {
+            state,
+            find_what,
+            replace_with,
+            filters_field,
+            directory_field,
+            focus: cx.focus_handle(),
+            menu_actions,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The dialog became active (`WM_ACTIVATE`, `:1826-1905`, SRCH-INSEL-1): In selection follows
+    /// the owner's selection.
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let mut selection = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            selection = find::selection_size(editor, window, cx);
+        });
+        let (characters, multiple) = selection.unwrap_or((0, false));
+        state.update(cx, |state, cx| {
+            state
+                .dialog
+                .activate(characters, multiple, IN_SELECTION_THRESHOLD);
+            cx.notify();
+        });
+    }
+
+    /// Find what as typed, at most `FINDREPLACE_MAXLENGTH` units, added to the history
+    /// (`getTextFromCombo` and `updateCombo`, `:2111-2113`), with the status line cleared.
+    fn take_query(&mut self, cx: &mut Context<Self>) -> String {
+        let text = field_text(&self.find_what, cx);
+        self.state.update(cx, |state, cx| {
+            state.text = text.clone();
+            status::add_to_history(&mut state.history, &text);
+            state.status = None;
+            cx.notify();
+        });
+        text
+    }
+
+    /// Replace (`IDREPLACE`, `:2326-2345`): the status line cleared, Replace with and then Find
+    /// what join their histories (`updateCombos`), then `processReplace` on the owner's
+    /// document, which refuses a read-only one.
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Replace {
+            return;
+        }
+        state.update(cx, |state, _| state.status = None);
+        let text = field_text(&self.find_what, cx);
+        let replacement = field_text(&self.replace_with, cx);
+        state.update(cx, |state, _| {
+            status::add_to_history(&mut state.replace_history, &replacement);
+            state.text = text.clone();
+            status::add_to_history(&mut state.history, &text);
+        });
+        let options = state.read(cx).dialog.options.clone();
+        let mut replaced = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            replaced = find::replace(
+                editor,
+                &text,
+                &replacement,
+                &options,
+                REPLACE_STOPS,
+                window,
+                cx,
+            );
+        });
+        let line = match replaced {
+            None => return,
+            Some(ReplacedOne::ReadOnly) => Some(status::replace_read_only()),
+            Some(ReplacedOne::Failed(npp_core::search::Error::InvalidRegex(message))) => {
+                Some(status::invalid_regex(&message))
+            }
+            Some(ReplacedOne::Failed(error)) => Some(status::invalid_regex(&error.to_string())),
+            Some(ReplacedOne::Done(done)) => status::replace(&done, &options),
+        };
+        set_status(&state, line, cx);
+    }
+
+    /// Replace All (`:2542-2604`): the status line cleared, a read-only document refused before
+    /// the fields are read; else Replace with and then Find what join their histories
+    /// (`updateCombos`) and every match in the scope is replaced, as one Undo.
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Replace {
+            return;
+        }
+        state.update(cx, |state, _| state.status = None);
+        let text = field_text(&self.find_what, cx);
+        let replacement = field_text(&self.replace_with, cx);
+        let options = state.read(cx).dialog.options.clone();
+        let mut replaced = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            replaced = find::replace_all(editor, &text, &replacement, &options, window, cx);
+        });
+        let Some(replaced) = replaced else {
+            return;
+        };
+        if !matches!(replaced, Replaced::ReadOnly) {
+            state.update(cx, |state, _| {
+                status::add_to_history(&mut state.replace_history, &replacement);
+                state.text = text.clone();
+                status::add_to_history(&mut state.history, &text);
+            });
+        }
+        let replaced_some = matches!(replaced, Replaced::Done(count, _) if count > 0);
+        let line = match replaced {
+            Replaced::ReadOnly => status::replace_read_only(),
+            Replaced::Done(_, Some(npp_core::search::Error::InvalidRegex(message)))
+            | Replaced::Failed(npp_core::search::Error::InvalidRegex(message)) => {
+                status::invalid_regex(&message)
+            }
+            Replaced::Done(_, Some(error)) | Replaced::Failed(error) => {
+                status::invalid_regex(&error.to_string())
+            }
+            Replaced::Done(count, None) => status::replace_all(count, &options),
+        };
+        if options.in_selection && replaced_some {
+            // `processAll` leaves the replaced range selected; an empty one unchecks and
+            // disables In selection (`:3449-3456`).
+            let mut selection = None;
+            on_owner(&state, cx, |editor, window, cx| {
+                selection = find::selection_size(editor, window, cx);
+            });
+            if selection.is_some_and(|(characters, _)| characters == 0) {
+                state.update(cx, |state, _| {
+                    state.dialog.selection_emptied(IN_SELECTION_THRESHOLD)
+                });
+            }
+        }
+        set_status(&state, Some(line), cx);
+    }
+
+    /// Mark All (`IDCMARKALL`, `:2659-2712`): the status line cleared, Find what joins its
+    /// history, every match in the scope fills indicator 31 (SRCH-ALL-1), and the line reports
+    /// the count and scope.
+    fn mark_all(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Mark {
+            return;
+        }
+        let text = self.take_query(cx);
+        let (options, mark) = {
+            let dialog = &state.read(cx).dialog;
+            let mark = MarkOptions {
+                purge: dialog.purge,
+                bookmark_line: dialog.bookmark_line,
+            };
+            (dialog.options.clone(), mark)
+        };
+        let mut marked = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            marked = crate::marks::mark_all(editor, &text, &options, mark, window, cx);
+        });
+        let line = match marked {
+            None => return,
+            Some(Ok(marks::MarkAll {
+                stopped: Some(npp_core::search::Error::InvalidRegex(message)),
+                ..
+            }))
+            | Some(Err(npp_core::search::Error::InvalidRegex(message))) => {
+                status::invalid_regex(&message)
+            }
+            Some(Ok(marks::MarkAll {
+                stopped: Some(error),
+                ..
+            }))
+            | Some(Err(error)) => status::invalid_regex(&error.to_string()),
+            Some(Ok(done)) => {
+                let empty_found = state.update(cx, |state, _| {
+                    state.dialog.regex_empty_found |= done.empty_found;
+                    state.dialog.regex_empty_found
+                });
+                let (text, reason) = marks::mark_status(done.count, &options, empty_found);
+                Line {
+                    text,
+                    kind: Kind::Message,
+                    reason: reason.map(str::to_owned),
+                }
+            }
+        };
+        set_status(&state, Some(line), cx);
+    }
+
+    /// Clear all marks (`IDC_CLEAR_ALL`, `:2713-2722`): indicator 31, and with Bookmark line the
+    /// bookmarks, in the selection with In selection or everywhere; the status line is cleared.
+    fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if state.read(cx).dialog.tab != Tab::Mark {
+            return;
+        }
+        let (options, bookmark_line) = {
+            let dialog = &state.read(cx).dialog;
+            (dialog.options.clone(), dialog.bookmark_line)
+        };
+        on_owner(&state, cx, |editor, window, cx| {
+            crate::marks::clear_marks(editor, &options, bookmark_line, window, cx);
+        });
+        state.update(cx, |state, cx| {
+            state.status = None;
+            cx.notify();
+        });
+    }
+
+    /// Copy Marked Text (`IDC_COPY_MARKED_TEXT`, `:2724-2728`) sends `IDM_SEARCH_MARKEDTOCLIP`.
+    fn copy_marked(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        on_owner(&state, cx, |editor, window, cx| {
+            crate::marks::copy(editor, Some(marks::FOUND), window, cx);
+        });
+    }
+
+    /// Find All (`IDC_FINDALL_CURRENTFILE`, `IDC_FINDALL_OPENEDFILES`, `:2355-2384`): the status
+    /// line cleared, Find what joins its history, and the owner's results panel gets the
+    /// search. With a hit the dialog hides (`findDlgAlwaysVisible` off, `Notepad_plus.cpp:2481-2489`)
+    /// and the panel takes the focus; an invalid regex is the status line's.
+    fn find_all(&mut self, in_what: InWhat, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if in_what == InWhat::OpenDocuments && state.read(cx).dialog.tab != Tab::Find {
+            return;
+        }
+        let text = self.take_query(cx);
+        let options = state.read(cx).dialog.options.clone();
+        let Some(owner) = state
+            .read(cx)
+            .owner
+            .and_then(|owner| owner.downcast::<MultiWorkspace>())
+        else {
+            return;
+        };
+        let grouping = grouping_separator();
+        let done = owner
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().clone();
+                let done = crate::results::find_all(
+                    &workspace, in_what, &text, &options, &grouping, window, cx,
+                );
+                if done.as_ref().is_some_and(|done| done.hits > 0) {
+                    window.activate_window();
+                }
+                done
+            })
+            .log_err()
+            .flatten();
+        match done {
+            Some(FindAll {
+                error: Some(error), ..
+            }) => {
+                let line = match error {
+                    npp_core::search::Error::InvalidRegex(message) => {
+                        status::invalid_regex(&message)
+                    }
+                    error => status::invalid_regex(&error.to_string()),
+                };
+                set_status(&state, Some(line), cx);
+            }
+            Some(FindAll { hits, .. }) if hits > 0 => self.close(window, cx),
+            _ => {}
+        }
+    }
+
+    /// The Find in Files tab's scope: Filters cut at 511 units and parsed (`getAndValidatePatterns`,
+    /// `:4368-4380`; an empty field becomes `*.*`), and the trimmed Directory. None, with the
+    /// Directory field focused, when it is empty (`:2423-2427`).
+    fn files_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Scope> {
+        let filters = field_text(&self.filters_field, cx);
+        let units: Vec<u16> = filters.encode_utf16().take(511).collect();
+        let filters = String::from_utf16_lossy(&units);
+        let parsed = npp_core::search::filters::Filters::parse(&filters);
+        if filters.trim().is_empty() {
+            self.filters_field
+                .update(cx, |field, cx| field.set_text("*.*", window, cx));
+        }
+        let directory = field_text(&self.directory_field, cx).trim().to_owned();
+        if directory.is_empty() {
+            window.focus(&self.directory_field.focus_handle(cx), cx);
+            return None;
+        }
+        Some(Scope {
+            folder: std::path::PathBuf::from(directory),
+            filters: parsed,
+            walk: self.state.read(cx).walk,
+        })
+    }
+
+    /// The owner window's workspace.
+    fn owner(&self, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+        self.state
+            .read(cx)
+            .owner
+            .and_then(|owner| owner.downcast::<MultiWorkspace>())
+    }
+
+    /// Find All on the Find in Files tab (`IDD_FINDINFILES_FIND_BUTTON`, `:2386-2435`): the
+    /// files' block goes to the owner's results panel; with a hit the dialog hides. A folder
+    /// that does not exist focuses the Directory field.
+    fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).dialog.tab != Tab::FindInFiles {
+            return;
+        }
+        self.state.update(cx, |state, _| state.status = None);
+        let Some(scope) = self.files_scope(window, cx) else {
+            return;
+        };
+        let text = self.take_query(cx);
+        let options = self.state.read(cx).dialog.options.clone();
+        let Some(owner) = self.owner(cx) else {
+            return;
+        };
+        let grouping = grouping_separator();
+        let task = owner
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().clone();
+                crate::find_in_files::find_in_files(
+                    &workspace, scope, text, options, grouping, window, cx,
+                )
+            })
+            .log_err()
+            .flatten();
+        let Some(task) = task else {
+            window.focus(&self.directory_field.focus_handle(cx), cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let done = task.await;
+            this.update_in(cx, |this, window, cx| match done {
+                Some(FindAll {
+                    error: Some(error), ..
+                }) => {
+                    let line = status::invalid_regex(&match error {
+                        npp_core::search::Error::InvalidRegex(message) => message,
+                        error => error.to_string(),
+                    });
+                    set_status(&this.state, Some(line), cx);
+                }
+                Some(FindAll { hits, .. }) if hits > 0 => {
+                    owner
+                        .update(cx, |_, window, _| window.activate_window())
+                        .log_err();
+                    this.close(window, cx);
+                }
+                _ => {}
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Replace in Files (`IDD_FINDINFILES_REPLACEINFILES`, `:2437-2476`): asked first
+    /// (`replaceInFilesConfirmCheck`, `:5645-5663`), then every file of the scope is replaced
+    /// and the status line counts the occurrences (`Notepad_plus.cpp:2158-2170`).
+    fn replace_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).dialog.tab != Tab::FindInFiles {
+            return;
+        }
+        self.state.update(cx, |state, _| state.status = None);
+        let Some(scope) = self.files_scope(window, cx) else {
+            return;
+        };
+        let filters = field_text(&self.filters_field, cx);
+        let message = format!(
+            "Are you sure you want to replace all occurrences in:\n\n{}\n\nFor file type:\n\n{}",
+            scope.folder.display(),
+            if filters.is_empty() { "*.*" } else { &filters }
+        );
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Are you sure?",
+            Some(&message),
+            &["OK", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let task = this
+                .update(cx, |this, cx| {
+                    let text = field_text(&this.find_what, cx);
+                    let replacement = field_text(&this.replace_with, cx);
+                    this.state.update(cx, |state, _| {
+                        state.text = text.clone();
+                        status::add_to_history(&mut state.history, &text);
+                        status::add_to_history(&mut state.replace_history, &replacement);
+                    });
+                    let options = this.state.read(cx).dialog.options.clone();
+                    let owner = this.owner(cx)?;
+                    owner
+                        .update(cx, |multi, window, cx| {
+                            let workspace = multi.workspace().clone();
+                            crate::find_in_files::replace_in_files(
+                                &workspace,
+                                scope,
+                                text,
+                                replacement,
+                                options,
+                                window,
+                                cx,
+                            )
+                        })
+                        .log_err()
+                        .flatten()
+                })
+                .ok()
+                .flatten();
+            let Some(task) = task else {
+                return;
+            };
+            let done = task.await;
+            this.update(cx, |this, cx| {
+                let line = replaced_line("Replace in Files", done);
+                set_status(&this.state, Some(line), cx);
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// Replace All in All Opened Documents (`IDC_REPLACE_OPENEDFILES`, `:2517-2540`): asked
+    /// first (`confirmReplaceInAllOpenDocs`, on by default, `:5678-5685`).
+    fn replace_in_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).dialog.tab != Tab::Replace {
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Are you sure?",
+            Some("Are you sure you want to replace all occurrences in all open documents?"),
+            &["OK", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.state.update(cx, |state, _| state.status = None);
+                let text = field_text(&this.find_what, cx);
+                let replacement = field_text(&this.replace_with, cx);
+                this.state.update(cx, |state, _| {
+                    status::add_to_history(&mut state.replace_history, &replacement);
+                    state.text = text.clone();
+                    status::add_to_history(&mut state.history, &text);
+                });
+                let options = this.state.read(cx).dialog.options.clone();
+                let Some(owner) = this.owner(cx) else {
+                    return;
+                };
+                let done = owner
+                    .update(cx, |multi, window, cx| {
+                        let workspace = multi.workspace().clone();
+                        crate::find_in_files::replace_in_open_documents(
+                            &workspace,
+                            &text,
+                            &replacement,
+                            &options,
+                            window,
+                            cx,
+                        )
+                    })
+                    .log_err();
+                if let Some(done) = done {
+                    let line = replaced_line("Replace in Opened Files", done);
+                    set_status(&this.state, Some(line), cx);
+                }
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    /// The dialog's Find Next (`:2107-2175`): `direction`, or the dialog's own reversed when
+    /// `reverse`; up with Regex is refused. On the Mark tab the default button is Mark All
+    /// (`setDefaultButton(IDCMARKALL)`, `:5527`).
+    fn find(&mut self, direction: Option<Direction>, reverse: bool, cx: &mut Context<Self>) {
+        if direction.is_none() && self.state.read(cx).dialog.tab == Tab::Mark {
+            self.mark_all(cx);
+            return;
+        }
+        let text = self.take_query(cx);
+        let state = self.state.clone();
+        let (mut options, regex_backward) = {
+            let state = state.read(cx);
+            (state.dialog.options.clone(), state.dialog.regex_backward())
+        };
+        options.direction = match (direction, reverse, options.direction) {
+            (Some(direction), _, _) => direction,
+            (None, true, Direction::Down) => Direction::Up,
+            (None, true, Direction::Up) => Direction::Down,
+            (None, false, direction) => direction,
+        };
+        on_owner(&state, cx, |editor, window, cx| {
+            if options.direction == Direction::Up && options.mode == Mode::Regex && !regex_backward
+            {
+                regex_backward_refused(&state, window, cx);
+                return;
+            }
+            let outcome = find::find_next(editor, Query::Text(text), &options, window, cx);
+            report(&state, outcome, &options, cx);
+        });
+    }
+
+    /// Count (`:2605-2645`).
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let text = self.take_query(cx);
+        let state = self.state.clone();
+        let options = state.read(cx).dialog.options.clone();
+        let mut counted = None;
+        on_owner(&state, cx, |editor, window, cx| {
+            counted = find::count(editor, &text, &options, window, cx);
+        });
+        let Some(counted) = counted else {
+            return;
+        };
+        let line = match counted {
+            Ok(count) => {
+                let empty_found = state.update(cx, |state, _| {
+                    state.dialog.regex_empty_found |= count.empty_found;
+                    state.dialog.regex_empty_found
+                });
+                status::count(count.matches, &options, &grouping_separator(), empty_found)
+            }
+            Err(npp_core::search::Error::InvalidRegex(message)) => status::invalid_regex(&message),
+            Err(error) => status::invalid_regex(&error.to_string()),
+        };
+        set_status(&state, Some(line), cx);
+    }
+
+    /// Down or Up in Find what puts the history entry after or before its text there, selected,
+    /// as a drop-down combo box does (`status::recall`); past either end nothing changes.
+    fn recall(&mut self, step: status::Step, window: &mut Window, cx: &mut Context<Self>) {
+        let replace = self.replace_with.focus_handle(cx).is_focused(window);
+        let field = if replace {
+            self.replace_with.clone()
+        } else {
+            self.find_what.clone()
+        };
+        let text = field.read(cx).text(cx);
+        let state = self.state.read(cx);
+        let history = if replace {
+            &state.replace_history
+        } else {
+            &state.history
+        };
+        let Some(entry) = status::recall(history, &text, step) else {
+            return;
+        };
+        let entry = entry.to_owned();
+        field.update(cx, |field, cx| {
+            field.set_text(entry, window, cx);
+            field.select_all(&editor::actions::SelectAll, window, cx);
+        });
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `IDCANCEL` cancels the call tip and clears the status line (`:2087-2089`).
+        find::cancel_call_tip(cx);
+        self.state.update(cx, |state, _| state.status = None);
+        window.remove_window();
+    }
+
+    fn check(&self, id: &'static str, label: &'static str, check: Check, cx: &App) -> Checkbox {
+        let dialog = &self.state.read(cx).dialog;
+        let control = match check {
+            Check::WholeWord => Some(Control::WholeWord),
+            Check::Backward => Some(Control::Backward),
+            Check::DotMatchesNewline => Some(Control::DotMatchesNewline),
+            Check::InSelection => Some(Control::InSelection),
+            _ => None,
+        };
+        let state = self.state.clone();
+        Checkbox::new(id, ToggleState::from(dialog.checked(check)))
+            .label(label)
+            .disabled(control.is_some_and(|control| !dialog.enabled(control)))
+            .on_click(move |toggled, _, cx| {
+                let on = *toggled == ToggleState::Selected;
+                state.update(cx, |state, cx| {
+                    state.dialog.toggle(check, on);
+                    cx.notify();
+                });
+            })
+    }
+
+    /// A tab of the dialog (`DIALOG_TYPE`): Find, Replace and Mark so far (M3 tickets 4-6).
+    fn tab_button(&self, id: &'static str, label: &'static str, tab: Tab, cx: &App) -> Button {
+        let state = self.state.clone();
+        Button::new(id, label)
+            .toggle_state(self.state.read(cx).dialog.tab == tab)
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.dialog.tab = tab;
+                    cx.notify();
+                });
+            })
+    }
+
+    fn mode(&self, id: &'static str, label: &'static str, mode: Mode, cx: &App) -> Checkbox {
+        let state = self.state.clone();
+        let current = self.state.read(cx).dialog.options.mode;
+        Checkbox::new(id, ToggleState::from(current == mode))
+            .label(label)
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.dialog.set_mode(mode);
+                    cx.notify();
+                });
+            })
+    }
+}
+
+impl Render for FindWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = self.state.read(cx).owner;
+        let mut root = v_flex()
+            .key_context("FindWindow")
+            .track_focus(&self.focus)
+            .size_full()
+            .p_3()
+            .gap_2()
+            .bg(cx.theme().colors().background)
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find(None, false, cx)))
+            .on_action(cx.listener(|this, _: &FindNextReversed, _, cx| this.find(None, true, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindDown, _, cx| {
+                    this.find(Some(Direction::Down), false, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindUp, _, cx| this.find(Some(Direction::Up), false, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Count, _, cx| this.count(cx)))
+            .on_action(cx.listener(|this, _: &Replace, _, cx| this.replace(cx)))
+            .on_action(cx.listener(|this, _: &ReplaceAll, _, cx| this.replace_all(cx)))
+            .on_action(cx.listener(|this, _: &MarkAll, _, cx| this.mark_all(cx)))
+            .on_action(cx.listener(|this, _: &ClearMarks, _, cx| this.clear_marks(cx)))
+            .on_action(cx.listener(|this, _: &CopyMarked, _, cx| this.copy_marked(cx)))
+            .on_action(cx.listener(|this, _: &FindAllCurrent, window, cx| {
+                this.find_all(InWhat::CurrentDocument, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindAllOpened, window, cx| {
+                this.find_all(InWhat::OpenDocuments, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ReplaceInFiles, window, cx| {
+                    this.replace_in_files(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReplaceInOpened, window, cx| {
+                this.replace_in_opened(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &HistoryOlder, window, cx| {
+                this.recall(status::Step::Older, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HistoryNewer, window, cx| {
+                this.recall(status::Step::Newer, window, cx)
+            }));
+        if let Some(owner) = owner {
+            let has_results = owner
+                .downcast::<MultiWorkspace>()
+                .and_then(|owner| owner.read(cx).ok())
+                .and_then(|multi| multi.workspace().read(cx).panel::<ResultsPanel>(cx))
+                .is_some_and(|panel| panel.read(cx).has_results());
+            root = forward_menu_actions(root, owner, has_results, &self.menu_actions);
+        }
+        let dialog = &self.state.read(cx).dialog;
+        let find_previous = dialog.enabled(Control::FindPrevious);
+        let replace_tab = dialog.tab == Tab::Replace;
+        let mark_tab = dialog.tab == Tab::Mark;
+        let files_tab = dialog.tab == Tab::FindInFiles;
+        let status = self.state.read(cx).status.clone();
+        let field = |label: &'static str, editor: &Entity<Editor>, cx: &App| {
+            h_flex()
+                .gap_2()
+                .child(div().w(px(90.)).child(Label::new(label)))
+                .child(
+                    div()
+                        .flex_1()
+                        .border_1()
+                        .border_color(cx.theme().colors().border)
+                        .rounded_sm()
+                        .px_2()
+                        .py_1()
+                        .child(editor.clone()),
+                )
+        };
+        root.child(
+            h_flex()
+                .gap_1()
+                .child(self.tab_button("tab-find", "Find", Tab::Find, cx))
+                .child(self.tab_button("tab-replace", "Replace", Tab::Replace, cx))
+                .child(self.tab_button("tab-files", "Find in Files", Tab::FindInFiles, cx))
+                .child(self.tab_button("tab-mark", "Mark", Tab::Mark, cx)),
+        )
+        .child(field("Find what:", &self.find_what, cx))
+        .when(replace_tab || files_tab, |this| {
+            this.child(field("Replace with:", &self.replace_with, cx))
+        })
+        .when(files_tab, |this| {
+            let walk = self.state.read(cx).walk;
+            let state = self.state.clone();
+            let toggle = move |sub: bool| {
+                let state = state.clone();
+                move |toggled: &ToggleState, _: &mut Window, cx: &mut App| {
+                    let on = *toggled == ToggleState::Selected;
+                    state.update(cx, |state, cx| {
+                        if sub {
+                            state.walk.sub_folders = on;
+                        } else {
+                            state.walk.hidden_folders = on;
+                        }
+                        cx.notify();
+                    });
+                }
+            };
+            this.child(field("Filters:", &self.filters_field, cx))
+                .child(field("Directory:", &self.directory_field, cx))
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .child(
+                            Checkbox::new("sub-folders", ToggleState::from(walk.sub_folders))
+                                .label("In all sub-folders")
+                                .on_click(toggle(true)),
+                        )
+                        .child(
+                            Checkbox::new("hidden-folders", ToggleState::from(walk.hidden_folders))
+                                .label("In hidden folders")
+                                .on_click(toggle(false)),
+                        ),
+                )
+        })
+        .child(
+            h_flex()
+                .gap_4()
+                .items_start()
+                .child(
+                    v_flex()
+                        .gap_1()
+                        // The Mark tab's own boxes (`IDC_MARKLINE_CHECK`, `IDC_PURGE_CHECK`,
+                        // `enableMarkAllControls`, `:4286-4296`).
+                        .when(mark_tab, |this| {
+                            this.child(self.check(
+                                "bookmark-line",
+                                "Bookmark line",
+                                Check::BookmarkLine,
+                                cx,
+                            ))
+                            .child(self.check(
+                                "purge",
+                                "Purge for each search",
+                                Check::Purge,
+                                cx,
+                            ))
+                        })
+                        .child(self.check("backward", "Backward direction", Check::Backward, cx))
+                        .child(self.check(
+                            "whole-word",
+                            "Match whole word only",
+                            Check::WholeWord,
+                            cx,
+                        ))
+                        .child(self.check("match-case", "Match case", Check::MatchCase, cx))
+                        .child(self.check("wrap", "Wrap around", Check::Wrap, cx))
+                        .child(self.check("in-selection", "In selection", Check::InSelection, cx)),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(Label::new("Search Mode").size(LabelSize::Small))
+                        .child(self.mode("normal", "Normal", Mode::Normal, cx))
+                        .child(self.mode(
+                            "extended",
+                            "Extended (\\n, \\r, \\t, \\0, \\x...)",
+                            Mode::Extended,
+                            cx,
+                        ))
+                        .child(self.mode("regex", "Regular expression", Mode::Regex, cx))
+                        .child(self.check(
+                            "dot-newline",
+                            ". matches newline",
+                            Check::DotMatchesNewline,
+                            cx,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        // The Mark tab hides Find Next, Find Previous and Count
+                        // (`enableMarkFunc`, `:5496-5530`).
+                        .when(!mark_tab && !files_tab, |this| {
+                            this.child(
+                                Button::new("find-next", "Find Next").on_click(
+                                    cx.listener(|this, _, _, cx| this.find(None, false, cx)),
+                                ),
+                            )
+                            .child(
+                                Button::new("find-previous", "Find Previous")
+                                    .disabled(!find_previous)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.find(Some(Direction::Up), false, cx)
+                                    })),
+                            )
+                        })
+                        .when(mark_tab, |this| {
+                            this.child(
+                                Button::new("mark-all", "Mark All")
+                                    .on_click(cx.listener(|this, _, _, cx| this.mark_all(cx))),
+                            )
+                            .child(
+                                Button::new("clear-marks", "Clear all marks")
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx))),
+                            )
+                            .child(
+                                Button::new("copy-marked", "Copy Marked Text")
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_marked(cx))),
+                            )
+                        })
+                        .when(!replace_tab && !mark_tab && !files_tab, |this| {
+                            this.child(
+                                Button::new("count", "Count")
+                                    .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
+                            )
+                            .child(
+                                Button::new("find-all-current", "Find All in Current Document")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_all(InWhat::CurrentDocument, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("find-all-opened", "Find All in All Opened Documents")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find_all(InWhat::OpenDocuments, window, cx)
+                                    })),
+                            )
+                        })
+                        .when(replace_tab, |this| {
+                            this.child(
+                                Button::new("replace", "Replace")
+                                    .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                            )
+                            .child(
+                                Button::new("replace-all", "Replace All")
+                                    .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
+                            )
+                            .child(
+                                Button::new(
+                                    "replace-opened",
+                                    "Replace All in All Opened Documents",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.replace_in_opened(window, cx),
+                                )),
+                            )
+                        })
+                        .when(files_tab, |this| {
+                            this.child(Button::new("files-find-all", "Find All").on_click(
+                                cx.listener(|this, _, window, cx| this.find_in_files(window, cx)),
+                            ))
+                            .child(
+                                Button::new("files-replace", "Replace in Files").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.replace_in_files(window, cx)
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(
+                            Button::new("close", "Close").on_click(
+                                cx.listener(|this, _, window, cx| this.close(window, cx)),
+                            ),
+                        ),
+                ),
+        )
+        .when_some(status, |this, line| {
+            let color = match line.kind {
+                Kind::NotFound => Color::Error,
+                Kind::Message => Color::Accent,
+                Kind::Reached => Color::Success,
+            };
+            // The reason is the line's tooltip (`setStatusbarMessage`, `:4433-4440`).
+            let status = div()
+                .id("find-status")
+                .debug_selector(|| "find-status".to_owned())
+                .child(Label::new(format!(" {}", line.text)).color(color));
+            this.child(match line.reason {
+                Some(reason) => status.tooltip(Tooltip::element(move |_, _| {
+                    div()
+                        .debug_selector(|| "find-status-reason".to_owned())
+                        .max_w(px(420.))
+                        .child(Label::new(reason.clone()))
+                        .into_any_element()
+                })),
+                None => status,
+            })
+        })
+    }
+}
+
+/// The status line after a replace across documents.
+fn replaced_line(prefix: &str, done: ReplacedIn) -> Line {
+    match done {
+        ReplacedIn::Done {
+            count,
+            open,
+            skipped,
+        } => Line {
+            text: {
+                let mut text = crate::find_in_files::replaced_status(prefix, count);
+                for (label, paths) in [("Open document", open), ("Skipped (link)", skipped)] {
+                    if !paths.is_empty() {
+                        let names: Vec<String> = paths
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect();
+                        text.push_str(&format!(" {label}: {}", names.join(", ")));
+                    }
+                }
+                text
+            },
+            kind: Kind::Message,
+            reason: None,
+        },
+        ReplacedIn::Failed(npp_core::search::Error::InvalidRegex(message)) => {
+            status::invalid_regex(&message)
+        }
+        ReplacedIn::Failed(error) => status::invalid_regex(&error.to_string()),
+    }
+}
+
+/// A field's text, at most `FINDREPLACE_MAXLENGTH` UTF-16 units (`getTextFromCombo`).
+fn field_text(field: &Entity<Editor>, cx: &App) -> String {
+    let text = field.read(cx).text(cx);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() > MAX_LENGTH {
+        return String::from_utf16_lossy(&units[..MAX_LENGTH]);
+    }
+    text
+}
+
+/// The menu bar's action types that carry several values. GPUI hands an action listener the
+/// action only as `&dyn Any`, so a type-wide listener (`on_boxed_action`) sends the one value it
+/// was built with; these are forwarded by their concrete type instead, value and all.
+pub(crate) fn typed_forwards() -> [TypeId; 5] {
+    [
+        TypeId::of::<NppCommand>(),
+        TypeId::of::<crate::menus::NppOnResults>(),
+        TypeId::of::<SelectNext>(),
+        TypeId::of::<ActivateItem>(),
+        TypeId::of::<MoveItemToPaneInDirection>(),
+    ]
+}
+
+fn forward_typed<A: Action + Clone>(root: gpui::Div, owner: AnyWindowHandle) -> gpui::Div {
+    root.on_action(move |action: &A, _, cx| forward(owner, action.boxed_clone(), cx))
+}
+
+fn forward(owner: AnyWindowHandle, action: Box<dyn Action>, cx: &mut App) {
+    cx.defer(move |cx| {
+        owner
+            .update(cx, |_, window, cx| window.dispatch_action(action, cx))
+            .log_err();
+    });
+}
+
+/// While the Find window is key, the menu bar sends its actions there (`app_menu.rs:351-357`,
+/// `app.rs:2942`): `root` forwards them to `owner`, the typed ones value and all, the rest as
+/// the one value of `menu_actions`. `NppMissing` is never forwarded, so its items stay disabled;
+/// nor are Next and Previous Search Result before the owner's results panel holds a search
+/// (`has_results`, `Notepad_plus.cpp:700-701`).
+pub(crate) fn forward_menu_actions(
+    mut root: gpui::Div,
+    owner: AnyWindowHandle,
+    has_results: bool,
+    menu_actions: &[Box<dyn Action>],
+) -> gpui::Div {
+    root = forward_typed::<NppCommand>(root, owner);
+    if has_results {
+        root = forward_typed::<crate::menus::NppOnResults>(root, owner);
+    }
+    root = forward_typed::<SelectNext>(root, owner);
+    root = forward_typed::<ActivateItem>(root, owner);
+    root = forward_typed::<MoveItemToPaneInDirection>(root, owner);
+    for action in menu_actions {
+        root = root.on_boxed_action(&**action, move |action, _, cx| {
+            forward(owner, action.boxed_clone(), cx)
+        });
+    }
+    root
+}
+
+/// Every action of the menu bar with a single value, one per type, and the names of the types
+/// that carry several values but are not forwarded typed (empty unless a menu change adds one).
+pub(crate) fn menu_actions_by_type() -> (Vec<Box<dyn Action>>, Vec<&'static str>) {
+    fn walk(
+        items: &[MenuItem],
+        found: &mut HashMap<TypeId, Box<dyn Action>>,
+        several: &mut Vec<&'static str>,
+    ) {
+        for item in items {
+            match item {
+                MenuItem::Action { action, .. } => {
+                    let type_id = action.as_any().type_id();
+                    if type_id == TypeId::of::<NppMissing>() || typed_forwards().contains(&type_id)
+                    {
+                        continue;
+                    }
+                    match found.get(&type_id) {
+                        Some(seen) if !seen.partial_eq(&**action) => several.push(action.name()),
+                        Some(_) => {}
+                        None => {
+                            found.insert(type_id, action.boxed_clone());
+                        }
+                    }
+                }
+                MenuItem::Submenu(menu) => walk(&menu.items, found, several),
+                _ => {}
+            }
+        }
+    }
+    let mut found = HashMap::new();
+    let mut several = Vec::new();
+    for menu in crate::menus::app_menus(None, &[]) {
+        walk(&menu.items, &mut found, &mut several);
+    }
+    several.sort_unstable();
+    several.dedup();
+    (found.into_values().collect(), several)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use editor::Editor;
+    use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
+    use npp_core::search::Mode;
+    use npp_core::search::dialog::{Check, Control};
+    use npp_core::search::status::Kind;
+    use workspace::MultiWorkspace;
+
+    use super::{FindDialog, FindWindow};
+    use crate::find::tests::{command, open, select, selection, send};
+
+    /// The workspace window with `bytes` open and Tessera's keymap bound over Zed's.
+    async fn setup(
+        bytes: &[u8],
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<Editor>,
+        tempfile::TempDir,
+    ) {
+        let (window, _, editor, folder) = open(bytes, cx).await;
+        cx.update(crate::load_keymap);
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+        (window, editor, folder)
+    }
+
+    pub(crate) fn state(cx: &mut TestAppContext) -> Entity<FindDialog> {
+        cx.update(|cx| super::dialog(cx))
+            .expect("the dialog was created")
+    }
+
+    pub(crate) fn find_window(cx: &mut TestAppContext) -> WindowHandle<FindWindow> {
+        let state = state(cx);
+        cx.read(|cx| state.read(cx).window)
+            .expect("the Find window was opened")
+    }
+
+    /// Types `text` into Find what.
+    pub(crate) fn type_query(text: &str, cx: &mut TestAppContext) {
+        let text = text.to_owned();
+        find_window(cx)
+            .update(cx, |find, window, cx| {
+                find.find_what
+                    .update(cx, |field, cx| field.set_text(text, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// Types `replacement`, `filters` and `directory` into the Find in Files tab's fields.
+    pub(crate) fn type_files_fields(
+        replacement: &str,
+        filters: &str,
+        directory: &str,
+        cx: &mut TestAppContext,
+    ) {
+        let texts = [replacement, filters, directory].map(str::to_owned);
+        find_window(cx)
+            .update(cx, |find, window, cx| {
+                let fields = [
+                    find.replace_with.clone(),
+                    find.filters_field.clone(),
+                    find.directory_field.clone(),
+                ];
+                for (field, text) in fields.iter().zip(texts) {
+                    field.update(cx, |field, cx| field.set_text(text, window, cx));
+                }
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    pub(crate) fn in_find_window(action: impl gpui::Action, cx: &mut TestAppContext) {
+        find_window(cx)
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx)
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn status(cx: &mut TestAppContext) -> Option<(String, Kind)> {
+        let state = state(cx);
+        cx.read(|cx| {
+            state
+                .read(cx)
+                .status
+                .clone()
+                .map(|line| (line.text, line.kind))
+        })
+    }
+
+    /// ⌘F in the document, bound over Zed's search bar, opens the Find window, active, with the
+    /// word at the caret selected and put in Find what (SRCH-FILL-1). Return in the window finds
+    /// it in the owner's document, adding it to the history; the third wraps with the status.
+    #[gpui::test]
+    async fn cmd_f_opens_the_find_window_and_return_finds(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\r\n", cx).await;
+        select(window, &editor, 1..1, cx);
+        cx.simulate_keystrokes(window.into(), "cmd-f");
+        cx.run_until_parked();
+        let find = find_window(cx);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(find.into()));
+        assert_eq!(selection(&editor, cx), 0..3, "the caret's word is selected");
+        let field = find
+            .read_with(cx, |find, cx| find.find_what.read(cx).text(cx))
+            .expect("window");
+        assert_eq!(field, "bar");
+
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9);
+        assert_eq!(status(cx), None, "a plain match clears the line");
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).history.clone()), ["bar"]);
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 0..3);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Find: Reached document end, first occurrence from the top found.".to_owned(),
+                Kind::Reached
+            ))
+        );
+        // Shift+Return reverses the dialog's direction for that search only.
+        cx.simulate_keystrokes(find.into(), "shift-enter");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9);
+    }
+
+    /// Count names its scope (SRCH-STAT-1, `:2605-2645`): the whole file with Wrap around, from
+    /// the caret down without it; "Count: 1 match" in the singular.
+    #[gpui::test]
+    async fn count_names_scope(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx),
+            Some(("Count: 2 matches in entire file".to_owned(), Kind::Message))
+        );
+        select(window, &editor, 4..4, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::Wrap, false));
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 1 match from caret to end-of-file".to_owned())
+        );
+        assert_eq!(selection(&editor, cx), 4..4, "Count selects nothing");
+    }
+
+    /// Find Previous with Regex shows the message box and does not search (`NppCommands.cpp:1608-
+    /// 1614`, `:2139-2146`), from the menu and from the window alike.
+    #[gpui::test]
+    async fn regex_backward_refused(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("b.r", cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        select(window, &editor, 6..9, cx);
+        send(window, command("IDM_SEARCH_FINDPREV"), cx);
+        assert!(cx.has_pending_prompt(), "the message box");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9, "nothing searched");
+        in_find_window(super::FindUp, cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 6..9);
+        // Down is allowed.
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 0..3);
+    }
+
+    /// ⌘G does nothing before the dialog was opened this session (`NppCommands.cpp:1604`); once
+    /// it was, it finds Find what with the dialog's options, after the window closed too,
+    /// leaving no status (the line is shown only with the dialog).
+    #[gpui::test]
+    async fn find_next_waits_for_the_dialog_and_outlives_its_window(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        select(window, &editor, 0..0, cx);
+        cx.simulate_keystrokes(window.into(), "cmd-g");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 0..0);
+        assert!(cx.update(|cx| super::dialog(cx)).is_none());
+
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("x", cx);
+        in_find_window(super::Close, cx);
+        select(window, &editor, 0..0, cx);
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.simulate_keystrokes(window.into(), "cmd-g");
+        cx.run_until_parked();
+        assert_eq!(selection(&editor, cx), 4..5);
+        let state = state(cx);
+        let open = cx.read(|cx| state.read(cx).is_open(cx));
+        assert!(!open, "the window stays closed");
+        // Not found: the selection stays, and no status is kept while the dialog is closed.
+        state.update(cx, |state, _| state.text = "zz".to_owned());
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(status(cx), None, "not shown while the dialog is closed");
+    }
+
+    /// Select and Find Next (`NppCommands.cpp:1636-1670`) creates the dialog without showing it,
+    /// takes the word at the caret as Find what and finds it as Normal text, whatever the
+    /// dialog's mode.
+    #[gpui::test]
+    async fn set_and_find_takes_the_selection(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a.c x abc a.c\n", cx).await;
+        select(window, &editor, 0..3, cx);
+        send(window, command("IDM_SEARCH_SETANDFINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 10..13, "Normal: the dot is literal");
+        let state = state(cx);
+        let (text, open) = cx.read(|cx| (state.read(cx).text.clone(), state.read(cx).is_open(cx)));
+        assert_eq!(text, "a.c");
+        assert!(!open, "the dialog is created, not shown");
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        send(window, command("IDM_SEARCH_SETANDFINDPREV"), cx);
+        assert_eq!(
+            selection(&editor, cx),
+            0..3,
+            "up, Normal, though the dialog is Regex"
+        );
+    }
+
+    /// Not found names the text and the scope, red, the selection staying (`:3115-3141`,
+    /// `:4501-4516`); an invalid regex says so (`:4486-4499`).
+    #[gpui::test]
+    async fn not_found_and_invalid_regex_status(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        select(window, &editor, 4..5, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.text = "zz".to_owned());
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Find: Can't find the text \"zz\" in entire file".to_owned(),
+                Kind::NotFound
+            ))
+        );
+        state.update(cx, |state, _| {
+            state.dialog.set_mode(Mode::Regex);
+            state.text = "(".to_owned();
+        });
+        send(window, command("IDM_SEARCH_FINDNEXT"), cx);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Find: Invalid Regular Expression".to_owned(),
+                Kind::NotFound
+            ))
+        );
+    }
+
+    /// Find what's history is recalled with the arrow keys, as a drop-down combo box steps through
+    /// its list (SRCH-MAC-1, SRCH-HIST-1): after searching "a" and then "b", Down brings "a" back
+    /// without reordering the list, and searching it puts it first (`addText2Combo`, `:74-85`).
+    #[gpui::test]
+    async fn arrows_recall_the_history(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b"a b a b\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("a", cx);
+        in_find_window(super::FindNext, cx);
+        type_query("b", cx);
+        in_find_window(super::FindNext, cx);
+        let state = state(cx);
+        let history = |cx: &mut TestAppContext| cx.read(|cx| state.read(cx).history.clone());
+        assert_eq!(history(cx), ["b", "a"]);
+        let find = find_window(cx);
+        let field = |cx: &mut TestAppContext| {
+            find.read_with(cx, |find, cx| find.find_what.read(cx).text(cx))
+                .expect("window")
+        };
+        cx.simulate_keystrokes(find.into(), "down");
+        cx.run_until_parked();
+        assert_eq!(field(cx), "a");
+        assert_eq!(cx.read(|cx| state.read(cx).text.clone()), "a");
+        assert_eq!(history(cx), ["b", "a"], "recalling does not reorder");
+        cx.simulate_keystrokes(find.into(), "down");
+        cx.run_until_parked();
+        assert_eq!(field(cx), "a", "the oldest stays");
+        cx.simulate_keystrokes(find.into(), "up");
+        cx.run_until_parked();
+        assert_eq!(field(cx), "b");
+        cx.simulate_keystrokes(find.into(), "down");
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(history(cx), ["a", "b"]);
+    }
+
+    /// Types `text` into Replace with, on the Replace tab.
+    fn type_replacement(text: &str, cx: &mut TestAppContext) {
+        let text = text.to_owned();
+        find_window(cx)
+            .update(cx, |find, window, cx| {
+                find.replace_with
+                    .update(cx, |field, cx| field.set_text(text, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn buffer_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> Entity<language::Buffer> {
+        cx.read(|cx| editor.read(cx).buffer().read(cx).as_singleton())
+            .expect("one document")
+    }
+
+    fn text_of(editor: &Entity<Editor>, cx: &mut TestAppContext) -> String {
+        let buffer = buffer_of(editor, cx);
+        cx.read(|cx| buffer.read(cx).text())
+    }
+
+    /// Search > Replace opens the dialog on its Replace tab (`NppCommands.cpp:1561-1566`).
+    fn open_replace(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        send(window, command("IDM_SEARCH_REPLACE"), cx);
+    }
+
+    /// Search > Replace and ⌥⌘F open the dialog on the Replace tab, and Search > Find puts it
+    /// back on the Find tab (`doDialog(dlgID)`, `NppCommands.cpp:1556-1575`).
+    #[gpui::test]
+    async fn search_replace_opens_the_replace_tab(cx: &mut TestAppContext) {
+        use npp_core::search::dialog::Tab;
+        let (window, editor, _folder) = setup(b"a b a\n", cx).await;
+        let tab = |cx: &mut TestAppContext| {
+            let state = state(cx);
+            cx.read(|cx| state.read(cx).dialog.tab)
+        };
+        open_replace(window, cx);
+        assert_eq!(tab(cx), Tab::Replace);
+        assert_eq!(
+            cx.update(|cx| cx.active_window()),
+            Some(find_window(cx).into())
+        );
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(tab(cx), Tab::Find);
+        window
+            .update(cx, |_, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx)
+            })
+            .expect("window");
+        cx.simulate_keystrokes(window.into(), "alt-cmd-f");
+        cx.run_until_parked();
+        assert_eq!(tab(cx), Tab::Replace, "alt-cmd-f is Replace");
+    }
+
+    /// Replace All is one Undo (`SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION` around `processAll`,
+    /// `:2564-2566`) and reports its count and scope (`:2575-2597`); Replace with joins its
+    /// history.
+    #[gpui::test]
+    async fn replace_all_is_one_undo(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a\r\nb a\r\n", cx).await;
+        open_replace(window, cx);
+        type_query("a", cx);
+        type_replacement("xy", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(text_of(&editor, cx), "xy b xy\nb xy\n");
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace All: 3 occurrences were replaced in entire file".to_owned(),
+                Kind::Message
+            ))
+        );
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).replace_history.clone()), ["xy"]);
+        let buffer = buffer_of(&editor, cx);
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&editor, cx),
+            "a b a\nb a\n",
+            "one Undo reverts it all"
+        );
+        assert!(
+            !cx.read(|cx| buffer.read(cx).is_dirty()),
+            "and the clean state"
+        );
+    }
+
+    /// Replacing the CR of one break (Extended `b\r` with `b`) saves a lone LF there and every
+    /// other byte as it was (M3 plan, "Coordinates"; ENC-SAVE-1).
+    #[gpui::test]
+    async fn replace_cr_saves_lone_lf_byte_exact(cx: &mut TestAppContext) {
+        let (window, editor, folder) = setup(b"a\r\nb\r\nc\r\n", cx).await;
+        open_replace(window, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Extended));
+        type_query("b\\r", cx);
+        type_replacement("b", cx);
+        in_find_window(super::ReplaceAll, cx);
+        let buffer = buffer_of(&editor, cx);
+        assert!(cx.read(|cx| buffer.read(cx).is_dirty()), "unsaved");
+        let project = window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+            .expect("window");
+        let task = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if !cx.read(|cx| buffer.read(cx).is_dirty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(task);
+        let path = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("a.txt");
+        assert_eq!(std::fs::read(path).expect("read"), b"a\r\nb\nc\r\n");
+    }
+
+    /// Closing the window only hides Notepad++'s dialog (`IDCANCEL`, `display(false)`,
+    /// `:2087-2090`), so Replace with keeps what was typed: a reopened window shows it, and the
+    /// next Replace All writes it instead of deleting the matches.
+    #[gpui::test]
+    async fn replace_with_survives_close(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"foo x foo\n", cx).await;
+        open_replace(window, cx);
+        type_query("foo", cx);
+        type_replacement("bar", cx);
+        in_find_window(super::Close, cx);
+        open_replace(window, cx);
+        let field = find_window(cx)
+            .read_with(cx, |find, cx| find.replace_with.read(cx).text(cx))
+            .expect("window");
+        assert_eq!(field, "bar", "the reopened window shows Replace with");
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(text_of(&editor, cx), "bar x bar\n");
+    }
+
+    /// Replace All that deletes the whole selection unchecks and disables In selection at once
+    /// (`processAll`, `:3449-3456`).
+    #[gpui::test]
+    async fn replace_all_emptying_the_selection_unchecks_in_selection(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"xaaay\n", cx).await;
+        let state = state_after_open(window, &editor, 1..4, cx);
+        state.update(cx, |state, cx| {
+            state.dialog.tab = npp_core::search::dialog::Tab::Replace;
+            state.dialog.toggle(Check::InSelection, true);
+            cx.notify();
+        });
+        type_query("a", cx);
+        type_replacement("", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(text_of(&editor, cx), "xy\n");
+        let boxes = cx.read(|cx| {
+            let dialog = &state.read(cx).dialog;
+            (
+                dialog.checked(Check::InSelection),
+                dialog.enabled(Control::InSelection),
+            )
+        });
+        assert_eq!(boxes, (false, false), "unchecked and disabled");
+    }
+
+    /// Replace (`IDREPLACE`, `:2326-2345`, `processReplace`, `:3185-3317`) in a CR LF document:
+    /// the first click only selects the next match; the next replaces it, selects the one after
+    /// and says so; the last wraps to the top. Each replacement is one Undo.
+    #[gpui::test]
+    async fn replace_selects_then_replaces(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a\r\nb a\r\n", cx).await;
+        open_replace(window, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::Wrap, true));
+        select(window, &editor, 1..1, cx);
+        type_query("a", cx);
+        type_replacement("xy", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(
+            text_of(&editor, cx),
+            "a\nb a\n",
+            "the first click only selects"
+        );
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(status(cx), None);
+        in_find_window(super::Replace, cx);
+        assert_eq!(text_of(&editor, cx), "a\nb xy\n");
+        assert_eq!(selection(&editor, cx), 0..1, "the next match, from the top");
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: Reached document end, started from top.".to_owned(),
+                Kind::Reached
+            ))
+        );
+        assert_eq!(cx.read(|cx| state.read(cx).replace_history.clone()), ["xy"]);
+        in_find_window(super::Replace, cx);
+        assert_eq!(text_of(&editor, cx), "xy\nb xy\n");
+        assert_eq!(
+            selection(&editor, cx),
+            2..2,
+            "the caret after the replacement"
+        );
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: 1 occurrence was replaced. No more occurrences were found.".to_owned(),
+                Kind::Message
+            ))
+        );
+        let buffer = buffer_of(&editor, cx);
+        buffer.update(cx, |buffer, cx| buffer.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            text_of(&editor, cx),
+            "a\nb xy\n",
+            "one Undo per replacement"
+        );
+    }
+
+    /// Replace keeps the regex wrapper's state (`BoostRegExSearch.cxx:144-163`): `x*` replaced at
+    /// 0 selects the empty match at 2 (SRCH-REPL-02) with its calltip, and Find Next from there
+    /// continues it to 3 rather than finding 2 again.
+    #[gpui::test]
+    async fn replace_keeps_the_search_state(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"abc\n", cx).await;
+        open_replace(window, cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        select(window, &editor, 0..0, cx);
+        type_query("x*", cx);
+        type_replacement("y", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(text_of(&editor, cx), "yabc\n");
+        assert_eq!(selection(&editor, cx), 2..2);
+        assert!(call_tip_shown(window, cx), "the next match is zero-length");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 3..3);
+    }
+
+    /// Replace on a read-only document (`:3194-3198`): refused with the line, after Replace with
+    /// and Find what joined their histories (`updateCombos`, `:2333-2337`); an empty Find what
+    /// does nothing (`:3189`).
+    #[gpui::test]
+    async fn replace_refuses_read_only(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a\n", cx).await;
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        open_replace(window, cx);
+        type_query("", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(status(cx), None, "an empty Find what does nothing");
+        type_query("a", cx);
+        type_replacement("bb", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: Cannot replace text. The current document is read only.".to_owned(),
+                Kind::NotFound
+            ))
+        );
+        assert_eq!(text_of(&editor, cx), "a b a\n");
+        let state = state(cx);
+        let histories = cx.read(|cx| {
+            let state = state.read(cx);
+            (state.history.clone(), state.replace_history.clone())
+        });
+        assert_eq!(histories, (vec!["a".to_owned()], vec!["bb".to_owned()]));
+    }
+
+    /// A read-only document is refused before anything is searched (`:2549-2554`): the status
+    /// says so, the text and clean state stay, and a Find Next still finds the original text.
+    #[gpui::test]
+    async fn read_only_refused(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a\n", cx).await;
+        cx.dispatch_action(window.into(), workspace::ToggleReadOnlyFile);
+        cx.run_until_parked();
+        open_replace(window, cx);
+        type_query("a", cx);
+        type_replacement("bb", cx);
+        in_find_window(super::ReplaceAll, cx);
+        assert_eq!(
+            status(cx),
+            Some((
+                "Replace: Cannot replace text. The current document is read only.".to_owned(),
+                Kind::NotFound
+            ))
+        );
+        assert_eq!(text_of(&editor, cx), "a b a\n");
+        let buffer = buffer_of(&editor, cx);
+        assert!(!cx.read(|cx| buffer.read(cx).is_dirty()));
+        select(window, &editor, 1..1, cx);
+        type_query("b", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(
+            selection(&editor, cx),
+            2..3,
+            "the search document is the buffer's"
+        );
+    }
+
+    /// In selection follows the owner's selection each time the dialog becomes active
+    /// (SRCH-INSEL-1, `:1830-1880`): enabled for a single range of at least one character,
+    /// checked once it reaches `inSelectionAutocheckThreshold` (1024), disabled with several
+    /// ranges; Count then counts inside the selection and names it (`:3378-3410`, `:4536-4560`).
+    #[gpui::test]
+    async fn in_selection_follows_activation_and_scopes_count(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup("bar ".repeat(300).as_bytes(), cx).await;
+        let state = state_after_open(window, &editor, 0..7, cx);
+        let effective = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let dialog = &state.read(cx).dialog;
+                (
+                    dialog.enabled(Control::InSelection),
+                    dialog.checked(Check::InSelection),
+                    dialog.options.in_selection,
+                )
+            })
+        };
+        assert_eq!(
+            effective(cx),
+            (true, false, false),
+            "7 characters: enabled only"
+        );
+        state.update(cx, |state, _| state.dialog.toggle(Check::InSelection, true));
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 2 matches in selected text".to_owned())
+        );
+
+        let state = state_after_open(window, &editor, 0..1024, cx);
+        assert_eq!(
+            effective(cx),
+            (true, true, true),
+            "1024 characters: checked"
+        );
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 256 matches in selected text".to_owned())
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            editor::MultiBufferOffset(0)..editor::MultiBufferOffset(3),
+                            editor::MultiBufferOffset(8)..editor::MultiBufferOffset(11),
+                        ])
+                    })
+                })
+            })
+            .expect("window");
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(
+            cx.read(|cx| {
+                let dialog = &state.read(cx).dialog;
+                (
+                    dialog.enabled(Control::InSelection),
+                    dialog.options.in_selection,
+                )
+            }),
+            (false, false),
+            "several ranges disable it"
+        );
+        type_query("bar", cx);
+        in_find_window(super::Count, cx);
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Count: 300 matches in entire file".to_owned())
+        );
+    }
+
+    /// Selects `range` in the document and opens the dialog, which activates it.
+    fn state_after_open(
+        window: WindowHandle<MultiWorkspace>,
+        editor: &Entity<Editor>,
+        range: std::ops::Range<usize>,
+        cx: &mut TestAppContext,
+    ) -> Entity<FindDialog> {
+        select(window, editor, range, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        state(cx)
+    }
+
+    /// A zero-length match shows the calltip "^ zero length match" at it (`:3161-3166`); the
+    /// next Find Next cancels it first (`:3009`), and so do Close (`:2088`) and moving the caret
+    /// (Scintilla's key commands, `ScintillaBase.cxx:185-201`). Two zero-length matches in a
+    /// row: the second search cancels the first tip and shows its own, one line lower.
+    #[gpui::test]
+    async fn zero_length_match_shows_the_calltip(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a\n\n\nb\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Regex));
+        select(window, &editor, 0..0, cx);
+        type_query("^$", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 2..2);
+        assert!(call_tip_shown(window, cx), "the calltip under the match");
+        let first = call_tip_top(window, cx).expect("shown");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 3..3, "the next empty line");
+        let second = call_tip_top(window, cx).expect("the second match has its calltip");
+        assert!(
+            second > first,
+            "under the second match: {second:?} > {first:?}"
+        );
+        type_query("b", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert!(
+            !call_tip_shown(window, cx),
+            "a match with length cancels it"
+        );
+
+        type_query("^$", cx);
+        select(window, &editor, 0..0, cx);
+        in_find_window(super::FindNext, cx);
+        assert!(call_tip_shown(window, cx));
+        select(window, &editor, 0..0, cx);
+        assert!(!call_tip_shown(window, cx), "moving the caret cancels it");
+
+        select(window, &editor, 0..0, cx);
+        in_find_window(super::FindNext, cx);
+        assert!(call_tip_shown(window, cx));
+        in_find_window(super::Close, cx);
+        assert!(!call_tip_shown(window, cx), "Close cancels it");
+    }
+
+    /// The calltip tests the raw match, not the selection made of it (`:3152-3166`): an
+    /// Extended `\n` matches the LF of a CR LF, whose selection is moved out of the pair and
+    /// may collapse to a caret, but the match has a length, so no calltip shows, on Find Next or
+    /// on Replace's first click.
+    #[gpui::test]
+    async fn a_match_inside_crlf_shows_no_calltip(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a\r\nb\r\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.set_mode(Mode::Extended));
+        select(window, &editor, 0..0, cx);
+        type_query("\\n", cx);
+        in_find_window(super::FindNext, cx);
+        assert!(!call_tip_shown(window, cx), "Find Next");
+        open_replace(window, cx);
+        select(window, &editor, 0..0, cx);
+        type_replacement("x", cx);
+        in_find_window(super::Replace, cx);
+        assert!(!call_tip_shown(window, cx), "Replace");
+    }
+
+    fn call_tip_shown(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> bool {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual.debug_bounds("zero-length-calltip").is_some()
+    }
+
+    fn call_tip_top(
+        window: WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> Option<gpui::Pixels> {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual
+            .debug_bounds("zero-length-calltip")
+            .map(|bounds| bounds.origin.y)
+    }
+
+    /// The status line's reason is its tooltip (`setStatusbarMessage`, `:4433-4440`): the
+    /// not-found guidance outside the most lax options, Boost's message for an invalid regex;
+    /// a line without one has none.
+    #[gpui::test]
+    async fn status_reason_is_the_tooltip(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::MatchCase, true));
+        select(window, &editor, 4..4, cx);
+        type_query("zz", cx);
+        in_find_window(super::FindNext, cx);
+        assert!(hover_status(cx), "the not-found reason");
+
+        state.update(cx, |state, _| state.dialog.toggle(Check::MatchCase, false));
+        select(window, &editor, 5..5, cx);
+        type_query("x", cx);
+        in_find_window(super::FindNext, cx);
+        assert_eq!(status(cx).map(|(_, kind)| kind), Some(Kind::Reached));
+        assert!(!hover_status(cx), "a wrap has no reason");
+    }
+
+    /// Hovers the status line until a tooltip would show; whether the reason's is painted.
+    fn hover_status(cx: &mut TestAppContext) -> bool {
+        let mut visual = gpui::VisualTestContext::from_window(find_window(cx).into(), cx);
+        visual.run_until_parked();
+        let bounds = visual.debug_bounds("find-status").expect("the status line");
+        visual.simulate_mouse_move(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            None,
+            Default::default(),
+        );
+        visual.simulate_mouse_move(bounds.center(), None, Default::default());
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        visual.run_until_parked();
+        let shown = visual.debug_bounds("find-status-reason").is_some();
+        visual.simulate_mouse_move(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            None,
+            Default::default(),
+        );
+        visual.run_until_parked();
+        shown
+    }
+
+    /// The dialog's own Find Previous, Find Next and Shift+Return switch `_options`' direction
+    /// before searching (`:2119-2137`), so a failure names the scope of the direction searched
+    /// (`:4514`, `:4536-4560`). Find Previous from the menu searches a copy (`NppCommands.cpp:
+    /// 1617-1620`) and names the dialog's direction.
+    #[gpui::test]
+    async fn not_found_names_the_direction_searched(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::Wrap, false));
+        select(window, &editor, 4..4, cx);
+        type_query("zz", cx);
+        let text = |cx: &mut TestAppContext| status(cx).map(|(text, _)| text);
+        let up = "Find: Can't find the text \"zz\" from start-of-file to caret".to_owned();
+        let down = "Find: Can't find the text \"zz\" from caret to end-of-file".to_owned();
+        in_find_window(super::FindUp, cx);
+        assert_eq!(text(cx), Some(up.clone()), "Find Previous");
+        in_find_window(super::FindNextReversed, cx);
+        assert_eq!(text(cx), Some(up.clone()), "Shift+Return, Backward off");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(text(cx), Some(down.clone()), "Return, Backward off");
+        send(window, command("IDM_SEARCH_FINDPREV"), cx);
+        assert_eq!(text(cx), Some(down.clone()), "the menu names the dialog's");
+        state.update(cx, |state, _| state.dialog.toggle(Check::Backward, true));
+        in_find_window(super::FindDown, cx);
+        assert_eq!(text(cx), Some(down.clone()), "Find Next, Backward on");
+        in_find_window(super::FindNextReversed, cx);
+        assert_eq!(text(cx), Some(down), "Shift+Return, Backward on");
+        in_find_window(super::FindNext, cx);
+        assert_eq!(text(cx), Some(up), "Return, Backward on");
+    }
+
+    /// Find (Volatile) Next's status goes to the dialog's line while it is open: it always
+    /// wraps, so finding the only "x" again reports the end reached.
+    #[gpui::test]
+    async fn volatile_reports_to_the_dialog(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"bar x\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        select(window, &editor, 4..5, cx);
+        send(window, command("IDM_SEARCH_VOLATILE_FINDNEXT"), cx);
+        assert_eq!(selection(&editor, cx), 4..5);
+        assert_eq!(status(cx).map(|(_, kind)| kind), Some(Kind::Reached));
+    }
+
+    /// Search > Mark... opens the Mark tab (`NppCommands.cpp:1558-1567`). Mark All fills
+    /// indicator 31 over each match on the document's editor, bookmarks their lines with
+    /// Bookmark line and reports "Mark: N matches" with its scope (`:2659-2712`). Return is Mark
+    /// All there (`setDefaultButton(IDCMARKALL)`, `:5527`). Purge for each search clears the
+    /// earlier marks and bookmarks first (`:3546-3552`); Clear all marks clears both and the
+    /// status line (`:2713-2722`).
+    #[gpui::test]
+    // A run list of one is what the assertion means, not a misspelt range.
+    #[allow(clippy::single_range_in_vec_init)]
+    async fn mark_all_marks_bookmarks_and_purges(cx: &mut TestAppContext) {
+        use crate::marks::tests::{bookmarks, painted, runs};
+        use npp_core::search::dialog::Tab;
+        use npp_core::search::marks::FOUND;
+        let (window, editor, _folder) = setup(b"cat concat cat\r\nx cat\r\n", cx).await;
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        let state = state(cx);
+        assert_eq!(cx.read(|cx| state.read(cx).dialog.tab), Tab::Mark);
+        type_query("cat", cx);
+        state.update(cx, |state, _| {
+            state.dialog.toggle(Check::BookmarkLine, true)
+        });
+        in_find_window(super::MarkAll, cx);
+        assert_eq!(
+            status(cx),
+            Some(("Mark: 4 matches in entire file".to_owned(), Kind::Message))
+        );
+        assert_eq!(runs(&editor, FOUND, cx), [0..3, 7..10, 11..14, 17..20]);
+        assert_eq!(
+            painted(window, &editor, FOUND, cx),
+            [
+                (0, 0)..(0, 3),
+                (0, 7)..(0, 10),
+                (0, 11)..(0, 14),
+                (1, 2)..(1, 5)
+            ]
+        );
+        assert_eq!(bookmarks(&editor, cx), [0, 1]);
+
+        state.update(cx, |state, _| state.dialog.toggle(Check::Purge, true));
+        type_query("x", cx);
+        let find = find_window(cx);
+        cx.simulate_keystrokes(find.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            status(cx).map(|(text, _)| text),
+            Some("Mark: 1 match in entire file".to_owned())
+        );
+        assert_eq!(runs(&editor, FOUND, cx), [15..16]);
+        assert_eq!(bookmarks(&editor, cx), [1]);
+
+        in_find_window(super::ClearMarks, cx);
+        assert!(runs(&editor, FOUND, cx).is_empty());
+        assert!(painted(window, &editor, FOUND, cx).is_empty());
+        assert_eq!(bookmarks(&editor, cx), Vec::<usize>::new());
+        assert_eq!(status(cx), None);
+    }
+
+    /// Copy Marked Text, the button and Search > Copy Styled Text > Find Mark Style
+    /// (`IDM_SEARCH_MARKEDTOCLIP`, `NppCommands.cpp:1893-1897`), copies indicator 31's runs, each
+    /// followed by CR LF when there are several (SRCH-MARK-2). Jump Down and Jump Up > Find Mark
+    /// Style (`_DEF`, `:1803-1851`) select the next and previous run from the caret, wrapping
+    /// (SRCH-STYLE-1); a run the caret ends is found again by Jump Up, caret at its start.
+    #[gpui::test]
+    async fn copy_marked_text_and_jump_find_mark_style(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"cat concat cat\r\nx cat\r\n", cx).await;
+        let clipboard = |cx: &mut TestAppContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        };
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        type_query("cat", cx);
+        in_find_window(super::MarkAll, cx);
+        in_find_window(super::CopyMarked, cx);
+        assert_eq!(clipboard(cx), "cat\r\ncat\r\ncat\r\ncat\r\n");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("other".to_owned()));
+        send(window, command("IDM_SEARCH_MARKEDTOCLIP"), cx);
+        assert_eq!(clipboard(cx), "cat\r\ncat\r\ncat\r\ncat\r\n");
+
+        select(window, &editor, 0..0, cx);
+        send(window, command("IDM_SEARCH_GONEXTMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 7..10);
+        send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 7..10, "the run the caret ended");
+        send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 0..3);
+        send(window, command("IDM_SEARCH_GOPREVMARKER_DEF"), cx);
+        assert_eq!(selection(&editor, cx), 17..20, "wrapped to the last run");
+    }
+}

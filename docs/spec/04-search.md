@@ -1,6 +1,6 @@
 # 04 — Search and replace (M3)
 
-Sources at tag `v8.9.9` (paths under `PowerEditor/src/` unless they start with `boostregex/` or
+Sources at tag `v8.9.9` (paths under `PowerEditor/src/` unless they start with `boostregex/`, `lexilla/` or
 `scintilla/`): `ScintillaComponent/FindReplaceDlg.cpp/.h`, `ScintillaComponent/ScintillaEditView.cpp`,
 `NppCommands.cpp`, `Parameters.cpp/.h`, `boostregex/BoostRegExSearch.cxx`,
 `boostregex/UTF8DocumentIterator.cxx`, `scintilla/include/BoostRegexSearch.h`. Unless this chapter
@@ -108,6 +108,9 @@ two copies of each option, and they can disagree; persistence (M7) writes the `F
   while Regex is on. Backward and Find Previous are disabled while Regex is on, unless
   `regexBackward4PowerUser` is set.
 - In selection (SRCH-INSEL-1) is never persisted.
+- ". matches newline" is enabled only for Regex, set again on every activation (`:1897-1905`). A
+  disabled box takes no click. Model: `npp_core::search::dialog` (`Dialog`, `History`), tests in
+  that file.
 
 SRCH-INSEL-1 (`:1830–1880`): each time the dialog becomes active, In selection is enabled only if
 the selection holds at least one character (`SCI_COUNTCHARACTERS`) and is neither rectangular nor
@@ -115,7 +118,8 @@ multiple. When `inSelectionAutocheckThreshold` is not 0, the checkbox is set to
 `enabled && characters >= threshold`. The option is `enabled && checked`. Notepad++ drops a
 queued Count, Find All, Replace All, Mark All or Clear All click when that activation changed the
 checkbox, and warns. Tessera recomputes on panel activation before any button can act, so that
-case cannot occur: an exception, recorded.
+case cannot occur: an exception, recorded. App test:
+`find_window::tests::in_selection_follows_activation_and_scopes_count`.
 
 ## SRCH-FILL-1 — Opening the dialog
 
@@ -130,7 +134,13 @@ Find, Replace and Mark (`NppCommands.cpp:1556–1572`) open the dialog on that t
   (`setSearchText`, `:4174–4188`).
 
 Find Next and Find Previous do nothing until the dialog has been opened once this session
-(`NppCommands.cpp:1604`).
+(`NppCommands.cpp:1604`). Test: `find_window::tests::find_next_waits_for_the_dialog_and_outlives_its_window`.
+
+Select and Find Next and Previous (`NppCommands.cpp:1636-1670`) create the dialog without showing
+it, put the selected text (`setSearchText()`, `:5701-5713`: the word at a caret, at most
+`fillFindWhatThreshold` characters) in Find what and search for it as Normal text with the
+dialog's other options, in the command's direction; nothing happens without such text. Test:
+`set_and_find_takes_the_selection`.
 
 ## SRCH-FIND-1 — Find Next / Find Previous
 
@@ -149,8 +159,10 @@ commands all run this (`:2107–2175`; menu `NppCommands.cpp:1601–1634`):
    around, one more search over the whole document, reporting `FSEndReached` (down) or
    `FSTopReached` (up). A match is shown by `displaySectionCentered` (`:257–296`): lines unfolded,
    the match centered when off screen, the anchor at its start and the caret at its end, whatever
-   the direction. A zero-length match shows the calltip `^ zero length match`. Macro recording is
-   paused around the selection change.
+   the direction. A zero-length match shows the calltip `^ zero length match` at it
+   (`:3161-3166`); each search cancels the last one first (`:3009`), and Close does (`:2088`).
+   Macro recording is paused around the selection change. App test:
+   `find_window::tests::zero_length_match_shows_the_calltip`.
 5. Status line: `FSEndReached` → "Find: Reached document end, first occurrence from the top found."
    `FSTopReached` → "Find:  Reached document beginning, first occurrence from the bottom found." (two
    spaces, `FindReplaceDlg.h:59–60`). Not found and invalid regex come from the extract (SRCH-STAT-1).
@@ -166,7 +178,34 @@ disabled", OK and Cancel, information icon:
 > If you require the backward regex searching feature, consult the user manual for instructions on
 > enabling it.
 
-OK opens the Find tab and focuses the Regular expression radio button.
+OK opens the Find tab and focuses the Regular expression radio button (SRCH-MAC-1 exception).
+Test: `find_window::tests::regex_backward_refused`.
+
+Find (Volatile) Next and Previous (`NppCommands.cpp:1691-1712`) search for the selected text
+(`getSelectedTextToWChar` with its default `expand = true`, `ScintillaEditView.h:306`,
+`.cpp:2862-2872`):
+
+- With an empty main selection, the word at its caret becomes the main selection
+  (`getWordRange`, `:3891-3897`, ported as `npp_core::search::word_at`; `SCI_SETSELECTIONSTART`
+  sets the main range only, `Editor.cxx:6900-6909`). With no word beside the caret nothing happens.
+- Several selections give their texts joined in the order they were made, each followed by the
+  document's EOL (`SCI_GETSELTEXT`, `Editor.cxx:4493-4514`); the search starts from the main one.
+  Test: `find::tests::volatile_joins_every_selection`. When that text is not found, every range
+  stays selected, the expanded word as the main one (a failed search returns before selecting,
+  `:3141-3142`). Test: `find::tests::volatile_not_found_keeps_every_selection`.
+- The search is Normal, ignoring case and whole word, with wrap around, in the command's
+  direction; its status goes to the dialog's status line, a not-found one with the dialog's
+  scope. Tests: `find_window::tests::volatile_reports_to_the_dialog` (wrapped) and, for the
+  not-found and invalid-regex lines, `not_found_and_invalid_regex_status`.
+
+Tessera runs every search on the document's view (M3 plan, "Coordinates") in `find.rs`. Each
+buffer keeps one search document while its text and format are unchanged, because the regex
+wrapper is stateful (`BoostRegExSearch.cxx:296-330`); an edit or a format change rebuilds it.
+A buffer that is not one document, an undecodable one, or one whose text has no view is not
+searched. Test: `find::tests::find_next_selects_in_crlf_document`. A match inside a fold is
+unfolded before it is selected, as step 4's `displaySectionCentered` does (`SCI_ENSUREVISIBLE` on
+both ends' lines, `:259-261`); Zed would otherwise move the selection to the fold's start. Test:
+`find::tests::find_next_unfolds_the_match`.
 
 ## SRCH-REPL-1 — Replace
 
@@ -189,6 +228,26 @@ extract owns the rest:
   the selection is not a match, the first click only selects the next match.
 - No match at all → "Replace: no occurrence was found " + scope (SRCH-STAT-1), with the
   not-found reason. Both apply only if no earlier message left a tooltip (`:3297–3313`).
+- Both searches run with `_incrementalType = FirstIncremental` (`:3202`), so `processFindNext`
+  shows no not-found message of its own and starts each from the selection start (up: its end,
+  `:3036–3061`). The first uses `EMPTYMATCH_ALL | ALLOWATSTART`, the second
+  `EMPTYMATCH_NOTAFTERMATCH` (`:3063–3077`). The second starts at the caret after the
+  replacement, so going up it can find the replacement itself. Replacing the last match keeps
+  the regex wrapper's continuation (`BoostRegExSearch.cxx:144–163`): `x*` replaced at 0 next
+  finds the empty match after the following character, not at the caret.
+- A regex error in the second search sets its message, but `processFindNext` leaves `FSFound`
+  (`:2975`, `:3142–3147`), so the line ends "… No more occurrences were found."
+- `replaceStopsWithoutFindingNext` is read from config.xml in M7; until then it is off (its
+  default) and the Replace tab has no checkbox for it.
+- Model: `Searcher::replace` (with `Replace` and `Next`) and `status::replace`; fixtures
+  SRCH-REPL-01…05 and the `replace` check of SRCH-REPL-06, test `replace_names_what_happened`.
+- In the app (`find::replace`, the Replace tab's Replace button): the replacement reaches the
+  buffer as one undoable edit through `Documents::apply_view_edits`, and the search document is
+  then rebased on the edited buffer rather than rebuilt, so a Find Next continues the second
+  search as Notepad++'s does. A zero-length next match shows the calltip; Replace's own edit,
+  which reaches the editor after it, does not cancel it (the cancel compares buffer versions).
+  Tests: `find_window::tests::replace_selects_then_replaces`, `replace_keeps_the_search_state`,
+  `replace_refuses_read_only`.
 
 ## SRCH-ALL-1 — Replace All, Count, Mark All
 
@@ -198,8 +257,12 @@ Replace All updates Replace with and then Find what; Count and Mark update Find 
 calls `processAll`:
 
 - Replace All checks read-only first ("Replace: Cannot replace text. The current document is read
-  only.") and wraps `processAll` in `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`, so one Undo
+  only.", `:2549-2554`) and wraps `processAll` in `SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION`, so one Undo
   reverts it.
+  In the app, the edits of the view go to the buffer as one `Buffer::edit` batch through
+  `Documents::apply_view_edits`; the search document is dropped after each Replace All. App tests:
+  `find_window::tests::replace_all_is_one_undo`, `replace_cr_saves_lone_lf_byte_exact`,
+  `read_only_refused`.
 - `processAll` (`:3341–3462`) picks the range: from the selection start to the end (down), or from
   0 to the selection end (up). Wrap around or a whole-document request (`isEntire`) widens it to
   the whole document. In selection narrows Count, Mark All and Replace All to the selection.
@@ -209,7 +272,10 @@ calls `processAll`:
   document: tab dirty state, the other view of a clone, the status bar.
 - After a Replace All in selection that replaced something, the selection becomes the replaced
   range. If that range is empty, In selection is unchecked (when the threshold is not 0) and
-  disabled (`:3445–3460`).
+  disabled (`:3445–3460`). The option itself (`_options._isInSelection`) keeps its value until
+  the next activation reads the box (`:1881`), so a second Replace All before then still works on
+  the empty range, as in Notepad++. Model: `dialog::Dialog::selection_emptied`; tests
+  `replace_all_emptying_the_selection_unchecks_in_selection` (npp_core and tessera).
 - `processRange` (`:3464–3846`) loops from the range start. Each match is processed. The next
   search starts at match end + replace delta and the range end moves by the delta. A match that ends
   past the range end is not processed and ends the loop; the loop also ends after a match that ends
@@ -228,22 +294,92 @@ calls `processAll`:
   add the not-found reason. Otherwise, for Count and Mark, a set "matches empty strings" flag adds
   "The given regular expression matches empty strings." The flag is never cleared during the
   session (`:3730`, `:3788`), and Tessera keeps that.
+  Model: `marks::mark_status` and `marks::scope`; the flag is `dialog::Dialog::regex_empty_found`.
+  Replace All's line (`:2575-2597`) and the read-only one: `status::replace_all` and
+  `status::replace_read_only`, test `replace_all_names_count_and_scope`.
 
 SRCH-MARK-2:
 
 - Clear all marks (`:2713–2722`, `clearMarks` `:4843–4879`) clears indicator 31 in the selection
   (In selection) or the whole document. With Bookmark line on, it also deletes marker 20 from those
-  lines (all lines when not In selection). Then it clears the status line.
+  lines: one bookmark from each line of the selection (`SCI_MARKERDELETE`, `:4845-4866`), so of
+  two a join left on one line one stays (`marks::tests::scoped_clear_removes_one_bookmark_of_a_joined_line`),
+  and every bookmark when not In selection (`SCI_MARKERDELETEALL`). Then it clears the status line.
 - Copy Marked Text (`NppCommands.cpp:1893–1897`, `markedTextToClipboard`,
   `ScintillaEditView.cpp:4739–4821`, part of the extract) copies each run of indicator 31, in document order. The
   separator is `\r\n----\r\n` when any run contains a CR or LF and there is more than one run,
   otherwise `\r\n`. With more than one run, a trailing `\r\n` is added. The text goes to the
   pasteboard as plain text. It does nothing when nothing is marked.
+- Each mark layer is a Scintilla indicator: filled runs kept merged, so touching matches make one
+  run (`RunStyles.cxx:130-196`). A fill or clear that is empty or ends past the text changes
+  nothing. A query before the text reads the first run and one past it the last
+  (`Partitioning.h:177-196`). An indicator with nothing filled is deleted, and its start and end
+  read 0 (`Decoration.cxx:196-306`). Model: `npp_core::search::marks`, fixtures SRCH-MARK-01…05.
+- The Mark tab (Search > Mark..., `IDM_SEARCH_MARK`, `NppCommands.cpp:1558-1567`) shows Bookmark
+  line and Purge for each search (`enableMarkAllControls`, `FindReplaceDlg.cpp:4286-4296`), and
+  Mark All, Clear all marks and Copy Marked Text in place of Find Next, Find Previous and Count
+  (`enableMarkFunc`, `:5496-5530`). Its default button, Return, is Mark All
+  (`setDefaultButton(IDCMARKALL)`, `:5527`). Jump Down and Jump Up > Find Mark Style
+  (`IDM_SEARCH_GONEXTMARKER_DEF`, `GOPREVMARKER_DEF`) and Copy Styled Text > Find Mark Style
+  (`IDM_SEARCH_MARKEDTOCLIP`) act on indicator 31 (SRCH-STYLE-1).
+- In the app (`crates/tessera/src/marks.rs`) each document keeps its six layers as anchor ranges,
+  so edits move them; each command rebuilds the model over the view and stores its runs back.
+  Every full editor of the document paints them, one opened later too, in `stylers.model.xml`'s
+  colours (`:2003-2011`) at alpha 100 (`ScintillaEditView.cpp:454-463`) until M4. A run end
+  between the CR and the LF of a CR LF is kept as that break plus a flag, so a mark over the CR
+  alone or the LF alone copies exactly that byte (`ScintillaEditView.cpp:4765-4787`). After an
+  edit that deletes text, two runs it brings together become one, as `RunStyles::DeleteRange`
+  merges them (`RunStyles.cxx:235-253`), so text typed at the join, or replacing the text
+  between in one edit, is marked (`InsertSpace`, `:199-224`). Text typed just before a run that
+  starts at a break goes before it: a mark over only the CR of a CR LF stays on the CR
+  (`marks::tests::typing_before_a_cr_only_mark_keeps_it`). A blank Find what returns before
+  Purge clears anything (`FindReplaceDlg.cpp:3507-3511`, fixture SRCH-MARK-06). Marker 20 is
+  Zed's bookmark; Clear all marks with Bookmark line deletes every bookmark of a line, two that
+  a join put on one included (`:4869-4875`, `Document.cxx:497-501`). Zed keeps bookmarks for
+  files only, so Bookmark line bookmarks nothing in an untitled document (an exception:
+  Notepad++ adds marker 20 to any document, `:3733-3745`; recorded in the portability ledger).
+  App tests: `find_window::tests::mark_all_marks_bookmarks_and_purges`,
+  `copy_marked_text_and_jump_find_mark_style`, `marks::tests::joined_runs_mark_text_typed_at_the_join`,
+  `clear_all_marks_removes_every_bookmark`, `copy_keeps_marks_inside_a_crlf`.
+
+## SRCH-STYLE-1 — Token styles and jumping between marks
+
+- Style all occurrences of token, styles 1 to 5 (`IDM_SEARCH_MARKALLEXT1`…`5`,
+  `NppCommands.cpp:1721-1745`): the selected text, or the word at the caret when nothing is
+  selected (`getSelectedTextToWChar(true)`, `ScintillaEditView.cpp:2861-2872`), searched by
+  `FindReplaceDlg::markAll` (`:3321-3332`). That search is Normal mode over the whole text
+  (`:3418-3422`), with the Mark All match case and whole word preferences
+  (`_markAllCaseSensitive`, off, and `_markAllWordOnly`, on, `Parameters.h:775-776`). Each
+  match fills indicator 25 to 21 (`ProcessMarkAllExt`, `:3752-3761`). Unlike Mark All, there is
+  no purge and no status.
+- Style one token (`IDM_SEARCH_MARKONEEXT1`…`5`, `:1748-1779`) fills the selection, or the word
+  at the caret (`SCI_WORDSTARTPOSITION`/`SCI_WORDENDPOSITION` with word characters only), when
+  it is not empty.
+- Clear style 1 to 5 (`IDM_SEARCH_UNMARKALLEXT1`…`5`, `:1781-1801`) clears that indicator
+  everywhere. Clear all styles (`IDM_SEARCH_CLEARALLMARKS`, `:1853-1861`) clears the five, and
+  never the Mark tab's indicator 31.
+- Jump down and Jump up, styles 1 to 5 and the Mark tab's "Find style"
+  (`IDM_SEARCH_GONEXTMARKER1`…`5`, `_DEF`, `:1803-1851`) run `goToNextIndicator` and
+  `goToPreviousIndicator` with wrapping (`Notepad_plus.cpp:6045-6143`, `Notepad_plus.h:653-654`).
+  From the caret, they select the next run of the indicator, or the previous run with the caret at
+  its start, wrapping at either end. A single run from 0 to one before the end counts as nothing
+  to jump to; that is Notepad++'s pre-condition, kept as written.
+- Copy Styled Text, styles 1 to 5 and all styles (`IDM_SEARCH_STYLE1TOCLIP`…`5`,
+  `IDM_SEARCH_ALLSTYLESTOCLIP`, `:1863-1891`), uses SRCH-MARK-2's copy. With all styles, the runs
+  of the five come sorted by start, and a run in two styles is copied twice.
+- Tests: `jump_wraps`, `token_styles_mark_every_occurrence`, `copy_styled_separators` in
+  `crates/npp_core/src/search/marks.rs`. The app's (`crates/tessera/src/marks.rs`, the 32 menu
+  commands in `commands/search.rs`): `style_all_token_marks_every_view` (the caret's word
+  selected, every editor of the document painted, one opened later too, Clear all Styles leaving
+  indicator 31), `jump_wraps` (both ends, the caret at the run's start after Jump Up) and
+  `copy_styled_separators` (the view's CR LF bytes, all styles sorted with `----`).
 
 ## SRCH-STAT-1 — Status line
 
 The dialog has its own status line. `setStatusbarMessage` (`:4433–4484`) shows text only while the
-dialog is visible, and indents it by one space unless it already starts with one.
+dialog is visible, and indents it by one space unless it already starts with one. Its third
+argument, the reason, becomes the line's tooltip (`_statusbarTooltipMsg`, `:4435-4441`); Tessera
+shows it on hover over the line. App test: `find_window::tests::status_reason_is_the_tooltip`.
 
 | Status | Colour (stylers default, `stylers.model.xml:2004–2006`) | Side effect |
 |---|---|---|
@@ -256,7 +392,11 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
 
 - Scope suffix (`getScopeInfoForStatusBar`, `:4536–4560`): "in selected text" (In selection), else
   "in entire file" (Wrap around), else "from start-of-file to caret" (up), else "from caret to
-  end-of-file".
+  end-of-file". It reads `_options`: the dialog's own Find Previous, Find Next and Shift+Return
+  switch its direction for the search (`:2119-2137`, restored at `:2171-2172`), so their failure
+  names the direction searched; Find Next and Previous from the menu search a copy
+  (`NppCommands.cpp:1617`) and name the dialog's direction, as does Find (Volatile). App test:
+  `find_window::tests::not_found_names_the_direction_searched`.
 - Not found (`setStatusMessageNotFound`, `:4501–4516`): "Find: Can't find the text \"…\"" + space +
   scope. Notepad++ doubles `&` (a Win32 label mnemonic escape), then cuts anything longer than 32
   units to its first 28 + "...". Tessera cuts at the same place on the doubled text and displays
@@ -265,12 +405,26 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
   \"Wrap around\" (to ON), \"Match case\" (to OFF), or \"Match whole word only\" (to OFF)." (`:71`).
   It appears unless Wrap around is on and both Match case and Match whole word are off, reading the
   dialog's options, not the search's.
+- Count (`IDCCOUNTALL`, `:2605-2645`): "Count: 1 match" or "Count: N matches" (N grouped as
+  `commafyInt`, SRCH-MAC-1) + space + scope, as an `FSMessage`; the reason is the not-found one
+  for 0 outside the most lax options, else the empty-string one once a Count or Mark All of the
+  session found a zero-length Regex match (`:3785-3788`). Invalid regex: "Find: Invalid Regular
+  Expression" as `FSNotFound`, Boost's message as the tooltip (`:4486-4499`). Model:
+  `npp_core::search::status`, tests there; `Searcher::count` reports the zero-length match. App
+  test: `find_window::tests::count_names_scope`.
 
 ## SRCH-HIST-1 — History
 
 - Adding text (`addText2Combo`, `:74–85`): empty text is ignored. An existing entry that matches
   case-insensitively (`CB_FINDSTRINGEXACT`) is removed, and the new text is inserted first and
   selected, so typing `Foo` replaces `foo`.
+- Model: `npp_core::search::status::add_to_history`, test `history_replaces_ignoring_case`.
+- Recall: Notepad++'s Find what is a drop-down combo box over the list. Tessera's field has no
+  list; Down and Up step to the entry after or before the one equal to the field's text ignoring
+  case, the newest when none is, and stop at either end (Win32 combo-box behavior, a SRCH-MAC-1
+  decision, not Notepad++ source). Recalling does not reorder; the search that follows does.
+  Model: `status::recall`, test `recall_steps_through_the_history`; app test
+  `find_window::tests::arrows_recall_the_history`. A clickable drop-down list is not built.
 - Lists are unbounded in memory. Saving (`saveComboHistory`, `:521–553`) keeps the first
   `nbMaxFindHistory*` entries, skips entries of 2,048 units or more (`FINDREPLACE_MAXLENGTH2SAVE`,
   `FindReplaceDlg.h:50`), and puts an empty first entry for Replace with and Filters when their
@@ -318,17 +472,289 @@ before the new attributes are read.
 `replaceStopsWithoutFindingNext` and `confirmReplaceInAllOpenDocs` also have checkboxes on the
 Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the setting directly.
 
+## SRCH-INC-1 — Incremental search bar
+
+`FindIncrementDlg::run_dlgProc` (`FindReplaceDlg.cpp:6448-6677`); model:
+`npp_core::search::incremental`.
+
+- Every search is Normal mode, wrapping, never whole word, with the bar's Match case
+  (`:6597-6601`). Typing searches from the selection start (up: from its end), so each letter
+  lengthens the match in place (`FirstIncremental`, `:3036-3048`). Next and Previous search from
+  the selection start + 1, or up from its end − 1 (`NextIncremental`, `:3049-3060`). Return is
+  Next, Shift+Return Previous; F3 and Shift+F3 in the bar too (`:6542-6563`).
+- An empty field finds nothing and reports found, so the status is empty (`:2975-2979`). Not found
+  leaves the selection and turns the field red (`:6453-6479`). When Match case turns the selected
+  match into none, the selection collapses to its start (`:6638-6642`).
+- Count (`:6614-6633`): the matches over the whole text, kept until the text, Match case or Count
+  changes, and the found match's number among them. The status (`setFindStatus`, `:6701-6764`)
+  is "nth/total" with the user's digit grouping. Wrapping adds " - Reached end of page, continued
+  from top" or " - Reached top of page, continued from bottom" (alone without counts). Not found
+  shows "Phrase not found".
+- Highlight all (`markSelectedTextInc`, `:6679-6699`) is repainted on typing, on Match case and on
+  its own toggle. It marks the selected text's matches over the whole text
+  (`markAllInc`, `:3335-3339`), not the typed text's, and clears when the field is empty or the box
+  is off. Next and Previous leave it. Escape clears it and the counts (`:6535-6540`).
+- The counts are dropped while the bar shows, after an edit to its document
+  (`NppNotification.cpp:75-80`) or a switch to another document (`Notepad_plus.cpp:7093-7095`):
+  `reInitCount` (`FindReplaceDlg.h:600-606`) clears the counted matches and, when there were any,
+  empties the status (`FSResetCount`, `FindReplaceDlg.cpp:6747-6749`); the next search counts
+  again.
+- Search > Incremental Search (`IDM_SEARCH_FINDINCREMENT`, `NppCommands.cpp:1584-1599`) puts
+  the selected text, if any, in the field, which searches it (`setSearchText`'s `WM_SETTEXT`,
+  `FindReplaceDlg.h:590-592`), and shows the bar with the field focused and its text selected
+  (`display`, `:6432-6446`). In the app (`crates/tessera/src/incremental.rs`) the bar is a
+  toolbar item of each pane, at the top of the pane (an exception: Notepad++'s sits at the
+  bottom unless `incrementalSearchBarAtTop`, and its ˄/˅ button is not offered). The field turns
+  red when nothing is found; the highlight is "Incremental highlight all" (`bgColor 0080FF`,
+  `stylers.model.xml:2012`) on the document's active editor. The three boxes start off until
+  M7 reads them from `config.xml`.
+- Tests: `npp_core::search::incremental::tests::typing_moves_selection`, `highlight_all_counts`,
+  `match_case_off_to_on_drops_a_match_to_its_start`; app: `incremental::tests::typing_moves_selection`,
+  `highlight_all_counts`, `counts_refresh_after_an_edit_or_a_tab_switch`.
+
+## SRCH-FINDER-1 — Search results text
+
+`npp_core::search::finder` writes one search's block as `Finder` does; the panel puts each new
+block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every line ends CR LF.
+
+- Search header (`addSearchLine`, `:5761-5781`, then `addSearchResultInfo`, `:5809-5885`,
+  inserted before its CR LF): `Search "<typed text without CR and LF>" (<n> hit|hits in <f>
+  file|files of <k> searched) [<mode>]`, with `selection|selections` when the search ran on a
+  selection. Mode is `Normal`, `Extended` or `RegEx` (`RegEx.` with ". matches newline"), then
+  `: Case`, `: Word` or `: Case/Word`. Line Filter Mode appends ` - Line Filter Mode: only display
+  the filtered results`. The three counts are grouped by the locale (`commafyInt`, see
+  SRCH-MAC-1); `f` counts documents with at least one hit, and `file` is singular only for 1.
+- File title (`addFileNameTitle`, `:5783-5797`, `addFileHitCount`, `:5799-5807`): two spaces,
+  the full path (or the untitled name), ` (1 hit)` or ` (<n> hits)` with no grouping. A document
+  without hits gets no title. Hits count matches, not lines.
+- Found line (`processRange`, `:3602-3649`, `foundLine`, `:5887-5966`): tab, `Line `, the line
+  number right-aligned to the document's line count (`nbDigitsFromNbLines`,
+  `MISC/Common/Common.cpp:1549-1569`), `: `, the line's text without its line end. Lines are cut
+  by Scintilla's default line ends (CR LF, CR, LF).
+- Long lines: the line is read up to 2044 bytes (`:3623-3627`; its UTF-16 length is the converted length, `getSizeW`, `MISC/Common/Common.h:71`, `:100-120`); a result line of 2048 bytes or
+  more is cut at 2041, backed off to a character start, and ends ` ...` (`:5949-5959`).
+- Segments (the lexer's `SearchResultMarkingLine`): the hit's byte ends are converted to UTF-16
+  only when both fall in the part read (`Common.cpp:502`), moved past the prefix, and converted
+  back to UTF-8 only when both are below the result line's UTF-16 length (`Common.cpp:581`);
+  otherwise they keep their earlier units. A hit across the line end therefore paints through
+  the CR LF, and one past the read part keeps byte offsets that point past the cut text.
+- One entry per found line (`showOnlyOneEntryPerFoundLine`, default on, `Parameters.h:744`): a
+  further hit on the same line adds its segment to that line's entry, unless the line was cut
+  and the segment ends at or past 2048, which writes the line again (`:5934-5943`).
+- Styles (`ColouriseSearchResultLine`, `lexilla/lexers/LexSearchResult.cxx:58-107`): a line starting
+  with a space is a file title, with a tab a found line, else the search header. A found line is
+  default up to its first digit, line number up to `:`, then each segment that starts inside the
+  line is a hit (to the line's end if it ends past it), the rest default.
+- Unverified until a Windows oracle runs: how `MultiByteToWideChar` replaces a character the
+  2044-byte read splits (it only changes the UTF-16 length a guard compares with; the cut text
+  never shows it). Open point for the Tessera half: for an ANSI document Notepad++ reads 2044
+  code-page bytes, while Tessera's view holds UTF-8.
+- Find All (`processAll(ProcessFindAll)`, `:3341-3420`): the whole document (`isEntire`), or
+  with In selection the main selection unless it covers the document (`findInCurrentFile`,
+  `Notepad_plus.cpp:2502-2531`); zero-length matches are hits. Find All in All Opened
+  Documents searches each open buffer once, whole, In selection ignored (`findInOpenedFiles`,
+  `Notepad_plus.cpp:2403-2499`); `searched` counts them. An invalid regex stops the search, the
+  block is still written and the status line shows the error. With a hit the dialog hides
+  (`findDlgAlwaysVisible` off) and the panel takes the focus; with none the panel is shown and
+  the dialog keeps it (`findAllIn`, `:3990-4002`).
+- Navigation: Enter opens the occurrence whose segment holds the caret, ends included, else the
+  line's first (`gotoFoundLine(0)`, `:640-685`), and selects its segment in the panel, cut at the
+  line end (`FinderProc`, `:5038-5056`). Next and Previous Search Result
+  (`IDM_SEARCH_GOTONEXTFOUND`, `GOTOPREVFOUND`, `NppCommands.cpp:1671-1681`) walk occurrence by
+  occurrence inside the caret's search only, wrapping there and skipping titles
+  (`gotoNextFoundResult`, `:903-1085`, `getCurrentPosInLineInfo`, `:815-879`,
+  `anchorWithNoHeaderLines`, `:881-901`). Search Results Window (`IDM_FOCUS_ON_FOUND_RESULTS`,
+  `:1683-1690`) focuses the panel, or the document when the panel has the focus.
+- Tessera half (`crates/tessera/src/results.rs`): a bottom dock panel with a read-only editor
+  over the block text (its CR LF shown as Zed's line breaks; columns are unchanged). A
+  double-click opens the hit under the click as Enter does: from the caret the first click put
+  there, read before the second press makes the editor select a word and move its caret to the
+  word's end (`SCN_DOUBLECLICK` sets the caret at the clicked position, `:592-597`; on
+  "foofooZ" the second "foo" opens, `results::tests::double_click_opens_the_hit_under_the_click`).
+  Next and Previous Search Result carry their own action type
+  (`menus::NppOnResults`), handled only while the panel holds a search, so their menu items are
+  disabled before the first one, from the floating Find window too, which forwards them only
+  then (`Notepad_plus.cpp:700-701`). Exceptions: the `searchResult` styles (per-file group colours)
+  and folding of search and file headers are not done yet; Search Results Window does nothing
+  until a search has run.
+- Fixtures: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
+  (source-derived); `next_found_result_walks_the_caret_search`,
+  `enter_takes_the_hit_under_the_caret` there; `results::tests::*` in the app
+  (`finder_text_matches_format`, `enter_opens_hit`, `next_and_previous_search_result`,
+  `find_all_in_open_documents_counts_each_document`, `double_click_opens_hit`,
+  `search_result_commands_wait_for_a_search`).
+
+## SRCH-FIF-1 — Find in Files filters and folder walk
+
+`npp_core::search::filters` is the pure half; Tessera's walker supplies the listing.
+
+- Field: the Filters text, at most 511 UTF-16 units (`GetDlgItemText` into 512, `:2389-2395`),
+  cut at white space by `cutString` (`Parameters.cpp:806-829`, classic-locale `isspace`: space,
+  tab, LF, VT, FF, CR). `;` does not split it. No pattern gives `*.*`, which also replaces the
+  field's text; if every pattern starts with `!` (a lone `!` included), `*.*` goes first
+  (`getAndValidatePatterns`, `:4368-4380`, `allPatternsAreExclusion`,
+  `MISC/Common/Common.cpp:1123-1135`).
+- Files (`matchInList`, `Common.cpp:1083-1100`) match on their **name**: a pattern of `!` plus at
+  least one unit excludes, and wins wherever it stands; a lone `!` is an inclusion of the name
+  "!". Folder rules `!\x` and `!+\x` are also tried as file exclusions and match no name.
+- Folders (`matchInExcludeDirList`, `Common.cpp:1102-1121`) are only ever excluded: `!+\spec`
+  (more than 3 units) at every level, `!\spec` (more than 2) only at level 1, the searched
+  folder's own children (`getMatchedFileNames` starts at level 0 and adds 1 on entry,
+  `Notepad_plus.cpp:1944-1946`).
+- Walk (`getMatchedFileNames`, `Notepad_plus.cpp:1944-1995`): entries in listing order, each
+  sub-folder walked where it is reached. A folder is skipped if hidden and "In hidden folders" is
+  off, if "In all sub-folders" is off, if it is `.` or `..`, or if a folder rule excludes it.
+  Hidden **files** are searched. Notepad++ lists with `FindFirstFile`, so its order is the file
+  system's (NTFS sorts names case-insensitively); Tessera's walker decides the macOS order and
+  the macOS meaning of hidden (open points for ticket 9).
+- `PathMatchSpec` is Windows', not Notepad++'s. Tessera models it on Wine's `PathMatchSpecW`:
+  `*.*` matches every name; otherwise a `;`-separated list of masks, leading spaces dropped,
+  `*` any run, `?` one UTF-16 unit (a supplementary character takes two, as in Wine's
+  `path_match_maskW`), other characters compared after simple upper-casing. Its
+  case folding, `*.*` and `;` handling, and which non-ASCII white space `isspace` splits on are
+  unverified until a Windows oracle runs.
+- Fixture: `filters_exclude` and its neighbours in `crates/npp_core/tests/filters.rs`
+  (source-derived except the `PathMatchSpec` cases).
+- Tessera half (`crates/tessera/src/find_in_files.rs`, M3 ticket 9), deciding the open points:
+  the listing is sorted by name ignoring case (as NTFS lists); hidden means a name starting with
+  `.` or `UF_HIDDEN` on the entry itself; a symbolic link to a folder is entered, as Notepad++
+  enters every entry with `FILE_ATTRIBUTE_DIRECTORY`, junctions and folder links included
+  (`Notepad_plus.cpp:1957-1972`), except a link to a folder already being walked (the chosen
+  folder or one between it and the link), which Notepad++ would walk until the path is too
+  long (an exception). A link to a file is read, so Find in Files searches its target. The
+  chosen folder is opened once (`safe_save::Folder::open`, `O_DIRECTORY`, links in the path the
+  user gave followed and the path canonicalized by that one open), and the walk goes down from
+  that descriptor, one `openat(O_DIRECTORY|O_NOFOLLOW)` per folder; a link to a folder is
+  opened through and marked linked. Each file is read from its folder's descriptor
+  (`openat(O_NOFOLLOW|O_NONBLOCK)` and `fstat`; a search follows a link at the name). Nothing is
+  resolved by path once the walk has started, so a chosen folder swapped for a link meanwhile
+  changes nothing the walk reads or writes
+  (`find_in_files::tests::a_root_swapped_for_a_link_after_the_walk_starts_is_not_written_through`).
+  Replace in Files never writes a file reached through a link, at its name or as any folder
+  under the chosen one (data safety, an exception): it writes with `safe_save::Folder::write`,
+  through the folder's descriptor and against the read's binding (the folder's identity and the
+  file's), and only while every folder between it and the chosen one is still the entry of its
+  name in the one above, so a folder moved away after the read is refused even when a link puts
+  it back on the old path (`a_folder_relocated_after_its_read_is_not_written`,
+  `a_folder_swapped_for_a_link_is_not_written_through`). That last check and the write are two
+  calls; a folder moved between them is written where it now is (a limit).
+  Each skipped file is named in the status line (`Skipped (link): …`). Each file is searched whole
+  (`isEntire`, `findInFiles`, `Notepad_plus.cpp:2266-2400`): an open one in its buffer, any
+  other through `npp_core::search::files` on bytes read through the walk's descriptors and loaded
+  as opening it would; a file that does not load is skipped (an exception) but counted:
+  `searched` counts every file the filters matched, as `filesCount` does
+  (`Notepad_plus.cpp:2300`, `:2380`).
+- Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
+  (`replaceInFilesConfirmCheck`, `FindReplaceDlg.cpp:5645-5663`): an open document is replaced
+  in its buffer as one Undo and saved when something changed (`saveBuffer`,
+  `Notepad_plus.cpp:2108-2140`), through M1's document path (`Documents::apply_view_edits`) and
+  its own save rules, which end in `safe_save`. A walked file is an open document when it is the
+  file a document shows (device and inode, links followed), whatever path reached it, a folder
+  link included; the status line names each one replaced (`Open document: …`), and Find in
+  Files searches it in its buffer under the walked name
+  (`find_in_files::tests::replace_edits_an_open_document_reached_through_a_link`). Any other file is written with `safe_save::Folder::write`
+  against the binding of the very file read, so a file changed in between is not overwritten.
+  A file that does not load back to its own bytes (`Loaded::lossless`), or whose replacement
+  its code page cannot hold, is never rewritten (data safety, an exception: Notepad++ saves
+  what it decoded). Status: `Replace in Files: 1 occurrence was replaced.` or `… <n>
+  occurrences were replaced.` (`:2158-2166`).
+  Limit, a rewrite in place: the binding a write is checked against is the folder's and the
+  file's device and inode, so another program that rewrites a file's bytes in place, keeping
+  its inode, between Replace in Files' read and its write is not seen, and its bytes are
+  replaced by the ones Replace in Files computed from the earlier read. This is ADR 0018's
+  Limit 1 ("A rewrite in place … keeps its inode, so identity cannot see it, and the save
+  overwrites that program's bytes"; stated on `feat/m2-lifecycle` at 916434f), which M2 ticket
+  5's modification-time check owns. Notepad++ has the same window and no check at all: it loads
+  the file, replaces in the buffer and saves over it (`Notepad_plus.cpp:2112-2139`).
+- Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
+  asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
+  read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
+- Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
+  `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
+  `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).
+  Not done yet: the Find in Projects tab (M6), "Follow current doc." and filling Directory from
+  the active document, the replace progress window.
+
+## SRCH-CHAR-1 — Find Characters in Range
+
+Search > Find Characters in Range… (`IDM_SEARCH_FINDCHARINRANGE`, `NppCommands.cpp:1908`) opens
+`FindCharsInRangeDlg` (`WinControls/FindCharsInRange/FindCharsInRange.cpp`, a bare `:<line>` in
+this section). `npp_core::search::chars_in_range` is the pure half.
+
+- Choices (`findCharsInRange.rc`, `WM_INITDIALOG` `:27-42`): Non-ASCII characters (128–255), the
+  default; ASCII characters (0–127); Custom range, two fields of at most three digits
+  (`EM_LIMITTEXT 3`, `ES_NUMBER`) filled with 0 and 255 and enabled only with that choice.
+  Direction Down by default; Wrap around unchecked by default (the handler's `isWrap = true` is
+  overwritten by `getDirectionFromUI`, `:138`, `:212-216`).
+- Range check (`getRangeFromUI`, `:218-253`): a blank custom field, a value over 255 or a start
+  past the end shows "You should type between 0 and 255." ("Range Value problem") and searches
+  nothing.
+- Search (`findCharInRange`, `:156-210`) runs on the document's **bytes**: down from the caret,
+  up from the byte before it; with Wrap around, the whole document again from its far end. The
+  first byte within the range is selected alone, anchor before and caret after it down, the
+  reverse up (`SCI_SETSEL`, `:206`; Scintilla does not move either end off a character,
+  `scintilla/src/Editor.cxx:657-671`). A UTF-8 character of two bytes is therefore found twice,
+  once per byte. Not found does nothing: no message, no beep. A caret past the end finds nothing
+  (`:161-162`).
+- In the app (`crates/tessera/src/chars_in_range.rs`, M3 ticket 11) the dialog is a workspace
+  modal (an exception: Notepad++'s is modeless), Return is Find and Escape Close. Zed cannot hold
+  a selection end inside a character, so the byte found is selected with the rest of its
+  character, and a CR or LF with the rest of its CR LF, in the search's direction
+  (`chars_in_range::widen`, an exception): a two-byte character is found once, not once per
+  byte. The scan runs on the view's UTF-8 bytes for every document, as Notepad++'s does: it
+  transcodes an ANSI file to UTF-8 when it loads it, so Scintilla's document holds UTF-8
+  (`Buffer.cpp:2329-2336`), and every choice, a custom range included, finds the same bytes in
+  both; only the whole-character selection above differs. The range fields are editable only
+  with Custom range and hold at most three characters (`EnableWindow`, `EM_LIMITTEXT`,
+  `FindCharsInRange.cpp:31-40`, `:98-111`). A custom field that is not a number is
+  `GetDlgItemInt`'s failure.
+- Fixture: `non_ascii_range_wraps` and its neighbours in `crates/npp_core/tests/chars_in_range.rs`
+  (source-derived), `widen_selects_the_whole_character`; app: `chars_in_range::tests::non_ascii_range_wraps`,
+  `custom_range_is_checked`, `range_fields_are_custom_only_and_three_digits`.
+
 ## SRCH-MAC-1 — macOS adaptation
 
-- The dialog is one floating `NSPanel` per app, hosting SwiftUI, acting on the active view of the
-  workspace window (ADR 0004). Its title follows the selected tab. M3a shows the Find, Replace and
-  Mark tabs. Find in Files and Find in Projects arrive in M3b, in Notepad++'s tab order. It is not
-  modal, and closing it keeps its state for the session.
+- The dialog is one floating GPUI window per app (`WindowKind::Floating`, `find_window.rs`),
+  acting on the active document of the workspace window that last opened it. Its state (options,
+  Find what, history) is the session's, held apart from the window, so closing the window keeps
+  it and Find Next works with the window closed; the status line is set only while the window is
+  open. It shows the Find tab (Find Next, Find Previous, Count, the options) and the Replace tab
+  (Replace with, with its own history and arrow recall, Replace and Replace All). Search > Find
+  and Search > Replace open it on their tab (`doDialog`, `NppCommands.cpp:1556-1575`); Mark
+  stays missing until ticket 6. Zed's in-document search bar and the `search` crate are not
+  linked. It is not modal. Tests: `find_window::tests::*`, among them
+  `search_replace_opens_the_replace_tab`.
+- Regex backward message box: OK shows the Find window but does not focus the Regular expression
+  radio, which the GPUI window does not have as a focusable control (an exception).
+- Menus from the Find window: GPUI sends a menu item's action to the active window
+  (`gpui/src/platform/app_menu.rs:351-357`, `gpui/src/app.rs:2942`), so while the Find window is
+  key its root forwards the menu bar's actions to the workspace window that owns it; `NppMissing`
+  is never forwarded, so missing commands stay disabled. A listener receives the action only as
+  `&dyn Any`, so a type the menu bar sends with several values (`NppCommand`, `SelectNext`,
+  `pane::ActivateItem`, `MoveItemToPaneInDirection`) is forwarded by its
+  concrete type, value and all; the others by one stored value. Probe:
+  `search_seams::menu_reaches_workspace_from_find_window`, which fails when a new type carries
+  several values.
+- Marks: six background layers under `HighlightKey::HighlightsTreeView(0..6)` (indicators 31 and
+  25–21) paint together on one editor and are per editor, so every editor of a buffer is painted;
+  `language_tools` and `debugger_ui`, Zed's own users of the key, are not linked. Probe:
+  `search_seams::borrowed_keys_paint_six_layers`. One `Buffer::edit` call over many ranges between
+  finalized transactions is one Undo: `search_seams::edit_batch_is_one_undo`.
 - Return activates the default button. Shift+Return reverses the direction for that search
-  (SRCH-FIND-1 step 2).
+  (SRCH-FIND-1 step 2). Inside the window ⌘G/F3 are Find Next (down) and ⇧⌘G/⇧F3 Find Previous
+  (up), adding to the history as the buttons do (`:2092-2105`); Escape closes it. ⌘F, ⌥⌘F, ⌘G,
+  F3, ⇧⌘G and ⇧F3 in a document are bound over Zed's keymap (`find_bindings` in `main.rs`).
+  Zed's keymap entries for its search bar's actions no longer load, and the keymap load logs
+  them as skipped. Tests: `cmd_f_opens_the_find_window_and_return_finds`,
+  `search_replace_opens_the_replace_tab`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
   loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
   changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).
+- The zero-length calltip is a one-line block under the match's line at its column, since Zed's
+  editor has no call tip over the text (an exception: the lines below move down while it shows).
+  Scintilla cancels a call tip on most key commands and on clicks (`ScintillaBase.cxx:185-201`,
+  `:587`); Tessera cancels it on an edit or when the caret leaves the match, so Left and Right,
+  which keep Scintilla's, cancel Tessera's (an exception).
 - `FSNotFound` beeps with `NSSound.beep()` unless `muteSounds` is on. Notepad++ also flashes the
   window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an exception).
 - Count's digit grouping comes from the user's locale (`Locale.current`), because `std::locale("")`
@@ -352,7 +778,7 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
 | SRCH-EMPTY-01…08 | flags table, SRCH-CRLF-1 | `^`, `$`, `\b`, `(?=x)` under Find Next, Replace All and Count, LF and CRLF files |
 | SRCH-SMP-01…04 | regex semantics | `.` against U+1F600; `.{2}`; lookbehind over a surrogate pair |
 | SRCH-NEXT-01…06 | SRCH-FIND-1 | wrap messages; up from position 0; Shift+Return; regex backward box; F3 before the dialog was opened does nothing; anchor at start, caret at end |
-| SRCH-REPL-01…06 | SRCH-REPL-1 | first click only selects; replace + next; stop-after-replace; wrap message; read-only; `$1`, `\U…\E`, `(?1yes:no)` |
+| SRCH-REPL-01…06 | SRCH-REPL-1 | first click only selects; replace + next with the continuation; stop-after-replace; wrap both ways; up finds the replacement, Extended replacement; `$1`, `\U…\E`, `(?1yes:no)`. Read-only: `find_window::tests::read_only_refused` and `replace_refuses_read_only` |
 | SRCH-ALL-01…08 | SRCH-ALL-1 | ranges for down, up, wrap, in selection; one Undo reverts Replace All; selection after Replace All in selection; delta when the replacement is longer, shorter or empty |
 | SRCH-MARK-01…05 | SRCH-ALL-1, SRCH-MARK-2 | indicator 31, bookmark lines, purge, clear in selection, copied text separators |
 | SRCH-STAT-01…06 | SRCH-STAT-1 | each message and scope; 33-character query with `&`; reason rules; sticky empty-match flag; Count grouping under en-US and pt-BR |
