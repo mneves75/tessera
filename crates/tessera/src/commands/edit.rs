@@ -92,6 +92,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER",
     "IDM_EDIT_INSERT_DATETIME_SHORT",
     "IDM_EDIT_INSERT_DATETIME_LONG",
+    "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED",
     "IDM_EDIT_PASTE_AS_HTML",
     "IDM_EDIT_PASTE_AS_RTF",
     "IDM_EDIT_AUTOCOMPLETE",
@@ -249,6 +250,15 @@ fn perform(
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
+        "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED" => {
+            // NppCommands.cpp:205-220: config.xml's customizedFormat, in the region's names.
+            let format = cx
+                .try_global::<crate::preferences::Preferences>()
+                .and_then(|p| p.config.value("insertDateTime", Some("customizedFormat")))
+                .unwrap_or("yyyy-MM-dd HH:mm:ss")
+                .to_string();
+            replace_selection(&doc, custom_date_time(&format))
+        }
         "IDM_EDIT_PASTE_AS_HTML" => {
             pasteboard_text("public.html").and_then(|text| replace_selection(&doc, text))
         }
@@ -561,6 +571,121 @@ fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
             let time = format(0, SHORT);
             let day = format(if long { LONG } else { SHORT }, 0);
             format!("{time} {day}")
+        }
+    })
+}
+
+/// `getDateTimeStrFrom` (EDIT-DATE-1) at the local time now, with the month, day, AM/PM and era
+/// names of the user's region format ([`region_format_locale`]), as Windows' `GetDateFormatEx`
+/// takes them from `LOCALE_NAME_USER_DEFAULT`.
+fn custom_date_time(format: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as libc::time_t);
+    // SAFETY: localtime_r fills the zeroed tm from a valid time_t.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    let moment = npp_core::date_time::Moment {
+        year: tm.tm_year + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
+        weekday: tm.tm_wday as u32,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        second: tm.tm_sec as u32,
+    };
+    npp_core::date_time::format(
+        format,
+        &moment,
+        &locale_names(region_format_locale().as_deref()),
+    )
+}
+
+/// `NSDateFormatter`'s symbols in `locale` (the current one without), English where one is
+/// missing.
+fn locale_names(locale: Option<&str>) -> npp_core::date_time::Names {
+    let fallback = npp_core::date_time::Names {
+        months: [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ]
+        .map(String::from),
+        short_months: [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ]
+        .map(String::from),
+        days: [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ]
+        .map(String::from),
+        short_days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(String::from),
+        am: "AM".into(),
+        pm: "PM".into(),
+        era: "A.D.".into(),
+    };
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+            if let Some(id) = locale.and_then(ns_string) {
+                let locale: Retained<AnyObject> =
+                    msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+                let _: () = msg_send![&*formatter, setLocale: &*locale];
+            }
+            let list = |array: Option<Retained<AnyObject>>| -> Vec<String> {
+                let Some(array) = array else {
+                    return Vec::new();
+                };
+                let count: usize = msg_send![&*array, count];
+                (0..count)
+                    .map(|i| {
+                        let item: Retained<AnyObject> = msg_send![&*array, objectAtIndex: i];
+                        rust_string(&item)
+                    })
+                    .collect()
+            };
+            let one = |text: Option<Retained<AnyObject>>, or: &str| {
+                text.map(|text| rust_string(&text))
+                    .unwrap_or_else(|| or.to_string())
+            };
+            let mut names = fallback.clone();
+            if let Ok(months) = list(msg_send![&*formatter, monthSymbols]).try_into() {
+                names.months = months;
+            }
+            if let Ok(months) = list(msg_send![&*formatter, shortMonthSymbols]).try_into() {
+                names.short_months = months;
+            }
+            if let Ok(days) = list(msg_send![&*formatter, weekdaySymbols]).try_into() {
+                names.days = days;
+            }
+            if let Ok(days) = list(msg_send![&*formatter, shortWeekdaySymbols]).try_into() {
+                names.short_days = days;
+            }
+            names.am = one(msg_send![&*formatter, AMSymbol], "AM");
+            names.pm = one(msg_send![&*formatter, PMSymbol], "PM");
+            if let Some(era) = list(msg_send![&*formatter, eraSymbols]).get(1) {
+                names.era = era.clone();
+            }
+            names
         }
     })
 }
@@ -3857,6 +3982,32 @@ pub(super) mod tests {
             assert!(after.contains(':') && !after.contains('x'), "{after}");
             assert_eq!(undo(&editor, cx), "axb");
         }
+    }
+
+    /// Date Time (customized) inserts config.xml's customizedFormat through
+    /// `getDateTimeStrFrom` (NppCommands.cpp:205-220), replacing the selection, one Undo.
+    #[gpui::test]
+    async fn insert_date_time_customized_uses_the_config_format(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "insertDateTime",
+                Some("customizedFormat"),
+                "[yyyy]",
+            )
+        });
+        set_marked(&editor, "a«xˇ»b", cx);
+        send("IDM_EDIT_INSERT_DATETIME_CUSTOMIZED", &workspace, cx);
+        // SAFETY: localtime_r fills the zeroed tm from a valid time_t.
+        let year = unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&now, &mut tm);
+            tm.tm_year + 1900
+        };
+        assert_eq!(marked(&editor, cx), format!("a[{year}]ˇb"));
+        assert_eq!(undo(&editor, cx), "axb");
     }
 
     /// Paste HTML/RTF Content inserts the clipboard's raw markup (NppCommands.cpp:895), read

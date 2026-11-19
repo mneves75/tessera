@@ -9,6 +9,7 @@ mod charclass;
 pub mod codepage;
 pub mod column_editor;
 pub mod comment;
+pub mod date_time;
 pub mod doc;
 pub mod formats;
 pub mod hash;

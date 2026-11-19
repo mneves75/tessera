@@ -1753,6 +1753,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "insertDateTime",
+        Some("customizedFormat"),
+        "applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1)",
+    ),
+    (
         "TabSetting",
         Some("size"),
         "applied: Zed's `tab_size`, where langs.xml sets no `tabSettings` (`ScintillaEditView.cpp:4436-4451`)",

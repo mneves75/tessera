@@ -684,6 +684,25 @@ Edit > Paste Special > Copy, Cut and Paste Binary Content (`NppCommands.cpp:555-
 - Deviation: Scintilla joins a rectangular selection's rows with EOLs; Zed has no rectangular
   selection, so its multiple selections are concatenated as stream selections are.
 
+## Date Time (customized) (EDIT-DATE-1)
+
+Edit > Insert > Date Time (customized) (`NppCommands.cpp:205-220`) replaces the selection with
+config.xml's `insertDateTime customizedFormat` (default `yyyy-MM-dd HH:mm:ss`,
+`Parameters.cpp:6895-6899`) formatted at the local time by `getDateTimeStrFrom`
+(`MISC/Common/Common.cpp:1635-1673`), ported as `npp_core::date_time::format`.
+
+- Every `t` becomes `\x01` first (`escapeTimeFormat`, `:1591-1603`), quoted or not.
+- The time pass (`GetTimeFormatEx`) reads `h`, `hh`, `H`, `HH`, `m`, `mm`, `s`, `ss`; the date
+  pass (`GetDateFormatEx`) reads its output: `d`, `dd`, `ddd`, `dddd`, `M`…`MMMM`, `y`, `yy`,
+  `yyyy` (three or five `y` as four) and `g`/`gg`.
+- Then `\x01\x01` is the AM/PM string and a lone `\x01` its first letter (`unescapeTimeFormat`,
+  `:1606-1632`).
+- Each pass copies single-quoted text without its quotes (`''` is one quote), so the date pass
+  reads text quoted for the time pass. This follows the Windows API's documented rules; it was not
+  checked on Windows.
+- The names (months, days, AM/PM, era) are `NSDateFormatter`'s in the user's region format, the
+  locale Windows' `LOCALE_NAME_USER_DEFAULT` stands for.
+
 ## Auto-completion and call tips (EDIT-AC-1, M4)
 
 `npp_core::api` reads `autoCompletion/<language>.xml` and builds the completion list and the call
