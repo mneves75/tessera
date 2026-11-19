@@ -87,3 +87,23 @@ Order: 1, 2, 3 first (the exit criterion), then 4, 5, 6, 7.
 - **Order dependence.** A repeated `<GUIConfig>` is read last-wins, as the loop does; the writer
   writes one. The property test generates repeats.
 - **Locale.** Integers are written with pugixml's `%d`/`%u`, never a locale formatter.
+
+## Status (2026-11-19)
+
+Tickets 1–7 done on `feat/m7-preferences`. Ticket 6 ships three localization files (English,
+French, Brazilian Portuguese; L10N-DEV-1) and relabels the menus and the Preferences dialog; the
+disabled Preferences controls carry Notepad++'s own labels from the file (PREF-CTRL-2).
+
+Open, each kept in `config.xml` with its reason in 02-formats/config.md:
+
+- **Backup and auto-save snapshots** (`Backup`): needs a periodic snapshot writer through
+  `safe_save` and a restore path; Tessera writes none.
+- **Recent files** (`History`): read and written, but File > Recent Files is not built from it.
+- **Session restore** (`RememberLastSession`, `KeepSessionAbsentFileEntries`): Tessera restores
+  no session (AGENTS.md); applying it needs an owner decision on that rule.
+- **Delimiter** (`delimiterSelection`, `wordCharList`): Zed's Select Around Delimiters takes
+  brackets only, and its word characters are per language.
+- **MISC**: the remaining fields are Windows-only or wait on features (Ctrl+Tab switcher,
+  document peeker, auto-detection modes).
+- **Message boxes**: `<MessageBox>` strings are read; Tessera shows none of Notepad++'s yet.
+- A captured v8.9.9 `config.xml` for the conformance oracle (14-conformance).
