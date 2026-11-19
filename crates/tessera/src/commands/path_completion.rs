@@ -16,12 +16,13 @@ use npp_core::path_completion::{
 use project::{Completion, CompletionResponse, CompletionSource};
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_EDIT_AUTOCOMPLETE_PATH"];
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[];
 
 /// The commands here whose handler reaches past the editor: a directory listing (ADR 0021; `tessera-cli
 /// run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = COMMANDS;
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_EDIT_AUTOCOMPLETE_PATH"];
 
 pub(crate) fn run(
     _: &str,

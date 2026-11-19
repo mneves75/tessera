@@ -403,35 +403,130 @@ pub fn coverage(id: CommandId) -> Coverage {
     }
 }
 
-/// Whether performing `id` can reach past the editor: the disk, the clipboard, a directory
-/// listing, another program or the network (ADR 0021). Read off what performs it: the Zed action
-/// it dispatches, the module handler that lists it, File > Open's panel, and an Encoding command
-/// that reads the file again. Closing and quitting are not counted: their only disk write is the
-/// user's own answer to the unsaved-work question.
-pub(crate) fn reaches_out(id: CommandId) -> bool {
-    use editor_actions::{Copy, CopyFileName, Cut, OpenSelectedFilename, Paste};
-    use zed_actions::{editor::RevealInFileManager, workspace::CopyPath};
-    let zed = [
-        Save::name_for_type(),
-        SaveAs::name_for_type(),
-        SaveAllDocuments::name_for_type(),
-        Cut::name_for_type(),
-        Copy::name_for_type(),
-        Paste::name_for_type(),
-        CopyPath::name_for_type(),
-        CopyFileName::name_for_type(),
-        OpenSelectedFilename::name_for_type(),
-        RevealInFileManager::name_for_type(),
-    ];
-    zed_action(id.name).is_some_and(|(action, _)| zed.contains(&action.name()))
-        || crate::commands::reaches_out(id.name)
-        || id.name == "IDM_FILE_OPEN"
-        || matches!(
-            conversion(id.name, id.value),
-            Some(Conversion::Encoding(
-                EncodingCommand::EncodeIn(_) | EncodingCommand::CharacterSet(_)
-            ))
-        )
+/// What performing a command reaches (ADR 0021).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Only the editor and its open documents: `tessera-cli run` performs it.
+    Editor,
+    /// The disk, the clipboard, a directory listing, another program or the network: `run`
+    /// refuses it.
+    Outside,
+}
+
+/// The Zed-performed commands whose action reaches past the editor: a save, the clipboard, a file
+/// under the caret, Finder.
+const ZED_REACHES_OUT: &[&str] = &[
+    "IDM_FILE_SAVE",
+    "IDM_FILE_SAVEAS",
+    "IDM_FILE_SAVEALL",
+    "IDM_EDIT_CUT",
+    "IDM_EDIT_COPY",
+    "IDM_EDIT_PASTE",
+    "IDM_EDIT_FULLPATHTOCLIP",
+    "IDM_EDIT_FILENAMETOCLIP",
+    "IDM_EDIT_OPENSELECTEDFILETOEDIT",
+    "IDM_FILE_OPEN_FOLDER",
+];
+
+/// The Zed-performed commands whose action acts only on the editor and its open documents.
+/// Closing and quitting are counted here: their only disk write is the user's own answer to the
+/// unsaved-work question.
+const ZED_STAYS_IN: &[&str] = &[
+    "IDM_FILE_NEW",
+    "IDM_FILE_CLOSE",
+    "IDM_FILE_CLOSEALL",
+    "IDM_FILE_EXIT",
+    "IDM_EDIT_UNDO",
+    "IDM_EDIT_REDO",
+    "IDM_EDIT_DELETE",
+    "IDM_EDIT_SELECTALL",
+    "IDM_SEARCH_GOTOLINE",
+    "IDM_VIEW_WRAP",
+    "IDM_VIEW_ZOOMIN",
+    "IDM_VIEW_ZOOMOUT",
+    "IDM_VIEW_ZOOMRESTORE",
+    "IDM_VIEW_GOTO_ANOTHER_VIEW",
+    "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
+    "IDM_ABOUT",
+    "IDM_FILE_CLOSEALL_BUT_CURRENT",
+    "IDM_FILE_CLOSEALL_BUT_PINNED",
+    "IDM_FILE_CLOSEALL_TOLEFT",
+    "IDM_FILE_CLOSEALL_TORIGHT",
+    "IDM_FILE_CLOSEALL_UNCHANGED",
+    "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE",
+    "IDM_EDIT_MULTISELECTUNDO",
+    "IDM_EDIT_TOGGLEREADONLY",
+    "IDM_SEARCH_GOTOMATCHINGBRACE",
+    "IDM_SEARCH_SELECTMATCHINGBRACES",
+    "IDM_SEARCH_TOGGLE_BOOKMARK",
+    "IDM_SEARCH_NEXT_BOOKMARK",
+    "IDM_SEARCH_PREV_BOOKMARK",
+    "IDM_VIEW_INDENT_GUIDE",
+    "IDM_VIEW_TAB1",
+    "IDM_VIEW_TAB_START",
+    "IDM_VIEW_TAB2",
+    "IDM_VIEW_TAB3",
+    "IDM_VIEW_TAB4",
+    "IDM_VIEW_TAB5",
+    "IDM_VIEW_TAB6",
+    "IDM_VIEW_TAB7",
+    "IDM_VIEW_TAB8",
+    "IDM_VIEW_TAB9",
+    "IDM_VIEW_TAB_END",
+    "IDM_VIEW_TAB_NEXT",
+    "IDM_VIEW_TAB_PREV",
+    "IDM_VIEW_TAB_MOVEFORWARD",
+    "IDM_VIEW_TAB_MOVEBACKWARD",
+    "IDM_VIEW_SWITCHTO_OTHER_VIEW",
+    "IDM_VIEW_FOLDALL",
+    "IDM_VIEW_UNFOLDALL",
+    "IDM_VIEW_FOLD_CURRENT",
+    "IDM_VIEW_UNFOLD_CURRENT",
+    "IDM_VIEW_FOLD_1",
+    "IDM_VIEW_FOLD_2",
+    "IDM_VIEW_FOLD_3",
+    "IDM_VIEW_FOLD_4",
+    "IDM_VIEW_FOLD_5",
+    "IDM_VIEW_FOLD_6",
+    "IDM_VIEW_FOLD_7",
+    "IDM_VIEW_FOLD_8",
+];
+
+/// What performing `id` reaches (ADR 0021), read off what performs it: the Zed lists above, the
+/// module handler's own lists (`commands::reach`), and each path of [`perform_own`]. `None` means
+/// a performed command nobody classified, which a test forbids; `tessera-cli run` refuses it.
+pub(crate) fn reach(id: CommandId) -> Option<Reach> {
+    if zed_action(id.name).is_some() {
+        return if ZED_REACHES_OUT.contains(&id.name) {
+            Some(Reach::Outside)
+        } else if ZED_STAYS_IN.contains(&id.name) {
+            Some(Reach::Editor)
+        } else {
+            None
+        };
+    }
+    if let Some(reach) = crate::commands::reach(id.name) {
+        return Some(reach);
+    }
+    match id.name {
+        "IDM_WINDOW_MRU_FIRST" => return Some(Reach::Editor),
+        // File > Open's panel and the theme importer read files the user picks.
+        "IDM_FILE_OPEN" | "IDM_SETTING_IMPORTSTYLETHEMES" => return Some(Reach::Outside),
+        _ => {}
+    }
+    // Setting the document's language.
+    if lang_menu::pick(id.value).is_some() {
+        return Some(Reach::Editor);
+    }
+    match conversion(id.name, id.value)? {
+        Conversion::Eol(_) | Conversion::Encoding(EncodingCommand::ConvertTo(_)) => {
+            Some(Reach::Editor)
+        }
+        // Reads the file again.
+        Conversion::Encoding(EncodingCommand::EncodeIn(_) | EncodingCommand::CharacterSet(_)) => {
+            Some(Reach::Outside)
+        }
+    }
 }
 
 /// A menu label: the localization file's, as a macOS label naming Tessera, else the
@@ -879,6 +974,37 @@ pub fn quit(_: &Quit, cx: &mut App) {
 mod tests {
     use super::*;
     use gpui::Focusable as _;
+
+    /// The Zed lists hold only Zed-performed commands, each once, and none in `ZED_STAYS_IN`
+    /// dispatches an action that saves, touches the clipboard, opens a file under the caret or
+    /// reveals one in Finder (ADR 0021).
+    #[test]
+    fn zed_reach_lists_match_the_actions() {
+        use editor_actions::{Copy, CopyFileName, Cut, OpenSelectedFilename, Paste};
+        use zed_actions::{editor::RevealInFileManager, workspace::CopyPath};
+        let outside = [
+            Save::name_for_type(),
+            SaveAs::name_for_type(),
+            SaveAllDocuments::name_for_type(),
+            Cut::name_for_type(),
+            Copy::name_for_type(),
+            Paste::name_for_type(),
+            CopyPath::name_for_type(),
+            CopyFileName::name_for_type(),
+            OpenSelectedFilename::name_for_type(),
+            RevealInFileManager::name_for_type(),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for name in ZED_STAYS_IN.iter().chain(ZED_REACHES_OUT) {
+            assert!(seen.insert(*name), "{name} is listed twice");
+            let (action, _) = zed_action(name).unwrap_or_else(|| panic!("{name} is Zed's"));
+            assert_eq!(
+                outside.contains(&action.name()),
+                ZED_REACHES_OUT.contains(name),
+                "{name}"
+            );
+        }
+    }
 
     /// The menu bar's items carry `NppMissing` exactly for the commands the coverage table counts as
     /// missing, `NppOnResults` for the two that need search results, and `NppCommand` for every

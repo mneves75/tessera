@@ -72,9 +72,9 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
 - Commands: `open <files>`, `list`, `goto <line> [col]`, `run <IDM_* name or id>`, `text <file>`,
   `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
   their own bytes, never the disk, and refuses a file that is not open. `run` goes through the
-  menu's funnel (CMD-FUNNEL-1) and performs only the editor commands in `RUN_ALLOWED`: none
-  touches the disk, the clipboard or a directory listing, starts another program, opens a URL or
-  reaches the network (`menus::reaches_out`, read off each command's handler, holds none of them).
+  menu's funnel (CMD-FUNNEL-1) and performs only editor commands: those the lists next to each
+  handler mark as touching no disk, clipboard or directory listing, starting no other program,
+  opening no URL and reaching no network (`menus::reach` is `Reach::Editor`; ADR 0021).
   It refuses, naming the command, one the menu shows disabled and every other one (Save and its
   variants, Reload, Move to Trash, Open, Open file under caret, every cut, copy and paste, path
   completion, the digests, Debug Info, Summary, Encode in and the character sets, Search on
@@ -98,7 +98,8 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   an open or linked folder refused, a folder swapped in after the check keeps its entry, a client
   that never reads, the reply-writer cap, refusals, start), and
   `cli_server::tests` (caret and read-only, `text` from the buffer, `wait` until the tab closes,
-  `run` refusals, Search on Internet and Paste refused, no allowed command in `reaches_out`).
+  `run` refusals, Search on Internet and Paste refused, every refused command `Reach::Outside`,
+  every performed command classified), and `menus::tests::zed_reach_lists_match_the_actions`.
 
 ### MAC-AGENT-1 — AI agent mode (M9, landed; ADR 0021)
 

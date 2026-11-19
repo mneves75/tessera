@@ -310,200 +310,10 @@ fn lookup(command: &str) -> Option<npp_core::menu::CommandId> {
         .find(|id| id.name == command || Some(id.value) == number)
 }
 
-/// The menu commands `run` performs (ADR 0021): editor commands that touch no disk, clipboard or
-/// directory listing, start no other program, open no URL and reach no network
-/// (`menus::reaches_out` holds none of them). Every other performed command is refused by name, so
-/// a command Tessera learns later stays refused here until it is added. The tests list what is
-/// left out and why.
-const RUN_ALLOWED: &[&str] = &[
-    "IDM_ABOUT",
-    "IDM_CMDLINEARGUMENTS",
-    "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE",
-    "IDM_EDIT_BEGINENDSELECT",
-    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE",
-    "IDM_EDIT_BLANKLINEABOVECURRENT",
-    "IDM_EDIT_BLANKLINEBELOWCURRENT",
-    "IDM_EDIT_CLEARREADONLYFORALLDOCS",
-    "IDM_EDIT_COLUMNMODE",
-    "IDM_EDIT_COLUMNMODETIP",
-    "IDM_EDIT_DELETE",
-    "IDM_EDIT_DUP_LINE",
-    "IDM_EDIT_EOL2WS",
-    "IDM_EDIT_INSERT_DATETIME_LONG",
-    "IDM_EDIT_INSERT_DATETIME_SHORT",
-    "IDM_EDIT_INS_TAB",
-    "IDM_EDIT_INVERTCASE",
-    "IDM_EDIT_JOIN_LINES",
-    "IDM_EDIT_LINE_DOWN",
-    "IDM_EDIT_LINE_UP",
-    "IDM_EDIT_LOWERCASE",
-    "IDM_EDIT_MULTISELECTALL",
-    "IDM_EDIT_MULTISELECTALLMATCHCASE",
-    "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD",
-    "IDM_EDIT_MULTISELECTALLWHOLEWORD",
-    "IDM_EDIT_MULTISELECTNEXT",
-    "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
-    "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
-    "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
-    "IDM_EDIT_MULTISELECTSSKIP",
-    "IDM_EDIT_MULTISELECTUNDO",
-    "IDM_EDIT_PROPERCASE_BLEND",
-    "IDM_EDIT_PROPERCASE_FORCE",
-    "IDM_EDIT_RANDOMCASE",
-    "IDM_EDIT_REDACT_SELECTION",
-    "IDM_EDIT_REDO",
-    "IDM_EDIT_REMOVEEMPTYLINES",
-    "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
-    "IDM_EDIT_REMOVE_ANY_DUP_LINES",
-    "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
-    "IDM_EDIT_RMV_TAB",
-    "IDM_EDIT_SELECTALL",
-    "IDM_EDIT_SENTENCECASE_BLEND",
-    "IDM_EDIT_SENTENCECASE_FORCE",
-    "IDM_EDIT_SETREADONLYFORALLDOCS",
-    "IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING",
-    "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING",
-    "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
-    "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING",
-    "IDM_EDIT_SORTLINES_INTEGER_ASCENDING",
-    "IDM_EDIT_SORTLINES_INTEGER_DESCENDING",
-    "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
-    "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
-    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
-    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING",
-    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
-    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
-    "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
-    "IDM_EDIT_SORTLINES_LOCALE_DESCENDING",
-    "IDM_EDIT_SORTLINES_RANDOMLY",
-    "IDM_EDIT_SORTLINES_REVERSE_ORDER",
-    "IDM_EDIT_SW2TAB_ALL",
-    "IDM_EDIT_SW2TAB_LEADING",
-    "IDM_EDIT_TAB2SW",
-    "IDM_EDIT_TOGGLEREADONLY",
-    "IDM_EDIT_TRIMALL",
-    "IDM_EDIT_TRIMLINEHEAD",
-    "IDM_EDIT_TRIMTRAILING",
-    "IDM_EDIT_TRIM_BOTH",
-    "IDM_EDIT_UNDO",
-    "IDM_EDIT_UPPERCASE",
-    "IDM_FILE_CLOSE",
-    "IDM_FILE_CLOSEALL",
-    "IDM_FILE_CLOSEALL_BUT_CURRENT",
-    "IDM_FILE_CLOSEALL_BUT_PINNED",
-    "IDM_FILE_CLOSEALL_TOLEFT",
-    "IDM_FILE_CLOSEALL_TORIGHT",
-    "IDM_FILE_CLOSEALL_UNCHANGED",
-    "IDM_FILE_EXIT",
-    "IDM_FILE_NEW",
-    "IDM_FORMAT_CONV2_AS_UTF_8",
-    "IDM_FORMAT_CONV2_UTF_16BE",
-    "IDM_FORMAT_CONV2_UTF_16LE",
-    "IDM_FORMAT_CONV2_UTF_8",
-    "IDM_FORMAT_TODOS",
-    "IDM_FORMAT_TOMAC",
-    "IDM_FORMAT_TOUNIX",
-    "IDM_LANG_BASH",
-    "IDM_LANG_C",
-    "IDM_LANG_CPP",
-    "IDM_LANG_CSS",
-    "IDM_LANG_DIFF",
-    "IDM_LANG_GOLANG",
-    "IDM_LANG_JS",
-    "IDM_LANG_JSON",
-    "IDM_LANG_PYTHON",
-    "IDM_LANG_RUST",
-    "IDM_LANG_TEXT",
-    "IDM_LANG_TYPESCRIPT",
-    "IDM_LANG_YAML",
-    "IDM_MACRO_STARTRECORDINGMACRO",
-    "IDM_MACRO_STOPRECORDINGMACRO",
-    "IDM_SEARCH_CLEAR_BOOKMARKS",
-    "IDM_SEARCH_DELETEMARKEDLINES",
-    "IDM_SEARCH_DELETEUNMARKEDLINES",
-    "IDM_SEARCH_FIND",
-    "IDM_SEARCH_FINDNEXT",
-    "IDM_SEARCH_FINDPREV",
-    "IDM_SEARCH_GOTOLINE",
-    "IDM_SEARCH_GOTOMATCHINGBRACE",
-    "IDM_SEARCH_INVERSEMARKS",
-    "IDM_SEARCH_NEXT_BOOKMARK",
-    "IDM_SEARCH_PREV_BOOKMARK",
-    "IDM_SEARCH_REPLACE",
-    "IDM_SEARCH_SELECTMATCHINGBRACES",
-    "IDM_SEARCH_SETANDFINDNEXT",
-    "IDM_SEARCH_SETANDFINDPREV",
-    "IDM_SEARCH_TOGGLE_BOOKMARK",
-    "IDM_SEARCH_VOLATILE_FINDNEXT",
-    "IDM_SEARCH_VOLATILE_FINDPREV",
-    "IDM_VIEW_ALL_CHARACTERS",
-    "IDM_VIEW_ALWAYSONTOP",
-    "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
-    "IDM_VIEW_DISTRACTIONFREE",
-    "IDM_VIEW_EOL",
-    "IDM_VIEW_FOLDALL",
-    "IDM_VIEW_FOLD_1",
-    "IDM_VIEW_FOLD_2",
-    "IDM_VIEW_FOLD_3",
-    "IDM_VIEW_FOLD_4",
-    "IDM_VIEW_FOLD_5",
-    "IDM_VIEW_FOLD_6",
-    "IDM_VIEW_FOLD_7",
-    "IDM_VIEW_FOLD_8",
-    "IDM_VIEW_FOLD_CURRENT",
-    "IDM_VIEW_FULLSCREENTOGGLE",
-    "IDM_VIEW_GOTO_ANOTHER_VIEW",
-    "IDM_VIEW_GOTO_END",
-    "IDM_VIEW_GOTO_START",
-    "IDM_VIEW_INDENT_GUIDE",
-    "IDM_VIEW_POSTIT",
-    "IDM_VIEW_SWITCHTO_OTHER_VIEW",
-    "IDM_VIEW_TAB1",
-    "IDM_VIEW_TAB2",
-    "IDM_VIEW_TAB3",
-    "IDM_VIEW_TAB4",
-    "IDM_VIEW_TAB5",
-    "IDM_VIEW_TAB6",
-    "IDM_VIEW_TAB7",
-    "IDM_VIEW_TAB8",
-    "IDM_VIEW_TAB9",
-    "IDM_VIEW_TAB_END",
-    "IDM_VIEW_TAB_MOVEBACKWARD",
-    "IDM_VIEW_TAB_MOVEFORWARD",
-    "IDM_VIEW_TAB_NEXT",
-    "IDM_VIEW_TAB_PREV",
-    "IDM_VIEW_TAB_SPACE",
-    "IDM_VIEW_TAB_START",
-    "IDM_VIEW_UNFOLDALL",
-    "IDM_VIEW_UNFOLD_1",
-    "IDM_VIEW_UNFOLD_2",
-    "IDM_VIEW_UNFOLD_3",
-    "IDM_VIEW_UNFOLD_4",
-    "IDM_VIEW_UNFOLD_5",
-    "IDM_VIEW_UNFOLD_6",
-    "IDM_VIEW_UNFOLD_7",
-    "IDM_VIEW_UNFOLD_8",
-    "IDM_VIEW_UNFOLD_CURRENT",
-    "IDM_VIEW_WRAP",
-    "IDM_VIEW_ZOOMIN",
-    "IDM_VIEW_ZOOMOUT",
-    "IDM_VIEW_ZOOMRESTORE",
-    "IDM_WINDOW_MRU_FIRST",
-    "IDM_WINDOW_SORT_FD_ASC",
-    "IDM_WINDOW_SORT_FD_DSC",
-    "IDM_WINDOW_SORT_FN_ASC",
-    "IDM_WINDOW_SORT_FN_DSC",
-    "IDM_WINDOW_SORT_FP_ASC",
-    "IDM_WINDOW_SORT_FP_DSC",
-    "IDM_WINDOW_SORT_FS_ASC",
-    "IDM_WINDOW_SORT_FS_DSC",
-    "IDM_WINDOW_SORT_FT_ASC",
-    "IDM_WINDOW_SORT_FT_DSC",
-];
-
 /// Runs a menu command through the funnel (CMD-FUNNEL-1), as its menu item would, in the front
-/// window. A command the menu shows disabled, not in [`RUN_ALLOWED`] or reaching past the editor
-/// is refused.
+/// window. It performs only editor commands (ADR 0021): one the menu shows disabled, or that the
+/// lists next to its handler do not mark as acting only on the editor (`menus::reach`), is refused
+/// by name, so a command Tessera learns later stays refused until it is classified.
 fn run(command: &str, cx: &mut App) -> Reply {
     let Some(id) = lookup(command) else {
         return Reply::refused(format!("{command} is not a Notepad++ menu command"));
@@ -511,7 +321,7 @@ fn run(command: &str, cx: &mut App) -> Reply {
     if crate::menus::coverage(id) == crate::menus::Coverage::Missing {
         return Reply::refused(format!("Tessera does not perform {}", id.name));
     }
-    if !RUN_ALLOWED.contains(&id.name) || crate::menus::reaches_out(id) {
+    if crate::menus::reach(id) != Some(crate::menus::Reach::Editor) {
         return Reply::refused(format!(
             "tessera-cli run performs only editor commands; {} would reach past the editor (the \
              disk, the clipboard, another program, a URL or recorded commands)",
@@ -894,29 +704,36 @@ mod tests {
         "IDM_VIEW_IN_FIREFOX",
     ];
 
-    /// The allowlist names only commands Tessera performs, and none that the command handlers
-    /// say reach past the editor (`menus::reaches_out`), which holds every command above.
+    /// Every command above is performed and classified as reaching past the editor.
     #[test]
-    fn run_allowlist_holds_no_command_that_reaches_past_the_editor() {
+    fn must_refuse_commands_reach_past_the_editor() {
         let id = |name: &str| lookup(name).unwrap_or_else(|| panic!("{name} is a menu command"));
-        for name in RUN_ALLOWED.iter().chain(MUST_REFUSE) {
+        for name in MUST_REFUSE {
             assert_ne!(
                 crate::menus::coverage(id(name)),
                 crate::menus::Coverage::Missing,
                 "{name}"
             );
+            assert_eq!(
+                crate::menus::reach(id(name)),
+                Some(crate::menus::Reach::Outside),
+                "{name}"
+            );
         }
-        for name in MUST_REFUSE {
-            assert!(crate::menus::reaches_out(id(name)), "{name} reaches out");
-        }
-        let reaching: Vec<_> = RUN_ALLOWED
-            .iter()
-            .filter(|name| crate::menus::reaches_out(id(name)))
+    }
+
+    /// Every command Tessera performs is classified, by the lists next to its handler, as acting
+    /// only on the editor or reaching past it (ADR 0021): `run`'s allowlist is derived from them.
+    #[test]
+    fn every_performed_command_is_classified() {
+        let unclassified: Vec<_> = npp_core::menu::commands()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .filter(|id| crate::menus::coverage(*id) != crate::menus::Coverage::Missing)
+            .filter(|id| crate::menus::reach(*id).is_none())
+            .map(|id| id.name)
             .collect();
-        assert!(
-            reaching.is_empty(),
-            "allowed yet reaching out: {reaching:?}"
-        );
+        assert!(unclassified.is_empty(), "unclassified: {unclassified:?}");
     }
 
     /// Paste from the CLI is refused by name and leaves the document as it was: the clipboard

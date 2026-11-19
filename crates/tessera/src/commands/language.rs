@@ -4,8 +4,13 @@
 use gpui::{Context, Window};
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_LANG_OPENUDLDIR"];
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[];
+
+/// The commands here whose handler reaches past the editor: Finder (the user-defined languages folder)
+/// (ADR 0021; `tessera-cli run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_LANG_OPENUDLDIR"];
 
 pub(crate) fn run(
     name: &str,

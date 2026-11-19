@@ -4,8 +4,13 @@
 use gpui::{Context, Window};
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_LANGSTYLE_CONFIG_DLG", "IDM_SETTING_PREFERENCE"];
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[];
+
+/// The commands here whose handler reaches past the editor: the configuration files the dialogs save
+/// (ADR 0021; `tessera-cli run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_LANGSTYLE_CONFIG_DLG", "IDM_SETTING_PREFERENCE"];
 
 pub(crate) fn run(
     name: &str,

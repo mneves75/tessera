@@ -13,17 +13,14 @@ use language::language_settings::AllLanguageSettings;
 use settings::{Settings as _, SettingsStore, ShowWhitespaceSetting};
 use workspace::{Pane, StatusBarSettings, TabBarSettings, ToggleZoom, Workspace};
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_VIEW_ALWAYSONTOP",
     "IDM_VIEW_POSTIT",
     "IDM_VIEW_DISTRACTIONFREE",
-    "IDM_VIEW_IN_FIREFOX",
-    "IDM_VIEW_IN_CHROME",
-    "IDM_VIEW_IN_EDGE",
     "IDM_VIEW_FULLSCREENTOGGLE",
     "IDM_VIEW_TAB_SPACE",
-    "IDM_VIEW_SUMMARY",
     "IDM_VIEW_GOTO_START",
     "IDM_VIEW_GOTO_END",
     "IDM_VIEW_UNFOLD_1",
@@ -44,6 +41,7 @@ pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_VIEW_IN_EDGE",
     "IDM_VIEW_SUMMARY",
 ];
+
 /// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
     name: &str,

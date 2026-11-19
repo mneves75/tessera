@@ -5,16 +5,9 @@
 use gpui::{ClipboardItem, Context, PromptLevel, Window};
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[
-    "IDM_HOMESWEETHOME",
-    "IDM_PROJECTPAGE",
-    "IDM_ONLINEDOCUMENT",
-    "IDM_FORUM",
-    "IDM_LANG_UDLCOLLECTION_PROJECT_SITE",
-    "IDM_DEBUGINFO",
-    "IDM_CMDLINEARGUMENTS",
-];
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &["IDM_CMDLINEARGUMENTS"];
 
 /// The commands here whose handler reaches past the editor: URLs, and the clipboard (Debug Info's Copy) (ADR 0021; `tessera-cli
 /// run` refuses them).
@@ -185,8 +178,9 @@ mod tests {
                 "https://github.com/notepad-plus-plus/userDefinedLanguages",
             ),
         ];
-        let links = super::COMMANDS
+        let links = super::STAYS_IN
             .iter()
+            .chain(super::REACHES_OUT)
             .filter(|name| super::url(name).is_some());
         assert_eq!(cases.len(), links.count());
         for (name, url) in cases {

@@ -8,8 +8,9 @@ use editor::Editor;
 use gpui::{Context, Window};
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_WINDOW_SORT_FN_ASC",
     "IDM_WINDOW_SORT_FN_DSC",
     "IDM_WINDOW_SORT_FP_ASC",
@@ -21,6 +22,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_WINDOW_SORT_FD_ASC",
     "IDM_WINDOW_SORT_FD_DSC",
 ];
+
+/// The commands here whose handler reaches past the editor (ADR 0021; `tessera-cli run`
+/// refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[];
 
 /// The column a Sort By command compares, as `BufferEquivalent::compare` reads it
 /// (WindowsDlg.cpp:176).
@@ -274,7 +279,10 @@ mod tests {
                 ["B2.txt", "b10.txt", "a.rs", "c.md"],
             ),
         ];
-        assert_eq!(cases.len(), super::COMMANDS.len());
+        assert_eq!(
+            cases.len(),
+            super::STAYS_IN.len() + super::REACHES_OUT.len()
+        );
         let active = |cx: &mut TestAppContext| {
             workspace.read_with(cx, |workspace, cx| {
                 let item = workspace.active_item(cx).expect("an active tab");

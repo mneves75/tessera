@@ -6,17 +6,19 @@ use gpui::{ClipboardItem, Context, Window};
 use npp_core::hash::{Algorithm, selection_digest};
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[];
+
+/// The commands here whose handler reaches past the editor: the clipboard (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_TOOL_MD5_GENERATEINTOCLIPBOARD",
     "IDM_TOOL_SHA1_GENERATEINTOCLIPBOARD",
     "IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD",
     "IDM_TOOL_SHA512_GENERATEINTOCLIPBOARD",
 ];
 
-/// The commands here whose handler reaches past the editor: the clipboard (ADR 0021; `tessera-cli
-/// run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = COMMANDS;
 /// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
     name: &str,

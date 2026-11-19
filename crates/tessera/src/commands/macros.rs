@@ -17,11 +17,12 @@ use npp_core::macros::{SCI_REPLACESEL, Step, record_command, record_message};
 use npp_core::menu::CommandId;
 use workspace::{MultiWorkspace, Workspace};
 
-pub(crate) const COMMANDS: &[&str] = &[
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_MACRO_STARTRECORDINGMACRO",
     "IDM_MACRO_STOPRECORDINGMACRO",
     "IDC_EDIT_TOGGLEMACRORECORDING",
-    "IDM_MACRO_PLAYBACKRECORDEDMACRO",
 ];
 
 /// The commands here whose handler reaches past the editor: whatever the recorded commands touch (ADR 0021; `tessera-cli

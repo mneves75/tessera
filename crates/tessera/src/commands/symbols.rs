@@ -13,8 +13,13 @@ use npp_core::symbols::{eol_label, eol_marks};
 use project::InlayId;
 use workspace::Workspace;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_VIEW_EOL", "IDM_VIEW_ALL_CHARACTERS"];
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &["IDM_VIEW_EOL", "IDM_VIEW_ALL_CHARACTERS"];
+
+/// The commands here whose handler reaches past the editor (ADR 0021; `tessera-cli run`
+/// refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[];
 
 /// Performs `name`; both are done when they return, the marks spliced in the same update.
 pub(crate) fn run(

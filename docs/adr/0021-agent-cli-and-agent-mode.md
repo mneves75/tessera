@@ -28,20 +28,24 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
 - Commands: `open <files> [-n line] [-c col]`, `list`, `goto <line> [col]`, `run <IDM_* name or
   id>`, `text <file>` (an open document's text, read-only), `wait <files>` (opens them and returns
   when each is closed, so `EDITOR="tessera wait"` works).
-- `run` performs only editor commands: an explicit allowlist (`RUN_ALLOWED` in
-  `crates/tessera/src/cli_server.rs`) of commands that touch no disk, clipboard or directory
-  listing, start no other program, open no URL and reach no network. A command is refused, with an
-  error naming it, when it is not listed or when `menus::reaches_out` holds it; that list is read
-  off what performs each command (the Zed action it dispatches, the `REACHES_OUT` list beside each
-  module's handler, File > Open, an Encoding command that reads the file again), and a test
-  asserts no allowed command is in it. Refused so: Save, Save As, Save All, Save a Copy, Reload,
+- `run` performs only editor commands. Its allowlist is derived, not written out: every command
+  Tessera performs is classified next to what performs it, as acting only on the editor and its
+  open documents or as reaching past them (the disk, the clipboard, a directory listing, another
+  program, a URL or the network). Each command module splits its names into `STAYS_IN` and
+  `REACHES_OUT`; `menus.rs` lists the Zed-performed ones (`ZED_STAYS_IN`, `ZED_REACHES_OUT`, a test
+  checking them against the action each dispatches) and classifies its own paths (File > Open and
+  Import Style Themes reach out, a language pick or line-ending and Convert to conversion stays,
+  Encode in and the character sets reach out). `menus::reach` reads them; `run` performs a command
+  only when it is `Reach::Editor` and refuses it, with an error naming it, otherwise. A table test
+  fails when any performed command is unclassified. Find in Files (its folders), Preferences and
+  the Style Configurator (the configuration files they save) reach out. Refused so: Save, Save As, Save All, Save a Copy, Reload,
   Move to Trash, Open, Open file under caret and its folder, every cut, copy and paste (the
   marked-lines ones and the to-clipboard ones included), path completion, the digests and Debug
   Info (their Copy), Summary (the file's dates on disk), Encode in and the character sets (the file
   is read again), Search on Internet, View Current File in a browser, Open Containing Folder,
   Open in Default Viewer, the ? menu links, printing and macro playback. Closing and quitting stay:
   their only disk write is the user's own answer to the unsaved-work question. A command Tessera
-  performs later stays refused until it is added.
+  performs later stays refused until it is classified.
 - Threat model (2026-11-19): a process of the same user outside the App Sandbox already has the
   user's file access, so the CLI must add no authority beyond the user's own; a sandboxed app
   cannot reach the 0700 socket folder. `run` stays editor-only even so.

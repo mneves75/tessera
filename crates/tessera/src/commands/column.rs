@@ -23,8 +23,13 @@ use workspace::{ModalView, Workspace};
 
 use crate::dialog;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_EDIT_COLUMNMODE"];
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &["IDM_EDIT_COLUMNMODE"];
+
+/// The commands here whose handler reaches past the editor (ADR 0021; `tessera-cli run`
+/// refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[];
 
 pub(crate) fn run(
     _name: &str,

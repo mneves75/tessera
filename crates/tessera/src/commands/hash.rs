@@ -16,8 +16,13 @@ use workspace::{ModalView, Workspace};
 
 use crate::dialog;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[];
+
+/// The commands here whose handler reaches past the editor: the clipboard (Copy) and files chosen in a panel (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_TOOL_MD5_GENERATE",
     "IDM_TOOL_MD5_GENERATEFROMFILE",
     "IDM_TOOL_SHA1_GENERATE",
@@ -27,10 +32,6 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_TOOL_SHA512_GENERATE",
     "IDM_TOOL_SHA512_GENERATEFROMFILE",
 ];
-
-/// The commands here whose handler reaches past the editor: the clipboard (Copy) and files chosen in a panel (ADR 0021; `tessera-cli
-/// run` refuses them).
-pub(crate) const REACHES_OUT: &[&str] = COMMANDS;
 
 pub(crate) fn run(
     name: &str,

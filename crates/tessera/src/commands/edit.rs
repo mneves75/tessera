@@ -23,8 +23,9 @@ use npp_core::char_class::{Class, class as char_class};
 
 use crate::autocomplete;
 
-/// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them).
+pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_EDIT_BEGINENDSELECT",
     "IDM_EDIT_BEGINENDSELECT_COLUMNMODE",
     "IDM_EDIT_COLUMNMODETIP",
@@ -83,17 +84,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
     "IDM_EDIT_MULTISELECTSSKIP",
-    "IDM_EDIT_CURRENTDIRTOCLIP",
-    "IDM_EDIT_COPY_ALL_NAMES",
-    "IDM_EDIT_COPY_ALL_PATHS",
     "IDM_EDIT_SETREADONLYFORALLDOCS",
     "IDM_EDIT_CLEARREADONLYFORALLDOCS",
-    "IDM_EDIT_SEARCHONINTERNET",
-    "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER",
     "IDM_EDIT_INSERT_DATETIME_SHORT",
     "IDM_EDIT_INSERT_DATETIME_LONG",
-    "IDM_EDIT_PASTE_AS_HTML",
-    "IDM_EDIT_PASTE_AS_RTF",
     "IDM_EDIT_AUTOCOMPLETE",
     "IDM_EDIT_FUNCCALLTIP",
     "IDM_EDIT_FUNCCALLTIP_PREVIOUS",
