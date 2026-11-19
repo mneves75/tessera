@@ -3,18 +3,23 @@
 //! action it leaves goes through Tessera's `Fs` wrapper (`crate::fs`). Sources: `fileBrowser.cpp`
 //! (`fb:`) and `NppCommands.cpp` at v8.9.9.
 
-use std::{any::TypeId, path::Path, rc::Rc};
+use std::{
+    any::TypeId,
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Element, Entity, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, PromptLevel, Subscription, Window,
-    prelude::*, px,
+    AnyElement, App, Context, DispatchPhase, Element, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    MouseUpEvent, PromptLevel, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use npp_core::file_browser::{AddRoot, add_root};
 use project_panel::ProjectPanel;
 use ui::IconName;
 use workspace::{
-    Workspace,
+    OpenOptions, OpenVisible, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
 };
 
@@ -52,7 +57,8 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     cx.spawn_in(window, async move |workspace, cx| {
         let inner = ProjectPanel::load(workspace.clone(), cx.clone()).await?;
         workspace.update_in(cx, |workspace, window, cx| {
-            let panel = cx.new(|cx| FolderPanel::new(inner, refused, cx));
+            let weak = cx.entity().downgrade();
+            let panel = cx.new(|cx| FolderPanel::new(inner, refused, weak, cx));
             workspace.add_panel(panel, window, cx);
         })
     })
@@ -155,12 +161,20 @@ pub(crate) fn add_folder(
 pub struct FolderPanel {
     inner: Entity<ProjectPanel>,
     refused: Rc<[TypeId]>,
+    workspace: WeakEntity<Workspace>,
+    /// The files of the drag in progress, if it came from Finder (FAW-DROP-1).
+    dragged: Rc<RefCell<Vec<PathBuf>>>,
     position: DockPosition,
     _events: Subscription,
 }
 
 impl FolderPanel {
-    fn new(inner: Entity<ProjectPanel>, refused: Rc<[TypeId]>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        inner: Entity<ProjectPanel>,
+        refused: Rc<[TypeId]>,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Zed's panel asks to be shown when it reveals an entry.
         let events = cx.subscribe(&inner, |_, _, event: &PanelEvent, cx| match event {
             PanelEvent::Activate => cx.emit(PanelEvent::Activate),
@@ -170,6 +184,8 @@ impl FolderPanel {
         Self {
             inner,
             refused,
+            workspace,
+            dragged: Rc::default(),
             position: DockPosition::Left,
             _events: events,
         }
@@ -191,10 +207,20 @@ impl Focusable for FolderPanel {
 
 impl Render for FolderPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        Guard {
-            refused: self.refused.clone(),
-            child: self.inner.clone().into_any_element(),
-        }
+        let dragged = self.dragged.clone();
+        // A drag's payload is private to GPUI; its moves hand it over, so the last one is kept.
+        div()
+            .size_full()
+            .on_drag_move::<ExternalPaths>(move |event, _, cx| {
+                *dragged.borrow_mut() = event.drag(cx).paths().to_vec();
+            })
+            .child(Guard {
+                refused: self.refused.clone(),
+                inner: self.inner.clone(),
+                workspace: self.workspace.clone(),
+                dragged: self.dragged.clone(),
+                child: self.inner.clone().into_any_element(),
+            })
     }
 }
 
@@ -249,8 +275,15 @@ impl Panel for FolderPanel {
 /// Paints its child under a dispatch node that stops the refused actions in the capture phase,
 /// before Zed's panel (or its context menu, drawn deferred inside it) can handle them. Zed's
 /// action types are private, so they are matched by the `TypeId` of an action built by name.
+///
+/// It also takes every drop on the panel before Zed's rows see it (FAW-DROP-1): Zed's drop moves
+/// or copies entries and, after Replace, removes the destination first. Notepad++'s FileBrowser
+/// moves nothing on disk; files dropped on its window open (`Notepad_plus::dropFiles`).
 struct Guard {
     refused: Rc<[TypeId]>,
+    inner: Entity<ProjectPanel>,
+    workspace: WeakEntity<Workspace>,
+    dragged: Rc<RefCell<Vec<PathBuf>>>,
     child: AnyElement,
 }
 
@@ -300,12 +333,44 @@ impl Element for Guard {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: gpui::Bounds<gpui::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         _: &mut (),
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
+        let (inner, workspace, dragged) = (
+            self.inner.clone(),
+            self.workspace.clone(),
+            self.dragged.clone(),
+        );
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            let paths = std::mem::take(&mut *dragged.borrow_mut());
+            if !bounds.contains(&event.position) || !cx.stop_active_drag(window) {
+                return;
+            }
+            cx.stop_propagation();
+            // Zed's panel clears its drop highlight when it renders with no drag.
+            inner.update(cx, |_, cx| cx.notify());
+            let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+            if files.is_empty() {
+                return;
+            }
+            workspace
+                .update(cx, |workspace, cx| {
+                    let options = OpenOptions {
+                        visible: Some(OpenVisible::None),
+                        ..Default::default()
+                    };
+                    workspace
+                        .open_paths(files, options, None, window, cx)
+                        .detach();
+                })
+                .ok();
+        });
         for &refused in self.refused.iter() {
             window.on_action(refused, |_, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
@@ -453,6 +518,93 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(!workspace.read_with(cx, super::super::is_shown::<FolderPanel>));
+    }
+
+    /// FAW-DROP-1: a folder dropped on the panel over a folder of the same name, answered Replace,
+    /// leaves the destination as it was (Zed's drop removes it, then copies); a dropped file opens
+    /// in the editor and is not copied into the root.
+    #[gpui::test]
+    async fn a_drop_on_the_panel_moves_and_replaces_nothing(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        let old = root.join("a").join("b").join("old.txt");
+        std::fs::create_dir_all(old.parent().unwrap()).expect("mkdir");
+        std::fs::write(&old, "old\n").expect("write");
+        let outside = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("outside");
+        let dropped_dir = outside.join("b");
+        std::fs::create_dir_all(&dropped_dir).expect("mkdir");
+        std::fs::write(dropped_dir.join("new.txt"), "new\n").expect("write");
+        let dropped_file = outside.join("dropped.txt");
+        std::fs::write(&dropped_file, "dropped\n").expect("write");
+
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        workspace.update_in(cx, |w, window, cx| add_folder(w, &root, window, cx));
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        for _ in 0..300 {
+            cx.run_until_parked();
+            let listed = project.read_with(cx, |p, cx| {
+                p.find_project_path(&old, cx)
+                    .is_some_and(|path| p.entry_for_path(&path, cx).is_some())
+            });
+            if listed {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // `a` holds only `b`, so Zed folds the row to `a/b`; each component is a drop target.
+        let position = cx
+            .debug_bounds("project_panel_path_component_a")
+            .expect("the folded row is rendered")
+            .center();
+
+        for dropped in [&dropped_dir, &dropped_file] {
+            cx.simulate_event(gpui::FileDropEvent::Entered {
+                position,
+                paths: gpui::ExternalPaths([dropped.clone()].into_iter().collect()),
+            });
+            cx.simulate_event(gpui::FileDropEvent::Submit { position });
+            for _ in 0..50 {
+                cx.run_until_parked();
+                if cx.has_pending_prompt() {
+                    cx.simulate_prompt_answer("Replace");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        assert!(old.exists(), "the destination folder is kept");
+        assert!(!root.join("a").join("b").join("new.txt").exists());
+        assert!(
+            !root.join("a").join("dropped.txt").exists(),
+            "nothing is copied"
+        );
+        let opened: Vec<_> = workspace.read_with(cx, |w, cx| {
+            w.items(cx)
+                .filter_map(|item| item.project_path(cx))
+                .filter_map(|path| project.read(cx).absolute_path(&path, cx))
+                .collect()
+        });
+        assert_eq!(opened, [dropped_file.clone()], "the dropped file opens");
     }
 
     /// FAW-GUARD-1: every refused name is an action Tessera links, so none is left unguarded by a

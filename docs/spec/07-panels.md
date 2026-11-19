@@ -91,11 +91,12 @@ root; files opened from File > Open stay invisible worktrees and never show here
 |---|---|---|---|
 | FAW-PANEL-1 | View > Folder as Workspace (`IDM_VIEW_FILEBROWSER`) shows the panel or hides it; File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`) asks for a folder, shows the panel and adds it | `src/NppCommands.cpp:1211-1247`, `:325-359` | `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
 | FAW-ROOT-1 | A folder that does not exist is ignored; one trailing separator is dropped; a root already there changes nothing; a folder inside a root is revealed in that root; a folder holding a root is refused with "A sub-folder of the folder you want to add exists"; folders compare case-sensitively, component by component | fb:109-127, :1047-1089 | `a_folder_is_added_once_and_never_nested_in_another_root`, `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
+| FAW-DROP-1 | Nothing dropped on the panel moves, copies, replaces or removes an entry: the tree accepts no drop (`addCanNotDropInList` for every node); files dropped from Finder open in the editor as `dropFiles` opens them; a drag from the panel to the editor still opens the file. Tessera's guard takes every mouse-up of a drag over the panel in the capture phase, before Zed's rows (whose Replace removes the destination before copying) see it | fb:217-227, `src/Notepad_plus.cpp:4702-4762` | `a_drop_on_the_panel_moves_and_replaces_nothing` |
 | FAW-GUARD-1 | Zed's Trash, Delete, Undo and Redo (whose undo of a creation trashes) and its git actions (Restore File, Add to .gitignore, Add to .git/info/exclude, File History, Open and Copy File Permalink, Clone) are stopped in the capture phase by a dispatch node around the panel, so neither the context menu nor a key reaches them; File > Move to Recycle Bin stays the only way Tessera removes a file | Tessera rule (AGENTS.md, ADR 0018) | `folder_as_workspace_adds_roots_refuses_delete_and_hides`, `every_refused_action_is_registered` |
 
 Project-panel actions left enabled, each through Tessera's `Fs` wrapper or without writing:
 
-- New File, New Folder, Rename, Cut, Copy, Paste, Duplicate and drag and drop: Zed's worktree
+- New File, New Folder, Rename, Cut, Copy, Paste and Duplicate: Zed's worktree
   calls `Fs::create_file`, `create_dir`, `rename` and `copy_file`, which `crate::fs` routes and may
   refuse.
 - Remove from Project (a root's menu): drops the worktree; the folder stays on disk, as
@@ -118,6 +119,8 @@ reads only, no process, nothing on the network (ADR 0011's list is unchanged).
   `expanded@path`, `latestSelectedItem`; `src/Parameters.cpp:3668-3750`, `:4942-4958`,
   `:5677-5720`): Tessera has no writer for either on this branch (M2's session writer, M7's
   config). Roots last until the window closes.
+- Folders dropped from Finder are ignored; Notepad++ adds them as roots when only folders are
+  dropped (`launchFileBrowser`, `src/Notepad_plus.cpp:4776-4781`).
 - Not yet: Notepad++'s own root menu (Remove All, Locate Current File, Explorer and cmd here,
   Find in Files) and the folder-updater thread; Zed's watcher does that work.
 
