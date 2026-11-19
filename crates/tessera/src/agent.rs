@@ -98,8 +98,14 @@ pub(crate) fn decide(
         }
         _ => {
             // tessera_propose_edit. Breaks are `\n` in the editor's text; a model's CR LF is one.
-            let old_text = arguments["old_text"].as_str().unwrap_or_default().replace("\r\n", "\n");
-            let new_text = arguments["new_text"].as_str().unwrap_or_default().replace("\r\n", "\n");
+            let old_text = arguments["old_text"]
+                .as_str()
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            let new_text = arguments["new_text"]
+                .as_str()
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
             if old_text.is_empty() {
                 return Outcome::Refuse("old_text is empty".into());
             }
@@ -192,7 +198,10 @@ pub(crate) fn apply(proposal: &Proposal, cx: &mut App) -> Result<(), String> {
         .format_of(&buffer, cx)
         .ok_or_else(|| format!("{} is not a document", proposal.name))?;
     let format = format.ok_or_else(|| format!("{} has no format", proposal.name))?;
-    if proposal.based_on.text_for_range(proposal.edit.range.clone()).collect::<String>()
+    if proposal
+        .based_on
+        .text_for_range(proposal.edit.range.clone())
+        .collect::<String>()
         != proposal.edit.old_text
     {
         return Err("the proposal does not match the text it was made on".into());
@@ -242,38 +251,73 @@ mod tests {
     #[test]
     fn closed_documents_paths_and_other_tools_are_refused() {
         for document in ["3", "0", "-1", "a.txt", "/etc/passwd", "~/x", "..\\x", ""] {
-            let outcome = decide(true, &docs(), "tessera_read_document", &json!({"document": document}));
+            let outcome = decide(
+                true,
+                &docs(),
+                "tessera_read_document",
+                &json!({"document": document}),
+            );
             assert!(refused(outcome), "{document:?}");
         }
-        for tool in ["read", "bash", "edit", "write", "grep", "find", "ls", "mcp__x"] {
-            assert!(refused(decide(true, &docs(), tool, &json!({"path": "/etc/passwd"}))), "{tool}");
+        for tool in [
+            "read", "bash", "edit", "write", "grep", "find", "ls", "mcp__x",
+        ] {
+            assert!(
+                refused(decide(true, &docs(), tool, &json!({"path": "/etc/passwd"}))),
+                "{tool}"
+            );
         }
     }
 
     #[test]
     fn listing_reading_and_finding_answer_from_open_documents() {
-        let Outcome::Answer(list) = decide(true, &docs(), "tessera_list_open_documents", &json!({}))
+        let Outcome::Answer(list) =
+            decide(true, &docs(), "tessera_list_open_documents", &json!({}))
         else {
             panic!("an answer")
         };
-        assert_eq!(list, r#"[{"id":"1","name":"a.txt"},{"id":"2","name":"new 1"}]"#);
-        let Outcome::Answer(read) = decide(true, &docs(), "tessera_read_document", &json!({"document": "2"}))
-        else {
+        assert_eq!(
+            list,
+            r#"[{"id":"1","name":"a.txt"},{"id":"2","name":"new 1"}]"#
+        );
+        let Outcome::Answer(read) = decide(
+            true,
+            &docs(),
+            "tessera_read_document",
+            &json!({"document": "2"}),
+        ) else {
             panic!("an answer")
         };
         let read: Value = serde_json::from_str(&read).expect("json");
-        assert_eq!(read["text"].as_str().expect("text").len(), READ_LIMIT, "bounded");
+        assert_eq!(
+            read["text"].as_str().expect("text").len(),
+            READ_LIMIT,
+            "bounded"
+        );
         assert_eq!(read["next_offset"], READ_LIMIT);
         assert_eq!(
-            decide(true, &docs(), "tessera_find", &json!({"document": "1", "text": "beta"})),
+            decide(
+                true,
+                &docs(),
+                "tessera_find",
+                &json!({"document": "1", "text": "beta"})
+            ),
             Outcome::Answer("2: beta\n3: alpha beta".into())
         );
-        assert!(refused(decide(true, &docs(), "tessera_find", &json!({"document": "1", "text": ""}))));
+        assert!(refused(decide(
+            true,
+            &docs(),
+            "tessera_find",
+            &json!({"document": "1", "text": ""})
+        )));
     }
 
     #[test]
     fn the_scope_line_names_the_open_documents() {
-        assert_eq!(scope_line(&["a.txt".into(), "new 1".into()]), "can read and edit: a.txt, new 1");
+        assert_eq!(
+            scope_line(&["a.txt".into(), "new 1".into()]),
+            "can read and edit: a.txt, new 1"
+        );
         assert_eq!(scope_line(&[]), "can read and edit: no open documents");
     }
 
@@ -295,7 +339,10 @@ mod tests {
         );
         for old in ["alpha", "", "gamma"] {
             let call = json!({"document": "1", "old_text": old, "new_text": "x"});
-            assert!(refused(decide(true, &docs(), "tessera_propose_edit", &call)), "{old:?}");
+            assert!(
+                refused(decide(true, &docs(), "tessera_propose_edit", &call)),
+                "{old:?}"
+            );
         }
     }
 
@@ -338,16 +385,26 @@ mod tests {
         cx.update(|cx| apply(&proposal, cx)).expect("applied");
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "one\n2\n2\nthree\n");
         buffer.update(cx, |b, cx| b.undo(cx));
-        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "one\ntwo\nthree\n", "one undo");
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.text()),
+            "one\ntwo\nthree\n",
+            "one undo"
+        );
 
         let stale = propose(cx, "three", "3");
         buffer.update(cx, |b, cx| b.edit([(0..3, "ONE")], None, cx));
-        assert!(cx.update(|cx| apply(&stale, cx)).is_err(), "a changed document refuses");
+        assert!(
+            cx.update(|cx| apply(&stale, cx)).is_err(),
+            "a changed document refuses"
+        );
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ONE\ntwo\nthree\n");
 
         let mut forged = propose(cx, "two", "2");
         forged.edit.range = 0..3;
-        assert!(cx.update(|cx| apply(&forged, cx)).is_err(), "an edit outside its text refuses");
+        assert!(
+            cx.update(|cx| apply(&forged, cx)).is_err(),
+            "an edit outside its text refuses"
+        );
         assert_eq!(buffer.read_with(cx, |b, _| b.text()), "ONE\ntwo\nthree\n");
     }
 }

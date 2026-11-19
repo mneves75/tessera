@@ -90,7 +90,9 @@ pub(crate) async fn handle(request: Request, app_state: Arc<AppState>, cx: &mut 
                 let Some(editor) = multi.workspace().read(cx).active_item_as::<Editor>(cx) else {
                     return Reply::refused("no document is active");
                 };
-                editor.update(cx, |editor, cx| place_caret(editor, line, column, window, cx));
+                editor.update(cx, |editor, cx| {
+                    place_caret(editor, line, column, window, cx)
+                });
                 Reply::default()
             })
         }),
@@ -192,12 +194,17 @@ async fn open(
             let (window_tx, window_rx) = futures::channel::oneshot::channel();
             let empty = paths.is_empty();
             cx.update(|cx| {
-                workspace::open_new(OpenOptions::default(), app_state, cx, move |w, window, cx| {
-                    if empty {
-                        Editor::new_file(w, &NewFile, window, cx);
-                    }
-                    window_tx.send(window.window_handle()).ok();
-                })
+                workspace::open_new(
+                    OpenOptions::default(),
+                    app_state,
+                    cx,
+                    move |w, window, cx| {
+                        if empty {
+                            Editor::new_file(w, &NewFile, window, cx);
+                        }
+                        window_tx.send(window.window_handle()).ok();
+                    },
+                )
             })
             .await?;
             window_rx.await?
@@ -348,7 +355,11 @@ fn place_caret(
 fn find_column(line: &str, column: usize) -> usize {
     let mut at = 0;
     for (offset, c) in line.char_indices() {
-        let next = if c == '\t' { (at / TAB + 1) * TAB } else { at + 1 };
+        let next = if c == '\t' {
+            (at / TAB + 1) * TAB
+        } else {
+            at + 1
+        };
         if next > column {
             return offset;
         }
@@ -362,10 +373,7 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    async fn request(
-        request: Request,
-        cx: &mut TestAppContext,
-    ) -> gpui::Task<Reply> {
+    async fn request(request: Request, cx: &mut TestAppContext) -> gpui::Task<Reply> {
         let app_state = cx.update(|cx| {
             let window = front_window(cx).expect("a window");
             window
@@ -459,16 +467,31 @@ mod tests {
         let read_only = window
             .read_with(cx, |multi, cx| {
                 let editor = multi.workspace().read(cx).active_item_as::<Editor>(cx);
-                let buffer = editor.expect("editor").read(cx).buffer().read(cx).as_singleton();
+                let buffer = editor
+                    .expect("editor")
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton();
                 buffer.expect("buffer").read(cx).capability()
             })
             .expect("window");
         assert_eq!(read_only, Capability::Read);
         let list = reply(Request::List, cx).await;
         let names: Vec<&str> = list.documents.iter().map(|d| d.name.as_str()).collect();
-        assert!(names.contains(&second.to_str().expect("utf-8")), "{names:?}");
+        assert!(
+            names.contains(&second.to_str().expect("utf-8")),
+            "{names:?}"
+        );
 
-        let r = reply(Request::Goto { line: 1, column: Some(3) }, cx).await;
+        let r = reply(
+            Request::Goto {
+                line: 1,
+                column: Some(3),
+            },
+            cx,
+        )
+        .await;
         assert_eq!(r.error, None);
         assert_eq!(caret(window, cx).1, Point::new(0, 2));
     }
@@ -485,14 +508,25 @@ mod tests {
         assert_eq!(r.text.as_deref(), Some("Z\r\nb\r\n"));
         let r = reply(
             Request::Text {
-                path: folder.path().canonicalize().expect("folder").join("other.txt"),
+                path: folder
+                    .path()
+                    .canonicalize()
+                    .expect("folder")
+                    .join("other.txt"),
             },
             cx,
         )
         .await;
-        assert!(r.text.is_none() && r.error.is_some(), "a file not open is refused");
+        assert!(
+            r.text.is_none() && r.error.is_some(),
+            "a file not open is refused"
+        );
         let list = reply(Request::List, cx).await;
-        assert!(list.documents.iter().any(|d| d.dirty && Path::new(&d.name) == path));
+        assert!(
+            list.documents
+                .iter()
+                .any(|d| d.dirty && Path::new(&d.name) == path)
+        );
     }
 
     /// `wait` replies only once the document it opened is closed (`EDITOR="tessera wait"`).
@@ -500,7 +534,11 @@ mod tests {
     async fn wait_returns_after_the_tab_closes(cx: &mut TestAppContext) {
         let (folder, _path, window, _buffer) =
             crate::tests::one_document("a.txt", b"a\n", cx).await;
-        let message = folder.path().canonicalize().expect("folder").join("COMMIT_EDITMSG");
+        let message = folder
+            .path()
+            .canonicalize()
+            .expect("folder")
+            .join("COMMIT_EDITMSG");
         std::fs::write(&message, b"msg\n").expect("write");
         let Request::Open { paths, .. } = open_request(vec![message.clone()]) else {
             unreachable!()
@@ -561,15 +599,30 @@ mod tests {
         .await;
         assert_eq!(r.error, None);
         cx.run_until_parked();
-        assert_eq!(buffer.read_with(cx, |b, _| b.capability()), Capability::Read);
-        let r = reply(Request::Run { command: "rm -rf".into() }, cx).await;
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.capability()),
+            Capability::Read
+        );
+        let r = reply(
+            Request::Run {
+                command: "rm -rf".into(),
+            },
+            cx,
+        )
+        .await;
         assert!(r.error.is_some());
         let missing = npp_core::menu::commands()
             .into_iter()
             .map(|(_, _, id)| id)
             .find(|id| crate::menus::coverage(*id) == crate::menus::Coverage::Missing)
             .expect("a command Tessera shows disabled");
-        let r = reply(Request::Run { command: missing.value.to_string() }, cx).await;
+        let r = reply(
+            Request::Run {
+                command: missing.value.to_string(),
+            },
+            cx,
+        )
+        .await;
         assert!(r.error.is_some(), "{} is refused", missing.name);
     }
 }

@@ -65,7 +65,8 @@ impl Reply {
     }
 }
 
-pub const USAGE: &str = "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
+pub const USAGE: &str =
+    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
        tessera list
        tessera goto <line> [col]
        tessera run <IDM_* name or id>
@@ -367,7 +368,16 @@ mod tests {
     #[test]
     fn bare_files_open_with_notepad_plus_plus_flags() {
         assert_eq!(
-            parsed(&["a.txt", "-n12", "-c3", "-lpython", "-ro", "-multiInst", "-nosession", "/b"]),
+            parsed(&[
+                "a.txt",
+                "-n12",
+                "-c3",
+                "-lpython",
+                "-ro",
+                "-multiInst",
+                "-nosession",
+                "/b"
+            ]),
             Request::Open {
                 paths: vec!["/work/a.txt".into(), "/b".into()],
                 line: Some(12),
@@ -457,7 +467,11 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let path = folder.path().join("s.sock");
         let listener = bind(&path).expect("bind");
-        let mode = std::fs::metadata(&path).expect("socket").permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&path)
+            .expect("socket")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "only the user may connect");
         let server = std::thread::spawn(move || {
             let mut seen = None;
@@ -498,7 +512,9 @@ mod tests {
         let mut stream = UnixStream::connect(&path).expect("connect");
         stream.write_all(b"{\"cmd\":\"rm\"}\n").expect("write");
         let mut answer = String::new();
-        BufReader::new(&stream).read_line(&mut answer).expect("read");
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .expect("read");
         let reply: Reply = serde_json::from_str(&answer).expect("a reply");
         assert!(reply.error.is_some());
     }
@@ -513,8 +529,8 @@ mod tests {
     #[test]
     fn a_socket_path_that_cannot_work_does_not_start_the_app() {
         let long = PathBuf::from(format!("/tmp/{}/s.sock", "x".repeat(120)));
-        let error = connect_or_start(&long, || panic!("not started"), Duration::ZERO)
-            .expect_err("refused");
+        let error =
+            connect_or_start(&long, || panic!("not started"), Duration::ZERO).expect_err("refused");
         assert_ne!(error.kind(), io::ErrorKind::NotFound);
     }
 

@@ -125,12 +125,24 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
     collect_until(&rx, is_exited);
     let args = rig.out_lines();
     assert!(!args.contains(&"--no-tools".to_owned()), "{args:?}");
-    for flag in ["--no-builtin-tools", "--no-mcp", "--no-skills", "--no-session", "--no-context-files"] {
+    for flag in [
+        "--no-builtin-tools",
+        "--no-mcp",
+        "--no-skills",
+        "--no-session",
+        "--no-context-files",
+    ] {
         assert!(args.contains(&flag.to_owned()), "{flag} in {args:?}");
     }
-    let at = args.iter().position(|a| a == "--tools").expect("an allowlist");
+    let at = args
+        .iter()
+        .position(|a| a == "--tools")
+        .expect("an allowlist");
     assert_eq!(args[at + 1], AGENT_TOOLS.join(","));
-    assert!(AGENT_TOOLS.iter().all(|t| t.starts_with("tessera_")), "no built-in name");
+    assert!(
+        AGENT_TOOLS.iter().all(|t| t.starts_with("tessera_")),
+        "no built-in name"
+    );
     let at = args.iter().position(|a| a == "-e").expect("the extension");
     assert_eq!(args[at + 1], "/x/tessera-tools.js");
     client.shutdown(WAIT).expect("shutdown");
@@ -158,7 +170,9 @@ wait"#
             arguments: serde_json::json!({"text": "a"}),
         }
     );
-    client.answer_tool(&"t1".into(), "line 1: a").expect("answer");
+    client
+        .answer_tool(&"t1".into(), "line 1: a")
+        .expect("answer");
     std::thread::sleep(Duration::from_millis(200));
     client.shutdown(WAIT).expect("shutdown");
     let responses: Vec<Value> = rig

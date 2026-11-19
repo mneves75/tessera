@@ -54,7 +54,10 @@ fn start_app() -> std::io::Result<()> {
     let me = std::env::current_exe()?;
     let mut command = match std::env::var_os("TESSERA_APP") {
         Some(app) => Command::new(app),
-        None => match me.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")) {
+        None => match me
+            .ancestors()
+            .find(|a| a.extension().is_some_and(|e| e == "app"))
+        {
             Some(bundle) => {
                 let mut open = Command::new("/usr/bin/open");
                 open.arg("-g").arg("-a").arg(bundle);
