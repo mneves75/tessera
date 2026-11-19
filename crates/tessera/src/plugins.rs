@@ -934,14 +934,40 @@ fn open_file(
     .detach();
 }
 
-/// A plugin's own name as a prompt's secondary text: no control or direction-override
-/// characters, at most 64 characters (red team P1, spoofing).
+/// A plugin's own name as a prompt's secondary text (red team P1, spoofing): an allowlist of
+/// letters, marks, numbers, punctuation, symbols and the plain space, so no control, format,
+/// separator or other space character survives; at most 64 characters.
 fn self_name(name: &str) -> String {
-    let direction = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    name.chars()
-        .filter(|&c| !c.is_control() && !direction(c))
-        .take(64)
-        .collect()
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    let shown = |c: char| {
+        c == ' '
+            || matches!(
+                get_general_category(c),
+                G::UppercaseLetter
+                    | G::LowercaseLetter
+                    | G::TitlecaseLetter
+                    | G::ModifierLetter
+                    | G::OtherLetter
+                    | G::NonspacingMark
+                    | G::SpacingMark
+                    | G::EnclosingMark
+                    | G::DecimalNumber
+                    | G::LetterNumber
+                    | G::OtherNumber
+                    | G::ConnectorPunctuation
+                    | G::DashPunctuation
+                    | G::OpenPunctuation
+                    | G::ClosePunctuation
+                    | G::InitialPunctuation
+                    | G::FinalPunctuation
+                    | G::OtherPunctuation
+                    | G::MathSymbol
+                    | G::CurrencySymbol
+                    | G::ModifierSymbol
+                    | G::OtherSymbol
+            )
+    };
+    name.chars().filter(|&c| shown(c)).take(64).collect()
 }
 
 /// The one refusal of a call on a document the plugin may not touch.

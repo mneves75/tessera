@@ -587,6 +587,20 @@ fn the_plugin_command_list_is_in_memory_only() {
 #[test]
 fn a_self_reported_name_is_cleaned_and_capped() {
     assert_eq!(self_name("Up\u{202e}per\n\tx"), "Upperx");
+    // An allowlist: letters, marks, numbers, punctuation, symbols and U+0020 only.
+    for (dropped, why) in [
+        ('\u{2028}', "line separator"),
+        ('\u{2029}', "paragraph separator"),
+        ('\u{061c}', "Arabic letter mark"),
+        ('\u{200b}', "zero-width space"),
+        ('\u{202e}', "right-to-left override"),
+        ('\u{00a0}', "no-break space"),
+        ('\u{3000}', "ideographic space"),
+        ('\u{e000}', "private use"),
+    ] {
+        assert_eq!(self_name(&format!("a{dropped}b")), "ab", "{why}");
+    }
+    assert_eq!(self_name("Café x̃ №1 «ok» €+"), "Café x̃ №1 «ok» €+");
     let long = "é".repeat(100);
     assert_eq!(self_name(&long).chars().count(), 64);
 }

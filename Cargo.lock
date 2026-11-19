@@ -9871,6 +9871,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "unicode-general-category",
  "unicode-segmentation",
  "urlencoding",
  "util",
