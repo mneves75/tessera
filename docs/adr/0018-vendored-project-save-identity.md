@@ -285,6 +285,26 @@ Accepted by the owner on 2026-11-18 (Codex review of d82a7e1..97c9b96):
    the name between that check and the rename is replaced. The Trash, its rollback
    and restore have no such fallback: without `RENAME_EXCL` they refuse.
 
+Recorded under the owner's 2026-11-19 rule, "one more Codex pass, then any further P1 in
+these classes is a limit" (Codex review of de75af6..75d5330). Raw mutations reach only the
+Tessera data folder and the system temp folder; no enabled Tessera action reaches these
+paths, and user folders stay refused.
+
+8. `safe_save::within` canonicalizes the configured root again on each mutation
+   (`within.rs` `rooted`). A program that replaces the root folder itself with a link
+   between Tessera's boundary check and the walk redirects that one raw mutation to the
+   link's target. The roots' parents are the user's own Library and temp folders.
+9. Raw copy (`within.rs` `copy_into`) opens an existing destination with `O_TRUNC`.
+   `O_NOFOLLOW` stops a symbolic link but not a hard link, so a hard link placed inside
+   a root to a file outside it is truncated and rewritten in place.
+10. The claim check resolves links before applying `..`, while the walk drops `..`
+    lexically. A path with `..` after a link can be checked as one entry and changed as
+    another entry inside the same root.
+
+Known hardenings, not taken under that rule: hold each root's descriptor from startup
+instead of resolving it per call (8), refuse a destination with more than one link or
+write it by rename (9), and refuse `..` in raw paths (10).
+
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same
 claims. A new operation that changes a user file takes a claim the same way: a
