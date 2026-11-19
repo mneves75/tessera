@@ -278,7 +278,7 @@ pub(crate) enum ReplacedIn {
         /// The open documents replaced in their buffers and saved, by the names the walk gave.
         open: Vec<PathBuf>,
         /// The files left alone because they are reached through a link, at their name or as a
-        /// folder, or their folder changed after the read.
+        /// folder, their folder changed after the read, or someone claims them.
         skipped: Vec<PathBuf>,
     },
     Failed(Error),
@@ -338,6 +338,13 @@ pub(crate) fn replace_in_files(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Task<ReplacedIn>> {
+    let door = match crate::fs::files_door(cx) {
+        Ok(door) => door,
+        Err(error) => {
+            log::error!("Replace in Files: {error:#}");
+            return None;
+        }
+    };
     let paths = files_of(&scope)?;
     let open = open_documents(workspace, cx);
     let whole = Options {
@@ -378,6 +385,7 @@ pub(crate) fn replace_in_files(
     }
     Some(cx.background_spawn(async move {
         let done = replace_on_disk(
+            &door,
             on_disk,
             &Edit {
                 query: &query,
@@ -419,9 +427,12 @@ enum Moment {
 /// Replace in Files on the files no document shows, `total` occurrences already replaced in
 /// open ones. Each file is read and written by name through the folder the walk opened, never by
 /// path: a file in a folder reached through a link is not touched, and a write is refused once
-/// its folder is no longer where the walk found it (`safe_save::Folder::write`). Both are named
-/// as skipped. `at(path, moment)` lets a test play another program.
+/// its folder is no longer where the walk found it (`safe_save::Folder::write`). Each write goes
+/// through `door`, which refuses a file anyone claims (an open or loading document, a Save As not
+/// adopted yet; ADR 0018, Claims). All three are named as skipped. `at(path, moment)` lets a test
+/// play another program.
 fn replace_on_disk(
+    door: &crate::fs::FilesDoor,
     on_disk: Vec<Listed>,
     edit: &Edit<'_>,
     mut total: usize,
@@ -452,8 +463,9 @@ fn replace_on_disk(
             edit.options,
         ) {
             Ok(Rewrite::Replaced { bytes, count }) => {
-                match listed.folder.write(&listed.name, &bytes, &binding) {
-                    Ok(_) => total += count,
+                match door.write(&listed.folder, &listed.name, &bytes, &binding) {
+                    Ok(Some(_)) => total += count,
+                    Ok(None) => skipped.push(path),
                     Err(
                         safe_save::SaveError::FileChangedOnDisk { .. }
                         | safe_save::SaveError::ThroughLink { .. },
@@ -866,6 +878,15 @@ mod tests {
     /// Replace in Files of "ab" with "zz" over the .txt files under `root`, on disk, with `at`
     /// playing another program.
     fn replace_folder(root: &Path, at: &mut dyn FnMut(&Path, super::Moment)) -> super::ReplacedIn {
+        let documents = std::sync::Arc::new(crate::documents::Documents::default());
+        replace_folder_with(&documents, root, at)
+    }
+
+    fn replace_folder_with(
+        documents: &std::sync::Arc<crate::documents::Documents>,
+        root: &Path,
+        at: &mut dyn FnMut(&Path, super::Moment),
+    ) -> super::ReplacedIn {
         let options = npp_core::search::Options::default();
         let scope = super::Scope {
             folder: root.to_path_buf(),
@@ -877,6 +898,7 @@ mod tests {
         };
         let listed = super::walk(&scope, at).expect("the folder opens");
         super::replace_on_disk(
+            &crate::fs::FilesDoor::of(documents.clone()),
             listed,
             &super::Edit {
                 query: "ab",
@@ -886,6 +908,31 @@ mod tests {
             0,
             |path, moment| at(path, moment),
         )
+    }
+
+    /// A file Zed starts loading a buffer for after the walk listed it is claimed (ADR 0018,
+    /// Claims): Replace in Files leaves it byte-identical and names it as skipped, so the buffer
+    /// never adopts bytes it did not read. The file beside it is replaced.
+    #[test]
+    fn a_file_claimed_after_the_walk_is_not_written() {
+        let parent = tempfile::tempdir().expect("folder");
+        let root = parent.path().canonicalize().expect("canonical");
+        write(&root, "a.txt", b"ab\n");
+        write(&root, "b.txt", b"ab\n");
+        let claimed = root.join("a.txt");
+        let documents = std::sync::Arc::new(crate::documents::Documents::default());
+        let mut load = None;
+        let done = replace_folder_with(&documents, &root, &mut |path, moment| {
+            if moment == super::Moment::Read && path == claimed {
+                load = Some(documents.loading(&claimed));
+            }
+        });
+        assert!(load.is_some(), "the load started");
+        assert_eq!(std::fs::read(&claimed).expect("read"), b"ab\n");
+        assert_eq!(std::fs::read(root.join("b.txt")).expect("read"), b"zz\n");
+        assert!(
+            matches!(&done, super::ReplacedIn::Done { count: 1, skipped, .. } if *skipped == [claimed.clone()])
+        );
     }
 
     /// The chosen folder is swapped for a link to an outside folder once the walk has started:

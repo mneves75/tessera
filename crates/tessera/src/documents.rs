@@ -792,7 +792,7 @@ impl Drop for SaveClaim {
 
 /// A file claimed while Zed loads a buffer for it, released when the load ends however it ends:
 /// the buffer added, the read failed, no buffer built (a binary file) or the load dropped.
-struct Loading {
+pub(crate) struct Loading {
     documents: Arc<Documents>,
     id: u64,
 }
@@ -1322,7 +1322,7 @@ impl Documents {
     }
 
     /// The file at `path` is claimed until what this returns is dropped (`BufferLoads`).
-    fn loading(self: &Arc<Self>, path: &Path) -> Loading {
+    pub(crate) fn loading(self: &Arc<Self>, path: &Path) -> Loading {
         let id = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
         // Remembers its place at the bound read (`Documents::decode`).
         self.lock().loading.push((

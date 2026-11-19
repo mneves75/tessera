@@ -509,6 +509,51 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
     })
 }
 
+/// The door Search › Replace in Files writes the files no document shows through (SRCH-FIF-1),
+/// taken in the turn the command starts and carried to its worker ([`files_door`]).
+#[derive(Clone)]
+pub(crate) struct FilesDoor(Door);
+
+/// The installed door, for Replace in Files.
+pub(crate) fn files_door(cx: &App) -> Result<FilesDoor> {
+    file_door(cx).map(FilesDoor)
+}
+
+impl FilesDoor {
+    /// Writes `bytes` over the file `name` in `folder`, against the binding of its read, by name
+    /// through the folder's descriptor (`safe_save::Folder::write`). `Ok(None)`, nothing
+    /// written, while anyone claims the file: an open or loading document, a Save As not adopted
+    /// yet, a reload not ended. Checked under the lock every claim is added under, as
+    /// [`Door::write`] checks a raw write (ADR 0018, Claims and the caller note).
+    pub(crate) fn write(
+        &self,
+        folder: &safe_save::Folder,
+        name: &std::ffi::OsStr,
+        bytes: &[u8],
+        binding: &FileBinding,
+    ) -> std::result::Result<Option<FileBinding>, SaveError> {
+        let _one_at_a_time = self.0.lock();
+        if self
+            .0
+            .documents
+            .claimant(&folder.path().join(name), None)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        folder.write(name, bytes, binding).map(Some)
+    }
+
+    /// A door over `documents` alone, for a test that drives Replace in Files without the app.
+    #[cfg(test)]
+    pub(crate) fn of(documents: Arc<Documents>) -> Self {
+        FilesDoor(Door {
+            documents,
+            ..Door::default()
+        })
+    }
+}
+
 /// Puts back everything this app's door moved to the Trash when dropped, so a test leaves
 /// nothing in this Mac's Trash even when it fails or panics.
 #[cfg(test)]
