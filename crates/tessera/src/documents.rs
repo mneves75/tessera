@@ -218,11 +218,14 @@ impl Unmade {
     }
 }
 
+/// What another program does in a test after [`Unmade::make`] makes a folder.
+#[cfg(test)]
+type AfterMake = Box<dyn FnMut(&Path)>;
+
 #[cfg(test)]
 std::thread_local! {
     /// What runs on this thread after [`Unmade::make`] makes each folder: another program.
-    static AFTER_MAKE: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
-        std::cell::RefCell::new(None);
+    static AFTER_MAKE: std::cell::RefCell<Option<AfterMake>> = std::cell::RefCell::new(None);
 }
 
 #[cfg(test)]
