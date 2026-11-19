@@ -319,6 +319,33 @@ selection, so a column selection is several ranges where Notepad++ counts one; l
 separated by line breaks, not Notepad++'s CR. Tests `summary_counts_the_documents_real_bytes`,
 `npp_core::summary::tests`.
 
+## The editor's context menu (EDIT-CTX-1)
+
+- At start-up `contextMenu.xml` is read from the settings folder through the settings door
+  (`Parameters.cpp:1733-1754`). When it is missing, Notepad++'s built-in content
+  (`CONTEXTMENU_XML_CONTENT`, kept byte for byte with its CR LF breaks in
+  `crates/npp_core/src/formats/context_menu/default.xml`) is written first, as
+  `generateXmlFromScratch` does. A file that cannot be read or parsed leaves the editor with no
+  context menu (`_pXmlContextMenuDoc` null); Zed's own menu is never shown. Tests
+  `the_editor_menu_is_the_file_s_never_zed_s`, `npp_core::formats::context_menu::tests`.
+- Items are read as `getContextMenuFromXmlTree` reads them (`Parameters.cpp:3107`): by `id`, or by
+  `MenuEntryName` and `MenuItemName` matched against the English menu bar, with `FolderName`
+  submenus and `ItemNameAs` names; `TranslateID` names come from the loaded translation's
+  `<MiscStrings>`. An unnamed item takes the menu bar's label, translated when a translation is
+  loaded (`Notepad_plus.cpp:735-745`). Each item carries the menu bar's `NppCommand`, so it goes
+  through the command funnel (CMD-FUNNEL-1) and macro recording captures it (MACRO-REC-1). A
+  command the menu bar shows disabled is disabled here too (`ContextMenu.cpp:92-104`). Test
+  `a_context_menu_command_is_recorded`.
+- A right click outside the selections puts the caret where it clicked first, as Scintilla's right
+  button does. Test `a_click_outside_the_selection_moves_the_caret`.
+- Settings > Edit Popup ContextMenu (`NppCommands.cpp:3521-3533`) shows Notepad++'s notice
+  (`ContextMenuXmlEditWarning`, translated when the translation has it, L10N-MSG-1), then opens
+  the settings folder's `contextMenu.xml` in the editor. As in Notepad++, the edited file applies
+  at the next start. Test `edit_popup_context_menu_opens_the_file`.
+- **macOS adaptation.** Notepad++ copies a `contextMenu.xml` from its install folder when one is
+  there (`Parameters.cpp:1738-1743`); Tessera ships none, so the built-in content is always the
+  default.
+
 ## Path Completion (EDIT-PATHC-1)
 
 Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,

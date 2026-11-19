@@ -11,6 +11,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_LANGSTYLE_CONFIG_DLG",
     "IDM_SETTING_PREFERENCE",
     "IDM_EDIT_CHANGESEARCHENGINE",
+    "IDM_SETTING_EDITCONTEXTMENU",
 ];
 
 pub(crate) fn run(
@@ -31,7 +32,41 @@ pub(crate) fn run(
         "IDM_EDIT_CHANGESEARCHENGINE" => {
             PreferencesDialog::show_page(workspace, Some("SearchEngine"), window, cx)
         }
+        "IDM_SETTING_EDITCONTEXTMENU" => return edit_context_menu(workspace, window, cx),
         _ => {}
     }
     super::done()
+}
+
+/// `IDM_SETTING_EDITCONTEXTMENU` (`NppCommands.cpp:3521-3533`): Notepad++'s notice, then
+/// `contextMenu.xml` from the settings folder opens in the editor (written first when missing,
+/// as Notepad++ writes it at start-up).
+fn edit_context_menu(
+    _: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let (title, text) = crate::localization::message(
+        cx,
+        "ContextMenuXmlEditWarning",
+        "Editing contextMenu",
+        "Editing contextMenu.xml allows you to modify your Notepad++ popup context menu on edit \
+         zone.\rYou have to restart your Notepad++ to take effect after modifying contextMenu.xml.",
+        0,
+        None,
+    );
+    let text = crate::menus::rename_app(&text.replace('\r', "\n"));
+    let title = crate::menus::rename_app(&title);
+    let answer = window.prompt(gpui::PromptLevel::Info, &title, Some(&text), &["OK"], cx);
+    let Some(path) = crate::context_menu::path(cx) else {
+        return super::done();
+    };
+    cx.spawn_in(window, async move |workspace, cx| {
+        answer.await.ok();
+        let opening = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })?;
+        opening.await?;
+        Ok(())
+    })
 }

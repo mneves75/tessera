@@ -71,6 +71,43 @@ impl Localization {
     }
 }
 
+/// A message box's title and text as `NativeLangSpeaker::messageBox` shows it
+/// (`localization.cpp:1493-1523`, L10N-MSG-1): the translation's `<MessageBox><key>` when it has
+/// both a title and a message (`getMsgBoxLang`, `:1313-1338`), else the English defaults;
+/// `$INT_REPLACE$` and `$STR_REPLACE$` filled in; an empty or `0` title is `common-error`'s.
+pub fn message(
+    cx: &App,
+    key: &str,
+    title: &str,
+    text: &str,
+    int_info: i64,
+    str_info: Option<&str>,
+) -> (String, String) {
+    let translation = cx
+        .try_global::<Localization>()
+        .and_then(Localization::translation);
+    let (mut title, mut text) = translation
+        .and_then(|lang| lang.message(key))
+        .filter(|(title, text)| !title.is_empty() && !text.is_empty())
+        .map_or_else(
+            || (title.to_owned(), text.to_owned()),
+            |(title, text)| (title.to_owned(), text.to_owned()),
+        );
+    for part in [&mut title, &mut text] {
+        *part = part.replace("$INT_REPLACE$", &int_info.to_string());
+        if let Some(info) = str_info {
+            *part = part.replace("$STR_REPLACE$", info);
+        }
+    }
+    if title.is_empty() || title == "0" {
+        title = translation
+            .and_then(|lang| lang.misc("common-error"))
+            .unwrap_or("Error")
+            .to_owned();
+    }
+    (title, text)
+}
+
 /// The languages of [`SHIPPED`], as the Localization list names them.
 pub fn languages() -> impl Iterator<Item = &'static str> {
     SHIPPED
@@ -140,5 +177,28 @@ mod tests {
             languages().collect::<Vec<_>>(),
             ["English", "Français", "Português (Brasil)"]
         );
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    /// L10N-MSG-1: a message box takes the translation's title and text, else English's, with
+    /// `$STR_REPLACE$` filled in and an empty title read as `common-error`'s.
+    #[gpui::test]
+    fn message_boxes_take_the_translation(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let english = message(cx, "ContextMenuXmlEditWarning", "T", "M", 0, None);
+            assert_eq!(english, ("T".to_owned(), "M".to_owned()), "no localization");
+            cx.set_global(Localization {
+                english: NativeLang::parse(SHIPPED[0].1).expect("english"),
+                current: NativeLang::parse(SHIPPED[1].1).ok(),
+            });
+            let (title, _) = message(cx, "ContextMenuXmlEditWarning", "T", "M", 0, None);
+            assert_eq!(title, "Édition du Menu Contextuel");
+            let missing = message(cx, "NoSuchBox", "", "$STR_REPLACE$ x", 0, Some("a"));
+            assert_eq!(missing, ("Erreur".to_owned(), "a x".to_owned()));
+        });
     }
 }

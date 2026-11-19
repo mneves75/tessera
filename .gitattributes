@@ -8,3 +8,5 @@ Sources/NppCore/upstream/menuCmdID.h -text -whitespace
 # A patch's blank context lines are a lone space; the vendored Zed tree is upstream's bytes.
 vendor/zed/*.patch -whitespace
 vendor/zed/language/** -text -whitespace
+# Notepad++'s built-in contextMenu.xml (CONTEXTMENU_XML_CONTENT) keeps its CR LF bytes.
+crates/npp_core/src/formats/context_menu/default.xml -text -whitespace

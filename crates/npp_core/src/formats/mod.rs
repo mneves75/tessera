@@ -10,6 +10,7 @@
 //! Notepad++ does, with the unknown attributes and elements of the file it was read from.
 
 pub mod config;
+pub mod context_menu;
 pub mod langs;
 pub mod native_lang;
 pub mod session;

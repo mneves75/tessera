@@ -144,6 +144,12 @@ pub(crate) fn recording(cx: &gpui::App) -> bool {
     macros::recording(cx)
 }
 
+/// The current macro's steps.
+#[cfg(test)]
+pub(crate) fn recorded_steps(cx: &gpui::App) -> Vec<npp_core::macros::Step> {
+    macros::recorded(cx)
+}
+
 /// Whether the current macro has steps (Playback is greyed without).
 pub(crate) fn has_macro(cx: &gpui::App) -> bool {
     !macros::recorded(cx).is_empty()

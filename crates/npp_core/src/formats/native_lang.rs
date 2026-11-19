@@ -24,6 +24,7 @@ pub struct NativeLang {
     preference_title: Option<String>,
     pages: HashMap<String, Page>,
     messages: HashMap<String, (String, String)>,
+    misc: HashMap<String, Option<String>>,
 }
 
 /// One Preferences page's strings: its `title` and its `<Item id name>`s, in file order.
@@ -119,6 +120,15 @@ impl NativeLang {
                 lang.messages.insert(key.to_owned(), (title, text));
             }
         }
+        // `getLocalizedStrFromID` (`localization.cpp:314-332`): `<MiscStrings><id value=…/>`.
+        if let Some(misc) = child(Some(root), "MiscStrings") {
+            for &string in tree.children(misc) {
+                if let Some(key) = tree.element_name(string) {
+                    let value = tree.attribute(string, "value").map(str::to_owned);
+                    lang.misc.entry(key.to_owned()).or_insert(value);
+                }
+            }
+        }
         Ok(lang)
     }
 
@@ -158,6 +168,12 @@ impl NativeLang {
     /// A Preferences page's strings, by its element name (`Global`, `Scintillas`, …).
     pub fn page(&self, key: &str) -> Option<&Page> {
         self.pages.get(key)
+    }
+
+    /// A `<MiscStrings>` value by its element name, the first one in the file
+    /// (`firstChildElement`), as `getLocalizedStrFromID` reads it.
+    pub fn misc(&self, id: &str) -> Option<&str> {
+        self.misc.get(id)?.as_deref()
     }
 
     /// A message box's title and message, by its element name (`DocReloadWarning`, …).

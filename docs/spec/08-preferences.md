@@ -50,6 +50,5 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   reaches no network. A drop-down's own entries (`<ComboBox>`) are not listed.
 - **PREF-CTRL-3.** General's Localization group is performed as the language list
   (L10N-SWITCH-1, chapter 13).
-- Settings menu: Preferences... is performed. Edit Popup ContextMenu
-  (`NppCommands.cpp:3521-3533`) opens `contextMenu.xml`, which Tessera does not read, so it stays
-  disabled; Shortcut Mapper is M5's.
+- Settings menu: Preferences... and Edit Popup ContextMenu are performed; the latter opens
+  `contextMenu.xml` (EDIT-CTX-1, chapter 06). Shortcut Mapper is M5's.

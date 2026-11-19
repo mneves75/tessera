@@ -246,9 +246,9 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   - Transpose, the kill ring and the character palette, which have no Scintilla message;
   - Copy Link, Cut/Copy/Paste Binary and Paste as HTML/RTF, whose `SCI_REPLACESEL` text Tessera
     does not reproduce;
-  - a command chosen from Zed's context menu. That menu dispatches Zed's action, not the funnel,
-    until M7 rebuilds it from `contextMenu.xml`. Notepad++ records its context menu through
-    `WM_COMMAND`.
+- A command chosen from the editor's context menu records like the menu bar's: that menu is
+  built from `contextMenu.xml` and carries the funnel's `NppCommand` (EDIT-CTX-1), as Notepad++
+  records its context menu through `WM_COMMAND`. Test `a_context_menu_command_is_recorded`.
 - Start Recording is greyed while recording, and Stop Recording while not (`Notepad_plus.cpp:2838-2846`).
   Test `start_and_stop_recording_grey_each_other_out`.
 

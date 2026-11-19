@@ -218,7 +218,7 @@ pub struct NppMissing {
 }
 
 /// Labels that name the running application; the product name never contains "Notepad++".
-fn label(entry_label: &'static str) -> &'static str {
+pub(crate) fn label(entry_label: &'static str) -> &'static str {
     match entry_label {
         "About Notepad++" => "About Tessera",
         "Update Notepad++" => "Update Tessera",
@@ -407,11 +407,15 @@ pub fn coverage(id: CommandId) -> Coverage {
 /// resource's (L10N-MENU-1).
 fn text(english: &'static str, translated: Option<&str>) -> SharedString {
     match translated {
-        Some(name) => native_lang::plain(name)
-            .replace("Notepad++", "Tessera")
-            .into(),
+        Some(name) => rename_app(&native_lang::plain(name)).into(),
         None => label(english).into(),
     }
+}
+
+/// Text from Notepad++ (a translation, a message box) as Tessera shows it: the product name never
+/// contains "Notepad++".
+pub(crate) fn rename_app(text: &str) -> String {
+    text.replace("Notepad++", "Tessera")
 }
 
 /// The items of `entries`, the menu at position `at` (`MenuPosition`), as `state` shows it, with
@@ -1009,9 +1013,8 @@ mod tests {
              map (`crates/tessera/src/menus.rs`). Do not edit.\n\n\
              Performed: {} of {} commands ({zed} by a Zed action, {tessera} by Tessera). The others \
              are shown disabled, each with the milestone or ticket that takes it, or why it is \
-             left. Macro recording does not capture a command chosen from Zed's context menu, \
-             which dispatches Zed's action instead of the funnel, until M7 rebuilds that menu from \
-             contextMenu.xml (MACRO-REC-1).\n\n\
+             left. The editor's context menu is built from contextMenu.xml and goes through the \
+             funnel, so macro recording captures its commands (EDIT-CTX-1, MACRO-REC-1).\n\n\
              | Menu | Command | Id | Value | Status |\n|---|---|---|---|---|\n",
             zed + tessera,
             commands.len(),

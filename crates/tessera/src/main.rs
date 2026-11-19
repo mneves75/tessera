@@ -7,6 +7,7 @@ mod chars_in_range;
 mod command_seams;
 mod commands;
 mod configurator;
+mod context_menu;
 mod dialog;
 mod documents;
 mod find;
@@ -162,6 +163,7 @@ fn main() -> anyhow::Result<()> {
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
         preferences::init(cx);
         localization::init(cx);
+        context_menu::init(cx);
         autocomplete::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -888,6 +890,7 @@ mod tests {
             );
             crate::preferences::init(cx);
             crate::localization::init(cx);
+            crate::context_menu::init(cx);
             crate::autocomplete::init(cx);
             tessera_fs.install(cx);
             cx.set_global(tessera_fs.refused_save());
