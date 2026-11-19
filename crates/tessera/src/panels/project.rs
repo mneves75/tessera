@@ -348,15 +348,53 @@ impl<const N: usize> ProjectPanel<N> {
         cx.notify();
     }
 
+    /// `IDM_PROJECT_OPENWS` (pp:1092-1114): with unsaved edits, `saveWorkspaceRequest`
+    /// (pp:935-962) asks first: Yes saves (stopping if the save fails or is cancelled), No goes
+    /// on, Cancel stops before the file dialog. Then the chosen file replaces the tree.
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
+        let question = self.dirty.then(|| {
+            window.prompt(
+                PromptLevel::Info,
+                "The current workspace was modified. Do you want to save the current project?",
+                None,
+                &["Yes", "No", "Cancel"],
+                cx,
+            )
         });
         cx.spawn_in(window, async move |panel, cx| {
-            let Some(path) = paths.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next()) else {
+            if let Some(question) = question {
+                match question.await {
+                    Ok(0) => {
+                        let Ok(saving) =
+                            panel.update_in(cx, |panel, window, cx| panel.save(false, window, cx))
+                        else {
+                            return;
+                        };
+                        if !saving.await {
+                            return;
+                        }
+                    }
+                    Ok(1) => {}
+                    _ => return,
+                }
+            }
+            let Ok(paths) = cx.update(|_, cx| {
+                cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: None,
+                })
+            }) else {
+                return;
+            };
+            let Some(path) = paths
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|p| p.into_iter().next())
+            else {
                 return;
             };
             let Ok(opening) = panel.update(cx, |panel, cx| panel.open_workspace(path.clone(), cx))
@@ -383,13 +421,19 @@ impl<const N: usize> ProjectPanel<N> {
         .detach();
     }
 
-    /// `saveWorkSpace` (pp:400-414): to its file, or through Save As for a new workspace.
     fn prompt_save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(save_as, window, cx).detach();
+    }
+
+    /// `saveWorkSpace` (pp:400-414): to its file, or through Save As for a new workspace; a
+    /// failed write is reported. Resolves to whether the workspace was saved.
+    fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         if !save_as && let Some((path, _)) = self.file.clone() {
-            if let Err(error) = self.save_to(&path, cx) {
-                self.report(&error, window, cx);
+            let saved = self.save_to(&path, cx);
+            if let Err(error) = &saved {
+                self.report(error, window, cx);
             }
-            return;
+            return Task::ready(saved.is_ok());
         }
         let directory = self
             .file
@@ -400,17 +444,18 @@ impl<const N: usize> ProjectPanel<N> {
         let chosen = cx.prompt_for_new_path(&directory, Some("Workspace.workspace"));
         cx.spawn_in(window, async move |panel, cx| {
             let Some(path) = chosen.await.ok().and_then(Result::ok).flatten() else {
-                return;
+                return false;
             };
             panel
                 .update_in(cx, |panel, window, cx| {
-                    if let Err(error) = panel.save_to(&path, cx) {
-                        panel.report(&error, window, cx);
+                    let saved = panel.save_to(&path, cx);
+                    if let Err(error) = &saved {
+                        panel.report(error, window, cx);
                     }
+                    saved.is_ok()
                 })
-                .ok();
+                .unwrap_or(false)
         })
-        .detach();
     }
 
     /// pp:448-462: a failed write says so; the workspace is not saved.
@@ -849,5 +894,81 @@ mod tests {
         cx.update(|window, cx| window.dispatch_action(Box::new(SwitchToProjectPanel3), cx));
         cx.run_until_parked();
         assert!(workspace.read_with(cx, super::super::is_shown::<ProjectPanel<3>>));
+    }
+
+    /// PRJ-PANEL-5: Open Workspace with unsaved edits asks Notepad++'s Yes/No/Cancel question
+    /// first; Cancel keeps the tree and shows no file dialog, No opens the chosen file over the
+    /// edits, Yes saves them first.
+    #[gpui::test]
+    async fn open_workspace_asks_before_replacing_unsaved_edits(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("one.workspace");
+        std::fs::write(&ws, "<NotepadPlus><Project name=\"One\" /></NotepadPlus>").expect("write");
+        let other = dir.join("two.workspace");
+        std::fs::write(&other, "<NotepadPlus><Project name=\"Two\" /></NotepadPlus>")
+            .expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(cx, |w, window, cx| {
+            super::super::toggle::<ProjectPanel<1>>(w, window, cx)
+        });
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
+            .expect("registered");
+        let opening = panel.update(cx, |p, cx| p.open_workspace(ws.clone(), cx));
+        assert!(opening.await);
+        panel.update(cx, |p, cx| p.new_project(cx));
+        let edited = ["one.workspace *", "  One", "  Project Name"];
+        assert_eq!(labels(&panel, cx), edited);
+
+        panel.update_in(cx, |p, window, cx| p.prompt_open(window, cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "asked before the file dialog");
+        assert!(!cx.did_prompt_for_paths());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths(), "Cancel shows no file dialog");
+        assert_eq!(labels(&panel, cx), edited);
+
+        panel.update_in(cx, |p, window, cx| p.prompt_open(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        let chosen = other.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        cx.run_until_parked();
+        assert_eq!(labels(&panel, cx), ["two.workspace", "  Two"]);
+        assert_eq!(
+            std::fs::read_to_string(&ws).expect("read"),
+            "<NotepadPlus><Project name=\"One\" /></NotepadPlus>",
+            "No saves nothing"
+        );
+
+        panel.update(cx, |p, cx| p.new_project(cx));
+        panel.update_in(cx, |p, window, cx| p.prompt_open(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Yes");
+        cx.run_until_parked();
+        assert_eq!(labels(&panel, cx)[0], "two.workspace", "Yes saved first");
+        assert!(
+            std::fs::read_to_string(&other)
+                .expect("read")
+                .contains("Project Name")
+        );
+        assert!(cx.did_prompt_for_paths(), "then the file dialog");
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(labels(&panel, cx), ["two.workspace", "  Two", "  Project Name"]);
     }
 }
