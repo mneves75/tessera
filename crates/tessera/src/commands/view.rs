@@ -5,7 +5,8 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_VIEW_FUNC_LIST", "IDM_VIEW_DOCLIST"];
+pub(crate) const COMMANDS: &[&str] =
+    &["IDM_VIEW_FUNC_LIST", "IDM_VIEW_DOCLIST", "IDM_VIEW_DOC_MAP"];
 
 pub(crate) fn run(
     name: &str,
@@ -20,6 +21,8 @@ pub(crate) fn run(
         "IDM_VIEW_FUNC_LIST" => crate::panels::toggle::<FunctionListPanel>(workspace, window, cx),
         // NppCommands.cpp:1146-1166
         "IDM_VIEW_DOCLIST" => crate::panels::toggle::<DocumentListPanel>(workspace, window, cx),
+        // NppCommands.cpp:1249-1269
+        "IDM_VIEW_DOC_MAP" => crate::panels::document_map::toggle(cx),
         _ => {}
     }
 }

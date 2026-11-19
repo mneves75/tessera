@@ -460,19 +460,8 @@ impl Panel for FunctionListPanel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::command;
     use super::*;
-    use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
-
-    fn command(name: &str) -> CommandId {
-        fn find(entries: &'static [MenuEntry], name: &str) -> Option<CommandId> {
-            entries.iter().find_map(|entry| match entry {
-                MenuEntry::Popup(_, items) => find(items, name),
-                MenuEntry::Item(_, id) if id.name == name => Some(*id),
-                _ => None,
-            })
-        }
-        find(MAIN_MENU, name).expect("a menu command")
-    }
 
     const SOURCE: &str = "class Point:\n    def move(self, dx):\n        pass\n\ndef zeta():\n    pass\n\ndef alpha():\n    pass\n";
 

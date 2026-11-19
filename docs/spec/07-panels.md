@@ -62,3 +62,21 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
 - Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), view groups,
   double-click on the empty area opening a new document (vfs:351-360), Enter on a row, the
   path tooltip, and column widths.
+
+## Document Map
+
+`dm:` is `src/WinControls/DocumentMap/documentMap.cpp`. Zed v1.28.1's minimap stands for the map
+(portability ledger, `rewritten`).
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| DM-1 | View > Document Map (`IDM_VIEW_DOC_MAP`) shows the map or hides it; the map is one scaled copy of the active document, with the visible zone marked; a click or drag in it scrolls the editor | `src/NppCommands.cpp:1249-1269`, dm:32-59, :207-244, :510-620 | `the_document_map_is_the_active_editors_minimap` |
+
+### Deviations
+
+- The map sits inside the editor, not in a dock; it is Zed's `minimap.show` (`always` or `never`)
+  with `display_in: active_editor`.
+- The shown state lasts for the session (Zed's in-memory user settings); Notepad++ keeps it in
+  `config.xml`'s docking state (M7).
+- Zed's minimap follows its own scaling and wrapping, not Notepad++'s zoom -10 (dm:340) and the
+  editor's wrap mode (dm:169-205). The map's folding sync (dm:305-313) is absent.

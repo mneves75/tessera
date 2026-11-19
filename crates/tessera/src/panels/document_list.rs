@@ -335,19 +335,8 @@ impl Panel for DocumentListPanel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::command;
     use super::*;
-    use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
-
-    fn command(name: &str) -> CommandId {
-        fn find(entries: &'static [MenuEntry], name: &str) -> Option<CommandId> {
-            entries.iter().find_map(|entry| match entry {
-                MenuEntry::Popup(_, items) => find(items, name),
-                MenuEntry::Item(_, id) if id.name == name => Some(*id),
-                _ => None,
-            })
-        }
-        find(MAIN_MENU, name).expect("a menu command")
-    }
 
     fn names(panel: &Entity<DocumentListPanel>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
         panel.read_with(cx, |panel, cx| {

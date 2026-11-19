@@ -6,6 +6,7 @@ use gpui::{Context, Window};
 use workspace::{Workspace, dock::Panel};
 
 pub mod document_list;
+pub mod document_map;
 pub mod function_list;
 
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -45,4 +46,18 @@ pub(crate) fn is_shown<T: Panel>(workspace: &Workspace, cx: &gpui::App) -> bool 
 /// `TESSERA_DATA_DIR`).
 pub(crate) fn settings_root() -> Option<PathBuf> {
     paths::data_dir().parent().map(PathBuf::from)
+}
+
+/// The menu command named `name`, for the panels' tests.
+#[cfg(test)]
+pub(crate) fn command(name: &str) -> npp_core::menu::CommandId {
+    use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
+    fn find(entries: &'static [MenuEntry], name: &str) -> Option<CommandId> {
+        entries.iter().find_map(|entry| match entry {
+            MenuEntry::Popup(_, items) => find(items, name),
+            MenuEntry::Item(_, id) if id.name == name => Some(*id),
+            _ => None,
+        })
+    }
+    find(MAIN_MENU, name).expect("a menu command")
 }
