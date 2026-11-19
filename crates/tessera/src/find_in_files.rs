@@ -122,15 +122,24 @@ fn list(folders: &HashMap<String, Arc<Folder>>, relative: &str, folder: &Folder)
     entries
 }
 
-/// The open documents by path, each with the editor that shows it.
-fn open_by_path(workspace: &Entity<Workspace>, cx: &App) -> Vec<(PathBuf, Entity<Editor>)> {
+impl Listed {
+    /// The file the walk found, a link at its name followed.
+    fn file(&self) -> Option<NodeIdentity> {
+        self.folder.file_identity(&self.name)
+    }
+}
+
+/// The open documents, each with the editor that shows it, by the file it shows now (device and
+/// inode, links followed): a walked file is matched by that, whatever path reached it.
+fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<(NodeIdentity, Entity<Editor>)> {
     workspace
         .read(cx)
         .items_of_type::<Editor>(cx)
         .filter_map(|editor| {
             let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
             let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-            Some((path, editor))
+            let found = std::fs::metadata(path).ok()?;
+            Some((NodeIdentity::of_metadata(&found), editor))
         })
         .collect()
 }
@@ -151,15 +160,15 @@ pub(crate) fn find_in_files(
     cx: &mut App,
 ) -> Option<Task<Option<FindAll>>> {
     let paths = files_of(&scope)?;
-    let open = open_by_path(workspace, cx);
+    let open = open_documents(workspace, cx);
     let whole = Options {
         in_selection: false,
         ..options.clone()
     };
     let mut in_buffers = Vec::new();
-    for (path, editor) in &open {
+    for (file, editor) in &open {
         if let Some(found) = crate::find::find_all(editor, &query, &whole, window, cx) {
-            in_buffers.push((path.clone(), found, crate::results::document_of(editor, cx)));
+            in_buffers.push((*file, found, crate::results::document_of(editor, cx)));
         }
     }
     let workspace = workspace.downgrade();
@@ -167,13 +176,17 @@ pub(crate) fn find_in_files(
         let query = query.clone();
         let options = options.clone();
         async move {
-            let mut found: Vec<(PathBuf, Option<Result<files::Found, Error>>)> = Vec::new();
+            let mut found: Vec<(PathBuf, Result<Result<files::Found, Error>, usize>)> = Vec::new();
             for listed in paths {
-                let path = listed.path;
-                if in_buffers.iter().any(|(open, _, _)| *open == path) {
-                    found.push((path, None));
+                let file = listed.file();
+                if let Some(at) = in_buffers
+                    .iter()
+                    .position(|(open, _, _)| Some(*open) == file)
+                {
+                    found.push((listed.path, Err(at)));
                     continue;
                 }
+                let path = listed.path;
                 // A link to a file is searched at its target, as Notepad++ opens it; nothing
                 // here writes.
                 let result =
@@ -185,14 +198,14 @@ pub(crate) fn find_in_files(
                             files::search(&bytes, &load_options(), &query, &options)
                         });
                 if let Some(result) = result {
-                    found.push((path, Some(result)));
+                    found.push((path, Ok(result)));
                 }
             }
             (found, in_buffers)
         }
     });
     Some(window.spawn(cx, async move |cx| {
-        let (found, mut in_buffers) = task.await;
+        let (found, in_buffers) = task.await;
         let files = found.len();
         cx.update(|window, cx| {
             let mut searched = Vec::new();
@@ -200,20 +213,20 @@ pub(crate) fn find_in_files(
             for (path, result) in found {
                 let name = path.to_string_lossy().into_owned();
                 let (view, hits, document) = match result {
-                    Some(Ok(found)) => (
+                    Ok(Ok(found)) => (
                         found.view,
                         Ok(found.hits),
                         crate::results::Document::at(path),
                     ),
-                    Some(Err(failure)) => (
+                    Ok(Err(failure)) => (
                         String::new(),
                         Err(failure),
                         crate::results::Document::at(path),
                     ),
-                    None => {
-                        let at = in_buffers.iter().position(|(open, _, _)| *open == path)?;
-                        let (_, found, document) = in_buffers.swap_remove(at);
-                        (found.view, found.hits, document)
+                    // An open document, searched in its buffer, under the name the walk gave.
+                    Err(at) => {
+                        let (_, found, document) = &in_buffers[at];
+                        (found.view.clone(), found.hits.clone(), document.clone())
                     }
                 };
                 match hits {
@@ -249,9 +262,15 @@ pub(crate) fn find_in_files(
 
 /// What a replace across documents did, for the status line.
 pub(crate) enum ReplacedIn {
-    /// The occurrences replaced, and the files left alone because they are reached through a
-    /// link, at their name or as a folder, or their folder changed after the read.
-    Done(usize, Vec<PathBuf>),
+    Done {
+        /// The occurrences replaced.
+        count: usize,
+        /// The open documents replaced in their buffers and saved, by the names the walk gave.
+        open: Vec<PathBuf>,
+        /// The files left alone because they are reached through a link, at their name or as a
+        /// folder, or their folder changed after the read.
+        skipped: Vec<PathBuf>,
+    },
     Failed(Error),
 }
 
@@ -289,7 +308,11 @@ pub(crate) fn replace_in_open_documents(
             Some(Replaced::ReadOnly) | None => {}
         }
     }
-    ReplacedIn::Done(total, Vec::new())
+    ReplacedIn::Done {
+        count: total,
+        open: Vec::new(),
+        skipped: Vec::new(),
+    }
 }
 
 /// Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2180`): every file of `scope`
@@ -306,7 +329,7 @@ pub(crate) fn replace_in_files(
     cx: &mut App,
 ) -> Option<Task<ReplacedIn>> {
     let paths = files_of(&scope)?;
-    let open = open_by_path(workspace, cx);
+    let open = open_documents(workspace, cx);
     let whole = Options {
         wrap: true,
         in_selection: false,
@@ -314,14 +337,17 @@ pub(crate) fn replace_in_files(
     };
     let mut total = 0;
     let mut on_disk = Vec::new();
+    let mut replaced_open = Vec::new();
     for listed in paths {
-        let Some((_, editor)) = open.iter().find(|(open, _)| *open == listed.path) else {
+        let file = listed.file();
+        let Some((_, editor)) = open.iter().find(|(open, _)| Some(*open) == file) else {
             on_disk.push(listed);
             continue;
         };
         match crate::find::replace_all(editor, &query, &replacement, &whole, window, cx) {
             Some(Replaced::Done(count, None)) if count > 0 => {
                 total += count;
+                replaced_open.push(listed.path);
                 let buffer = editor.read(cx).buffer().read(cx).as_singleton();
                 let project = workspace.read(cx).project().clone();
                 if let Some(buffer) = buffer {
@@ -341,7 +367,7 @@ pub(crate) fn replace_in_files(
         }
     }
     Some(cx.background_spawn(async move {
-        replace_on_disk(
+        let done = replace_on_disk(
             on_disk,
             &Edit {
                 query: &query,
@@ -350,7 +376,15 @@ pub(crate) fn replace_in_files(
             },
             total,
             |_, _| {},
-        )
+        );
+        match done {
+            ReplacedIn::Done { count, skipped, .. } => ReplacedIn::Done {
+                count,
+                open: replaced_open,
+                skipped,
+            },
+            failed => failed,
+        }
     }))
 }
 
@@ -426,7 +460,11 @@ fn replace_on_disk(
             Err(error) => return ReplacedIn::Failed(error),
         }
     }
-    ReplacedIn::Done(total, skipped)
+    ReplacedIn::Done {
+        count: total,
+        open: Vec::new(),
+        skipped,
+    }
 }
 
 /// `Replace in Files: …` and `Replace in Opened Files: …` (`Notepad_plus.cpp:1413-1421`,
@@ -711,6 +749,48 @@ mod tests {
         );
     }
 
+    /// An open document is edited as Notepad++ edits one (`Notepad_plus.cpp:2108-2140`): in its
+    /// buffer, then saved by its own save path, whatever path the walk reached it by, here a
+    /// folder link. The status names it as an open document.
+    #[gpui::test]
+    async fn replace_edits_an_open_document_reached_through_a_link(cx: &mut TestAppContext) {
+        let outside = tempfile::tempdir().expect("folder");
+        let outside_root = outside.path().canonicalize().expect("canonical");
+        let target = outside_root.join("c.txt");
+        std::fs::write(&target, b"ab\n").expect("write");
+        let (window, workspace, _editor, folder) = open(b"x\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&outside_root, root.join("out")).expect("link");
+        let opened = target.clone();
+        let task = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(opened, Default::default(), window, cx)
+                })
+            })
+            .expect("window");
+        wait(cx, |_| task.is_ready());
+        task.await.expect("opened");
+        send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+        type_query("ab", cx);
+        type_files_fields("é", "c.txt", &root.to_string_lossy(), cx);
+        in_find_window(ReplaceInFiles, cx);
+        cx.simulate_prompt_answer("OK");
+        let state = state(cx);
+        wait(cx, |cx| cx.read(|cx| state.read(cx).status.is_some()));
+        let status = cx.read(|cx| state.read(cx).status.clone().expect("status").text);
+        assert_eq!(
+            status,
+            format!(
+                "Replace in Files: 1 occurrence was replaced. Open document: {}",
+                root.join("out/c.txt").display()
+            )
+        );
+        wait(cx, |_| {
+            std::fs::read(&target).expect("read") == "é\n".as_bytes()
+        });
+    }
+
     /// Another program swaps a folder in the scope for a link to an outside folder after the
     /// walk listed the file, and again after it was read: the file behind the link stays
     /// byte-identical, nothing is counted, and the file is named as skipped.
@@ -742,7 +822,7 @@ mod tests {
                 "{moment:?}"
             );
             assert!(
-                matches!(&done, super::ReplacedIn::Done(0, skipped) if *skipped == [path.clone()]),
+                matches!(&done, super::ReplacedIn::Done { count: 0, skipped, .. } if *skipped == [path.clone()]),
                 "{moment:?}"
             );
         }
@@ -802,7 +882,9 @@ mod tests {
             b"zz\n",
             "the folder opened at the start is the one written"
         );
-        assert!(matches!(done, super::ReplacedIn::Done(1, ref skipped) if skipped.is_empty()));
+        assert!(
+            matches!(done, super::ReplacedIn::Done { count: 1, ref skipped, .. } if skipped.is_empty())
+        );
     }
 
     /// A folder inside the scope is moved out of it after its file was read, and a link put at
@@ -827,7 +909,7 @@ mod tests {
             b"ab\n"
         );
         assert!(
-            matches!(&done, super::ReplacedIn::Done(0, skipped) if *skipped == [root.join("sub/doc.txt")])
+            matches!(&done, super::ReplacedIn::Done { count: 0, skipped, .. } if *skipped == [root.join("sub/doc.txt")])
         );
     }
 }

@@ -1396,15 +1396,21 @@ impl Render for FindWindow {
 /// The status line after a replace across documents.
 fn replaced_line(prefix: &str, done: ReplacedIn) -> Line {
     match done {
-        ReplacedIn::Done(count, skipped) => Line {
+        ReplacedIn::Done {
+            count,
+            open,
+            skipped,
+        } => Line {
             text: {
                 let mut text = crate::find_in_files::replaced_status(prefix, count);
-                if !skipped.is_empty() {
-                    let names: Vec<String> = skipped
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect();
-                    text.push_str(&format!(" Skipped (link): {}", names.join(", ")));
+                for (label, paths) in [("Open document", open), ("Skipped (link)", skipped)] {
+                    if !paths.is_empty() {
+                        let names: Vec<String> = paths
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect();
+                        text.push_str(&format!(" {label}: {}", names.join(", ")));
+                    }
                 }
                 text
             },

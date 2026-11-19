@@ -34,7 +34,7 @@ impl NodeIdentity {
     }
 
     /// As `std::fs::Metadata` reports it.
-    pub(crate) fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
+    pub fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
         use std::os::unix::fs::MetadataExt as _;
         NodeIdentity::from_raw(found.dev(), found.ino())
     }
@@ -429,6 +429,14 @@ impl Folder {
             place: Some((Arc::clone(self), name.to_os_string())),
             linked: self.linked || link,
         }))
+    }
+
+    /// The file `name` here leads to, a link there followed: what an open document is matched by.
+    pub fn file_identity(&self, name: &OsStr) -> Option<NodeIdentity> {
+        let c_name = sys::c_bytes(name.as_bytes()).ok()?;
+        sys::stat_at(self.fd.raw(), &c_name)
+            .ok()
+            .map(|info| NodeIdentity::of(&info))
     }
 
     /// This folder as [`read_in`] and [`write_in`] take it: a descriptor of its own on the same

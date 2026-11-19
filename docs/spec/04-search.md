@@ -632,8 +632,13 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   the files the filters matched.
 - Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
   (`replaceInFilesConfirmCheck`, `FindReplaceDlg.cpp:5645-5663`): an open document is replaced
-  in its buffer as one Undo and saved when something changed (`saveBuffer`), through the save
-  path that ends in `safe_save`; any other file is written with `safe_save::Folder::write`
+  in its buffer as one Undo and saved when something changed (`saveBuffer`,
+  `Notepad_plus.cpp:2108-2140`), through M1's document path (`Documents::apply_view_edits`) and
+  its own save rules, which end in `safe_save`. A walked file is an open document when it is the
+  file a document shows (device and inode, links followed), whatever path reached it, a folder
+  link included; the status line names each one replaced (`Open document: …`), and Find in
+  Files searches it in its buffer under the walked name
+  (`find_in_files::tests::replace_edits_an_open_document_reached_through_a_link`). Any other file is written with `safe_save::Folder::write`
   against the binding of the very file read, so a file changed in between is not overwritten.
   A file that does not load back to its own bytes (`Loaded::lossless`), or whose replacement
   its code page cannot hold, is never rewritten (data safety, an exception: Notepad++ saves
