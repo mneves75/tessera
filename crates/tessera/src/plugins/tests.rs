@@ -590,3 +590,33 @@ fn a_self_reported_name_is_cleaned_and_capped() {
     let long = "é".repeat(100);
     assert_eq!(self_name(&long).chars().count(), 64);
 }
+
+fn plugin_keys(cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| {
+        cx.key_bindings()
+            .borrow()
+            .bindings()
+            .filter(|binding| binding.action().as_any().is::<PluginCommand>())
+            .count()
+    })
+}
+
+/// Red team P3: a plugin's keys are bound while it runs and gone once it is disabled or stops.
+#[gpui::test]
+async fn plugin_keys_leave_with_the_plugin(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    assert_eq!(plugin_keys(cx), 1, "Uppercase's key is bound");
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    cx.run_until_parked();
+    assert_eq!(plugin_keys(cx), 0, "unbound at disable");
+
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the restart", |cx| running(cx, "upper").is_some());
+    assert_eq!(plugin_keys(cx), 1);
+    running(cx, "upper").expect("running").kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(plugin_keys(cx), 0, "unbound when it stops");
+}

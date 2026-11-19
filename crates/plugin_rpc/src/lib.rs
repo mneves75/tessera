@@ -202,6 +202,11 @@ fn parse_shortcut(value: &Value) -> Option<Shortcut> {
         return None;
     }
     let flag = |name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(false);
+    // A key without Cmd (`ctrl`, CMD-MAC-1) or Alt would take typing from every document.
+    if !flag("ctrl") && !flag("alt") {
+        log::debug!("plugin_rpc: ignoring shortcut {key:?} without Cmd, Ctrl or Alt");
+        return None;
+    }
     Some(Shortcut {
         ctrl: flag("ctrl"),
         alt: flag("alt"),
@@ -296,6 +301,16 @@ mod tests {
         assert!(name.len() <= ITEM_NAME_MAX && name.len() == 62);
         assert_eq!(*shortcut, None);
         assert!(checked);
+        // Red team P3: a key with no Cmd (ctrl), Ctrl or Alt would take typing; refused.
+        for bare in [
+            json!({"key": "a"}),
+            json!({"shift": true, "key": "a"}),
+            json!({"key": "F5"}),
+            json!({"shift": true, "key": "F5"}),
+        ] {
+            assert_eq!(parse_shortcut(&bare), None, "{bare}");
+        }
+        assert!(parse_shortcut(&json!({"alt": true, "key": "F5"})).is_some());
         let too_many = json!({"items": vec![json!({"separator": true}); MAX_ITEMS + 1]});
         assert!(parse_items(&too_many).is_err());
     }

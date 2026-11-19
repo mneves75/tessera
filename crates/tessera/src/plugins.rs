@@ -575,13 +575,13 @@ fn started_or_failed(
     match started {
         Ok((plugin, hello)) => {
             let plugin = Arc::new(plugin);
-            bind_keys(folder, &hello, cx);
             cx.update_global::<Plugins, _>(|plugins, _| {
                 if let Some(slot) = plugins.slot(folder) {
                     slot.run = Run::Running(plugin.clone());
                     slot.hello = Some(hello);
                 }
             });
+            crate::keymap::load(cx);
             // NPPN_READY (`Notepad_plus_Window.cpp:356`) to a plugin that starts later, too.
             plugin.notify(&Notification::Ready).ok();
             crate::menus::refresh(cx);
@@ -598,6 +598,8 @@ fn failed(folder: &str, why: String, cx: &mut App) {
             slot.run = Run::Failed(why.clone());
         }
     });
+    // Its keys go with it (red team P3).
+    crate::keymap::load(cx);
     crate::menus::refresh(cx);
     let name = display_name(folder, cx);
     let folder = folder.to_owned();
@@ -626,10 +628,24 @@ fn display_name(folder: &str, cx: &App) -> String {
         .unwrap_or_else(|| folder.to_owned())
 }
 
-/// Binds each item's key (`PluginsManager.cpp:596-603`), mapped as Notepad++'s menu keys are
-/// (CMD-MAC-1); a key another command already has stays with it.
-fn bind_keys(folder: &str, hello: &Hello, cx: &mut App) {
-    let mut bindings = Vec::new();
+/// The keys of every running plugin's items (`PluginsManager.cpp:596-603`), mapped as
+/// Notepad++'s menu keys are (CMD-MAC-1); a key another command already has stays with it.
+/// `keymap::load` binds them last, so a plugin that stops or is disabled loses its keys when
+/// the keymap is loaded again (red team P3).
+pub(crate) fn bindings(cx: &App) -> Vec<KeyBinding> {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        return Vec::new();
+    };
+    let mut bindings: Vec<KeyBinding> = Vec::new();
+    for slot in &plugins.slots {
+        if let (Run::Running(_), Some(hello)) = (&slot.run, &slot.hello) {
+            item_bindings(&slot.folder, hello, &mut bindings, cx);
+        }
+    }
+    bindings
+}
+
+fn item_bindings(folder: &str, hello: &Hello, bindings: &mut Vec<KeyBinding>, cx: &App) {
     for (index, item) in hello.items.iter().enumerate() {
         let FuncItem::Command {
             shortcut: Some(shortcut),
@@ -670,6 +686,7 @@ fn bind_keys(folder: &str, hello: &Hello, cx: &mut App) {
             .key_bindings()
             .borrow()
             .bindings()
+            .chain(bindings.iter())
             .any(|other| other.keystrokes() == binding.keystrokes());
         if taken {
             log::info!("plugins: {folder}'s key {keystroke} belongs to another command");
@@ -677,7 +694,6 @@ fn bind_keys(folder: &str, hello: &Hello, cx: &mut App) {
         }
         bindings.push(binding);
     }
-    cx.bind_keys(bindings);
 }
 
 /// Runs `f` on the active workspace window, or the first one.
@@ -1165,6 +1181,7 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         cx.background_spawn(async move { plugin.shutdown(SHUTDOWN_GRACE) })
             .detach();
     }
+    crate::keymap::load(cx);
     crate::menus::refresh(cx);
     Ok(())
 }

@@ -50,6 +50,9 @@ pub fn load(cx: &mut App) -> Vec<Shadowed> {
     cx.clear_key_bindings();
     cx.bind_keys(base);
     cx.bind_keys(defaults);
+    // Running plugins' keys, after every other command's (PLUG-MENU-1).
+    let plugins = crate::plugins::bindings(cx);
+    cx.bind_keys(plugins);
     shadowed
 }
 

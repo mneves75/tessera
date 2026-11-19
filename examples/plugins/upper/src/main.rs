@@ -80,7 +80,7 @@ impl Plugin {
             "initialize" => Ok(json!({"protocol": "tessera-plugin/1"})),
             "getName" => Ok(json!({"name": "Upper"})),
             "getFuncsArray" => Ok(json!({"items": [
-                {"name": "Uppercase", "shortcut": {"ctrl": true, "shift": true, "key": "U"}},
+                {"name": "Uppercase", "shortcut": {"ctrl": true, "shift": true, "key": "J"}},
                 {"separator": true},
                 {"name": "Count Notifications"},
                 {"name": "Hang"},
