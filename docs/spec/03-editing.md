@@ -666,6 +666,24 @@ Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
   `Documents::apply_view_edits`; `comment::disjoint` turns Scintilla's ordered edits into ranges
   of the text before them. The selection Notepad++ sets replaces every selection.
 
+## Binary content (EDIT-BIN-1)
+
+Edit > Paste Special > Copy, Cut and Paste Binary Content (`NppCommands.cpp:555-633`, `:665-707`).
+
+- **Copy and Cut** take `SCI_GETSELTEXT`, the selections' view bytes in document order (NUL and
+  each break's real bytes included). Notepad++ puts them on the clipboard as `CF_TEXT` with their
+  length in its registered `CF_NPPTEXTLEN` format. Tessera writes them as
+  `public.utf8-plain-text` and the length, eight bytes little-endian, as the private type
+  `org.tessera.binary-length`. Nothing is selected: nothing happens. Cut then clears every
+  selection (`SCI_REPLACESEL ""`).
+- **Paste** with the length inserts that many bytes, never more than the text holds (`safeLen`).
+  Without it, it inserts the text up to its first NUL, as `SCI_REPLACESEL` reads a C string. Every
+  selection is cleared and the bytes go at the main one, the caret after them, as one undoable
+  edit through `Documents::apply_view_edits`. Bytes that are not UTF-8 are replaced by U+FFFD
+  (ADR 0006: the document is UTF-8).
+- Deviation: Scintilla joins a rectangular selection's rows with EOLs; Zed has no rectangular
+  selection, so its multiple selections are concatenated as stream selections are.
+
 ## Auto-completion and call tips (EDIT-AC-1, M4)
 
 `npp_core::api` reads `autoCompletion/<language>.xml` and builds the completion list and the call

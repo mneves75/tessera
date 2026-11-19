@@ -4,6 +4,7 @@
 use gpui::{Context, Window};
 use workspace::Workspace;
 
+mod binary;
 mod case_fold;
 mod column;
 mod comment;
@@ -103,6 +104,7 @@ pub(crate) fn document_view(
 type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;
 
 const MODULES: &[(&[&str], Run)] = &[
+    (binary::COMMANDS, binary::run),
     (column::COMMANDS, column::run),
     (comment::COMMANDS, comment::run),
     (edit::COMMANDS, edit::run),
