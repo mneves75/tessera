@@ -77,3 +77,14 @@ Brief: main session, 2026-11-18 (out-of-process plugins over JSON-RPC on stdio).
   Plugins menu is built from `getFuncsArray` and NPPN_READY must reach it; Notepad++ loads every
   plugin at startup (`Notepad_plus.cpp:540`). A disabled or crashed plugin never starts
   on its own.
+
+## Residual risks and gaps (after implementation)
+
+- The executable is hashed, then started by path: a process running as the user could swap it in
+  between. Such a process already has the user's rights; recorded, not closed.
+- A plugin may read files outside the home folder (system paths, other volumes) and start
+  programs that inherit its sandbox; it cannot write or connect, so it can leak only through a
+  host call the user sees (a document edit).
+- Plugins Admin's dialog has no automated test; `enable`, `disable` and `remove`'s disable half are
+  covered by the exit test, the Trash move is not (it would touch this Mac's Trash).
+- A plugin's key binding stays bound after it is disabled; the item it names does nothing then.
