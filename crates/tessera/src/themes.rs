@@ -503,6 +503,31 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
     theme_settings::reload_theme(cx);
 }
 
+/// Changes Zed's in-memory user settings. Zed's own `update_user_settings` is built only for its
+/// tests (`settings_store.rs:533-552`); this is its body over the public `raw_user_settings` and
+/// `set_user_settings`, so a release build has it.
+pub fn update_user_settings(
+    store: &mut settings::SettingsStore,
+    cx: &mut App,
+    update: impl FnOnce(&mut settings::SettingsContent),
+) {
+    let mut content = store
+        .raw_user_settings()
+        .cloned()
+        .unwrap_or_default()
+        .content;
+    update(&mut content);
+    match serde_json::to_string(&settings::UserSettingsContent {
+        content,
+        ..Default::default()
+    }) {
+        Ok(text) => {
+            _ = store.set_user_settings(&text, cx);
+        }
+        Err(error) => log::error!("{error}"),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -853,30 +878,5 @@ pub(crate) mod tests {
             "nothing made through the link"
         );
         assert!(cx.update(|cx| cx.global::<Themes>().root.is_none()));
-    }
-}
-
-/// Changes Zed's in-memory user settings. Zed's own `update_user_settings` is built only for its
-/// tests (`settings_store.rs:533-552`); this is its body over the public `raw_user_settings` and
-/// `set_user_settings`, so a release build has it.
-pub fn update_user_settings(
-    store: &mut settings::SettingsStore,
-    cx: &mut App,
-    update: impl FnOnce(&mut settings::SettingsContent),
-) {
-    let mut content = store
-        .raw_user_settings()
-        .cloned()
-        .unwrap_or_default()
-        .content;
-    update(&mut content);
-    match serde_json::to_string(&settings::UserSettingsContent {
-        content,
-        ..Default::default()
-    }) {
-        Ok(text) => {
-            _ = store.set_user_settings(&text, cx);
-        }
-        Err(error) => log::error!("{error}"),
     }
 }
