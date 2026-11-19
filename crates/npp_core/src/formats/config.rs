@@ -921,6 +921,7 @@ enum Top {
     FindHistory,
     History,
     ProjectPanels,
+    ColumnEditor,
     /// A node of the source tree, kept as written.
     Other(usize),
 }
@@ -943,6 +944,9 @@ pub struct Config {
     pub recent_files: Vec<String>,
     /// `<ProjectPanels>`: the three panels' workspace files, `""` when none.
     pub workspace_files: [String; 3],
+    /// `<ColumnEditor>`: the Column Editor's fields; `None` while the file has none and the
+    /// dialog has not been used, so the section is not added.
+    pub column_editor: Option<crate::column_editor::Params>,
     /// `auto-insert`'s `<UserDefinePair open close>`, as characters 0–127.
     pub matched_pairs: Vec<(u8, u8)>,
     source: Tree,
@@ -960,6 +964,7 @@ impl Default for Config {
             find_lists: FindLists::default(),
             recent_files: Vec::new(),
             workspace_files: Default::default(),
+            column_editor: None,
             matched_pairs: Vec::new(),
             source: Tree::with_declaration(),
             layout: Vec::new(),
@@ -990,7 +995,7 @@ impl Config {
             root_attributes: source.attributes(root).to_vec(),
             ..Config::default()
         };
-        let mut seen = [false; 4];
+        let mut seen = [false; 5];
         for &child in source.children(root) {
             let name = source.element_name(child);
             let top = match name {
@@ -998,6 +1003,7 @@ impl Config {
                 Some("FindHistory") if !seen[1] => Top::FindHistory,
                 Some("History") if !seen[2] => Top::History,
                 Some("ProjectPanels") if !seen[3] => Top::ProjectPanels,
+                Some("ColumnEditor") if !seen[4] => Top::ColumnEditor,
                 _ => Top::Other(child),
             };
             match top {
@@ -1016,6 +1022,10 @@ impl Config {
                 Top::ProjectPanels => {
                     seen[3] = true;
                     config.read_project_panels(&source, child);
+                }
+                Top::ColumnEditor => {
+                    seen[4] = true;
+                    config.read_column_editor(&source, child);
                 }
                 Top::Other(_) => {}
             }
@@ -1425,6 +1435,106 @@ impl Config {
         }
     }
 
+    /// `feedColumnEditorParameters` (`Parameters.cpp:3855-3925`): `choice` is text only as
+    /// `text`; with no `<text>` nothing after it is read, with no `<number>` no number; a number
+    /// below 0 is not taken; an unknown `formatChoice` is decimal and an unknown `leadingChoice`
+    /// none.
+    fn read_column_editor(&mut self, tree: &Tree, element: usize) {
+        use crate::column_editor::{Base, Leading, Params};
+        let extra = self.extra.entry("ColumnEditor").or_default();
+        let mut params = Params::default();
+        let mut text = None;
+        let mut number = None;
+        for &child in tree.children(element) {
+            match tree.element_name(child) {
+                Some("text") if text.is_none() => text = Some(child),
+                Some("number") if number.is_none() => number = Some(child),
+                _ => extra.children.push(child),
+            }
+        }
+        extra.attributes = tree
+            .attributes(element)
+            .iter()
+            .filter(|(name, _)| name != "choice")
+            .cloned()
+            .collect();
+        if let Some(choice) = tree.attribute(element, "choice") {
+            params.text_mode = choice == "text";
+        }
+        if let Some(text) = text {
+            if let Some(content) = tree.attribute(text, "content").filter(|c| !c.is_empty()) {
+                params.text = content.to_owned();
+            }
+            if let Some(number) = number {
+                let int = |name| {
+                    tree.attribute(number, name)
+                        .map(pugi_int)
+                        .filter(|value| *value > -1)
+                };
+                params.initial = int("initial");
+                params.increase = int("increase");
+                params.repeat = int("repeat");
+                if let Some(format) = tree.attribute(number, "formatChoice") {
+                    params.base = match format {
+                        "hex" => Base::Hex,
+                        "hexuc" => Base::HexUppercase,
+                        "oct" => Base::Octal,
+                        "bin" => Base::Binary,
+                        _ => Base::Decimal,
+                    };
+                }
+                if let Some(leading) = tree.attribute(number, "leadingChoice") {
+                    params.leading = match leading {
+                        "zeros" => Leading::Zeros,
+                        "spaces" => Leading::Spaces,
+                        _ => Leading::None,
+                    };
+                }
+            }
+        }
+        self.column_editor = Some(params);
+    }
+
+    /// `writeColumnEditorSettings` (`Parameters.cpp:5554-5644`).
+    fn write_column_editor(&self, out: &mut Tree, root: usize) {
+        use crate::column_editor::{Base, Leading};
+        let Some(params) = &self.column_editor else {
+            return;
+        };
+        let element = out.append_element(Some(root), "ColumnEditor");
+        out.set_attribute(
+            element,
+            "choice",
+            if params.text_mode { "text" } else { "number" },
+        );
+        self.write_extra_attributes(out, element, "ColumnEditor");
+        let text = out.append_element(Some(element), "text");
+        out.set_attribute(text, "content", &params.text);
+        let number = out.append_element(Some(element), "number");
+        for (name, value) in [
+            ("initial", params.initial),
+            ("increase", params.increase),
+            ("repeat", params.repeat),
+        ] {
+            out.set_attribute(number, name, &value.unwrap_or(-1).to_string());
+        }
+        let format = match params.base {
+            Base::Decimal => "dec",
+            Base::Hex => "hex",
+            Base::Octal => "oct",
+            Base::Binary => "bin",
+            Base::HexUppercase => "hexuc",
+        };
+        out.set_attribute(number, "formatChoice", format);
+        let leading = match params.leading {
+            Leading::None => "none",
+            Leading::Zeros => "zeros",
+            Leading::Spaces => "spaces",
+        };
+        out.set_attribute(number, "leadingChoice", leading);
+        self.write_extra_children(out, element, "ColumnEditor");
+    }
+
     /// The file, as v8.9.9 lays it out (CFG-WRITE-1) with what it does not know kept
     /// (CFG-WRITE-2), in the bytes `Tree::to_bytes` writes.
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -1463,6 +1573,7 @@ impl Config {
             Top::History,
             Top::ProjectPanels,
             Top::GuiConfigs,
+            Top::ColumnEditor,
         ] {
             if !written.contains(&top) {
                 self.write_top(out, root, top);
@@ -1475,6 +1586,7 @@ impl Config {
             Top::Other(node) => {
                 out.append_copy(root, &self.source, node);
             }
+            Top::ColumnEditor => self.write_column_editor(out, root),
             Top::FindHistory => {
                 let element = self.write_entry(out, root, "FindHistory");
                 let lists = [
@@ -1912,6 +2024,64 @@ fn stoi(value: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `<ColumnEditor>` is read as `feedColumnEditorParameters` reads it and written as
+    /// `writeColumnEditorSettings` writes it (`Parameters.cpp:3855-3925`, `:5554-5644`); a file
+    /// without one gets none until the dialog sets it, then it is added at the end.
+    #[test]
+    fn column_editor_reads_and_writes_its_fields() {
+        use crate::column_editor::{Base, Leading, Params};
+        let file = br#"<NotepadPlus><ColumnEditor choice="text" x="1"><text content="ab"/><number initial="3" increase="-4" repeat="2" formatChoice="hexuc" leadingChoice="zeros"/></ColumnEditor></NotepadPlus>"#;
+        let config = Config::parse(file).expect("parse");
+        let params = config.column_editor.clone().expect("read");
+        assert_eq!(
+            params,
+            Params {
+                text_mode: true,
+                text: "ab".into(),
+                initial: Some(3),
+                increase: None,
+                repeat: Some(2),
+                base: Base::HexUppercase,
+                leading: Leading::Zeros,
+            }
+        );
+        let written = String::from_utf8(config.to_bytes()).expect("utf-8");
+        assert!(
+            written.contains(r#"<ColumnEditor choice="text" x="1">"#),
+            "{written}"
+        );
+        assert!(written.contains(r#"<text content="ab" />"#), "{written}");
+        assert!(
+            written.contains(r#"<number initial="3" increase="-1" repeat="2" formatChoice="hexuc" leadingChoice="zeros" />"#),
+            "{written}"
+        );
+        assert_eq!(
+            Config::parse(written.as_bytes())
+                .expect("again")
+                .column_editor,
+            Some(params)
+        );
+
+        // No <text>: nothing after it is read (`:3868-3869`).
+        let bare = Config::parse(br#"<NotepadPlus><ColumnEditor choice="number"><number initial="5"/></ColumnEditor></NotepadPlus>"#)
+            .expect("parse");
+        assert_eq!(bare.column_editor, Some(Params::default()));
+
+        let mut fresh = Config::default();
+        assert!(
+            !String::from_utf8(fresh.to_bytes())
+                .expect("utf-8")
+                .contains("ColumnEditor")
+        );
+        fresh.column_editor = Some(Params::default());
+        let written = String::from_utf8(fresh.to_bytes()).expect("utf-8");
+        let at = written.find("<ColumnEditor").expect("added");
+        assert!(
+            at > written.find("</GUIConfigs>").expect("gui"),
+            "added last"
+        );
+    }
 
     #[test]
     fn every_field_belongs_to_an_entry_in_writer_order() {

@@ -555,8 +555,18 @@ Multi-Selection Editor" dialog (`ScintillaComponent/columnEditor.rc`, `columnEdi
 Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/commands/column.rs`.
 
 - Text to Insert, or Number to Insert with Initial number, Increase by, Repeat, Format (Dec, Hex
-  with a-f or A-F, Oct, Bin) and Leading (None, Zeros, Spaces). The fields start as
-  `ColumnEditorParam`'s defaults (`Parameters.h:1203-1215`).
+  with a-f or A-F, Oct, Bin) and Leading (None, Zeros, Spaces).
+- **EDIT-COLED-2.** The fields open as `config.xml`'s `<ColumnEditor>` keeps them
+  (`columnEditor.cpp:70-108`), else as `ColumnEditorParam`'s defaults (`Parameters.h:1201-1214`):
+  Number to Insert (`_mainChoice = activeNumeric`, `NppConstants.h:164-165`), empty fields,
+  decimal, no leading. A number field reopens as `setNumericFields` writes it (677-745): decimal
+  unsigned, another base in its digits. However the dialog closes, its fields are kept, as
+  Notepad++ stores each change as it is typed (451-540): an empty number field as none (`-1`), one
+  that does not parse not at all. They reach the file with the exit write
+  (`NppBigSwitch.cpp:2973`). The section is read by `feedColumnEditorParameters` and written by
+  `writeColumnEditorSettings` (`Parameters.cpp:3855-3925`, `5554-5644`; chapter 02, config.md).
+  Tests `the_fields_are_kept_in_config_xml`, `column_editor_reads_and_writes_its_fields`,
+  `field_text_follows_set_numeric_fields`.
 - A number field that does not parse keeps the dialog open with Notepad++'s balloon text
   (`Entered string "9":` and the base's digits, `sendValidationErrorMessage`,
   `columnEditor.cpp:793-821`) shown under the fields, and nothing is written (276-299).
@@ -570,8 +580,6 @@ Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/com
   `column_of`, `find_column`, `caret_insertions`).
 - The edit goes through the registry's `apply_view_edits` as one undoable step, and every break
   keeps its own ending (`Applied::of_edits`), as Notepad++'s `SCI_BEGINUNDOACTION` group does.
-- Deviation: the fields are not kept between openings or in `config.xml` (Notepad++ keeps them,
-  `Parameters.cpp` `ColumnEditor` node), until the settings door exists.
 - Tests: `columns_count_as_scintilla`, `caret_mode_inserts_down_to_the_last_line`,
   `inserts_and_messages_follow_the_dialog`, `applied_moves_exceptions_past_insertions`,
   `numbers_go_down_from_the_caret_as_one_undo`, `text_replaces_every_selection`,

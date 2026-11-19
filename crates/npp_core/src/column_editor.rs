@@ -33,6 +33,54 @@ pub enum Leading {
     Spaces,
 }
 
+/// The dialog's fields as `config.xml`'s `<ColumnEditor>` keeps them, `ColumnEditorParam`
+/// (`Parameters.h:1201-1214`). A number Notepad++ holds as `-1` is `None`: an empty field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Params {
+    /// `_mainChoice`: Text to Insert rather than Number to Insert.
+    pub text_mode: bool,
+    pub text: String,
+    pub initial: Option<i32>,
+    pub increase: Option<i32>,
+    pub repeat: Option<i32>,
+    pub base: Base,
+    pub leading: Leading,
+}
+
+impl Default for Params {
+    /// Number to Insert (`_mainChoice = activeNumeric`, `NppConstants.h:164-165`), empty fields,
+    /// decimal, no leading.
+    fn default() -> Self {
+        Params {
+            text_mode: false,
+            text: String::new(),
+            initial: None,
+            increase: None,
+            repeat: None,
+            base: Base::Decimal,
+            leading: Leading::None,
+        }
+    }
+}
+
+/// A number field's text when the dialog opens (`setNumericFields`, `columnEditor.cpp:677-745`):
+/// empty for none; decimal as `SetDlgItemInt(…, FALSE)`, unsigned 32-bit; another base in its
+/// digits, upper case for Hex A-F.
+pub fn field_text(base: Base, value: Option<i32>) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    // `variedFormatNumber2String` takes a `size_t`: a negative number is its 64-bit pattern.
+    let wide = i64::from(value) as u64;
+    match base {
+        Base::Decimal => (value as u32).to_string(),
+        Base::Hex => format!("{wide:x}"),
+        Base::HexUppercase => format!("{wide:X}"),
+        Base::Octal => format!("{wide:o}"),
+        Base::Binary => format!("{wide:b}"),
+    }
+}
+
 /// `getNumericFieldValueFromText` (`columnEditor.cpp:750-791`): `std::stoi` in the field's base,
 /// with the whole field consumed. Empty reads as 0. `None` is Notepad++'s `-1`, which flashes the
 /// field red, so a typed `-1` is refused too. Other negatives are kept.
@@ -367,5 +415,19 @@ mod tests {
         assert_eq!(parse_field(Base::Octal, "17"), Some(15));
         assert_eq!(parse_field(Base::Octal, "8"), None);
         assert_eq!(parse_field(Base::Binary, "102"), None);
+    }
+
+    /// The fields reopen as `setNumericFields` writes them (`columnEditor.cpp:677-745`).
+    #[test]
+    fn field_text_follows_set_numeric_fields() {
+        assert_eq!(field_text(Base::Decimal, None), "");
+        assert_eq!(field_text(Base::Decimal, Some(12)), "12");
+        assert_eq!(field_text(Base::Decimal, Some(-2)), "4294967294");
+        assert_eq!(field_text(Base::Hex, Some(255)), "ff");
+        assert_eq!(field_text(Base::HexUppercase, Some(255)), "FF");
+        assert_eq!(field_text(Base::Octal, Some(8)), "10");
+        assert_eq!(field_text(Base::Binary, Some(5)), "101");
+        assert_eq!(field_text(Base::Hex, Some(-1 - 1)), "fffffffffffffffe");
+        assert!(!Params::default().text_mode, "Number to Insert by default");
     }
 }

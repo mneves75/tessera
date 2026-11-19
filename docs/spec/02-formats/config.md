@@ -80,10 +80,14 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
 2. **Unknowns kept.** Notepad++ deletes `<GUIConfigs>` and writes it anew (`:7660-7666`), losing
    what it does not know. Tessera writes, after the known entries, each known entry's unknown
    attributes and children, then the unknown entries (another name, no name, comments,
-   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (`FileBrowser`,
-   `ColumnEditor`, a repeated section), the root's attributes and top-level comments stay where
-   they were. Missing sections are added in the order `FindHistory`, `History`, `ProjectPanels`,
-   `GUIConfigs`.
+   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (`FileBrowser`, a repeated
+   section), the root's attributes and top-level comments stay where they were. Missing sections
+   are added in the order `FindHistory`, `History`, `ProjectPanels`, `GUIConfigs`.
+3. **`<ColumnEditor>`** (EDIT-COLED-2) is read as `feedColumnEditorParameters` reads it
+   (`:3855-3925`): with no `<text>` nothing after it is read, a number below 0 is none. It is
+   written as `writeColumnEditorSettings` writes it (`:5554-5644`), where it was, with its unknown
+   attributes and children kept. A file without one gets one, last, only once the Column Editor
+   has been used; Notepad++ writes it at every exit.
 
 ## Deviations
 
