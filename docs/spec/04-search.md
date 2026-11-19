@@ -490,6 +490,11 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
   its own toggle. It marks the selected text's matches over the whole text
   (`markAllInc`, `:3335-3339`), not the typed text's, and clears when the field is empty or the box
   is off. Next and Previous leave it. Escape clears it and the counts (`:6535-6540`).
+- The counts are dropped while the bar shows, after an edit to its document
+  (`NppNotification.cpp:75-80`) or a switch to another document (`Notepad_plus.cpp:7093-7095`):
+  `reInitCount` (`FindReplaceDlg.h:600-606`) clears the counted matches and, when there were any,
+  empties the status (`FSResetCount`, `FindReplaceDlg.cpp:6747-6749`); the next search counts
+  again.
 - Search > Incremental Search (`IDM_SEARCH_FINDINCREMENT`, `NppCommands.cpp:1584-1599`) puts
   the selected text, if any, in the field, which searches it (`setSearchText`'s `WM_SETTEXT`,
   `FindReplaceDlg.h:590-592`), and shows the bar with the field focused and its text selected
@@ -501,7 +506,7 @@ Replace tab (`:435–436`, `:2347–2351`, `:2510–2514`), which write the sett
   M7 reads them from `config.xml`.
 - Tests: `npp_core::search::incremental::tests::typing_moves_selection`, `highlight_all_counts`,
   `match_case_off_to_on_drops_a_match_to_its_start`; app: `incremental::tests::typing_moves_selection`,
-  `highlight_all_counts`.
+  `highlight_all_counts`, `counts_refresh_after_an_edit_or_a_tab_switch`.
 
 ## SRCH-FINDER-1 — Search results text
 

@@ -93,6 +93,8 @@ pub(crate) struct IncrementalBar {
     shown: bool,
     status: Option<BarStatus>,
     _field: Subscription,
+    /// The active document's edits, which drop the count.
+    _edits: Option<Subscription>,
 }
 
 impl EventEmitter<ToolbarItemEvent> for IncrementalBar {}
@@ -121,6 +123,7 @@ impl IncrementalBar {
             shown: false,
             status: None,
             _field: subscription,
+            _edits: None,
         }
     }
 
@@ -197,6 +200,18 @@ impl IncrementalBar {
             paint(&editor, &runs, cx);
         }
         cx.notify();
+    }
+
+    /// `reInitCount` while the bar shows: the counted matches are dropped and the status
+    /// empties, so the next search counts again.
+    fn reinit_count(&mut self, cx: &mut Context<Self>) {
+        if self.shown && self.model.reinit_count() {
+            self.status = Some(BarStatus {
+                found: Found::Found,
+                counted: None,
+            });
+            cx.notify();
+        }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,9 +294,18 @@ impl ToolbarItemView for IncrementalBar {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
-        self.editor = item
-            .and_then(|item| item.act_as::<Editor>(cx))
-            .map(|editor| editor.downgrade());
+        let editor = item.and_then(|item| item.act_as::<Editor>(cx));
+        if editor.as_ref().map(Entity::entity_id) != self.editor().map(|old| old.entity_id()) {
+            self.reinit_count(cx);
+            self._edits = editor.as_ref().map(|editor| {
+                cx.subscribe(editor, |bar, _, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        bar.reinit_count(cx);
+                    }
+                })
+            });
+        }
+        self.editor = editor.map(|editor| editor.downgrade());
         if self.shown && self.editor.is_some() {
             ToolbarItemLocation::Secondary
         } else {
@@ -516,5 +540,62 @@ mod tests {
         assert_eq!(highlighted(window, &editor, cx).len(), 3);
         press(window, "escape", cx);
         assert!(highlighted(window, &editor, cx).is_empty());
+    }
+
+    /// Count's matches are counted again after an edit to the document
+    /// (`NppNotification.cpp:75-80`) and after a switch to another tab
+    /// (`Notepad_plus.cpp:7093-7095`): `reInitCount` drops them and empties the status
+    /// (`FSResetCount`, `FindReplaceDlg.h:600-606`, `FindReplaceDlg.cpp:6747-6749`).
+    #[gpui::test]
+    async fn counts_refresh_after_an_edit_or_a_tab_switch(cx: &mut TestAppContext) {
+        let (window, workspace, editor, folder) = open(b"foo food fool\n", cx).await;
+        cx.update(crate::load_keymap);
+        let bar = bar(&workspace, cx);
+        select(window, &editor, 0..0, cx);
+        send(window, command("IDM_SEARCH_FINDINCREMENT"), cx);
+        handle(window, &bar, Event::Count(true), cx);
+        type_in(window, &bar, "foo", cx);
+        assert_eq!(status(&bar, cx).as_deref(), Some("1/3"));
+
+        let buffer = cx
+            .read(|cx| editor.read(cx).buffer().read(cx).as_singleton())
+            .expect("a buffer");
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "foo ")], None, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            status(&bar, cx).as_deref(),
+            Some(""),
+            "the edit drops the count"
+        );
+        press(window, "enter", cx);
+        assert_eq!(status(&bar, cx).as_deref(), Some("3/4"), "counted again");
+
+        let other = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("b.txt");
+        std::fs::write(&other, b"x\n").expect("write");
+        let task = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(other, Default::default(), window, cx)
+                })
+            })
+            .expect("window");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if task.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        task.await.expect("opened");
+        cx.run_until_parked();
+        assert_eq!(
+            status(&bar, cx).as_deref(),
+            Some(""),
+            "the tab switch drops it"
+        );
     }
 }

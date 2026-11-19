@@ -96,6 +96,16 @@ impl IncrementalSearch {
         self.matches.clear();
     }
 
+    /// `reInitCount` (`FindReplaceDlg.h:600-606`), after an edit to the document
+    /// (`NppNotification.cpp:75-80`) or a switch to another one (`Notepad_plus.cpp:7093-7095`):
+    /// the counted matches are dropped. True when there were any; the status then empties
+    /// (`FSResetCount`, `FindReplaceDlg.cpp:6747-6749`).
+    pub fn reinit_count(&mut self) -> bool {
+        let had = !self.matches.is_empty();
+        self.matches.clear();
+        had
+    }
+
     /// `event` with `text` in the field over `searcher`'s view and `selection`.
     pub fn handle(
         &mut self,
