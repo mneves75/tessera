@@ -276,7 +276,7 @@ mod tests {
             preferences.config.value("TabSetting", Some("size")),
             Some("4")
         );
-        assert_eq!(preferences.save(&root).expect("saved"), true);
+        assert!(preferences.save(&root).expect("saved"));
         let written = root.read(Path::new(CONFIG), MAX_FILE_BYTES).expect("read");
         assert_eq!(written, Config::default().to_bytes());
     }
@@ -316,17 +316,17 @@ mod tests {
             preferences.config.value("TabSetting", Some("size")),
             Some("4")
         );
-        assert_eq!(preferences.save(&root).expect("save"), false);
+        assert!(!preferences.save(&root).expect("save"));
         assert_eq!(
             root.read(Path::new(CONFIG), MAX_FILE_BYTES).expect("read"),
             broken
         );
 
         assert!(!preferences.change("NoSuchEntry", Some("x"), "1"));
-        assert_eq!(preferences.save(&root).expect("save"), false);
+        assert!(!preferences.save(&root).expect("save"));
 
         assert!(preferences.change("TabSetting", Some("size"), "8"));
-        assert_eq!(preferences.save(&root).expect("save"), true);
+        assert!(preferences.save(&root).expect("save"));
         let written = root.read(Path::new(CONFIG), MAX_FILE_BYTES).expect("read");
         let reread = Config::parse(&written).expect("parses");
         assert_eq!(reread.value("TabSetting", Some("size")), Some("8"));
@@ -346,7 +346,7 @@ mod tests {
             preferences.config.value("TabSetting", Some("size")),
             Some("4")
         );
-        assert_eq!(preferences.save(&root).expect("save"), false);
+        assert!(!preferences.save(&root).expect("save"));
         assert!(
             std::fs::symlink_metadata(root.path().join(CONFIG))
                 .expect("still there")
@@ -366,7 +366,7 @@ mod tests {
         let mut notices = Notices::default();
         let preferences = Preferences::load(&root, &mut notices);
         assert_eq!(notices.0.len(), 1, "{:?}", notices.0);
-        assert_eq!(preferences.save(&root).expect("save"), false);
+        assert!(!preferences.save(&root).expect("save"));
     }
 
     fn mapped(config: &Config, langs: &Langs) -> settings::SettingsContent {
