@@ -471,10 +471,10 @@ impl Render for AiPanel {
                         ))
                         .child(Button::new("ai-copy", "Copy").on_click(cx.listener(
                             |panel, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    panel.answer.clone(),
-                                ));
-                                crate::panels::clipboard_history::record_clipboard(cx);
+                                crate::panels::clipboard_history::copy(
+                                    ClipboardItem::new_string(panel.answer.clone()),
+                                    cx,
+                                );
                             },
                         ))),
                 )

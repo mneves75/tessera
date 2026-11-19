@@ -5,7 +5,7 @@
 
 use editor::{Editor, actions as editor_actions};
 use gpui::{
-    App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, Global, Subscription,
+    App, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Global, Subscription,
     WeakEntity, Window, prelude::*, px,
 };
 use npp_core::clipboard_history as ch;
@@ -44,20 +44,97 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 
 fn record_after(window: &mut Window, cx: &mut App) {
     if cx.has_global::<History>() {
-        window.defer(cx, |_, cx| record_clipboard(cx));
+        let before = pasteboard_stamp(cx);
+        window.defer(cx, move |_, cx| record_if_written(before, cx));
     }
 }
 
-/// Adds the pasteboard's text to the history (CH-ADD-1, WM_DRAWCLIPBOARD at ch:342-354). Called
-/// only right after Tessera wrote the pasteboard; does nothing before the panel was first shown.
-pub(crate) fn record_clipboard(cx: &mut App) {
-    if !cx.has_global::<History>() {
+/// Writes `item` to the pasteboard and records it, as a copy Tessera performs (the AI panel's
+/// Copy).
+pub(crate) fn copy(item: ClipboardItem, cx: &mut App) {
+    let before = pasteboard_stamp(cx);
+    cx.write_to_clipboard(item);
+    record_if_written(before, cx);
+}
+
+/// Adds the pasteboard's text to the history (CH-ADD-1, WM_DRAWCLIPBOARD at ch:342-354), only
+/// when the pasteboard changed since `before` was taken at the start of Tessera's command
+/// (CH-ADD-2): a command that wrote nothing, such as Cut in a read-only document, never reads
+/// what another app copied. Does nothing before the panel was first shown.
+fn record_if_written(before: Stamp, cx: &mut App) {
+    if !cx.has_global::<History>() || pasteboard_stamp(cx) == before {
         return;
     }
     let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
         return;
     };
     cx.update_global::<History, _>(|history, _| ch::add(&mut history.entries, &text));
+}
+
+/// What tells one pasteboard state from the next without reading its contents.
+#[cfg(not(test))]
+type Stamp = isize;
+
+/// The general pasteboard's `changeCount`, which every write raises, whoever writes.
+#[cfg(not(test))]
+fn pasteboard_stamp(_cx: &App) -> Stamp {
+    // SAFETY: plain AppKit class methods on the main thread, where actions are dispatched.
+    let pasteboard: *mut objc2::runtime::AnyObject =
+        unsafe { objc2::msg_send![objc2::class!(NSPasteboard), generalPasteboard] };
+    pasteboard::change_count(pasteboard)
+}
+
+/// GPUI's test platform keeps its own clipboard, which `changeCount` does not see; only Tessera
+/// writes it, so its text stands for the count.
+#[cfg(test)]
+type Stamp = Option<String>;
+
+#[cfg(test)]
+fn pasteboard_stamp(cx: &App) -> Stamp {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+mod pasteboard {
+    use objc2::runtime::AnyObject;
+
+    /// `-[NSPasteboard changeCount]` of `pasteboard`, a live `NSPasteboard`.
+    pub(super) fn change_count(pasteboard: *mut AnyObject) -> isize {
+        if pasteboard.is_null() {
+            return 0;
+        }
+        // SAFETY: `pasteboard` is a non-null NSPasteboard; `changeCount` returns an NSInteger.
+        unsafe { objc2::msg_send![pasteboard, changeCount] }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+
+        /// Every write raises the count, and reading it reads no contents. A uniquely named
+        /// pasteboard keeps the user's own clipboard untouched.
+        #[test]
+        fn a_write_raises_the_change_count() {
+            // SAFETY: AppKit's NSPasteboard and NSString class methods with their documented
+            // signatures; the unique pasteboard is released before returning.
+            unsafe {
+                let pasteboard: *mut AnyObject =
+                    msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+                let before = super::change_count(pasteboard);
+                let _: isize = msg_send![pasteboard, clearContents];
+                let text: *mut AnyObject =
+                    msg_send![class!(NSString), stringWithUTF8String: c"copied".as_ptr()];
+                let kind: *mut AnyObject = msg_send![
+                    class!(NSString),
+                    stringWithUTF8String: c"public.utf8-plain-text".as_ptr()
+                ];
+                let written: bool = msg_send![pasteboard, setString: text, forType: kind];
+                assert!(written);
+                assert!(super::change_count(pasteboard) > before);
+                let _: () = msg_send![pasteboard, releaseGlobally];
+            }
+        }
+    }
 }
 
 pub struct ClipboardHistoryPanel {
@@ -197,16 +274,22 @@ impl Panel for ClipboardHistoryPanel {
 mod tests {
     use super::super::command;
     use super::*;
+    use gpui::Entity;
 
     fn history(cx: &mut gpui::VisualTestContext) -> Vec<String> {
         cx.update(|_, cx| ClipboardHistoryPanel::entries(cx).to_vec())
     }
 
-    /// CH-PANEL-1, CH-ADD-1, CH-INS-1: copies before the panel's first showing are not kept;
-    /// after it, each copy goes on top once; inserting an entry replaces the selection; the
-    /// command hides the panel.
-    #[gpui::test]
-    async fn clipboard_history_keeps_copies_and_inserts_them(cx: &mut gpui::TestAppContext) {
+    /// Opens `a.txt` holding `text` in a new window and waits for its editor.
+    async fn open_text(
+        cx: &mut gpui::TestAppContext,
+        text: &str,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Workspace>,
+        Entity<Editor>,
+        gpui::VisualTestContext,
+    ) {
         let app_state = crate::tests::real_app_state(cx);
         let folder = tempfile::tempdir().expect("temporary folder");
         let file = folder
@@ -214,7 +297,7 @@ mod tests {
             .canonicalize()
             .expect("canonical")
             .join("a.txt");
-        std::fs::write(&file, "alpha beta\n").expect("write");
+        std::fs::write(&file, text).expect("write");
         cx.update(|cx| crate::open_in_new_window(vec![file.clone()], app_state, cx))
             .await
             .expect("window");
@@ -234,15 +317,62 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let editor = editor.expect("a.txt is open");
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let copy = |range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext| {
-            editor.update_in(cx, |editor, window, cx| {
-                editor.change_selections(Default::default(), window, cx, |s| {
-                    s.select_ranges([editor::MultiBufferOffset(range.start)
-                        ..editor::MultiBufferOffset(range.end)])
-                });
-                window.focus(&editor.focus_handle(cx), cx);
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        (folder, workspace, editor, cx)
+    }
+
+    fn select(
+        editor: &Entity<Editor>,
+        range: std::ops::Range<usize>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    editor::MultiBufferOffset(range.start)..editor::MultiBufferOffset(range.end)
+                ])
             });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+    }
+
+    fn toggle_panel(cx: &mut gpui::VisualTestContext) {
+        let id = command("IDM_EDIT_CLIPBOARDHISTORY_PANEL");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// CH-ADD-2: a Cut that writes nothing (a read-only document) records nothing, so another
+    /// app's text on the pasteboard is never listed.
+    #[gpui::test]
+    async fn a_command_that_writes_nothing_records_nothing(cx: &mut gpui::TestAppContext) {
+        let (_folder, _workspace, editor, mut cx) = open_text(cx, "alpha beta\n").await;
+        let cx = &mut cx;
+        toggle_panel(cx);
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("other app".into())));
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        select(&editor, 0..5, cx);
+        cx.dispatch_action(editor_actions::Cut);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            Some("other app".to_string()),
+            "the read-only Cut wrote nothing"
+        );
+        assert!(history(cx).is_empty(), "another app's text is not listed");
+    }
+
+    /// CH-PANEL-1, CH-ADD-1, CH-INS-1: copies before the panel's first showing are not kept;
+    /// after it, each copy goes on top once; inserting an entry replaces the selection; the
+    /// command hides the panel.
+    #[gpui::test]
+    async fn clipboard_history_keeps_copies_and_inserts_them(cx: &mut gpui::TestAppContext) {
+        let (_folder, workspace, editor, mut cx) = open_text(cx, "alpha beta\n").await;
+        let cx = &mut cx;
+        let copy = |range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext| {
+            select(&editor, range, cx);
             cx.dispatch_action(editor_actions::Copy);
             cx.run_until_parked();
         };
@@ -252,10 +382,7 @@ mod tests {
 
         let id = command("IDM_EDIT_CLIPBOARDHISTORY_PANEL");
         assert_eq!(crate::menus::coverage(id), crate::menus::Coverage::Tessera);
-        cx.update(|window, cx| {
-            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
-        });
-        cx.run_until_parked();
+        toggle_panel(cx);
         assert!(workspace.read_with(cx, super::super::is_shown::<ClipboardHistoryPanel>));
 
         copy(0..5, cx);
@@ -279,10 +406,7 @@ mod tests {
             "beta beta\n"
         );
 
-        cx.update(|window, cx| {
-            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
-        });
-        cx.run_until_parked();
+        toggle_panel(cx);
         assert!(!workspace.read_with(cx, super::super::is_shown::<ClipboardHistoryPanel>));
     }
 }
