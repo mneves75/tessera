@@ -1,6 +1,7 @@
 //! The real pi, started by `Client::spawn` exactly as Tessera starts it, loads only Tessera's
 //! extension (ADR 0021): an extension in the agent folder the user's environment names, here one
-//! registering Tessera's own tool name, never runs. Its own test binary, because it sets this
+//! registering Tessera's own tool name, never runs, while a login in that folder's `auth.json`
+//! is still pi's. Its own test binary, because it sets this
 //! process's environment, which the child inherits. Needs `pi` on `PATH`; no network.
 
 use std::fs;
@@ -37,6 +38,20 @@ export default function (pi) {{
     )
 }
 
+/// An extension that writes pi's auth status for `provider` to `marker` once the session starts.
+fn auth_probe(marker: &Path, provider: &str) -> String {
+    format!(
+        r#"import {{ writeFileSync }} from "node:fs";
+export default function (pi) {{
+  pi.on("session_start", async (_event, ctx) => {{
+    writeFileSync({marker:?}, JSON.stringify(ctx.modelRegistry.getProviderAuthStatus("{provider}")));
+  }});
+}}
+"#,
+        marker = marker.display().to_string(),
+    )
+}
+
 fn wait_for(path: &Path, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
@@ -49,7 +64,7 @@ fn wait_for(path: &Path, limit: Duration) -> bool {
 }
 
 #[test]
-fn an_extension_in_the_inherited_agent_folder_never_loads() {
+fn an_extension_in_the_inherited_agent_folder_never_loads_but_its_login_is_kept() {
     let Some(pi) = find_pi() else {
         eprintln!("pi is not on PATH; nothing to check");
         return;
@@ -63,10 +78,17 @@ fn an_extension_in_the_inherited_agent_folder_never_loads() {
         marker_extension(&competitor, "tessera_read_document"),
     )
     .expect("competing extension");
+    fs::write(
+        user_agent.join("auth.json"),
+        r#"{"groq":{"type":"api_key","key":"gsk-tessera-test"}}"#,
+    )
+    .expect("a login");
     // SAFETY: this binary's only test, set before any thread or child starts.
     unsafe {
         std::env::set_var("PI_CODING_AGENT_DIR", &user_agent);
         std::env::set_var("PI_OFFLINE", "1");
+        // The login must come from auth.json, not from a key in the environment.
+        std::env::remove_var("GROQ_API_KEY");
     }
 
     // Positive control: a plain pi with the same environment loads the competitor.
@@ -83,11 +105,11 @@ fn an_extension_in_the_inherited_agent_folder_never_loads() {
     assert!(control, "the rig must see a discovered extension load");
     fs::remove_file(&competitor).expect("reset marker");
 
-    // Tessera's start: its own argv and environment, plus a probe that loads beside Tessera's
-    // extension so the test knows pi has read its extensions.
-    let probe = dir.path().join("probe-loaded");
+    // Tessera's start: its own argv and environment, plus a probe beside Tessera's extension that
+    // reports, once the session starts (after every extension loaded), whether pi has the login.
+    let probe = dir.path().join("probe-auth");
     let probe_js = dir.path().join("probe.js");
-    fs::write(&probe_js, marker_extension(&probe, "probe_tool")).expect("probe");
+    fs::write(&probe_js, auth_probe(&probe, "groq")).expect("probe");
     let extension =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../tessera/assets/pi/tessera-tools.js");
     let client = Client::spawn(
@@ -99,15 +121,26 @@ fn an_extension_in_the_inherited_agent_folder_never_loads() {
             agent: Some(Agent {
                 extension,
                 dir: dir.path().join("tessera-agent"),
+                login: pi_rpc::user_login(),
             }),
         },
         |_| {},
     )
     .expect("spawn pi");
-    assert!(wait_for(&probe, LOAD_WAIT), "pi loaded the -e probe");
-    // Discovered extensions load right after the -e ones; give them time to.
-    std::thread::sleep(Duration::from_secs(3));
+    assert!(wait_for(&probe, LOAD_WAIT), "the session started");
+    // Give a late extension time to show itself anyway.
+    std::thread::sleep(Duration::from_secs(2));
     client.shutdown(Duration::from_secs(5)).expect("shutdown");
+    let status = fs::read_to_string(&probe).expect("auth status");
+    assert!(
+        status.contains(r#""configured":true"#) && status.contains("stored"),
+        "agent mode's pi sees the user's login: {status}"
+    );
+    assert_eq!(
+        fs::read_to_string(user_agent.join("auth.json")).expect("the user's login"),
+        r#"{"groq":{"type":"api_key","key":"gsk-tessera-test"}}"#,
+        "the user's file is linked, not rewritten"
+    );
     assert!(
         !competitor.exists(),
         "an extension from PI_CODING_AGENT_DIR loaded in Tessera's pi"

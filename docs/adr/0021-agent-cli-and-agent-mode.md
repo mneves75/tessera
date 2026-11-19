@@ -64,9 +64,21 @@ entitlement.
   work)", P `pi --help`, 1.5.2), a cleared environment that keeps only what pi needs (system,
   locale, proxy and certificate variables and provider keys; every `PI_*`, `NODE_OPTIONS`,
   `NODE_PATH`, `BUN_*` and `DYLD_*` is dropped, `pi_rpc::child_env`), and
-  `PI_CODING_AGENT_DIR` set to Tessera's own `<data>/pi/agent`. Consequence: agent mode does not
-  see providers or logins kept in the user's pi agent folder or supplied by extensions; it works
-  with provider keys in the environment. Chat mode keeps the user's pi setup (ADR 0012).
+  `PI_CODING_AGENT_DIR` set to Tessera's own `<data>/pi/agent`. Chat mode keeps the user's pi
+  setup (ADR 0012).
+- Agent mode keeps the user's logins. pi has no option or variable for its login file; it is
+  always `auth.json` in the agent folder (P `config.js` `getAuthPath`, 1.5.2), and logins (`pi
+  login`, OAuth and saved keys) live only there (`models.json` defines providers, not logins). At
+  each agent start, Tessera's folder gets `auth.json` as a link to the user's
+  (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`; `pi_rpc::user_login`), never a copy. pi supports a
+  linked `auth.json` and locks the resolved file (P `core/auth-storage.js`, #11655). The link is
+  not read-only: pi updates the file in place when it refreshes a token, as the user's own pi
+  does, which keeps one login valid. Nothing else from the user's folder is read.
+- Accepted cost: a provider that exists only through an extension (this profile's
+  `pi-claude-auth`) is unavailable in agent mode. Rejected: loading that one extension by path
+  (`-e`), since any extension is code inside pi beside document text and could register a
+  Tessera tool name first; and copying `auth.json`, which leaves two copies of the secret that
+  drift apart when a refresh token rotates.
 - pi's stderr and any stdout line that is not JSON reach the log only as a byte count and the
   shape of the first 24 characters (`pi_rpc::redact`: letters `x`, digits `0`), never as text.
 - Refused by Tessera, whatever pi does: any call while the mode is off; a document that is not

@@ -91,6 +91,49 @@ pub struct Agent {
     /// pi's agent folder (`PI_CODING_AGENT_DIR`): a Tessera-owned folder, so no user setting,
     /// package or extension list reaches the child.
     pub dir: PathBuf,
+    /// The user's pi login file ([`user_login`]), linked as `dir/auth.json` so agent mode keeps
+    /// the user's logins; `None` leaves the folder without one.
+    pub login: Option<PathBuf>,
+}
+
+/// Makes agent mode's folder (0700) and points its `auth.json` at the user's login file: a link,
+/// never a copy, so pi keeps one login (it locks and updates the resolved file, pi
+/// `core/auth-storage.js`, #11655). Whatever stood there before, in Tessera's own folder, goes.
+fn prepare_agent_dir(agent: &Agent) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&agent.dir)?;
+    let link = agent.dir.join("auth.json");
+    match std::fs::symlink_metadata(&link) {
+        Ok(_) => std::fs::remove_file(&link)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(login) = &agent.login {
+        std::os::unix::fs::symlink(login, &link)?;
+    }
+    Ok(())
+}
+
+/// The user's pi login file, `auth.json` in pi's agent folder (pi `config.js` `getAuthPath`,
+/// 1.5.2: `PI_CODING_AGENT_DIR`, `~` expanded, else `~/.pi/agent`), when it exists. pi has no
+/// option or variable naming the file itself.
+pub fn user_login() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = match std::env::var_os("PI_CODING_AGENT_DIR") {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            match dir.strip_prefix("~") {
+                Ok(rest) => home?.join(rest),
+                Err(_) => dir,
+            }
+        }
+        None => home?.join(".pi").join("agent"),
+    };
+    let path = dir.join("auth.json");
+    path.is_file().then_some(path)
 }
 
 /// Inherited variables the child keeps: what pi and its runtime need to run, locale, proxies and
@@ -241,6 +284,9 @@ impl Client {
         config: Config,
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Client, Error> {
+        if let Some(agent) = &config.agent {
+            prepare_agent_dir(agent).map_err(Error::Spawn)?;
+        }
         let mut command = Command::new(&config.program);
         match &config.agent {
             Some(agent) => command

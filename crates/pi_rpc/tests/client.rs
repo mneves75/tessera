@@ -117,7 +117,8 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
             extra_args: Vec::new(),
             agent: Some(Agent {
                 extension: "/x/tessera-tools.js".into(),
-                dir: "/x/agent".into(),
+                dir: rig.path("agent"),
+                login: None,
             }),
         },
         move |event| {
@@ -562,6 +563,7 @@ fn child_env_drops_pi_and_code_loading_variables() {
     let agent = Agent {
         extension: "/x/tessera-tools.js".into(),
         dir: "/tessera/pi/agent".into(),
+        login: None,
     };
     let inherited = [
         ("HOME", "/Users/u"),

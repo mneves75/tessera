@@ -105,8 +105,10 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   `--no-builtin-tools` and the `--tools` allowlist; `--no-mcp` and the other ADR 0012 flags stay.
 - pi loads only Tessera's extension: `--no-extensions`, a cleared environment keeping only what pi
   needs (every `PI_*`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_*`, `DYLD_*` dropped) and
-  `PI_CODING_AGENT_DIR` at Tessera's `<data>/pi/agent` (ADR 0021). Agent mode therefore uses
-  provider keys from the environment, not logins or extension providers in the user's pi folder.
+  `PI_CODING_AGENT_DIR` at Tessera's `<data>/pi/agent` (ADR 0021). That folder's `auth.json` is a
+  link to the user's pi login file, made at each agent start, so the user's logins work; nothing
+  else from the user's pi folder is read. A provider that only an extension supplies
+  (`pi-claude-auth`) is unavailable in agent mode, the accepted cost (ADR 0021).
 - pi's stderr and non-JSON stdout are logged only as a byte count and a redacted 24-character
   shape (`pi_rpc::redact`).
 - `agent::decide` answers each call. Refused: every call with the mode off; a document named by a
@@ -117,8 +119,8 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   since, or an edit whose range is not the proposed text, is refused.
 - Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered, the
   environment kept), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
-  load an extension in the inherited agent folder that registers `tessera_read_document`; a plain
-  pi with the same environment does), `pi_rpc/tests/logs.rs` (no document text in the log).
+  load an extension in the inherited agent folder that registers `tessera_read_document`, a plain
+  pi with the same environment does, and a login in that folder's `auth.json` is pi's), `pi_rpc/tests/logs.rs` (no document text in the log).
 
 ### MAC-OPEN-1 — Encoding in the Open and Save panels (M7)
 

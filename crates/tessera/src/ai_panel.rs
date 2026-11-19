@@ -284,8 +284,9 @@ impl AiPanel {
                 extension: write_extension()
                     .map_err(|error| format!("Agent mode could not start: {error}"))?,
                 // Agent mode's pi reads no user agent folder: no settings, packages or
-                // extension lists from it (ADR 0021).
+                // extension lists from it, only the user's logins (ADR 0021).
                 dir: paths::data_dir().join("pi").join("agent"),
+                login: pi_rpc::user_login(),
             })
         } else {
             None
