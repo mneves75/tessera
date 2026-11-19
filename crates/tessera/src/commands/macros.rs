@@ -24,6 +24,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_MACRO_PLAYBACKRECORDEDMACRO",
 ];
 
+/// The commands here whose handler reaches past the editor: whatever the recorded commands touch (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &["IDM_MACRO_PLAYBACKRECORDEDMACRO"];
+
 /// Notepad++'s `_recordingMacro` and `_macro`: one current macro for the app.
 #[derive(Default)]
 struct Recorder {

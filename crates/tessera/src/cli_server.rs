@@ -310,16 +310,15 @@ fn lookup(command: &str) -> Option<npp_core::menu::CommandId> {
         .find(|id| id.name == command || Some(id.value) == number)
 }
 
-/// The menu commands `run` performs (ADR 0021): editor commands that start no other program,
-/// open no URL and reach no network. Every other performed command is refused by name, so a
-/// command Tessera learns later stays refused here until it is added. The tests list what is left
-/// out and why.
+/// The menu commands `run` performs (ADR 0021): editor commands that touch no disk, clipboard or
+/// directory listing, start no other program, open no URL and reach no network
+/// (`menus::reaches_out` holds none of them). Every other performed command is refused by name, so
+/// a command Tessera learns later stays refused here until it is added. The tests list what is
+/// left out and why.
 const RUN_ALLOWED: &[&str] = &[
     "IDM_ABOUT",
     "IDM_CMDLINEARGUMENTS",
-    "IDM_DEBUGINFO",
     "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE",
-    "IDM_EDIT_AUTOCOMPLETE_PATH",
     "IDM_EDIT_BEGINENDSELECT",
     "IDM_EDIT_BEGINENDSELECT_COLUMNMODE",
     "IDM_EDIT_BLANKLINEABOVECURRENT",
@@ -327,16 +326,9 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_EDIT_CLEARREADONLYFORALLDOCS",
     "IDM_EDIT_COLUMNMODE",
     "IDM_EDIT_COLUMNMODETIP",
-    "IDM_EDIT_COPY",
-    "IDM_EDIT_COPY_ALL_NAMES",
-    "IDM_EDIT_COPY_ALL_PATHS",
-    "IDM_EDIT_CURRENTDIRTOCLIP",
-    "IDM_EDIT_CUT",
     "IDM_EDIT_DELETE",
     "IDM_EDIT_DUP_LINE",
     "IDM_EDIT_EOL2WS",
-    "IDM_EDIT_FILENAMETOCLIP",
-    "IDM_EDIT_FULLPATHTOCLIP",
     "IDM_EDIT_INSERT_DATETIME_LONG",
     "IDM_EDIT_INSERT_DATETIME_SHORT",
     "IDM_EDIT_INS_TAB",
@@ -355,10 +347,6 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
     "IDM_EDIT_MULTISELECTSSKIP",
     "IDM_EDIT_MULTISELECTUNDO",
-    "IDM_EDIT_OPENSELECTEDFILETOEDIT",
-    "IDM_EDIT_PASTE",
-    "IDM_EDIT_PASTE_AS_HTML",
-    "IDM_EDIT_PASTE_AS_RTF",
     "IDM_EDIT_PROPERCASE_BLEND",
     "IDM_EDIT_PROPERCASE_FORCE",
     "IDM_EDIT_RANDOMCASE",
@@ -406,72 +394,15 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_FILE_CLOSEALL_TOLEFT",
     "IDM_FILE_CLOSEALL_TORIGHT",
     "IDM_FILE_CLOSEALL_UNCHANGED",
-    "IDM_FILE_DELETE",
     "IDM_FILE_EXIT",
     "IDM_FILE_NEW",
-    "IDM_FILE_OPEN",
-    "IDM_FILE_RELOAD",
-    "IDM_FILE_SAVE",
-    "IDM_FILE_SAVEALL",
-    "IDM_FILE_SAVEAS",
-    "IDM_FILE_SAVECOPYAS",
-    "IDM_FORMAT_AS_UTF_8",
-    "IDM_FORMAT_BIG5",
     "IDM_FORMAT_CONV2_AS_UTF_8",
     "IDM_FORMAT_CONV2_UTF_16BE",
     "IDM_FORMAT_CONV2_UTF_16LE",
     "IDM_FORMAT_CONV2_UTF_8",
-    "IDM_FORMAT_DOS_437",
-    "IDM_FORMAT_DOS_720",
-    "IDM_FORMAT_DOS_737",
-    "IDM_FORMAT_DOS_775",
-    "IDM_FORMAT_DOS_850",
-    "IDM_FORMAT_DOS_852",
-    "IDM_FORMAT_DOS_855",
-    "IDM_FORMAT_DOS_857",
-    "IDM_FORMAT_DOS_858",
-    "IDM_FORMAT_DOS_860",
-    "IDM_FORMAT_DOS_861",
-    "IDM_FORMAT_DOS_862",
-    "IDM_FORMAT_DOS_863",
-    "IDM_FORMAT_DOS_865",
-    "IDM_FORMAT_DOS_866",
-    "IDM_FORMAT_DOS_869",
-    "IDM_FORMAT_EUC_KR",
-    "IDM_FORMAT_GB2312",
-    "IDM_FORMAT_ISO_8859_1",
-    "IDM_FORMAT_ISO_8859_13",
-    "IDM_FORMAT_ISO_8859_14",
-    "IDM_FORMAT_ISO_8859_15",
-    "IDM_FORMAT_ISO_8859_2",
-    "IDM_FORMAT_ISO_8859_3",
-    "IDM_FORMAT_ISO_8859_4",
-    "IDM_FORMAT_ISO_8859_5",
-    "IDM_FORMAT_ISO_8859_6",
-    "IDM_FORMAT_ISO_8859_7",
-    "IDM_FORMAT_ISO_8859_8",
-    "IDM_FORMAT_ISO_8859_9",
-    "IDM_FORMAT_KOI8R_CYRILLIC",
-    "IDM_FORMAT_KOI8U_CYRILLIC",
-    "IDM_FORMAT_KOREAN_WIN",
-    "IDM_FORMAT_MAC_CYRILLIC",
-    "IDM_FORMAT_SHIFT_JIS",
-    "IDM_FORMAT_TIS_620",
     "IDM_FORMAT_TODOS",
     "IDM_FORMAT_TOMAC",
     "IDM_FORMAT_TOUNIX",
-    "IDM_FORMAT_UTF_16BE",
-    "IDM_FORMAT_UTF_16LE",
-    "IDM_FORMAT_UTF_8",
-    "IDM_FORMAT_WIN_1250",
-    "IDM_FORMAT_WIN_1251",
-    "IDM_FORMAT_WIN_1252",
-    "IDM_FORMAT_WIN_1253",
-    "IDM_FORMAT_WIN_1254",
-    "IDM_FORMAT_WIN_1255",
-    "IDM_FORMAT_WIN_1256",
-    "IDM_FORMAT_WIN_1257",
-    "IDM_FORMAT_WIN_1258",
     "IDM_LANG_BASH",
     "IDM_LANG_C",
     "IDM_LANG_CPP",
@@ -488,8 +419,6 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_MACRO_STARTRECORDINGMACRO",
     "IDM_MACRO_STOPRECORDINGMACRO",
     "IDM_SEARCH_CLEAR_BOOKMARKS",
-    "IDM_SEARCH_COPYMARKEDLINES",
-    "IDM_SEARCH_CUTMARKEDLINES",
     "IDM_SEARCH_DELETEMARKEDLINES",
     "IDM_SEARCH_DELETEUNMARKEDLINES",
     "IDM_SEARCH_FIND",
@@ -499,7 +428,6 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_SEARCH_GOTOMATCHINGBRACE",
     "IDM_SEARCH_INVERSEMARKS",
     "IDM_SEARCH_NEXT_BOOKMARK",
-    "IDM_SEARCH_PASTEMARKEDLINES",
     "IDM_SEARCH_PREV_BOOKMARK",
     "IDM_SEARCH_REPLACE",
     "IDM_SEARCH_SELECTMATCHINGBRACES",
@@ -508,18 +436,6 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_SEARCH_TOGGLE_BOOKMARK",
     "IDM_SEARCH_VOLATILE_FINDNEXT",
     "IDM_SEARCH_VOLATILE_FINDPREV",
-    "IDM_TOOL_MD5_GENERATE",
-    "IDM_TOOL_MD5_GENERATEFROMFILE",
-    "IDM_TOOL_MD5_GENERATEINTOCLIPBOARD",
-    "IDM_TOOL_SHA1_GENERATE",
-    "IDM_TOOL_SHA1_GENERATEFROMFILE",
-    "IDM_TOOL_SHA1_GENERATEINTOCLIPBOARD",
-    "IDM_TOOL_SHA256_GENERATE",
-    "IDM_TOOL_SHA256_GENERATEFROMFILE",
-    "IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD",
-    "IDM_TOOL_SHA512_GENERATE",
-    "IDM_TOOL_SHA512_GENERATEFROMFILE",
-    "IDM_TOOL_SHA512_GENERATEINTOCLIPBOARD",
     "IDM_VIEW_ALL_CHARACTERS",
     "IDM_VIEW_ALWAYSONTOP",
     "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
@@ -541,7 +457,6 @@ const RUN_ALLOWED: &[&str] = &[
     "IDM_VIEW_GOTO_START",
     "IDM_VIEW_INDENT_GUIDE",
     "IDM_VIEW_POSTIT",
-    "IDM_VIEW_SUMMARY",
     "IDM_VIEW_SWITCHTO_OTHER_VIEW",
     "IDM_VIEW_TAB1",
     "IDM_VIEW_TAB2",
@@ -587,7 +502,8 @@ const RUN_ALLOWED: &[&str] = &[
 ];
 
 /// Runs a menu command through the funnel (CMD-FUNNEL-1), as its menu item would, in the front
-/// window. A command the menu shows disabled, or not in [`RUN_ALLOWED`], is refused.
+/// window. A command the menu shows disabled, not in [`RUN_ALLOWED`] or reaching past the editor
+/// is refused.
 fn run(command: &str, cx: &mut App) -> Reply {
     let Some(id) = lookup(command) else {
         return Reply::refused(format!("{command} is not a Notepad++ menu command"));
@@ -595,10 +511,10 @@ fn run(command: &str, cx: &mut App) -> Reply {
     if crate::menus::coverage(id) == crate::menus::Coverage::Missing {
         return Reply::refused(format!("Tessera does not perform {}", id.name));
     }
-    if !RUN_ALLOWED.contains(&id.name) {
+    if !RUN_ALLOWED.contains(&id.name) || crate::menus::reaches_out(id) {
         return Reply::refused(format!(
-            "tessera-cli run performs only editor commands; {} would leave the editor (another \
-             program, a URL or recorded commands)",
+            "tessera-cli run performs only editor commands; {} would reach past the editor (the \
+             disk, the clipboard, another program, a URL or recorded commands)",
             id.name
         ));
     }
@@ -928,41 +844,98 @@ mod tests {
         assert!(error.contains("IDM_EDIT_SEARCHONINTERNET"), "{error}");
     }
 
-    /// Performed commands `run` refuses: each opens a URL, another program (browser, Finder,
-    /// Terminal, the default viewer, a printer) or replays recorded commands.
-    const LEAVES_THE_EDITOR: &[&str] = &[
+    /// Performed commands `run` must refuse, by what they reach (ADR 0021): the disk (save,
+    /// reload, trash, open, a file under the caret, a directory listing), the clipboard (every
+    /// cut, copy and paste), a printer, a URL, another program, or recorded commands.
+    const MUST_REFUSE: &[&str] = &[
+        "IDM_EDIT_AUTOCOMPLETE_PATH",
+        "IDM_EDIT_COPY",
+        "IDM_EDIT_COPY_ALL_NAMES",
+        "IDM_EDIT_COPY_ALL_PATHS",
+        "IDM_EDIT_CURRENTDIRTOCLIP",
+        "IDM_EDIT_CUT",
+        "IDM_EDIT_FILENAMETOCLIP",
+        "IDM_EDIT_FULLPATHTOCLIP",
         "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER",
+        "IDM_EDIT_OPENSELECTEDFILETOEDIT",
+        "IDM_EDIT_PASTE",
+        "IDM_EDIT_PASTE_AS_HTML",
+        "IDM_EDIT_PASTE_AS_RTF",
         "IDM_EDIT_SEARCHONINTERNET",
+        "IDM_FILE_DELETE",
+        "IDM_FILE_OPEN",
         "IDM_FILE_OPEN_CMD",
         "IDM_FILE_OPEN_DEFAULT_VIEWER",
         "IDM_FILE_OPEN_FOLDER",
         "IDM_FILE_OPEN_POWERSHELL",
         "IDM_FILE_PRINT",
         "IDM_FILE_PRINTNOW",
+        "IDM_FILE_RELOAD",
+        "IDM_FILE_SAVE",
+        "IDM_FILE_SAVEALL",
+        "IDM_FILE_SAVEAS",
+        "IDM_FILE_SAVECOPYAS",
+        "IDM_FORMAT_UTF_8",
         "IDM_FORUM",
         "IDM_HOMESWEETHOME",
         "IDM_LANG_UDLCOLLECTION_PROJECT_SITE",
         "IDM_MACRO_PLAYBACKRECORDEDMACRO",
         "IDM_ONLINEDOCUMENT",
         "IDM_PROJECTPAGE",
+        "IDM_SEARCH_COPYMARKEDLINES",
+        "IDM_SEARCH_CUTMARKEDLINES",
+        "IDM_SEARCH_PASTEMARKEDLINES",
+        "IDM_TOOL_MD5_GENERATEINTOCLIPBOARD",
+        "IDM_TOOL_SHA1_GENERATEINTOCLIPBOARD",
+        "IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD",
+        "IDM_TOOL_SHA512_GENERATEINTOCLIPBOARD",
         "IDM_VIEW_IN_CHROME",
         "IDM_VIEW_IN_EDGE",
         "IDM_VIEW_IN_FIREFOX",
     ];
 
-    /// The allowlist names only commands Tessera performs, and none that leaves the editor.
+    /// The allowlist names only commands Tessera performs, and none that the command handlers
+    /// say reach past the editor (`menus::reaches_out`), which holds every command above.
     #[test]
-    fn run_allowlist_is_performed_commands_that_stay_in_the_editor() {
-        for name in RUN_ALLOWED.iter().chain(LEAVES_THE_EDITOR) {
-            let id = lookup(name).unwrap_or_else(|| panic!("{name} is a menu command"));
+    fn run_allowlist_holds_no_command_that_reaches_past_the_editor() {
+        let id = |name: &str| lookup(name).unwrap_or_else(|| panic!("{name} is a menu command"));
+        for name in RUN_ALLOWED.iter().chain(MUST_REFUSE) {
             assert_ne!(
-                crate::menus::coverage(id),
+                crate::menus::coverage(id(name)),
                 crate::menus::Coverage::Missing,
                 "{name}"
             );
         }
-        for name in LEAVES_THE_EDITOR {
-            assert!(!RUN_ALLOWED.contains(name), "{name}");
+        for name in MUST_REFUSE {
+            assert!(crate::menus::reaches_out(id(name)), "{name} reaches out");
         }
+        let reaching: Vec<_> = RUN_ALLOWED
+            .iter()
+            .filter(|name| crate::menus::reaches_out(id(name)))
+            .collect();
+        assert!(
+            reaching.is_empty(),
+            "allowed yet reaching out: {reaching:?}"
+        );
+    }
+
+    /// Paste from the CLI is refused by name and leaves the document as it was: the clipboard
+    /// never reaches a buffer the CLI can read back.
+    #[gpui::test]
+    async fn run_refuses_paste(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("from the clipboard".into()));
+        let r = reply(
+            Request::Run {
+                command: "IDM_EDIT_PASTE".into(),
+            },
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let error = r.error.expect("refused");
+        assert!(error.contains("IDM_EDIT_PASTE"), "{error}");
+        assert_eq!(buffer.read_with(cx, |b, _| b.text()), "a\n");
     }
 }

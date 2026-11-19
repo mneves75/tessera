@@ -26,6 +26,14 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_SEARCH_INVERSEMARKS",
 ];
 
+/// The commands here whose handler reaches past the editor: the clipboard (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[
+    "IDM_SEARCH_CUTMARKEDLINES",
+    "IDM_SEARCH_COPYMARKEDLINES",
+    "IDM_SEARCH_PASTEMARKEDLINES",
+];
+
 /// `NppGUI::_fillFindWhatThreshold`'s default: a longer selection is not searched for.
 const FILL_FIND_WHAT_THRESHOLD: usize = 1024;
 

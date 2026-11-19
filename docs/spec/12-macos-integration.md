@@ -72,9 +72,13 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
   their own bytes, never the disk, and refuses a file that is not open. `run` goes through the
   menu's funnel (CMD-FUNNEL-1) and performs only the editor commands in `RUN_ALLOWED`: none
-  starts another program, opens a URL or reaches the network. It refuses, naming the command, one
-  the menu shows disabled and every other one (Search on Internet, View Current File in, Open
-  Containing Folder, Open in Default Viewer, the ? menu links, printing, macro playback). `wait` replies once
+  touches the disk, the clipboard or a directory listing, starts another program, opens a URL or
+  reaches the network (`menus::reaches_out`, read off each command's handler, holds none of them).
+  It refuses, naming the command, one the menu shows disabled and every other one (Save and its
+  variants, Reload, Move to Trash, Open, Open file under caret, every cut, copy and paste, path
+  completion, the digests, Debug Info, Summary, Encode in and the character sets, Search on
+  Internet, View Current File in, Open Containing Folder, Open in Default Viewer, the ? menu links,
+  printing, macro playback). `wait` replies once
   every file it opened has no tab, so `EDITOR="tessera wait"` works (fixture MAC-05).
 - Notepad++'s own flags where they map, with their meaning: `-nLINE`, `-cCOL`
   (`winmain.cpp:759–760`; applied as `Notepad_plus.cpp:7162–7187` does: past the last line goes to
@@ -92,7 +96,7 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
 - Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
   an open or linked folder refused, a client that never reads, refusals, start), and
   `cli_server::tests` (caret and read-only, `text` from the buffer, `wait` until the tab closes,
-  `run` refusals, Search on Internet refused, the allowlist).
+  `run` refusals, Search on Internet and Paste refused, no allowed command in `reaches_out`).
 
 ### MAC-AGENT-1 — AI agent mode (M9, landed; ADR 0021)
 

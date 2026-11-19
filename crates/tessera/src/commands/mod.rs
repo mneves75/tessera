@@ -99,20 +99,26 @@ pub(crate) fn document_view(
 
 type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;
 
-const MODULES: &[(&[&str], Run)] = &[
-    (column::COMMANDS, column::run),
-    (edit::COMMANDS, edit::run),
-    (file::COMMANDS, file::run),
-    (hash::COMMANDS, hash::run),
-    (help::COMMANDS, help::run),
-    (macros::COMMANDS, macros::run),
-    (path_completion::COMMANDS, path_completion::run),
-    (print::COMMANDS, print::run),
-    (search::COMMANDS, search::run),
-    (symbols::COMMANDS, symbols::run),
-    (tools::COMMANDS, tools::run),
-    (view::COMMANDS, view::run),
-    (window::COMMANDS, window::run),
+/// Each module's commands, those of them whose handler reaches past the editor (the disk, the
+/// clipboard, a directory listing, another program or the network; ADR 0021), and its runner.
+const MODULES: &[(&[&str], &[&str], Run)] = &[
+    (column::COMMANDS, &[], column::run),
+    (edit::COMMANDS, edit::REACHES_OUT, edit::run),
+    (file::COMMANDS, file::REACHES_OUT, file::run),
+    (hash::COMMANDS, hash::REACHES_OUT, hash::run),
+    (help::COMMANDS, help::REACHES_OUT, help::run),
+    (macros::COMMANDS, macros::REACHES_OUT, macros::run),
+    (
+        path_completion::COMMANDS,
+        path_completion::REACHES_OUT,
+        path_completion::run,
+    ),
+    (print::COMMANDS, print::REACHES_OUT, print::run),
+    (search::COMMANDS, search::REACHES_OUT, search::run),
+    (symbols::COMMANDS, &[], symbols::run),
+    (tools::COMMANDS, tools::REACHES_OUT, tools::run),
+    (view::COMMANDS, view::REACHES_OUT, view::run),
+    (window::COMMANDS, &[], window::run),
 ];
 
 pub(crate) use edit::begin_select_mode;
@@ -152,7 +158,12 @@ pub(crate) fn missing_browsers() -> Vec<&'static str> {
 }
 
 pub(crate) fn handles(name: &str) -> bool {
-    MODULES.iter().any(|(names, _)| names.contains(&name))
+    MODULES.iter().any(|(names, _, _)| names.contains(&name))
+}
+
+/// Whether the module performing `name` lists it as reaching past the editor.
+pub(crate) fn reaches_out(name: &str) -> bool {
+    MODULES.iter().any(|(_, out, _)| out.contains(&name))
 }
 
 /// Runs `name` when a module performs it, returning its completion.
@@ -162,7 +173,7 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<Done> {
-    let (_, run) = MODULES.iter().find(|(names, _)| names.contains(&name))?;
+    let (_, _, run) = MODULES.iter().find(|(names, _, _)| names.contains(&name))?;
     Some(run(name, workspace, window, cx))
 }
 
@@ -187,7 +198,13 @@ mod tests {
         let mut menu = Vec::new();
         menu_names(MAIN_MENU, &mut menu);
         let mut seen = std::collections::HashSet::new();
-        for (names, _) in super::MODULES {
+        for (names, out, _) in super::MODULES {
+            for name in *out {
+                assert!(
+                    names.contains(name),
+                    "{name} reaches out but is not the module's"
+                );
+            }
             for name in *names {
                 let keyed = npp_core::shortcuts::DEFAULT_SHORTCUTS
                     .iter()

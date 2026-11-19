@@ -24,11 +24,22 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
   id>`, `text <file>` (an open document's text, read-only), `wait <files>` (opens them and returns
   when each is closed, so `EDITOR="tessera wait"` works).
 - `run` performs only editor commands: an explicit allowlist (`RUN_ALLOWED` in
-  `crates/tessera/src/cli_server.rs`) of commands that start no other program, open no URL and
-  reach no network. Search on Internet, View Current File in a browser, Open Containing Folder
-  (Finder, Terminal), Open in Default Viewer, the ? menu links, printing and macro playback are
-  refused with an error naming the command. A command Tessera performs later stays refused until
-  it is added.
+  `crates/tessera/src/cli_server.rs`) of commands that touch no disk, clipboard or directory
+  listing, start no other program, open no URL and reach no network. A command is refused, with an
+  error naming it, when it is not listed or when `menus::reaches_out` holds it; that list is read
+  off what performs each command (the Zed action it dispatches, the `REACHES_OUT` list beside each
+  module's handler, File > Open, an Encoding command that reads the file again), and a test
+  asserts no allowed command is in it. Refused so: Save, Save As, Save All, Save a Copy, Reload,
+  Move to Trash, Open, Open file under caret and its folder, every cut, copy and paste (the
+  marked-lines ones and the to-clipboard ones included), path completion, the digests and Debug
+  Info (their Copy), Summary (the file's dates on disk), Encode in and the character sets (the file
+  is read again), Search on Internet, View Current File in a browser, Open Containing Folder,
+  Open in Default Viewer, the ? menu links, printing and macro playback. Closing and quitting stay:
+  their only disk write is the user's own answer to the unsaved-work question. A command Tessera
+  performs later stays refused until it is added.
+- Threat model (2026-11-19): a process of the same user outside the App Sandbox already has the
+  user's file access, so the CLI must add no authority beyond the user's own; a sandboxed app
+  cannot reach the 0700 socket folder. `run` stays editor-only even so.
 - Bare file arguments take Notepad++'s own flags where they map (`winmain.cpp:340–345,
   722–760`): `-nLINE`, `-cCOL`, `-lLANG`, `-multiInst` (a new window), `-nosession` (accepted;
   Tessera restores no session), `-ro`.
