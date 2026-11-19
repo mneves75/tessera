@@ -836,7 +836,6 @@ mod tests {
                 "IDM_SETTING_SHORTCUT_MAPPER",
                 "M5 ticket 10 (Shortcut Mapper)",
             ),
-            ("IDM_TOOL_", "M5 ticket 11 (hashing)"),
             (
                 "IDM_VIEW_HIDELINES",
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",

@@ -461,10 +461,23 @@ Tools › MD5, SHA-1, SHA-256, SHA-512 (`NppCommands.cpp:3580-3730`, dialogs in
   (`HashFromTextDlg::generateHash`, `md5Dlgs.cpp:359-420`); with "each line" on, one digest and
   CR LF per line, split on LF with a trailing CR dropped, and an empty line (or a CR-only one)
   gives a bare CR LF, not the digest of nothing (`generateHashPerLine`, 422-510, empties at
-  436-451). Test `per_line_hash_leaves_empty_lines_blank`.
+  436-451). Test `per_line_hash_leaves_empty_lines_blank`. Without "each line" the text stops at
+  its first NUL (`strlen`, 377-400) and each break counts as CR LF, the line end of the Windows
+  multi-line edit control the text comes from; empty text gives an empty result (416-419). The
+  result follows every change to the text (579-592) (test `text_digest_hashes_crlf_text_up_to_a_nul`).
 - **Generate from files…**: one line per chosen file, `<hex>  <file name>` ending in CR LF, over the file's bytes; the chosen paths are listed beside it
   (`md5Dlgs.cpp:128-190`). Tessera streams the file rather than loading it whole. Test
-  `file_hash_streams`.
+  `file_hash_streams`. An unreadable file is skipped for MD5 (`digestFile` returns null, 138-151)
+  but ends a SHA run with nothing shown (`return FALSE`, 156-158); a run that lists nothing keeps
+  the lists as they were (203-206) (test `files_listing_follows_hash_from_files_dlg`). Files are
+  chosen in macOS's open panel, several at once, and hashed off the main thread.
+- **The dialogs** (HASH-2, `md5Dlgs.rc`, CMD-DIALOG-1; `crates/tessera/src/commands/hash.rs`):
+  "Generate <digest> digest" with "Treat each line as a separate string", the text box, the result
+  box, Copy to Clipboard and Close; "Generate <digest> digest from files" with "Choose files to
+  generate <digest>...", the path list, the result list, Copy to Clipboard and Close. Copy to
+  Clipboard copies the result only when there is one (211-228, 617-633). Notepad++ titles
+  SHA-512's files dialog "SHA-1" (`md5Dlgs.cpp:316-320`); Tessera says SHA-512. Tests
+  `generate_hashes_the_typed_text`, `generate_from_files_lists_paths_and_digests`.
 - **Generate from selection into clipboard**: only with a single selection, not empty; the digest
   is of the selection's document bytes up to its first NUL (`strlen` on `SCI_GETSELTEXT`,
   `NppCommands.cpp:3598-3620` for MD5, 3677-3730 for SHA). Test

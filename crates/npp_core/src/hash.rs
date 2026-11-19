@@ -99,6 +99,55 @@ pub fn per_line_digests(algorithm: Algorithm, text: &str) -> String {
     result
 }
 
+/// "Generate..." with "each line" off (`HashFromTextDlg::generateHash`, `md5Dlgs.cpp:359-420`): the
+/// digest of the dialog's text as UTF-8 up to its first NUL (`strlen`, 377-400). The text comes
+/// from a Windows multi-line edit control, whose lines end in CR LF, so each break counts as CR LF
+/// here too. Empty text gives an empty result (416-419).
+pub fn text_digest(algorithm: Algorithm, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let text = text.split('\0').next().unwrap_or_default();
+    let mut bytes = Vec::with_capacity(text.len());
+    for (at, line) in text.split('\n').enumerate() {
+        if at > 0 {
+            bytes.extend_from_slice(b"\r\n");
+        }
+        bytes.extend_from_slice(line.strip_suffix('\r').unwrap_or(line).as_bytes());
+    }
+    digest(algorithm, &bytes)
+}
+
+/// "Generate from files..." (`HashFromFilesDlg::run_dlgProc`, `md5Dlgs.cpp:122-208`): for each
+/// chosen file in order, its full path on one list and `<digest>  <file name>` on the other, each
+/// line ending in CR LF. `files` pairs a path with its digest, `None` when it could not be read:
+/// an unreadable file is skipped for MD5 (`digestFile` returns null, 138-151) but ends the whole
+/// run for the SHA digests (`return FALSE`, 156-158), which then show nothing, as when nothing
+/// was read (203-206).
+pub fn files_listing(
+    algorithm: Algorithm,
+    files: &[(&str, Option<String>)],
+) -> Option<(String, String)> {
+    let mut paths = String::new();
+    let mut results = String::new();
+    for (path, digest) in files {
+        let Some(digest) = digest else {
+            if algorithm == Algorithm::Md5 {
+                continue;
+            }
+            return None;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        paths.push_str(path);
+        paths.push_str("\r\n");
+        results.push_str(digest);
+        results.push_str("  ");
+        results.push_str(name);
+        results.push_str("\r\n");
+    }
+    (!paths.is_empty()).then_some((paths, results))
+}
+
 /// "Generate from files": the digest of everything `reader` yields, read in 64 KiB chunks so a
 /// large file is never held whole (Notepad++ reads MD5 files 1 KiB at a time,
 /// `MISC/md5/md5.h:344-367`, and SHA files whole, `md5Dlgs.cpp:173`).
@@ -118,6 +167,44 @@ pub fn reader_digest(algorithm: Algorithm, mut reader: impl Read) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whole text: breaks hash as CR LF and the text stops at a NUL; empty gives nothing.
+    #[test]
+    fn text_digest_hashes_crlf_text_up_to_a_nul() {
+        assert_eq!(
+            text_digest(Algorithm::Md5, "abc"),
+            "900150983cd24fb0d6963f7d28e17f72"
+        );
+        assert_eq!(
+            text_digest(Algorithm::Sha1, "a\nb"),
+            digest(Algorithm::Sha1, b"a\r\nb")
+        );
+        assert_eq!(
+            text_digest(Algorithm::Sha256, "ab\0cd"),
+            digest(Algorithm::Sha256, b"ab")
+        );
+        assert_eq!(text_digest(Algorithm::Sha512, ""), "");
+    }
+
+    /// Paths on one list, `<digest>  <name>` on the other; an unreadable file is skipped for
+    /// MD5 and ends a SHA run.
+    #[test]
+    fn files_listing_follows_hash_from_files_dlg() {
+        let files = [
+            ("/tmp/a.txt", Some("d1".to_string())),
+            ("/tmp/gone", None),
+            ("/x/b", Some("d2".to_string())),
+        ];
+        assert_eq!(
+            files_listing(Algorithm::Md5, &files),
+            Some((
+                "/tmp/a.txt\r\n/x/b\r\n".to_string(),
+                "d1  a.txt\r\nd2  b\r\n".to_string()
+            ))
+        );
+        assert_eq!(files_listing(Algorithm::Sha256, &files), None);
+        assert_eq!(files_listing(Algorithm::Md5, &[("/tmp/gone", None)]), None);
+    }
 
     /// RFC 1321 appendix A.5 (MD5), FIPS 180-2 appendices A-C and B (SHA-1, SHA-256, SHA-512).
     #[test]

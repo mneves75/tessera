@@ -8,6 +8,7 @@ mod case_fold;
 mod column;
 mod edit;
 mod file;
+mod hash;
 mod help;
 mod macros;
 // Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
@@ -100,6 +101,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (column::COMMANDS, column::run),
     (edit::COMMANDS, edit::run),
     (file::COMMANDS, file::run),
+    (hash::COMMANDS, hash::run),
     (help::COMMANDS, help::run),
     (macros::COMMANDS, macros::run),
     (search::COMMANDS, search::run),

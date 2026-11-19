@@ -6,7 +6,7 @@
 
 use editor::Editor;
 use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, SharedString, Window};
-use ui::{Button, Color, Label, LabelSize, h_flex, prelude::*, v_flex};
+use ui::{Button, Color, Label, LabelSize, ToggleState, h_flex, prelude::*, v_flex};
 use workspace::{ModalView, Workspace};
 
 /// Opens `build`'s dialog over `workspace`, closing any other.
@@ -24,6 +24,17 @@ pub(crate) fn field(text: &str, window: &mut Window, cx: &mut App) -> Entity<Edi
     cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
         editor.set_text(text, window, cx);
+        editor
+    })
+}
+
+/// A text box of several lines, like Notepad++'s multi-line edit controls; a read-only one shows
+/// a result. Enter starts a new line in it.
+pub(crate) fn text_box(read_only: bool, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+    cx.new(|cx| {
+        let mut editor = Editor::multi_line(window, cx);
+        editor.set_show_gutter(false, cx);
+        editor.set_read_only(read_only);
         editor
     })
 }
@@ -62,9 +73,19 @@ pub(crate) fn boxed(field: &Entity<Editor>, cx: &App) -> Div {
         .child(field.clone())
 }
 
+/// A text box drawn in a box of a few lines.
+pub(crate) fn boxed_area(text_box: &Entity<Editor>, cx: &App) -> Div {
+    boxed(text_box, cx).h(rems(6.))
+}
+
 /// One choice of a group, drawn selected when it is (a radio button or a combo box entry).
 pub(crate) fn choice(id: impl Into<SharedString>, label: &str, selected: bool) -> Button {
     Button::new(id.into(), label.to_string()).toggle_state(selected)
+}
+
+/// A checkbox.
+pub(crate) fn check(id: &'static str, label: &str, checked: bool) -> ui::Checkbox {
+    ui::Checkbox::new(id, ToggleState::from(checked)).label(label.to_string())
 }
 
 /// The error line under the fields, when there is one.
