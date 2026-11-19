@@ -41,4 +41,5 @@ pub mod summary;
 pub mod symbols;
 pub mod theme;
 pub mod udl;
+pub mod url;
 pub mod view_style;

@@ -607,6 +607,30 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
 - Tests: `split.rs` (hand-derived from `WrapLine`) and
   `split_lines_wraps_at_the_editor_s_width`.
 
+## Clickable links (EDIT-URL-1)
+
+`Notepad_plus::addHotSpot` and the scanners before it (`Notepad_plus.cpp:3323-3790`); pure half in
+`crates/npp_core/src/url.rs` (`url::find`).
+
+- The scan runs over UTF-16 units of the text (`MultiByteToWideChar`, `:3752`). A candidate starts
+  at an ASCII letter after a delimiter (anything but an ASCII letter, digit or `_`, `:3329-3335`) or
+  at the text's start, and is a URL when `ftp:// http:// https:// mailto: file://` or one of
+  `uriCustomizedSchemes` prefixes it, ignoring case (`:3399-3414`). A non-ASCII letter before a
+  scheme therefore counts as a delimiter, as in Notepad++ (`verifyUrlDetection_1b`).
+- The end follows `scanToUrlEnd` (`:3474-3570`): host and path, a query of values split by `& + = ;`
+  that may be quoted with `' " ` ( [ {`, and a fragment; then one enclosing `'` or `` ` `` and, over
+  and over, one trailing `. , : ; ? ! #` or an unbalanced `)`/`]` go (`:3573-3623`).
+- `InternetCrackUrl` (`:3646`, WinINet) has no macOS counterpart. Tessera keeps the refusal
+  Notepad++'s tests show, a port that is not a decimal number up to 65535 (the whole candidate is
+  then skipped, `:3657-3661`); anything else is assumed accepted (unverified against the reference
+  build).
+- Not wired into the editor yet: Zed's own Cmd-click link finder still runs, and `URL` and
+  `uriCustomizedSchemes` in config.xml are kept with no effect (02-formats/config.md).
+- Tests: `finds_urls_and_trims_what_notepad_plus_plus_trims` and URL-ORACLE-1,
+  `notepad_plus_plus_url_detection_tests`: every `u`/`m` pair of `Test/UrlDetection/verifyUrlDetection_1a`
+  and `_1b` (148), expecting Notepad++'s recorded mask (the `ko` line where `expected.result`
+  records a `KO`). Run with `TESSERA_NPP_ORACLE=<npp clone>`; skipped without it.
+
 ## Implementation decisions (M2)
 
 ADR 0015 records these with their rejected alternatives.
