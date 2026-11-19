@@ -159,8 +159,9 @@ impl<const N: usize> ProjectPanel<N> {
         })
     }
 
-    /// `writeWorkSpace` (pp:416-468) to `path` through `safe_save`, bound to the file last read or
-    /// written there, or to what is at a new path now.
+    /// `writeWorkSpace` (pp:416-468) to `path` through Tessera's file door (`crate::fs::FilesDoor`,
+    /// ADR 0018), bound to the file last read or written there, or to what is at a new path now.
+    /// Refused while a document shows or loads the file.
     pub(crate) fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let binding = match &self.file {
             Some((known, binding)) if known == path => binding.clone(),
@@ -169,7 +170,14 @@ impl<const N: usize> ProjectPanel<N> {
         let text = prj::write(&self.projects, &path.to_string_lossy()).ok_or_else(|| {
             anyhow::anyhow!("the tree is nested deeper than {} levels", prj::MAX_DEPTH)
         })?;
-        let written = safe_save::write_atomically(path, text.as_bytes(), &binding)?;
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            anyhow::bail!("{} names no file", path.display());
+        };
+        let door = crate::fs::files_door(cx)?;
+        let folder = safe_save::Folder::open(parent)?;
+        let Some(written) = door.write(&folder, name, text.as_bytes(), &binding)? else {
+            anyhow::bail!("{} is open in Tessera", path.display());
+        };
         self.file = Some((path.to_path_buf(), written));
         self.dirty = false;
         cx.notify();
@@ -894,6 +902,56 @@ mod tests {
         cx.update(|window, cx| window.dispatch_action(Box::new(SwitchToProjectPanel3), cx));
         cx.run_until_parked();
         assert!(workspace.read_with(cx, super::super::is_shown::<ProjectPanel<3>>));
+    }
+
+    /// Save writes the workspace file through Tessera's file door (ADR 0018): while a document
+    /// shows that file, the save is refused and the file stays as it was.
+    #[gpui::test]
+    async fn save_refuses_a_workspace_file_a_document_shows(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let dir = folder.path().canonicalize().expect("canonical");
+        let ws = dir.join("open.workspace");
+        let original = "<NotepadPlus>\r\n    <Project name=\"Web\" />\r\n</NotepadPlus>\r\n";
+        std::fs::write(&ws, original).expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![ws.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // The document loads on the real file system.
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if workspace.read_with(cx, |w, cx| w.items(cx).count()) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(workspace.read_with(cx, |w, cx| w.items(cx).count()), 1);
+        let id = super::super::command("IDM_VIEW_PROJECT_PANEL_1");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<ProjectPanel<1>>(cx))
+            .expect("registered");
+        let opening = panel.update(cx, |p, cx| p.open_workspace(ws.clone(), cx));
+        assert!(opening.await);
+        panel.update(cx, |p, cx| p.new_folder(&[0], cx));
+
+        let saved = panel.update(cx, |p, cx| p.save_to(&ws, cx));
+        assert!(saved.is_err(), "a file a document shows is not written");
+        assert_eq!(std::fs::read_to_string(&ws).expect("read"), original);
+        assert!(
+            panel.read_with(cx, |p, _| p.dirty),
+            "the edits stay unsaved"
+        );
     }
 
     /// PRJ-PANEL-5: Open Workspace with unsaved edits asks Notepad++'s Yes/No/Cancel question

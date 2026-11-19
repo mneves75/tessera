@@ -43,5 +43,5 @@ files. Only files carry a path. The tree's root shows the workspace file's name.
 - Paths use `/`. A workspace written on Windows keeps its `\` names, which do not resolve here.
 - "Hidden" is a name that starts with a dot (Windows: `FILE_ATTRIBUTE_HIDDEN`), and entries come in
   case-insensitive name order (NTFS's order).
-- The file is written as UTF-8 without a byte order mark through `safe_save`, as pugixml writes it.
+- The file is written as UTF-8 without a byte order mark through `safe_save` behind Tessera's file door (ADR 0018), as pugixml writes it.
 - UNC paths and their network warning (pp:571-587) have no macOS counterpart.
