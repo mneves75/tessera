@@ -123,6 +123,7 @@ serde_json = { opt-level = 3 }
 language = { path = "vendor/zed/language" }
 paths = { path = "vendor/zed/paths" }
 project = { path = "vendor/zed/project" }
+project_panel = { path = "vendor/zed/project_panel" }
 
 [profile.release]
 debug = "limited"

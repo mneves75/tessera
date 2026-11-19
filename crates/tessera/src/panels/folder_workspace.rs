@@ -546,31 +546,9 @@ mod tests {
         let dropped_file = outside.join("dropped.txt");
         std::fs::write(&dropped_file, "dropped\n").expect("write");
 
-        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
-            .await
-            .expect("window");
-        let window = cx
-            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
-            .expect("a workspace window");
-        let workspace = window
-            .read_with(cx, |multi, _| multi.workspace().clone())
-            .expect("window");
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        workspace.update_in(cx, |w, window, cx| add_folder(w, &root, window, cx));
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &old).await;
+        let cx = &mut cx;
         let project = workspace.read_with(cx, |w, _| w.project().clone());
-        for _ in 0..300 {
-            cx.run_until_parked();
-            let listed = project.read_with(cx, |p, cx| {
-                p.find_project_path(&old, cx)
-                    .is_some_and(|path| p.entry_for_path(&path, cx).is_some())
-            });
-            if listed {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        cx.update(|window, cx| window.draw(cx).clear(cx));
         // `a` holds only `b`, so Zed folds the row to `a/b`; each component is a drop target.
         let position = cx
             .debug_bounds("project_panel_path_component_a")
@@ -605,6 +583,78 @@ mod tests {
                 .collect()
         });
         assert_eq!(opened, [dropped_file.clone()], "the dropped file opens");
+    }
+
+    /// Opens a window, adds `root` to Folder as Workspace and draws it once `listed` is scanned.
+    async fn open_root(
+        cx: &mut gpui::TestAppContext,
+        app_state: std::sync::Arc<workspace::AppState>,
+        root: &Path,
+        listed: &Path,
+    ) -> (Entity<Workspace>, gpui::VisualTestContext) {
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        workspace.update_in(&mut cx, |w, window, cx| add_folder(w, root, window, cx));
+        let project = workspace.read_with(&cx, |w, _| w.project().clone());
+        for _ in 0..300 {
+            cx.run_until_parked();
+            let found = project.read_with(&cx, |p, cx| {
+                p.find_project_path(listed, cx)
+                    .is_some_and(|path| p.entry_for_path(&path, cx).is_some())
+            });
+            if found {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (workspace, cx)
+    }
+
+    /// FAW-MENU-1: a folder's context menu lists no entry Tessera refuses (Trash, Delete, Undo,
+    /// Redo) and no Open in Terminal, which does nothing without a terminal; Rename stays.
+    #[gpui::test]
+    async fn the_context_menu_shows_no_dead_entry(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("root");
+        let kept = root.join("a").join("b").join("kept.txt");
+        std::fs::create_dir_all(kept.parent().unwrap()).expect("mkdir");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let (_workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        let position = cx
+            .debug_bounds("project_panel_path_component_a")
+            .expect("the folded row is rendered")
+            .center();
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(position, gpui::MouseButton::Right, none);
+        cx.simulate_mouse_up(position, gpui::MouseButton::Right, none);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("MENU_ITEM-Rename").is_some(), "the menu is open");
+        for dead in [
+            "MENU_ITEM-Trash",
+            "MENU_ITEM-Delete",
+            "MENU_ITEM-Undo",
+            "MENU_ITEM-Redo",
+            "MENU_ITEM-Open in Terminal",
+        ] {
+            assert!(cx.debug_bounds(dead).is_none(), "{dead}");
+        }
     }
 
     /// FAW-GUARD-1: every refused name is an action Tessera links, so none is left unguarded by a

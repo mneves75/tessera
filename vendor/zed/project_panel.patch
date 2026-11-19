@@ -1,0 +1,69 @@
+diff --git a/src/project_panel.rs b/src/project_panel.rs
+--- a/src/project_panel.rs
++++ b/src/project_panel.rs
+@@ -1210,7 +1210,7 @@ impl ProjectPanel {
+                             .when(is_local, |menu| {
+                                 menu.action("Open in Default App", Box::new(OpenWithSystem))
+                             })
+-                            .action("Open in Terminal", Box::new(OpenInTerminal))
++                            // Tessera (FAW-MENU-1): no Open in Terminal; Tessera links no terminal.
+                             .when(is_markdown, |menu| {
+                                 menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+                             })
+@@ -1236,13 +1236,8 @@ impl ProjectPanel {
+                             .action("Copy", Box::new(Copy))
+                             .action("Duplicate", Box::new(Duplicate))
+                             .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+-                            .when(!is_collab, |menu| {
+-                                let can_undo = self.undo_manager.can_undo();
+-                                let can_redo = self.undo_manager.can_redo();
+-
+-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
+-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+-                            })
++                            // Tessera (FAW-MENU-1): no Undo or Redo; Tessera refuses them, since
++                            // undoing a creation trashes it.
+                             .when(is_remote, |menu| {
+                                 menu.separator()
+                                     .action("Download...", Box::new(DownloadFromRemote))
+@@ -1283,12 +1278,8 @@ impl ProjectPanel {
+                             .when(!should_hide_rename, |menu| {
+                                 menu.separator().action("Rename", Box::new(Rename))
+                             })
+-                            .when(!is_root && !is_collab, |menu| {
+-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+-                            })
+-                            .when(!is_root, |menu| {
+-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+-                            })
++                            // Tessera (FAW-MENU-1): no Trash or Delete; Notepad++'s FileBrowser
++                            // removes no file, and File > Move to Recycle Bin is Tessera's one way.
+                             .when(!is_collab && is_root, |menu| {
+                                 menu.separator()
+                                     .action(
+diff --git a/src/undo.rs b/src/undo.rs
+--- a/src/undo.rs
++++ b/src/undo.rs
+@@ -348,6 +348,8 @@ struct Inner {
+ 
+ /// pls arc this
+ #[derive(Clone)]
++// Tessera (FAW-MENU-1): the context menu no longer asks `can_undo` or `can_redo`.
++#[allow(dead_code)]
+ pub struct UndoManager {
+     tx: mpsc::Sender<UndoMessage>,
+     is_via_collab: bool,
+@@ -406,11 +408,13 @@ impl UndoManager {
+     }
+     /// just for the UI, an undo may still fail if there are concurrent file
+     /// operations happening.
++    #[allow(dead_code)]
+     pub fn can_undo(&self) -> bool {
+         self.can_undo.load(Ordering::Relaxed)
+     }
+     /// just for the UI, an undo may still fail if there are concurrent file
+     /// operations happening.
++    #[allow(dead_code)]
+     pub fn can_redo(&self) -> bool {
+         self.can_redo.load(Ordering::Relaxed)
+     }

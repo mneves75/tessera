@@ -84,7 +84,7 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
 ## Folder as Workspace
 
 `fb:` is `src/WinControls/FileBrowser/fileBrowser.cpp`. The panel is Zed's project panel
-(`project_panel` at v1.28.1, unpatched) inside Tessera's `FolderPanel`, one visible worktree per
+(`project_panel` at v1.28.1, its menu patched by FAW-MENU-1) inside Tessera's `FolderPanel`, one visible worktree per
 root; files opened from File > Open stay invisible worktrees and never show here.
 
 | Id | Behavior | Source | Test |
@@ -92,6 +92,7 @@ root; files opened from File > Open stay invisible worktrees and never show here
 | FAW-PANEL-1 | View > Folder as Workspace (`IDM_VIEW_FILEBROWSER`) shows the panel or hides it; File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`) asks for a folder, shows the panel and adds it | `src/NppCommands.cpp:1211-1247`, `:325-359` | `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
 | FAW-ROOT-1 | A folder that does not exist is ignored; one trailing separator is dropped; a root already there changes nothing; a folder inside a root is revealed in that root; a folder holding a root is refused with "A sub-folder of the folder you want to add exists"; folders compare case-sensitively, component by component | fb:109-127, :1047-1089 | `a_folder_is_added_once_and_never_nested_in_another_root`, `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
 | FAW-DROP-1 | Nothing dropped on the panel moves, copies, replaces or removes an entry: the tree accepts no drop (`addCanNotDropInList` for every node); files dropped from Finder open in the editor as `dropFiles` opens them; a drag from the panel to the editor still opens the file. Tessera's guard takes every mouse-up of a drag over the panel in the capture phase, before Zed's rows (whose Replace removes the destination before copying) see it | fb:217-227, `src/Notepad_plus.cpp:4702-4762` | `a_drop_on_the_panel_moves_and_replaces_nothing` |
+| FAW-MENU-1 | The context menu lists no entry that removes a file or does nothing: no Trash, Delete, Undo, Redo (refused, FAW-GUARD-1) or Open in Terminal (Tessera links no terminal); Notepad++'s FileBrowser menus have no delete either. Zed's `project_panel` is vendored for it (portability ledger) | fb:400-448 | `the_context_menu_shows_no_dead_entry` |
 | FAW-GUARD-1 | Zed's Trash, Delete, Undo and Redo (whose undo of a creation trashes) and its git actions (Restore File, Add to .gitignore, Add to .git/info/exclude, File History, Open and Copy File Permalink, Clone) are stopped in the capture phase by a dispatch node around the panel, so neither the context menu nor a key reaches them; File > Move to Recycle Bin stays the only way Tessera removes a file | Tessera rule (AGENTS.md, ADR 0018) | `folder_as_workspace_adds_roots_refuses_delete_and_hides`, `every_refused_action_is_registered` |
 
 Project-panel actions left enabled, each through Tessera's `Fs` wrapper or without writing:
@@ -104,7 +105,6 @@ Project-panel actions left enabled, each through Tessera's `Fs` wrapper or witho
 - Open, the splits, Find in Folder, Copy Path, Copy Relative Path, Compare Marked Files, Reveal in
   Finder and Open in Default App (these two hand the path to macOS on the user's click), fold and
   unfold, collapse and expand.
-- Open in Terminal does nothing: Tessera links no terminal.
 
 The git entries never appear in practice: `git.disable_git` is on in `TESSERA_SETTINGS`, so no
 repository is found and the menu hides them; the guard holds if that changes. Adding a folder
@@ -113,8 +113,6 @@ reads only, no process, nothing on the network (ADR 0011's list is unchanged).
 
 ### Deviations
 
-- The menu still lists Trash, Delete, Undo and Redo; choosing one does nothing (hiding them needs
-  a vendored `project_panel`, which the pinned-Zed rule avoids).
 - Not yet: the folder list in `session.xml` and `config.xml`'s `<FileBrowser>` (`root@foldername`,
   `expanded@path`, `latestSelectedItem`; `src/Parameters.cpp:3668-3750`, `:4942-4958`,
   `:5677-5720`): Tessera has no writer for either on this branch (M2's session writer, M7's
