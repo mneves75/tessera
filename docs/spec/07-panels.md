@@ -142,6 +142,22 @@ reads only, no process, nothing on the network (ADR 0011's list is unchanged).
   label have no Zed counterpart; Zed's pasteboard text is kept whole.
 - The history lives in memory for the app's life and is shared by every window.
 
+## Character Panel
+
+`acp:` is `src/WinControls/AnsiCharPanel/ansiCharPanel.cpp`, `alv:` is `asciiListView.cpp` beside it.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| CHAR-PANEL-1 | Edit > Character Panel (`IDM_EDIT_CHAR_PANEL`) shows the panel or hides it; its rows follow the active document's character set, and a document without one (Unicode, or ANSI with none chosen) reads as `CP_ACP`, Tessera's 1252 (ENC-SYS-1) | `src/NppCommands.cpp:1096-1111`, acp:41-45, :70-71, alv:31-39 | `the_character_panel_inserts_characters_and_cells` |
+| CHAR-ROW-1 | 256 rows of Value, Hex (two upper-case digits), Character (NULL to US and Space for 0-32, DEL for 127, else the byte decoded in the code page), HTML Name, HTML Decimal and HTML Hexadecimal; the HTML columns only for `CP_ACP` and 1252: 32-126 and 160-255 numbered as themselves except `-` (U+2212), 128-159 by their Unicode values where 1252 has one | acp:55-67, alv:43-126, :128-447, :449-514, :516-575 | `rows_follow_the_code_page_and_fill_html_only_for_1252` |
+| CHAR-INS-1 | A double click on the Character column replaces the selection with the byte's character in the code page; on another column, with that cell's text; the document takes focus | acp:94-117, :163-221 | `the_character_column_inserts_the_character_and_others_their_text`, `the_character_panel_inserts_characters_and_cells` |
+
+### Deviations
+
+- Enter on a selected row (acp:120-131) is not wired: rows have no keyboard selection yet.
+- An ANSI document without a character set holds Unicode text in Tessera, so the Character
+  column inserts the 1252 character, which is what Notepad++'s raw byte shows in `CP_ACP`.
+
 ## Projects 1-3
 
 `pp:` is `src/WinControls/ProjectPanel/ProjectPanel.cpp`; the file format is

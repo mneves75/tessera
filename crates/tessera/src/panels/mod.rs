@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use gpui::{Context, Window};
 use workspace::{Workspace, dock::Panel};
 
+pub mod char_panel;
 pub mod clipboard_history;
 pub mod document_list;
 pub mod document_map;
@@ -27,6 +28,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     project::register(workspace, window, cx);
     folder_workspace::register(workspace, window, cx);
     clipboard_history::register(workspace, window, cx);
+    char_panel::register(workspace, window, cx);
 }
 
 /// A panel command shows its panel when it is hidden and hides it when it is shown, as

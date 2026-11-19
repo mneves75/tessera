@@ -1348,10 +1348,6 @@ impl Documents {
     /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
     /// Edit › Read-Only or a file Tessera may not write. None for a buffer that is no document;
     /// an undecodable document has no format.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     pub(crate) fn format_of(
         &self,
         buffer: &Entity<Buffer>,

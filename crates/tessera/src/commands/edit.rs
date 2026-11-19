@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_EDIT_CLIPBOARDHISTORY_PANEL"];
+pub(crate) const COMMANDS: &[&str] = &["IDM_EDIT_CHAR_PANEL", "IDM_EDIT_CLIPBOARDHISTORY_PANEL"];
 
 pub(crate) fn run(
     name: &str,
@@ -13,9 +13,14 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    use crate::panels::clipboard_history::ClipboardHistoryPanel;
-    // NppCommands.cpp:1113-1128
-    if name == "IDM_EDIT_CLIPBOARDHISTORY_PANEL" {
-        crate::panels::toggle::<ClipboardHistoryPanel>(workspace, window, cx);
+    use crate::panels::{char_panel::CharacterPanel, clipboard_history::ClipboardHistoryPanel};
+    match name {
+        // NppCommands.cpp:1096-1111
+        "IDM_EDIT_CHAR_PANEL" => crate::panels::toggle::<CharacterPanel>(workspace, window, cx),
+        // NppCommands.cpp:1113-1128
+        "IDM_EDIT_CLIPBOARDHISTORY_PANEL" => {
+            crate::panels::toggle::<ClipboardHistoryPanel>(workspace, window, cx)
+        }
+        _ => {}
     }
 }

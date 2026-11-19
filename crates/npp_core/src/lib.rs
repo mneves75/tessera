@@ -3,6 +3,7 @@
 pub mod menu;
 #[rustfmt::skip]
 mod menu_table;
+pub mod char_panel;
 pub mod clipboard_history;
 pub mod codepage;
 pub mod doc;
