@@ -132,7 +132,7 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 |---|---|---|---|
 | CH-PANEL-1 | Edit > Clipboard History (`IDM_EDIT_CLIPBOARDHISTORY_PANEL`) shows the panel or hides it; copies are kept from the panel's first showing, as Notepad++ joins the clipboard chain only when the panel's dialog is created | `src/NppCommands.cpp:1113-1128`, ch:317-321 | `clipboard_history_keeps_copies_and_inserts_them` |
 | CH-ADD-1 | A copy equal to the newest entry changes nothing; one equal to an older entry moves to the top; any other goes on top; nothing is ever dropped (v8.9.9 has no cap) | ch:140-167, :224-252 | `a_copy_goes_on_top_once_and_nothing_is_dropped`, `clipboard_history_keeps_copies_and_inserts_them` |
-| CH-ADD-2 | Only what Tessera wrote is recorded: the pasteboard's `changeCount` is taken when Tessera's copy starts and the text is read only if the count moved, so a command that writes nothing (Cut in a read-only document) never reads another app's copy. Notepad++ needs no such check: its chain listener sees every copy (Deviations) | ch:342-354 | `a_command_that_writes_nothing_records_nothing`, `a_write_raises_the_change_count` |
+| CH-ADD-2 | Only what Tessera wrote is recorded: the copy's capture takes the action, takes the pasteboard's `changeCount`, hands the action to the focused editor and reads the pasteboard as soon as that returns, in the same turn; the text is recorded only when the count rose by exactly one (GPUI's one `clearContents`) and did not move while it was read. A command that writes nothing (Cut in a read-only document) and a write queued after the copy are never read. Notepad++ needs no such check: its chain listener sees every copy (Deviations) | ch:342-354 | `a_command_that_writes_nothing_records_nothing`, `a_write_after_the_copy_is_not_recorded`, `a_write_raises_the_change_count` |
 | CH-SHOW-1 | A label is the entry cut at 256 UTF-16 units, one fewer when the cut would split a surrogate pair, then `...` | ch:169-222 | `a_label_stops_at_256_utf16_units_without_splitting_a_pair` |
 | CH-INS-1 | A double click replaces the active document's selection with the entry and focuses the document; the insert is an editor edit, so undo and `safe_save` stay the only paths | ch:254-311 | `clipboard_history_keeps_copies_and_inserts_them` |
 
@@ -143,6 +143,11 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
   Trim, seen in the capture phase and read after the dispatch, and the AI panel's Copy), and only
   when that copy changed it (CH-ADD-2): nothing in the background, no polling, so other apps'
   copies are not listed.
+- The one window left: another app writing between the count taken before Tessera's copy and
+  the read after it raises the count twice, so Tessera's own copy is not listed. Another app's
+  text is never listed; closing the window needs a pasteboard lock macOS does not offer.
+- The copy's action is dispatched a second time from the capture phase, so a capture listener
+  for Copy, Cut or Copy and Trim above the workspace would see it twice; Tessera has none.
 - No binary entries: Notepad++'s `CF_NPPTEXTLEN` copies (text with NULs) and its 257-byte binary
   label have no Zed counterpart; Zed's pasteboard text is kept whole.
 - The history lives in memory for the app's life and is shared by every window.

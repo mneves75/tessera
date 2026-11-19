@@ -1,11 +1,13 @@
 //! The Clipboard History panel (07-panels, CH-*): the text Tessera copied, newest first
 //! (`npp_core::clipboard_history`); a double click inserts an entry at the caret. The pasteboard
-//! is read once after each copy Tessera performs, never in the background. Sources:
+//! is read once, right after each copy Tessera performs, never in the background. Sources:
 //! `clipboardHistoryPanel.cpp` (`ch:`) at v8.9.9.
 
 use editor::{Editor, actions as editor_actions};
+use std::cell::Cell;
+
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Global,
+    Action, App, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Global,
     Subscription, WeakEntity, Window, prelude::*, px,
 };
 use npp_core::clipboard_history as ch;
@@ -33,20 +35,41 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &ToggleClipboardHistory, window, cx| {
         super::toggle::<ClipboardHistoryPanel>(workspace, window, cx);
     });
-    // The capture phase runs before the editor writes the pasteboard, so the read waits for the
-    // end of the dispatch.
     workspace.register_action_renderer(|div, _, _, _| {
-        div.capture_action(|_: &editor_actions::Copy, window, cx| record_after(window, cx))
-            .capture_action(|_: &editor_actions::Cut, window, cx| record_after(window, cx))
-            .capture_action(|_: &editor_actions::CopyAndTrim, window, cx| record_after(window, cx))
+        div.capture_action(|action: &editor_actions::Copy, window, cx| {
+            copy_then_record(action, window, cx)
+        })
+        .capture_action(|action: &editor_actions::Cut, window, cx| {
+            copy_then_record(action, window, cx)
+        })
+        .capture_action(|action: &editor_actions::CopyAndTrim, window, cx| {
+            copy_then_record(action, window, cx)
+        })
     });
 }
 
-fn record_after(window: &mut Window, cx: &mut App) {
-    if cx.has_global::<History>() {
-        let before = pasteboard_stamp(cx);
-        window.defer(cx, move |_, cx| record_if_written(before, cx));
+thread_local! {
+    /// Set while `copy_then_record` hands its action on, so the second capture lets it pass.
+    static HANDING_ON: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The capture phase runs before the editor writes the pasteboard. This takes the action, hands
+/// it to the focused element itself (where Zed's editor writes) and reads the pasteboard as soon
+/// as that dispatch returns, in the same turn, so nothing queued after the copy is read
+/// (CH-ADD-2).
+fn copy_then_record(action: &dyn Action, window: &mut Window, cx: &mut App) {
+    if HANDING_ON.get() || !cx.has_global::<History>() {
+        return;
     }
+    let Some(focused) = window.focused(cx) else {
+        return;
+    };
+    let before = pasteboard_stamp(cx);
+    HANDING_ON.set(true);
+    focused.dispatch_action(action, window, cx);
+    HANDING_ON.set(false);
+    cx.stop_propagation();
+    record_if_written(before, cx);
 }
 
 /// Writes `item` to the pasteboard and records it, as a copy Tessera performs (the AI panel's
@@ -58,22 +81,37 @@ pub(crate) fn copy(item: ClipboardItem, cx: &mut App) {
 }
 
 /// Adds the pasteboard's text to the history (CH-ADD-1, WM_DRAWCLIPBOARD at ch:342-354), only
-/// when the pasteboard changed since `before` was taken at the start of Tessera's command
-/// (CH-ADD-2): a command that wrote nothing, such as Cut in a read-only document, never reads
-/// what another app copied. Does nothing before the panel was first shown.
+/// when Tessera's one write is the only change since `before` and nothing changes it while it
+/// is read (CH-ADD-2): a command that wrote nothing, such as Cut in a read-only document, and a
+/// copy another app made around Tessera's are never read. Does nothing before the panel was
+/// first shown.
 fn record_if_written(before: Stamp, cx: &mut App) {
-    if !cx.has_global::<History>() || pasteboard_stamp(cx) == before {
+    if !cx.has_global::<History>() {
+        return;
+    }
+    let after = pasteboard_stamp(cx);
+    if !written_once(&before, &after) {
         return;
     }
     let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
         return;
     };
+    if pasteboard_stamp(cx) != after {
+        return;
+    }
     cx.update_global::<History, _>(|history, _| ch::add(&mut history.entries, &text));
 }
 
 /// What tells one pasteboard state from the next without reading its contents.
 #[cfg(not(test))]
 type Stamp = isize;
+
+/// Whether exactly one write happened between the stamps: GPUI's macOS text write clears the
+/// pasteboard once (`clearContents`), which raises `changeCount` by one.
+#[cfg(not(test))]
+fn written_once(before: &Stamp, after: &Stamp) -> bool {
+    pasteboard::written_once(*before, *after)
+}
 
 /// The general pasteboard's `changeCount`, which every write raises, whoever writes.
 #[cfg(not(test))]
@@ -94,6 +132,11 @@ fn pasteboard_stamp(cx: &App) -> Stamp {
     cx.read_from_clipboard().and_then(|item| item.text())
 }
 
+#[cfg(test)]
+fn written_once(before: &Stamp, after: &Stamp) -> bool {
+    before != after
+}
+
 mod pasteboard {
     use objc2::runtime::AnyObject;
 
@@ -106,13 +149,21 @@ mod pasteboard {
         unsafe { objc2::msg_send![pasteboard, changeCount] }
     }
 
+    /// Whether `after` is one write past `before`.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn written_once(before: isize, after: isize) -> bool {
+        after == before.wrapping_add(1)
+    }
+
     #[cfg(test)]
     mod tests {
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send};
 
-        /// Every write raises the count, and reading it reads no contents. A uniquely named
-        /// pasteboard keeps the user's own clipboard untouched.
+        /// A write as GPUI makes it (`clearContents`, then `setString` or `setData` for each
+        /// type) raises the count by exactly one, and reading it reads no contents; a second
+        /// writer raises it again. A uniquely named pasteboard keeps the user's clipboard
+        /// untouched.
         #[test]
         fn a_write_raises_the_change_count() {
             // SAFETY: AppKit's NSPasteboard and NSString class methods with their documented
@@ -130,7 +181,15 @@ mod pasteboard {
                 ];
                 let written: bool = msg_send![pasteboard, setString: text, forType: kind];
                 assert!(written);
-                assert!(super::change_count(pasteboard) > before);
+                let written: bool = msg_send![pasteboard, setString: text, forType: kind];
+                assert!(written);
+                let after = super::change_count(pasteboard);
+                assert!(super::written_once(before, after), "{before} then {after}");
+                let _: isize = msg_send![pasteboard, clearContents];
+                assert!(!super::written_once(
+                    before,
+                    super::change_count(pasteboard)
+                ));
                 let _: () = msg_send![pasteboard, releaseGlobally];
             }
         }
@@ -364,6 +423,24 @@ mod tests {
             "the read-only Cut wrote nothing"
         );
         assert!(history(cx).is_empty(), "another app's text is not listed");
+    }
+
+    /// CH-ADD-2: the pasteboard is read in the copy's own dispatch, so a write queued right
+    /// after it (another source) is never what gets recorded.
+    #[gpui::test]
+    async fn a_write_after_the_copy_is_not_recorded(cx: &mut gpui::TestAppContext) {
+        let (_folder, _workspace, editor, mut cx) = open_text(cx, "alpha beta\n").await;
+        let cx = &mut cx;
+        toggle_panel(cx);
+        select(&editor, 0..5, cx);
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(editor_actions::Copy), cx);
+            cx.defer(|cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("other app".into()))
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(history(cx), ["alpha"]);
     }
 
     /// CH-PANEL-1, CH-ADD-1, CH-INS-1: copies before the panel's first showing are not kept;
