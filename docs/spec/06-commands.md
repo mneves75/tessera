@@ -242,6 +242,15 @@ As the Shortcut Mapper finds them (`ShortcutMapper::findKeyConflicts`,
 Tessera reports the same set in the same form, on Notepad++'s keys; it then adds the macOS-side
 conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
 
+## Modal dialogs (CMD-DIALOG-1)
+
+Notepad++'s `StaticDialog`s with fields are Zed workspace modals (`Workspace::toggle_modal`), built
+from `crates/tessera/src/dialog.rs`: a titled frame, labelled rows, boxed one-line fields and
+text boxes, choice buttons for radio groups and combo boxes, checkboxes, and an error line where
+Notepad++ shows a balloon tip. Enter is `menu::Confirm` (OK) and Escape `menu::Cancel` from the base
+keymap; Tab and ⇧Tab (`menu::SelectNext`, `SelectPrevious`) move between the fields. The Column
+Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
+
 ## The ? menu's dialogs (CMD-HELP-1)
 
 - **Debug Info...** (`NppCommands.cpp:3735-3742`, `AboutDlg.cpp:272-600`, dialog

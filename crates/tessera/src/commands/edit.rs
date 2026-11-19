@@ -2598,7 +2598,10 @@ pub(super) mod tests {
     }
 
     /// The editor's text with its selections marked, as `set_marked` reads them.
-    pub(super) fn marked(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    pub(in crate::commands) fn marked(
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> String {
         editor.update(cx, |editor, cx| {
             let text = editor.text(cx);
             let snapshot = editor.display_snapshot(cx);

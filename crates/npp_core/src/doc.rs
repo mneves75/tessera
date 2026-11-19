@@ -101,6 +101,29 @@ pub struct Applied {
     pub exceptions: Vec<(usize, Eol)>,
 }
 
+impl Applied {
+    /// `edits` of LF text whose new text holds no break, with `exceptions` (`Format::exceptions`
+    /// before them) moved to where their breaks are after them; a break an edit replaces is gone.
+    pub fn of_edits(
+        edits: Vec<(std::ops::Range<usize>, String)>,
+        exceptions: &[(usize, Eol)],
+    ) -> Self {
+        let exceptions = exceptions
+            .iter()
+            .filter(|(at, _)| !edits.iter().any(|(range, _)| range.contains(at)))
+            .map(|&(at, eol)| {
+                let shift: isize = edits
+                    .iter()
+                    .filter(|(range, _)| range.end <= at)
+                    .map(|(range, text)| text.len() as isize - range.len() as isize)
+                    .sum();
+                ((at as isize + shift) as usize, eol)
+            })
+            .collect();
+        Applied { edits, exceptions }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     /// No BOM, not UTF-16 and not UTF-8 (`uni8Bit`): the caller picks the code page (ENC-SYS-1).
@@ -679,6 +702,20 @@ pub fn next_untitled_number(used: &[usize]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// Insertions before a break move it, one at the break's own offset too (text inserted at a
+    /// line's end goes before its break); a replaced break is gone.
+    #[test]
+    fn applied_moves_exceptions_past_insertions() {
+        let exceptions = [(3, Eol::Windows), (7, Eol::Mac)];
+        let applied = Applied::of_edits(
+            vec![(1..1, "xy".to_string()), (3..3, "z".to_string())],
+            &exceptions,
+        );
+        assert_eq!(applied.exceptions, [(6, Eol::Windows), (10, Eol::Mac)]);
+        let applied = Applied::of_edits(vec![(2..4, "q".to_string())], &exceptions);
+        assert_eq!(applied.exceptions, [(6, Eol::Mac)]);
+    }
+
     use super::*;
 
     #[test]

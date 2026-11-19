@@ -398,6 +398,35 @@ Edit › Column Editor › Number to Insert (`ScintillaComponent/columnEditor.cp
   is lowercase or uppercase; octal and binary have no prefix.
 - Tests: `column_number_sequences`, `column_fields_parse_as_stoi`.
 
+## Column Editor (EDIT-COLED-1, M5)
+
+Edit › Column Editor... (`IDM_EDIT_COLUMNMODE`, `NppCommands.cpp:1934-1939`) opens the "Column /
+Multi-Selection Editor" dialog (`ScintillaComponent/columnEditor.rc`, `columnEditor.cpp:198-400`),
+Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/commands/column.rs`.
+
+- Text to Insert, or Number to Insert with Initial number, Increase by, Repeat, Format (Dec, Hex
+  with a-f or A-F, Oct, Bin) and Leading (None, Zeros, Spaces). The fields start as
+  `ColumnEditorParam`'s defaults (`Parameters.h:1203-1215`).
+- A number field that does not parse keeps the dialog open with Notepad++'s balloon text
+  (`Entered string "9":` and the base's digits, `sendValidationErrorMessage`,
+  `columnEditor.cpp:793-821`) shown under the fields, and nothing is written (276-299).
+- With several selections, each one in position order gets the next text and then covers it
+  (`columnEditor.cpp:217-224`, 311-322; `columnReplace`, `ScintillaEditView.cpp:3920-4075`). Zed
+  has no virtual space, so Notepad++'s virtual-space padding does not arise.
+- With one selection, only its caret counts: every line from the caret's to the document's last
+  (an empty last line included) gets its text at the caret's column, a shorter line padded with
+  spaces to it first (229-261, 335-399). Columns count tabs to the next tab stop and any other
+  character as one (`Document::GetColumn` and `FindColumn`, `scintilla/src/Document.cxx:1831-1906`;
+  `column_of`, `find_column`, `caret_insertions`).
+- The edit goes through the registry's `apply_view_edits` as one undoable step, and every break
+  keeps its own ending (`Applied::of_edits`), as Notepad++'s `SCI_BEGINUNDOACTION` group does.
+- Deviation: the fields are not kept between openings or in `config.xml` (Notepad++ keeps them,
+  `Parameters.cpp` `ColumnEditor` node), until the settings door exists.
+- Tests: `columns_count_as_scintilla`, `caret_mode_inserts_down_to_the_last_line`,
+  `inserts_and_messages_follow_the_dialog`, `applied_moves_exceptions_past_insertions`,
+  `numbers_go_down_from_the_caret_as_one_undo`, `text_replaces_every_selection`,
+  `a_bad_field_keeps_the_dialog_open`.
+
 ## Implementation decisions (M2)
 
 - **Two Scintilla views, documents swapped.** Each view is one `ScintillaView`; activating a buffer

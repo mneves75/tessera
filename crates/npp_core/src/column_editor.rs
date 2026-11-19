@@ -123,6 +123,111 @@ pub fn number_column(
         .collect()
 }
 
+/// What the dialog's OK inserts: "Text to Insert" or "Number to Insert" with its fields parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Insert {
+    Text(String),
+    Numbers {
+        initial: i32,
+        increase: i32,
+        repeat: i32,
+        base: Base,
+        leading: Leading,
+    },
+}
+
+impl Insert {
+    /// The `count` strings written, one per line or selection in position order.
+    pub fn texts(&self, count: usize) -> Vec<String> {
+        match self {
+            Insert::Text(text) => vec![text.clone(); count],
+            Insert::Numbers {
+                initial,
+                increase,
+                repeat,
+                base,
+                leading,
+            } => number_column(*initial, *increase, *repeat, count, *base, *leading),
+        }
+    }
+}
+
+/// The balloon a field that does not parse shows, titled "Invalid Numeric Entry"
+/// (`sendValidationErrorMessage`, `columnEditor.cpp:793-821`).
+pub fn invalid_field_message(base: Base, field: &str) -> String {
+    let note = match base {
+        Base::Hex | Base::HexUppercase => "Hex numbers use 0-9, A-F!",
+        Base::Octal => "Oct numbers only use 0-7!",
+        Base::Binary => "Bin numbers only use 0-1!",
+        Base::Decimal => "Decimal numbers only use 0-9!",
+    };
+    if field.is_empty() {
+        note.to_string()
+    } else {
+        format!("Entered string \"{field}\":\n{note}")
+    }
+}
+
+/// `Document::GetColumn` (`scintilla/src/Document.cxx:1831-1857`) of the end of `prefix`, a line's
+/// text before a position: a tab moves to the next multiple of `tab_width`, any other character
+/// is one column.
+pub fn column_of(prefix: &str, tab_width: usize) -> usize {
+    let tab_width = tab_width.max(1);
+    prefix.chars().fold(0, |column, c| {
+        if c == '\t' {
+            (column / tab_width + 1) * tab_width
+        } else {
+            column + 1
+        }
+    })
+}
+
+/// `Document::FindColumn` (`Document.cxx:1886-1906`): the byte offset of `line` where `column`
+/// is reached; a tab that would pass it is not crossed, and a line too short gives its length.
+pub fn find_column(line: &str, column: usize, tab_width: usize) -> usize {
+    let tab_width = tab_width.max(1);
+    let mut current = 0;
+    for (at, c) in line.char_indices() {
+        if current >= column {
+            return at;
+        }
+        if c == '\t' {
+            current = (current / tab_width + 1) * tab_width;
+            if current > column {
+                return at;
+            }
+        } else {
+            current += 1;
+        }
+    }
+    line.len()
+}
+
+/// The Column Editor with one caret (`columnEditor.cpp:217-262` for text, `325-399` for
+/// numbers): every line from the caret's to the document's last gets `texts[i]` at the caret's
+/// column; a line that ends before that column is first padded with spaces to it. `lines` are
+/// those lines without their breaks; each result is the byte offset in its line and the text
+/// inserted there.
+pub fn caret_insertions(
+    lines: &[&str],
+    column: usize,
+    tab_width: usize,
+    texts: &[String],
+) -> Vec<(usize, String)> {
+    lines
+        .iter()
+        .zip(texts)
+        .map(|(line, text)| {
+            let end = column_of(line, tab_width);
+            if end < column {
+                (line.len(), format!("{}{text}", " ".repeat(column - end)))
+            } else {
+                (find_column(line, column, tab_width), text.clone())
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +286,67 @@ mod tests {
             ["4", "4", "4"]
         );
         assert!(number_column(1, 1, 1, 0, Base::Decimal, Leading::None).is_empty());
+    }
+
+    /// `GetColumn` and `FindColumn` with a tab width of 4: a tab goes to the next stop, a
+    /// multibyte character is one column, and `FindColumn` stops before a tab that would pass the
+    /// column (`Document.cxx:1831-1906`).
+    #[test]
+    fn columns_count_as_scintilla() {
+        assert_eq!(column_of("", 4), 0);
+        assert_eq!(column_of("ab", 4), 2);
+        assert_eq!(column_of("a\t", 4), 4);
+        assert_eq!(column_of("a\tb", 4), 5);
+        assert_eq!(column_of("é€", 4), 2);
+        assert_eq!(find_column("abcdef", 3, 4), 3);
+        assert_eq!(find_column("ab", 5, 4), 2);
+        assert_eq!(find_column("a\tb", 2, 4), 1, "the tab would pass column 2");
+        assert_eq!(find_column("a\tb", 4, 4), 2);
+        assert_eq!(find_column("é€x", 2, 4), 5);
+    }
+
+    /// One caret at column 2: each line from it gets its text at that column; a shorter line is
+    /// padded with spaces first, an empty last line too (`columnEditor.cpp:229-261`).
+    #[test]
+    fn caret_mode_inserts_down_to_the_last_line() {
+        let texts = number_column(1, 1, 1, 4, Base::Decimal, Leading::None);
+        assert_eq!(
+            caret_insertions(&["abcd", "x", "\tz", ""], 2, 4, &texts),
+            [
+                (2, "1".to_string()),
+                (1, " 2".to_string()),
+                (0, "3".to_string()),
+                (0, "  4".to_string()),
+            ]
+        );
+        let texts = vec!["--".to_string(); 2];
+        assert_eq!(
+            caret_insertions(&["", "ab"], 0, 4, &texts),
+            [(0, "--".to_string()), (0, "--".to_string())]
+        );
+    }
+
+    /// Text repeats on every line; numbers follow `number_column`; the balloon names the field's
+    /// text and the base's digits (`columnEditor.cpp:806-820`).
+    #[test]
+    fn inserts_and_messages_follow_the_dialog() {
+        assert_eq!(Insert::Text("ab".into()).texts(2), ["ab", "ab"]);
+        let numbers = Insert::Numbers {
+            initial: 9,
+            increase: 1,
+            repeat: 1,
+            base: Base::Decimal,
+            leading: Leading::Zeros,
+        };
+        assert_eq!(numbers.texts(2), ["09", "10"]);
+        assert_eq!(
+            invalid_field_message(Base::Octal, "9"),
+            "Entered string \"9\":\nOct numbers only use 0-7!"
+        );
+        assert_eq!(
+            invalid_field_message(Base::Hex, ""),
+            "Hex numbers use 0-9, A-F!"
+        );
     }
 
     /// `std::stoi(str, &end, base)` with `end == length` required (`columnEditor.cpp:775-790`).

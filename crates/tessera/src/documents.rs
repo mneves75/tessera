@@ -323,10 +323,6 @@ pub enum Refusal {
     /// Save As chose a file another tab has open (`NppIO.cpp:2048-2088`).
     Open(PathBuf),
     /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     Stale(PathBuf),
     /// File › Move to Recycle Bin refused, with the reason (`NppIO.cpp:2346-2380`).
     NotTrashed(PathBuf, &'static str),
@@ -1346,10 +1342,6 @@ impl Documents {
     /// the buffer unchanged: a read-only document, as [`Documents::begin_save`] refuses it, a
     /// buffer that is no document, and one whose text or format changed since: an EOL conversion
     /// of text no marker can carry changes the format alone (`convert_eol`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     pub(crate) fn apply_view_edits(
         &self,
         buffer: &Entity<Buffer>,

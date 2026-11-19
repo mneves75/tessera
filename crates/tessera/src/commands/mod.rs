@@ -5,6 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 mod case_fold;
+mod column;
 mod edit;
 mod file;
 mod help;
@@ -96,6 +97,7 @@ pub(crate) fn document_view(
 type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;
 
 const MODULES: &[(&[&str], Run)] = &[
+    (column::COMMANDS, column::run),
     (edit::COMMANDS, edit::run),
     (file::COMMANDS, file::run),
     (help::COMMANDS, help::run),

@@ -4,6 +4,7 @@ mod ai_panel;
 #[cfg(test)]
 mod command_seams;
 mod commands;
+mod dialog;
 mod documents;
 mod fs;
 mod keymap;
