@@ -558,8 +558,11 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   `:1683-1690`) focuses the panel, or the document when the panel has the focus.
 - Tessera half (`crates/tessera/src/results.rs`): a bottom dock panel with a read-only editor
   over the block text (its CR LF shown as Zed's line breaks; columns are unchanged). A
-  double-click opens the hit as Enter does, from the caret the click put there (`SCN_DOUBLECLICK`,
-  `:583-612`). Next and Previous Search Result carry their own action type
+  double-click opens the hit under the click as Enter does: from the caret the first click put
+  there, read before the second press makes the editor select a word and move its caret to the
+  word's end (`SCN_DOUBLECLICK` sets the caret at the clicked position, `:592-597`; on
+  "foofooZ" the second "foo" opens, `results::tests::double_click_opens_the_hit_under_the_click`).
+  Next and Previous Search Result carry their own action type
   (`menus::NppOnResults`), handled only while the panel holds a search, so their menu items are
   disabled before the first one. Exceptions: the `searchResult` styles (per-file group colours)
   and folding of search and file headers are not done yet; Search Results Window does nothing

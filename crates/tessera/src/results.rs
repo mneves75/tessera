@@ -219,6 +219,11 @@ impl ResultsPanel {
     /// its segment selected in the panel, which keeps the focus.
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cursor = self.cursor(cx);
+        self.open_at(cursor, window, cx);
+    }
+
+    /// The hit at `cursor`, opened.
+    fn open_at(&mut self, cursor: Cursor, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self
             .block
             .as_ref()
@@ -478,13 +483,20 @@ impl Render for ResultsPanel {
             .key_context("SearchResults")
             .size_full()
             .bg(cx.theme().colors().editor_background)
-            // A double-click opens the hit (`SCN_DOUBLECLICK`, `FindReplaceDlg.cpp:583-612`),
-            // once the editor has put its caret there.
-            .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, window, cx| {
-                if event.button == gpui::MouseButton::Left && event.click_count == 2 {
-                    cx.defer_in(window, |panel, window, cx| panel.enter(window, cx));
-                }
-            }))
+            // A double-click opens the hit under the click (`SCN_DOUBLECLICK`,
+            // `FindReplaceDlg.cpp:583-612`, the caret set at the clicked position, `:592-597`):
+            // the caret the first click put there, read before the second press makes the
+            // editor select a word and move its caret to the word's end.
+            .capture_any_mouse_down(cx.listener(
+                |panel, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.button == gpui::MouseButton::Left && event.click_count == 2 {
+                        let cursor = panel.cursor(cx);
+                        cx.defer_in(window, move |panel, window, cx| {
+                            panel.open_at(cursor, window, cx)
+                        });
+                    }
+                },
+            ))
             .child(self.editor.clone())
     }
 }
@@ -762,6 +774,79 @@ mod tests {
         assert_eq!(
             panel_selection(&panel, cx),
             (Point::new(3, 14), Point::new(3, 16))
+        );
+    }
+
+    /// A double-click opens the hit under the click, not the one at the end of the word the
+    /// editor selects (`SCN_DOUBLECLICK` puts the caret at the clicked position first,
+    /// `FindReplaceDlg.cpp:592-597`): on "foofooZ", the second "foo".
+    #[gpui::test]
+    async fn double_click_opens_the_hit_under_the_click(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+        let (window, workspace, editor, _folder) = find_all_of(b"foofooZ\n", "foo", cx).await;
+        select(window, &editor, 0..0, cx);
+        let panel = panel(&workspace, cx);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let bounds = visual
+            .read(|cx| panel.read(cx).editor.read(cx).last_bounds().copied())
+            .expect("the panel is drawn");
+        let caret = |visual: &mut gpui::VisualTestContext| {
+            panel.update(visual, |panel, cx| {
+                panel.editor.update(cx, |editor, cx| {
+                    let display = editor.display_snapshot(cx);
+                    editor.selections.newest::<Point>(&display).head()
+                })
+            })
+        };
+        // A point on "\tLine 1: foofooZ" (row 2), found by clicking down the panel.
+        let mut at = None;
+        for dy in (0..300).step_by(3) {
+            let position = bounds.origin + point(px(2.), px(dy as f32));
+            visual.simulate_click(position, Modifiers::none());
+            match caret(&mut visual).row {
+                2 => {
+                    at = Some(position);
+                    break;
+                }
+                row if row > 2 => break,
+                _ => {}
+            }
+        }
+        let position = at.expect("a point on the found line");
+        select(window, &editor, 0..0, cx);
+        // The double-click's first click put the caret inside the second "foo" (columns 12..15);
+        // the second press, where the editor then selects a word, opens the hit there.
+        window
+            .update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.editor.update(cx, |field, cx| {
+                        field.change_selections(Default::default(), window, cx, |s| {
+                            s.select_ranges([Point::new(2, 13)..Point::new(2, 13)])
+                        })
+                    });
+                })
+            })
+            .expect("window");
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        visual.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+        });
+        visual.run_until_parked();
+        assert_eq!(selection(&editor, cx), 3..6, "the second foo");
+        assert_eq!(
+            panel_selection(&panel, cx),
+            (Point::new(2, 12), Point::new(2, 15))
         );
     }
 
