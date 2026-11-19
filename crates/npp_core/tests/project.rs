@@ -1,7 +1,7 @@
 //! PRJ-FMT-* (02-formats/project.md): Notepad++'s `.workspace` files.
 
 use npp_core::project::{
-    Folder, Node, absolute_path, folder_nodes, label, parse, relative_path, write,
+    Folder, MAX_DEPTH, Node, absolute_path, folder_nodes, label, parse, relative_path, write,
 };
 
 const WS: &str = "/w/proj/site.workspace";
@@ -46,8 +46,8 @@ fn a_workspace_reads_and_writes_back_byte_for_byte() {
             folder("Second", vec![]),
         ]
     );
-    assert_eq!(write(&projects, WS), SAMPLE);
-    assert_eq!(write(&[], WS), "<NotepadPlus />\r\n");
+    assert_eq!(write(&projects, WS).as_deref(), Some(SAMPLE));
+    assert_eq!(write(&[], WS).as_deref(), Some("<NotepadPlus />\r\n"));
 }
 
 /// PRJ-FMT-1: the root and a first `<Project>` are required; other elements are skipped; a
@@ -102,7 +102,7 @@ fn a_directory_adds_its_visible_folders_then_its_files() {
     }
     let at = |name: &str| root.join(name).to_string_lossy().into_owned();
     assert_eq!(
-        folder_nodes(root),
+        folder_nodes(root, MAX_DEPTH),
         [
             Node::Folder(folder(
                 "sub",
@@ -116,4 +116,46 @@ fn a_directory_adds_its_visible_folders_then_its_files() {
             file(&at("b.txt")),
         ]
     );
+}
+
+fn nested(folders: usize) -> String {
+    let mut xml = String::from("<NotepadPlus><Project name=\"p\">");
+    xml.push_str(&"<Folder name=\"f\">".repeat(folders));
+    xml.push_str(&"</Folder>".repeat(folders));
+    xml.push_str("</Project></NotepadPlus>");
+    xml
+}
+
+/// PRJ-FMT-5: an element nested deeper than `MAX_DEPTH` levels (`<NotepadPlus>` is level 1)
+/// refuses the file, so a crafted file 100,000 levels deep is refused without exhausting the
+/// stack; a tree deeper than that is not written.
+#[test]
+fn a_workspace_nested_past_the_cap_is_refused() {
+    assert_eq!(MAX_DEPTH, 256);
+    assert_eq!(parse(&nested(100_000), WS), None);
+    assert_eq!(parse(&nested(MAX_DEPTH - 1), WS), None);
+    let deepest = parse(&nested(MAX_DEPTH - 2), WS).expect("at the cap");
+    let written = write(&deepest, WS).expect("writable");
+    assert_eq!(parse(&written, WS).as_ref(), Some(&deepest));
+
+    let mut chain = Folder::default();
+    for _ in 0..MAX_DEPTH {
+        chain = folder("f", vec![Node::Folder(chain)]);
+    }
+    assert_eq!(write(&[chain], WS), None);
+}
+
+/// PRJ-ADD-2: a folder walk stops at its level budget: deeper subfolders are left out.
+#[test]
+fn a_directory_walk_stops_at_its_level_budget() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("sub/deeper")).expect("folders");
+    std::fs::write(root.join("sub/inner.rs"), "x").expect("file");
+    let inner = root.join("sub/inner.rs").to_string_lossy().into_owned();
+    assert_eq!(
+        folder_nodes(root, 1),
+        [Node::Folder(folder("sub", vec![file(&inner)]))]
+    );
+    assert_eq!(folder_nodes(root, 0), []);
 }

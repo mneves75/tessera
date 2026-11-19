@@ -8,6 +8,10 @@ use quick_xml::{
     events::{BytesStart, Event},
 };
 
+/// The deepest an element may sit, `<NotepadPlus>` being level 1 (PRJ-FMT-5). Notepad++ sets
+/// no limit; Tessera refuses a deeper file so no tree walk can exhaust the stack.
+pub const MAX_DEPTH: usize = 256;
+
 /// A tree node under a project: a folder of nodes, or a file by its full path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
@@ -69,7 +73,8 @@ pub fn absolute_path(name: &str, workspace: &str) -> String {
 /// Reads a workspace file (`openWorkSpace`, pp:341-389, and `buildTreeFrom`, pp:548-613): the
 /// projects under `<NotepadPlus>`; `None` when that root or its first `<Project>` is missing.
 /// Elements other than `Folder` and `File` are skipped; a missing `name` reads as empty. Attribute
-/// whitespace is normalized to spaces, as pugixml's default `parse_wconv_attribute` does.
+/// whitespace is normalized to spaces, as pugixml's default `parse_wconv_attribute` does. Any
+/// element nested deeper than [`MAX_DEPTH`] refuses the file.
 #[must_use]
 pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
     let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
@@ -92,6 +97,9 @@ pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
             _ => continue,
         };
         let Some(start) = start else { continue };
+        if stack.len() >= MAX_DEPTH {
+            return None;
+        }
         let tag = start.name().as_ref().to_vec();
         let opened = match (stack.len(), tag.as_slice()) {
             (0, b"NotepadPlus") if !root_seen => {
@@ -158,40 +166,55 @@ fn attribute(start: &BytesStart, key: &[u8]) -> Option<String> {
 /// Writes a workspace file (`writeWorkSpace`, pp:416-468, `buildProjectXml`, pp:470-498, saved by
 /// `saveFileProject`, `src/NppXml.h:93-95`): no declaration, four-space indents, an element with no
 /// children self-closed as `<X />`, files named relative to the workspace's folder, and CRLF line
-/// ends (`format_save_file_text` on Windows).
+/// ends (`format_save_file_text` on Windows). `None` when an element would sit deeper than
+/// [`MAX_DEPTH`], which `parse` would refuse.
 #[must_use]
-pub fn write(projects: &[Folder], workspace: &str) -> String {
+pub fn write(projects: &[Folder], workspace: &str) -> Option<String> {
     let mut out = String::new();
     if projects.is_empty() {
         out.push_str("<NotepadPlus />\r\n");
-        return out;
+        return Some(out);
     }
     out.push_str("<NotepadPlus>\r\n");
     for project in projects {
-        write_folder("Project", project, 1, workspace, &mut out);
+        write_folder("Project", project, 1, workspace, &mut out)?;
     }
     out.push_str("</NotepadPlus>\r\n");
-    out
+    Some(out)
 }
 
-fn write_folder(tag: &str, folder: &Folder, depth: usize, workspace: &str, out: &mut String) {
+/// Writes `folder` at `depth` (`<NotepadPlus>` is 0, so the element's level is `depth + 1`).
+fn write_folder(
+    tag: &str,
+    folder: &Folder,
+    depth: usize,
+    workspace: &str,
+    out: &mut String,
+) -> Option<()> {
+    if depth >= MAX_DEPTH {
+        return None;
+    }
     let indent = "    ".repeat(depth);
     let name = escape(&folder.name);
     if folder.children.is_empty() {
         out.push_str(&format!("{indent}<{tag} name=\"{name}\" />\r\n"));
-        return;
+        return Some(());
     }
     out.push_str(&format!("{indent}<{tag} name=\"{name}\">\r\n"));
     for child in &folder.children {
         match child {
-            Node::Folder(folder) => write_folder("Folder", folder, depth + 1, workspace, out),
+            Node::Folder(folder) => write_folder("Folder", folder, depth + 1, workspace, out)?,
             Node::File(path) => {
+                if depth + 1 >= MAX_DEPTH {
+                    return None;
+                }
                 let name = escape(&relative_path(path, workspace));
                 out.push_str(&format!("{indent}    <File name=\"{name}\" />\r\n"));
             }
         }
     }
     out.push_str(&format!("{indent}</{tag}>\r\n"));
+    Some(())
 }
 
 /// pugixml's attribute escaping: `&`, `<`, `>` and `"` by name, other control characters as
@@ -213,9 +236,10 @@ fn escape(text: &str) -> String {
 
 /// "Add Files from Directory..." (`recursiveAddFilesFrom`, pp:1311-1366): each subfolder that is
 /// not hidden becomes a folder, recursively, then the folder's files follow. Hidden here is a
-/// name starting with a dot. Entries come in name order (NTFS lists them sorted).
+/// name starting with a dot. Entries come in name order (NTFS lists them sorted). At most
+/// `levels` levels of folders are added; deeper subfolders are left out, their files with them.
 #[must_use]
-pub fn folder_nodes(dir: &Path) -> Vec<Node> {
+pub fn folder_nodes(dir: &Path, levels: usize) -> Vec<Node> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -228,10 +252,10 @@ pub fn folder_nodes(dir: &Path) -> Vec<Node> {
         let path = entry.path();
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
         if is_dir {
-            if !name.starts_with('.') {
+            if levels > 0 && !name.starts_with('.') {
                 folders.push(Node::Folder(Folder {
                     name,
-                    children: folder_nodes(&path),
+                    children: folder_nodes(&path, levels - 1),
                 }));
             }
         } else {
