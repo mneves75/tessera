@@ -36,6 +36,13 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
   plugin cannot write that record (it has no write path).
 - Every record is capped (4 MiB) and every request has a deadline; a plugin past it is killed and
   its menu items are disabled until the user restarts it.
+- A plugin has at most 64 host calls unanswered, and a call counts until its reply, error or
+  not, is written to its stdin. At most 256 records wait for its stdin; a plugin that lets the
+  queue fill is not reading and is stopped, and the user is told once. Replies are serialized on
+  the writer thread, not Tessera's UI thread.
+- Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
+  plugin-sized limit would starve the user's other programs. The mitigation is the process
+  group: a stop or a kill takes every child of the plugin with it.
 - Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), so a script
   plugin finds its interpreter when Tessera was opened from Finder.
 

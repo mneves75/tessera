@@ -206,3 +206,25 @@ while read l; do :; done
     assert!(out.contains("w=yes r=yes o=yes n=yes"), "{out}");
     assert!(rig.home.join("written").exists());
 }
+
+/// Red team P2 (resources): a plugin that never reads its input while making calls that fail
+/// is stopped once Tessera's queue to it is full, instead of the queue growing without limit.
+#[test]
+fn a_plugin_that_does_not_read_is_stopped() {
+    let rig = rig(r#"#!/bin/sh
+i=0
+while [ $i -lt 20000 ]; do
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"nope\"}"
+  i=$((i+1))
+done
+sleep 60
+"#);
+    let (_plugin, _, exits) = start(&rig.config);
+    let exit = exits
+        .recv_timeout(LONG)
+        .expect("stopped before its sleep ends");
+    assert!(
+        matches!(exit, Exit::Killed(ref why) if why.contains("read")),
+        "{exit:?}"
+    );
+}

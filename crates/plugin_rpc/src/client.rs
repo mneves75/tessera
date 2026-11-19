@@ -21,6 +21,9 @@ use crate::{Error, Hello, HostCall, MAX_CALLS, MAX_RECORD, Notification, PROTOCO
 /// The sandbox every plugin runs under (ADR 0020).
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const POLL: Duration = Duration::from_millis(10);
+/// The most records queued for a plugin's stdin; a plugin that lets more pile up is not reading
+/// and is stopped (red team P2).
+const QUEUE_MAX: usize = 256;
 
 /// Deny-default: reads (but not of the home folder's contents beyond the plugin's own folders),
 /// starting programs that inherit the profile, writes only to `/dev/null`; no network, no Mach
@@ -63,8 +66,15 @@ pub enum Exit {
 
 type Pending = HashMap<u64, (Instant, String, oneshot::Sender<Result<Value, Error>>)>;
 
+/// A record on its way to the plugin's stdin. A reply is serialized by the writer thread, off
+/// the caller's (Tessera's UI) thread, and counts as an unanswered call until it is written.
+enum Out {
+    Line(Vec<u8>),
+    Reply(Value, Result<Value, (i64, String)>),
+}
+
 struct Shared {
-    stdin: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    stdin: Mutex<Option<mpsc::SyncSender<Out>>>,
     child: Mutex<Child>,
     pending: Mutex<Pending>,
     killed: Mutex<Option<String>>,
@@ -83,9 +93,26 @@ impl Shared {
             return Err(Error::TooBig);
         }
         line.push(b'\n');
-        let guard = lock(&self.stdin);
-        let queue = guard.as_ref().ok_or(Error::Closed)?;
-        queue.send(line).map_err(|_| Error::Closed)
+        self.queue(Out::Line(line))
+    }
+
+    /// Queues `out` for stdin; a full queue stops the plugin, which is not reading.
+    fn queue(&self, out: Out) -> Result<(), Error> {
+        let full = {
+            let guard = lock(&self.stdin);
+            let queue = guard.as_ref().ok_or(Error::Closed)?;
+            match queue.try_send(out) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(_)) => true,
+                Err(mpsc::TrySendError::Disconnected(_)) => false,
+            }
+        };
+        if full {
+            self.kill(format!(
+                "it stopped reading its input ({QUEUE_MAX} records were waiting)"
+            ));
+        }
+        Err(Error::Closed)
     }
 
     /// Kills the process, once, and fails every pending request with `why`.
@@ -188,7 +215,7 @@ impl Plugin {
         let stdin = child.stdin.take().ok_or_else(missing)?;
         let stdout = child.stdout.take().ok_or_else(missing)?;
         let stderr = child.stderr.take().ok_or_else(missing)?;
-        let (queue, queued) = mpsc::channel();
+        let (queue, queued) = mpsc::sync_channel(QUEUE_MAX);
         let shared = Arc::new(Shared {
             stdin: Mutex::new(Some(queue)),
             child: Mutex::new(child),
@@ -204,9 +231,10 @@ impl Plugin {
                 .map(drop)
                 .map_err(|e| Error::Spawn(e.to_string()))
         };
+        let writer = Arc::clone(&shared);
         spawn(
             "plugin-writer",
-            Box::new(move || write_stdin(stdin, queued)),
+            Box::new(move || write_stdin(stdin, queued, &writer)),
         )?;
         spawn("plugin-stderr", Box::new(move || drain_stderr(stderr)))?;
         let reader = Arc::clone(&shared);
@@ -351,30 +379,44 @@ fn param(name: &str, path: &Path) -> std::ffi::OsString {
 }
 
 fn respond(shared: &Shared, id: Value, answer: Result<Value, String>) {
-    shared
-        .calls
-        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .ok();
-    let record = |answer: Result<Value, String>| match answer {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(message) => {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}})
-        }
-    };
-    let sent = match shared.send(&record(answer)) {
-        Err(Error::TooBig) => shared.send(&record(Err(format!(
-            "the answer is over {MAX_RECORD} bytes"
-        )))),
-        other => other,
-    };
-    if let Err(e) = sent {
+    let answer = answer.map_err(|message| (-32000, message));
+    if let Err(e) = shared.queue(Out::Reply(id, answer)) {
         log::debug!("plugin_rpc: answer not sent: {e}");
     }
 }
 
-fn write_stdin(mut pipe: ChildStdin, queue: mpsc::Receiver<Vec<u8>>) {
-    for line in queue {
-        if pipe.write_all(&line).and_then(|()| pipe.flush()).is_err() {
+/// A reply's line: an answer over `MAX_RECORD` becomes an error saying so.
+fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
+    let record = |answer: Result<Value, (i64, String)>| match answer {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err((code, message)) => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+        }
+    };
+    let mut line = serde_json::to_vec(&record(answer)).unwrap_or_default();
+    if line.is_empty() || line.len() > MAX_RECORD {
+        let too_big = Err((-32000, format!("the answer is over {MAX_RECORD} bytes")));
+        line = serde_json::to_vec(&record(too_big)).unwrap_or_default();
+    }
+    line.push(b'\n');
+    line
+}
+
+fn write_stdin(mut pipe: ChildStdin, queue: mpsc::Receiver<Out>, shared: &Shared) {
+    for out in queue {
+        let (line, reply) = match out {
+            Out::Line(line) => (line, false),
+            Out::Reply(id, answer) => (reply_line(&id, answer), true),
+        };
+        let written = pipe.write_all(&line).and_then(|()| pipe.flush());
+        if reply {
+            // Written, or never will be: either way no longer unanswered.
+            shared
+                .calls
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .ok();
+        }
+        if written.is_err() {
             return;
         }
     }
@@ -473,20 +515,16 @@ fn handle(record: &[u8], shared: &Shared, on_call: &mut impl FnMut(Value, HostCa
             // A notification from the plugin: none is defined.
             return;
         }
+        // Every call counts until its reply, error or not, is written (red team P2).
         if shared.calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
-            respond(
-                shared,
-                id,
-                Err(format!("more than {MAX_CALLS} calls are unanswered")),
-            );
+            let refusal = format!("more than {MAX_CALLS} calls are unanswered");
+            shared.queue(Out::Reply(id, Err((-32000, refusal)))).ok();
             return;
         }
         match HostCall::parse(method, value.get("params").unwrap_or(&Value::Null)) {
             Ok(call) => on_call(id, call),
-            Err((code, message)) => {
-                shared.calls.fetch_sub(1, Ordering::SeqCst);
-                let record = json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
-                shared.send(&record).ok();
+            Err(refusal) => {
+                shared.queue(Out::Reply(id, Err(refusal))).ok();
             }
         }
         return;
