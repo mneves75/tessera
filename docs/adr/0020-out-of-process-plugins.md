@@ -24,18 +24,29 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 
 **A plugin is untrusted code.**
 
-- It runs under `/usr/bin/sandbox-exec` with a deny-default Seatbelt profile: it may read files and
-  start programs (which inherit the profile), may write only `/dev/null` and its own pipes, and has
-  no network and no Mach services, so it cannot ask Launch Services, Apple Events or another XPC
-  service to act outside the sandbox. Its only write path is a host call that edits an open
-  document, which reaches disk later through `safe_save` like any other edit. Without
-  `sandbox-exec` no plugin starts.
+- It runs under `/usr/bin/sandbox-exec` with a deny-default Seatbelt profile: it may start
+  programs (which inherit the profile), may write only `/dev/null` and its own pipes, and has no
+  network and no Mach services, so it cannot ask Launch Services, Apple Events or another XPC
+  service to act outside the sandbox. It may read files outside the home folder (system libraries
+  need them) but no file contents inside it except its private copy and `plugins/Config`; a
+  `Config` that is a link is refused, and login-`PATH` folders inside the home folder are neither
+  readable nor on its `PATH`. It is started with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`,
+  so it holds its three pipes and no other descriptor of Tessera's. Without `sandbox-exec` no
+  plugin starts.
 - Nothing starts a plugin unless the user installed it (its folder exists) and enabled it in
-  Plugins Admin. Enabling records the SHA-256 of the plugin's executable in
-  `plugins/Config/tessera-enabled.json`; a changed executable is disabled until enabled again. The
-  plugin cannot write that record (it has no write path).
+  Plugins Admin. Enabling copies the whole folder into a private store in Tessera's data folder
+  (`<data>/plugins/<name>`, 0700, this user's; links and special files refused) and records the
+  SHA-256 of the *copy's* tree, and for a script the `#!` interpreter, which must be an absolute
+  path outside the home folder, in `plugins/Config/tessera-enabled.json`. The plugin runs only
+  from its copy, whose tree is hashed again at every start; a mismatch keeps it stopped until it is
+  enabled again. Code changed in the original folder after Enable never runs. The plugin cannot
+  write its copy or the record (it has no write path); Disable deletes the copy.
+- What the plugin can ask of Tessera is the authority table below; nothing in it gives a plugin
+  more than its sandbox allows unless the user approves that one action.
 - Every record is capped (4 MiB) and every request has a deadline; a plugin past it is killed and
-  its menu items are disabled until the user restarts it.
+  its menu items are disabled until the user restarts it. The deadlines pause while the plugin
+  waits on a Tessera prompt it caused (openFile's) and resume, moved later by that time, when the
+  user answers (main session, 2026-11-19).
 - A plugin has at most 64 host calls unanswered, and a call counts until its reply, error or
   not, is written to its stdin. At most 256 records wait for its stdin; a plugin that lets the
   queue fill is not reading and is stopped, and the user is told once. Replies are serialized on
@@ -43,8 +54,39 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
   plugin-sized limit would starve the user's other programs. The mitigation is the process
   group: a stop or a kill takes every child of the plugin with it.
-- Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), so a script
-  plugin finds its interpreter when Tessera was opened from Finder.
+- Its `PATH` is the login shell's, read as for pi ([ADR 0012](0012-pi-over-rpc.md)), without the
+  folders inside the home folder, so a script plugin finds a system interpreter when Tessera was
+  opened from Finder.
+
+### Authority of the host API
+
+What a plugin can make Tessera do, beyond its sandbox, and what gates it. "Its documents" are the
+documents the user opened, and those this run of the plugin opened or was allowed; a run is one
+start, with an id never reused.
+
+| Call | Authority | Gate |
+|---|---|---|
+| `getCurrentPath` | the active tab's path or title | none; a path is not its contents |
+| `getText`, `getSelection` | read the active document | one of its documents, else refused |
+| `setSelection`, `replaceSelection` | change the selection or the text in memory, one undo step | one of its documents; saving stays the user's action |
+| `openFile` | open any file Tessera can, and read it | a prompt naming the plugin by its folder and the resolved path: Allow once, Allow for this session (this run), or Deny |
+| `menuCommand` | run a menu command | only an allowlist of commands that edit or view the active document in memory, on one of its documents; saves, renames, Trash, reload, clipboard, other programs and URLs, settings, Plugins Admin, closes and quit are refused by name |
+| `showMessage` | show a prompt | answered at once; named by the plugin |
+| keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; unbound when it stops or is disabled |
+
+### Residual risks
+
+- A plugin reads anything outside the home folder its user can read (other volumes, `/Users/Shared`,
+  `/tmp`), and file metadata (names, sizes) inside it: Seatbelt denies contents, not existence.
+- `getCurrentPath` tells a plugin the path, not the contents, of the active document, and
+  notifications name every opened, saved and activated path.
+- A plugin may use all the CPU and memory it can, and fork without a per-plugin limit (below).
+- A plugin's edit in memory reaches disk when the user saves; the user sees it in the document and
+  can undo it, but may not notice it.
+- Another program running as the user can change a plugin's private copy; the start check catches
+  it at the next start, not while the plugin runs.
+- `/usr/bin/env` as an interpreter resolves the real one through `PATH`; home folders are off that
+  `PATH` and unreadable, so it can reach only a system interpreter.
 
 ## Alternatives rejected
 
@@ -65,6 +107,9 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 - New local side effects, added to ADR 0011's list: an enabled plugin's process starts when the
   first window opens; `sandbox-exec` runs it; Plugins Admin writes `tessera-enabled.json` and
   moves a removed plugin's folder to the Trash.
-- Seatbelt profiles (`sandbox-exec`) are deprecated in Apple's documentation but still shipped and
-  used by Apple's own tools; if Apple removes them, plugins stop starting (fail closed) until
-  another sandbox (an XPC service with App Sandbox entitlements) replaces it.
+- New local side effect: Enable writes the plugin's private copy under `<data>/plugins`, and
+  Disable deletes it.
+- Seatbelt (`sandbox-exec`) is deprecated: its manual page says DEPRECATED. It is still present
+  and works on macOS 27.3 (26C5047e), where these tests ran. If Apple removes it, plugins stop
+  starting (fail closed: no `sandbox-exec`, no start) until another sandbox (an XPC service with
+  App Sandbox entitlements) replaces it.

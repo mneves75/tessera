@@ -29,29 +29,40 @@ which Tessera performs, making the folder when missing). Tests: `folder::tests::
 
 ## PLUG-ENABLE-1 — Installed is not enabled
 
-A plugin starts only when installed and enabled. Enabling (Plugins Admin) records the SHA-256 of
-its executable in `plugins/Config/tessera-enabled.json` (folder name → hash, written to a new file
-renamed over the old); at each start the executable is hashed again and a mismatch keeps it from
-starting until the user enables it again. A damaged record enables nothing. Notepad++ loads every
+A plugin starts only when installed and enabled. Enabling (Plugins Admin) copies the plugin's whole
+folder into a private store, `<data>/plugins/<name>` in Tessera's data folder (0700, this user's;
+a link or special file in the folder is refused; at most 10,000 entries and 512 MiB), then records
+in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written to a new
+file renamed over the old) the SHA-256 of the copy's tree (each entry's path, kind, executable bit
+and bytes), never the original's, and for a script the interpreter its `#!` line names, which must
+be an absolute path to a file outside the home folder. The plugin runs only from its copy: at
+each start the copy's tree is hashed again and a mismatch keeps it stopped, with the reason in
+Plugins Admin, until the user enables it again. Changes to the original folder run only after the
+user enables it again. Disable deletes the copy. A damaged record enables nothing. Notepad++ loads every
 DLL in the folder and deactivates by moving a plugin to `plugins\disabled`
 (`PluginsManager.cpp:357-359`); Tessera's opt-in is a deviation for untrusted code (ADR 0020).
-Tests: `enabling_binds_the_executable`, the exit test's first check.
+Tests: `enabling_copies_and_binds_the_tree`, `a_script_interpreter_is_a_system_path`,
+`approval_binds_the_code`, the exit test's first check.
 
 ## PLUG-PROC-1 — The process
 
 - Started by `/usr/bin/sandbox-exec` with a deny-default profile: file reads allowed except the
-  home folder's contents, where only the plugin's folder, `plugins/Config` and login-`PATH`
-  folders are readable; programs may start and inherit the profile; writes only to `/dev/null`;
-  no network; no Mach services. Without `sandbox-exec` nothing starts.
-- Environment cleared, then `PATH` (the login shell's, ADR 0012), `HOME`, `LANG`,
-  `TESSERA_PLUGIN_DIR`; working folder the plugin's folder; its own process group, so a kill
-  takes its children too.
+  home folder's contents, where only the plugin's private copy and `plugins/Config` are readable
+  (a `Config` that is a link is refused); programs may start and inherit the profile; writes only
+  to `/dev/null`; no network; no Mach services. Without `sandbox-exec` nothing starts.
+- Started with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`: its three pipes are its only
+  descriptors; default signal handling, empty signal mask.
+- Environment cleared, then `PATH` (the login shell's, ADR 0012, without its folders inside the
+  home folder), `HOME`, `LANG`, `TESSERA_PLUGIN_DIR` (the private copy); working folder the
+  private copy; its own process group, so a kill takes its children too.
 - Started when the first window opens (Notepad++ loads plugins at startup, `Notepad_plus.cpp:540`),
   or when enabled; stopped at Disable (stdin closed, killed after 100 ms) and at quit after
   NPPN_SHUTDOWN.
 
 Tests: `the_sandbox_denies_writes_home_reads_and_network` (with its unsandboxed positive control),
-`no_sandbox_no_start`, `a_stuck_plugin_is_killed_at_its_deadline`.
+`a_home_path_folder_is_not_readable`, `a_linked_config_folder_is_refused`,
+`a_plugin_inherits_only_its_three_pipes`, `no_sandbox_no_start`,
+`a_stuck_plugin_is_killed_at_its_deadline`.
 
 ## PLUG-RPC-1 — Records and the handshake
 
@@ -76,8 +87,13 @@ name's control characters become spaces and it is cut to 63 bytes. Tests:
 ## PLUG-RPC-2 — Deadlines
 
 Every request has a deadline (5 s); past it the plugin's process group is killed and every pending
-request fails. Notepad++ has none: a hung DLL hangs the editor. A plugin also has at most 64 host
-calls unanswered. Test: `a_stuck_plugin_is_killed_at_its_deadline`.
+request fails. Notepad++ has none: a hung DLL hangs the editor. While the plugin waits on a
+Tessera prompt it caused (openFile's), its deadlines pause; when the user answers they resume,
+each moved later by the time the prompt was open. A plugin has at most 64 host calls unanswered,
+a refused one included, until its reply is written; at most 256 records wait for its stdin, and a
+plugin that lets them pile up is stopped. Tests: `a_stuck_plugin_is_killed_at_its_deadline`,
+`a_hold_pauses_the_deadline`, `a_prompt_pauses_the_plugins_deadline`,
+`a_plugin_that_does_not_read_is_stopped`.
 
 ## PLUG-NOTIFY-1 — Notifications
 
@@ -109,12 +125,27 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 | `getSelection` | — → `{start, end}` | `SCI_GETSELECTIONSTART`, `SCI_GETSELECTIONEND` (main selection) |
 | `setSelection` | `{start, end}` | `SCI_SETSEL` (anchor, caret) |
 | `replaceSelection` | `{text}` | `SCI_REPLACESEL`: one undo step through `Documents::apply_view_edits`, refused for a read-only document; the text's breaks keep their bytes; caret after it |
-| `openFile` | `{path}` (absolute) | `NPPM_DOOPEN` (`Notepad_plus_msgs.h:592`) |
-| `menuCommand` | `{id}` | `NPPM_MENUCOMMAND` (`Notepad_plus_msgs.h:386`), through the command funnel |
+| `openFile` | `{path}` (absolute) | `NPPM_DOOPEN` (`Notepad_plus_msgs.h:592`), after the user allows it |
+| `menuCommand` | `{id}` | `NPPM_MENUCOMMAND` (`Notepad_plus_msgs.h:386`), through the command funnel, allowlisted commands only |
 | `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once |
+
+A plugin is untrusted (ADR 0020): every call is gated so it gets no more than its sandbox allows
+unless the user approves that one action. ADR 0020's authority table is normative; in short:
+
+- *Its documents* are those the user opened, and those this run of the plugin opened or was
+  allowed (a run is one start, with an id never reused). `getText`, `getSelection`,
+  `setSelection`, `replaceSelection` and `menuCommand` act only on its documents; on any other
+  they are refused with one message.
+- `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
+  to 64 allowed characters, only as detail): *Allow once* (this open), *Allow for this session*
+  (this path, this run) or *Deny*.
+- `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit or view the active document in
+  memory; anything else is refused with an error naming the command.
 
 There is no call that writes a file: a plugin changes a document, which reaches disk through
 `safe_save` when the user saves. Tests: `host_calls_are_answered_and_unknown_ones_refused`,
+`opening_and_reading_a_file_needs_the_user`, `plugins_run_only_in_memory_commands`,
+`the_plugin_command_list_is_in_memory_only`, `a_recreated_slot_is_a_new_run`,
 `replacing_keeps_inserted_breaks_and_moves_old_exceptions`,
 `lf_offset_inverts_the_view_and_refuses_inside_a_break`, the exit test.
 
@@ -125,8 +156,10 @@ There is no call that writes a file: a plugin changes a document, which reaches 
 (`IDM_SETTING_PLUGINADM`, `menuCmdID.h:616`) and a separator; then the menu's own items
 (*Open Plugins Folder...*). With no plugin, Notepad++'s fixed positions put *Plugins Admin...* and
 its separator after the first item. An item's key is bound as Notepad++'s menu keys are mapped
-(CMD-MAC-1, `PluginsManager.cpp:596-603`), unless another command has that key. Tessera adds its
-AI submenu last. Tests: the exit test, `the_plugins_menu_without_plugins`.
+(CMD-MAC-1, `PluginsManager.cpp:596-603`), unless another command has that key, and only with
+Cmd, Ctrl or Alt: a bare or Shift-only key is ignored. A plugin's keys are unbound when it stops
+or is disabled. Tessera adds its AI submenu last. Tests: the exit test,
+`the_plugins_menu_without_plugins`, `plugin_keys_leave_with_the_plugin`.
 
 ## PLUG-CRASH-1 — Crash or timeout
 
@@ -138,6 +171,11 @@ Test: the exit test (Hang killed mid-request, the editor still edits).
 ## PLUG-ADMIN-1 — Plugins Admin
 
 Lists every installed folder with its state (Running, Enabled, Disabled, Stopped with the reason,
-Not valid with the reason, Changed since enabled) and *Enable*/*Disable* and *Remove*. Remove asks,
-disables, and moves the folder to the Trash. Notepad++'s Available and Updates tabs download a
+Not valid with the reason) and *Enable*/*Disable* and *Remove*. A folder's name is the one in the
+plugins folder's listing, never one taken from an error. Remove asks, disables, and moves the
+folder to the Trash by descriptor (`safe_save::trash_entry`): the plugins folder and the Trash are
+opened with no link anywhere in their paths, the name must be in the folder's own listing and a
+real folder, and one `renameatx_np(RENAME_EXCL)` moves it, so nothing in the Trash is replaced
+(a taken name gets " 2", " 3"). Tests: `a_folder_is_named_by_the_listing`,
+`remove_moves_only_the_listed_entry`, `trash_entry_moves_only_a_listed_folder`. Notepad++'s Available and Updates tabs download a
 list from the network (`WinControls/PluginsAdmin/pluginsAdmin.cpp`); Tessera shows them disabled.
