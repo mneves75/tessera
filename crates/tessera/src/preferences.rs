@@ -129,7 +129,9 @@ pub fn apply(cx: &mut App) {
     let langs = crate::highlight::langs(cx);
     let config = cx.global::<Preferences>().config.clone();
     cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-        store.update_user_settings(cx, |content| zed_settings(&config, &langs, content));
+        crate::themes::update_user_settings(store, cx, |content| {
+            zed_settings(&config, &langs, content)
+        });
     });
 }
 
