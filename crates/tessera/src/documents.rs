@@ -1267,16 +1267,26 @@ impl Documents {
     }
 
     /// A copy landed on its own document's file, under the door's lock: it is that document's own
-    /// write, so the document is bound to the file written and remembers it, and its next Save
-    /// meets that inode. Only this document: another document bound to the file replaced shows
-    /// bytes it never read, so it stays bound to its own read until it reloads (the one rule).
+    /// write, so the document is bound to the file written and remembers it, its next Save meets
+    /// that inode, and its queued Saves based on the entry the copy replaced chain onto it, as
+    /// after its own Save (ADR 0018, Chaining; Codex review of 79041cd, P3). Only this document:
+    /// another document bound to the file replaced shows bytes it never read, so it stays bound
+    /// to its own read until it reloads (the one rule).
     pub(crate) fn copied(&self, copy: &Copy, written: &FileBinding) {
         let written = Bound::now(written.clone());
         let mut state = self.lock();
         if let Some(document) = state.documents.get_mut(&copy.buffer)
-            && let Some(path) = document.path.as_deref()
+            && let Some(path) = document.path.clone()
         {
-            document.place = FileId::bound(path, &written.binding);
+            if let Some(replaced) = &document.binding {
+                chain(
+                    &mut document.queued,
+                    &path,
+                    &replaced.binding,
+                    &written.binding,
+                );
+            }
+            document.place = FileId::bound(&path, &written.binding);
             document.binding = Some(written);
         }
     }

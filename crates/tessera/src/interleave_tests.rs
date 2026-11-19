@@ -3409,3 +3409,29 @@ async fn chaining_never_moves_a_queued_save_as(cx: &mut TestAppContext) {
         .await
         .expect_err("the Save As stays at what its panel approved");
 }
+
+/// Codex review of 79041cd, P3: A's Save is held at the door; a Save a Copy As of A onto its own
+/// file (through a link) lands first. The copy is A's own write, so A's queued Save chains onto
+/// the file it wrote, as after Tessera's own Save, and lands.
+#[gpui::test]
+async fn a_copy_onto_its_own_file_chains_its_queued_save(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, alias) = (dir.join("p.txt"), dir.join("alias.txt"));
+    std::fs::write(&p, b"a\n").expect("seed");
+    std::os::unix::fs::symlink(&p, &alias).expect("link");
+    let a = open(&project, &p, cx).await;
+    a.update(cx, |buffer, cx| buffer.edit([(0..0, "s")], None, cx));
+    let held = gate::hold_writes(&p);
+    let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    run_until(cx, |_| held.reached() >= 1);
+    a.update(cx, |buffer, cx| buffer.edit([(0..0, "c")], None, cx));
+    cx.update(|cx| crate::fs::save_copy(&a, &alias, cx))
+        .await
+        .expect("the copy onto its own file");
+    assert_eq!(std::fs::read(&p).expect("read"), b"csa\n");
+    held.open();
+    save.await.expect("the queued Save chains onto the copy");
+    assert_eq!(std::fs::read(&p).expect("read"), b"sa\n");
+}
