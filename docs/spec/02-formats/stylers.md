@@ -437,6 +437,8 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
   (`pugixml.cpp:3373-3401`). Declared prefixes and `xmlns` attributes are kept as written. No
   shipped file uses a prefix. Applies to `langs.xml` too.
 
+- STYLE-WRITE-VALID. What Tessera writes validates against Notepad++'s own schema, `Test/xmlValidator/theme.xsd` (the check `validator_xml.py` runs in Notepad++'s CI): `stylers.model.xml` and every shipped theme, each read and written by Tessera, pass `tessera_s_written_stylers_and_langs_validate` (XML-VALID-1, `crates/npp_core/tests/xml_validity.rs`). No XSD crate is in Cargo.lock, so the test reads the subset of XSD the schema uses from the file itself and refuses any other construct; Notepad++'s own files validating is its control. Run with `TESSERA_NPP_ORACLE=<npp clone>`.
+
 ## macOS adaptation
 
 - STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses

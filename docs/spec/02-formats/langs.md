@@ -182,6 +182,8 @@ an unchanged model sets no attribute. The save layout is chapter [stylers.md](st
 *Writing*, and its reader deviations STYLE-READ-4 to STYLE-READ-6 (bounds, character references,
 undeclared namespace prefixes) apply to `langs.xml` too.
 
+- LANG-WRITE-VALID. What Tessera writes validates against Notepad++'s own schema, `Test/xmlValidator/langs.xsd` (the check `validator_xml.py` runs in Notepad++'s CI): `langs.model.xml`, read and written by Tessera, pass `tessera_s_written_stylers_and_langs_validate` (XML-VALID-1, `crates/npp_core/tests/xml_validity.rs`). No XSD crate is in Cargo.lock, so the test reads the subset of XSD the schema uses from the file itself and refuses any other construct; Notepad++'s own files validating is its control. Run with `TESSERA_NPP_ORACLE=<npp clone>`.
+
 ## macOS adaptation
 
 - The file is found in the app bundle, not in `%APPDATA%`. `<settings>/langs.xml` is read from M4.
