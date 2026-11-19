@@ -141,7 +141,7 @@ fn open(args: &[String], cwd: &Path, wait: bool) -> Result<Request, String> {
             _ => {
                 let (flag, value) = arg[1..].split_at(1);
                 let value = match (value.is_empty(), args.peek()) {
-                    (true, Some(next)) if matches!(flag, "n" | "c") => {
+                    (true, Some(_)) if matches!(flag, "n" | "c") => {
                         args.next().cloned().unwrap_or_default()
                     }
                     _ => value.to_string(),

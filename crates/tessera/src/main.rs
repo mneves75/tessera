@@ -1,6 +1,7 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
 mod ai_panel;
+mod cli_server;
 #[cfg(test)]
 mod command_seams;
 mod commands;
@@ -246,6 +247,7 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
+        cli_server::start(app_state.clone(), cx);
         let opening = open_in_new_window(paths, app_state, cx);
         cx.spawn(async move |_| {
             if let Err(error) = opening.await {

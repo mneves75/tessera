@@ -9850,6 +9850,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "tessera_cli",
  "text",
  "theme",
  "theme_settings",

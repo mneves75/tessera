@@ -27,6 +27,7 @@ objc2 = "0.6.3"
 pi_rpc.workspace = true
 raw-window-handle.workspace = true
 safe_save.workspace = true
+tessera_cli.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 uuid.workspace = true
