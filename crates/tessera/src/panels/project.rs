@@ -138,7 +138,8 @@ impl<const N: usize> ProjectPanel<N> {
     /// none of the files it names opens, wherever its paths point (PRJ-FMT-3).
     pub(crate) fn open_workspace(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<bool> {
         let load = cx.background_spawn(async move {
-            let (bytes, binding) = safe_save::read_bound_at_most(&path, prj::MAX_FILE_BYTES).ok()?;
+            let (bytes, binding) =
+                safe_save::read_bound_at_most(&path, prj::MAX_FILE_BYTES).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             let projects = prj::parse(&text, &path.to_string_lossy())?;
             Some((path, projects, binding))
@@ -815,9 +816,8 @@ mod tests {
             "<NotepadPlus><Project name=\"Far\"><File name=\"/etc/hosts\" /><File name=\"../up.txt\" /></Project></NotepadPlus>",
         )
         .expect("write");
-        let items = |cx: &mut gpui::VisualTestContext| {
-            workspace.read_with(cx, |w, cx| w.items(cx).count())
-        };
+        let items =
+            |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |w, cx| w.items(cx).count());
         let before = items(cx);
         let opening = panel.update(cx, |p, cx| p.open_workspace(far.clone(), cx));
         assert!(opening.await);
@@ -907,8 +907,11 @@ mod tests {
         let ws = dir.join("one.workspace");
         std::fs::write(&ws, "<NotepadPlus><Project name=\"One\" /></NotepadPlus>").expect("write");
         let other = dir.join("two.workspace");
-        std::fs::write(&other, "<NotepadPlus><Project name=\"Two\" /></NotepadPlus>")
-            .expect("write");
+        std::fs::write(
+            &other,
+            "<NotepadPlus><Project name=\"Two\" /></NotepadPlus>",
+        )
+        .expect("write");
         cx.update(|cx| crate::open_in_new_window(vec![], app_state, cx))
             .await
             .expect("window");
@@ -969,6 +972,9 @@ mod tests {
         assert!(cx.did_prompt_for_paths(), "then the file dialog");
         cx.simulate_path_prompt_response(|_| None);
         cx.run_until_parked();
-        assert_eq!(labels(&panel, cx), ["two.workspace", "  Two", "  Project Name"]);
+        assert_eq!(
+            labels(&panel, cx),
+            ["two.workspace", "  Two", "  Project Name"]
+        );
     }
 }

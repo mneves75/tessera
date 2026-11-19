@@ -168,6 +168,11 @@ fn a_truncated_workspace_is_refused() {
     let whole = "<NotepadPlus>\r\n    <Project name=\"A\">\r\n        <File name=\"a.txt\" />\r\n    </Project>\r\n    <Project name=\"B\" />\r\n</NotepadPlus>";
     assert!(parse(whole, WS).is_some());
     for cut in 0..whole.len() {
-        assert_eq!(parse(&whole[..cut], WS), None, "cut at {cut}: {:?}", &whole[..cut]);
+        assert_eq!(
+            parse(&whole[..cut], WS),
+            None,
+            "cut at {cut}: {:?}",
+            &whole[..cut]
+        );
     }
 }

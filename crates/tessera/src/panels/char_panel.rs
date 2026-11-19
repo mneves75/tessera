@@ -116,7 +116,16 @@ fn insert_break(editor: &Entity<Editor>, eol: Eol, window: &mut Window, cx: &mut
         .exceptions
         .iter()
         .filter(|&&(at, _)| at < start || at >= end)
-        .map(|&(at, ending)| (if at >= end { at - (end - start) + 1 } else { at }, ending))
+        .map(|&(at, ending)| {
+            (
+                if at >= end {
+                    at - (end - start) + 1
+                } else {
+                    at
+                },
+                ending,
+            )
+        })
         .collect();
     if eol != mode {
         exceptions.push((start, eol));
@@ -173,14 +182,16 @@ impl Render for CharacterPanel {
             .key_context("CharacterPanel")
             .track_focus(&self.focus)
             // Enter inserts the selected row's character (ansiCharPanel.cpp:123-135).
-            .on_key_down(cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter"
-                    && let Some(byte) = panel.selected
-                {
-                    panel.insert(byte, Column::Character, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter"
+                        && let Some(byte) = panel.selected
+                    {
+                        panel.insert(byte, Column::Character, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .size_full()
             .p_2()
             .child(header)
@@ -194,27 +205,33 @@ impl Render for CharacterPanel {
                         h_flex()
                             .when(self.selected == Some(byte), |this| this.bg(selected))
                             .children(COLUMNS.map(|column| {
-                            div()
-                                .id(("char-cell", byte as usize * COLUMNS.len() + column as usize))
-                                .debug_selector(move || format!("char-{byte}-{}", column as usize))
-                                .w(width(column))
-                                .flex_none()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(
-                                    Label::new(row.cell(column).to_owned()).size(LabelSize::Small),
-                                )
-                                .on_click(cx.listener(
-                                    move |panel, event: &ClickEvent, window, cx| {
-                                        panel.selected = Some(byte);
-                                        window.focus(&panel.focus, cx);
-                                        if event.click_count() == 2 {
-                                            panel.insert(byte, column, window, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                        }))
+                                div()
+                                    .id((
+                                        "char-cell",
+                                        byte as usize * COLUMNS.len() + column as usize,
+                                    ))
+                                    .debug_selector(move || {
+                                        format!("char-{byte}-{}", column as usize)
+                                    })
+                                    .w(width(column))
+                                    .flex_none()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(
+                                        Label::new(row.cell(column).to_owned())
+                                            .size(LabelSize::Small),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |panel, event: &ClickEvent, window, cx| {
+                                            panel.selected = Some(byte);
+                                            window.focus(&panel.focus, cx);
+                                            if event.click_count() == 2 {
+                                                panel.insert(byte, column, window, cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
+                            }))
                     })),
             )
     }
@@ -317,7 +334,11 @@ mod tests {
         (folder, editor, panel, cx)
     }
 
-    fn select(editor: &Entity<Editor>, range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext) {
+    fn select(
+        editor: &Entity<Editor>,
+        range: std::ops::Range<usize>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
         editor.update_in(cx, |editor, window, cx| {
             editor.change_selections(Default::default(), window, cx, |s| {
                 s.select_ranges([
@@ -334,7 +355,9 @@ mod tests {
         let (_folder, editor, panel, mut cx) = shown_panel(cx, "xy\n").await;
         let cx = &mut cx;
         select(&editor, 0..1, cx);
-        panel.update_in(cx, |p, window, cx| p.insert(b'\r', Column::Character, window, cx));
+        panel.update_in(cx, |p, window, cx| {
+            p.insert(b'\r', Column::Character, window, cx)
+        });
         cx.run_until_parked();
         let buffer = editor.read_with(cx, |editor, cx| {
             editor.buffer().read(cx).as_singleton().expect("one buffer")
@@ -379,10 +402,15 @@ mod tests {
         cx.simulate_click(cell, gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "xy\n");
-        panel.update_in(cx, |panel, window, cx| window.focus(&panel.focus_handle(cx), cx));
+        panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle(cx), cx)
+        });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "\u{5}y\n");
+        assert_eq!(
+            editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "\u{5}y\n"
+        );
     }
 
     /// CHAR-PANEL-1, CHAR-INS-1: Edit > Character Panel shows the panel; a double click on a

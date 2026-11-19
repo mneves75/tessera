@@ -582,7 +582,11 @@ mod tests {
                 .filter_map(|path| project.read(cx).absolute_path(&path, cx))
                 .collect()
         });
-        assert_eq!(opened, [dropped_file.clone()], "the dropped file opens");
+        assert_eq!(
+            opened,
+            std::slice::from_ref(&dropped_file),
+            "the dropped file opens"
+        );
     }
 
     /// Opens a window, adds `root` to Folder as Workspace and draws it once `listed` is scanned.
@@ -645,7 +649,10 @@ mod tests {
         cx.simulate_mouse_up(position, gpui::MouseButton::Right, none);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("MENU_ITEM-Rename").is_some(), "the menu is open");
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Rename").is_some(),
+            "the menu is open"
+        );
         for dead in [
             "MENU_ITEM-Trash",
             "MENU_ITEM-Delete",

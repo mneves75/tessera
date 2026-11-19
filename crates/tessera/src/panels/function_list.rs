@@ -402,12 +402,14 @@ impl Render for FunctionListPanel {
         v_flex()
             .key_context("FunctionList")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && panel.focus.is_focused(window) {
-                    panel.confirm(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" && panel.focus.is_focused(window) {
+                        panel.confirm(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .size_full()
             .p_2()
             .gap_2()
@@ -467,14 +469,16 @@ impl Render for FunctionListPanel {
                                     .when(self.stale, |label| label.color(Color::Disabled)),
                             )
                             // A click selects; a double click jumps (panel:532-534).
-                            .on_click(cx.listener(move |panel, event: &gpui::ClickEvent, window, cx| {
-                                panel.marked = Some(path.clone());
-                                window.focus(&panel.focus, cx);
-                                if event.click_count() >= 2 {
-                                    panel.open(&item, window, cx);
-                                }
-                                cx.notify();
-                            }))
+                            .on_click(cx.listener(
+                                move |panel, event: &gpui::ClickEvent, window, cx| {
+                                    panel.marked = Some(path.clone());
+                                    window.focus(&panel.focus, cx);
+                                    if event.click_count() >= 2 {
+                                        panel.open(&item, window, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                     })),
             )
     }
@@ -669,17 +673,28 @@ mod tests {
             click_count: 2,
         });
         cx.run_until_parked();
-        assert_eq!(caret(&editor, cx), SOURCE.find("zeta").expect("in the source"));
+        assert_eq!(
+            caret(&editor, cx),
+            SOURCE.find("zeta").expect("in the source")
+        );
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let alpha = cx.debug_bounds("fl-row-3").expect("alpha's row").center();
         cx.simulate_click(alpha, none);
         cx.run_until_parked();
-        assert_eq!(caret(&editor, cx), SOURCE.find("zeta").expect("in the source"));
-        panel.update_in(cx, |panel, window, cx| window.focus(&panel.focus_handle(cx), cx));
+        assert_eq!(
+            caret(&editor, cx),
+            SOURCE.find("zeta").expect("in the source")
+        );
+        panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle(cx), cx)
+        });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert_eq!(caret(&editor, cx), SOURCE.find("alpha").expect("in the source"));
+        assert_eq!(
+            caret(&editor, cx),
+            SOURCE.find("alpha").expect("in the source")
+        );
     }
 
     /// FL-PANEL-1: View > Function List shows the active Python file's functions as Notepad++'s
@@ -785,8 +800,14 @@ mod tests {
     #[test]
     fn a_language_without_a_parser_shows_no_root() {
         let go = AtomicBool::new(false);
-        let parsed = parse_document(None, fl::lang_from_extension("txt"), "a.txt", "def a():\n", &go)
-            .expect("not cancelled");
+        let parsed = parse_document(
+            None,
+            fl::lang_from_extension("txt"),
+            "a.txt",
+            "def a():\n",
+            &go,
+        )
+        .expect("not cancelled");
         assert!(parsed.root.is_none());
         assert!(parsed.tree.is_empty());
         let parsed = parse_document(None, None, "a", "x\n", &go).expect("not cancelled");

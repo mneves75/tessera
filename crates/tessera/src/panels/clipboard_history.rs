@@ -5,8 +5,8 @@
 
 use editor::{Editor, actions as editor_actions};
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Global, Subscription,
-    WeakEntity, Window, prelude::*, px,
+    App, ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Global,
+    Subscription, WeakEntity, Window, prelude::*, px,
 };
 use npp_core::clipboard_history as ch;
 use ui::{IconName, Label, LabelSize, prelude::*, v_flex};
@@ -351,7 +351,9 @@ mod tests {
         let (_folder, _workspace, editor, mut cx) = open_text(cx, "alpha beta\n").await;
         let cx = &mut cx;
         toggle_panel(cx);
-        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("other app".into())));
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("other app".into()))
+        });
         editor.update(cx, |editor, _| editor.set_read_only(true));
         select(&editor, 0..5, cx);
         cx.dispatch_action(editor_actions::Cut);

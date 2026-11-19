@@ -313,10 +313,7 @@ pub fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding), SaveError> {
 
 /// [`read_bound`], refusing a file larger than `limit` bytes before reading it, or once more
 /// than `limit` bytes have come (a file that grows while it is read).
-pub fn read_bound_at_most(
-    path: &Path,
-    limit: u64,
-) -> Result<(Vec<u8>, FileBinding), SaveError> {
+pub fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBinding), SaveError> {
     read_bound_limited(path, limit, &mut Seams::default())
 }
 

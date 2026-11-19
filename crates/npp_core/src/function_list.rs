@@ -390,7 +390,10 @@ impl Search<'_> {
         if self.stopped.is_some() {
             return None;
         }
-        if self.cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        if self
+            .cancel
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+        {
             self.stopped = Some(Stopped::Cancelled);
             return None;
         }
@@ -404,7 +407,9 @@ impl Search<'_> {
             .ok()
             .flatten();
         let reached = hit.as_ref().map_or(to, |hit| hit.end);
-        let cost = u64::try_from(reached.saturating_sub(from)).unwrap_or(u64::MAX).max(1);
+        let cost = u64::try_from(reached.saturating_sub(from))
+            .unwrap_or(u64::MAX)
+            .max(1);
         if cost > self.bytes_left {
             self.bytes_left = 0;
             self.stopped = Some(Stopped::OverBudget);
