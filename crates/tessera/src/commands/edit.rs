@@ -265,7 +265,7 @@ fn perform(
         "IDM_EDIT_PASTE_AS_RTF" => {
             pasteboard_text("public.rtf").and_then(|text| replace_selection(&doc, text))
         }
-        "IDM_EDIT_SEARCHONINTERNET" => return search_on_internet(&doc, cx),
+        "IDM_EDIT_SEARCHONINTERNET" => return search_on_internet(&doc, workspace, cx),
         "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER" => {
             return reveal_selected_path(&doc, path.as_deref(), window, cx);
         }
@@ -845,14 +845,34 @@ pub(super) fn run_values(
     values
 }
 
-/// IDM_EDIT_SEARCHONINTERNET (NppCommands.cpp:845): the current word in Notepad++'s default
-/// engine (Google, Parameters.h:878), on the user's click. One selection only.
-fn search_on_internet(doc: &Doc, cx: &mut Context<Workspace>) {
+/// IDM_EDIT_SEARCHONINTERNET (NppCommands.cpp:845-885): config.xml's search engine
+/// (`npp_core::preferences::search_engine_url`) with the Run variables filled in, the current word
+/// URL-encoded, opened on the user's click. One selection only.
+fn search_on_internet(doc: &Doc, workspace: &Workspace, cx: &mut Context<Workspace>) {
     if doc.sels.len() != 1 {
         return;
     }
-    let word = urlencoding::encode(current_word(doc));
-    cx.open_url(&format!("https://www.google.com/search?q={word}"));
+    let (choice, custom) = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| {
+            let value = |attr| {
+                preferences
+                    .config
+                    .value("searchEngine", Some(attr))
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            (value("searchEngineChoice"), value("searchEngineCustom"))
+        })
+        .unwrap_or_default();
+    let url = npp_core::preferences::search_engine_url(&choice, &custom);
+    let values = run_values(workspace, cx);
+    let word = urlencoding::encode(current_word(doc)).into_owned();
+    let url = npp_core::run::expand_vars(&url, usize::MAX, |var| match var {
+        npp_core::run::Var::CurrentWord => word.clone(),
+        var => values.get(var),
+    });
+    cx.open_url(&url);
 }
 
 /// `NPPM_GETFILENAMEATCURSOR` (NppBigSwitch.cpp:1150): the current word; when it holds no slash,
@@ -3894,6 +3914,52 @@ pub(super) mod tests {
         assert_eq!(
             cx.opened_url().as_deref(),
             Some("https://www.google.com/search?q=hello%20world")
+        );
+    }
+
+    /// Change Search Engine... opens Preferences at Search Engine (NppCommands.cpp:888-893); a
+    /// pick there is written to config.xml and Search on Internet uses it, and a custom URL typed
+    /// into the box takes its variables.
+    #[gpui::test]
+    async fn change_search_engine_picks_the_engine_search_uses(cx: &mut gpui::TestAppContext) {
+        use crate::preferences_dialog::PreferencesDialog;
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        send("IDM_EDIT_CHANGESEARCHENGINE", &workspace, cx);
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<PreferencesDialog>(cx)
+            })
+            .expect("Preferences opens");
+        let page = npp_core::preferences::PAGES
+            .iter()
+            .find(|page| page.key == "SearchEngine")
+            .expect("the page");
+        let control = |id: u32| page.controls.iter().find(|c| c.id == id).expect("control");
+        dialog.update(cx, |dialog, cx| dialog.click(control(6279), 0, cx));
+        set_marked(&editor, "hello woˇrld", cx);
+        send("IDM_EDIT_SEARCHONINTERNET", &workspace, cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://stackoverflow.com/search?q=world")
+        );
+        dialog.update(cx, |dialog, cx| {
+            dialog.click(control(6276), 0, cx);
+            dialog.type_text(control(6277), "https://example.org/?q=$(CURRENT_WORD)", cx);
+        });
+        send("IDM_EDIT_SEARCHONINTERNET", &workspace, cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.org/?q=world")
+        );
+        let config = cx.update(|_, cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .clone()
+        });
+        assert_eq!(
+            config.value("searchEngine", Some("searchEngineChoice")),
+            Some("0")
         );
     }
 

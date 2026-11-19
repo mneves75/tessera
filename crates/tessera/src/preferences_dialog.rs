@@ -5,7 +5,8 @@
 //! each control when it changes (`preferenceDlg.cpp`). Every string is the localization file's
 //! (`changePrefereceDlgLang`), English when none is loaded (L10N-DLG-1).
 
-use gpui::{App, DismissEvent, EventEmitter, FocusHandle, Focusable, Render};
+use editor::{Editor, EditorEvent};
+use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Subscription};
 use npp_core::preferences::{self, Control, Kind, PAGES, Row};
 use ui::{Button, Checkbox, Label, LabelSize, ListItem, ToggleState, Tooltip, prelude::*};
 use workspace::{ModalView, Workspace};
@@ -16,15 +17,85 @@ use crate::preferences::Preferences;
 pub struct PreferencesDialog {
     focus: FocusHandle,
     page: usize,
+    /// Each text box control and its field, which writes the control's field as it changes.
+    fields: Vec<(&'static Control, Entity<Editor>)>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl PreferencesDialog {
     /// `IDM_SETTING_PREFERENCE`: `doDialog` shows the one dialog.
     pub fn show(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        workspace.toggle_modal(window, cx, |_, cx| PreferencesDialog {
-            focus: cx.focus_handle(),
-            page: 0,
+        Self::show_page(workspace, None, window, cx);
+    }
+
+    /// The dialog at the page whose nativeLang key is `key` (`showDialogByName`), as
+    /// Edit > On Selection > Change Search Engine... opens it (`NppCommands.cpp:888-893`).
+    pub fn show_page(
+        workspace: &mut Workspace,
+        key: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let page = key
+            .and_then(|key| PAGES.iter().position(|page| page.key == key))
+            .unwrap_or(0);
+        // `SearchEngineSubDlg`'s WM_INITDIALOG settles the choice (`preferenceDlg.cpp:7138-7149`).
+        let config = &cx.global::<Preferences>().config;
+        let settled = preferences::search_engine_on_open(
+            config
+                .value("searchEngine", Some("searchEngineChoice"))
+                .unwrap_or_default(),
+            config
+                .value("searchEngine", Some("searchEngineCustom"))
+                .unwrap_or_default(),
+        );
+        if let Some(choice) = settled {
+            cx.global_mut::<Preferences>().change(
+                "searchEngine",
+                Some("searchEngineChoice"),
+                choice,
+            );
+        }
+        workspace.toggle_modal(window, cx, |window, cx| {
+            let mut fields = Vec::new();
+            let mut subscriptions = Vec::new();
+            for control in PAGES.iter().flat_map(|page| page.controls) {
+                if !matches!(control.kind, Kind::Text { .. }) {
+                    continue;
+                }
+                let value = field(control, cx);
+                let editor = crate::dialog::field(&value, window, cx);
+                subscriptions.push(cx.subscribe(
+                    &editor,
+                    move |this: &mut Self, editor, event: &EditorEvent, cx| {
+                        if matches!(event, EditorEvent::BufferEdited) {
+                            let text = crate::dialog::text(&editor, cx);
+                            this.type_text(control, &text, cx);
+                        }
+                    },
+                ));
+                fields.push((control, editor));
+            }
+            PreferencesDialog {
+                focus: cx.focus_handle(),
+                page,
+                fields,
+                _subscriptions: subscriptions,
+            }
         });
+    }
+
+    /// Text typed into `control`'s box: the field changes and `config.xml` is written through
+    /// the door, as `EN_CHANGE` sets it.
+    pub fn type_text(&mut self, control: &Control, text: &str, cx: &mut Context<Self>) {
+        let raw = preferences::typed(control, text);
+        if field(control, cx) == raw {
+            return;
+        }
+        cx.global_mut::<Preferences>()
+            .change(control.entry, control.attr, &raw);
+        crate::preferences::save(cx);
+        cx.notify();
     }
 
     pub fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -121,17 +192,17 @@ impl Render for PreferencesDialog {
             let value = field(control, cx);
             let set = preferences::is_set(control, &value);
             let label = preferences::label(control, &items);
-            let element =
-                match control.kind {
-                    Kind::Check { .. } => Checkbox::new(("control", index), ToggleState::from(set))
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
-                        .into_any_element(),
-                    Kind::Radio { .. } => Button::new(("control", index), label)
-                        .toggle_state(set)
-                        .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
-                        .into_any_element(),
-                    Kind::Number { .. } => h_flex()
+            let element = match control.kind {
+                Kind::Check { .. } => Checkbox::new(("control", index), ToggleState::from(set))
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
+                    .into_any_element(),
+                Kind::Radio { .. } => Button::new(("control", index), label)
+                    .toggle_state(set)
+                    .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
+                    .into_any_element(),
+                Kind::Number { .. } => {
+                    h_flex()
                         .gap_1()
                         .child(Label::new(label).size(LabelSize::Small))
                         .child(Button::new(("less", index), "-").on_click(
@@ -141,8 +212,15 @@ impl Render for PreferencesDialog {
                         .child(Button::new(("more", index), "+").on_click(
                             cx.listener(move |this, _, _, cx| this.click(control, 1, cx)),
                         ))
-                        .into_any_element(),
-                };
+                        .into_any_element()
+                }
+                Kind::Text { .. } => {
+                    match self.fields.iter().find(|(c, _)| std::ptr::eq(*c, control)) {
+                        Some((_, editor)) => crate::dialog::boxed(editor, cx).into_any_element(),
+                        None => Label::new(value).into_any_element(),
+                    }
+                }
+            };
             controls = controls.child(element);
         }
         let disabled =

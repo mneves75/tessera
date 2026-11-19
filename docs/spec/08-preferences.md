@@ -28,8 +28,19 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   Margins' line-number Display (`:237`); New Document's format and encoding (`:262-271`;
   ANSI is not offered, the UTF-8 code page makes it UTF-8 with BOM); Indentation's size, tab or
   spaces and auto-indent (`:339-349`); Auto-Completion's enable, kind, "From" and Ignore numbers
-  (`:485-502`). A change writes `config.xml` and applies at once, as each sub-dialog applies its
-  control when it changes.
+  (`:485-502`); Search Engine's five choices and URL box (`:603-609`). A change writes
+  `config.xml` and applies at once, as each sub-dialog applies its control when it changes; the
+  URL box writes `searchEngineCustom` as it is typed, at most 259 characters (`EN_CHANGE` into a
+  `MAX_PATH` buffer, `preferenceDlg.cpp:7183-7189`). Deviation: the box is editable whatever the
+  choice; Notepad++ disables it unless the custom choice is picked.
+- **PREF-SE-1.** Edit > On Selection > Change Search Engine... (`NppCommands.cpp:888-893`) opens
+  the dialog at Search Engine (`showDialogByName`). Opening it settles the choice as
+  `WM_INITDIALOG` does (`preferenceDlg.cpp:7138-7149`): custom with no URL becomes Google, Bing
+  becomes DuckDuckGo. Search on Internet (`NppCommands.cpp:845-885`) builds its URL from the
+  choice: DuckDuckGo (and Bing), Google, Yahoo!, Stack Overflow, or the custom URL with its white
+  space removed, Google's when it does not start with `http://` or `https://`. Run's variables
+  are filled in (`Command::run`), the current word URL-encoded (a deviation: Notepad++ passes it
+  raw to `ShellExecute`). It opens the browser only on the user's command.
 - **PREF-CTRL-2.** Every other item of the page, in the order of the localization file's
   `<Dialog><Preference><page>` (L10N-DLG-1), shows with Notepad++'s own label: a group box or
   static text (the `IDC_*` names with `STATIC` or `GB` in `preference_rc.h`) as a heading, any
