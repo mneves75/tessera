@@ -1475,7 +1475,17 @@ pub(crate) fn forward_menu_actions(
     has_results: bool,
     menu_actions: &[Box<dyn Action>],
 ) -> gpui::Div {
-    root = forward_typed::<NppCommand>(root, owner);
+    // The funnel performs a Zed-performed command on the focused element (CMD-FUNNEL-1): when an
+    // element here handles it (Select All, Cut, Copy, Paste, Undo in a field), it acts here, as
+    // its key did before the menu keys took it, and is never recorded; the rest go to the owner.
+    root = root.on_action(move |action: &NppCommand, window, cx| {
+        match crate::menus::zed_action(action.id.name) {
+            Some((zed, _)) if window.is_action_available(&*zed, cx) => {
+                window.dispatch_action(zed, cx)
+            }
+            _ => forward(owner, action.boxed_clone(), cx),
+        }
+    });
     if has_results {
         root = forward_typed::<crate::menus::NppOnResults>(root, owner);
     }
@@ -1666,6 +1676,43 @@ pub(crate) mod tests {
         cx.simulate_keystrokes(find.into(), "shift-enter");
         cx.run_until_parked();
         assert_eq!(selection(&editor, cx), 6..9);
+    }
+
+    /// Notepad++'s editing keys are menu keys sent through the funnel (CMD-FUNNEL-1), which
+    /// performs a Zed action on the focused element: in Find what they edit the field, and the
+    /// document behind the window keeps its text and selection.
+    #[gpui::test]
+    async fn editing_keys_edit_find_what_not_the_document(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"doc text\n", cx).await;
+        select(window, &editor, 0..0, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        // Find selects the caret's word (`setSearchText`); the keys below leave it.
+        let selected = selection(&editor, cx);
+        type_query("abc", cx);
+        let find = find_window(cx);
+        let query = |cx: &mut TestAppContext| {
+            find.read_with(cx, |find, cx| find.find_what.read(cx).text(cx))
+                .expect("window")
+        };
+        let document = |cx: &mut TestAppContext| editor.read_with(cx, |e, cx| e.text(cx));
+        cx.simulate_keystrokes(find.into(), "cmd-a cmd-x");
+        cx.run_until_parked();
+        assert_eq!(query(cx), "");
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("abc")
+        );
+        cx.simulate_keystrokes(find.into(), "cmd-v cmd-v");
+        cx.run_until_parked();
+        assert_eq!(query(cx), "abcabc");
+        assert_eq!(document(cx), "doc text\n");
+        assert_eq!(
+            selection(&editor, cx),
+            selected,
+            "the document's selection stays"
+        );
     }
 
     /// Count names its scope (SRCH-STAT-1, `:2605-2645`): the whole file with Wrap around, from

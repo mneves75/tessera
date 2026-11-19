@@ -1165,6 +1165,30 @@ mod tests {
         assert!(cx.update(|_, cx| recorded(cx)).is_empty());
     }
 
+    /// Text and keys in the Find window record nothing, Select All's key included; the
+    /// document's do (MACRO-REC-1): Notepad++ records its commands from the editor only.
+    #[gpui::test]
+    async fn find_window_typing_and_keys_not_recorded(cx: &mut TestAppContext) {
+        let (window, _workspace, editor) = window("one", cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        perform("IDM_MACRO_STARTRECORDINGMACRO", cx);
+        perform("IDM_SEARCH_FIND", cx);
+        let find: gpui::AnyWindowHandle = crate::find_window::tests::find_window(cx).into();
+        TestAppContext::simulate_input(cx, find, "on");
+        TestAppContext::simulate_keystrokes(cx, find, "left backspace");
+        TestAppContext::simulate_keystrokes(cx, find, &key("IDM_EDIT_SELECTALL"));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| recorded(cx)), []);
+        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "one");
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| recorded(cx)), [typed("x")]);
+    }
+
     /// Text being composed (marked) is not recorded; the committed text is, as Scintilla drops
     /// tentative input (`S/Editor.cxx:2179-2182`).
     #[gpui::test]

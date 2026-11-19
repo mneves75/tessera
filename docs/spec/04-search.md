@@ -729,7 +729,11 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 - Menus from the Find window: GPUI sends a menu item's action to the active window
   (`gpui/src/platform/app_menu.rs:351-357`, `gpui/src/app.rs:2942`), so while the Find window is
   key its root forwards the menu bar's actions to the workspace window that owns it; `NppMissing`
-  is never forwarded, so missing commands stay disabled. A listener receives the action only as
+  is never forwarded, so missing commands stay disabled. A Zed-performed `NppCommand` (CMD-FUNNEL-1)
+  that one of the window's elements handles (Select All, Cut, Copy, Paste, Undo in a field) runs
+  there instead, as the funnel sends it to the focused element, and is not recorded in a macro.
+  Tests: `editing_keys_edit_find_what_not_the_document`,
+  `find_window_typing_and_keys_not_recorded`. A listener receives the action only as
   `&dyn Any`, so a type the menu bar sends with several values (`NppCommand`, `SelectNext`,
   `pane::ActivateItem`, `MoveItemToPaneInDirection`) is forwarded by its
   concrete type, value and all; the others by one stored value. Probe:
