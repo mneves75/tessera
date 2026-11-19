@@ -11,6 +11,7 @@ mod file;
 mod hash;
 mod help;
 mod macros;
+mod path_completion;
 // Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
 #[allow(dead_code)]
 mod run;
@@ -104,6 +105,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (hash::COMMANDS, hash::run),
     (help::COMMANDS, help::run),
     (macros::COMMANDS, macros::run),
+    (path_completion::COMMANDS, path_completion::run),
     (search::COMMANDS, search::run),
     (symbols::COMMANDS, symbols::run),
     (tools::COMMANDS, tools::run),

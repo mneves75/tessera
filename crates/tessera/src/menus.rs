@@ -841,10 +841,6 @@ mod tests {
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
             ),
             (
-                "IDM_EDIT_AUTOCOMPLETE_PATH",
-                "M5 ticket 13: not attempted: needs a path completion provider",
-            ),
-            (
                 "IDM_FILE_PRINT",
                 "M5 ticket 13: not attempted: printing styled text through NSPrintOperation",
             ),

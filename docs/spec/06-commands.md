@@ -319,6 +319,29 @@ selection, so a column selection is several ranges where Notepad++ counts one; l
 separated by line breaks, not Notepad++'s CR. Tests `summary_counts_the_documents_real_bytes`,
 `npp_core::summary::tests`.
 
+## Path Completion (EDIT-PATHC-1)
+
+Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
+`AutoCompletion::showPathCompletion`, `ScintillaComponent/AutoCompletion.cpp:534-676`):
+
+- It reads the 260 bytes (`MAX_PATH`) before the caret (612-616) and finds the path being typed
+  (`getRawPath`, 556-574). Notepad++ looks for a drive letter and colon at the input's start or
+  after whitespace, `'`, `"` or `(` (551-554); Tessera looks for the last `/` in that position,
+  so `a/b` and `http://` start no path.
+- A path naming a file, with or without a trailing separator, shows nothing (583-586). A folder
+  lists itself (587-592); otherwise the folder up to the last separator is listed (595-603).
+- Each entry is the folder with one trailing `/`, the name, and a `/` after a folder; `.` and `..`
+  are skipped and at most 2000 entries are read (634-668). A folder that cannot be read shows
+  nothing (666-667). Choosing an entry replaces the typed path (674).
+- It reads one directory listing and the kind of the typed path; nothing reaches the network.
+- Departures: Zed's completion menu filters fuzzily on the name typed after the listed folder,
+  where Scintilla's box selects the first entry with the typed prefix, ignoring case (671-673);
+  entries are sorted without case, since APFS lists them in no order. A listing over 2000 entries
+  takes the first 2000 the system returns. The menu replaces the editor's completion provider with
+  one that shows the listing once and then defers to Zed's project provider.
+- Tests `path_completion_lists_the_folder_and_replaces_the_path`,
+  `npp_core::path_completion::tests`.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.

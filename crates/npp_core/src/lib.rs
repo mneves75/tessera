@@ -10,6 +10,7 @@ pub mod hash;
 pub mod keys;
 pub mod macros;
 pub mod menu;
+pub mod path_completion;
 pub mod run;
 #[rustfmt::skip]
 mod menu_table;
