@@ -184,6 +184,8 @@ undeclared namespace prefixes) apply to `langs.xml` too.
 
 - LANG-WRITE-VALID. What Tessera writes validates against Notepad++'s own schema, `Test/xmlValidator/langs.xsd` (the check `validator_xml.py` runs in Notepad++'s CI): `langs.model.xml`, read and written by Tessera, pass `tessera_s_written_stylers_and_langs_validate` (XML-VALID-1, `crates/npp_core/tests/xml_validity.rs`). No XSD crate is in Cargo.lock, so the test reads the subset of XSD the schema uses from the file itself and refuses any other construct; Notepad++'s own files validating is its control. Run with `TESSERA_NPP_ORACLE=<npp clone>`.
 
+- MODEL-RT-1. `langs.model.xml`, read and written by Tessera from the Notepad++ clone, is semantically identical to the input (same elements, attributes, text and comments, layout aside) with no rewrite, and a fixed point of the writer: `shipped_model_files_round_trip` (`crates/npp_core/tests/model_round_trips.rs`, run with `TESSERA_NPP_ORACLE=<npp clone>`). Bytes differ because Notepad++'s own save reformats.
+
 ## macOS adaptation
 
 - The file is found in the app bundle, not in `%APPDATA%`. `<settings>/langs.xml` is read from M4.
