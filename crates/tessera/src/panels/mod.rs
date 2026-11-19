@@ -5,10 +5,12 @@ use std::path::PathBuf;
 use gpui::{Context, Window};
 use workspace::{Workspace, dock::Panel};
 
+pub mod document_list;
 pub mod function_list;
 
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     function_list::register(workspace, window, cx);
+    document_list::register(workspace, window, cx);
 }
 
 /// A panel command shows its panel when it is hidden and hides it when it is shown, as

@@ -38,3 +38,27 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
   buffer's `LangType`, which the menu changes. Tessera has no per-buffer `LangType` before M4 merges.
 - The panel's toolbar has no preferences menu (`panel:348-372`: sort by default and
   `funcListKeepState` belong to M7's `config.xml`).
+
+## Document List
+
+`vfs:` is `src/WinControls/VerticalFileSwitcher/VerticalFileSwitcher.cpp`, `vfslv:` is
+`VerticalFileSwitcherListView.cpp` beside it.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| DL-ROW-1 | A row's name is the file name without its extension (`PathFindFileName`, `PathRemoveExtension`), its extension keeps the dot (`PathFindExtension`: the last `.` with no space after it; a leading dot starts the extension), its path is the folder with its trailing separator (`_wsplitpath_s` drive and dir); an untitled document has a name only | vfslv:139-170 | `a_row_splits_name_extension_and_folder_as_the_shell_does` |
+| DL-ROW-2 | The rows are the active view's tabs in order, then the other view's | `src/Notepad_plus.cpp:6018-6042` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-SORT-1 | A header click on another column sorts it up; on the same column it cycles up, down, and the list's own order; up compares the column's text (`lstrcmp`), down reverses it | vfs:41-56, :434-448, :633-669 | `a_header_click_cycles_up_down_and_the_lists_own_order` |
+| DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it; a right click switches to it and shows the tab context menu, whose Close closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+
+### Deviations
+
+- **Columns.** Name, Ext. and Path always show; Notepad++ hides Path by default
+  (`src/Parameters.h:866-868`, `fileSwitcherWithoutPathColumn`), a `config.xml` setting for M7.
+- **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
+  The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
+- **Context menu** has Close only, not the rest of the tab menu; the multi-selection menu
+  (`IDM_DOCLIST_FILESCLOSE` and the others) is absent because rows select one at a time.
+- Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), view groups,
+  double-click on the empty area opening a new document (vfs:351-360), Enter on a row, the
+  path tooltip, and column widths.
