@@ -69,10 +69,12 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
 1. **Vendored `language`.** `vendor/zed/language*`, `tools/vendor_zed.py`, `Cargo.toml`, `init.sh`,
    `fs.rs`. Tests: `typing_during_reload_survives_and_stays_dirty` (flips M1's
    `reload_in_flight_replaces_typed_edit`), `reload_of_dirty_buffer_still_discards` (control),
-   `dirty_then_typed_during_reload_stays_dirty`, `abandoned_reload_keeps_the_old_binding`. Proof:
+   `dirty_then_typed_during_reload_stays_dirty`; `abandoned_reload_keeps_the_old_binding` runs after
+   M1 merges (see the review below). Proof:
    `T -p tessera reload`; `python3 -I tools/vendor_zed.py --check`; `git diff Cargo.lock` changes only
    `language`'s source.
-2. **Seam probes** (`seams.rs`; a failing probe selects its fallback):
+2. **Seam probes**, after M1 merges, together with ticket 1's `abandoned_reload_keeps_the_old_binding`
+   (review of ticket 1) (`seams.rs`; a failing probe selects its fallback):
    `unarmed_load_leaves_buffer_untouched`, `zed_reload_cannot_consume_an_arm`,
    `acknowledged_time_silences_zeds_conflict`, `zed_close_question_shows_notepad_wording`,
    `remove_item_discards_without_reload`, `clone_shares_text_and_undo`, `emptied_pane_is_removed`,
@@ -91,7 +93,7 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
    `tessera_settings_keep_the_quit_prompt`): `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,
    `quit_with_missing_payload_asks`, `quit_question_names_new_1`, `cancel_closes_nothing`,
    `no_zed_prompt_on_save_save_all_close_or_quit`, `save_as_from_inactive_view_saves_its_buffer`,
-   `view_02_close_order`.
+   `view_02_close_order`, `dont_save_then_typing_during_its_reload_keeps_the_tab` (review of ticket 1).
 7. **Save As bound at approval**, beside 4–6 (`fs.rs`, `documents.rs`):
    `file_swapped_after_approval_is_refused`, `file_deleted_after_approval_is_refused`,
    `approval_replaces_a_stale_binding`.
@@ -142,3 +144,78 @@ wait for M1; 9 also waits for command-wave. Each named test fails before its cha
   K1 no longer refuses overwriting that external version on its own.
 - A rejected reload still fires `Reloaded` and resolves `reload()` as `Canceled` (logged at
   `project.rs:4130`, no dialog, no new reload): Tessera must tell notification from adoption.
+
+## Deferred from M1 (owner, 2026-11-17): claim-table races on loads and reloads
+
+These are from Codex's review of `feat/m1-fix4` at 96ea6be: P1, plausible, source-traced. They are recorded in ADR 0018 as
+limits 3 and 4. Each is owed here as a red-first test that forces the interleaving with a gate, then its fix:
+
+- **`two_loads_keep_their_own_reads`:** window A reads inode I at `p`; another program renames I to `q` and puts J at `p`;
+  window B then reads J. Today `Documents::decode` refreshes every loading claim with that path, and a pending read keyed by
+  path replaces A's. A third document's Save As onto `q` must be refused, and A must register I's bytes.
+- **`a_reload_claims_the_file_it_read`:** A's reload reads J; another program moves J to `q` and puts K at A's path. Until
+  adoption, a Save As onto `q` must be refused. Today reloads skip the door lock (`fs.rs`), and the remembered id moves only
+  at adoption.
+
+## Ticket 2 results (2026-11-17, after merging `feat/m1-encodings` at 277a0e6)
+
+Run, not read. `feat/m4-formats` and `feat/command-wave` are not merged on this branch.
+
+- **Closed:** `abandoned_reload_keeps_the_old_binding` (991e494), `a_reload_claims_the_file_it_read`
+  (a0b0788) and `two_loads_keep_their_own_reads` (c155681). Each failed before its fix. ADR 0018
+  limits 3 and 4 record how they closed.
+  - With one file open in two windows, the second window kept its old format, because a reload's
+    read went to one document only. `one_file_in_two_windows_reloads_into_both` (cc7b708) shows
+    the fix.
+- **Probes that pass, so these (R) decisions stand:**
+  - Silent reload: `unarmed_load_leaves_buffer_untouched`.
+  - Close questions: `remove_item_discards_without_reload`, and
+    `zed_close_question_shows_notepad_wording`.
+    - The tab button's close reaches a test-local `set_prompt_builder`, with the closing tab
+      active.
+    - The builder must read the tab after Zed's pane update; reading it while building panics.
+    - The vendored-`workspace` fallback is therefore not needed.
+  - Views: `clone_shares_text_and_undo`, `emptied_pane_is_removed`.
+  - Restore: `payload_edit_is_dirty_and_undo_keeps_it`.
+  - All are in `seams.rs`, module `m2`.
+- **Zed's conflict state holds only in part.**
+  - `acknowledged_time_silences_zeds_conflict`: `did_reload` clears a conflict that comes from a
+    newer file time.
+  - `abandoned_reload_conflict_outlives_an_acknowledged_time`: it does not clear the
+    `has_conflict` flag an abandoned reload sets (`buffer.rs:1766`). Only `did_save` clears that
+    flag, and it emits `Saved`.
+  - Ticket 5 must choose how a "No" acknowledges that case. The options are `did_save` with the
+    saved version, which needs Tessera's `saved` handler to tell it apart from a real save, or a
+    hunk in the vendored `language`, which needs a ledger row first.
+- **Not written:**
+  - `zed_reload_cannot_consume_an_arm` needs ticket 5's arm.
+  - `rename_rebinds_single_file_worktree` needs ticket 10's rename.
+- **Observed, not explained:** under `TestAppContext`, neither `FakeFs::insert_file` nor a real
+  rename over the file changed an open buffer's `disk_state` within 4 s, although M1's tests rely
+  on watcher-driven reloads of real files. The conflict probe sets the new time through
+  `Buffer::file_updated`, as `BufferStore` does.
+
+## Codex review of 5d021cc..0d335d2 and ticket 4 results (2026-11-17)
+
+- **Codex findings, fixed after the m4-formats merge (6138c65) and 62f774b:** finding 4
+  (29c6f76, the reload test now releases the writer while the decode is held), finding 1
+  (8bb782d, a K1 binding per document; ADR 0018 limit 5 closed), finding 3 (12b640a, stamped
+  bindings: an adoption never replaces a newer save's), finding 2 (23369d5, a read's copies end
+  with the reload it served; residual in ADR 0018 limit 4).
+- **Behavior change:** with one file in two windows, a dirty twin's save after the other window
+  saved is refused by K1: its edits were made on the text before that save.
+- **Ticket 4:** `npp_core::snapshot` and `crates/tessera/src/lifecycle.rs` (session.md,
+  "Snapshots"). Tessera now takes the workspace's `libc` for `localtime_r`: already in the lock
+  through `safe_save`, but a new dependency of the `tessera` crate.
+- **Carried to ticket 6:** a dirty tab closed with Don't Save, or saved and closed between two
+  moments, keeps its payload and map entry, and `session.xml` is not rewritten. Upstream deletes
+  the payload at close (`FileManager::deleteBufferBackup`, `Buffer.cpp:1436`). Fix it at the
+  close, not by sweeping buffers no window shows: a moment during quit would delete payloads
+  snapshot mode needs. `Lifecycle::busy` stays set if a snapshot task is dropped: make it a drop
+  guard before quit awaits or cancels one.
+- **Carried to tickets 5 and 8:** a document with a path and no binding is refused
+  (`Documents::save_binding`). One made for a missing file needs the `Absent` binding
+  `FileBinding::destination` gives.
+- **Not reproduced:** `pi_rpc`'s `drop_without_shutdown_stops_the_child` failed once at load
+  average 17. Likely cause, from the code: `stop` sends SIGTERM a third of `DROP_GRACE` (about
+  166 ms) after closing stdin, before the script's `echo eof` ran.

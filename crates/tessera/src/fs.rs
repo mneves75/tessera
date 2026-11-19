@@ -45,21 +45,30 @@ fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
     })
 }
 
-/// Writes `bytes` to `path` through the bound writer against `known`, the binding of the document
-/// writing it, and returns what the write was bound to and the file written. `None` is a path the
-/// writer never read (Save As, a new file, a raw write), bound to what is there now.
+/// A raw write (`Fs::save`, `Fs::write`): `bytes` to `path` through the bound writer against
+/// `known`, what Tessera last read or raw-wrote at the path, and the binding of the file written.
 fn write_bound(
     path: &Path,
     bytes: &[u8],
     known: Option<FileBinding>,
-) -> Result<(FileBinding, FileBinding), SaveError> {
-    let binding = binding_for(path, known)?;
-    let written = safe_save::write_atomically(path, bytes, &binding)?;
-    Ok((binding, written))
+) -> Result<FileBinding, SaveError> {
+    let binding = binding_for(path, known, true)?;
+    safe_save::write_atomically(path, bytes, &binding)
 }
 
-fn binding_for(path: &Path, known: Option<FileBinding>) -> Result<FileBinding, SaveError> {
+/// What a write to `path` is bound to: `known`, the binding it is checked against (a document's
+/// base, [`Documents::save_binding`], or what a raw write's path named at Tessera's last read or
+/// raw write of it), or, with none, what is there now. `recreate` lets a file deleted since then
+/// be written again in the same folder: only a Save of the document's own file and a raw write;
+/// a Save As whose destination was deleted after its panel is refused (Codex review of e49ba0b,
+/// P2).
+fn binding_for(
+    path: &Path,
+    known: Option<FileBinding>,
+    recreate: bool,
+) -> Result<FileBinding, SaveError> {
     let Some(known) = known else {
+        // A path Tessera never read (a new file, a raw write): bound to what is there now.
         return FileBinding::destination(path);
     };
     // Zed keeps a file deleted while open in its tab. Saving it recreates it owner-only, as
@@ -71,7 +80,7 @@ fn binding_for(path: &Path, known: Option<FileBinding>) -> Result<FileBinding, S
             Ok(FileBinding::Absent {
                 folder: Some(now), ..
             }),
-        ) if *folder == now => Ok(known.after_deletion()),
+        ) if recreate && *folder == now => Ok(known.after_deletion()),
         _ => Ok(known),
     }
 }
@@ -147,7 +156,11 @@ impl Door {
     fn write(&self, path: &Path, bytes: &[u8], ticket: Option<&Ticket>) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
+        #[cfg(test)]
+        self.documents.1.queue(true);
         let _one_at_a_time = self.lock();
+        #[cfg(test)]
+        self.documents.1.queue(false);
         // Checked against every claim (`State::claims`): a save, decided while the file was its
         // own or free, lands only while no one else claims the file.
         if let Some(ticket) = ticket
@@ -181,33 +194,60 @@ impl Door {
             return Err(Refused::Document(refusal));
         }
         // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
-        // safe_save then writes the file itself in the folder as it finds it.
-        if let Some(folder) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(folder)
-        {
-            return Err(Refused::Writer(SaveError::WriteFailed {
-                path: path.to_path_buf(),
-                reason: format!("its folder could not be created: {error}"),
-            }));
-        }
+        // safe_save then writes the file itself in the folder as it finds it. A Save As whose
+        // folders were not made when its panel returned makes each one new, and writes only there.
+        let made = match ticket.and_then(Ticket::unmade) {
+            Some(unmade) => Some(unmade.make(path).map_err(Refused::Writer)?),
+            None => {
+                if let Some(folder) = path.parent()
+                    && let Err(error) = std::fs::create_dir_all(folder)
+                {
+                    return Err(Refused::Writer(SaveError::WriteFailed {
+                        path: path.to_path_buf(),
+                        reason: format!("its folder could not be created: {error}"),
+                    }));
+                }
+                None
+            }
+        };
         // Tests read the disk under this lock, so a file never holds bytes the journal lacks.
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
-        // A document's save is bound to what that document last read or wrote (K1); a raw write
-        // to what Tessera last read or raw-wrote at the path.
-        let known = match ticket {
-            Some(ticket) => self.documents.save_binding(ticket),
-            None => self.raw_bindings().get(path).cloned(),
-        };
-        let (binding, written) = write_bound(path, bytes, known).map_err(Refused::Writer)?;
-        if ticket.is_none() {
-            self.raw_bindings()
-                .insert(path.to_path_buf(), written.clone());
+        // A document's save is checked against the file its frozen bytes are based on (ADR 0018,
+        // the one rule): the document's own binding, never a path map (Codex on 97c9b96, P1). A
+        // raw write is checked against what Tessera last read or raw-wrote at the path.
+        let written = match ticket {
+            Some(ticket) => {
+                // `made` binds a Save As into folders the door just made ([`Unmade::make`]).
+                let known = match made {
+                    Some(made) => made,
+                    None => self
+                        .documents
+                        .save_binding(ticket)
+                        .map_err(Refused::Writer)?,
+                };
+                let binding =
+                    binding_for(path, Some(known), !ticket.save_as()).map_err(Refused::Writer)?;
+                // The write is decided; the one-rule checker plays another program here.
+                #[cfg(test)]
+                gate::between();
+                safe_save::write_atomically(path, bytes, &binding)
+            }
+            None => {
+                let known = self.raw_bindings().get(path).cloned();
+                let written = write_bound(path, bytes, known);
+                if let Ok(written) = &written {
+                    self.raw_bindings()
+                        .insert(path.to_path_buf(), written.clone());
+                }
+                written
+            }
         }
+        .map_err(Refused::Writer)?;
         #[cfg(test)]
         gate::pass(path, gate::Call::Landing);
         if let Some(ticket) = ticket {
-            self.documents.landed(ticket, &binding, &written);
+            self.documents.landed(ticket, written);
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
@@ -253,7 +293,7 @@ impl Door {
         let written =
             safe_save::write_atomically(path, &copy.bytes, &binding).map_err(Refused::Writer)?;
         if own {
-            self.documents.copied(copy, &binding, &written);
+            self.documents.copied(copy, &written);
         }
         #[cfg(test)]
         journal.push(crate::documents::Landed {
@@ -506,6 +546,15 @@ impl TesseraFs {
         self.door.documents.clone()
     }
 
+    /// A frozen ticket's write through the door, as the writer Zed calls runs it: the one-rule
+    /// checker drives the door without a worktree.
+    #[cfg(test)]
+    pub(crate) fn write_ticket(&self, ticket: &Ticket) -> std::result::Result<(), String> {
+        self.door
+            .write(ticket.path(), &ticket.bytes, Some(ticket))
+            .map_err(|refused| refused.to_string())
+    }
+
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
     /// the door of Save a Copy As and Move to Recycle Bin ([`save_copy`], [`trash`]).
     pub fn install(&self, cx: &mut App) {
@@ -527,16 +576,12 @@ impl TesseraFs {
         smol::unblock(move || {
             #[cfg(test)]
             gate::pass(&target, gate::Call::Read);
-            // An open's read is recorded as the path's pending owner before any later write is
-            // decided (`Door::write`); a reload's path is already owned.
-            let _ownership = matches!(door, ReadDoor::Open).then(|| door_lock.lock());
-            let (bytes, read) = match read_bound(&target) {
-                Ok((bytes, read)) => {
-                    door_lock
-                        .raw_bindings()
-                        .insert(target.clone(), read.clone());
-                    (bytes, read)
-                }
+            // A read is recorded before any later write is decided (`Door::write`): an open's as
+            // its load's remembered file, a reload's as a claim of its document until the buffer
+            // adopts it or the reload ends (ADR 0018, Claims).
+            let _ownership = door_lock.lock();
+            let (bytes, binding) = match read_bound(&target) {
+                Ok(read) => read,
                 Err(error) => {
                     if let ReadDoor::Load = door {
                         documents.read_failed(&target);
@@ -546,9 +591,25 @@ impl TesseraFs {
             };
             #[cfg(test)]
             gate::pass(&target, gate::Call::Decode);
+            // The read's binding waits with it for the buffer that adopts the text: an open's
+            // becomes its new document's, and a reload Zed abandons (ADR 0016) leaves the buffer
+            // on the file it read before. A path no document claims (an image) is bound now.
             let decoded = match door {
-                ReadDoor::Open => documents.open(&target, &bytes, read),
-                ReadDoor::Load => documents.reload(&target, bytes, read),
+                // An open's read also binds the path for raw writes (`Door::raw`), which no
+                // document consults; a reload's only when no document claims the path.
+                ReadDoor::Open => {
+                    door_lock
+                        .raw_bindings()
+                        .insert(target.clone(), binding.clone());
+                    documents.open(&target, &bytes, binding)?
+                }
+                ReadDoor::Load => {
+                    let (decoded, unclaimed) = documents.reload(&target, bytes, binding);
+                    if let Some(binding) = unclaimed {
+                        door_lock.raw_bindings().insert(target.clone(), binding);
+                    }
+                    decoded
+                }
             };
             #[cfg(test)]
             documents.1.read();
@@ -1090,6 +1151,37 @@ pub(crate) mod gate {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .any(|failing| failing == path)
+    }
+
+    std::thread_local! {
+        /// What runs on this thread between a document write's decision and its landing.
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            std::cell::RefCell::new(None);
+    }
+
+    /// Runs `between` on this thread after the next document writes are decided and before they
+    /// land, until the result is dropped.
+    pub fn between_writes(between: impl FnMut() + 'static) -> Between {
+        BETWEEN.with(|slot| *slot.borrow_mut() = Some(Box::new(between)));
+        Between
+    }
+
+    pub struct Between;
+
+    impl Drop for Between {
+        fn drop(&mut self) {
+            BETWEEN.with(|slot| slot.borrow_mut().take());
+        }
+    }
+
+    pub(crate) fn between() {
+        let taken = BETWEEN.with(|slot| slot.borrow_mut().take());
+        if let Some(mut between) = taken {
+            between();
+            BETWEEN.with(|slot| {
+                slot.borrow_mut().get_or_insert(between);
+            });
+        }
     }
 
     pub(crate) fn pass(path: &Path, call: Call) {

@@ -1,0 +1,67 @@
+# ADR 0015 — Close, quit and external change on Zed (M2)
+
+Status: accepted, 2026-11-16 (M2 ticket 0, [plan](../specs/m2-lifecycle/plan.md)). The mechanisms
+marked (R) were read in Zed v1.28.1 (`e8bc16a`), not run; ticket 2's probes test them before any
+ticket builds on them, and a failing probe selects the fallback below.
+
+## Context
+
+Notepad++'s close, quit, snapshot and external-change rules ([03-editing.md](../spec/03-editing.md)
+VIEW-CLOSE-1, VIEW-QUIT-1, VIEW-EXT-1, VIEW-SNAP-1) must hold on Zed's workspace, which has its own
+questions, wording and reloads:
+
+- Zed's close question lists dirty files, names a buffer without a path "untitled"
+  (`workspace/src/pane.rs:1937–1951`), and its *Don't Save* reloads the buffer (`SaveIntent::Skip`,
+  `pane.rs:2268–2276`).
+- Tessera does not own every close: the tab's close button, middle click and tab menu call
+  `Pane::close_item_by_id` directly (`pane.rs:2982`, `:3066`, `:3176`).
+- Zed reloads without asking on `BufferEvent::ReloadNeeded` (`language/src/buffer.rs:1809`,
+  `:3130`, handled at `project/src/project.rs:4130`).
+- A read-only buffer is never dirty to Zed (`buffer.rs:2534–2537`), and `save_item` skips it
+  (`pane.rs:2283–2288`).
+
+## Decision
+
+1. **Tessera's close sequence.** The File menu's closes, Quit and window close ask Notepad++'s
+   `Save file "<name>" ?` (`Notepad_plus.cpp:2585`, the string at `:2613`). Yes goes through
+   `Pane::save_item` (`pane.rs:2256`). No goes through `Pane::remove_item` (`pane.rs:2106`), with no
+   reload. Cancel stops. Dirty means `Buffer::has_unsaved_edits()` (`buffer.rs:2518`). State rules
+   (payload deletion, recent files) hang on `pane::Event::RemovedItem` (`pane.rs:336`).
+2. **Quit.** Snapshot every dirty document changed since its payload (SES-EX-3), collect the
+   session, close with the sequence above, and write `session.xml` (`NppBigSwitch.cpp:2927–3041`).
+   Only then call `workspace::prepare_windows_to_quit` (`workspace/src/workspace.rs:12075`) on a
+   workspace with nothing dirty. Snapshot mode asks nothing only after each payload has been read
+   back. A missing payload asks Notepad++'s question (`NppIO.cpp:1241`).
+3. **Zed's own questions are reworded (R).** `App::set_prompt_builder` (`gpui/src/app.rs:3102`)
+   replaces GPUI's platform prompt for every question. Tessera renders each one in the workspace
+   window and gives Zed's close question Notepad++'s wording and `new N` names.
+4. **External change.** Tessera runs its own `stat` on window activation
+   (`Context::observe_window_activation`, `gpui/src/app/context.rs:410`) and on
+   `pane::Event::ActivateItem` (`pane.rs:329`). The rules are pure functions in `npp_core`, after
+   `Buffer.cpp:430–602`. Questions pass one prompt gate. The silent reload Zed starts on
+   `ReloadNeeded` is refused at Tessera's load door unless Tessera armed it (R). A *No* acknowledges
+   the new time through `Buffer::did_reload` (`buffer.rs:1777`) with the saved version kept (R).
+   Reloads keep typed text (ADR 0016).
+5. **Two views are two panes (R).** Move is `workspace::move_item` (`workspace.rs:12521`). Clone is
+   `clone_on_split` (`editor/src/items.rs:880`). `Pane::set_can_split` (`pane.rs:842`) keeps out a
+   third pane, and `tabs.activate_on_close` gives the MRU order (`pane.rs:2164`, `:2175`).
+
+## Consequences
+
+- Every prompt, Zed's included, is drawn by Tessera, not by `NSAlert`
+  (`gpui_macos/src/window.rs:1804`). The prompt builder has to cover every button layout Zed
+  passes.
+- Zed's `session.restore_unsaved_buffers` stays off. Tessera's own session and snapshots are the
+  only restore.
+- The tab close button stays and is reworded (plan open question 7).
+
+## Rejected
+
+- **A vendored `workspace` crate (55,096 lines) with a hook in `Pane::save_item`.** It would own
+  every close path without rewording. It is the fallback, taken only if ticket 2's probes
+  (`zed_close_question_shows_notepad_wording`, `remove_item_discards_without_reload`) fail. Its
+  rebase cost at each Zed tag is far above ADR 0016's single hunk.
+- **Zed's quit question as it is.** Its wording is wrong, and it has no snapshot mode.
+- **Zed's `DiskState` for detection.** It follows the watcher and lags it.
+- **`SaveIntent::Overwrite` everywhere to silence Zed's conflict state.** The saves Zed owns would
+  stay uncovered.

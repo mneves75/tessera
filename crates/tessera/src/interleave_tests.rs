@@ -730,6 +730,8 @@ impl Run {
                 let slot: Arc<Mutex<Option<Task<anyhow::Result<()>>>>> = Arc::default();
                 let started = slot.clone();
                 let target = path.clone();
+                // The panel returned the path: what is there now is approved.
+                self.documents.approve(buffer.entity_id(), &path);
                 cx.update(|cx| {
                     cx.spawn(async move |cx| {
                         let (worktree, relative) = project
@@ -1164,6 +1166,10 @@ async fn save_as_path(
     path: &Path,
     cx: &mut TestAppContext,
 ) -> Task<anyhow::Result<()>> {
+    // The panel returned the path: what is there now is approved.
+    if let Some(documents) = cx.update(|cx| crate::documents::global(cx)) {
+        documents.approve(buffer.entity_id(), path);
+    }
     let (worktree, relative) = project
         .update(cx, |project, cx| {
             project.find_or_create_worktree(path, true, cx)
@@ -1914,7 +1920,9 @@ async fn create_file_never_empties_a_file_made_meanwhile(cx: &mut TestAppContext
 }
 
 /// One file open in two windows is two documents. Each one's own save is its own file's save,
-/// so neither is refused because the other holds the file too.
+/// so neither is refused because the other holds the file too. Each is bound to the file it shows
+/// (Codex review of 0d335d2, finding 1), so B saves once it has reloaded A's save, as Zed reloads
+/// a clean buffer whose file changed.
 #[gpui::test]
 async fn one_file_in_two_windows_saves_from_each(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("temporary folder");
@@ -1931,6 +1939,13 @@ async fn one_file_in_two_windows_saves_from_each(cx: &mut TestAppContext) {
         .expect("A saves");
     assert_eq!(std::fs::read(&p).expect("read"), b"A twin\n");
     settle_answering(cx);
+    project_of(&two, cx)
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([b.clone()]), true, cx)
+        })
+        .await
+        .expect("B reloads A's save");
+    run_until(cx, |cx| b.read_with(cx, |b, _| b.text()) == "A twin\n");
     b.update(cx, |buffer, cx| buffer.edit([(0..0, "B ")], None, cx));
     project_of(&two, cx)
         .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
@@ -2009,7 +2024,7 @@ async fn m1i_deleted_unicode_and_parent_aliases_stay_claimed(cx: &mut TestAppCon
 /// Review of 076f689, P2, and of b39216d, P2: an open file that no longer resolves (here a
 /// dangling link) is one claim, not a lock on every other file. Its own name stays claimed, in the
 /// claim table and in `open_elsewhere` alike, and an unresolvable target is refused to everyone,
-/// its owner included. The link's destination is not claimed (ADR 0018, limit 1).
+/// its owner included. The link's destination is not claimed (ADR 0018, Claims).
 #[gpui::test]
 async fn m1i_unresolvable_claim_blocks_only_its_own_files(cx: &mut TestAppContext) {
     let (_app_state, _window, project) = window(cx).await;
@@ -2580,4 +2595,677 @@ async fn m1i_raw_mutations_are_confined_to_internal_folders(cx: &mut TestAppCont
         .await
         .expect_err("resolved user path refused");
     assert!(!user.path().join("escape.txt").exists());
+}
+
+/// Another program's atomic save: a new file renamed over the path.
+fn replace(path: &Path, bytes: &[u8]) {
+    let incoming = path.with_extension("incoming");
+    std::fs::write(&incoming, bytes).expect("write the replacement");
+    std::fs::rename(&incoming, path).expect("rename it over the path");
+}
+
+/// M2 (plan, review of ticket 1): a reload Zed abandons for text typed while it read (ADR 0016)
+/// leaves the buffer showing the file it read before, so K1 still refuses a save over the external
+/// change the buffer never took.
+#[gpui::test]
+async fn abandoned_reload_keeps_the_old_binding(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    replace(&p, b"theirs\n");
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "typed")], None, cx);
+    });
+    decode.open();
+    reload.await.ok();
+    cx.run_until_parked();
+    assert_eq!(
+        a.read_with(cx, |a, _| a.text()),
+        "one\ntyped",
+        "the reload was abandoned"
+    );
+
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("K1 refuses: the file on disk is not the one A shows");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n");
+    assert_eq!(
+        registry(cx).pending_reloads(),
+        0,
+        "the abandoned reload left nothing"
+    );
+}
+
+/// Control: a reload Zed takes binds the buffer to the file it read, so the next save lands.
+#[gpui::test]
+async fn adopted_reload_rebinds_so_the_next_save_lands(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+
+    replace(&p, b"theirs\n");
+    project
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+        })
+        .await
+        .expect("A reloads");
+    run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == "theirs\n");
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A saves over the file it reloaded");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\nmine\n");
+    assert_eq!(registry(cx).pending_reloads(), 0, "the reload left nothing");
+}
+
+/// Waits off the executor, so no Zed task (an adoption, a save's start) runs meanwhile.
+fn wait_off(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} never happened"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// ADR 0018, Claims (Codex review of 96ea6be, owed by M2): A's reload reads J; another program
+/// moves J to q and puts K at A's name. Until A adopts J, a Save As onto q is refused: the reload
+/// claims the file it read from its read on, under the door's lock.
+#[gpui::test]
+async fn a_reload_claims_the_file_it_read(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, b_path, q) = (dir.join("p.txt"), dir.join("b.txt"), dir.join("q.txt"));
+    std::fs::write(&p, b"one\n").expect("seed");
+    std::fs::write(&b_path, b"b\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    let b = open(&project, &b_path, cx).await;
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    replace(&p, b"theirs\n");
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    std::fs::rename(&p, &q).expect("move J away");
+    std::fs::write(&p, b"k\n").expect("put K at A's name");
+    let writing = gate::hold_writes(&q);
+    let b_save = save_as_path(&project, &b, &q, cx).await;
+    run_until(cx, |_| writing.reached() >= 1);
+
+    // The writer goes first, while the read still decodes: only the door's lock, which the read
+    // holds from its read to its claim, keeps the write from landing on J before the claim
+    // (Codex review of 0d335d2, finding 4). The main thread does not run, so A adopts nothing
+    // yet.
+    let before = documents.1.handled();
+    let queued = documents.1.queued();
+    writing.open();
+    wait_off("B's write at the door", || documents.1.queued() > queued);
+    decode.open();
+    door_handled(&documents, before, 1);
+    assert_eq!(
+        std::fs::read(&q).expect("read"),
+        b"theirs\n",
+        "J is as A read it"
+    );
+
+    b_save
+        .await
+        .expect_err("B's Save As onto the file A's reload read is refused");
+    reload.await.ok();
+    settle_answering(cx);
+    assert_eq!(std::fs::read(&q).expect("read"), b"theirs\n");
+    run_until(cx, |_| documents.pending_reloads() == 0);
+}
+
+/// ADR 0018, Claims (Codex review of 96ea6be, owed by M2): window A reads inode I at p; another
+/// program renames I to q and puts J at p; window B then reads J. A's load still claims I, so a
+/// third document's Save As onto q is refused, and A registers I's bytes.
+#[gpui::test]
+async fn two_loads_keep_their_own_reads(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q) = (dir.join("p.txt"), dir.join("q.txt"));
+    let (c_path, d_path) = (dir.join("c.txt"), dir.join("d.txt"));
+    std::fs::write(&p, b"i\n").expect("seed");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    std::fs::write(&d_path, b"d\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path.clone()], vec![d_path], cx).await;
+    let documents = registry(cx);
+    let c = buffer_in(&one, &c_path, cx);
+    let (project_one, project_two) = (project_of(&one, cx), project_of(&two, cx));
+
+    let first = gate::hold_decodes(&p);
+    let a_open = project_one.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| first.reached() >= 1);
+    std::fs::rename(&p, &q).expect("rename I to q");
+    std::fs::write(&p, b"j\n").expect("put J at p");
+    let b_read = gate::hold(&p);
+    let second = gate::hold_decodes(&p);
+    let b_open = project_two.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| b_read.reached() >= 1);
+
+    // A decodes I, then B reads J and decodes it, all before the main thread adopts anything.
+    let reads = documents.1.reads();
+    b_read.open();
+    first.open();
+    wait_off("B's read of J", || second.reached() >= 1);
+    second.open();
+    wait_off("both decodes", || documents.1.reads() >= reads + 2);
+    assert!(
+        documents.claimant(&q, Some(c.entity_id())).is_some(),
+        "A's load still claims I"
+    );
+
+    let a = a_open.await.expect("A opens");
+    let b = b_open.await.expect("B opens");
+    cx.run_until_parked();
+    assert_eq!(a.read_with(cx, |a, _| a.text()), "i\n");
+    assert_eq!(b.read_with(cx, |b, _| b.text()), "j\n");
+    assert!(documents.status(a.entity_id()).is_some(), "A registered I");
+    assert!(documents.status(b.entity_id()).is_some(), "B registered J");
+    save_as_path(&project_one, &c, &q, cx)
+        .await
+        .await
+        .expect_err("C's Save As onto the file A shows is refused");
+    assert_eq!(std::fs::read(&q).expect("read"), b"i\n");
+    assert_eq!(documents.waiting_claims(), 0, "both loads' claims went");
+}
+
+/// One file open in two windows, changed by another program to another encoding: each window's
+/// reload is adopted by its own document, so both show the new format and no reload is left.
+#[gpui::test]
+async fn one_file_in_two_windows_reloads_into_both(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"twin\n").expect("seed");
+    let (one, two) = two_windows(vec![p.clone()], vec![p.clone()], cx).await;
+    let documents = registry(cx);
+    let (a, b) = (buffer_in(&one, &p, cx), buffer_in(&two, &p, cx));
+    assert_ne!(a.entity_id(), b.entity_id(), "two documents");
+    cx.run_until_parked();
+
+    replace(&p, &utf16_twin());
+    let reloads: Vec<_> = [(&one, &a), (&two, &b)]
+        .into_iter()
+        .map(|(win, buffer)| {
+            project_of(win, cx).update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([buffer.clone()]), true, cx)
+            })
+        })
+        .collect();
+    for reload in reloads {
+        reload.await.expect("reloads");
+    }
+    run_until(cx, |_| documents.pending_reloads() == 0);
+    for buffer in [&a, &b] {
+        let format = documents.format(buffer.entity_id()).expect("a document");
+        assert_eq!(encoding_name(&format), "UTF-16 LE BOM");
+    }
+}
+
+/// Codex review of 0d335d2, finding 1: one file in two windows. A abandons its reload and keeps
+/// showing I; B adopts the replacement J. Each document is bound to the file it shows, so A's
+/// save is refused instead of overwriting J.
+#[gpui::test]
+async fn a_twin_adopting_a_reload_leaves_the_other_bound(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let (one, two) = two_windows(vec![p.clone()], vec![p.clone()], cx).await;
+    let (a, b) = (buffer_in(&one, &p, cx), buffer_in(&two, &p, cx));
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    replace(&p, b"theirs\n");
+    let reload = project_of(&one, cx).update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "typed")], None, cx);
+    });
+    decode.open();
+    reload.await.ok();
+    cx.run_until_parked();
+    assert_eq!(
+        a.read_with(cx, |a, _| a.text()),
+        "one\ntyped",
+        "A abandoned"
+    );
+
+    project_of(&two, cx)
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([b.clone()]), true, cx)
+        })
+        .await
+        .expect("B reloads");
+    run_until(cx, |cx| b.read_with(cx, |b, _| b.text()) == "theirs\n");
+
+    project_of(&one, cx)
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("K1 refuses: A still shows I, not J");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n", "J is kept");
+}
+
+/// Codex review of 0d335d2, finding 3: a reload reads inode I; before it is adopted, a Save of
+/// the clean buffer writes the same bytes as K. The text does not change, so the reload is
+/// adopted, but its binding is older than the save's and must not replace it: the next save
+/// lands.
+#[gpui::test]
+async fn a_reload_read_before_a_save_does_not_rebind_over_it(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let documents = registry(cx);
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+
+    let decode = gate::hold_decodes(&p);
+    let reload = project.update(cx, |project, cx| {
+        project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+    });
+    run_until(cx, |_| decode.reached() >= 1);
+    let before = documents.1.handled();
+    let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    // The save's write waits on the door the held read holds; it lands before the main thread
+    // runs again, so before the reload is adopted.
+    decode.open();
+    door_handled(&documents, before, 1);
+    save.await.expect("the save lands as K");
+    reload.await.ok();
+    cx.run_until_parked();
+    assert_eq!(documents.pending_reloads(), 0, "the reload was adopted");
+
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "two\n")], None, cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A's binding is K's, so the next save lands");
+    assert_eq!(std::fs::read(&p).expect("read"), b"one\ntwo\n");
+}
+
+/// Codex review of 0d335d2, finding 2: p is open in A and in a dirty B, which never reloads.
+/// A's reloads leave no record behind, so once A moved on and J moved to q, a Save As onto q
+/// lands.
+#[gpui::test]
+async fn a_reload_files_nothing_for_a_twin_that_never_reloads(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, r, c_path) = (
+        dir.join("p.txt"),
+        dir.join("q.txt"),
+        dir.join("r.txt"),
+        dir.join("c.txt"),
+    );
+    std::fs::write(&p, b"one\n").expect("seed");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path.clone(), p.clone()], vec![p.clone()], cx).await;
+    let documents = registry(cx);
+    let (a, b, c) = (
+        buffer_in(&one, &p, cx),
+        buffer_in(&two, &p, cx),
+        buffer_in(&one, &c_path, cx),
+    );
+    b.update(cx, |b, cx| b.edit([(0..0, "dirty ")], None, cx));
+    cx.run_until_parked();
+
+    for text in ["theirs\n", "again\n"] {
+        replace(&p, text.as_bytes());
+        project_of(&one, cx)
+            .update(cx, |project, cx| {
+                project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+            })
+            .await
+            .expect("A reloads");
+        run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == text);
+    }
+    cx.run_until_parked();
+    assert_eq!(documents.pending_reloads(), 0, "no record waits for B");
+
+    // A moves to r, so nothing but a stale record could claim the file at p.
+    save_as_path(&project_of(&one, cx), &a, &r, cx)
+        .await
+        .await
+        .expect("A's Save As");
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&a, cx)).as_deref() == Some(r.as_path())
+    });
+    std::fs::rename(&p, &q).expect("move J to q");
+    save_as_path(&project_of(&one, cx), &c, &q, cx)
+        .await
+        .await
+        .expect("C's Save As onto q lands");
+    assert_eq!(std::fs::read(&q).expect("read"), b"c\n");
+}
+
+/// Codex review of 23369d5, finding 1: A's Save freezes its bytes and waits before the door's lock;
+/// another program replaces the file I with J, and A reloads and adopts J. The queued bytes were
+/// made from I, so K1 refuses them instead of checking them against J's binding: J survives.
+#[gpui::test]
+async fn a_queued_save_does_not_borrow_a_later_reload(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"one\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+
+    let writing = gate::hold_writes(&p);
+    let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    run_until(cx, |_| writing.reached() >= 1);
+    replace(&p, b"theirs\n");
+    project
+        .update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+        })
+        .await
+        .expect("A reloads");
+    run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == "theirs\n");
+
+    writing.open();
+    save.await
+        .expect_err("K1 refuses: the bytes were frozen before A adopted J");
+    assert_eq!(std::fs::read(&p).expect("read"), b"theirs\n", "J survives");
+}
+
+/// Codex review of 23369d5, finding 2: another program renames A's file p to r and replaces r
+/// before Zed tells the buffer (`FileHandleChanged`). A never read the replacement, so following
+/// the rename keeps A's old binding, and K1 refuses A's save instead of overwriting it.
+#[gpui::test]
+async fn a_rename_does_not_bind_an_unread_replacement(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, r) = (dir.join("p.txt"), dir.join("r.txt"));
+    std::fs::write(&p, b"one\n").expect("seed");
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&dir, true, cx)
+        })
+        .await
+        .expect("a worktree for the folder");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+
+    // No executor runs between the rename and the replacement, so Zed's scanner never sees the
+    // renamed file at r; the late rename notice is delivered by hand.
+    std::fs::rename(&p, &r).expect("rename p to r");
+    replace(&r, b"theirs\n");
+    let (_, relative) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&r, true, cx)
+        })
+        .await
+        .expect("r's worktree path");
+    a.update(cx, |a, cx| {
+        let file = project::File::from_dyn(a.file()).expect("a worktree file");
+        let renamed = project::File {
+            path: relative,
+            entry_id: None,
+            ..file.clone()
+        };
+        a.file_updated(Arc::new(renamed), cx);
+    });
+    assert_eq!(
+        cx.update(|cx| abs_path(&a, cx)).as_deref(),
+        Some(r.as_path()),
+        "A follows the rename"
+    );
+
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("K1 refuses A's save");
+    assert_eq!(
+        std::fs::read(&r).expect("read"),
+        b"theirs\n",
+        "the replacement A never read survives"
+    );
+}
+
+/// Control: a rename of the very file A read rebinds A, so A's next save lands.
+#[gpui::test]
+async fn a_followed_rename_saves_under_the_new_name(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, r) = (dir.join("p.txt"), dir.join("r.txt"));
+    std::fs::write(&p, b"one\n").expect("seed");
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&dir, true, cx)
+        })
+        .await
+        .expect("a worktree for the folder");
+    let a = open(&project, &p, cx).await;
+    cx.run_until_parked();
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+
+    std::fs::rename(&p, &r).expect("rename p to r");
+    let (_, relative) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(&r, true, cx)
+        })
+        .await
+        .expect("r's worktree path");
+    a.update(cx, |a, cx| {
+        let file = project::File::from_dyn(a.file()).expect("a worktree file");
+        let renamed = project::File {
+            path: relative,
+            entry_id: None,
+            ..file.clone()
+        };
+        a.file_updated(Arc::new(renamed), cx);
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect("A saves under its new name");
+    assert_eq!(std::fs::read(&r).expect("read"), b"one\nmine\n");
+}
+
+/// Codex review of 23369d5, finding 3: window one reads I (UTF-8) at p; another program puts J
+/// (UTF-16, the same text) there and window two reads J. Neither read can be told from the other
+/// by its text, so neither A nor B is bound: both saves are refused, J survives, and A's Save As
+/// to a new path lands.
+#[gpui::test]
+async fn opens_of_equal_text_keep_their_own_files(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, c_path, d_path) = (dir.join("p.txt"), dir.join("c.txt"), dir.join("d.txt"));
+    std::fs::write(&p, b"twin\n").expect("seed I");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    std::fs::write(&d_path, b"d\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path], vec![d_path], cx).await;
+    let documents = registry(cx);
+    let (project_one, project_two) = (project_of(&one, cx), project_of(&two, cx));
+
+    let first = gate::hold_decodes(&p);
+    let a_open = project_one.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| first.reached() >= 1);
+    replace(&p, &utf16_twin());
+    let b_read = gate::hold(&p);
+    let second = gate::hold_decodes(&p);
+    let b_open = project_two.update(cx, |project, cx| project.open_local_buffer(&p, cx));
+    run_until(cx, |_| b_read.reached() >= 1);
+
+    // A decodes I, then B reads J and decodes it, all before the main thread adopts anything.
+    let reads = documents.1.reads();
+    b_read.open();
+    first.open();
+    wait_off("B's read of J", || second.reached() >= 1);
+    second.open();
+    wait_off("both decodes", || documents.1.reads() >= reads + 2);
+
+    let a = a_open.await.expect("A opens");
+    let b = b_open.await.expect("B opens");
+    cx.run_until_parked();
+    assert_eq!(a.read_with(cx, |a, _| a.text()), "twin\n");
+    assert_eq!(b.read_with(cx, |b, _| b.text()), "twin\n");
+    a.update(cx, |a, cx| {
+        let end = a.len();
+        a.edit([(end..end, "mine\n")], None, cx);
+    });
+    // Which buffer is added first is Zed's: in either order, each is a document, and neither is
+    // bound to the other's file.
+    assert!(documents.status(a.entity_id()).is_some(), "A is a document");
+    assert!(documents.status(b.entity_id()).is_some(), "B is a document");
+    b.update(cx, |b, cx| {
+        let end = b.len();
+        b.edit([(end..end, "theirs\n")], None, cx);
+    });
+    // Neither read can be told from the other, so neither document is bound (ADR 0018, the one
+    // rule): both Saves are refused, and Save As still works (Codex review of 2521491, P2 2).
+    project_one
+        .update(cx, |project, cx| project.save_buffer(a.clone(), cx))
+        .await
+        .expect_err("A is not bound to J, which it never read");
+    project_two
+        .update(cx, |project, cx| project.save_buffer(b.clone(), cx))
+        .await
+        .expect_err("B is not bound to I, which it never read");
+    assert_eq!(std::fs::read(&p).expect("read"), utf16_twin(), "J survives");
+    let q = dir.join("q.txt");
+    save_as_path(&project_one, &a, &q, cx)
+        .await
+        .await
+        .expect("A's Save As to a new path lands");
+    // A's format is a guess between the two reads; its text is not.
+    let written = std::fs::read(&q).expect("read");
+    let loaded = doc::load(&written, &super::load_options(doc::Encoding::Undecided));
+    assert_eq!(loaded.expect("decodes").text, "twin\nmine\n");
+}
+
+/// Codex review of 23369d5, finding 4: p is open in A and in a dirty B, which never reloads. A
+/// starts three reloads, each superseding the last after its read began, so three reads are filed
+/// for both. When A's reload ends, none is left on B: once A moved on and J moved to q, a Save As
+/// onto q lands.
+#[gpui::test]
+async fn reload_records_end_with_the_reload(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (p, q, r, c_path) = (
+        dir.join("p.txt"),
+        dir.join("q.txt"),
+        dir.join("r.txt"),
+        dir.join("c.txt"),
+    );
+    std::fs::write(&p, b"one\n").expect("seed");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path.clone(), p.clone()], vec![p.clone()], cx).await;
+    let documents = registry(cx);
+    let (a, b, c) = (
+        buffer_in(&one, &p, cx),
+        buffer_in(&two, &p, cx),
+        buffer_in(&one, &c_path, cx),
+    );
+    b.update(cx, |b, cx| b.edit([(0..0, "dirty ")], None, cx));
+    cx.run_until_parked();
+
+    replace(&p, b"theirs\n");
+    let reload = |cx: &mut TestAppContext| {
+        project_of(&one, cx).update(cx, |project, cx| {
+            project.reload_buffers(HashSet::from_iter([a.clone()]), true, cx)
+        })
+    };
+    // The first read holds the door at its decode; the next two wait at their reads, so each
+    // reload is superseded only after its read began.
+    let decode = gate::hold_decodes(&p);
+    let first = reload(cx);
+    run_until(cx, |_| decode.reached() >= 1);
+    let second_read = gate::hold(&p);
+    let second = reload(cx);
+    run_until(cx, |_| second_read.reached() >= 1);
+    let third_read = gate::hold(&p);
+    let third = reload(cx);
+    run_until(cx, |_| third_read.reached() >= 1);
+    let reads = documents.1.reads();
+    drop((decode, second_read, third_read));
+    wait_off("three reads", || documents.1.reads() >= reads + 3);
+    for reload in [first, second, third] {
+        reload.await.ok();
+    }
+    run_until(cx, |cx| a.read_with(cx, |a, _| a.text()) == "theirs\n");
+    run_until(cx, |_| documents.pending_reloads() == 0);
+
+    // A moves to r, so nothing but a stale record could claim the file at p.
+    save_as_path(&project_of(&one, cx), &a, &r, cx)
+        .await
+        .await
+        .expect("A's Save As");
+    run_until(cx, |cx| {
+        cx.update(|cx| abs_path(&a, cx)).as_deref() == Some(r.as_path())
+    });
+    std::fs::rename(&p, &q).expect("move J to q");
+    save_as_path(&project_of(&one, cx), &c, &q, cx)
+        .await
+        .await
+        .expect("C's Save As onto q lands");
+    assert_eq!(std::fs::read(&q).expect("read"), b"c\n");
 }

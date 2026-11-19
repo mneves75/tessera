@@ -21,7 +21,7 @@ use std::{
 use editor::Editor;
 use gpui::{
     Action as _, App, Context, Entity, EntityId, Global, PromptLevel, Subscription, TaskExt as _,
-    Window,
+    WeakEntity, Window,
 };
 use language::{Buffer, BufferEvent, Capability};
 use npp_core::{
@@ -29,7 +29,7 @@ use npp_core::{
     doc::{self, DecodeError, Encoding, Eol, Format, LoadOptions, UniMode},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::{FileBinding, FileId};
+use safe_save::{FileBinding, FileId, NodeIdentity, SaveError};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -44,8 +44,10 @@ const DEFAULT_CODE_PAGE: u32 = 1252;
 /// How many of a buffer's latest texts a save may match (plan, "CR-only, lone CR, mixed").
 const SNAPSHOTS: usize = 8;
 
-/// Decoded reads waiting for a buffer to adopt them. Project search reads through `open_sync`
-/// too and never makes a buffer, so the oldest are dropped past this many.
+/// Decoded reads a load may build a buffer from, at most. A read stays until a buffer adopts it
+/// or every load of its path has ended, never dropped while one may still adopt it (Codex review
+/// of e49ba0b, P2); a load's read past this many is refused instead. Project search reads through
+/// `open_sync` too and never makes a buffer, so its reads are not kept.
 const PENDING_READS: usize = 64;
 
 /// ENC-LOAD-1 with Preferences > MISC > Autodetect character encoding on, as Notepad++ ships.
@@ -58,9 +60,17 @@ fn load_options(encoding: Encoding) -> LoadOptions {
 }
 
 /// What a read door decoded for a path, until a buffer with that text adopts it.
+#[derive(Clone)]
 struct Read {
     path: PathBuf,
     text: TextId,
+    /// A load of the path was waiting when the read was made: only such a read builds a buffer
+    /// (a project search's never does).
+    load: bool,
+    /// Another read a buffer could have been built from decoded to the same text from another
+    /// file, so which of them it was is unknown: whoever adopts either is unbound (ADR 0018, the
+    /// one rule: ambiguous reads bind nothing).
+    contested: bool,
     /// The format that writes the text back, or None when Rust text cannot hold the bytes.
     format: Option<Format>,
     /// Why the document opens read-only (ENC-EX-7), if it does.
@@ -69,8 +79,35 @@ struct Read {
     own: bool,
     /// The file the path named at this read: the remembered place the document claims.
     place: Option<FileId>,
-    /// This read's binding: the file the document that adopts the read saves to (K1).
+    /// The read's binding (hardening K1): the adopting document's from adoption on.
+    binding: Bound,
+}
+
+/// A K1 binding and when it was taken. Reads and writes take their stamps from one sequence under
+/// the door's lock, so a reload read before a save is never adopted over the save's binding
+/// (Codex review of 0d335d2, finding 3).
+#[derive(Clone)]
+struct Bound {
     binding: FileBinding,
+    stamp: u64,
+}
+
+impl Bound {
+    /// Stamped now: call it under the door's lock.
+    fn now(binding: FileBinding) -> Self {
+        Self {
+            binding,
+            stamp: NEXT_SAVE.fetch_add(1, Ordering::SeqCst),
+        }
+    }
+}
+
+/// A reload's read of a document's file, until its buffer adopts the text or the reload ends
+/// without it (ADR 0016): the file's binding takes effect only on adoption, so an abandoned reload
+/// leaves K1 bound to the file the buffer still shows.
+struct Reload {
+    buffer: EntityId,
+    read: Read,
 }
 
 /// What Tessera last wrote for a document: the path, the bytes, the format, exceptions placed,
@@ -84,15 +121,102 @@ struct Wrote {
     snapshot: BufferSnapshot,
 }
 
+/// A frozen save's base while its write waits ([`Document::queued`]).
+#[derive(Clone)]
+struct Queued {
+    save: u64,
+    path: PathBuf,
+    base: FileBinding,
+}
+
+/// What a Save As panel approved at the path it returned, taken in the panel's turn
+/// ([`Documents::approve`]).
+#[derive(Clone)]
+enum Approved {
+    /// The file there, or no file in the folder there.
+    Entry(FileBinding),
+    /// No folder there yet.
+    Unmade(Unmade),
+    /// The destination could not be looked up: the save is refused.
+    Refused(SaveError),
+}
+
+/// The nearest folder above a Save As destination that existed when its panel returned, by
+/// identity. Its write makes the missing folders itself, so a folder or a link someone else puts
+/// in their place is refused rather than followed (Codex review of e49ba0b, P2).
+#[derive(Clone, Debug)]
+pub(crate) struct Unmade {
+    ancestor: PathBuf,
+    folder: NodeIdentity,
+    /// The folders to make under it, as the panel's path names them.
+    missing: PathBuf,
+}
+
+impl Unmade {
+    /// The nearest existing folder above `path`, when `path`'s own folder does not exist.
+    fn of(path: &Path) -> Option<Unmade> {
+        let parent = path.parent()?;
+        let mut at = parent;
+        loop {
+            match std::fs::metadata(at) {
+                Ok(found) if found.is_dir() && at != parent => {
+                    return Some(Unmade {
+                        ancestor: at.to_path_buf(),
+                        folder: NodeIdentity::of_metadata(&found),
+                        missing: parent.strip_prefix(at).ok()?.to_path_buf(),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => at = at.parent()?,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether the folder above is still the one the panel saw.
+    fn holds(&self) -> bool {
+        std::fs::metadata(&self.ancestor)
+            .is_ok_and(|found| found.is_dir() && NodeIdentity::of_metadata(&found) == self.folder)
+    }
+
+    /// Makes every missing folder under the one above, each one new, and binds `path` to no file
+    /// in the last of them; the writer then refuses `path` unless its folder is that one, however
+    /// Zed spells it. Anything already at one of their names, a link included, refuses the write:
+    /// no folder Tessera did not make here is written into. Call it under the door's lock.
+    pub(crate) fn make(&self, path: &Path) -> Result<FileBinding, SaveError> {
+        let changed = || SaveError::FileChangedOnDisk {
+            path: path.to_path_buf(),
+        };
+        if !self.holds() {
+            return Err(changed());
+        }
+        let mut at = self.ancestor.clone();
+        for name in self.missing.components() {
+            at.push(name);
+            std::fs::create_dir(&at).map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => changed(),
+                _ => SaveError::WriteFailed {
+                    path: path.to_path_buf(),
+                    reason: format!("its folder could not be created: {error}"),
+                },
+            })?;
+        }
+        let made = std::fs::symlink_metadata(&at)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .ok_or_else(changed)?;
+        Ok(FileBinding::Absent {
+            folder: Some(NodeIdentity::of_metadata(&made)),
+            previous: None,
+        })
+    }
+}
+
 /// A claim on a file: its name, and the file that name stood for when Tessera last read or wrote
 /// it (`None` when it did not resolve then).
 #[derive(Clone)]
 struct Claim {
     path: PathBuf,
     remembered: Option<FileId>,
-    /// A Save As claim's binding: the file its write left, which the document saves to once Zed
-    /// gives it the path. `None` for a load.
-    binding: Option<FileBinding>,
 }
 
 /// One save of one buffer, taken in the turn Zed starts it (`buffer_store.rs:402-406`, ADR 0018):
@@ -110,6 +234,14 @@ pub struct Ticket {
     snapshot: BufferSnapshot,
     /// This save among all saves, naming its Save As claim.
     save: u64,
+    /// The file the bytes are based on, taken as they were frozen: the document's binding for a
+    /// Save, the destination as the Save As panel left it for a Save As (no file, or the file the
+    /// user chose to replace), or why that destination could not be looked up (a Save As into a
+    /// folder not made yet then writes only in the folders it makes, [`Ticket::unmade`]).
+    base: Result<FileBinding, SaveError>,
+    /// A Save As whose folder did not exist when its panel returned: the folder above it that
+    /// did, which the write makes the rest under.
+    unmade: Option<Unmade>,
     /// Set once the save failed or was dropped (`SaveClaim`): its write must claim nothing.
     abandoned: Arc<AtomicBool>,
     #[cfg(test)]
@@ -123,6 +255,16 @@ impl Ticket {
 
     pub(crate) fn buffer(&self) -> EntityId {
         self.buffer
+    }
+
+    /// Whether this is a Save As, which never recreates a deleted file (`fs::binding_for`).
+    pub(crate) fn save_as(&self) -> bool {
+        self.save_as
+    }
+
+    /// The folder a Save As into folders not made yet makes them under ([`Unmade::make`]).
+    pub(crate) fn unmade(&self) -> Option<&Unmade> {
+        self.unmade.as_ref()
     }
 
     /// Whether the save was dropped or failed before its write.
@@ -139,6 +281,7 @@ pub(crate) struct Journal {
     pub(crate) landed: Mutex<Vec<Landed>>,
     refused: std::sync::atomic::AtomicUsize,
     reads: std::sync::atomic::AtomicUsize,
+    queued: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -161,6 +304,23 @@ impl Journal {
     /// How many reads the open door has finished.
     pub(crate) fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A write starts waiting for the door's lock (`up`), or has it (`!up`).
+    pub(crate) fn queue(&self, up: bool) {
+        if up {
+            self.queued
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.queued
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// How many writes are waiting for the door's lock: while a held read keeps it, a write
+    /// counted here is decided only after the read releases it.
+    pub(crate) fn queued(&self) -> usize {
+        self.queued.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The door refused a write.
@@ -226,14 +386,12 @@ impl TextId {
 
 /// One adopted document.
 struct Document {
+    /// Its buffer, to ask whether a reload of it is in flight.
+    buffer: WeakEntity<Buffer>,
     /// None while the document is untitled.
     path: Option<PathBuf>,
     /// The file `path` named when Tessera last read or wrote it.
     place: Option<FileId>,
-    /// What its save is bound to (K1): the file this document last read or wrote, from its own
-    /// read or write only, never another document's read of the same path. `None` while untitled
-    /// or when its path was never read or written by it.
-    binding: Option<FileBinding>,
     /// "new N" while untitled, once an editor shows it (`Buffer.cpp:1747`).
     untitled: Option<usize>,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
@@ -248,8 +406,20 @@ struct Document {
     written: Option<Wrote>,
     /// Files its Save As writes landed on that Zed has not given it yet, one entry per write: each
     /// is the document's from the moment its bytes land (`Documents::landed`) until Zed gives the
-    /// buffer the file (`buffer_store.rs:465`, [`Documents::file_changed`]) or the save fails.
-    saved_as: Vec<(u64, Claim)>,
+    /// buffer the file (`buffer_store.rs:465`, [`Documents::file_changed`]) or the save fails,
+    /// with the binding the write left, which becomes the document's with the file.
+    saved_as: Vec<(u64, Claim, Bound)>,
+    /// The binding of the file at `path` whose bytes the buffer shows (hardening K1): its own
+    /// read or write (a Save, a landed Save As, or a Save a Copy As onto its own file), never
+    /// another document's, so neither a twin's reload nor a twin's write rebinds it (Codex review
+    /// of 0d335d2, finding 1; Codex on 97c9b96, P1). Save, Save a Copy As and Move to Recycle Bin
+    /// all ask it, never a path map. None for a document with no path, or one whose path Tessera
+    /// could not bind: its save is refused.
+    binding: Option<Bound>,
+    /// Its saves whose bytes are frozen and whose writes have not run, each with the file its
+    /// write may replace (ADR 0018, the one rule). One of its own writes landing on that file
+    /// moves every such base onto the file it wrote, so its queued saves land in turn.
+    queued: Vec<Queued>,
     /// An anchor in the text the buffer was first built from: no undo can remove that text, so a
     /// conversion marker placed on it never overlaps an undoable edit (plan, ticket 1 results).
     base: Option<Anchor>,
@@ -331,6 +501,13 @@ pub enum Refusal {
     Lossy(PathBuf, String),
     /// Save As chose a file another tab has open (`NppIO.cpp:2048-2088`).
     Open(PathBuf),
+    /// Tessera cannot tell which file the document's text came from (two files read for it
+    /// decoded to one text, or a rename onto another file), so a Save could overwrite a file it
+    /// never read (ADR 0018, the one rule).
+    Unbound(PathBuf),
+    /// A Save As whose destination is not what its panel returned: another file, or one where
+    /// there was none, or no panel at all, so it could replace a file nobody chose to replace.
+    Unapproved(PathBuf),
     /// View edits made against a text the buffer no longer has ([`Documents::apply_view_edits`]).
     #[cfg_attr(
         not(test),
@@ -424,6 +601,16 @@ impl std::fmt::Display for Refusal {
                 "“{}” is already open in another tab or is being loaded. It was not saved; try again after the load finishes",
                 path.display()
             ),
+            Refusal::Unbound(path) => write!(
+                f,
+                "Tessera cannot tell whether “{}” is still the file it read, so saving could overwrite another file. It was not saved; Save As still works",
+                path.display()
+            ),
+            Refusal::Unapproved(path) => write!(
+                f,
+                "“{}” changed after it was chosen in the Save As panel, so saving could replace a file nobody chose to replace. It was not saved; Save As again",
+                path.display()
+            ),
             Refusal::Stale(path) => write!(
                 f,
                 "“{}” changed while it was searched. Nothing was replaced",
@@ -452,15 +639,22 @@ struct State {
     /// Documents a character set or Encode in is reading again: an editor opened meanwhile
     /// starts locked (`run_encoding`).
     reinterpreting: HashSet<EntityId>,
+    /// Reloads read and not yet adopted, kept apart from `reads` so no search read evicts one.
+    reloads: Vec<Reload>,
+    /// The destination each buffer's Save As panel returned, as it was the moment the panel
+    /// returned: the file the user chose to replace, or none ([`Documents::approve`]).
+    approved: HashMap<EntityId, Approved>,
 }
 
 impl State {
     /// The reservation table (Codex m1h): every claim on a file, with the document holding it.
     /// A document claims its path and each Save As write of it that landed and is not adopted
-    /// yet; a file Zed is loading a buffer for is claimed by nobody yet. A read that builds no
-    /// buffer (a project search) claims nothing.
+    /// yet, and the file each reload of it read until the buffer adopts it or the reload ends; a
+    /// file Zed is loading a buffer for is claimed by nobody yet. A read that builds no buffer (a
+    /// project search) claims nothing.
     ///
-    /// A Save As claim is added under the door's lock, as its write lands. A load's claim is
+    /// A Save As claim is added under the door's lock, as its write lands, and a reload's claim
+    /// as its read is decoded. A load's claim is
     /// added on the main thread without it, before the load's read: safe because that read takes
     /// the door's lock, so a write let through before the claim lands before the read and is what
     /// the document reads. Claims are dropped under this registry's lock alone (adoption, a load
@@ -471,17 +665,23 @@ impl State {
                 .path
                 .as_deref()
                 .map(|path| (Some(id), path, document.place.as_ref()));
-            let saved_as = document
-                .saved_as
-                .iter()
-                .map(move |(_, claim)| (Some(id), claim.path.as_path(), claim.remembered.as_ref()));
+            let saved_as = document.saved_as.iter().map(move |(_, claim, _)| {
+                (Some(id), claim.path.as_path(), claim.remembered.as_ref())
+            });
             path.into_iter().chain(saved_as)
+        });
+        let reloads = self.reloads.iter().map(|reload| {
+            (
+                Some(reload.buffer),
+                reload.read.path.as_path(),
+                reload.read.place.as_ref(),
+            )
         });
         let loading = self
             .loading
             .iter()
             .map(|(_, claim)| (None, claim.path.as_path(), claim.remembered.as_ref()));
-        documents.chain(loading)
+        documents.chain(reloads).chain(loading)
     }
 
     /// A claimed file that `path` is, or that lies inside the folder `path`, unless `asking`
@@ -515,7 +715,8 @@ impl State {
             return Some(path.to_path_buf());
         }
         // The asker's own file is the one its name is (literally or resolved now): a match only
-        // through a remembered id never exempts, since the file system reuses inodes.
+        // through a remembered id never exempts, since the file system reuses inodes. Passing the
+        // claims only lets the write reach the one rule, which then decides it by identity.
         let by_name =
             |claim: &Path| claim == path || FileId::of(claim).is_some_and(|now| target.is(&now));
         let own = own.unwrap_or_else(|| {
@@ -552,7 +753,8 @@ impl Drop for SaveClaim {
         let mut state = self.documents.lock();
         self.abandoned.store(true, Ordering::SeqCst);
         if let Some(document) = state.documents.get_mut(&self.buffer) {
-            document.saved_as.retain(|(save, _)| *save != self.save);
+            document.saved_as.retain(|(save, _, _)| *save != self.save);
+            document.queued.retain(|queued| queued.save != self.save);
         }
     }
 }
@@ -567,7 +769,21 @@ struct Loading {
 impl Drop for Loading {
     fn drop(&mut self) {
         let mut state = self.documents.lock();
+        let Some(at) = state.loading.iter().position(|(id, _)| *id == self.id) else {
+            return;
+        };
+        let (_, claim) = state.loading.remove(at);
+        // With the other files it remembers (`Documents::open`).
         state.loading.retain(|(id, _)| *id != self.id);
+        // A load's reads may build its buffer until it ends; once no load of the path waits, no
+        // buffer is built from them.
+        if !state
+            .loading
+            .iter()
+            .any(|(_, other)| other.path == claim.path)
+        {
+            state.reads.retain(|read| read.path != claim.path);
+        }
     }
 }
 
@@ -583,9 +799,53 @@ impl Documents {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `open_sync`: every text read decodes (plan, "Read doors").
-    pub fn open(&self, path: &Path, bytes: &[u8], read: FileBinding) -> Vec<u8> {
-        self.decode(path, bytes, read, load_options(Encoding::Undecided), None)
+    /// `open_sync`: every text read decodes (plan, "Read doors"). A read a load waits for is
+    /// refused past [`PENDING_READS`] of them, so none is dropped while a buffer may adopt it.
+    pub fn open(&self, path: &Path, bytes: &[u8], binding: FileBinding) -> anyhow::Result<Vec<u8>> {
+        let (decoded, mut read) = self.decode(
+            path,
+            bytes,
+            binding,
+            load_options(Encoding::Undecided),
+            None,
+        );
+        let mut state = self.lock();
+        read.load = state.loading.iter().any(|(_, claim)| claim.path == path);
+        // No buffer is built from a read no load waits for (a project search's).
+        if !read.load {
+            return Ok(decoded);
+        }
+        if state.reads.len() >= PENDING_READS {
+            anyhow::bail!(
+                "Tessera is opening too many files at once, so “{}” was not opened. Open it again",
+                path.display()
+            );
+        }
+        // `open_sync` names only the path, so a read cannot be told from another load's read of
+        // the same path. Each load of it keeps every file read there while it loads: claiming a
+        // file too many is safe, losing the one a load read is not (ADR 0018, Claims).
+        let mut also = Vec::new();
+        for (id, claim) in &mut state.loading {
+            if claim.path != path {
+                continue;
+            }
+            match claim.remembered {
+                None => claim.remembered = read.place.clone(),
+                Some(_) if read.place.is_some() && !also.iter().any(|(load, _)| load == id) => {
+                    also.push((
+                        *id,
+                        Claim {
+                            path: path.to_path_buf(),
+                            remembered: read.place.clone(),
+                        },
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        state.loading.extend(also);
+        state.reads.push_back(read);
+        Ok(decoded)
     }
 
     /// `load_bytes`: a path an open document claims is decoded from that document's code page
@@ -595,15 +855,23 @@ impl Documents {
     /// later save). Notepad++ never reloads its own save, so bytes that are exactly what Tessera
     /// last wrote keep the format that wrote them instead of being detected again (an EOL mode
     /// re-read from a file whose first break is an exception would change).
-    pub fn reload(&self, path: &Path, bytes: Vec<u8>, read: FileBinding) -> Vec<u8> {
+    ///
+    /// The read's `binding` waits with the decoded read for the buffer to adopt it
+    /// ([`Documents::adopt`]); it comes back when no document claims the path.
+    pub fn reload(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        binding: FileBinding,
+    ) -> (Vec<u8>, Option<FileBinding>) {
         let claimed = self
             .lock()
             .documents
-            .values_mut()
-            .find(|document| document.path.as_deref() == Some(path))
-            .map(|document| {
+            .iter_mut()
+            .find(|(_, document)| document.path.as_deref() == Some(path))
+            .map(|(&id, document)| {
                 if let Some(forced) = document.forced.take() {
-                    return (forced, None);
+                    return (id, forced, None);
                 }
                 // File > Reload and a close's Discard read the format from disk (`Buffer.cpp:1094-1137`).
                 let watched = std::mem::take(&mut document.watched);
@@ -616,16 +884,31 @@ impl Documents {
                     .map(|written| written.format.clone());
                 let code_page = document.format.as_ref().and_then(|format| format.code_page);
                 let encoding = code_page.map_or(Encoding::Undecided, Encoding::CodePage);
-                (load_options(encoding), kept)
+                (id, load_options(encoding), kept)
             });
-        match claimed {
-            None => bytes,
-            Some((options, kept)) => self.decode(path, &bytes, read, options, kept),
+        let Some((buffer, options, kept)) = claimed else {
+            return (bytes, Some(binding));
+        };
+        let (decoded, read) = self.decode(path, &bytes, binding, options, kept);
+        // `load_bytes` names only the path, so every document on it gets the read: one file open
+        // in two windows reloads into each, and each adopts the read with its own text.
+        let mut state = self.lock();
+        let holders: Vec<EntityId> = state
+            .documents
+            .iter()
+            .filter(|&(&id, document)| id == buffer || document.path.as_deref() == Some(path))
+            .map(|(&id, _)| id)
+            .collect();
+        for holder in holders {
+            state.reloads.push(Reload {
+                buffer: holder,
+                read: read.clone(),
+            });
         }
+        (decoded, None)
     }
 
-    /// `binding` is the bound read's, and the file it read (`FileId::bound`) is the place a claim
-    /// remembers.
+    /// The place a claim remembers is the file the bound read read (`FileId::bound`).
     fn decode(
         &self,
         path: &Path,
@@ -633,8 +916,7 @@ impl Documents {
         binding: FileBinding,
         options: LoadOptions,
         kept: Option<Format>,
-    ) -> Vec<u8> {
-        let place = FileId::bound(path, &binding);
+    ) -> (Vec<u8>, Read) {
         let loaded = doc::load(bytes, &options);
         let (text, format, read_only, own) = match loaded {
             Ok(loaded)
@@ -659,27 +941,55 @@ impl Documents {
                 false,
             ),
         };
-        let mut state = self.lock();
-        for (_, claim) in &mut state.loading {
-            if claim.path == path {
-                claim.remembered = place.clone();
-            }
-        }
-        state.reads.retain(|read| read.path != path);
-        if state.reads.len() >= PENDING_READS {
-            state.reads.pop_front();
-        }
-        state.reads.push_back(Read {
+        let read = Read {
             path: path.to_path_buf(),
             text: TextId::of(&text),
+            load: false,
+            contested: false,
             format,
             read_only,
             own,
-            place,
-            binding,
-        });
-        drop(state);
-        [BOM, text.as_bytes()].concat()
+            place: FileId::bound(path, &binding),
+            binding: Bound::now(binding),
+        };
+        ([BOM, text.as_bytes()].concat(), read)
+    }
+
+    /// The binding K1 checks a document's save against (ADR 0018, the one rule): the file its
+    /// bytes were based on when they were frozen, or the file the document's own later writes put
+    /// in that file's place ([`Documents::landed`]). Never what the path names now.
+    pub(crate) fn save_binding(&self, ticket: &Ticket) -> Result<FileBinding, SaveError> {
+        let state = self.lock();
+        let document =
+            state
+                .documents
+                .get(&ticket.buffer)
+                .ok_or_else(|| SaveError::WriteFailed {
+                    path: ticket.path.clone(),
+                    reason: "its document was closed".into(),
+                })?;
+        if let Some(queued) = document
+            .queued
+            .iter()
+            .find(|queued| queued.save == ticket.save)
+        {
+            return Ok(queued.base.clone());
+        }
+        // A Save As into folders not made yet is bound by the door as it makes them
+        // ([`Unmade::make`]); any other base that could not be looked up refuses the save.
+        ticket.base.clone()
+    }
+
+    /// The Save As panel returned `path` for `buffer`: what is there now is what the user
+    /// approved replacing, or approved writing where nothing is. Taken in the panel's own turn,
+    /// before Zed looks the path up in a worktree, so nothing put there meanwhile is approved;
+    /// [`Documents::begin_save`] refuses a Save As whose destination is no longer this.
+    pub(crate) fn approve(&self, buffer: EntityId, path: &Path) {
+        let approved = match FileBinding::destination(path) {
+            Ok(destination) => Approved::Entry(destination),
+            Err(error) => Unmade::of(path).map_or(Approved::Refused(error), Approved::Unmade),
+        };
+        self.lock().approved.insert(buffer, approved);
     }
 
     /// A save starts: the buffer's text and format now, encoded, or why it is not written. Refused
@@ -695,7 +1005,7 @@ impl Documents {
     ) -> Result<Ticket, Refusal> {
         let snapshot = buffer.read(cx).text_snapshot();
         let id = buffer.entity_id();
-        let state = self.lock();
+        let mut state = self.lock();
         let refused = |refusal: fn(PathBuf) -> Refusal| refusal(path.to_path_buf());
         let document = state
             .documents
@@ -713,16 +1023,74 @@ impl Documents {
             return Err(refused(Refusal::Open));
         }
         let (format, bytes) = encoded(document, &snapshot, path)?;
+        // The file these bytes are based on. A Save writes over the file the document last read
+        // and took, or last wrote; one whose base is unknown (a conflicted read, a rename onto
+        // another file) is refused. A Save As writes where the panel's destination was.
+        let (base, unmade) = if save_as {
+            // The destination as the panel returned it, which it must still be: the user approved
+            // replacing that file, or writing where there was none (Codex review of e49ba0b, P1).
+            let approved = state
+                .approved
+                .get(&id)
+                .ok_or_else(|| refused(Refusal::Unapproved))?;
+            let now = FileBinding::destination(path);
+            match approved {
+                Approved::Entry(approved) => {
+                    if !now.is_ok_and(|now| same_entry(approved, &now)) {
+                        return Err(refused(Refusal::Unapproved));
+                    }
+                    (Ok(approved.clone()), None)
+                }
+                // Folders not made yet (Zed would create them, `fs.rs:1027`): still not made, under
+                // the same folder; the write makes them (`Unmade::make`).
+                Approved::Unmade(unmade) => {
+                    if now.is_ok() || !unmade.holds() {
+                        return Err(refused(Refusal::Unapproved));
+                    }
+                    let unmade_yet = SaveError::WriteFailed {
+                        path: path.to_path_buf(),
+                        reason: "its folder is not made yet".into(),
+                    };
+                    (Err(unmade_yet), Some(unmade.clone()))
+                }
+                Approved::Refused(error) => (Err(error.clone()), None),
+            }
+        } else if document.path.as_deref() == Some(path) {
+            let bound = document.binding.as_ref();
+            let bound = bound.ok_or_else(|| refused(Refusal::Unbound))?;
+            (Ok(bound.binding.clone()), None)
+        } else {
+            let saved = document.saved_as.iter().rev();
+            let mut written = saved.filter(|(_, claim, _)| claim.path == path);
+            let (_, _, bound) = written.next().ok_or_else(|| refused(Refusal::Unbound))?;
+            (Ok(bound.binding.clone()), None)
+        };
+        let from = document.path.clone();
+        let save = NEXT_SAVE.fetch_add(1, Ordering::SeqCst);
+        if save_as {
+            state.approved.remove(&id);
+        }
+        if let Ok(base) = &base
+            && let Some(document) = state.documents.get_mut(&id)
+        {
+            document.queued.push(Queued {
+                save,
+                path: path.to_path_buf(),
+                base: base.clone(),
+            });
+        }
         Ok(Ticket {
             buffer: id,
             path: path.to_path_buf(),
             save_as,
-            from: document.path.clone(),
+            from,
             place: FileId::of(path),
             bytes,
             format,
             snapshot,
-            save: NEXT_SAVE.fetch_add(1, Ordering::SeqCst),
+            save,
+            base,
+            unmade,
             abandoned: Arc::default(),
             #[cfg(test)]
             seq: self.1.next(),
@@ -733,15 +1101,29 @@ impl Documents {
     /// only while they are its file's: a save that lands after its buffer moved to another path
     /// vouches for nothing. A Save As's file is the document's from now on, though Zed gives the
     /// buffer the file only later ([`Documents::file_changed`]).
-    /// `written` is the binding of the file the write published, which the document saves to next.
-    /// `before` is what the write was bound to: every document bound to that entry is rebound.
-    pub fn landed(&self, ticket: &Ticket, before: &FileBinding, written: &FileBinding) {
-        let place = FileId::bound(&ticket.path, written).or_else(|| ticket.place.clone());
+    /// `written` is the binding of the file the write published, the document's from now on.
+    pub fn landed(&self, ticket: &Ticket, written: FileBinding) {
+        let place = FileId::bound(&ticket.path, &written).or_else(|| ticket.place.clone());
+        let written = Bound::now(written);
         let mut state = self.lock();
-        rebind_entry(&mut state, before, written);
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
+        // Chaining: the entry this write replaced is now the one it wrote, for every queued save
+        // of this document based on that entry at this path, so they land in turn. An entry is a
+        // folder, a final name and a file: a hard link of the same file under another name is
+        // another entry, which a chain never moves a save onto (Codex review of e49ba0b, P2).
+        let at = document
+            .queued
+            .iter()
+            .position(|queued| queued.save == ticket.save);
+        if let Some(replaced) = at.map(|at| document.queued.remove(at).base) {
+            for queued in &mut document.queued {
+                if queued.path == ticket.path && same_entry(&queued.base, &replaced) {
+                    queued.base = written.binding.clone();
+                }
+            }
+        }
         if document.path.as_deref() == Some(ticket.path.as_path()) {
             document.place = place.clone();
             document.binding = Some(written.clone());
@@ -756,8 +1138,8 @@ impl Documents {
                 Claim {
                     path: ticket.path.clone(),
                     remembered: place,
-                    binding: Some(written.clone()),
                 },
+                written,
             ));
         }
         let current = document.path.as_deref() == Some(ticket.path.as_path())
@@ -832,36 +1214,26 @@ impl Documents {
         self.binding_of(copy.buffer)
     }
 
-    /// What `buffer`'s document's save is bound to: its own last read or write.
+    /// What `buffer`'s document is bound to (K1): its own latest adopted read or landed write,
+    /// `None` while unbound (ADR 0018, the one rule).
     pub(crate) fn binding_of(&self, buffer: EntityId) -> Option<FileBinding> {
         let state = self.lock();
-        state.documents.get(&buffer)?.binding.clone()
+        let bound = state.documents.get(&buffer)?.binding.as_ref()?;
+        Some(bound.binding.clone())
     }
 
-    /// What a save's write is bound to: the document's own binding when it saves to its path, a
-    /// landed Save As's binding when it saves to that file again, otherwise nothing (what is
-    /// there at the write).
-    pub(crate) fn save_binding(&self, ticket: &Ticket) -> Option<FileBinding> {
-        let state = self.lock();
-        let document = state.documents.get(&ticket.buffer)?;
-        if document.path.as_deref() == Some(ticket.path.as_path()) {
-            return document.binding.clone();
-        }
-        let (_, claim) =
-            (document.saved_as.iter().rev()).find(|(_, claim)| claim.path == ticket.path)?;
-        claim.binding.clone()
-    }
-
-    /// A copy landed on its own document's file, under the door's lock: the document is bound to
-    /// the file written and remembers it, so its next Save meets that inode.
-    pub(crate) fn copied(&self, copy: &Copy, before: &FileBinding, written: &FileBinding) {
+    /// A copy landed on its own document's file, under the door's lock: it is that document's own
+    /// write, so the document is bound to the file written and remembers it, and its next Save
+    /// meets that inode. Only this document: another document bound to the file replaced shows
+    /// bytes it never read, so it stays bound to its own read until it reloads (the one rule).
+    pub(crate) fn copied(&self, copy: &Copy, written: &FileBinding) {
+        let written = Bound::now(written.clone());
         let mut state = self.lock();
-        rebind_entry(&mut state, before, written);
         if let Some(document) = state.documents.get_mut(&copy.buffer)
             && let Some(path) = document.path.as_deref()
         {
-            document.place = FileId::bound(path, written);
-            document.binding = Some(written.clone());
+            document.place = FileId::bound(path, &written.binding);
+            document.binding = Some(written);
         }
     }
 
@@ -905,7 +1277,6 @@ impl Documents {
             Claim {
                 path: path.to_path_buf(),
                 remembered: None,
-                binding: None,
             },
         ));
         Loading {
@@ -924,6 +1295,12 @@ impl Documents {
                 .values()
                 .map(|document| document.saved_as.len())
                 .sum::<usize>()
+    }
+
+    /// Reloads read and not yet adopted or ended.
+    #[cfg(test)]
+    pub(crate) fn pending_reloads(&self) -> usize {
+        self.lock().reloads.len()
     }
 
     /// Sets the file `buffer`'s document remembers, as an inode reused by the file system would.
@@ -953,21 +1330,71 @@ impl Documents {
             return;
         };
         let snapshot = buffer.read(cx).text_snapshot();
+        let text = TextId::of_chunks(snapshot.as_rope().chunks());
+        let id = buffer.entity_id();
         let mut state = self.lock();
-        let Some(at) = state.reads.iter().position(|read| read.path == path) else {
-            return;
+        let read = if state.reloads.iter().any(|reload| reload.buffer == id) {
+            // A reload Zed took: one of this buffer's reads with its text is the one applied, and
+            // every reload of the buffer ends here. Only then does its binding take effect; with
+            // no read of that text, K1 keeps the old one and a save is refused. `load_bytes` names
+            // only the path, so when reads of two files match, which one was applied is unknown
+            // and the document is unbound (ADR 0018, the one rule).
+            let candidate = |reload: &Reload| {
+                reload.buffer == id && reload.read.path == path && reload.read.text == text
+            };
+            let mut taken = state
+                .reloads
+                .iter()
+                .rfind(|reload| candidate(reload))
+                .map(|reload| reload.read.clone());
+            if let Some(taken) = &mut taken {
+                taken.contested |= state.reloads.iter().any(|reload| {
+                    candidate(reload)
+                        && !same_node(&reload.read.binding.binding, &taken.binding.binding)
+                });
+            }
+            state.reloads.retain(|reload| reload.buffer != id);
+            let Some(taken) = taken else {
+                return;
+            };
+            // The read served this buffer's reload, so no other document waits for it: a twin
+            // that never reloads (a dirty one) would otherwise keep its copy, and its claim,
+            // for good (Codex review of 0d335d2, finding 2). A contested read may be a twin's
+            // own, so the twin keeps its copy and is unbound too.
+            if !taken.contested {
+                let stamp = taken.binding.stamp;
+                state
+                    .reloads
+                    .retain(|reload| reload.read.binding.stamp != stamp);
+            }
+            taken
+        } else {
+            // An open: built from a load's read of the path with the buffer's text, the newest
+            // one taken, even while another load of the path waits with a different file's.
+            let candidate = |read: &Read| read.load && read.path == path && read.text == text;
+            let Some(at) = state.reads.iter().rposition(candidate) else {
+                return;
+            };
+            let mut read = state.reads.remove(at).expect("position is in range");
+            // Loads whose reads decode to this text from another file cannot be told apart
+            // (`open_sync` names only the path): none of them is bound.
+            for other in state.reads.iter_mut() {
+                if candidate(other) && !same_node(&other.binding.binding, &read.binding.binding) {
+                    other.contested = true;
+                    read.contested = true;
+                }
+            }
+            read
         };
-        let read = state.reads.remove(at).expect("position is in range");
-        if read.text != TextId::of_chunks(snapshot.as_rope().chunks()) {
-            return;
-        }
         // Its own save read back changes nothing: the document keeps its exceptions, conversions
         // and undo-reachable formats (ENC-EX-8).
         if read.own
             && let Some(document) = state.documents.get_mut(&buffer.entity_id())
         {
-            document.place = read.place;
-            document.binding = Some(read.binding);
+            if newer(document.binding.as_ref(), &read.binding) {
+                document.place = read.place;
+                document.binding = (!read.contested).then_some(read.binding);
+            }
             if document
                 .snapshots
                 .back()
@@ -1016,6 +1443,14 @@ impl Documents {
         let was_read_only = previous.is_some_and(|document| document.read_only.is_some());
         let written = previous.and_then(|document| document.written.clone());
         let saved_as = previous.map_or_else(Vec::new, |document| document.saved_as.clone());
+        let queued = previous.map_or_else(Vec::new, |document| document.queued.clone());
+        // A save that landed after this read keeps its binding and place.
+        let (place, binding) = match previous {
+            Some(document) if !newer(document.binding.as_ref(), &read.binding) => {
+                (document.place.clone(), document.binding.clone())
+            }
+            _ => (read.place, (!read.contested).then_some(read.binding)),
+        };
         // Notepad++ empties undo whenever it loads a file (`Buffer.cpp:2118`, `2217-2219`), so the
         // text read is the new base: no undo can remove it, and a conversion marker placed on it
         // is never lost to the reload's own edit.
@@ -1029,9 +1464,9 @@ impl Documents {
         state.documents.insert(
             buffer.entity_id(),
             Document {
+                buffer: buffer.downgrade(),
                 path: Some(path),
-                place: read.place,
-                binding: Some(read.binding),
+                place,
                 untitled: None,
                 format,
                 exceptions,
@@ -1039,6 +1474,8 @@ impl Documents {
                 snapshots: VecDeque::from([snapshot]),
                 written,
                 saved_as,
+                binding,
+                queued,
                 base,
                 conversions: Vec::new(),
                 forced: None,
@@ -1063,9 +1500,44 @@ impl Documents {
         };
         if taken {
             self.adopt(buffer, cx);
-        } else if let Some(path) = abs_path(buffer, cx) {
-            self.lock().reads.retain(|read| read.path != path);
+        } else {
+            let id = buffer.entity_id();
+            let mut state = self.lock();
+            let own: Vec<u64> = state
+                .reloads
+                .iter()
+                .filter(|reload| reload.buffer == id)
+                .map(|reload| reload.read.binding.stamp)
+                .collect();
+            state.reloads.retain(|reload| reload.buffer != id);
+            // With one record, that read was this reload's own: the twins' copies of it go too.
+            // With more, which was its own is unknown, and a twin's copy is kept (it only claims
+            // a file too many).
+            if let [stamp] = own[..] {
+                state
+                    .reloads
+                    .retain(|reload| reload.read.binding.stamp != stamp);
+            }
         }
+        self.drop_idle_reloads(cx);
+    }
+
+    /// A reload's read is filed for every document on its path, since `load_bytes` names only
+    /// the path; only a document with a reload in flight can adopt one. When a reload ends, every
+    /// other document drops what was filed for it, so a twin that never reloads (a dirty one)
+    /// keeps no claim (Codex review of 23369d5, finding 4).
+    fn drop_idle_reloads(&self, cx: &App) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let documents = &state.documents;
+        state.reloads.retain(|reload| {
+            documents.get(&reload.buffer).is_some_and(|document| {
+                document
+                    .buffer
+                    .upgrade()
+                    .is_some_and(|buffer| buffer.read(cx).is_reloading())
+            })
+        });
     }
 
     fn edited(&self, buffer: &Entity<Buffer>, cx: &App) {
@@ -1087,8 +1559,12 @@ impl Documents {
         }
     }
 
-    fn released(&self, buffer: EntityId) {
-        self.lock().documents.remove(&buffer);
+    fn released(&self, buffer: EntityId, cx: &App) {
+        let mut state = self.lock();
+        state.documents.remove(&buffer);
+        state.reloads.retain(|reload| reload.buffer != buffer);
+        drop(state);
+        self.drop_idle_reloads(cx);
     }
 
     /// A buffer with no file is a new document in the New Document format: UTF-8 without BOM
@@ -1102,9 +1578,9 @@ impl Documents {
         state.documents.insert(
             buffer.entity_id(),
             Document {
+                buffer: buffer.downgrade(),
                 path: None,
                 place: None,
-                binding: None,
                 untitled: None,
                 format: Some(Format {
                     mode: UniMode::Utf8NoBom,
@@ -1118,6 +1594,8 @@ impl Documents {
                 snapshots: VecDeque::from([snapshot]),
                 written: None,
                 saved_as: Vec::new(),
+                binding: None,
+                queued: Vec::new(),
                 conversions: Vec::new(),
                 forced: None,
                 lossy_confirmed: None,
@@ -1128,7 +1606,7 @@ impl Documents {
 
     /// "new N" for an untitled document an editor shows; the number is taken on first call.
     /// Only the project's buffers are documents: a search field's buffer is not.
-    fn untitled_title(&self, buffer: &Entity<Buffer>) -> Option<String> {
+    pub(crate) fn untitled_title(&self, buffer: &Entity<Buffer>) -> Option<String> {
         let mut state = self.lock();
         let used: Vec<usize> = state
             .documents
@@ -1151,13 +1629,36 @@ impl Documents {
             && let Some(document) = self.lock().documents.get_mut(&buffer.entity_id())
         {
             if document.path.as_ref() != Some(&path) {
-                // A Save As's file is the place its write left; any other is what is there now,
-                // with no binding of its own until the document reads or writes it.
-                let landed = (document.saved_as.iter().rev()).find(|(_, claim)| claim.path == path);
-                (document.place, document.binding) = landed.map_or_else(
-                    || (FileId::of(&path), None),
-                    |(_, claim)| (claim.remembered.clone(), claim.binding.clone()),
-                );
+                // A Save As's file is the place and binding its write left. Any other path is a
+                // rename (Codex review of 23369d5, finding 2).
+                let saved = document
+                    .saved_as
+                    .iter()
+                    .rev()
+                    .find(|(_, claim, _)| claim.path == path);
+                match saved {
+                    Some((_, claim, bound)) => {
+                        (document.place, document.binding) =
+                            (claim.remembered.clone(), Some(bound.clone()));
+                    }
+                    None => {
+                        // One look at the new name. The document follows only onto the very file
+                        // its binding is, by identity: a name, folded or not, never stands in
+                        // for it (Codex review of 2521491, P1 2). Any other file there is one it
+                        // never read, so it is unbound: Save is refused, Save As still works.
+                        let now = FileBinding::destination(&path).ok();
+                        let bound = document.binding.as_ref().map(|bound| &bound.binding);
+                        let follows = bound
+                            .zip(now.as_ref())
+                            .is_some_and(|(bound, now)| same_node(bound, now));
+                        if follows {
+                            document.place = now.as_ref().and_then(|now| FileId::bound(&path, now));
+                            document.binding = now.map(Bound::now);
+                        } else {
+                            document.binding = None;
+                        }
+                    }
+                }
             }
             document.path = Some(path);
             document.untitled = None;
@@ -1399,10 +1900,6 @@ impl Documents {
     /// A document's format now, exceptions included, and whether it is read-only: ENC-EX-7,
     /// Edit › Read-Only or a file Tessera may not write. None for a buffer that is no document;
     /// an undecodable document has no format.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M3 search calls it (plan, tickets 4-5)")
-    )]
     pub(crate) fn format_of(
         &self,
         buffer: &Entity<Buffer>,
@@ -1665,6 +2162,42 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Whether two bindings are one file by identity (device and inode), never by name.
+fn same_node(a: &FileBinding, b: &FileBinding) -> bool {
+    matches!(
+        (a, b),
+        (FileBinding::File { file: a, .. }, FileBinding::File { file: b, .. }) if a == b
+    )
+}
+
+/// Whether two bindings are one directory entry: the same folder, and the same final name and file
+/// in it, or no file in it. Permissions are not identity.
+fn same_entry(a: &FileBinding, b: &FileBinding) -> bool {
+    match (a, b) {
+        (
+            FileBinding::File {
+                folder: a_folder,
+                file: a_file,
+                name: a_name,
+                ..
+            },
+            FileBinding::File {
+                folder: b_folder,
+                file: b_file,
+                name: b_name,
+                ..
+            },
+        ) => a_folder == b_folder && a_file == b_file && a_name == b_name,
+        (FileBinding::Absent { folder: a, .. }, FileBinding::Absent { folder: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
+/// Whether `read` was taken after the document's binding, which it may then replace.
+fn newer(binding: Option<&Bound>, read: &Bound) -> bool {
+    binding.is_none_or(|bound| bound.stamp < read.stamp)
+}
+
 /// Whether a write of `target` (spelled `path`) touches a claim on `claim`: the target is, or is a
 /// folder holding, the file the claim's name resolves to now or the one it `remembered`, or it is
 /// the claim's name as written.
@@ -1673,30 +2206,6 @@ fn touches(target: &FileId, path: &Path, claim: &Path, remembered: Option<&FileI
     claim == path
         || FileId::of(claim).is_some_and(|now| covers(&now))
         || remembered.is_some_and(covers)
-}
-
-/// Tessera's own write replaced the entry `before` names (the same file under the same name in the
-/// same folder) with `written`: every document bound to that entry, one file open in two windows
-/// included, is bound to the file written. Only a write through the door does this; a read never
-/// rebinds another document (Codex on 97c9b96, P1).
-fn rebind_entry(state: &mut State, before: &FileBinding, written: &FileBinding) {
-    let FileBinding::File {
-        folder, file, name, ..
-    } = before
-    else {
-        return;
-    };
-    for document in state.documents.values_mut() {
-        let bound_there = matches!(
-            &document.binding,
-            Some(FileBinding::File { folder: f, file: i, name: n, .. })
-                if f == folder && i == file && n == name
-        );
-        if bound_there && let Some(path) = document.path.as_deref() {
-            document.place = FileId::bound(path, written);
-            document.binding = Some(written.clone());
-        }
-    }
 }
 
 /// A document other than `buffer` whose file is `path`, compared as files, not spellings. A path
@@ -1879,7 +2388,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
                 .detach();
                 let on_release = documents.clone();
                 let id = buffer.entity_id();
-                cx.observe_release(buffer, move |_, _, _| on_release.released(id))
+                cx.observe_release(buffer, move |_, _, cx| on_release.released(id, cx))
                     .detach();
             })
             .detach();
@@ -2115,10 +2624,16 @@ pub fn register(workspace: &mut Workspace) {
                 return;
             };
             let path = chosen.await.ok().and_then(Result::ok).flatten();
+            let documents = cx.update(|_, cx| global(cx)).ok().flatten();
+            // What the user approved, in this turn: Zed's worktree lookup awaits before the save
+            // starts, and a file put there meanwhile is not approved (`Documents::approve`).
+            if let (Some(buffer), Some(chosen), Some(documents)) = (&buffer, &path, &documents) {
+                documents.approve(buffer.entity_id(), chosen);
+            }
             // Nothing is claimed: the save itself repeats this check when it starts
             // (`Documents::begin_save`), so a Save As Zed never writes leaves no state.
             if let (Some(buffer), Some(chosen)) = (&buffer, &path)
-                && let Some(documents) = cx.update(|_, cx| global(cx)).ok().flatten()
+                && let Some(documents) = documents
                 && let Some(other) = documents.open_elsewhere(buffer.entity_id(), chosen)
             {
                 // `NppIO.cpp:2079-2087`: say so, show the document that has it, save nothing.
@@ -2462,8 +2977,109 @@ impl StatusItemView for DocumentStatus {
 mod interleave_tests;
 
 #[cfg(test)]
+#[path = "one_rule_checker.rs"]
+mod one_rule_checker;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finding 3 (Codex review of e49ba0b, P2): a Save As into folders not made yet makes them
+    /// under the folder the panel saw, however Zed spells the path, and refuses a name someone
+    /// else took, a link included.
+    #[test]
+    fn unmade_folders_are_made_new_under_the_approved_folder() {
+        let folder = tempfile::tempdir().expect("folder");
+        let real = folder.path().canonicalize().expect("canonical");
+        // Another spelling of the folder: a link to it.
+        let spelled = real.join("alias");
+        std::os::unix::fs::symlink(&real, &spelled).expect("an alias");
+        let unmade = Unmade::of(&spelled.join("new/deeper/q.txt")).expect("folders to make");
+        let made = unmade
+            .make(&real.join("new/deeper/q.txt"))
+            .expect("made under the approved folder");
+        let FileBinding::Absent {
+            folder: Some(identity),
+            ..
+        } = made
+        else {
+            panic!("bound to no file in a folder: {made:?}");
+        };
+        let deeper = std::fs::metadata(real.join("new/deeper")).expect("made");
+        assert_eq!(identity, NodeIdentity::of_metadata(&deeper));
+        assert!(matches!(
+            unmade.make(&real.join("new/deeper/q.txt")),
+            Err(SaveError::FileChangedOnDisk { .. })
+        ));
+        let linked = Unmade::of(&real.join("link/q.txt")).expect("a folder to make");
+        std::fs::create_dir(real.join("other")).expect("other");
+        std::os::unix::fs::symlink("other", real.join("link")).expect("a link");
+        assert!(matches!(
+            linked.make(&real.join("link/q.txt")),
+            Err(SaveError::FileChangedOnDisk { .. })
+        ));
+        assert_eq!(
+            std::fs::read_dir(real.join("other"))
+                .expect("other")
+                .count(),
+            0
+        );
+    }
+
+    /// Finding 4 (Codex review of e49ba0b, P2): a read a load may still adopt is never evicted.
+    /// Past the cap a new load's read is refused with a clear error; a search's read is not kept;
+    /// an ended load frees its reads.
+    #[test]
+    fn reads_waiting_for_a_load_are_kept_and_capped() {
+        let documents = Arc::new(Documents::default());
+        let folder = std::env::temp_dir();
+        let path = |i: usize| folder.join(format!("load-{i}.txt"));
+        let loads: Vec<Loading> = (0..=PENDING_READS)
+            .map(|i| documents.loading(&path(i)))
+            .collect();
+        for i in 0..PENDING_READS {
+            documents
+                .open(&path(i), b"text\n", FileBinding::Unknown)
+                .expect("a read under the cap");
+        }
+        let searched = folder.join("searched.txt");
+        documents
+            .open(&searched, b"text\n", FileBinding::Unknown)
+            .expect("a search read");
+        assert_eq!(
+            documents.lock().reads.len(),
+            PENDING_READS,
+            "the search read is not kept"
+        );
+        let refused = documents
+            .open(&path(PENDING_READS), b"text\n", FileBinding::Unknown)
+            .expect_err("a load's read past the cap");
+        assert!(
+            refused.to_string().contains("too many files at once"),
+            "{refused}"
+        );
+        assert!(
+            documents
+                .lock()
+                .reads
+                .iter()
+                .any(|read| read.path == path(0)),
+            "the oldest waiting read is kept"
+        );
+        let mut loads = loads.into_iter();
+        drop(loads.next());
+        assert!(
+            !documents
+                .lock()
+                .reads
+                .iter()
+                .any(|read| read.path == path(0)),
+            "an ended load's read is dropped"
+        );
+        documents
+            .open(&path(PENDING_READS), b"text\n", FileBinding::Unknown)
+            .expect("room once a load ended");
+    }
 
     #[test]
     fn every_code_page_names_its_character_sets_item() {

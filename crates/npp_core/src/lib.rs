@@ -5,3 +5,5 @@ pub mod menu;
 mod menu_table;
 pub mod codepage;
 pub mod doc;
+pub mod formats;
+pub mod snapshot;

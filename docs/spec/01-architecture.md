@@ -59,7 +59,10 @@ Window (Zed MultiWorkspace)
   read (hardening K1). Zed's in-place writes are never used for a document.
 - External change: Zed's worktree watches open files, reloads a clean buffer and marks a dirty one
   as conflicted; Notepad++'s rules (VIEW-EXT-1) are M2's. A reload binds the buffer to the file it
-  read again (Zed reloads through `Fs::load_bytes`, which goes through `safe_save::read_bound`).
+  read again (Zed reloads through `Fs::load_bytes`, which goes through `safe_save::read_bound`), but
+  only once the buffer adopts that text: a reload Zed abandons for typing (ADR 0016) keeps the old
+  binding. Until then the reload claims the file it read (ADR 0018). Each document keeps its own
+  binding, so one file open in two windows binds each window to the bytes it shows.
   A conflicted buffer's *Overwrite* is refused by K1, since the file on disk is not the one that was
   read; the edits stay in the buffer for *Save As* or *Discard Edits*.
 - Quit and window close ask about each unsaved document (Zed's `prepare_windows_to_quit`);
@@ -86,4 +89,5 @@ Window (Zed MultiWorkspace)
 `~/Library/Application Support/Tessera/` holds the same file tree as Notepad++'s
 `%APPDATA%\Notepad++\`. Zed's own state (its settings, keymap and SQLite database) lives in
 `~/Library/Application Support/Tessera/zed/`, so the user's own Zed setup is never read or written.
-`TESSERA_DATA_DIR` moves Zed's state for tests. `-settingsDir=<path>` arrives with M7.
+`TESSERA_DATA_DIR` moves Zed's state for tests, and the Notepad++ tree into its `npp` folder.
+`-settingsDir=<path>` arrives with M7.

@@ -1665,6 +1665,12 @@ impl Buffer {
         cx.notify();
     }
 
+    /// Tessera (ADR 0018): whether a reload has started and not ended, so a read it made may
+    /// still be adopted. A reload that failed stays started until the next one.
+    pub fn is_reloading(&self) -> bool {
+        self.reload_task.is_some()
+    }
+
     /// Reloads the contents of the buffer from disk.
     pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
         self.reload_impl(None, cx)

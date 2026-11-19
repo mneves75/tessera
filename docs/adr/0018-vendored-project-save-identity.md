@@ -82,7 +82,7 @@ marked vendored. Test-only calls are exercised by tests, not product features.
 | `extension/extension_builder.rs:107`, `extension_resources.rs:10-101` | Extension build/copy resources | Internal roots allowed. Extension host and dev_container are not in Tessera's linked graph. Their archive/download callers cannot execute here. |
 | `fs/fs.rs:3619-3630` | Recursive copy helper | Every recursive mutation re-enters Fs and the boundary. |
 | Tessera `menus.rs`, `docs/spec/command-coverage.md` | File > Rename, Move to Recycle Bin, Save a Copy As | All three were already **missing/disabled** at d930af6; none had an Fs caller to migrate. This fix does not silently disable a performed feature. |
-| Tessera `fs.rs` `save_copy` (Documents `copy_of`, `Door::write_copy`) | File > Save a Copy As (`NppCommands.cpp:452-454`, `NppIO.cpp:2048-2055`, `Buffer.cpp:1706-1710`) | A Documents operation, not raw Fs: the buffer is encoded as Save encodes it and written through safe_save under the door lock. The destination is bound once there, afresh (`FileBinding::destination`; a name copied to before may name another file by now, Codex on d82a7e1, P2), and that one binding decides everything; a path never decides who owns a file (Codex on d82a7e1, P1). It is the document's own file only when it is the entry the document is bound to, by its own binding: every document keeps the binding of its own last read or write (`Document::binding`, keyed by its buffer), so another window's read of the same path never rebinds it (Codex on 97c9b96, P1): the same folder, inode and final name, or that name found deleted in that folder (`is_entry`). Otherwise the claims are checked against its inode (`Documents::copy_claimant`) and any other document's claim refuses it (Save As's rule); its own file is allowed through any name, a link included. `write_atomically` writes to that binding, so a link put at the name after the check is a change K1 refuses (Codex on 5b3d6b3, P1). Written over its own file, the document's binding and remembered id move to the file written, so its next Save and a later copy through the same link meet the new inode (Codex on 5b3d6b3 and d82a7e1, P2). Tessera's own write (a Save or a Copy through the door) rebinds every document bound to the entry it replaced (same folder, inode and name: one file open in two windows); a read never rebinds another document. The source's path, unsaved state, format and title do not change; no claim is taken. |
+| Tessera `fs.rs` `save_copy` (Documents `copy_of`, `Door::write_copy`) | File > Save a Copy As (`NppCommands.cpp:452-454`, `NppIO.cpp:2048-2055`, `Buffer.cpp:1706-1710`) | A Documents operation, not raw Fs: the buffer is encoded as Save encodes it and written through safe_save under the door lock. The destination is bound once there, afresh (`FileBinding::destination`; a name copied to before may name another file by now, Codex on d82a7e1, P2), and that one binding decides everything; a path never decides who owns a file (Codex on d82a7e1, P1). It is the document's own file only when it is the entry the document is bound to, by its own binding: every document keeps the binding of its own last read or write (`Document::binding`, keyed by its buffer), so another window's read of the same path never rebinds it (Codex on 97c9b96, P1): the same folder, inode and final name, or that name found deleted in that folder (`is_entry`). Otherwise the claims are checked against its inode (`Documents::copy_claimant`) and any other document's claim refuses it (Save As's rule); its own file is allowed through any name, a link included. `write_atomically` writes to that binding, so a link put at the name after the check is a change K1 refuses (Codex on 5b3d6b3, P1). Written over its own file, the document's binding and remembered id move to the file written, so its next Save and a later copy through the same link meet the new inode (Codex on 5b3d6b3 and d82a7e1, P2). Tessera's own write rebinds the document that wrote it: a Save, with its queued saves chained (Chaining below), and a Copy onto its own file. Another document bound to the entry it replaced (one file open in two windows) keeps the binding of its own read, since its text never showed the bytes written, and its Save is refused until it reads the new file, as Zed reloads a clean buffer (the one rule; `one_file_in_two_windows_saves_from_each`). A read never rebinds another document either. Raw `Fs` writes keep their own path map in the door, which no document consults. The source's path, unsaved state, format and title do not change; no claim is taken. |
 | Tessera `fs.rs` `trash` (Documents `sole_claimant`, `Door::trash`) | File > Move to Recycle Bin (`NppIO.cpp:2346-2380`, `Buffer.cpp:1185-1208`) | A Documents operation, not raw Fs, and no trash-rs: under the door lock, only when the document is the file's sole claimant, `safe_save::trash_bound` works through descriptors and never looks a path up after its check (Codex on d82a7e1, P1). It opens the entry's folder (`O_NOFOLLOW_ANY`) and checks the entry there without following: a regular file must be the bound file in the bound folder; a link must lead to the bound file, and the link is what goes (a link's target is fixed for its inode, so a relative link is never resolved again from the Trash; Codex on d82a7e1, P2). It opens the Trash of the file's volume by descriptor (`~/.Trash` opened `O_NOFOLLOW` from the home folder's `O_NOFOLLOW_ANY` descriptor, or `<f_mntonname>/.Trashes/<uid>` created 0700; a folder this user owns on that volume; otherwise refused, never a path-based fallback; Codex on 97c9b96, P2), renames the entry there with `renameatx_np` `RENAME_EXCL` under the first free Finder-style name ("a 2.txt", the stem cut at a UTF-8 boundary to fit `NAME_MAX`; Codex on 97c9b96, P3), and checks what arrived by `fstatat` without following against the entry checked. A mismatch is renamed back (`RENAME_EXCL`) and refused; if the name was taken by then, it stays in the Trash and the error names it (`NotPutBack`). No private folder exists at any step, so a crash leaves the file at its name or in the Trash (Codex on d82a7e1, P2). A volume without `RENAME_EXCL` (ENOTSUP) is refused with "its volume cannot move it without risking another file there", and so are its rollback and restore: no plain-rename fallback (Codex on 97c9b96, P1). The document (its own binding and claim) is dropped only after the move, and its tabs close in every window without asking. The door gives its own `TrashId` (a version range Zed's `RealFs` slotmap never reaches), recording the moved entry's identity and the identity of the folder it left; `Fs::restore` checks both by descriptor (ESTALE refuses) and puts it back with `RENAME_EXCL`, refused while a document claims the path (Codex on 97c9b96, P2). Limits 5 and 6 below are accepted. Finder's Put Back has no record of where the file came from (Tessera writes no `.DS_Store`). File > Rename stays missing. |
 
 No performed Notepad++ feature was found that requires an unrouteable raw user
@@ -99,70 +99,146 @@ blocks every writer until it registers or ends. File identity (`safe_save::FileI
 uses the nearest resolvable ancestor when a parent was deleted, NFC normalization,
 and the volume's case-sensitivity probe.
 
-### Claims: what a write is refused on (owner decision, 2026-11-16)
+### Claims and the one rule (owner decisions, 2026-11-16 and 2026-11-17)
 
-Every claim (an open or loading document's name, a Save As not adopted yet) also
-remembers the file its name stood for when Tessera last read or wrote it: a
-`FileId` from the bound read itself (`FileId::bound`, the inode the read read, so a
-rename between the read and its decode cannot move it), taken after each write
-through the door, and at adoption. It is refreshed when a reload or adoption re-reads or rewrites the file,
-and is `None` if the name did not resolve then. Under the door lock, a write is
-refused if its target is any of these:
+Two checks guard every write, both under the door lock: the one rule decides what a
+document's own save may replace, and claims decide which files anyone's write may touch.
+
+**The one rule.** A write lands on a path only if the file at that path, when the write
+happens, is the exact file the writing document's bytes are based on. "The exact file" is
+identity: device and inode (`FileId::same_file`, and safe_save's K1 binding, checked by
+the bound writer at the write itself). A name, a folded name or a path never stands in
+for it. K1's other checks stay: the folder, the final name byte for byte, and the
+permissions it recreates a deleted file with (K9).
+
+- **Base.** It is frozen with the bytes, in `Documents::begin_save` (`Ticket::base`). For
+  a Save it is the document's binding: the file the document last read and took (its
+  open, or a reload Zed applied) or last wrote itself, whichever the door stamped later.
+  For a Save As it is what the user approved: the destination taken in the panel's own
+  turn, before Zed's worktree lookup awaits (`Documents::approve`): no file in that
+  folder, or the file the user chose to replace. `begin_save` refuses a Save As whose
+  destination is no longer that entry (`Refusal::Unapproved`), and the writer refuses
+  one that changes after. A Save As never recreates a destination deleted after its
+  panel; only a Save of the document's own file recreates it (K9). When the folder did
+  not exist at the panel, the approval holds the nearest existing folder above by
+  identity, and the door makes each missing folder itself (`Unmade::make`) and writes
+  only into the folder it made: a folder or a link put there meanwhile is refused, never
+  followed. A Save As onto a file another document has open is still refused by the
+  claims below.
+- **Chaining.** When a save of document D lands, every queued save of D based on the
+  entry it replaced at that path (folder, final name and file) moves onto the file it
+  wrote (`Document::queued`, `Documents::landed`). Two queued saves of one document then
+  land in turn and never refuse each other. A hard link of the same file under another
+  name is another entry, so a chain never moves a save onto it. Another document's write
+  is never chained: a twin bound to the file D replaced is refused until it reads the new
+  one.
+- **Reads wait for their load.** A read a load may build a buffer from stays until a
+  buffer adopts it or every load of its path ends; it is never evicted. Reads no load
+  waits for (project search's) are not kept. Past 64 waiting reads a new load's read is
+  refused with an error that says to open the file again.
+- **Unbound.** A document whose base is unknown has no binding, and its Save is refused
+  with `Refusal::Unbound`, which says Save As still works. That covers ambiguous reads
+  and a rename Zed reports (`file_changed`) whose new name is another file than the bound
+  one. Save As to a new path works.
+- **Ambiguous reads bind nothing.** The door's `open_sync` and `load_bytes` receive a
+  path, not a buffer, so Tessera cannot know which twin asked, and the vendored `project`
+  is not patched to say. A reload read may still be filed for every document on the
+  path. A buffer adopts a read's identity only when every read it could have been built
+  from (same path, same text) is of one file. Reads of two files that decode to one text
+  (I in UTF-8, J in UTF-16) mark each other contested. Whoever adopts either is unbound,
+  and a twin keeps its copy of a contested reload read, so it is unbound too. One read of
+  one file adopted by both windows binds both (`one_file_in_two_windows_reloads_into_both`).
+
+The rule replaced the special cases of four review rounds, which are deleted: the
+adopted-reload counter, `save_binding`'s path-equality branches, read deduplication by
+path and text, and the folded-place match of `FileId::is` where it decided a write
+(following a rename; the asker's own-file exemption in `State::claimant` only lets a write
+past the claims to the one rule, which decides it). The
+vendored `Buffer::is_reloading` stays: reload records are filed for every document on a
+path, and when a reload ends only documents with a reload in flight keep theirs (Codex
+review of 23369d5, finding 4).
+
+The checker is `crates/tessera/src/one_rule_checker.rs`. It enumerates every interleaving
+of 22 scenarios (1137 orderings at e8f2080: fourteen first-round scenarios, 1009, and eight
+from the Codex review of e49ba0b, 128). It drives the real `Documents`, `TesseraFs`'s door
+and safe_save, with Zed's own `Buffer::reload`, in a fresh temporary folder per ordering.
+A Save As starts at its panel's return; each write is two steps, its decision and its
+landing, with only another program acting between them; that program replaces, rewrites,
+renames, hard-links, re-points a symbolic link to, or deletes a file, swaps a link in for
+a folder, and project search can push reads through the queue. A model kept apart from
+the product judges each step:
+
+- a landed write replaced its ticket's base entry, its own chained write, or what the Save
+  As panel approved;
+- a refused write changes nothing;
+- each document's binding is exactly the entry its own latest adopted read or landed write
+  produced, never one it saw earlier.
+
+Case-only scenarios run only where the volume ignores case, and the test prints which it
+skips. At 2521491 four scenarios failed: the queued Save after a Save As, both case-only
+renames, and the equal-text reloads.
+
+**Claims.** Every claim (an open or loading document's name, a Save As not adopted yet,
+a reload read and not yet adopted or ended) also remembers the file its name stood for
+when Tessera last read or wrote it: a `FileId` from the bound read itself
+(`FileId::bound`), taken after each write through the door and at adoption, `None` if
+the name did not resolve then. Under the door lock, a write is refused if its target is
+any of these:
 
 - (a) the file an open or loading document's name resolves to now;
-- (b) the file that name resolved to when Tessera last read or wrote it (the
-  remembered place);
+- (b) the file that name resolved to when Tessera last read or wrote it (the remembered
+  place);
 - (c) a folder that holds (a) or (b);
 - (d) the literal name itself.
 
-A target that cannot be resolved is refused to everyone, its owner included. A
-document writes its own file even while another document claims it too (one file
-open in two windows), but only through (a) or (d): its name, literally or resolved
-now. A match only through its remembered id never exempts it. The file system reuses
-inodes, so a deleted file's inode can come back as an unrelated file another
-document has open, and that document's claim must still refuse the write
-(handled: `m1i_a_reused_inode_grants_no_ownership`). A
-remembered id matches by place, or by inode while that inode still exists
-(`FileId::is`). A save swaps a new inode in, so (b) follows Tessera's own last
-write, not the file first opened. Folder containment (c) is checked along the
-remembered location, so a remembered file another program moved into a different
-folder is matched as that file, not by the folder now holding it.
+A target that cannot be resolved is refused to everyone, its owner included. A document
+writes its own file even while another document claims it too (one file open in two
+windows), but only through (a) or (d): its name, literally or resolved now. A match
+only through its remembered id never exempts it, since the file system reuses inodes
+(`m1i_a_reused_inode_grants_no_ownership`). A remembered id matches by place, or by
+inode while that inode still exists (`FileId::is`). A folded name may serve a claim,
+because a claim names files; passing the claims never decides a write, the one rule does. Each load of a path keeps
+every file read there while it loads (a claim too many is safe, a lost one is not;
+`two_loads_keep_their_own_reads`). Tessera does not follow dangling links to guess where
+a name would lead.
 
-Tessera does not follow dangling links to guess where a name would lead. Doing so
-gave a partial link-chaser with known holes (a dangling parent folder, a 32-link
-chain).
+Guaranteed: another program that replaces a file between Tessera's read, or the Save As
+panel, and the write, by an atomic save, a rename, a hard link, a re-pointed symbolic link
+or a delete and create, gives the entry another file or none, and the save is refused
+(`a_queued_save_does_not_borrow_a_later_reload`,
+`a_rename_does_not_bind_an_unread_replacement`, and the checker's
+`save_as_replaces_only_what_the_panel_approved`, `chained_saves_stay_on_their_entry`,
+`save_as_never_rebinds_after_its_panel`, `eviction_never_binds_an_unread_replacement`).
+A name another program redirects after Tessera's read to a file Tessera then writes for
+another document leaves the first document's next save refused, because its base is not
+the file there.
 
 Limits:
 
-1. Another program can still redirect a document's name, after Tessera's read, to a
-   file Tessera then writes for another document (for example a dangling link to a
-   file a Save As creates). The document's view never changes, and its next save
-   refuses because its binding no longer matches.
-2. Another program can retarget a link between the claim check and the write. The
-   door lock serializes only Tessera's own operations. Save a Copy As and Move to
-   Recycle Bin close this for themselves: a copy writes only through the binding it
-   checked, and the Trash checks the entry after moving it into the Trash by descriptor.
-3. Open, for M2 (Codex review of 96ea6be, P1, traced and not run): two loads of
-   the same path share one remembered id. `Documents::decode` refreshes every
-   loading claim with that path, and a pending read keyed by path replaces the
-   earlier one.
-   - Scenario: window A reads inode I, then another program renames I and puts J
-     at the name before window B reads J.
-   - Result: A's pending claim then remembers J, and I is unprotected until A's
-     buffer registers.
-   - Owed by M2: each load remembers its own read.
-4. Open, for M2 (same review): a reload's newly read inode is unclaimed until
-   adoption. Reloads skip the door lock (`fs.rs`), and the document's remembered
-   id moves only at adoption.
-   - Scenario: another program moves the file a reload just read and puts a new
-     file at the name.
-   - Result: the file read is unprotected until the reload completes, and A
-     adopts that file's bytes.
-   - Owed by M2: a reload claims the file it read until it completes.
-
-   Both need another program to rename and replace the file in a sub-second window.
-   The owner deferred them to M2, which owns external changes and reloads
-   (VIEW-EXT-1), on 2026-11-17.
+1. **A rewrite in place.** Another program that rewrites a file in place keeps its inode,
+   so identity cannot see it, and the save overwrites that program's bytes. Ticket 5's
+   modification-time check owns this limit. The checker counts such writes and passes
+   them.
+2. **The window before `renameat` without `RENAME_SWAP`.** The bound writer resolves the
+   path once and opens the folder with `O_NOFOLLOW_ANY`, so a link changed after
+   resolution fails the write. It checks the entry by descriptor, then swaps with
+   `RENAME_SWAP` and verifies the entry it swapped out, undoing the swap if that is not
+   the bound file. On a volume without `RENAME_SWAP`, safe_save checks once more and then
+   calls `renameat`, and a file another program swaps in between those two calls is
+   replaced (limit 7). The door lock serializes only Tessera's own operations. Save a Copy
+   As and Move to Recycle Bin add no window of their own: a copy writes only through the
+   binding it checked, and the Trash checks the entry after moving it into the Trash by
+   descriptor (limit 5). The folders a Save As makes are made by path, one `create_dir` at
+   a time: the last one is bound by identity, so a link swapped in for it before the write
+   is refused, but with two or more to make, a link swapped in for one just made, before
+   the next `create_dir`, is followed.
+3. **Inode reuse.** Identity is device and inode. A file deleted and another created
+   that the file system gives the same inode (and, for an entry, the same folder and
+   name) is the same file to every check here.
+4. Closed by M2: two loads of one path sharing one remembered id (Codex review of 96ea6be,
+   P1), and a reload's newly read file unclaimed until adoption. Each load keeps every file
+   read there while it loads (`two_loads_keep_their_own_reads`), and a reload's read is a
+   claim of its document until the buffer adopts it or the reload ends (Claims above).
 
 Accepted by the owner on 2026-11-18 (Codex review of d82a7e1..97c9b96):
 
@@ -181,7 +257,7 @@ Accepted by the owner on 2026-11-18 (Codex review of d82a7e1..97c9b96):
 
 Caller note: `Documents::claimant` (the door's writes, raw mutations, `begin_save`)
 and `open_elsewhere` (Save As's "The file is already opened.") apply the same
-rule. A new operation that changes a user file takes a claim the same way: a
+claims. A new operation that changes a user file takes a claim the same way: a
 remembered `FileId` taken under the door lock when it reads or writes.
 
 Archive extraction remains refused even inside the allowed roots: a streaming unpack

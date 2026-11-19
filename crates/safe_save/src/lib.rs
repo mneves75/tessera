@@ -33,7 +33,7 @@ impl NodeIdentity {
     }
 
     /// As `std::fs::Metadata` reports it.
-    pub(crate) fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
+    pub fn of_metadata(found: &std::fs::Metadata) -> NodeIdentity {
         use std::os::unix::fs::MetadataExt as _;
         NodeIdentity::from_raw(found.dev(), found.ino())
     }
@@ -961,6 +961,13 @@ impl FileId {
     /// whose file is gone, spelled in another case where the volume ignores case).
     pub fn is(&self, other: &Self) -> bool {
         self.node.is_some() && self.node == other.node || self.place == other.place
+    }
+
+    /// One file by identity alone: the same device and inode, both known. No name, folded name
+    /// or place stands in for it. A write decides on this, never on [`FileId::is`] (ADR 0018,
+    /// Claims: the one rule).
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.node.is_some() && self.node == other.node
     }
 
     /// Whether `other` lies inside this folder: one of the folders it is in is this one.
