@@ -421,7 +421,13 @@ mod tests {
         )
         .expect("plays");
         assert_eq!(cx.pending_prompt(), None, "no question about saving");
-        let open = workspace.read_with(cx, |workspace, cx| workspace.items(cx).count());
+        // The last tab's place goes to a new untitled document (VIEW-CLOSE-1 rule 6).
+        let open = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .items(cx)
+                .filter(|item| item.project_path(cx).is_some())
+                .count()
+        });
         assert_eq!(open, 0, "the document closed");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "xa\n");
     }

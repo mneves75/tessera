@@ -288,14 +288,7 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_EDIT_FILENAMETOCLIP" => plain(Box::new(editor_actions::CopyFileName)),
         "IDM_EDIT_AUTOCOMPLETE_CURRENTFILE" => plain(Box::new(editor_actions::ShowWordCompletions)),
         "IDM_EDIT_OPENSELECTEDFILETOEDIT" => plain(Box::new(editor_actions::OpenSelectedFilename)),
-        "IDM_EDIT_MULTISELECTALL" => plain(Box::new(editor_actions::SelectAllMatches)),
-        "IDM_EDIT_MULTISELECTNEXT" => plain(Box::new(editor_actions::SelectNext {
-            replace_newest: false,
-        })),
         "IDM_EDIT_MULTISELECTUNDO" => plain(Box::new(editor_actions::UndoSelection)),
-        "IDM_EDIT_MULTISELECTSSKIP" => plain(Box::new(editor_actions::SelectNext {
-            replace_newest: true,
-        })),
         "IDM_EDIT_TOGGLEREADONLY" => plain(Box::new(workspace::ToggleReadOnlyFile)),
         "IDM_SEARCH_GOTOMATCHINGBRACE" => plain(Box::new(editor_actions::MoveToEnclosingBracket)),
         "IDM_SEARCH_SELECTMATCHINGBRACES" => {
@@ -338,6 +331,17 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
 
 pub(crate) fn zed_performs(name: &str) -> bool {
     zed_action(name).is_some()
+}
+
+/// The action the menu item of `name` carries, as `menu_items` builds it: `NppCommand` for
+/// every performed command (CMD-FUNNEL-1).
+#[cfg(test)]
+pub(crate) fn menu_action(name: &str) -> Box<dyn Action> {
+    let (_, _, id) = npp_core::menu::commands()
+        .into_iter()
+        .find(|(_, _, id)| id.name == name)
+        .expect("a menu command");
+    Box::new(NppCommand { id })
 }
 
 /// The line ending or encoding a Notepad++ format command sets.

@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use editor::Editor;
+use editor::{Editor, MultiBufferOffset};
 use gpui::{App, ClipboardItem, Context, Entity, Window};
-use language::{Buffer, Point};
+use language::{Buffer, Point, ToOffset as _};
 use npp_core::search::Direction;
 use npp_core::search::dialog::Tab;
 use npp_core::search::marks::FOUND;
@@ -96,7 +96,20 @@ pub(crate) fn run(
             let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
                 return super::done();
             };
-            bookmark_command(name, &project, &buffer, editable, cx);
+            let before = carets(&editor, cx);
+            let edits = bookmark_command(name, &project, &buffer, editable, cx);
+            // Each line edit is a `SCI_REPLACETARGET`, which moves the selections as Scintilla
+            // moves them (Notepad_plus.cpp:3140, 3157), not as Zed's anchors move.
+            if !edits.is_empty() {
+                let after = super::edit::moved_by(&before, &edits);
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges(after.into_iter().map(|(anchor, caret)| {
+                            MultiBufferOffset(anchor)..MultiBufferOffset(caret)
+                        }))
+                    })
+                });
+            }
         }
         _ => find(name, workspace, window, cx),
     }
@@ -223,6 +236,24 @@ fn token_style(name: &str, editor: &Entity<Editor>, window: &mut Window, cx: &mu
     }
 }
 
+/// The editor's selections as (anchor, caret) offsets, in creation order.
+fn carets(editor: &Entity<Editor>, cx: &mut App) -> Vec<(usize, usize)> {
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let mut all = editor.selections.all::<MultiBufferOffset>(&snapshot);
+        all.sort_by_key(|s| s.id);
+        all.into_iter()
+            .map(|s| {
+                if s.reversed {
+                    (s.end.0, s.start.0)
+                } else {
+                    (s.start.0, s.end.0)
+                }
+            })
+            .collect()
+    })
+}
+
 /// The bookmarked rows of `buffer`, from Zed's bookmark store.
 fn bookmarked_rows(
     project: &Entity<Project>,
@@ -260,14 +291,16 @@ fn toggle_bookmarks(
 /// the last line has none. Edits are one finalized buffer transaction, so one Undo reverts the
 /// command and nothing else (`SCI_BEGINUNDOACTION`, Notepad_plus.cpp:3128-3136). A read-only document refuses the edits and nothing else
 /// (Document.cxx:1485): bookmarks still go and Cut still copies, as `deleteMarkedline` removes the
-/// bookmark before its refused `replaceTarget` (Notepad_plus.cpp:3144).
+/// bookmark before its refused `replaceTarget` (Notepad_plus.cpp:3144). Returns the edits made,
+/// as sorted offset ranges of the text before.
 fn bookmark_command(
     name: &str,
     project: &Entity<Project>,
     buffer: &Entity<Buffer>,
     editable: bool,
     cx: &mut App,
-) {
+) -> Vec<(Range<usize>, String)> {
+    let made = std::cell::RefCell::new(Vec::new());
     let marked = bookmarked_rows(project, buffer, cx);
     let (max_row, line_ending) = (
         buffer.read(cx).max_point().row,
@@ -294,6 +327,18 @@ fn bookmark_command(
     };
     let edit = |edits: Vec<(Range<Point>, String)>, cx: &mut App| {
         if editable {
+            let snapshot = buffer.read(cx).snapshot();
+            let mut offsets: Vec<_> = edits
+                .iter()
+                .map(|(range, text)| {
+                    (
+                        range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot),
+                        text.clone(),
+                    )
+                })
+                .collect();
+            offsets.sort_by_key(|(range, _)| range.start);
+            *made.borrow_mut() = offsets;
             // Its own undo step (`SCI_BEGINUNDOACTION`), never grouped with typing around it.
             buffer.update(cx, |buffer, cx| {
                 buffer.finalize_last_transaction();
@@ -329,7 +374,7 @@ fn bookmark_command(
         // line's text, without its line break, becomes the whole clipboard text.
         "IDM_SEARCH_PASTEMARKEDLINES" => {
             let Some(clipboard) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                return;
+                return Vec::new();
             };
             let edits: Vec<_> = marked
                 .iter()
@@ -358,13 +403,14 @@ fn bookmark_command(
         "IDM_SEARCH_INVERSEMARKS" => toggle_bookmarks(project, buffer, 0..=max_row, cx),
         _ => {}
     }
+    made.into_inner()
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use editor::Editor;
+    use editor::{Editor, MultiBufferOffset};
     use gpui::{ClipboardItem, Entity, TestAppContext, WindowHandle};
     use workspace::{MultiWorkspace, Workspace};
 
@@ -476,6 +522,48 @@ mod tests {
         assert_eq!(edited, "X\ntwo\nthree\nX");
         assert_eq!(bookmarks, [0, 3].into_iter().collect());
         assert_eq!(undone, TEXT);
+    }
+
+    /// `replaceMarkedline` (Notepad_plus.cpp:3157) replaces each line as one target, last line
+    /// first: a caret inside a replaced line goes to its start, and one after it moves by the
+    /// difference (`SCI_REPLACETARGET`, scintilla/src/Editor.cxx:5916; Selection.cxx:54-82).
+    #[gpui::test]
+    async fn paste_to_bookmarked_lines_moves_carets_as_scintilla_does(cx: &mut TestAppContext) {
+        cx.write_to_clipboard(ClipboardItem::new_string("X".into()));
+        let (window, workspace) = window_with_files(cx, &[("p.txt", TEXT)]).await;
+        mark(cx, &workspace, &[1, 3]);
+        let editor = active_editor(cx, &workspace);
+        let carets = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, _, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let snapshot = editor.display_snapshot(cx);
+                        editor
+                            .selections
+                            .all::<MultiBufferOffset>(&snapshot)
+                            .into_iter()
+                            .map(|s| (s.start.0, s.end.0))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .expect("window")
+        };
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            MultiBufferOffset(6)..MultiBufferOffset(6),
+                            MultiBufferOffset(10)..MultiBufferOffset(10),
+                        ])
+                    });
+                })
+            })
+            .expect("window");
+        run(cx, window, &workspace, "IDM_SEARCH_PASTEMARKEDLINES");
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "one\nX\nthree\nX");
+        assert_eq!(carets(cx), vec![(4, 4), (8, 8)]);
     }
 
     /// The command is its own undo step (Notepad_plus.cpp:3128-3136, `SCI_BEGINUNDOACTION`):

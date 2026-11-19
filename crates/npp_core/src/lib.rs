@@ -28,6 +28,7 @@ mod shortcut_table;
 pub mod shortcuts;
 pub mod snapshot;
 pub mod sort;
+pub mod split;
 pub mod style_config;
 pub mod summary;
 pub mod symbols;

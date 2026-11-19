@@ -1102,7 +1102,8 @@ mod m2 {
             .expect("window");
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt(), "nothing was asked");
-        assert_eq!(pane.read_with(cx, |pane, _| pane.items_len()), 0);
+        // The last tab's place goes to a new untitled document (VIEW-CLOSE-1 rule 6).
+        assert!(pane.read_with(cx, |pane, _| pane.items().all(|item| item.item_id() != id)));
         assert!(
             !recorder
                 .calls()

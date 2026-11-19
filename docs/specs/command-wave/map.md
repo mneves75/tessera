@@ -11,7 +11,7 @@ Rules:
 - **WINDOWS**: no macOS meaning as written; the row gives the macOS equivalent or "disable with reason" (docs/spec/windows-mapping.md).
 - Precedence when two fit: ZED > SMALL > MILESTONE.
 
-Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 12, M7 5, M8 2), WINDOWS 6. Total 434.
+Counts: ZED 46, SMALL 102, MILESTONE 280 (M1 56, M2 10, M3 46, M4 95, M5 55, M6 12, M7 4, M8 2), WINDOWS 6. Total 434.
 
 
 ## ZED
@@ -28,10 +28,7 @@ Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 1
 | Edit › Copy to Clipboard | Copy Current Filename | `IDM_EDIT_FILENAMETOCLIP` | ZED | `editor::CopyFileName` | NppCommands.cpp:1512 | untitled tab: Zed copies nothing, Notepad++ copies the tab name |
 | Edit › Auto-Completion | Word Completion | `IDM_EDIT_AUTOCOMPLETE_CURRENTFILE` | ZED | `editor::ShowWordCompletions` | NppCommands.cpp:3878 | Zed's word list and fuzzy ranking differ from Notepad++'s prefix list |
 | Edit › On Selection | Open File | `IDM_EDIT_OPENSELECTEDFILETOEDIT` | ZED | `editor::OpenSelectedFilename` | NppCommands.cpp:762 | Zed resolves the path under the caret against the project; Notepad++ needs one selection and resolves against the file's folder, warning when missing |
-| Edit › Multi-select All | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTALL` | ZED | `editor::SelectAllMatches` | NppCommands.cpp:2328 | case folding is ASCII only; from a caret Zed matches whole words, Notepad++ substrings |
-| Edit › Multi-select Next | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTNEXT` | ZED | `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2352 | same flag differences as Multi-select All |
 | Edit | Undo the Latest Added Multi-Select | `IDM_EDIT_MULTISELECTUNDO` | ZED | `editor::UndoSelection` | NppCommands.cpp:2367 | Zed restores the previous selection set, whatever changed it; Notepad++ drops the newest selection |
-| Edit | Skip Current & Go to Next Multi-select | `IDM_EDIT_MULTISELECTSSKIP` | ZED | `editor::SelectNext { replace_newest: true }` | NppCommands.cpp:2375 | — |
 | Edit › Read-Only in Tessera | Read-Only on Current Document | `IDM_EDIT_TOGGLEREADONLY` | ZED | `workspace::ToggleReadOnlyFile` (handled by Editor::toggle_read_only) | NppCommands.cpp:2282 | a file the OS marks read-only stays read-only (`Capability::ReadOnly`) |
 | Search | Go to Matching Brace | `IDM_SEARCH_GOTOMATCHINGBRACE` | ZED | `editor::MoveToEnclosingBracket` | NppCommands.cpp:1943 | needs a grammar's bracket query (nothing in Plain Text); works from anywhere inside a pair, Notepad++ only next to a brace |
 | Search | Select All In-between {} [] or () | `IDM_SEARCH_SELECTMATCHINGBRACES` | ZED | `editor::SelectAroundDelimiters` | NppCommands.cpp:1944 | same grammar dependency |
@@ -87,8 +84,8 @@ Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 1
 | File | Reload from Disk | `IDM_FILE_RELOAD` | SMALL | if the buffer is dirty, ask first (Notepad++ `doReload(buf, isDirty)`), then dispatch `editor::ReloadFile` | NppCommands.cpp:362 | Performed (C1c). Only a file on disk (Notepad_plus.cpp:2792); `ReloadFile` alone never asks |
 | File | Save a Copy As... | `IDM_FILE_SAVECOPYAS` | SMALL | `prompt_for_new_path`, then write the buffer's text and encoding through the same `safe_save` path as Save; buffer path and dirty state untouched | NppCommands.cpp:453 | Performed (C1c) through M1's document door, `crate::fs::save_copy` (ADR 0018): the buffer encoded as Save encodes it, written through `safe_save`; the document's path, binding, unsaved state and title stay (Buffer.cpp:1706-1710). A path open in another tab is refused and that tab shown (NppIO.cpp:2076); the door refuses any other claim. No "open the copy" checkbox |
 | File | Move to Recycle Bin | `IDM_FILE_DELETE` | SMALL | confirm, `Fs::trash(path)`, then close the item (windows-mapping: Recycle Bin → Trash) | NppCommands.cpp:399 | Performed (C1c) through M1's document door, `crate::fs::trash` (ADR 0018; NppIO.cpp:2346-2380): only when the document is the file's sole claimant and the file is still the one it read; then its tabs close in every window. Trash instead of Recycle Bin; unsaved edits are dropped without a question, as `doClose`. A refusal is "Delete File failed" with its reason |
-| Edit › Insert | Date Time (short) | `IDM_EDIT_INSERT_DATETIME_SHORT` | SMALL | insert `NSDateFormatter` short date + short time at each caret | NppCommands.cpp:168 | macOS locale formats instead of Windows `GetDateFormatEx` |
-| Edit › Insert | Date Time (long) | `IDM_EDIT_INSERT_DATETIME_LONG` | SMALL | as above with long date style | NppCommands.cpp:169 | macOS locale formats |
+| Edit › Insert | Date Time (short) | `IDM_EDIT_INSERT_DATETIME_SHORT` | SMALL | insert `NSDateFormatter` short date + short time at each caret | NppCommands.cpp:168 | the Region format (`AppleLocale`, as Windows' `LOCALE_NAME_USER_DEFAULT`) through `NSDateFormatter` instead of `GetDateFormatEx` |
+| Edit › Insert | Date Time (long) | `IDM_EDIT_INSERT_DATETIME_LONG` | SMALL | as above with long date style | NppCommands.cpp:169 | the Region format, as above |
 | Edit › Copy to Clipboard | Copy Current Dir. Path | `IDM_EDIT_CURRENTDIRTOCLIP` | SMALL | write `abs_path.parent()` to the clipboard | NppCommands.cpp:1511 | — |
 | Edit › Copy to Clipboard | Copy All Filenames | `IDM_EDIT_COPY_ALL_NAMES` | SMALL | join every open item's file name (tab title for untitled) with EOL, write to clipboard | NppCommands.cpp:1532 | — |
 | Edit › Copy to Clipboard | Copy All File Paths | `IDM_EDIT_COPY_ALL_PATHS` | SMALL | same with absolute paths | NppCommands.cpp:1533 | — |
@@ -122,12 +119,15 @@ Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 1
 | Edit › On Selection | Open Containing Folder in Explorer | `IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER` | SMALL | resolve the selected path like Notepad++, then `cx.reveal_path` | NppCommands.cpp:761 | — |
 | Edit › On Selection | Redact Selection █ (Shift: ●) | `IDM_EDIT_REDACT_SELECTION` | SMALL | replace every char of each selection with █ (● with Shift), one transaction | NppCommands.cpp:711 | — |
 | Edit › On Selection | Search on Internet | `IDM_EDIT_SEARCHONINTERNET` | SMALL | `cx.open_url` with the engine URL and the URL-encoded selection (user-requested network) | NppCommands.cpp:845 | — |
+| Edit › Multi-select All | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTALL` | SMALL | Tessera's `multi_select` with search flags 0 (commands/edit.rs): substrings, folded as Scintilla folds (Editor.cxx:740, CaseConvert.cxx) | NppCommands.cpp:2328 | — |
 | Edit › Multi-select All | Match Case Only | `IDM_EDIT_MULTISELECTALLMATCHCASE` | SMALL | `SearchableItem::set_select_search_options(case_sensitive)` then `editor::SelectAllMatches` | NppCommands.cpp:2329 | — |
 | Edit › Multi-select All | Match Whole Word Only | `IDM_EDIT_MULTISELECTALLWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2330 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select All | Match Case & Whole Word | `IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2331 | — |
+| Edit › Multi-select Next | Ignore Case & Whole Word | `IDM_EDIT_MULTISELECTNEXT` | SMALL | same as Multi-select All, adding one match | NppCommands.cpp:2352 | — |
 | Edit › Multi-select Next | Match Case Only | `IDM_EDIT_MULTISELECTNEXTMATCHCASE` | SMALL | set options, then `editor::SelectNext { replace_newest: false }` | NppCommands.cpp:2353 | — |
 | Edit › Multi-select Next | Match Whole Word Only | `IDM_EDIT_MULTISELECTNEXTWHOLEWORD` | SMALL | same with whole_word | NppCommands.cpp:2354 | Without Match Case text is compared folded as Scintilla folds it (Document.cxx:2428, CaseConvert.cxx; commands/case_fold.rs), so Straße matches STRASSE |
 | Edit › Multi-select Next | Match Case & Whole Word | `IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD` | SMALL | same with both | NppCommands.cpp:2355 | — |
+| Edit | Skip Current & Go to Next Multi-select | `IDM_EDIT_MULTISELECTSSKIP` | SMALL | Tessera's `multi_select` Add Next with the last All/Next flags, then drops the selection before the newest | NppCommands.cpp:2375 | — |
 | Edit › Read-Only in Tessera | Read-Only for All Documents | `IDM_EDIT_SETREADONLYFORALLDOCS` | SMALL | set every open buffer's capability to `Read` | NppCommands.cpp:2289 | — |
 | Edit › Read-Only in Tessera | Clear Read-Only for All Documents | `IDM_EDIT_CLEARREADONLYFORALLDOCS` | SMALL | set every `Read` buffer back to `ReadWrite` | NppCommands.cpp:2295 | — |
 | Search | Select and Find Next | `IDM_SEARCH_SETANDFINDNEXT` | MILESTONE M3 | `find_window::set_and_find`: the selection (a caret's word) becomes Find what, searched as Normal with the dialog's other options (was planned as Zed's search bar) | NppCommands.cpp:1636 | — |
@@ -166,6 +166,13 @@ Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 1
 | ? | Notepad++ Project Page | `IDM_PROJECTPAGE` | SMALL | `cx.open_url` (project page) | NppCommands.cpp:3792 | Performed (C1c) |
 | ? | Notepad++ Online User Manual | `IDM_ONLINEDOCUMENT` | SMALL | `cx.open_url` (user manual) | NppCommands.cpp:3798 | Performed (C1c) |
 | ? | Notepad++ Community (Forum) | `IDM_FORUM` | SMALL | `cx.open_url` (community forum) | NppCommands.cpp:3810 | Performed (C1c) |
+| Edit › Line Operations | Sort Lines As Integers Ascending | `IDM_EDIT_SORTLINES_INTEGER_ASCENDING` | SMALL | `npp_core::sort` (IntegerSorter, Sorters.h), ported from M5 | NppCommands.cpp:940 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Comma) Ascending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING` | SMALL | `npp_core::sort` (DecimalCommaSorter, Sorters.h), ported from M5 | NppCommands.cpp:942 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Dot) Ascending | `IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING` | SMALL | `npp_core::sort` (DecimalDotSorter, Sorters.h), ported from M5 | NppCommands.cpp:944 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Integers Descending | `IDM_EDIT_SORTLINES_INTEGER_DESCENDING` | SMALL | `npp_core::sort` (IntegerSorter, Sorters.h), ported from M5 | NppCommands.cpp:941 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Comma) Descending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING` | SMALL | `npp_core::sort` (DecimalCommaSorter, Sorters.h), ported from M5 | NppCommands.cpp:943 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Sort Lines As Decimals (Dot) Descending | `IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING` | SMALL | `npp_core::sort` (DecimalDotSorter, Sorters.h), ported from M5 | NppCommands.cpp:945 | Performed (0.4.0 correction): several selections are refused (no rectangle); EDIT-SORT-1 |
+| Edit › Line Operations | Split Lines | `IDM_EDIT_SPLIT_LINES` | SMALL | `npp_core::split` (Scintilla `LinesSplit` and `WrapLine`) at `Editor::visible_column_count` | NppCommands.cpp:2104 | Performed (0.4.0 correction): EDGE_NONE, Notepad++'s default, since Tessera has no edge setting; the width is the columns Zed lays the text out in (its soft-wrap width, 2 em narrower than the text area); one column per character, a tab to its stop; no break at a lexer style boundary (Tessera has no Scintilla lexer); EDIT-SPLIT-1 |
 
 ## MILESTONE
 
@@ -390,13 +397,7 @@ Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 1
 | File | Print... | `IDM_FILE_PRINT` | MILESTONE M5 | NSPrintOperation over the styled text (no dedicated milestone; M5 owns full coverage) | NppCommands.cpp:469 | — |
 | File | Print Now | `IDM_FILE_PRINTNOW` | MILESTONE M5 | as Print, without the dialog | NppCommands.cpp:465 | — |
 | Edit › Line Operations | Sort Lines In Locale Order Ascending | `IDM_EDIT_SORTLINES_LOCALE_ASCENDING` | MILESTONE M5 | macOS localized compare (`CFStringCompareWithOptionsAndLocale`) per windows-mapping.md (`SortLocale.cpp`) | NppCommands.cpp:1069 | — |
-| Edit › Line Operations | Sort Lines As Integers Ascending | `IDM_EDIT_SORTLINES_INTEGER_ASCENDING` | MILESTONE M5 | port `IntegerSorter` (Sorters.h, ~170 lines) to `npp_core` | NppCommands.cpp:940 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Comma) Ascending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING` | MILESTONE M5 | port `DecimalCommaSorter` to `npp_core` | NppCommands.cpp:942 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Dot) Ascending | `IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING` | MILESTONE M5 | port `DecimalDotSorter` to `npp_core` | NppCommands.cpp:944 | — |
 | Edit › Line Operations | Sort Lines In Locale Order Descending | `IDM_EDIT_SORTLINES_LOCALE_DESCENDING` | MILESTONE M5 | macOS localized compare, descending | NppCommands.cpp:1070 | — |
-| Edit › Line Operations | Sort Lines As Integers Descending | `IDM_EDIT_SORTLINES_INTEGER_DESCENDING` | MILESTONE M5 | IntegerSorter port, descending | NppCommands.cpp:941 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Comma) Descending | `IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING` | MILESTONE M5 | DecimalCommaSorter port, descending | NppCommands.cpp:943 | — |
-| Edit › Line Operations | Sort Lines As Decimals (Dot) Descending | `IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING` | MILESTONE M5 | DecimalDotSorter port, descending | NppCommands.cpp:945 | — |
 | Edit › Auto-Completion | Path Completion | `IDM_EDIT_AUTOCOMPLETE_PATH` | MILESTONE M5 | path completion provider (custom completion source) | NppCommands.cpp:3882 | — |
 | Edit | Column Editor... | `IDM_EDIT_COLUMNMODE` | MILESTONE M5 | Column Editor dialog (insert text / number sequence) | NppCommands.cpp:1934 | — |
 | View | Post-It | `IDM_VIEW_POSTIT` | MILESTONE M5 | hide menu-less chrome: tab bar, status bar, title; always on top | NppCommands.cpp:2484 | — Done in M5 with the menu bar and title bar kept (12-macos-integration.md) |
@@ -453,7 +454,6 @@ Counts: ZED 49, SMALL 92, MILESTONE 287 (M1 56, M2 10, M3 46, M4 95, M5 61, M6 1
 | Edit › On Selection | Change Search Engine... | `IDM_EDIT_CHANGESEARCHENGINE` | MILESTONE M7 | Preferences > Search Engine | NppCommands.cpp:888 | — |
 | Settings | Preferences... | `IDM_SETTING_PREFERENCE` | MILESTONE M7 | Preferences dialog | NppCommands.cpp:3509 | — |
 | Settings | Edit Popup ContextMenu | `IDM_SETTING_EDITCONTEXTMENU` | MILESTONE M7 | open `contextMenu.xml` from the settings folder | NppCommands.cpp:3521 | — |
-| Edit › Line Operations | Split Lines | `IDM_EDIT_SPLIT_LINES` | MILESTONE M7 | Moved from SMALL (C1b): SCI_LINESSPLIT at the vertical edge column (Preferences > Margins/Border/Edge, `config.xml`), or at the window's pixel width when no edge is set, Notepad++'s default (EDGE_NONE); Tessera has no edge setting | NppCommands.cpp:2104 | — |
 | Settings › Import | Import plugin(s)... | `IDM_SETTING_IMPORTPLUGIN` | MILESTONE M8 | plugin import | NppCommands.cpp:3429 | — |
 | Plugins | Open Plugins Folder... | `IDM_SETTING_OPENPLUGINSDIR` | MILESTONE M8 | plugins folder | NppCommands.cpp:3488 | — |
 

@@ -92,11 +92,13 @@ and command-line arguments; all of them go through VIEW-OPEN-1.
 2. A dirty buffer asks *Save file "<name>"?* Yes / No / Cancel; Cancel aborts; Yes saves (a failed
    or cancelled save aborts the close).
 3. In snapshot mode the close deletes the buffer's snapshot payload, unless it is a clone.
-4. The only tab of a view cannot be closed when it is a clean untitled `new N`.
+4. The only tab of a view cannot be closed when it is a clean untitled `new N`
+   (`Notepad_plus.cpp:4972–4980`; `doClose` gets `false` there and removes nothing, `NppIO.cpp:918`).
 5. Closing the active tab activates, by default (`_styleMRU = true`, `Parameters.h:782`), the most
    recently used other tab of that view; with MRU off, the tab now at the same index, or the
    previous one when the closed tab was last.
-6. Closing the only tab of a view puts a fresh `new N` in its place.
+6. Closing the only tab of a view puts a fresh `new N` in its place (`Notepad_plus.cpp:4984–4992`);
+   no view is ever empty, so Tessera never shows Zed's welcome page.
 7. If the view now holds a single clean untitled tab and the other view is visible, the view hides
    (`canHideView`, `Notepad_plus.cpp:4898–4908`).
 8. An existing file goes to the recent-files list once no view holds it.
@@ -489,7 +491,9 @@ Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
   the document (test `a_failed_numeric_sort_names_the_line`); the integer and decimal fixtures are
   in `LINE_CASES`. After any sort of one selection, one that failed or changed nothing included,
   Notepad++ selects the whole lines (`NppCommands.cpp:1059-1065`; test
-  `a_sort_reselects_whole_lines_after_an_error_or_no_change`).
+  `a_sort_reselects_whole_lines_after_an_error_or_no_change`). With no selection the document is
+  one `SCI_REPLACETARGET` (`ScintillaEditView.cpp:4491`), so a caret in it ends at its start
+  (test `text_commands_leave_notepad_plus_plus_s_selections`).
 - **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
   a shuffle of the lines from one seed: Notepad++'s sequence is the C++ library's.
 - **In locale order** (`SortLocale::sort`, `SortLocale.cpp:28-317`, called at
@@ -572,6 +576,36 @@ Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/com
   `inserts_and_messages_follow_the_dialog`, `applied_moves_exceptions_past_insertions`,
   `numbers_go_down_from_the_caret_as_one_undo`, `text_replaces_every_selection`,
   `a_bad_field_keeps_the_dialog_open`.
+
+## Split Lines (EDIT-SPLIT-1)
+
+Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure half in
+`crates/npp_core/src/split.rs`.
+
+- With one selection only: its whole lines are selected, anchor at the first line's start and
+  caret at the last line's end (`SCI_SETSELECTION(caretPos, anchorPos)`), even from a caret and
+  when nothing splits; then `SCI_LINESSPLIT` (`Editor::LinesSplit`, scintilla/src/Editor.cxx:1796)
+  puts an EOL where each line wraps. The EOLs go before the caret, so it ends at the new end.
+- Width: Notepad++'s default edge mode is EDGE_NONE, so the width is the text area's
+  (`GetTextRectangle`, Editor.cxx:1798-1801); Tessera has no edge setting, so it always takes that
+  path. Tessera uses the columns Zed lays the editor's text out in, `Editor::visible_column_count`,
+  set at every layout and the width Zed's own soft wrap uses (`Z/editor/src/element.rs:8654`). It
+  is 2 em narrower than Zed's whole text area (`extended_right`), and unknown before the editor's
+  first layout, when the command does nothing.
+- Wrapping is `LineLayout::WrapLine` (PositionCache.cxx:347-410) under `LayoutLine`
+  (EditView.cxx:446-616) with Notepad++'s defaults (no wrap visual flags, `LINEWRAP_ALIGNED` so
+  `SC_WRAPINDENT_SAME`): a line wraps only when the width does not exceed it; a character fits
+  only when it ends before the width; the break goes back to the start of the last word after a
+  space (C0 controls count as spaces), the spaces staying on the line before; a word with no such
+  break is cut where it overflows (Scintilla does not keep it whole); continuation sublines are
+  narrowed by the line's indentation unless that leaves under 15 columns. Each EOL makes a new line
+  laid out in turn (Editor.cxx:1819), so a subline is wrapped again on its own.
+- Differences: widths count one column per character and a tab to its stop, as a monospaced font
+  would (CJK glyphs that take two columns count one); no break at a lexer style boundary
+  (PositionCache.cxx:373), since Tessera has no Scintilla lexer, so code may split elsewhere than
+  in Notepad++; the 20-pixel width floor and the combining-character step back are not ported.
+- Tests: `split.rs` (hand-derived from `WrapLine`) and
+  `split_lines_wraps_at_the_editor_s_width`.
 
 ## Implementation decisions (M2)
 

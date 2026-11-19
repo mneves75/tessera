@@ -31,6 +31,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_INS_TAB",
     "IDM_EDIT_RMV_TAB",
     "IDM_EDIT_JOIN_LINES",
+    "IDM_EDIT_SPLIT_LINES",
     "IDM_EDIT_DUP_LINE",
     "IDM_EDIT_LINE_UP",
     "IDM_EDIT_LINE_DOWN",
@@ -73,12 +74,15 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_SENTENCECASE_BLEND",
     "IDM_EDIT_RANDOMCASE",
     "IDM_EDIT_REDACT_SELECTION",
+    "IDM_EDIT_MULTISELECTALL",
     "IDM_EDIT_MULTISELECTALLMATCHCASE",
     "IDM_EDIT_MULTISELECTALLWHOLEWORD",
     "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTNEXT",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
     "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
     "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTSSKIP",
     "IDM_EDIT_CURRENTDIRTOCLIP",
     "IDM_EDIT_COPY_ALL_NAMES",
     "IDM_EDIT_COPY_ALL_PATHS",
@@ -170,6 +174,13 @@ fn perform(
     let Some(doc) = Doc::read(&editor, cx) else {
         return;
     };
+    if let Some((flags, each)) = multi_select_flags(name) {
+        cx.set_global(flags);
+        if let Some(change) = multi_select(&doc, flags, each) {
+            apply(&editor, change, window, cx);
+        }
+        return;
+    }
     let change = match name {
         "IDM_EDIT_BEGINENDSELECT" | "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" => {
             let change = begin_or_end_select(
@@ -182,6 +193,12 @@ fn perform(
             crate::menus::refresh(cx);
             change
         }
+        "IDM_EDIT_MULTISELECTSSKIP" => skip(
+            &doc,
+            cx.try_global::<MultiSelectFlags>()
+                .copied()
+                .unwrap_or_default(),
+        ),
         name if name.starts_with("IDM_EDIT_SORTLINES_DECIMAL") => {
             let (change, failed) = sort(name, &doc, 0);
             if let Some(line) = failed {
@@ -221,6 +238,14 @@ fn perform(
                 }
             }
         }
+        // NppCommands.cpp:2104-2131 with Notepad++'s default EDGE_NONE (Tessera has no edge
+        // column): `SCI_LINESSPLIT` at the text area's width, here the columns Zed lays the
+        // editor's text out in, which its own soft wrap uses (Z/editor/src/element.rs:8654).
+        // Zed knows them only once the editor has been laid out.
+        "IDM_EDIT_SPLIT_LINES" => match editor.read(cx).visible_column_count() {
+            Some(width) => split_lines(&doc, width),
+            None => None,
+        },
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
@@ -236,7 +261,11 @@ fn perform(
         }
         _ => text_change(name, &doc),
     };
-    if let Some(change) = change {
+    if let Some(mut change) = change {
+        // A command that sets no selection leaves each where Scintilla moves it.
+        if change.sels.is_none() && !change.edits.is_empty() {
+            change.sels = Some(in_creation_order(&moved_by(&doc.sels, &change.edits), &doc));
+        }
         apply(&editor, change, window, cx);
         if name == "IDM_EDIT_BEGINENDSELECT_COLUMNMODE" {
             // Match Zed's native column-selection marker so macro Cancel preserves these
@@ -361,6 +390,46 @@ fn rectangle_between(doc: &Doc, anchor: usize, caret: usize) -> Vec<(usize, usiz
         .collect()
 }
 
+/// `sels` moved across `edits` (sorted, disjoint, in the old text's offsets) as Scintilla moves
+/// them when each edit is made in turn as one target: a deletion, then an insertion
+/// (`Editor::ReplaceTarget`, scintilla/src/Editor.cxx:5916-5962; `SelectionPosition` and
+/// `SelectionRange::MoveForInsertDelete`, Selection.cxx:54-82, 131-143). An endpoint inside a
+/// deletion goes to its start; an insertion moves the endpoints after it, and one at it only when
+/// it starts a selection.
+pub(super) fn moved_by(
+    sels: &[(usize, usize)],
+    edits: &[(Range<usize>, String)],
+) -> Vec<(usize, usize)> {
+    let mut sels = sels.to_vec();
+    let mut delta = 0isize;
+    for (range, text) in edits {
+        let at = (range.start as isize + delta) as usize;
+        for sel in &mut sels {
+            let (anchor, caret) = *sel;
+            let deleted = (
+                move_for_delete(anchor, at, range.len()),
+                move_for_delete(caret, at, range.len()),
+            );
+            *sel = move_for_insert(deleted, at, text.len());
+        }
+        delta += text.len() as isize - range.len() as isize;
+    }
+    sels
+}
+
+/// `text` with `edits` (sorted, disjoint, in its offsets) made.
+fn edited(text: &str, edits: &[(Range<usize>, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut kept = 0;
+    for (range, new) in edits {
+        out.push_str(&text[kept..range.start]);
+        out.push_str(new);
+        kept = range.end;
+    }
+    out.push_str(&text[kept..]);
+    out
+}
+
 /// `SCI_REPLACESEL`: `text` over the main selection, the caret after it.
 fn replace_selection(doc: &Doc, text: String) -> Option<Change> {
     let (start, end) = doc.main_range();
@@ -433,11 +502,34 @@ pub(super) fn commafy(n: usize) -> String {
     })
 }
 
+/// The user's region format, macOS's counterpart of Windows' `LOCALE_NAME_USER_DEFAULT`, which
+/// Notepad++ formats dates in (NppCommands.cpp:168-204) whatever its interface language. It is
+/// the `AppleLocale` default (System Settings > Language & Region > Region), not
+/// `NSLocale.currentLocale`: in a bundle localized only in English that is `en_<region>`, so a
+/// pt_BR user got "16/11/26" where Windows writes "16/11/2026".
+fn region_format_locale() -> Option<String> {
+    autoreleasepool(|_| {
+        let key = ns_string("AppleLocale")?;
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let defaults: Retained<AnyObject> =
+                msg_send![class!(NSUserDefaults), standardUserDefaults];
+            let value: Option<Retained<AnyObject>> = msg_send![&*defaults, stringForKey: &*key];
+            value
+                .map(|value| rust_string(&value))
+                .filter(|id| !id.is_empty())
+        }
+    })
+}
+
 /// IDM_EDIT_INSERT_DATETIME_SHORT and _LONG (NppCommands.cpp:168): the time without seconds, a
-/// space, then the short or long date, in the user's locale (Notepad++'s default order, time
-/// first). macOS's `NSDateFormatter` styles stand for Windows' `GetTimeFormatEx` /
-/// `GetDateFormatEx`. `fixed` (seconds since 1970 in UTC, a locale) is for tests.
+/// space, then the short or long date, in the user's region format ([`region_format_locale`];
+/// Notepad++'s default order, time first). macOS's `NSDateFormatter` styles stand for Windows'
+/// `GetTimeFormatEx` / `GetDateFormatEx`. `fixed` (seconds since 1970 in UTC, a locale) is for
+/// tests.
 fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
+    let region = fixed.is_none().then(region_format_locale).flatten();
+    let locale = fixed.map(|(_, locale)| locale).or(region.as_deref());
     const SHORT: usize = 1;
     const LONG: usize = 3;
     autoreleasepool(|_| {
@@ -453,12 +545,12 @@ fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
                 let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
                 let _: () = msg_send![&*formatter, setDateStyle: date_style];
                 let _: () = msg_send![&*formatter, setTimeStyle: time_style];
-                if let Some((_, locale)) = fixed {
-                    if let Some(id) = ns_string(locale) {
-                        let locale: Retained<AnyObject> =
-                            msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
-                        let _: () = msg_send![&*formatter, setLocale: &*locale];
-                    }
+                if let Some(id) = locale.and_then(ns_string) {
+                    let locale: Retained<AnyObject> =
+                        msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+                    let _: () = msg_send![&*formatter, setLocale: &*locale];
+                }
+                if fixed.is_some() {
                     let utc: Retained<AnyObject> =
                         msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
                     let _: () = msg_send![&*formatter, setTimeZone: &*utc];
@@ -941,12 +1033,6 @@ fn text_change(name: &str, doc: &Doc) -> Option<Change> {
         "IDM_EDIT_SENTENCECASE_FORCE" => convert_case(doc, Case::SentenceForce),
         "IDM_EDIT_SENTENCECASE_BLEND" => convert_case(doc, Case::SentenceBlend),
         "IDM_EDIT_RANDOMCASE" => convert_case(doc, Case::Random),
-        "IDM_EDIT_MULTISELECTALLMATCHCASE" => multi_select(doc, true, false, true),
-        "IDM_EDIT_MULTISELECTALLWHOLEWORD" => multi_select(doc, false, true, true),
-        "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD" => multi_select(doc, true, true, true),
-        "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => multi_select(doc, true, false, false),
-        "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => multi_select(doc, false, true, false),
-        "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => multi_select(doc, true, true, false),
         // Notepad++ seeds Sort Randomly with the time (Sorters.h:651); Tessera with random bits.
         _ => sort(name, doc, random_bits()()).0,
     }
@@ -1021,42 +1107,149 @@ fn find_text(
     })
 }
 
-/// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2329, 2353):
-/// `SCI_MULTIPLESELECTADDEACH` / `ADDNEXT` (`Editor::MultipleSelectAdd`,
-/// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags. A caret
-/// selects its word first; Add Each then goes on, Add Next stops there.
-fn multi_select(doc: &Doc, match_case: bool, whole_word: bool, each: bool) -> Option<Change> {
-    let (mut start, mut end) = doc.main_range();
-    let mut sels = in_creation_order(&doc.sels, doc);
-    if start == end {
-        (start, end) = word_at(&doc.text, doc.main().1);
-        if !each || start == end {
-            return Some(Change {
-                edits: Vec::new(),
-                sels: Some(vec![(start, end)]),
-            });
-        }
-        sels = vec![(start, end)];
+/// `Notepad_plus::_multiSelectFlag` (Notepad_plus.h:462, 0 at start): the search flags of the
+/// last Multi-select All or Next, which Skip searches with.
+#[derive(Clone, Copy, Default)]
+struct MultiSelectFlags {
+    match_case: bool,
+    whole_word: bool,
+}
+
+impl gpui::Global for MultiSelectFlags {}
+
+/// The search flags of a Multi-select All or Next item (NppCommands.cpp:2333, 2357), and
+/// whether it adds each match (All) or one (Next).
+fn multi_select_flags(name: &str) -> Option<(MultiSelectFlags, bool)> {
+    let (match_case, whole_word, each) = match name {
+        "IDM_EDIT_MULTISELECTALL" => (false, false, true),
+        "IDM_EDIT_MULTISELECTALLMATCHCASE" => (true, false, true),
+        "IDM_EDIT_MULTISELECTALLWHOLEWORD" => (false, true, true),
+        "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD" => (true, true, true),
+        "IDM_EDIT_MULTISELECTNEXT" => (false, false, false),
+        "IDM_EDIT_MULTISELECTNEXTMATCHCASE" => (true, false, false),
+        "IDM_EDIT_MULTISELECTNEXTWHOLEWORD" => (false, true, false),
+        "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD" => (true, true, false),
+        _ => return None,
+    };
+    let flags = MultiSelectFlags {
+        match_case,
+        whole_word,
+    };
+    Some((flags, each))
+}
+
+/// IDM_EDIT_MULTISELECTSSKIP (NppCommands.cpp:2375-2384): Add Next with the last flags, then
+/// the selection made before the newest is dropped (`SCI_DROPSELECTIONN`, n - 2), even when
+/// Add Next found nothing.
+fn skip(doc: &Doc, flags: MultiSelectFlags) -> Option<Change> {
+    let mut change = multi_select(doc, flags, false)?;
+    if let Some(sels) = change.sels.as_mut()
+        && sels.len() > 1
+    {
+        sels.remove(sels.len() - 2);
     }
+    Some(change)
+}
+
+/// `SelectionRange::Trim` (scintilla/src/Selection.cxx:213): `sel` loses its part inside
+/// `range`, whose edges count; true when that leaves it empty, as it does a caret touching
+/// `range`.
+fn trim_range(sel: &mut (usize, usize), (start_range, end_range): (usize, usize)) -> bool {
+    let (anchor, caret) = *sel;
+    let (mut start, mut end) = (anchor.min(caret), anchor.max(caret));
+    if start_range > end || end_range < start {
+        return false;
+    }
+    if (start > start_range && end < end_range) || (start < start_range && end > end_range) {
+        end = start;
+    } else if start <= start_range {
+        end = start_range;
+    } else {
+        start = end_range;
+    }
+    *sel = if anchor > caret {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    start == end
+}
+
+/// `Selection::TrimSelection` (Selection.cxx:458): every selection but the main one (the last)
+/// is trimmed by `range`, and one trimmed to empty goes.
+fn trim_others(sels: &mut Vec<(usize, usize)>, range: (usize, usize)) {
+    let main = sels.len() - 1;
+    let mut i = 0;
+    sels.retain_mut(|sel| {
+        let keep = i == main || !trim_range(sel, range);
+        i += 1;
+        keep
+    });
+}
+
+/// IDM_EDIT_MULTISELECTALL… and IDM_EDIT_MULTISELECTNEXT… (NppCommands.cpp:2328, 2352):
+/// `SCI_MULTIPLESELECTADDEACH` / `ADDNEXT` (`Editor::MultipleSelectAdd`,
+/// scintilla/src/Editor.cxx:740) over the whole document with the command's search flags, on the
+/// selections in creation order, the main one last. All first sets an empty main selection to
+/// its word (`expandWordSelection`, NppCommands.cpp:2341, ScintillaEditView.cpp:3899, which
+/// moves the main selection only). When every selection is empty, the main one becomes its word
+/// (`TrimAndSetSelection`, Editor.cxx:4731) and nothing is searched.
+fn multi_select(doc: &Doc, flags: MultiSelectFlags, each: bool) -> Option<Change> {
+    let MultiSelectFlags {
+        match_case,
+        whole_word,
+    } = flags;
+    let done = |sels| {
+        Some(Change {
+            edits: Vec::new(),
+            sels: Some(sels),
+        })
+    };
+    let mut sels = in_creation_order(&doc.sels, doc);
+    let main = sels.len() - 1;
+    if each && sels[main].0 == sels[main].1 {
+        let word = word_at(&doc.text, sels[main].1);
+        if word.0 != word.1 {
+            sels[main] = word;
+        }
+    }
+    if sels.iter().all(|(anchor, caret)| anchor == caret) {
+        let word = word_at(&doc.text, sels[main].1);
+        trim_others(&mut sels, word);
+        *sels.last_mut()? = word;
+        return done(sels);
+    }
+    let (anchor, caret) = *sels.last()?;
+    let (start, end) = (anchor.min(caret), anchor.max(caret));
     let needle = &doc.text[start..end];
-    for (from, to) in [(end, doc.text.len()), (0, start)] {
+    // The ranges searched: after the main selection, then wrapped before it, each only when
+    // not empty (Editor.cxx:759-779).
+    let ranges = [(end, doc.text.len()), (0, start)];
+    // An empty main selection beside other selections: `FindText` matches an empty needle at
+    // the start of the first range searched (Document.cxx:2354): the main one's end, or 0 at
+    // the end of the text. Add Each would add it forever in Scintilla, and adds it once here.
+    if needle.is_empty() {
+        if let Some(&(at, _)) = ranges.iter().find(|(from, to)| from < to) {
+            trim_others(&mut sels, (at, at));
+            sels.push((at, at));
+        }
+        return done(sels);
+    }
+    // Each match is added as `Selection::AddSelection` adds it (Selection.cxx:490): it trims the
+    // other selections first, so none overlaps it and `apply` has nothing to merge.
+    for (from, to) in ranges {
         let mut from = from;
         while let Some((at, found)) = find_text(&doc.text, needle, from, to, match_case, whole_word)
         {
+            trim_others(&mut sels, (at, found));
             sels.push((at, found));
             if !each {
-                return Some(Change {
-                    edits: Vec::new(),
-                    sels: Some(sels),
-                });
+                return done(sels);
             }
             from = found;
         }
     }
-    Some(Change {
-        edits: Vec::new(),
-        sels: Some(sels),
-    })
+    done(sels)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1361,6 +1554,29 @@ fn trim(doc: &Doc, part: Trim) -> Option<Change> {
     Some(Change { edits, sels })
 }
 
+/// `Editor::LinesJoin` (scintilla/src/Editor.cxx:1778-1793) over `start..end` of `text`, as the
+/// edits it makes in turn: each EOL deleted, and a space inserted in its place unless the
+/// character now before it is one (none before the document counts as not a space).
+fn join_edits(text: &str, start: usize, end: usize) -> Vec<(Range<usize>, String)> {
+    let mut before = text[..start].chars().next_back();
+    let mut edits = Vec::new();
+    for (i, c) in text[start..end].char_indices() {
+        if c != '\n' {
+            before = Some(c);
+            continue;
+        }
+        let space = before != Some(' ');
+        edits.push((
+            start + i..start + i + 1,
+            if space { " " } else { "" }.into(),
+        ));
+        if space {
+            before = Some(' ');
+        }
+    }
+    edits
+}
+
 /// `Notepad_plus::eol2ws` (Notepad_plus.cpp:1769): `SCI_LINESJOIN` over the selection as it is,
 /// or over the whole document with a caret.
 fn eol_to_space(doc: &Doc) -> Option<Change> {
@@ -1370,29 +1586,57 @@ fn eol_to_space(doc: &Doc) -> Option<Change> {
     } else {
         doc.main_range()
     };
-    let region = &doc.text[start..end];
-    let joined = lines_join(region, doc.text[..start].chars().next_back());
-    (joined != region).then(|| Change {
-        edits: vec![(start..end, joined)],
-        sels: None,
-    })
+    let edits = join_edits(&doc.text, start, end);
+    (!edits.is_empty()).then_some(Change { edits, sels: None })
 }
 
-/// IDM_EDIT_TRIMALL (NppCommands.cpp:2257): Trim Leading and Trailing Space, then EOL to Space
-/// over the lines the trim left selected (or the whole document).
+/// IDM_EDIT_TRIMALL (NppCommands.cpp:2257-2266): `doTrim(lineBoth)`, then `eol2ws` over the whole
+/// document, or over the selection doTrim leaves when it is not empty: its lines, set forwards
+/// when something was trimmed (FindReplaceDlg.cpp:3437), else the original selection
+/// (Notepad_plus.cpp:1757).
 fn trim_all(doc: &Doc) -> Option<Change> {
-    let (_, _, widened) = blank_scope(doc);
-    let (start, end) = widened.unwrap_or((0, doc.text.len()));
-    let region = &doc.text[start..end];
-    let trimmed = region
-        .split('\n')
-        .map(|line| Trim::Both.apply(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let joined = lines_join(&trimmed, doc.text[..start].chars().next_back());
-    (joined != region).then(|| Change {
-        edits: vec![(start..end, joined)],
-        sels: None,
+    let (anchor, caret) = doc.main();
+    let entire = anchor == caret;
+    let trimmed = trim(doc, Trim::Both);
+    let trims = trimmed
+        .as_ref()
+        .map_or(Vec::new(), |change| change.edits.clone());
+    let text = edited(&doc.text, &trims);
+    let sels = match trimmed.and_then(|change| change.sels) {
+        _ if entire => moved_by(&doc.sels, &trims),
+        Some(sels) => sels,
+        None => vec![doc.main()],
+    };
+    let main = if entire { doc.main } else { 0 };
+    let (anchor, caret) = sels[main];
+    let joins = if entire {
+        join_edits(&text, 0, text.len())
+    } else if anchor != caret {
+        join_edits(&text, anchor.min(caret), anchor.max(caret))
+    } else {
+        Vec::new()
+    };
+    let sels = moved_by(&sels, &joins);
+    // Trimming never removes an EOL, so each joined EOL is the same EOL of the document.
+    let eols: Vec<usize> = doc.text.match_indices('\n').map(|(i, _)| i).collect();
+    let mut new_eols = text.match_indices('\n').map(|(i, _)| i).enumerate();
+    let mut edits = trims;
+    for (range, space) in joins {
+        let (k, _) = new_eols.find(|&(_, at)| at == range.start)?;
+        edits.push((eols[k]..eols[k] + 1, space));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    if edits.is_empty() {
+        return None;
+    }
+    let sels = if entire {
+        in_creation_order(&sels, doc)
+    } else {
+        sels
+    };
+    Some(Change {
+        edits,
+        sels: Some(sels),
     })
 }
 
@@ -1907,39 +2151,76 @@ fn remove_any_duplicates(doc: &Doc) -> Option<Change> {
     })
 }
 
-/// `Notepad_plus::removeDuplicateLines` (Notepad_plus.cpp:1821): a line equal to the one before
-/// it goes. It compares lines with their EOLs, so an empty last line is never a repeat.
+/// `Notepad_plus::removeDuplicateLines` (Notepad_plus.cpp:1821-1892), ported loop for loop: a
+/// run of lines equal to the one before it goes as one `SCI_DELETERANGE`. Lines are compared with
+/// their EOLs, so an empty last line is never a repeat (an empty line restarts the comparison,
+/// :1848), and a last line without an EOL that repeats the one above deletes the one above
+/// (:1878-1890).
 fn remove_consecutive_duplicates(doc: &Doc) -> Option<Change> {
     let (anchor, caret) = doc.main();
-    let (first, last) = if anchor == caret {
-        (0, doc.last_line())
+    let (start_line, mut end_line) = if anchor == caret {
+        (0, doc.last_line() as isize)
     } else {
         let (start, end) = doc.main_range();
-        let mut last = doc.line_of(end);
-        if end == doc.start(last) {
-            last = last.saturating_sub(1);
+        let mut last = doc.line_of(end) as isize;
+        if end == doc.start(last as usize) {
+            last -= 1;
         }
         (doc.line_of(start), last)
     };
-    if first >= last {
+    if start_line as isize == end_line {
         return None;
     }
-    let reaches_end = last == doc.last_line();
-    let edit = rewrite_lines(doc, first, last, |lines| {
-        let count = lines.len();
-        let mut kept: Vec<&str> = Vec::with_capacity(count);
-        for (i, line) in lines.iter().enumerate() {
-            let empty_last = reaches_end && i + 1 == count && line.is_empty();
-            if kept.last() != Some(line) || empty_last {
-                kept.push(line);
+    // The document's lines still there, by their number in `doc`.
+    let mut lines: Vec<usize> = (0..=doc.last_line()).collect();
+    let with_eol = |line: usize| {
+        let end = doc.starts.get(line + 1).copied().unwrap_or(doc.text.len());
+        doc.start(line)..end
+    };
+    let get = |lines: &[usize], i: isize| &doc.text[with_eol(lines[i as usize])];
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let (mut first_nr, mut last_nr) = (0isize, 0isize);
+    let mut first = "";
+    let mut i = start_line as isize;
+    while i <= end_line {
+        if first.is_empty() {
+            (first_nr, last_nr) = (i, i);
+            first = get(&lines, i);
+            i += 1;
+            continue;
+        }
+        let last = get(&lines, i);
+        if first == last {
+            last_nr = i;
+            if i != end_line {
+                i += 1;
+                continue;
             }
         }
-        *lines = kept;
-    })?;
-    Some(Change {
-        edits: vec![edit],
-        sels: None,
-    })
+        if first_nr != last_nr {
+            let (from, to) = (first_nr as usize + 1, last_nr as usize);
+            edits.push((
+                with_eol(lines[from]).start..with_eol(lines[to]).end,
+                String::new(),
+            ));
+            lines.drain(from..=to);
+            let removed = last_nr - first_nr;
+            i -= removed;
+            end_line -= removed;
+        }
+        first = last;
+        (first_nr, last_nr) = (i, i);
+        i += 1;
+    }
+    let end = end_line as usize;
+    if end + 1 == lines.len() && end > 0 {
+        let (last, previous) = (doc.line(lines[end]), lines[end - 1]);
+        if !last.is_empty() && doc.line(previous) == last {
+            edits.push((with_eol(previous), String::new()));
+        }
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    (!edits.is_empty()).then_some(Change { edits, sels: None })
 }
 
 /// `Notepad_plus::removeEmptyLine` (Notepad_plus.cpp:1781), its two regex passes ported over the
@@ -2034,6 +2315,19 @@ fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
             after_eols || blank_line
         })
     });
+    // With a selection, Replace All sets it forwards over the result when it replaced something
+    // (FindReplaceDlg.cpp:3434-3437); the last-line pass then moves it as any deletion does.
+    let sels = (!entire).then(|| {
+        let sels = if removed > 0 {
+            vec![(sel_start, sel_end - removed)]
+        } else {
+            in_creation_order(&doc.sels, doc)
+        };
+        match found {
+            Some(at) => moved_by(&sels, &[(at..len, String::new())]),
+            None => sels,
+        }
+    });
     if let Some(at) = found {
         // Back to the document's offsets: past every deletion that starts at or before it.
         let mut old = at;
@@ -2052,7 +2346,29 @@ fn remove_empty_lines(doc: &Doc, with_blanks: bool) -> Option<Change> {
             _ => edits.push((range, String::new())),
         }
     }
-    (!edits.is_empty()).then_some(Change { edits, sels: None })
+    (!edits.is_empty()).then_some(Change { edits, sels })
+}
+
+/// IDM_EDIT_SPLIT_LINES (NppCommands.cpp:2104-2131): with one selection, its whole lines are
+/// selected, caret at the end (`SCI_SETSELECTION(caretPos, anchorPos)`), and `SCI_LINESSPLIT`
+/// puts an EOL where each line wraps at `width` columns (`npp_core::split`, EDIT-SPLIT-1). The
+/// EOLs go before the caret, so it moves on; the anchor stays at the first line's start.
+fn split_lines(doc: &Doc, width: f64) -> Option<Change> {
+    if doc.sels.len() != 1 {
+        return None;
+    }
+    let (first, last) = doc.selection_lines();
+    let (start, end) = (doc.start(first), doc.end(last));
+    let points = npp_core::split::split_points(&doc.text[start..end], width, doc.tab);
+    let edits: Vec<_> = points
+        .iter()
+        .map(|&at| (start + at..start + at, "\n".to_string()))
+        .collect();
+    let caret = end + edits.len();
+    Some(Change {
+        edits,
+        sels: Some(vec![(start, caret)]),
+    })
 }
 
 /// IDM_EDIT_JOIN_LINES (NppCommands.cpp:2135): `SCI_LINESJOIN` over the selection's lines.
@@ -2760,6 +3076,13 @@ pub(super) mod tests {
             "ccc\nbb\na",
         ),
         ("IDM_EDIT_SORTLINES_REVERSE_ORDER", "aˇ\nb\nc", "c\nb\na"),
+        // `_wcsicmp` in the C locale folds A-Z only: É (U+00C9) stays before é (U+00E9), so
+        // "Éb" sorts first although "éa" < "éb" once both are lowercased.
+        (
+            "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
+            "éaˇ\nÉb",
+            "Éb\néa",
+        ),
         // IntegerSorter (Sorters.h:156-500): digit runs as numbers, negatives first.
         (
             "IDM_EDIT_SORTLINES_INTEGER_ASCENDING",
@@ -2792,11 +3115,12 @@ pub(super) mod tests {
             "1,25ˇ\n1,5\n0,5",
             "1,5\n1,25\n0,5",
         ),
-        // A key that does not parse stops the sort and changes nothing (NppCommands.cpp:1044).
+        // A key that does not parse stops the sort and changes nothing (NppCommands.cpp:1044);
+        // with no selection nothing is reselected, so the caret stays.
         (
             "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
-            "2ˇ\n1\n-",
-            "2\n1\n-",
+            "2\n1ˇ\n-",
+            "2\n1ˇ\n-",
         ),
         // removeAnyDuplicateLines: later repeats go; the trailing empty line is a line.
         ("IDM_EDIT_REMOVE_ANY_DUP_LINES", "aˇ\nb\na\nb\nc", "a\nb\nc"),
@@ -3188,6 +3512,37 @@ pub(super) mod tests {
             "«Straßeˇ» STRASSE",
             "«Straßeˇ» STRASSE",
         ),
+        // With only carets, Next sets the main one to its word and keeps the others
+        // (Selection::Empty, Selection.cxx:422; TrimAndSetSelection, Editor.cxx:4731).
+        ("IDM_EDIT_MULTISELECTNEXT", "cˇat caˇt", "cˇat «catˇ»"),
+        // A match trims the selections it overlaps, dropping those it empties
+        // (AddSelection, Selection.cxx:490; SelectionRange::Trim, :213).
+        (
+            "IDM_EDIT_MULTISELECTNEXT",
+            "«catalogˇ» «catˇ»",
+            "«catˇ»alog «catˇ»",
+        ),
+        // All goes on from each match; every one trims the older selections the same way.
+        (
+            "IDM_EDIT_MULTISELECTALL",
+            "«catcatˇ» «catˇ»",
+            "«catˇ»«catˇ» «catˇ»",
+        ),
+        // An empty main selection off any word, beside a selection: an empty needle, which
+        // Scintilla's Add Each would add forever; Tessera stops.
+        ("IDM_EDIT_MULTISELECTALL", "«abˇ» ˇ cd", "«abˇ» ˇ cd"),
+        // Ignore Case (flags 0): substrings, folded; Next from a caret only takes its word.
+        (
+            "IDM_EDIT_MULTISELECTALL",
+            "caˇt Cat catalog concat",
+            "«catˇ» «Catˇ» «catˇ»alog con«catˇ»",
+        ),
+        ("IDM_EDIT_MULTISELECTNEXT", "caˇt Cat", "«catˇ» Cat"),
+        (
+            "IDM_EDIT_MULTISELECTNEXT",
+            "«ÄBˇ» äb äbc",
+            "«ÄBˇ» «äbˇ» äbc",
+        ),
     ];
 
     #[gpui::test]
@@ -3195,6 +3550,118 @@ pub(super) mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         check(MULTI_SELECT_CASES, cx).await;
+    }
+
+    /// Clicks the menu item of `idm`: dispatches the action `menus.rs` gives it.
+    fn click(idm: &str, cx: &mut VisualTestContext) {
+        let action = crate::menus::menu_action(idm);
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        cx.run_until_parked();
+    }
+
+    /// The "Ignore Case & Whole Word" items search with flags 0 (NppCommands.cpp:2333, 2357),
+    /// despite their label: `FindText` matches substrings (Editor.cxx:740-792) and folds with
+    /// Scintilla's Unicode folder (CaseFolder.cxx:54, CaseConvert.cxx). All selects the word at a
+    /// caret first (expandWordSelection, NppCommands.cpp:2341); Next from a caret only selects
+    /// its word (Editor.cxx:741-745). Each case: command, presses, before, text after typing Q.
+    #[gpui::test]
+    async fn multi_select_ignore_case_matches_folded_substrings(cx: &mut gpui::TestAppContext) {
+        const CASES: &[(&str, usize, &str, &str)] = &[
+            ("IDM_EDIT_MULTISELECTALL", 1, "«éˇ» É é", "Q Q Q"),
+            ("IDM_EDIT_MULTISELECTALL", 1, "«ÄBˇ» äb äbc", "Q Q Qc"),
+            ("IDM_EDIT_MULTISELECTNEXT", 1, "«ÄBˇ» äb äbc", "Q Q äbc"),
+            (
+                "IDM_EDIT_MULTISELECTALL",
+                1,
+                "aˇb AB abc xab\né É é\nab\n",
+                "Q Q Qc xQ\né É é\nQ\n",
+            ),
+            (
+                "IDM_EDIT_MULTISELECTNEXT",
+                3,
+                "caˇt Cat catalog concat",
+                "Q Q Qalog concat",
+            ),
+        ];
+        let (window, _, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (idm, presses, before, after) in CASES {
+            set_marked(&editor, before, cx);
+            for _ in 0..*presses {
+                click(idm, cx);
+            }
+            editor.update_in(cx, |editor, window, cx| editor.insert("Q", window, cx));
+            cx.run_until_parked();
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, *after, "{idm} ×{presses} on {before:?}");
+        }
+    }
+
+    /// Each match Next adds trims the older selections it touches (SelectionRange::Trim,
+    /// Selection.cxx:213: an overlapped end or start is cut, a selection inside the match or
+    /// holding it goes, never split) and becomes the main one (AddSelection, :490). An empty
+    /// needle at the end of the text searches the wrapped range and matches at 0
+    /// (Editor.cxx:759-779, Document.cxx:2354). Each case: before, after, the main selection.
+    #[gpui::test]
+    async fn multi_select_next_trims_and_makes_the_match_main(cx: &mut gpui::TestAppContext) {
+        const CASES: &[(&str, &str, std::ops::Range<usize>)] = &[
+            ("«abˇ» ˇ", "ˇab ˇ", 0..0),
+            // The match overlaps the older selection's start: it keeps its end.
+            ("a«bcˇ»«abˇ»", "«abˇ»«cˇ»«abˇ»", 0..2),
+            // The match overlaps the older selection's end: it keeps its start.
+            ("«xaˇ»b «abˇ»", "«xˇ»«abˇ» «abˇ»", 1..3),
+            // The older selection lies inside the match: it goes.
+            ("a«bˇ»c «abcˇ»", "«abcˇ» «abcˇ»", 0..3),
+            // The match lies inside the older selection: it goes, not split in two.
+            ("«xabxˇ» «abˇ»", "x«abˇ»x «abˇ»", 1..3),
+        ];
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (before, after, main) in CASES {
+            set_marked(&editor, before, cx);
+            send("IDM_EDIT_MULTISELECTNEXT", &workspace, cx);
+            assert_eq!(marked(&editor, cx), *after, "Next on {before:?}");
+            let newest = editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let newest = editor.selections.newest::<MultiBufferOffset>(&snapshot);
+                newest.start.0..newest.end.0
+            });
+            assert_eq!(newest, *main, "the main selection after Next on {before:?}");
+        }
+    }
+
+    /// Skip adds the next match with the last Multi-select flags and drops the one before the
+    /// newest (NppCommands.cpp:2375-2384); Undo drops the newest (:2367-2372). Each case: the
+    /// items clicked in turn, before, text after typing Q.
+    #[gpui::test]
+    async fn multi_select_skip_and_undo_follow_next(cx: &mut gpui::TestAppContext) {
+        const NEXT: &str = "IDM_EDIT_MULTISELECTNEXT";
+        const CASES: &[(&[&str], &str, &str)] = &[
+            (
+                &[NEXT, NEXT, "IDM_EDIT_MULTISELECTSSKIP"],
+                "«catˇ» Cat catalog concat",
+                "Q Q catalog conQ",
+            ),
+            // At the end of the text Skip's empty needle matches at 0, which stays alone.
+            (&["IDM_EDIT_MULTISELECTSSKIP"], "«abˇ» ˇ", "Qab "),
+            (
+                &[NEXT, NEXT, "IDM_EDIT_MULTISELECTUNDO"],
+                "«catˇ» Cat catalog concat",
+                "Q Q catalog concat",
+            ),
+        ];
+        let (window, _, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        for (clicks, before, after) in CASES {
+            set_marked(&editor, before, cx);
+            for idm in *clicks {
+                click(idm, cx);
+            }
+            editor.update_in(cx, |editor, window, cx| editor.insert("Q", window, cx));
+            cx.run_until_parked();
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, *after, "{clicks:?} on {before:?}");
+        }
     }
 
     /// A temporary folder holding a.txt and b.txt, both opened after the untitled editor;
@@ -3353,6 +3820,24 @@ pub(super) mod tests {
             "{short}"
         );
         assert!(!short.contains("January"), "{short}");
+    }
+
+    /// Verify 040c, criterion 2: Notepad++ formats in the user's region format
+    /// (LOCALE_NAME_USER_DEFAULT, NppCommands.cpp:168-204); pt_BR's short date has a four-digit
+    /// year and its long date the Portuguese month name.
+    #[test]
+    fn date_time_follows_the_region_format() {
+        let short = super::date_time(false, Some((0.0, "pt_BR")));
+        assert!(short.ends_with("01/01/1970"), "{short}");
+        let long = super::date_time(true, Some((0.0, "pt_BR")));
+        assert!(long.ends_with("1 de janeiro de 1970"), "{long}");
+        let region = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        assert_eq!(super::region_format_locale(), region, "the Region setting");
     }
 
     /// Date Time (short/long) replaces the selection, the caret after it, one Undo.
@@ -3616,6 +4101,48 @@ pub(super) mod tests {
         check(BLANK_CASES, cx).await;
     }
 
+    /// Split Lines wraps at the columns Zed lays the editor out in, which it knows once the
+    /// window has drawn the editor: every line it leaves is narrower than that width, the text
+    /// joined back is the original, and the whole lines end selected, caret at the end
+    /// (NppCommands.cpp:2104-2131). A line that fits only becomes selected.
+    #[gpui::test]
+    async fn split_lines_wraps_at_the_editor_s_width(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let words: Vec<String> = (0..120).map(|i| format!("w{i}")).collect();
+        let long = words.join(" ");
+        set_marked(&editor, &format!("short\nlo«ngˇ»\n{long}"), cx);
+        cx.run_until_parked();
+        let width = editor
+            .read_with(cx, |editor, _| editor.visible_column_count())
+            .expect("Zed knows the editor's width after a draw");
+        assert!(width > 10.0, "a usable width: {width}");
+        // The width follows the window: narrower after a resize, as each layout sets it.
+        cx.simulate_resize(gpui::size(gpui::px(400.), gpui::px(300.)));
+        cx.run_until_parked();
+        let narrower = editor
+            .read_with(cx, |editor, _| editor.visible_column_count())
+            .expect("a width after the resize");
+        assert!(narrower < width, "{narrower} after a resize from {width}");
+        let width = narrower;
+        set_marked(&editor, &format!("short\nˇ{long}"), cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert!(lines.len() > 1, "{long:?} is wider than {width}");
+        assert!(
+            lines.iter().all(|line| (line.len() as f64) < width),
+            "{lines:?} at {width}"
+        );
+        assert_eq!(lines.concat(), long);
+        let end = text.len();
+        assert_eq!(marked(&editor, cx), format!("short\n«{}ˇ»", &text[6..end]));
+        assert_eq!(undo(&editor, cx), format!("short\n{long}"));
+        set_marked(&editor, "ab\ncˇd\ne", cx);
+        send("IDM_EDIT_SPLIT_LINES", &workspace, cx);
+        assert_eq!(marked(&editor, cx), "ab\n«cdˇ»\ne");
+    }
+
     /// A decimal sort that meets a key it cannot read says which line, one-based in the document,
     /// as "Sorting Error" (NppCommands.cpp:1044-1055).
     #[gpui::test]
@@ -3739,6 +4266,105 @@ pub(super) mod tests {
     #[gpui::test]
     async fn line_operations_edit_as_notepad_plus_plus_does(cx: &mut gpui::TestAppContext) {
         check(LINE_CASES, cx).await;
+    }
+
+    /// The selections a text command leaves, each derived from the Scintilla calls Notepad++
+    /// makes. `SCI_REPLACETARGET` deletes the target, then inserts (Editor.cxx:5916-5962), and
+    /// every selection moves with each step (`SelectionPosition::MoveForInsertDelete`,
+    /// Selection.cxx:54-82; `SelectionRange::MoveForInsertDelete`, :131-143): an endpoint inside
+    /// a deletion goes to its start, and an insertion moves only endpoints after it, or at it
+    /// when they start a selection.
+    const SELECTION_CASES: &[(&str, &str, &str)] = &[
+        // sortLines (ScintillaEditView.cpp:4491) replaces the whole document as one target, so
+        // a caret inside it goes to the start; only a selection is put back (NppCommands.cpp:1059).
+        (
+            "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+            "b\nB\naˇ\nC\n",
+            "ˇ\nB\nC\na\nb",
+        ),
+        ("IDM_EDIT_SORTLINES_REVERSE_ORDER", "1\n2\n3ˇ", "ˇ3\n2\n1"),
+        (
+            "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+            "a\ncccˇ\nbb\n",
+            "ˇccc\nbb\na\n",
+        ),
+        // removeAnyDuplicateLines (ScintillaEditView.cpp:4823): one target over the lines, and
+        // no selection put back.
+        (
+            "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+            "b\na\nb\ncˇ\na\n",
+            "ˇb\na\nc\n",
+        ),
+        (
+            "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+            "a\n«b\nb\nb\nˇ»c\nb\n",
+            "a\nˇb\nc\nb\n",
+        ),
+        (
+            "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+            "a\n«ˇb\nb\nb\n»c\nb\n",
+            "a\nˇb\nc\nb\n",
+        ),
+        // removeDuplicateLines (Notepad_plus.cpp:1821): one SCI_DELETERANGE per run of repeats,
+        // so a caret after them moves back and a selection keeps what is left of it.
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "a\na\nb\na\na\na\ncˇ\n",
+            "a\nb\na\ncˇ\n",
+        ),
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "ˇa\na\nb\na\na\na\nc\n",
+            "ˇa\nb\na\nc\n",
+        ),
+        ("IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES", "a\naˇ\nb", "a\nˇb"),
+        (
+            "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+            "«a\na\nˇ»b\nb\n",
+            "«a\nˇ»b\nb\n",
+        ),
+        // A last line without an EOL that repeats the one above deletes the one above
+        // (Notepad_plus.cpp:1878-1890), so a caret on that line goes to its start.
+        ("IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES", "a\nbˇ\nb", "a\nˇb"),
+        // eol2ws (Notepad_plus.cpp:1769): SCI_LINESJOIN deletes each EOL, then inserts a space
+        // (Editor.cxx:1778-1793); a caret before them stays.
+        ("IDM_EDIT_EOL2WS", "aˇ\nb \nc\n", "aˇ b c "),
+        ("IDM_EDIT_EOL2WS", "a\nˇb", "aˇ b"),
+        ("IDM_EDIT_EOL2WS", "«a\nbˇ»\nc\nd\n", "«a bˇ»\nc\nd\n"),
+        ("IDM_EDIT_EOL2WS", "«ˇa\nb»\nc", "«ˇa b»\nc"),
+        // IDM_EDIT_TRIMALL (NppCommands.cpp:2257): doTrim's regex deletions, then eol2ws.
+        ("IDM_EDIT_TRIMALL", "  a  \n\tbˇ\t\n", "a bˇ "),
+        ("IDM_EDIT_TRIMALL", "ˇ  a  \n\tb\t\n", "ˇa b "),
+        // A selection is widened to its lines and put back over them forwards
+        // (FindReplaceDlg.cpp:3437), then joined.
+        ("IDM_EDIT_TRIMALL", "x\n« a \n bˇ»\ny", "x\n«a bˇ»\ny"),
+        // Nothing trimmed: doTrim puts the original selection back (Notepad_plus.cpp:1757), and
+        // that one is joined.
+        ("IDM_EDIT_TRIMALL", "a«b\ncˇ»d\ne", "a«b cˇ»d\ne"),
+        // IDM_EDIT_REDACT_SELECTION (NppCommands.cpp:711-758): each selection is one target, so
+        // it ends as a caret before its mask.
+        (
+            "IDM_EDIT_REDACT_SELECTION",
+            "«secret çã\nliˇ»ne2\n",
+            "ˇ█████████\n██ne2\n",
+        ),
+        ("IDM_EDIT_REDACT_SELECTION", "«aˇ»b\n«cˇ»d", "ˇ█b\nˇ█d"),
+        ("IDM_EDIT_REDACT_SELECTION", "«ˇab»c", "ˇ██c"),
+        // Replace All in a selection sets it forwards over the result (FindReplaceDlg.cpp:3437),
+        // whichever way it was made.
+        ("IDM_EDIT_REMOVEEMPTYLINES", "«ˇa\n\n\nb»", "«a\nbˇ»"),
+        (
+            "IDM_EDIT_TRIMTRAILING",
+            "x  \n«ˇa  \nb» \nc  ",
+            "x  \n«a\nbˇ»\nc  ",
+        ),
+        // Over the whole document a caret in a deleted run goes to its start.
+        ("IDM_EDIT_REMOVEEMPTYLINES", "a\n\nˇ\nb", "a\nˇb"),
+    ];
+
+    #[gpui::test]
+    async fn text_commands_leave_notepad_plus_plus_s_selections(cx: &mut gpui::TestAppContext) {
+        check(SELECTION_CASES, cx).await;
     }
 
     /// RandomSorter (Sorters.h:645) shuffles: the lines are the same ones, and one Undo

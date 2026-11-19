@@ -441,9 +441,7 @@ const IMMEDIATE: &[&str] = &[
     "IDM_EDIT_TOGGLEREADONLY",
     "IDM_EDIT_FULLPATHTOCLIP",
     "IDM_EDIT_FILENAMETOCLIP",
-    "IDM_EDIT_MULTISELECTNEXT",
     "IDM_EDIT_MULTISELECTUNDO",
-    "IDM_EDIT_MULTISELECTSSKIP",
     "IDM_SEARCH_GOTOMATCHINGBRACE",
     "IDM_SEARCH_SELECTMATCHINGBRACES",
     "IDM_SEARCH_TOGGLE_BOOKMARK",
@@ -2767,7 +2765,7 @@ mod tests {
                 "IDM_FILE_CLOSEALL_UNCHANGED",
             ]
         );
-        assert_eq!(unperformed, 17, "commands Tessera does not perform yet");
+        assert_eq!(unperformed, 16, "commands Tessera does not perform yet");
         for name in super::IMMEDIATE {
             assert!(crate::menus::zed_performs(name), "{name}");
             assert!(

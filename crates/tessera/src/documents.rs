@@ -5992,9 +5992,12 @@ mod tests {
         assert_eq!(restorer.restore(), std::slice::from_ref(&path));
         assert!(gone, "the file left its folder");
         assert!(path.exists(), "and came back from the Trash");
+        // The last tab's place goes to a new untitled document (VIEW-CLOSE-1 rule 6).
         run_until(cx, |cx| {
             workspace.read_with(cx, |workspace, cx| {
-                workspace.items_of_type::<Editor>(cx).next().is_none()
+                workspace
+                    .items(cx)
+                    .all(|item| item.project_path(cx).is_none())
             })
         });
         assert_eq!(

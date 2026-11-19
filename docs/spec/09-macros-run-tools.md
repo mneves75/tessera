@@ -192,7 +192,7 @@ A step is `recordedMacroStep` (`WinControls/shortcut/shortcut.h:283-303`): `mess
   - The other Zed actions are immediate: their handlers finish before they return
     (`commands::macros::IMMEDIATE`).
   - Refused, and named in the refusal: Close All and the other `IDM_FILE_CLOSEALL*` commands,
-    which close documents in a task Zed does not return; and the 17 recordable commands Tessera
+    which close documents in a task Zed does not return; and the 16 recordable commands Tessera
     does not perform yet. Find Next, Find Previous and Find (Volatile) Next and Previous are
     Tessera's own (M3's Find window, done when they return). Awaiting Close All was considered and not taken: Zed's close
     of many items runs in its pane's detached task, and refusing it keeps the steps after it
