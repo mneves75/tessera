@@ -22,7 +22,9 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
   descriptor, so a path component swapped meanwhile cannot redirect the removal; a file, link,
   folder or another user's socket is refused and named, never removed.
 - Replies are written off the UI thread, by a 5 s deadline; a client that stops reading is
-  dropped, so it cannot freeze the app.
+  dropped, so it cannot freeze the app. At most 8 replies are written at once per listener
+  (`MAX_REPLY_WRITERS`); a client answered while 8 are in flight is dropped unanswered, so clients
+  that stop reading cannot make the app start threads without end.
 - Commands: `open <files> [-n line] [-c col]`, `list`, `goto <line> [col]`, `run <IDM_* name or
   id>`, `text <file>` (an open document's text, read-only), `wait <files>` (opens them and returns
   when each is closed, so `EDITOR="tessera wait"` works).

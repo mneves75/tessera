@@ -7,6 +7,8 @@ use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -391,18 +393,35 @@ fn bind_with(path: &Path, answers: impl FnOnce(&Path) -> bool) -> io::Result<Uni
 pub struct Incoming {
     pub request: Request,
     stream: UnixStream,
+    /// Reply writers running for this listener (at most [`MAX_REPLY_WRITERS`]).
+    writers: Arc<AtomicUsize>,
 }
 
 impl Incoming {
     /// Sends `reply` from a thread of its own, so the caller (the app's UI task) never waits on
-    /// the client. A client that reads nothing for [`REPLY_TIMEOUT`] is dropped.
+    /// the client. A client that reads nothing for [`REPLY_TIMEOUT`] is dropped, and one answered
+    /// while [`MAX_REPLY_WRITERS`] replies are being written is dropped unanswered.
     pub fn reply(self, reply: &Reply) {
+        /// Frees the writer's slot however the writer ends.
+        struct Slot(Arc<AtomicUsize>);
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        if self.writers.fetch_add(1, Ordering::AcqRel) >= MAX_REPLY_WRITERS {
+            self.writers.fetch_sub(1, Ordering::AcqRel);
+            log_debug("tessera-cli reply: too many replies in flight; client dropped");
+            return;
+        }
+        let slot = Slot(self.writers);
         let mut line = serde_json::to_vec(reply).unwrap_or_default();
         line.push(b'\n');
         let mut stream = self.stream;
         let sent = std::thread::Builder::new()
             .name("tessera-cli-reply".into())
             .spawn(move || {
+                let _slot = slot;
                 if let Err(error) = write_by(&mut stream, &line, Instant::now() + REPLY_TIMEOUT) {
                     log_debug(&format!("tessera-cli reply: {error}"));
                 }
@@ -412,6 +431,11 @@ impl Incoming {
         }
     }
 }
+
+/// How many replies one listener writes at once; a client answered while that many are being
+/// written is dropped unanswered, so clients that stop reading cannot make the app start threads
+/// without end.
+pub const MAX_REPLY_WRITERS: usize = 8;
 
 /// How long a whole reply may take before the client is dropped.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -445,13 +469,20 @@ fn log_debug(message: &str) {
 /// accepting thread. A peer of another user, or a line that is no request, is answered with a
 /// refusal and dropped.
 pub fn serve(listener: UnixListener, mut handle: impl FnMut(Incoming)) {
+    let writers = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
+        let writers = Arc::clone(&writers);
         match read_request(&stream) {
-            Ok(request) => handle(Incoming { request, stream }),
+            Ok(request) => handle(Incoming {
+                request,
+                stream,
+                writers,
+            }),
             Err(error) => Incoming {
                 request: Request::List,
                 stream,
+                writers,
             }
             .reply(&Reply::refused(error.to_string())),
         }
@@ -798,6 +829,7 @@ mod tests {
         let incoming = Incoming {
             request: Request::List,
             stream: server,
+            writers: Arc::default(),
         };
         let size = 16 << 20;
         let big = Reply {
@@ -842,5 +874,38 @@ mod tests {
             std::fs::symlink_metadata(moved.join("s.sock")).is_err(),
             "the checked stale socket is the one removed"
         );
+    }
+
+    /// Replies are written by at most [`MAX_REPLY_WRITERS`] threads per listener: with that many
+    /// clients not reading, the next client is dropped unanswered at once.
+    #[test]
+    fn reply_writers_are_capped() {
+        let writers = Arc::new(AtomicUsize::new(0));
+        let big = Reply {
+            text: Some("x".repeat(1 << 20)),
+            ..Reply::default()
+        };
+        let mut stalled = Vec::new();
+        for _ in 0..MAX_REPLY_WRITERS {
+            let (client, server) = UnixStream::pair().expect("pair");
+            Incoming {
+                request: Request::List,
+                stream: server,
+                writers: Arc::clone(&writers),
+            }
+            .reply(&big);
+            stalled.push(client);
+        }
+        let (client, server) = UnixStream::pair().expect("pair");
+        Incoming {
+            request: Request::List,
+            stream: server,
+            writers: Arc::clone(&writers),
+        }
+        .reply(&Reply::default());
+        let mut got = Vec::new();
+        io::Read::read_to_end(&mut &client, &mut got).expect("dropped, not left waiting");
+        assert!(got.is_empty(), "the client over the cap gets no reply");
+        drop(stalled);
     }
 }
