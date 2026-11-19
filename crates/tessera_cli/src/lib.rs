@@ -308,7 +308,12 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
         Err(error) => return Err(error),
     }
     // The socket is 0600 from the moment it exists: no chmod by path afterwards, which a link
-    // swapped in could redirect. The umask is the process's; it is restored at once.
+    // swapped in could redirect. The umask is the process's: binds take turns, so one cannot
+    // restore another's 0177, and it is restored at once.
+    static UMASK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = UMASK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // SAFETY: umask has no preconditions.
     let previous = unsafe { libc::umask(0o177) };
     let bound = UnixListener::bind(path);
@@ -324,13 +329,45 @@ pub struct Incoming {
 }
 
 impl Incoming {
-    pub fn reply(mut self, reply: &Reply) {
+    /// Sends `reply` from a thread of its own, so the caller (the app's UI task) never waits on
+    /// the client. A client that reads nothing for [`REPLY_TIMEOUT`] is dropped.
+    pub fn reply(self, reply: &Reply) {
         let mut line = serde_json::to_vec(reply).unwrap_or_default();
         line.push(b'\n');
-        if let Err(error) = self.stream.write_all(&line) {
-            log_debug(&format!("tessera-cli reply: {error}"));
+        let mut stream = self.stream;
+        let sent = std::thread::Builder::new()
+            .name("tessera-cli-reply".into())
+            .spawn(move || {
+                if let Err(error) = write_by(&mut stream, &line, Instant::now() + REPLY_TIMEOUT) {
+                    log_debug(&format!("tessera-cli reply: {error}"));
+                }
+            });
+        if let Err(error) = sent {
+            log_debug(&format!("tessera-cli reply thread: {error}"));
         }
     }
+}
+
+/// How long a whole reply may take before the client is dropped.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Writes all of `bytes` by `deadline` or fails: each write may wait only for what is left, since
+/// a socket write timeout alone restarts whenever a write makes some progress.
+fn write_by(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the client stopped reading"))?;
+        stream.set_write_timeout(Some(left))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn log_debug(message: &str) {
@@ -687,5 +724,33 @@ mod tests {
         let error = bind(&linked.join("s.sock")).expect_err("refused");
         assert!(error.to_string().contains("link"), "{error}");
         assert!(!folder.path().join("s.sock").exists());
+    }
+
+    /// A client that never reads a large reply cannot hold the caller (the app's UI task):
+    /// `reply` returns at once, and the client is dropped after the write timeout.
+    #[test]
+    fn a_client_that_never_reads_does_not_block_the_reply() {
+        let (client, server) = UnixStream::pair().expect("pair");
+        let incoming = Incoming {
+            request: Request::List,
+            stream: server,
+        };
+        let size = 16 << 20;
+        let big = Reply {
+            text: Some("x".repeat(size)),
+            ..Reply::default()
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            incoming.reply(&big);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reply returned without the client reading");
+        std::thread::sleep(REPLY_TIMEOUT + Duration::from_secs(1));
+        let mut got = Vec::new();
+        io::Read::read_to_end(&mut &client, &mut got).expect("read to the drop");
+        assert!(got.len() < size, "the client was dropped mid-reply");
     }
 }
