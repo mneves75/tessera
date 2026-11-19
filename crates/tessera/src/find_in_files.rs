@@ -148,6 +148,14 @@ fn load_options() -> npp_core::doc::LoadOptions {
     crate::documents::load_options(npp_core::doc::Encoding::Undecided)
 }
 
+/// Where Find in Files searched a walked file.
+enum Source {
+    /// Its bytes on disk.
+    Disk(Result<files::Found, Error>),
+    /// The open document at this index, in its buffer.
+    Open(usize),
+}
+
 /// Find in Files (`findInFiles`, `Notepad_plus.cpp:2266-2400`): every file of `scope` searched
 /// whole, its block in the results panel. None when the folder does not exist.
 pub(crate) fn find_in_files(
@@ -179,14 +187,14 @@ pub(crate) fn find_in_files(
             // Every listed file counts as searched, one that fails to load too (`filesCount`,
             // `Notepad_plus.cpp:2300`, `:2380`).
             let searched = paths.len();
-            let mut found: Vec<(PathBuf, Result<Result<files::Found, Error>, usize>)> = Vec::new();
+            let mut found: Vec<(PathBuf, Source)> = Vec::new();
             for listed in paths {
                 let file = listed.file();
                 if let Some(at) = in_buffers
                     .iter()
                     .position(|(open, _, _)| Some(*open) == file)
                 {
-                    found.push((listed.path, Err(at)));
+                    found.push((listed.path, Source::Open(at)));
                     continue;
                 }
                 let path = listed.path;
@@ -201,7 +209,7 @@ pub(crate) fn find_in_files(
                             files::search(&bytes, &load_options(), &query, &options)
                         });
                 if let Some(result) = result {
-                    found.push((path, Ok(result)));
+                    found.push((path, Source::Disk(result)));
                 }
             }
             (found, in_buffers, searched)
@@ -215,18 +223,18 @@ pub(crate) fn find_in_files(
             for (path, result) in found {
                 let name = path.to_string_lossy().into_owned();
                 let (view, hits, document) = match result {
-                    Ok(Ok(found)) => (
+                    Source::Disk(Ok(found)) => (
                         found.view,
                         Ok(found.hits),
                         crate::results::Document::at(path),
                     ),
-                    Ok(Err(failure)) => (
+                    Source::Disk(Err(failure)) => (
                         String::new(),
                         Err(failure),
                         crate::results::Document::at(path),
                     ),
                     // An open document, searched in its buffer, under the name the walk gave.
-                    Err(at) => {
+                    Source::Open(at) => {
                         let (_, found, document) = &in_buffers[at];
                         (found.view.clone(), found.hits.clone(), document.clone())
                     }
