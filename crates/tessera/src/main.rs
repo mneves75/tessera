@@ -9,6 +9,7 @@ mod fs;
 mod highlight;
 mod menus;
 mod preferences;
+mod preferences_dialog;
 mod quit_event;
 #[cfg(test)]
 mod scale;

@@ -78,10 +78,6 @@ impl Preferences {
 
     /// A preference the user changed, as the reader would read `raw` from the file. From then on
     /// the file may be written. Returns whether the field exists.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Preferences dialog, M7 ticket 5")
-    )]
     pub fn change(&mut self, entry: &str, attr: Option<&str>, raw: &str) -> bool {
         let known = self.config.set(entry, attr, raw);
         self.writable |= known;

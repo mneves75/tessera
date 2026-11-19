@@ -13,6 +13,7 @@ pub mod doc;
 pub mod formats;
 pub mod lang_menu;
 pub mod lexer_setup;
+pub mod preferences;
 pub mod style_config;
 pub mod theme;
 pub mod udl;
