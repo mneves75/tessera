@@ -807,7 +807,8 @@ fn host_call(
 }
 
 /// `NPPM_DOOPEN`, after the user allows this plugin that path: once, or for this run of the
-/// plugin (red team P1). The prompt names the plugin and the path a link resolves to.
+/// plugin (red team P1). The prompt names the plugin by its folder, which the user controls,
+/// and the path a link resolves to.
 fn open_file(
     folder: &str,
     name: &str,
@@ -845,8 +846,12 @@ fn open_file(
     let asked = (!allowed).then(|| {
         window.prompt(
             PromptLevel::Warning,
-            &format!("The plugin \"{name}\" wants to open a file"),
-            Some(&path.display().to_string()),
+            &format!("The plugin \"{folder}\" wants to open a file"),
+            Some(&format!(
+                "{}\n\nIt calls itself \"{}\".",
+                path.display(),
+                self_name(name)
+            )),
             &["Allow once", "Allow for this session", "Deny"],
             cx,
         )
@@ -911,6 +916,16 @@ fn open_file(
         plugin.respond(id, answer);
     })
     .detach();
+}
+
+/// A plugin's own name as a prompt's secondary text: no control or direction-override
+/// characters, at most 64 characters (red team P1, spoofing).
+fn self_name(name: &str) -> String {
+    let direction = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    name.chars()
+        .filter(|&c| !c.is_control() && !direction(c))
+        .take(64)
+        .collect()
 }
 
 /// The one refusal of a call on a document the plugin may not touch.

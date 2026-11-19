@@ -417,7 +417,11 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
     let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
     until(cx, "the open prompt", |cx| {
         cx.pending_prompt().is_some_and(|(message, detail)| {
-            message.contains("\"Upper\"") && detail.contains("secret.txt")
+            // Named by its folder, which the user controls; its own name only as detail.
+            message.contains("\"upper\"")
+                && !message.contains("Upper")
+                && detail.contains("secret.txt")
+                && detail.contains("\"Upper\"")
         })
     });
     cx.simulate_prompt_answer("Deny");
@@ -576,4 +580,13 @@ fn the_plugin_command_list_is_in_memory_only() {
             );
         }
     }
+}
+
+/// A plugin's own name shown in a prompt has no control or direction characters and at most
+/// 64 characters, so it cannot pose as Tessera's text.
+#[test]
+fn a_self_reported_name_is_cleaned_and_capped() {
+    assert_eq!(self_name("Up\u{202e}per\n\tx"), "Upperx");
+    let long = "é".repeat(100);
+    assert_eq!(self_name(&long).chars().count(), 64);
 }
