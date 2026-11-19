@@ -6,6 +6,7 @@ use workspace::Workspace;
 
 mod case_fold;
 mod column;
+mod comment;
 mod edit;
 mod file;
 mod hash;
@@ -103,6 +104,7 @@ type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Don
 
 const MODULES: &[(&[&str], Run)] = &[
     (column::COMMANDS, column::run),
+    (comment::COMMANDS, comment::run),
     (edit::COMMANDS, edit::run),
     (file::COMMANDS, file::run),
     (hash::COMMANDS, hash::run),

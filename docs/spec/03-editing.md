@@ -657,6 +657,15 @@ Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
   unwrap. Symbols are matched without regard to case, and only at a word start
   (`SCFIND_WORDSTART`), so a `*/` right after `)` is not found.
 
+- **In Tessera** (`crates/tessera/src/commands/comment.rs`): the symbols are the document
+  language's, langs.xml's first `<Language>` of that id (`Buffer::getCommentLineSymbol`), or a
+  UDL's `00`, `03` and `04` Comments words (`extractSymbol`, `Notepad_plus.cpp:5497-5527`,
+  `:5553-5567`). BaanC and Fortran 77 take their quirks from the language id. A read-only
+  document is left alone, selection included (`:5533`). The edits run on the Notepad++ view (CR
+  LF and CR breaks as their bytes) and reach the buffer as one undoable edit through
+  `Documents::apply_view_edits`; `comment::disjoint` turns Scintilla's ordered edits into ranges
+  of the text before them. The selection Notepad++ sets replaces every selection.
+
 ## Auto-completion and call tips (EDIT-AC-1, M4)
 
 `npp_core::api` reads `autoCompletion/<language>.xml` and builds the completion list and the call
