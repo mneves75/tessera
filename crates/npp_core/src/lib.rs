@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod api;
+pub mod change_history;
 #[rustfmt::skip]
 mod char_category_table;
 pub mod char_class;

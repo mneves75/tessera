@@ -5,6 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 mod case_fold;
+mod change_history;
 mod column;
 mod edit;
 mod file;
@@ -103,6 +104,7 @@ pub(crate) fn document_view(
 type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Done;
 
 const MODULES: &[(&[&str], Run)] = &[
+    (change_history::COMMANDS, change_history::run),
     (column::COMMANDS, column::run),
     (edit::COMMANDS, edit::run),
     (file::COMMANDS, file::run),
@@ -128,6 +130,7 @@ pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use view::always_on_top;
 
 pub(crate) fn init(cx: &mut gpui::App) {
+    change_history::init(cx);
     view::init(cx);
     symbols::init(cx);
     macros::init(cx);
