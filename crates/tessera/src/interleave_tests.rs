@@ -2456,16 +2456,13 @@ async fn m1i_adoption_releases_only_its_save_id(cx: &mut TestAppContext) {
     let first = completions.next().expect("first");
     let second = completions.next().expect("second");
     let third = completions.next().expect("third");
-    let held_q = gate::hold_writes(&q);
+    // Each Save As's panel returns after the one before landed, so S2 approves replacing S1's
+    // file: a queued Save As is never chained onto another write (ADR 0018, Chaining).
     let s1 = save_as_path(&project, &a, &q, cx).await;
-    run_until(cx, |_| held_q.reached() == 1);
+    run_until(cx, |_| documents.waiting_claims() == 1);
     let s2 = save_as_path(&project, &a, &q, cx).await;
-    run_until(cx, |_| held_q.reached() == 2);
-    let held_r = gate::hold_writes(&r);
+    run_until(cx, |_| documents.waiting_claims() == 2);
     let s3 = save_as_path(&project, &a, &r, cx).await;
-    run_until(cx, |_| held_r.reached() == 1);
-    held_q.open();
-    held_r.open();
     run_until(cx, |_| documents.waiting_claims() == 3);
     cx.run_until_parked();
     first.send(()).expect("first continuation");
@@ -3382,4 +3379,33 @@ async fn reload_records_end_with_the_reload(cx: &mut TestAppContext) {
         .await
         .expect("C's Save As onto q lands");
     assert_eq!(std::fs::read(&q).expect("read"), b"c\n");
+}
+
+/// Codex review of 79041cd, P2: a Save of A is held at the door, and a Save As of A onto its own
+/// name, approved at its panel against the file A read, waits behind it. The Save lands, which
+/// chains only A's queued plain Saves: the Save As stays frozen at what its panel approved, which
+/// is no longer the file there, so it is refused.
+#[gpui::test]
+async fn chaining_never_moves_a_queued_save_as(cx: &mut TestAppContext) {
+    let (_app_state, _window, project) = window(cx).await;
+    let folder = tempfile::tempdir().expect("folder");
+    let p = folder
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("p.txt");
+    std::fs::write(&p, b"a\n").expect("seed");
+    let a = open(&project, &p, cx).await;
+    let first = gate::hold_writes(&p);
+    let save = project.update(cx, |project, cx| project.save_buffer(a.clone(), cx));
+    run_until(cx, |_| first.reached() >= 1);
+    let second = gate::hold_writes(&p);
+    let save_as = save_as_path(&project, &a, &p, cx).await;
+    run_until(cx, |_| second.reached() >= 1);
+    first.open();
+    save.await.expect("the Save lands");
+    second.open();
+    save_as
+        .await
+        .expect_err("the Save As stays at what its panel approved");
 }

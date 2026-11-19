@@ -130,6 +130,8 @@ struct Queued {
     save: u64,
     path: PathBuf,
     base: FileBinding,
+    /// A Save As stays at what its panel approved: chaining never moves it.
+    save_as: bool,
 }
 
 /// What a Save As panel approved at the path it returned, taken in the panel's turn
@@ -1109,6 +1111,7 @@ impl Documents {
                 save,
                 path: path.to_path_buf(),
                 base: base.clone(),
+                save_as,
             });
         }
         Ok(Ticket {
@@ -1141,20 +1144,23 @@ impl Documents {
         let Some(document) = state.documents.get_mut(&ticket.buffer) else {
             return;
         };
-        // Chaining: the entry this write replaced is now the one it wrote, for every queued save
-        // of this document based on that entry at this path, so they land in turn. An entry is a
-        // folder, a final name and a file: a hard link of the same file under another name is
-        // another entry, which a chain never moves a save onto (Codex review of e49ba0b, P2).
+        // Chaining: the entry this write replaced is now the one it wrote, for every queued
+        // plain Save of this document based on that entry at this path, so they land in turn. An
+        // entry is a folder, a final name and a file: a hard link of the same file under another
+        // name is another entry, which a chain never moves a save onto (Codex review of e49ba0b,
+        // P2). A queued Save As stays frozen at what its panel approved (Codex review of
+        // 79041cd, P2).
         let at = document
             .queued
             .iter()
             .position(|queued| queued.save == ticket.save);
         if let Some(replaced) = at.map(|at| document.queued.remove(at).base) {
-            for queued in &mut document.queued {
-                if queued.path == ticket.path && same_entry(&queued.base, &replaced) {
-                    queued.base = written.binding.clone();
-                }
-            }
+            chain(
+                &mut document.queued,
+                &ticket.path,
+                &replaced,
+                &written.binding,
+            );
         }
         if document.path.as_deref() == Some(ticket.path.as_path()) {
             document.place = place.clone();
@@ -2292,6 +2298,16 @@ fn same_entry(a: &FileBinding, b: &FileBinding) -> bool {
         ) => a_folder == b_folder && a_file == b_file && a_name == b_name,
         (FileBinding::Absent { folder: a, .. }, FileBinding::Absent { folder: b, .. }) => a == b,
         _ => false,
+    }
+}
+
+/// Moves each queued plain Save at `path` based on the entry `replaced` onto `written`, the file
+/// the document's own write put there (ADR 0018, Chaining). Save As tickets are never moved.
+fn chain(queued: &mut [Queued], path: &Path, replaced: &FileBinding, written: &FileBinding) {
+    for queued in queued {
+        if !queued.save_as && queued.path == path && same_entry(&queued.base, replaced) {
+            queued.base = written.clone();
+        }
     }
 }
 

@@ -140,10 +140,12 @@ permissions it recreates a deleted file with (K9).
   only into the folder it made: a folder or a link put there meanwhile is refused, never
   followed. A Save As onto a file another document has open is still refused by the
   claims below.
-- **Chaining.** When a save of document D lands, every queued save of D based on the
-  entry it replaced at that path (folder, final name and file) moves onto the file it
-  wrote (`Document::queued`, `Documents::landed`). Two queued saves of one document then
-  land in turn and never refuse each other. A hard link of the same file under another
+- **Chaining.** When a save of document D lands, every queued plain Save of D based on
+  the entry it replaced at that path (folder, final name and file) moves onto the file it
+  wrote (`Document::queued`, `Documents::landed`). Two queued Saves of one document then
+  land in turn and never refuse each other. A queued Save As never moves: it stays at what
+  its panel approved, so one queued behind a write that replaced that file is refused
+  (Codex review of 79041cd, P2; `chaining_never_moves_a_queued_save_as`). A hard link of the same file under another
   name is another entry, so a chain never moves a save onto it. Another document's write
   is never chained: a twin bound to the file D replaced is refused until it reads the new
   one.
