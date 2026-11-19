@@ -279,11 +279,14 @@ impl AiPanel {
             })
             .ok_or_else(|| "pi is not installed (https://pi.dev).".to_string())?;
         let path = std::env::join_paths(&dirs).map_err(|error| error.to_string())?;
-        let agent_extension = if agent {
-            Some(
-                write_extension()
+        let agent = if agent {
+            Some(pi_rpc::Agent {
+                extension: write_extension()
                     .map_err(|error| format!("Agent mode could not start: {error}"))?,
-            )
+                // Agent mode's pi reads no user agent folder: no settings, packages or
+                // extension lists from it (ADR 0021).
+                dir: paths::data_dir().join("pi").join("agent"),
+            })
         } else {
             None
         };
@@ -295,12 +298,7 @@ impl AiPanel {
                 cwd: paths::home_dir().clone(),
                 env: vec![("PATH".into(), path)],
                 extra_args: Vec::new(),
-                // Agent mode's pi reads no user agent folder: no settings, packages or
-                // extension lists from it (ADR 0021).
-                agent_dir: agent_extension
-                    .as_ref()
-                    .map(|_| paths::data_dir().join("pi").join("agent")),
-                agent_extension,
+                agent,
             },
             move |event| {
                 if events_tx.unbounded_send(event).is_err() {

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{Client, Config};
+use pi_rpc::{Agent, Client, Config};
 
 const LOAD_WAIT: Duration = Duration::from_secs(60);
 
@@ -96,8 +96,10 @@ fn an_extension_in_the_inherited_agent_folder_never_loads() {
             cwd: dir.path().to_path_buf(),
             env: Vec::new(),
             extra_args: vec!["-e".into(), probe_js.display().to_string()],
-            agent_extension: Some(extension),
-            agent_dir: Some(dir.path().join("tessera-agent")),
+            agent: Some(Agent {
+                extension,
+                dir: dir.path().join("tessera-agent"),
+            }),
         },
         |_| {},
     )

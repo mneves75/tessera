@@ -47,8 +47,7 @@ fn pi_stderr_and_malformed_lines_log_no_document_text() {
             cwd: dir.path().to_path_buf(),
             env: Vec::new(),
             extra_args: Vec::new(),
-            agent_extension: None,
-            agent_dir: None,
+            agent: None,
         },
         move |event| {
             let _ = tx.send(event);

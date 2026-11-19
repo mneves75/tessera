@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{AGENT_TOOLS, Client, Config, Error, Event, TESSERA_FLAGS, child_env};
+use pi_rpc::{AGENT_TOOLS, Agent, Client, Config, Error, Event, TESSERA_FLAGS, child_env};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -43,8 +43,7 @@ impl Rig {
             cwd: self.dir.path().to_path_buf(),
             env: Vec::new(),
             extra_args,
-            agent_extension: None,
-            agent_dir: None,
+            agent: None,
         };
         let client = Client::spawn(config, move |event| {
             let _ = tx.send(event);
@@ -116,8 +115,10 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
             cwd: rig.dir.path().to_path_buf(),
             env: Vec::new(),
             extra_args: Vec::new(),
-            agent_extension: Some("/x/tessera-tools.js".into()),
-            agent_dir: None,
+            agent: Some(Agent {
+                extension: "/x/tessera-tools.js".into(),
+                dir: "/x/agent".into(),
+            }),
         },
         move |event| {
             let _ = tx.send(event);
@@ -439,8 +440,7 @@ fn missing_program_is_not_found() {
         cwd: rig.dir.path().to_path_buf(),
         env: Vec::new(),
         extra_args: Vec::new(),
-        agent_extension: None,
-        agent_dir: None,
+        agent: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::NotFound { program: p }) => assert_eq!(p, program),
@@ -458,8 +458,7 @@ fn missing_working_folder_is_a_spawn_error_not_not_found() {
         cwd: rig.path("no-such-folder"),
         env: Vec::new(),
         extra_args: Vec::new(),
-        agent_extension: None,
-        agent_dir: None,
+        agent: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::Spawn(_)) => {}
@@ -478,8 +477,7 @@ fn live_pi_answers_without_tools() {
         cwd: std::env::temp_dir(),
         env: Vec::new(),
         extra_args: Vec::new(),
-        agent_extension: None,
-        agent_dir: None,
+        agent: None,
     };
     let client = Client::spawn(config, move |e| {
         let _ = tx.send(e);
@@ -559,8 +557,11 @@ fn child_env_drops_pi_and_code_loading_variables() {
         cwd: "/".into(),
         env: vec![("PATH".into(), "/login/bin".into())],
         extra_args: Vec::new(),
-        agent_extension: None,
-        agent_dir: Some("/tessera/pi/agent".into()),
+        agent: None,
+    };
+    let agent = Agent {
+        extension: "/x/tessera-tools.js".into(),
+        dir: "/tessera/pi/agent".into(),
     };
     let inherited = [
         ("HOME", "/Users/u"),
@@ -576,7 +577,7 @@ fn child_env_drops_pi_and_code_loading_variables() {
         ("LC_ALL", "C"),
     ]
     .map(|(k, v)| (k.into(), v.into()));
-    let env = child_env(inherited, &config);
+    let env = child_env(inherited, &config, &agent);
     let names: Vec<_> = env
         .iter()
         .map(|(k, _)| k.to_string_lossy().into_owned())

@@ -21,9 +21,6 @@ pub const TESSERA_FLAGS: &[&str] = &[
     "--mode",
     "rpc",
     "--no-tools",
-    // No extension discovery (agent folder, project folder, settings packages, built-ins); `-e`
-    // paths still load (`pi --help`, 1.5.2: "explicit -e paths still work").
-    "--no-extensions",
     "--no-mcp",
     "--no-skills",
     "--no-prompt-templates",
@@ -47,12 +44,15 @@ pub const TOOL_CALL_TITLE: &str = "tessera-tool";
 /// Agent mode's flags (ADR 0021): `TESSERA_FLAGS` with `--no-tools` replaced by
 /// `--no-builtin-tools` ("Disable built-in tools by default but keep extension/custom tools
 /// enabled", `pi --help`, 1.5.2) and the allowlist `--tools` of [`AGENT_TOOLS`], so no built-in,
-/// MCP or other extension's tool is active, and `-e` loading Tessera's extension.
+/// MCP or other extension's tool is active; `--no-extensions` ("Disable extension discovery and
+/// built-in extensions (explicit -e paths still work)"), so no other extension's code runs at all;
+/// and `-e` loading Tessera's extension.
 pub fn agent_flags(extension: &std::path::Path) -> Vec<String> {
     let mut flags = Vec::new();
     for flag in TESSERA_FLAGS {
         if *flag == "--no-tools" {
             flags.push("--no-builtin-tools".to_owned());
+            flags.push("--no-extensions".to_owned());
             flags.push("--tools".to_owned());
             flags.push(AGENT_TOOLS.join(","));
             flags.push("-e".to_owned());
@@ -75,15 +75,22 @@ pub struct Config {
     /// `pi`, or a path to it; a bare name is looked up on `PATH`.
     pub program: PathBuf,
     pub cwd: PathBuf,
-    /// Added to the environment [`child_env`] keeps (pi needs `HOME` and `PATH`).
+    /// Added to the inherited environment (pi needs `HOME` and `PATH`); in agent mode, to the
+    /// part of it [`child_env`] keeps.
     pub env: Vec<(OsString, OsString)>,
     pub extra_args: Vec<String>,
-    /// Agent mode: the path of Tessera's tool extension, and the child gets [`agent_flags`]
-    /// instead of `TESSERA_FLAGS`.
-    pub agent_extension: Option<PathBuf>,
+    /// Agent mode (ADR 0021): the child gets [`agent_flags`] instead of `TESSERA_FLAGS` and only
+    /// [`child_env`]. Chat mode keeps the user's pi setup, extensions included (ADR 0012).
+    pub agent: Option<Agent>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Agent {
+    /// Tessera's tool extension, loaded with `-e`.
+    pub extension: PathBuf,
     /// pi's agent folder (`PI_CODING_AGENT_DIR`): a Tessera-owned folder, so no user setting,
-    /// package or extension list reaches the child. `None` leaves pi's default (`~/.pi/agent`).
-    pub agent_dir: Option<PathBuf>,
+    /// package or extension list reaches the child.
+    pub dir: PathBuf,
 }
 
 /// Inherited variables the child keeps: what pi and its runtime need to run, locale, proxies and
@@ -121,20 +128,22 @@ fn keeps(name: &str) -> bool {
         || name.ends_with("_API_KEY")
 }
 
-/// The child's whole environment: the kept part of `inherited`, then `config.env`, then the agent
-/// folder. `Client::spawn` clears the inherited environment and sets exactly this.
+/// Agent mode's whole environment: the kept part of `inherited`, then `config.env`, then the
+/// agent folder. `Client::spawn` clears the inherited environment and sets exactly this.
 pub fn child_env(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
     config: &Config,
+    agent: &Agent,
 ) -> Vec<(OsString, OsString)> {
     let mut env: Vec<_> = inherited
         .into_iter()
         .filter(|(name, _)| name.to_str().is_some_and(keeps))
         .collect();
     env.extend(config.env.iter().cloned());
-    if let Some(dir) = &config.agent_dir {
-        env.push(("PI_CODING_AGENT_DIR".into(), dir.clone().into_os_string()));
-    }
+    env.push((
+        "PI_CODING_AGENT_DIR".into(),
+        agent.dir.clone().into_os_string(),
+    ));
     env
 }
 
@@ -233,15 +242,18 @@ impl Client {
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Client, Error> {
         let mut command = Command::new(&config.program);
-        match &config.agent_extension {
-            Some(extension) => command.args(agent_flags(extension)),
-            None => command.args(TESSERA_FLAGS),
+        match &config.agent {
+            Some(agent) => command
+                .args(agent_flags(&agent.extension))
+                .env_clear()
+                .envs(child_env(std::env::vars_os(), &config, agent)),
+            None => command
+                .args(TESSERA_FLAGS)
+                .envs(config.env.iter().map(|(k, v)| (k, v))),
         };
         command
             .args(&config.extra_args)
             .current_dir(&config.cwd)
-            .env_clear()
-            .envs(child_env(std::env::vars_os(), &config))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
