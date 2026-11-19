@@ -94,7 +94,7 @@ fn another_protocol_is_refused_and_killed() {
 /// the request fails instead of waiting.
 #[test]
 fn a_stuck_plugin_is_killed_at_its_deadline() {
-    let rig = rig("#!/bin/sh\nread l\nwhile :; do sleep 1; done\n");
+    let rig = rig("#!/bin/sh\nread l\nsleep 60\n");
     let (plugin, _, exits) = start(&rig.config);
     let started = Instant::now();
     let answer = block_on(plugin.run_command(0, Duration::from_millis(300)));
