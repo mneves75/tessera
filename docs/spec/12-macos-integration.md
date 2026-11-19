@@ -113,7 +113,9 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   needs (every `PI_*`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_*`, `DYLD_*` dropped) and
   `PI_CODING_AGENT_DIR` at Tessera's `<data>/pi/agent` (ADR 0021). That folder's `auth.json` is a
   link to the user's pi login file, made at each agent start, so the user's logins work; nothing
-  else from the user's pi folder is read. A provider that only an extension supplies
+  else from the user's pi folder is read. The folder is made 0700 even when it exists, and setup
+  refuses, naming why, when the user's pi folder or login file is Tessera's own (same device and
+  inode), so it never deletes the user's login. A provider that only an extension supplies
   (`pi-claude-auth`) is unavailable in agent mode, the accepted cost (ADR 0021).
 - pi's stderr and non-JSON stdout are logged only as a byte count and a redacted 24-character
   shape (`pi_rpc::redact`).
@@ -124,7 +126,7 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   `Documents::apply_view_edits` on the snapshot the proposal was made on, so a document changed
   since, or an edit whose range is not the proposed text, is refused.
 - Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered, the
-  environment kept), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
+  environment kept, an aliased login refused and kept, an existing agent folder made 0700), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
   load an extension in the inherited agent folder that registers `tessera_read_document`, a plain
   pi with the same environment does, and a login in that folder's `auth.json` is pi's), `pi_rpc/tests/logs.rs` (no document text in the log).
 

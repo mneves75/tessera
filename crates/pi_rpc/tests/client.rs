@@ -601,3 +601,72 @@ fn child_env_drops_pi_and_code_loading_variables() {
         Some("/tessera/pi/agent".into())
     );
 }
+
+/// Spawns a stand-in in agent mode with `dir` as Tessera's agent folder and `login` as the user's
+/// login file.
+fn spawn_agent(rig: &Rig, dir: PathBuf, login: PathBuf) -> Result<Client, Error> {
+    let program = rig.script("exit 0");
+    Client::spawn(
+        Config {
+            program,
+            cwd: rig.dir.path().to_path_buf(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent: Some(Agent {
+                extension: rig.path("tessera-tools.js"),
+                dir,
+                login: Some(login),
+            }),
+        },
+        |_| {},
+    )
+}
+
+/// Login setup never deletes its source: when the user's pi folder is Tessera's agent folder, or
+/// Tessera's `auth.json` is the user's file under another name (a hard link), setup refuses, says
+/// why, and leaves the user's login as it was.
+#[test]
+fn login_setup_refuses_when_the_users_login_is_tesseras_own() {
+    let rig = Rig::new();
+    let dir = rig.path("agent");
+    fs::create_dir(&dir).expect("folder");
+    let same = dir.join("auth.json");
+    fs::write(&same, "{\"login\":1}").expect("login");
+    let error = spawn_agent(&rig, dir.clone(), same.clone())
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("auth.json"), "{error}");
+    assert_eq!(fs::read_to_string(&same).expect("kept"), "{\"login\":1}");
+
+    let user = rig.path("user");
+    fs::create_dir(&user).expect("folder");
+    let login = user.join("auth.json");
+    fs::rename(&same, &login).expect("move");
+    fs::hard_link(&login, &same).expect("hard link");
+    let error = spawn_agent(&rig, dir.clone(), login.clone())
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("auth.json"), "{error}");
+    assert_eq!(fs::read_to_string(&login).expect("kept"), "{\"login\":1}");
+    assert!(same.exists(), "the alias is not removed either");
+}
+
+/// Tessera's agent folder is 0700 even when it existed before with a wider mode.
+#[test]
+fn an_existing_agent_folder_is_made_private() {
+    let rig = Rig::new();
+    let dir = rig.path("agent");
+    fs::create_dir(&dir).expect("folder");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let login = rig.path("auth.json");
+    fs::write(&login, "{}").expect("login");
+    let client = spawn_agent(&rig, dir.clone(), login.clone()).expect("spawn");
+    client.shutdown(WAIT).expect("shutdown");
+    let mode = fs::metadata(&dir).expect("folder").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(
+        fs::symlink_metadata(dir.join("auth.json"))
+            .expect("link")
+            .is_symlink()
+    );
+}

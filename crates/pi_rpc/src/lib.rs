@@ -96,20 +96,58 @@ pub struct Agent {
     pub login: Option<PathBuf>,
 }
 
-/// Makes agent mode's folder (0700) and points its `auth.json` at the user's login file: a link,
-/// never a copy, so pi keeps one login (it locks and updates the resolved file, pi
-/// `core/auth-storage.js`, #11655). Whatever stood there before, in Tessera's own folder, goes.
+/// Makes agent mode's folder 0700, a folder that already existed included, and points its
+/// `auth.json` at the user's login file: a link, never a copy, so pi keeps one login (it locks and
+/// updates the resolved file, pi `core/auth-storage.js`, #11655). Whatever stood there before, in
+/// Tessera's own folder, goes, unless it is the user's login itself: when the user's pi folder is
+/// Tessera's agent folder, or Tessera's `auth.json` is the user's file (same device and inode),
+/// setup refuses and says why, and the user's file stays as it was.
 fn prepare_agent_dir(agent: &Agent) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&agent.dir)?;
+    // By descriptor, so a link at the folder's name is refused rather than followed.
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&agent.dir)?;
+    folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    let identity = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
     let link = agent.dir.join("auth.json");
-    match std::fs::symlink_metadata(&link) {
-        Ok(_) => std::fs::remove_file(&link)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    let existing = match std::fs::symlink_metadata(&link) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
+    };
+    if let Some(login) = &agent.login {
+        let refuse = |why: String| Err(io::Error::other(why));
+        let ours = identity(&folder.metadata()?);
+        let user_folder = login.parent().and_then(|dir| std::fs::metadata(dir).ok());
+        if user_folder.is_some_and(|meta| identity(&meta) == ours) {
+            return refuse(format!(
+                "pi's agent folder ({}) is Tessera's own agent folder ({}); Tessera leaves its \
+                 auth.json as it is and starts no agent",
+                login.parent().unwrap_or(login).display(),
+                agent.dir.display()
+            ));
+        }
+        let user_login = std::fs::metadata(login).ok();
+        if let (Some(existing), Some(user_login)) = (&existing, &user_login)
+            && !existing.file_type().is_symlink()
+            && identity(existing) == identity(user_login)
+        {
+            return refuse(format!(
+                "{} is the user's pi login file {}; Tessera leaves it as it is and starts no agent",
+                link.display(),
+                login.display()
+            ));
+        }
+    }
+    if existing.is_some() {
+        std::fs::remove_file(&link)?;
     }
     if let Some(login) = &agent.login {
         std::os::unix::fs::symlink(login, &link)?;

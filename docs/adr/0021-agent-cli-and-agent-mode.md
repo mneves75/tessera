@@ -87,7 +87,11 @@ entitlement.
   (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`; `pi_rpc::user_login`), never a copy. pi supports a
   linked `auth.json` and locks the resolved file (P `core/auth-storage.js`, #11655). The link is
   not read-only: pi updates the file in place when it refreshes a token, as the user's own pi
-  does, which keeps one login valid. Nothing else from the user's folder is read.
+  does, which keeps one login valid. Nothing else from the user's folder is read. Tessera's agent
+  folder is set to 0700 at each start, even when it already existed. Setup never deletes its
+  source: when the user's pi folder and Tessera's agent folder are the same folder (device and
+  inode), or Tessera's `auth.json` is the user's login file itself rather than a link to it, it
+  refuses, leaves the user's file untouched and says why, and agent mode does not start.
 - Accepted cost: a provider that exists only through an extension (this profile's
   `pi-claude-auth`) is unavailable in agent mode. Rejected: loading that one extension by path
   (`-e`), since any extension is code inside pi beside document text and could register a
