@@ -7,3 +7,4 @@ pub mod codepage;
 pub mod doc;
 pub mod doc_list;
 pub mod function_list;
+pub mod project;

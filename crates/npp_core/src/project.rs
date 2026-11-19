@@ -1,0 +1,243 @@
+//! Notepad++'s `.workspace` files, the Project panels' format (docs/spec/02-formats/project.md,
+//! 07-panels PRJ-*). Sources at v8.9.9: `src/WinControls/ProjectPanel/ProjectPanel.cpp` (`pp:`).
+
+use std::path::{Component, Path, PathBuf};
+
+use quick_xml::{
+    escape::unescape,
+    events::{BytesStart, Event},
+};
+
+/// A tree node under a project: a folder of nodes, or a file by its full path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Folder(Folder),
+    File(String),
+}
+
+/// A named list of nodes: a project (a `<Project>`) or a folder in one (a `<Folder>`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folder {
+    pub name: String,
+    pub children: Vec<Node>,
+}
+
+/// The label a file shows: its name (`PathFindFileName`, pp:589), after the last `/` or `\`.
+#[must_use]
+pub fn label(path: &str) -> &str {
+    path.rfind(['/', '\\']).map_or(path, |at| &path[at + 1..])
+}
+
+/// The workspace file's folder (`PathRemoveFileSpec`): everything before its last `/`.
+fn folder_of(workspace: &str) -> &str {
+    workspace.rfind('/').map_or("", |at| &workspace[..at])
+}
+
+/// `getRelativePath` (pp:533-546): when the workspace file's folder occurs in `file`, the text
+/// after that folder's length, without one leading separator; otherwise `file` unchanged. Notepad++
+/// looks for the folder anywhere in the path and does not check that it ends at a separator.
+#[must_use]
+pub fn relative_path(file: &str, workspace: &str) -> String {
+    let folder = folder_of(workspace);
+    if !file.contains(folder) {
+        return file.to_owned();
+    }
+    let rest = file.get(folder.len()..).unwrap_or(file);
+    rest.strip_prefix('/').unwrap_or(rest).to_owned()
+}
+
+/// `getAbsoluteFilePath` (pp:615-625): an absolute name stays; a relative one is appended to the
+/// workspace file's folder, with `.` and `..` resolved as `PathAppend` does.
+#[must_use]
+pub fn absolute_path(name: &str, workspace: &str) -> String {
+    if name.starts_with('/') {
+        return name.to_owned();
+    }
+    let mut path = PathBuf::from(folder_of(workspace));
+    for component in Path::new(name).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            other => path.push(other),
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+/// Reads a workspace file (`openWorkSpace`, pp:341-389, and `buildTreeFrom`, pp:548-613): the
+/// projects under `<NotepadPlus>`; `None` when that root or its first `<Project>` is missing.
+/// Elements other than `Folder` and `File` are skipped; a missing `name` reads as empty. Attribute
+/// whitespace is normalized to spaces, as pugixml's default `parse_wconv_attribute` does.
+#[must_use]
+pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
+    let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    // The open elements: (tag, the folder it builds, or None for a skipped element).
+    let mut stack: Vec<Option<Folder>> = Vec::new();
+    let mut root_seen = false;
+    let mut projects = Vec::new();
+    loop {
+        let event = reader.read_event().ok()?;
+        let (start, empty) = match &event {
+            Event::Start(start) => (Some(start), false),
+            Event::Empty(start) => (Some(start), true),
+            Event::End(_) => {
+                let closed = stack.pop()?;
+                close(closed, &mut stack, &mut projects);
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        let Some(start) = start else { continue };
+        let tag = start.name().as_ref().to_vec();
+        let opened = match (stack.len(), tag.as_slice()) {
+            (0, b"NotepadPlus") if !root_seen => {
+                root_seen = true;
+                Some(Folder::default())
+            }
+            (1, b"Project") if is_open(&stack, 0) => Some(named(start)),
+            (depth, b"Folder") if depth >= 2 && is_open(&stack, depth - 1) => Some(named(start)),
+            (depth, b"File") if depth >= 2 && is_open(&stack, depth - 1) => {
+                let name = attribute(start, b"name").unwrap_or_default();
+                if let Some(Some(parent)) = stack.last_mut() {
+                    parent
+                        .children
+                        .push(Node::File(absolute_path(&name, workspace)));
+                }
+                None
+            }
+            _ => None,
+        };
+        if empty {
+            close(opened, &mut stack, &mut projects);
+        } else {
+            stack.push(opened);
+        }
+    }
+    (!projects.is_empty()).then_some(projects)
+}
+
+fn is_open(stack: &[Option<Folder>], depth: usize) -> bool {
+    stack.get(depth).is_some_and(Option::is_some)
+}
+
+/// An element ends: a project joins the list, a folder its parent.
+fn close(closed: Option<Folder>, stack: &mut [Option<Folder>], projects: &mut Vec<Folder>) {
+    let Some(folder) = closed else { return };
+    match stack.len() {
+        0 => {}
+        1 => projects.push(folder),
+        _ => {
+            if let Some(Some(parent)) = stack.last_mut() {
+                parent.children.push(Node::Folder(folder));
+            }
+        }
+    }
+}
+
+fn named(start: &BytesStart) -> Folder {
+    Folder {
+        name: attribute(start, b"name").unwrap_or_default(),
+        children: Vec::new(),
+    }
+}
+
+fn attribute(start: &BytesStart, key: &[u8]) -> Option<String> {
+    let attribute = start
+        .attributes()
+        .flatten()
+        .find(|attribute| attribute.key.as_ref() == key)?;
+    // Raw whitespace becomes spaces before escapes decode, so `&#9;` stays a tab.
+    let raw = String::from_utf8_lossy(&attribute.value).replace(['\t', '\n'], " ");
+    Some(unescape(&raw).map_or(raw.clone(), |text| text.into_owned()))
+}
+
+/// Writes a workspace file (`writeWorkSpace`, pp:416-468, `buildProjectXml`, pp:470-498, saved by
+/// `saveFileProject`, `src/NppXml.h:93-95`): no declaration, four-space indents, an element with no
+/// children self-closed as `<X />`, files named relative to the workspace's folder, and CRLF line
+/// ends (`format_save_file_text` on Windows).
+#[must_use]
+pub fn write(projects: &[Folder], workspace: &str) -> String {
+    let mut out = String::new();
+    if projects.is_empty() {
+        out.push_str("<NotepadPlus />\r\n");
+        return out;
+    }
+    out.push_str("<NotepadPlus>\r\n");
+    for project in projects {
+        write_folder("Project", project, 1, workspace, &mut out);
+    }
+    out.push_str("</NotepadPlus>\r\n");
+    out
+}
+
+fn write_folder(tag: &str, folder: &Folder, depth: usize, workspace: &str, out: &mut String) {
+    let indent = "    ".repeat(depth);
+    let name = escape(&folder.name);
+    if folder.children.is_empty() {
+        out.push_str(&format!("{indent}<{tag} name=\"{name}\" />\r\n"));
+        return;
+    }
+    out.push_str(&format!("{indent}<{tag} name=\"{name}\">\r\n"));
+    for child in &folder.children {
+        match child {
+            Node::Folder(folder) => write_folder("Folder", folder, depth + 1, workspace, out),
+            Node::File(path) => {
+                let name = escape(&relative_path(path, workspace));
+                out.push_str(&format!("{indent}    <File name=\"{name}\" />\r\n"));
+            }
+        }
+    }
+    out.push_str(&format!("{indent}</{tag}>\r\n"));
+}
+
+/// pugixml's attribute escaping: `&`, `<`, `>` and `"` by name, other control characters as
+/// numeric references.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c if (c as u32) < 32 => out.push_str(&format!("&#{};", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// "Add Files from Directory..." (`recursiveAddFilesFrom`, pp:1311-1366): each subfolder that is
+/// not hidden becomes a folder, recursively, then the folder's files follow. Hidden here is a
+/// name starting with a dot. Entries come in name order (NTFS lists them sorted).
+#[must_use]
+pub fn folder_nodes(dir: &Path) -> Vec<Node> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = read.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_dir {
+            if !name.starts_with('.') {
+                folders.push(Node::Folder(Folder {
+                    name,
+                    children: folder_nodes(&path),
+                }));
+            }
+        } else {
+            files.push(Node::File(path.to_string_lossy().into_owned()));
+        }
+    }
+    folders.extend(files);
+    folders
+}
