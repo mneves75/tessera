@@ -28,7 +28,8 @@ pub fn lookbehind(text: &str, caret: usize) -> &str {
 ///
 /// Notepad++ takes the last colon after a letter that starts the input or follows whitespace, a
 /// quote or `(` (`isAllowedBeforeDriveLetter`, 551-554). Tessera takes the last `/` in that
-/// position, so a separator inside a path (`a/b`, `http://`) never starts one.
+/// position, so a separator inside a path (`a/b`, `http://`) never starts one. As a macOS
+/// adaptation, `~/` in that position starts a path too: the caller reads it as the home folder.
 pub fn raw_path(input: &str) -> Option<&str> {
     let starts_path = |at: usize| {
         input[..at]
@@ -38,7 +39,10 @@ pub fn raw_path(input: &str) -> Option<&str> {
     };
     input
         .rmatch_indices('/')
-        .map(|(at, _)| at)
+        .map(|(at, _)| match input[..at].strip_suffix('~') {
+            Some(home) if starts_path(home.len()) => home.len(),
+            _ => at,
+        })
         .find(|&at| starts_path(at))
         .map(|at| &input[at..])
 }
@@ -84,6 +88,18 @@ pub fn entries(folder: &str, names: impl IntoIterator<Item = (String, bool)>) ->
         .collect()
 }
 
+/// The line Scintilla's box selects when it opens on `lines` with `raw` typed
+/// (`showAutoCompletion(rawPath.length(), …)`, 671-674): the first line that starts with `raw`,
+/// ignoring case (`SCI_AUTOCSETIGNORECASE`, `SCI_AUTOCSETCASEINSENSITIVEBEHAVIOUR`). None when no
+/// line does, where the box hides itself (`AutoComplete::Select` with auto-hide on).
+pub fn selected(lines: &[String], raw: &str) -> Option<usize> {
+    let raw: Vec<char> = raw.chars().flat_map(char::to_lowercase).collect();
+    lines.iter().position(|line| {
+        let mut line = line.chars().flat_map(char::to_lowercase);
+        raw.iter().all(|c| line.next() == Some(*c))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +125,11 @@ mod tests {
         assert_eq!(raw_path("http://x"), None);
         assert_eq!(raw_path("a/b"), None);
         assert_eq!(raw_path("no path"), None);
+        // `~/` starts a path where `/` would (macOS adaptation); `a~/b` does not.
+        assert_eq!(raw_path("open ~/Doc"), Some("~/Doc"));
+        assert_eq!(raw_path("~/"), Some("~/"));
+        assert_eq!(raw_path("(~/a/b"), Some("~/a/b"));
+        assert_eq!(raw_path("a~/b"), None);
     }
 
     fn disk(path: &str) -> Option<Kind> {
@@ -158,5 +179,21 @@ mod tests {
         );
         let many = (0..MAX_ENTRIES + 5).map(|i| (format!("f{i:05}"), false));
         assert_eq!(entries("", many).len(), MAX_ENTRIES);
+    }
+
+    /// The box opens on the first line starting with the typed path, ignoring case, and hides
+    /// when none does (671-674, `AutoComplete::Select`).
+    #[test]
+    fn the_box_selects_the_first_prefix_match() {
+        let lines = ["/u/a.md", "/u/Apps/", "/u/b.txt", "/u/notes"].map(str::to_owned);
+        assert_eq!(selected(&lines, "/u/"), Some(0));
+        assert_eq!(selected(&lines, "/u/AP"), Some(1));
+        assert_eq!(selected(&lines, "/u/n"), Some(3));
+        assert_eq!(
+            selected(&lines, "/u/ots"),
+            None,
+            "a match inside a name is no match"
+        );
+        assert_eq!(selected(&lines, "/u/notes.txt"), None);
     }
 }
