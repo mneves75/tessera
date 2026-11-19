@@ -304,9 +304,9 @@ fn malformed_lines_are_reported_and_reading_continues() {
     assert_eq!(
         &events[..4],
         &[
-            Event::Malformed("not json".into()),
-            Event::Malformed("[1,2]".into()),
-            Event::Malformed("\"str\"".into()),
+            Event::Malformed("8 bytes: \"xxx xxxx\"".into()),
+            Event::Malformed("5 bytes: \"[0,0]\"".into()),
+            Event::Malformed("5 bytes: \"\"xxx\"\"".into()),
             Event::TextDelta("ok".into()),
         ]
     );

@@ -164,7 +164,7 @@ pub enum Event {
         command: String,
         error: String,
     },
-    /// A line that is not a JSON object; the client keeps reading.
+    /// A line that is not a JSON object, as [`redact`] shows it; the client keeps reading.
     Malformed(String),
     /// Child stdout closed; the exit code when the child ended normally within a short wait.
     Exited(Option<i32>),
@@ -390,6 +390,31 @@ impl Drop for Client {
     }
 }
 
+/// How many leading characters [`redact`] shows.
+const REDACTED_PREFIX: usize = 24;
+
+/// What pi writes outside a record, for a log: its length and the shape of its first
+/// [`REDACTED_PREFIX`] characters, with every letter shown as `x`, every digit as `0` and every
+/// other non-ASCII character as `?`, so no text from a document (or a secret) survives; ASCII
+/// punctuation and spaces are kept.
+pub fn redact(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut shape: String = text
+        .chars()
+        .take(REDACTED_PREFIX)
+        .map(|c| match c {
+            c if c.is_alphabetic() => 'x',
+            c if c.is_numeric() => '0',
+            c if c.is_ascii_punctuation() || c == ' ' => c,
+            _ => '?',
+        })
+        .collect();
+    if text.chars().nth(REDACTED_PREFIX).is_some() {
+        shape.push('…');
+    }
+    format!("{} bytes: \"{shape}\"", bytes.len())
+}
+
 fn drain_stderr(stderr: impl Read) {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
@@ -397,7 +422,10 @@ fn drain_stderr(stderr: impl Read) {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
-            Ok(_) => log::debug!("pi stderr: {}", String::from_utf8_lossy(&line).trim_end()),
+            Ok(_) => {
+                let line = line.strip_suffix(b"\n").unwrap_or(&line);
+                log::debug!("pi stderr: {}", redact(line));
+            }
         }
     }
 }
@@ -459,9 +487,7 @@ fn handle_record(record: &[u8], stdin: &SharedStdin) -> Vec<Event> {
     let value = match serde_json::from_slice::<Value>(record) {
         Ok(value) if value.is_object() => value,
         _ => {
-            return vec![Event::Malformed(
-                String::from_utf8_lossy(record).into_owned(),
-            )];
+            return vec![Event::Malformed(redact(record))];
         }
     };
     match value
