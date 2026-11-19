@@ -307,3 +307,23 @@ fn a_plugin_inherits_only_its_three_pipes() {
     );
     drop(file);
 }
+
+/// Main session decision (2026-11-19): a hold pauses the deadlines and dropping it resumes them,
+/// moved later by the time it was held.
+#[test]
+fn a_hold_pauses_the_deadline() {
+    let rig = rig("#!/bin/sh\nread l\nsleep 60\n");
+    let (plugin, _, exits) = start(&rig.config);
+    let hold = plugin.hold();
+    let answer = plugin.run_command(0, Duration::from_millis(300));
+    thread::sleep(Duration::from_millis(900));
+    assert!(!plugin.is_done(), "killed while held");
+    let released = Instant::now();
+    drop(hold);
+    assert!(matches!(block_on(answer), Err(Error::Killed(_))));
+    assert!(
+        released.elapsed() >= Duration::from_millis(200),
+        "resumed, not restarted from zero or skipped"
+    );
+    assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
+}

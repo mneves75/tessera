@@ -835,3 +835,44 @@ fn removing(cx: &mut VisualTestContext, folder: &str) -> anyhow::Result<PathBuf>
     });
     got.expect("done")
 }
+
+/// Main session decision (2026-11-19): a plugin's call deadline pauses while that plugin waits on
+/// a Tessera prompt it caused, and resumes when the user answers.
+#[gpui::test]
+async fn a_prompt_pauses_the_plugins_deadline(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    let plugin = running(cx, "upper").expect("running");
+    let answer = plugin.message(
+        json!({"call": "openFile", "params": {"path": secret}}),
+        Duration::from_millis(800),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(futures::executor::block_on(answer)).ok();
+    });
+    until(cx, "the open prompt", |cx| {
+        cx.pending_prompt()
+            .is_some_and(|(message, _)| message.contains("wants to open"))
+    });
+    // The prompt stays open well past the deadline.
+    let open_until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < open_until {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!plugin.is_done(), "killed while its prompt was open");
+    cx.simulate_prompt_answer("Deny");
+    let mut got = None;
+    until(cx, "the answer", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    let got = got
+        .expect("answered")
+        .expect("answered in time once resumed");
+    assert!(got["error"].is_string(), "{got}");
+    assert!(!plugin.is_done());
+}

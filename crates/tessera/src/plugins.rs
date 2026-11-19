@@ -861,8 +861,11 @@ fn open_file(
             .get(&instance)
             .is_some_and(|paths| paths.contains(&path))
     });
+    // The plugin waits on this prompt: its deadlines pause until the user answers (main
+    // session, 2026-11-19).
     let asked = (!allowed).then(|| {
-        window.prompt(
+        let hold = plugin.hold();
+        let answer = window.prompt(
             PromptLevel::Warning,
             &format!("The plugin \"{folder}\" wants to open a file"),
             Some(&format!(
@@ -872,21 +875,26 @@ fn open_file(
             )),
             &["Allow once", "Allow for this session", "Deny"],
             cx,
-        )
+        );
+        (hold, answer)
     });
     cx.spawn_in(window, async move |workspace, cx| {
         // Allow once is this open only; Allow for this session keeps the path for this run.
         let keep = match asked {
             None => false,
-            Some(asked) => match asked.await {
-                Ok(0) => false,
-                Ok(1) => true,
-                _ => {
-                    let refusal = format!("the user did not allow opening {}", path.display());
-                    plugin.respond(id, Err(refusal));
-                    return;
+            Some((hold, asked)) => {
+                let answer = asked.await;
+                drop(hold);
+                match answer {
+                    Ok(0) => false,
+                    Ok(1) => true,
+                    _ => {
+                        let refusal = format!("the user did not allow opening {}", path.display());
+                        plugin.respond(id, Err(refusal));
+                        return;
+                    }
                 }
-            },
+            }
         };
         let opening = workspace.update_in(cx, |workspace, window, cx| {
             if keep {

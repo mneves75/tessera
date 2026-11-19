@@ -82,6 +82,8 @@ struct Shared {
     killed: Mutex<Option<String>>,
     calls: AtomicUsize,
     done: AtomicBool,
+    /// Open [`Hold`]s and since when the first was taken: while any is open no deadline runs.
+    held: Mutex<(usize, Option<Instant>)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -216,6 +218,7 @@ impl Plugin {
             killed: Mutex::new(None),
             calls: AtomicUsize::new(0),
             done: AtomicBool::new(false),
+            held: Mutex::new((0, None)),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             thread::Builder::new()
@@ -339,6 +342,18 @@ impl Plugin {
         respond(&self.shared, id, answer);
     }
 
+    /// Pauses this plugin's deadlines until the returned [`Hold`] is dropped: for a Tessera prompt
+    /// the plugin caused and waits on (main session, 2026-11-19). Each pending deadline then moves
+    /// later by the time the prompt was open.
+    pub fn hold(&self) -> Hold {
+        let mut held = lock(&self.shared.held);
+        held.0 += 1;
+        held.1.get_or_insert_with(Instant::now);
+        Hold {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Kills the process now; pending requests fail with `why`.
     pub fn kill(&self, why: &str) {
         self.shared.kill(why.to_owned());
@@ -356,6 +371,27 @@ impl Plugin {
         }
         self.shared
             .kill(format!("it did not exit within {grace:?} of shutdown"));
+    }
+}
+
+/// A paused deadline ([`Plugin::hold`]); dropping the last one resumes them.
+pub struct Hold {
+    shared: Arc<Shared>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = lock(&self.shared.held);
+        held.0 = held.0.saturating_sub(1);
+        if held.0 > 0 {
+            return;
+        }
+        if let Some(since) = held.1.take() {
+            let paused = since.elapsed();
+            for (deadline, _, _) in lock(&self.shared.pending).values_mut() {
+                *deadline += paused;
+            }
+        }
     }
 }
 
@@ -433,10 +469,17 @@ fn drain_stderr(stderr: impl Read) {
 fn watch(shared: &Shared) {
     while !shared.done.load(Ordering::SeqCst) {
         let now = Instant::now();
-        let late = lock(&shared.pending)
-            .values()
-            .find(|(deadline, _, _)| *deadline <= now)
-            .map(|(_, method, _)| method.clone());
+        let late = {
+            let held = lock(&shared.held);
+            (held.0 == 0)
+                .then(|| {
+                    lock(&shared.pending)
+                        .values()
+                        .find(|(deadline, _, _)| *deadline <= now)
+                        .map(|(_, method, _)| method.clone())
+                })
+                .flatten()
+        };
         if let Some(method) = late {
             shared.kill(format!("it did not answer {method} in time"));
         }
