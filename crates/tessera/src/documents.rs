@@ -1183,8 +1183,10 @@ impl Documents {
     /// changes in nothing: Notepad++ returns before it renames or cleans the buffer
     /// (`Buffer.cpp:1706-1710`). Refused as Save As refuses: a buffer that is no document, one
     /// open read-only for its bytes (ENC-EX-7), and text its code page cannot hold (MAC-SAVE-1).
-    /// Edit › Read-Only does not refuse it, as it does not refuse Save As. The destination's
-    /// claims are checked under the door's lock ([`Copy`]).
+    /// Edit › Read-Only does not refuse it, as it does not refuse Save As. Call it in the turn the
+    /// panel returns: the destination is frozen here, as Save As's is ([`Documents::approve`]), so
+    /// the background write never decides what it may replace (Codex review of 79041cd, P1). The
+    /// destination's claims are checked under the door's lock ([`Copy`]).
     pub fn copy_of(
         &self,
         buffer: &Entity<Buffer>,
@@ -1202,7 +1204,11 @@ impl Documents {
             return Err(Refusal::ReadOnly(destination.to_path_buf(), reason.clone()));
         }
         let (_, bytes) = encoded(document, &snapshot, destination)?;
-        Ok(Copy { buffer: id, bytes })
+        Ok(Copy {
+            buffer: id,
+            bytes,
+            approved: FileBinding::destination(destination),
+        })
     }
 
     /// Under the door's lock, before a copy is written: refused when another document claims the
@@ -2140,10 +2146,13 @@ fn encoded(
     Ok((format, bytes))
 }
 
-/// A Save a Copy As in flight: the document copied and the bytes Save would write for it.
+/// A Save a Copy As in flight: the document copied, the bytes Save would write for it, and the
+/// destination as its panel returned it, frozen in that turn ([`Documents::copy_of`]): no file in
+/// that folder, or the file the user agreed to replace. The write goes only there (K1).
 pub struct Copy {
     buffer: EntityId,
     pub(crate) bytes: Vec<u8>,
+    pub(crate) approved: Result<FileBinding, SaveError>,
 }
 
 /// How a format command changes the document besides its format.
@@ -5725,6 +5734,44 @@ mod tests {
         door.open();
         copying.await.expect_err("refused");
         assert_eq!(std::fs::read(&b).expect("read"), b"b\n");
+    }
+
+    /// Codex review of 79041cd, P1: the copy's destination is what its panel returned, frozen in
+    /// that turn. A file another program puts where there was none, or swaps in for the file the
+    /// user agreed to replace, before the background write takes the door, is never overwritten.
+    #[gpui::test]
+    async fn save_a_copy_writes_only_what_its_panel_approved(cx: &mut TestAppContext) {
+        let (_folder, a) = user_file("a.txt", b"a\n");
+        let (_window, _workspace, buffer) = window_with(a.clone(), cx).await;
+        let swap_in = |at: &Path, bytes: &[u8]| {
+            let staged = at.with_extension("incoming");
+            std::fs::write(&staged, bytes).expect("write");
+            std::fs::rename(&staged, at).expect("swapped in");
+        };
+        // No file at the panel: one that appears before the write stays.
+        let fresh = a.with_file_name("fresh.txt");
+        let door = crate::fs::gate::hold_writes(&fresh);
+        let copying = cx.update(|cx| crate::fs::save_copy(&buffer, &fresh, cx));
+        run_until(cx, |_| door.reached() >= 1);
+        swap_in(&fresh, b"theirs\n");
+        door.open();
+        copying.await.expect_err("refused");
+        assert_eq!(std::fs::read(&fresh).expect("read"), b"theirs\n");
+        // The file the user agreed to replace: another file swapped in for it stays.
+        let replaced = a.with_file_name("replaced.txt");
+        std::fs::write(&replaced, b"approved\n").expect("seed");
+        let door = crate::fs::gate::hold_writes(&replaced);
+        let copying = cx.update(|cx| crate::fs::save_copy(&buffer, &replaced, cx));
+        run_until(cx, |_| door.reached() >= 1);
+        swap_in(&replaced, b"theirs\n");
+        door.open();
+        copying.await.expect_err("refused");
+        assert_eq!(std::fs::read(&replaced).expect("read"), b"theirs\n");
+        // Unchanged since its panel, the copy goes through.
+        cx.update(|cx| crate::fs::save_copy(&buffer, &replaced, cx))
+            .await
+            .expect("copied");
+        assert_eq!(std::fs::read(&replaced).expect("read"), b"a\n");
     }
 
     /// A copy onto the document's own file through another name (a link to it) replaces the file

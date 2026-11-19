@@ -259,20 +259,21 @@ impl Door {
     }
 
     /// Writes a Save a Copy As through the bound writer, under the lock every claim is checked
-    /// under: refused on a file another document claims, as Save As is. The destination is bound
-    /// once, afresh (a name copied to before may name another file by now), and that binding is
-    /// what everything is decided on: it is the document's own file only when it is the entry the
-    /// document is bound to ([`is_entry`]), never because a path resolves there; the claims are
-    /// checked against its inode; and the writer writes to it, so a file put at the name after
-    /// the check is a change the writer refuses (K1). The document's binding is its own, from its
-    /// own read or write, never another window's read of the same path (Codex on 97c9b96, P1).
-    /// Written over the document's own file, the document is bound to the file written
-    /// (`Documents::copied`); no Save As claim comes of it.
+    /// under: refused on a file another document claims, as Save As is. The destination is the
+    /// one its panel approved, frozen in the panel's turn ([`Copy::approved`]); this thread never
+    /// samples it (Codex review of 79041cd, P1). That binding is what everything is decided on:
+    /// it is the document's own file only when it is the entry the document is bound to
+    /// ([`is_entry`]), never because a path resolves there; the claims are checked against its
+    /// inode; and the writer writes only to it, so a file put at the name since the panel is a
+    /// change the writer refuses (K1), and where there was none it creates exclusively. The
+    /// document's binding is its own, from its own read or write, never another window's read of
+    /// the same path (Codex on 97c9b96, P1). Written over the document's own file, the document
+    /// is bound to the file written (`Documents::copied`); no Save As claim comes of it.
     fn write_copy(&self, path: &Path, copy: &Copy) -> Result<(), Refused> {
         #[cfg(test)]
         gate::pass(path, gate::Call::Write);
         let _one_at_a_time = self.lock();
-        let binding = FileBinding::destination(path).map_err(Refused::Writer)?;
+        let binding = copy.approved.clone().map_err(Refused::Writer)?;
         #[cfg(test)]
         gate::pass(path, gate::Call::Bound);
         let own =
@@ -407,7 +408,8 @@ fn file_door(cx: &App) -> Result<Door> {
 /// File › Save a Copy As (`NppCommands.cpp:452-454`; `NppIO.cpp:2048-2055`;
 /// `Buffer.cpp:1706-1710`): writes `buffer`'s text, encoded as Save encodes it, to `destination`
 /// through `safe_save`. The document keeps its path, file, unsaved state and title. Refused when
-/// another document claims the destination.
+/// another document claims the destination. Call it in the turn the panel returns `destination`:
+/// what is there then is what the copy may replace ([`Documents::copy_of`]).
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "feat/m5-commands' File commands call it")
@@ -1047,7 +1049,7 @@ pub(crate) mod gate {
         Landing,
         /// A Save a Copy As or a Move to Recycle Bin that checked its claims, not yet at the file.
         Checked,
-        /// A Save a Copy As that bound its destination and has not checked its claims.
+        /// A Save a Copy As holding the door's lock that has not checked its claims.
         Bound,
     }
 
@@ -1082,7 +1084,7 @@ pub(crate) mod gate {
         held(path, &[Call::Checked])
     }
 
-    /// Holds Save a Copy As after it bound its destination, before its claim check.
+    /// Holds Save a Copy As under the door's lock, before its claim check.
     pub fn hold_bound(path: &Path) -> Held {
         held(path, &[Call::Bound])
     }
