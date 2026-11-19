@@ -304,7 +304,6 @@ fn the_plugins_menu_without_plugins() {
 
 /// A running app with the sample installed and enabled under each of `folders`, one document
 /// open, and a fake home folder holding the plugins.
-#[allow(dead_code)]
 struct Booted {
     _settings: tempfile::TempDir,
     _document: tempfile::TempDir,
