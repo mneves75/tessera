@@ -60,3 +60,52 @@ performed, or disabled with a recorded reason. Each release ships a working app 
 | C8 | 0.11.0 M7 preferences, l10n | 08, config | M7 exit checks | planned |
 | C9 | 0.12.0 M8 plugins | 10-plugins | M8 exit checks | planned |
 | C10 | 1.0.0 M9 macOS integrations, coverage complete | 12-macos-integration | no "missing" row without a reason | planned |
+
+## Full coverage, integration plan (2026-11-19)
+
+The owner's goal is: "implement all requirements; verify all work as intended; no video proof". The owner delegated design calls ("decide what it is best; do not stop to ask me") and pre-authorized merging to `main` and tagging after verification. There is no deploy target, because Tessera is a local app: "deploy" means `./build.sh --install` and a smoke check of the installed app.
+
+Integration branch: `feat/integration`. Milestone branches merge into it in order, and each merge is proved (workspace tests, clippy `-D warnings`, fmt) before the next one starts. Briefs, reviews and logs live in `/Volumes/MARCUS_S7/ARCHIVE/dev-scratch/notepad++_macos/briefs/`. Gaps live in `punchlist.md` there.
+
+### Release-level acceptance
+
+- Every command in v8.9.9's main menu is either performed or disabled with a recorded reason (docs/spec/command-coverage.md).
+- Notepad++'s own oracles pass:
+  - PowerEditor/Test/FunctionList expected results;
+  - UrlDetection cases;
+  - the xmlValidator schemas, checked against the files Tessera writes;
+  - round trips of the shipped model files.
+- `./init.sh --app` is green.
+- A Codex review of the integrated save, door, plugin and CLI code runs, followed by fixes. Further P1s are recorded as ADR limits under the owner's rule.
+- mneves-verify (fresh context, non-Opus) passes, including a hands-on check of the built app with no video.
+- mneves-prune-tests, comment pruning and the RUST-GUIDELINES unsafe rule (`// SAFETY:` on every unsafe block, `clippy::undocumented_unsafe_blocks`) are applied.
+
+### Tasks
+
+| # | Task | Acceptance | State |
+|---|---|---|---|
+| I1 | Merge M1 + M2 (save designs) | M2 checkers + M1 door tests green | done 79041cd; my proof 407/0 |
+| I2 | Merge M4 | settings checker green | done de75af6 |
+| I3 | Codex review of merged save/door; fix all | review-int1 → fixes b1103b4..75d5330 | done; my proof 583/0 |
+| I4 | Final Codex pass; further P1s → ADR 0018 limits 8–10 (owner rule) | a2d9075 | done |
+| I5 | Merge M3, M5, command-wave, M7 | per-merge proof; FilesDoor adapts Replace in Files | done 51bbe6a; my proof 1040/0; 419/480 performed |
+| I6 | M9: CLI + agent mode; adversarial review ×2; fixes | review-m9, review-m9b closed (98f5f5e); residual recorded in ADR 0021/0012 | done |
+| I7 | Merge M9 + M6 | per-merge proof | done c74394b, b3baadb; 1132/0; 429/480 performed |
+| I8 | M6 fixes round 2 (panel moves no file, Function List budget and stale rows, drag cache, multi-caret) | spec-m6-fix2 | running |
+| I9 | M8 plugin host fixes (consent, allowlist, code binding, sandbox, removal, deadlines, run identity) | spec-m8-fix1 + follow-ups | running |
+| W-A | Wave A: Rename, sessions, New Instance, change history (done ac5c52e); restore + snapshots off by default, sync views, tail -f, session gaps (spec-wave-a2) | per-command red tests | part done; A2 queued |
+| W-B | Wave B: comments, binary paste, custom date, search engine, read-only bit, contextMenu.xml, all 95 languages, Path Completion prefix, Column Editor persistence, Print header and footer | per-item red tests | running |
+| W-C | Wave C: Shortcut Mapper, Save macro, Run macro multiple times, Run dialog, Validate shortcuts.xml, UDL dialog, Windows dialog, ANSI decision, Character Panel arrows, Finder folder drop, Spotlight preference | per-item red tests | to brief |
+| O | Notepad++ oracles (spec-oracles) | before/after counts; all pass | queued |
+| H | Hardening: SAFETY comments + lint, comment pruning, mneves-prune-tests | clippy with the lint; a pruning list applied | to brief |
+| G | Final gate: merge everything; coverage; init.sh --app; Codex whole-tree review; improve + code-review; mneves-verify with a live app check | all green | pending |
+| R | Release: version bump, CHANGELOG, docs, merge to main, tag, build.sh --install smoke, cleanup, cargo clean | tag on origin | pending |
+
+### Decisions recorded this run
+
+- Second-window rule: Tessera's own write rebinds only the document that wrote; another window reloads first.
+- Session snapshots and backup are implemented but off by default (CFG-DEV); session.xml file restore follows rememberLastSession.
+- Plugins are untrusted. The host API is gated by per-path consent and a command allowlist, and runs a private hashed copy.
+- The CLI's `run` is editor-only; agent mode uses `--no-extensions` and only the user's pi `auth.json`.
+- Folder as Workspace moves no file and starts no git process (`GIT_NO_LAZY_FETCH=1`).
+- Left with reasons: View in IE and the updater proxy (Windows only), and RTL/LTR (GPUI text layout).
