@@ -33,7 +33,7 @@ entitlement.
 - pi gets only four tools, all defined by Tessera: `tessera_list_open_documents`,
   `tessera_read_document` (bounded), `tessera_propose_edit` (a proposal the user applies or
   rejects; Apply is one undo step through `Documents::apply_view_edits`) and `tessera_find`
-  (read-only, through `npp_regex`). They carry a `tessera_` prefix because pi has a built-in
+  (read-only; literal text on this branch, `npp_regex` once M3's engine is merged). They carry a `tessera_` prefix because pi has a built-in
   `find` tool, and an allowlist naming `find` could enable it.
 - The tools live in a pi extension Tessera ships (`crates/tessera/assets/pi/tessera-tools.js`),
   loaded with `-e`. Each tool's `execute` forwards the call to Tessera as an
@@ -57,7 +57,7 @@ decision: document text never leaves the app's own state through the system inde
 
 ## Deferred
 
-App Intents and Quick Look, see chapter 12 (MAC-INT-1, MAC-QL-1) for the reasons.
+App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the Spotlight preference (MAC-SPOT-1); chapter 12 gives each reason.
 
 ## Rejected
 

@@ -141,6 +141,33 @@ Text, get and set front document text), not its whole command set. Tessera's int
 and call the same NppCore extract as the menu command (ADR 0008, sorters). Fixture MAC-10: output
 equals the menu command's for the same input and options.
 
+### MAC-INT-2 — App Intents "Open in Tessera" and "New Tessera document with text" (M9, deferred)
+
+Deferred on 2026-11-19 (ADR 0021 allows it: "don't fake it"). An intent reaches Shortcuts only
+through the `Metadata.appintents` bundle Xcode's build system extracts
+(`appintentsmetadataprocessor`, fed by `swiftc -emit-const-values` outputs and dependency lists
+whose command line Apple does not document; Apple, "App Intents", "Making actions and content
+discoverable"). Tessera builds with `build.sh` and `swiftc` only; a target whose intents do not
+appear in Shortcuts would be a fake. Next step: a minimal Xcode project for the shim alone, or the
+documented `xcodebuild` path, decided by the main session.
+
+### MAC-QL-1 — Quick Look previews of Notepad++'s own files (M9, deferred)
+
+Deferred on 2026-11-19. A preview extension (`com.apple.quicklook.preview`,
+`QLPreviewingController`; Apple, "Quick Look") is a sandboxed `.appex` that the system registers
+only from an installed app through `pluginkit`. It can be compiled with `swiftc`, but checking that
+it registers and previews `.session`, `.udl.xml` and `shortcuts.xml` needs an installed bundle, and
+the M9 rules forbid touching `~/Applications/Tessera.app`. It ships when that check can be run.
+
+### MAC-SPOT-1 — Spotlight (M9; privacy decision, ADR 0021)
+
+- Opening a file donates nothing to Spotlight: Tessera makes no Core Spotlight or
+  `NSUserActivity` call (checked: no such symbol in `crates/`).
+- "Index recent files in Spotlight" (`UserDefaults` key `TesseraIndexRecentFilesInSpotlight`, off
+  by default, MAC-PREF-1) indexes only a path and a file name, never contents. Deferred with the
+  Preferences window: M7's MAC-PREF-1 table and Settings window are not on this branch, and a
+  setting the user cannot see would be one nobody turns on knowingly.
+
 ### MAC-PLUG-1 — Loading third-party code (chapter 10, M8)
 
 BBEdit carries `com.apple.security.cs.disable-library-validation` to load third-party language

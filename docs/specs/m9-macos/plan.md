@@ -52,3 +52,9 @@ regenerated and `./init.sh` is green.
 - **App Intents and Quick Look faked.** Not shipped unless they build, sign and register.
 </content>
 </invoke>
+
+## Outcome (2026-11-19)
+
+Tickets 1–3 landed (chapter 12: MAC-CLI-1, MAC-AGENT-1). Tickets 4–6 are deferred with their
+reasons in MAC-INT-2, MAC-QL-1 and MAC-SPOT-1. A live check on a throwaway bundle drove the CLI
+end to end and found the CLI starting the app on any connect error, now fixed and tested.
