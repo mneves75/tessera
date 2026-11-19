@@ -118,8 +118,8 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   refuses, naming why, when the user's pi folder or login file is Tessera's own (same device and
   inode), so it never deletes the user's login. A provider that only an extension supplies
   (`pi-claude-auth`) is unavailable in agent mode, the accepted cost (ADR 0021).
-- pi's stderr and non-JSON stdout are logged only as a byte count and a redacted 24-character
-  shape (`pi_rpc::redact`).
+- pi's stderr and non-JSON stdout are logged only as a byte count and a 24-character shape of
+  character classes (`pi_rpc::redact`: letter `x`, digit `0`, whitespace `_`, other `.`).
 - `agent::decide` answers each call. Refused: every call with the mode off; a document named by a
   path or by an id no open document has; any tool Tessera did not define (a built-in that starts
   anyway stops the request).

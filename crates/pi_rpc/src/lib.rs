@@ -495,9 +495,9 @@ impl Drop for Client {
 const REDACTED_PREFIX: usize = 24;
 
 /// What pi writes outside a record, for a log: its length and the shape of its first
-/// [`REDACTED_PREFIX`] characters, with every letter shown as `x`, every digit as `0` and every
-/// other non-ASCII character as `?`, so no text from a document (or a secret) survives; ASCII
-/// punctuation and spaces are kept.
+/// [`REDACTED_PREFIX`] characters as character classes only: every letter `x`, every digit `0`,
+/// every whitespace character `_` and every other character `.`, so no text, punctuation or
+/// spacing from a document (or a secret) survives.
 pub fn redact(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut shape: String = text
@@ -506,8 +506,8 @@ pub fn redact(bytes: &[u8]) -> String {
         .map(|c| match c {
             c if c.is_alphabetic() => 'x',
             c if c.is_numeric() => '0',
-            c if c.is_ascii_punctuation() || c == ' ' => c,
-            _ => '?',
+            c if c.is_whitespace() => '_',
+            _ => '.',
         })
         .collect();
     if text.chars().nth(REDACTED_PREFIX).is_some() {

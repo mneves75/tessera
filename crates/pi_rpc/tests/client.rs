@@ -306,9 +306,9 @@ fn malformed_lines_are_reported_and_reading_continues() {
     assert_eq!(
         &events[..4],
         &[
-            Event::Malformed("8 bytes: \"xxx xxxx\"".into()),
-            Event::Malformed("5 bytes: \"[0,0]\"".into()),
-            Event::Malformed("5 bytes: \"\"xxx\"\"".into()),
+            Event::Malformed("8 bytes: \"xxx_xxxx\"".into()),
+            Event::Malformed("5 bytes: \".0.0.\"".into()),
+            Event::Malformed("5 bytes: \".xxx.\"".into()),
             Event::TextDelta("ok".into()),
         ]
     );
@@ -704,4 +704,15 @@ fn child_env_keeps_pi_variables_that_only_reduce() {
         names,
         ["PI_OFFLINE", "PI_SKIP_VERSION_CHECK", "PI_CODING_AGENT_DIR"]
     );
+}
+
+/// The log shape keeps only character classes: letters `x`, digits `0`, whitespace `_` and every
+/// other character `.`, so neither punctuation nor spacing from a document reaches the log.
+#[test]
+fn redact_keeps_only_character_classes() {
+    assert_eq!(
+        pi_rpc::redact("Dear Al, PIN: 4921!".as_bytes()),
+        "19 bytes: \"xxxx_xx._xxx._0000.\""
+    );
+    assert_eq!(pi_rpc::redact("é€\t\"{}".as_bytes()), "9 bytes: \"x._...\"");
 }

@@ -103,7 +103,8 @@ entitlement.
   Tessera tool name first; and copying `auth.json`, which leaves two copies of the secret that
   drift apart when a refresh token rotates.
 - pi's stderr and any stdout line that is not JSON reach the log only as a byte count and the
-  shape of the first 24 characters (`pi_rpc::redact`: letters `x`, digits `0`), never as text.
+  shape of the first 24 characters as character classes only (`pi_rpc::redact`: letters `x`,
+  digits `0`, whitespace `_`, anything else `.`), never as text, punctuation or spacing.
 - Refused by Tessera, whatever pi does: any call while the mode is off; a document that is not
   open, or a path; an edit whose text is not found exactly once, and applying a proposal to a
   document changed since; any tool name Tessera did not define (the request is stopped).
