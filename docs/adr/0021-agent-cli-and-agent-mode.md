@@ -76,8 +76,11 @@ entitlement.
   registers `tessera_read_document` first run in its place. Agent mode's child therefore gets
   `--no-extensions` ("Disable extension discovery and built-in extensions (explicit -e paths still
   work)", P `pi --help`, 1.5.2), a cleared environment that keeps only what pi needs (system,
-  locale, proxy and certificate variables and provider keys; every `PI_*`, `NODE_OPTIONS`,
-  `NODE_PATH`, `BUN_*` and `DYLD_*` is dropped, `pi_rpc::child_env`), and
+  locale, proxy and certificate variables, provider keys, and the pi variables that only take
+  network or behavior away, `PI_OFFLINE` and `PI_SKIP_VERSION_CHECK` (P `main.js:494`,
+  `core/model-runtime.js:97`, `utils/version-check.js:37,66`, 1.5.2); every other `PI_*`
+  (`PI_TELEMETRY` can also turn telemetry on), `NODE_OPTIONS`, `NODE_PATH`, `BUN_*` and `DYLD_*` is
+  dropped, `pi_rpc::child_env`), and
   `PI_CODING_AGENT_DIR` set to Tessera's own `<data>/pi/agent`. Chat mode keeps the user's pi
   setup (ADR 0012).
 - Agent mode keeps the user's logins. pi has no option or variable for its login file; it is

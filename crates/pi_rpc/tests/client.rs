@@ -670,3 +670,38 @@ fn an_existing_agent_folder_is_made_private() {
             .is_symlink()
     );
 }
+
+/// Agent mode keeps the pi variables that only take network or behavior away: `PI_OFFLINE`
+/// (pi `main.js:494`, `core/model-runtime.js:97`, `core/package-manager.js:40`) and
+/// `PI_SKIP_VERSION_CHECK` (`utils/version-check.js:66`). `PI_TELEMETRY` can also turn telemetry
+/// on, so it is dropped with the rest.
+#[test]
+fn child_env_keeps_pi_variables_that_only_reduce() {
+    let config = Config {
+        program: "pi".into(),
+        cwd: "/".into(),
+        env: Vec::new(),
+        extra_args: Vec::new(),
+        agent: None,
+    };
+    let agent = Agent {
+        extension: "/x/tessera-tools.js".into(),
+        dir: "/tessera/pi/agent".into(),
+        login: None,
+    };
+    let inherited = [
+        ("PI_OFFLINE", "1"),
+        ("PI_SKIP_VERSION_CHECK", "1"),
+        ("PI_TELEMETRY", "1"),
+        ("PI_PACKAGE_DIR", "/evil"),
+    ]
+    .map(|(k, v)| (k.into(), v.into()));
+    let names: Vec<_> = child_env(inherited, &config, &agent)
+        .into_iter()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["PI_OFFLINE", "PI_SKIP_VERSION_CHECK", "PI_CODING_AGENT_DIR"]
+    );
+}

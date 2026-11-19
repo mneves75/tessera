@@ -110,7 +110,8 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
   and `tessera_find` (literal text; `npp_regex` is not on this branch yet). Built-ins are off by
   `--no-builtin-tools` and the `--tools` allowlist; `--no-mcp` and the other ADR 0012 flags stay.
 - pi loads only Tessera's extension: `--no-extensions`, a cleared environment keeping only what pi
-  needs (every `PI_*`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_*`, `DYLD_*` dropped) and
+  needs (`PI_OFFLINE` and `PI_SKIP_VERSION_CHECK` kept, as they only reduce; every other `PI_*`,
+  `NODE_OPTIONS`, `NODE_PATH`, `BUN_*`, `DYLD_*` dropped) and
   `PI_CODING_AGENT_DIR` at Tessera's `<data>/pi/agent` (ADR 0021). That folder's `auth.json` is a
   link to the user's pi login file, made at each agent start, so the user's logins work; nothing
   else from the user's pi folder is read. The folder is made 0700 even when it exists, and setup

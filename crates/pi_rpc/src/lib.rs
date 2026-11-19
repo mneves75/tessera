@@ -175,9 +175,12 @@ pub fn user_login() -> Option<PathBuf> {
 }
 
 /// Inherited variables the child keeps: what pi and its runtime need to run, locale, proxies and
-/// certificates, and provider credentials (pi-ai `env-api-keys.js`, 1.5.2). Everything else is
-/// dropped, notably every `PI_*` (agent folder, package folder), `NODE_OPTIONS`, `NODE_PATH`,
-/// `BUN_*` and `DYLD_*`, which can point pi at other code.
+/// certificates, provider credentials (pi-ai `env-api-keys.js`, 1.5.2), and the pi variables that
+/// only take network or behavior away: `PI_OFFLINE` (any value; `main.js:494`,
+/// `core/model-runtime.js:97`, `core/package-manager.js:40`, `utils/version-check.js:37`) and
+/// `PI_SKIP_VERSION_CHECK` (`utils/version-check.js:66`). Everything else is dropped, notably every
+/// other `PI_*` (agent folder, package folder, `PI_TELEMETRY`, which can also turn telemetry on),
+/// `NODE_OPTIONS`, `NODE_PATH`, `BUN_*` and `DYLD_*`, which can point pi at other code.
 fn keeps(name: &str) -> bool {
     const NAMES: &[&str] = &[
         "HOME",
@@ -202,6 +205,8 @@ fn keeps(name: &str) -> bool {
         "NODE_EXTRA_CA_CERTS",
         "HF_TOKEN",
         "COPILOT_GITHUB_TOKEN",
+        "PI_OFFLINE",
+        "PI_SKIP_VERSION_CHECK",
     ];
     const PREFIXES: &[&str] = &["LC_", "ANTHROPIC_", "AWS_", "AZURE_", "GOOGLE_", "GCLOUD_"];
     NAMES.contains(&name)
