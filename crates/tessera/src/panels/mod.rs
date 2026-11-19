@@ -11,6 +11,15 @@ pub mod function_list;
 pub mod project;
 
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    // Once per workspace: a second registration would add each panel twice, which Zed's dock
+    // refuses (two panels with one activation priority). Tests that build two app states run
+    // two `observe_new` hooks on the same workspace.
+    if workspace
+        .panel::<function_list::FunctionListPanel>(cx)
+        .is_some()
+    {
+        return;
+    }
     function_list::register(workspace, window, cx);
     document_list::register(workspace, window, cx);
     project::register(workspace, window, cx);
