@@ -319,8 +319,19 @@ pub fn connect_or_start(
     start: impl FnOnce() -> io::Result<()>,
     limit: Duration,
 ) -> io::Result<UnixStream> {
-    if let Ok(stream) = UnixStream::connect(path) {
-        return Ok(stream);
+    match UnixStream::connect(path) {
+        Ok(stream) => return Ok(stream),
+        // Only "nothing listens there" starts the app; any other failure (a path too long for a
+        // socket, no permission) would fail for the started app too.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Err(error);
+        }
+        Err(_) => {}
     }
     start()?;
     let deadline = Instant::now() + limit;
@@ -497,6 +508,14 @@ mod tests {
         let (a, b) = UnixStream::pair().expect("pair");
         check_peer(&a).expect("same user");
         check_peer(&b).expect("same user");
+    }
+
+    #[test]
+    fn a_socket_path_that_cannot_work_does_not_start_the_app() {
+        let long = PathBuf::from(format!("/tmp/{}/s.sock", "x".repeat(120)));
+        let error = connect_or_start(&long, || panic!("not started"), Duration::ZERO)
+            .expect_err("refused");
+        assert_ne!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
