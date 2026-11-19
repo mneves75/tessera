@@ -387,10 +387,19 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
 - Line numbers print while the line-number margin shows (325-328, 507-508); Tessera follows Zed's
   `gutter.line_numbers` and starts each line with its document line number, right-aligned to the
   widest one printed, then two spaces (`npp_core::print::printed_text`).
-- Notepad++'s header and footer come from config.xml's `<GUIConfig name="Print">`
-  (`Parameters.cpp:6714-6743`) and are empty by default, so nothing is printed there. Tessera does
-  not read that element until M7, so it prints neither; `$(CURRENT_PRINTING_PAGE)` and the date
-  variables (264-371) wait with it.
+- **FILE-PRINT-2.** The header and footer come from config.xml's `<GUIConfig name="Print">`
+  (`headerLeft` … `footerRight`, `Parameters.cpp:6714-6743`) and are empty by default, so nothing
+  is printed there. A part that is not empty has its first `$(SHORT_DATE)`, `$(LONG_DATE)` and
+  `$(TIME)` replaced once each (`replaceStr`, `Printer.cpp:24-30`, 260-320), then the Run dialog's
+  variables expanded into 255 units (`expandNppEnvironmentStrs`); on each page its first
+  `$(CURRENT_PRINTING_PAGE)` is the page number (352-356). The dates are the user's region
+  format's short and full date and short time (`GetDateFormat`/`GetTimeFormat`, 254-258, read
+  through `NSDateFormatter` as for Insert Date Time). Parts are drawn in the page's margins as
+  `doPrint` draws them (344-470): left parts 5 points in from the left margin, right parts 5
+  points in from the right one, middle parts centered, black. Tests
+  `the_header_and_footer_come_from_config_xml`, `npp_core::print::tests`.
+- Departures: the parts print in AppKit's default 12-point font, not `headerFontName`,
+  `headerFontStyle` and their sizes, and the margins are the print panel's, not config.xml's.
 - macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
   `NSTextView` in the editor's buffer font and size, black text, fitted to the paper's width. The
   panel is a sheet on the window. The job is titled with the file name, "Untitled" for an

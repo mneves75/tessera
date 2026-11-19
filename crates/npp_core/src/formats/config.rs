@@ -1865,6 +1865,36 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "Print",
+        Some("headerLeft"),
+        "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("headerMiddle"),
+        "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("headerRight"),
+        "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("footerLeft"),
+        "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("footerMiddle"),
+        "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
+        "Print",
+        Some("footerRight"),
+        "applied: the printed page's header and footer (FILE-PRINT-2)",
+    ),
+    (
         "insertDateTime",
         Some("customizedFormat"),
         "applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1)",

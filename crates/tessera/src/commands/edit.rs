@@ -551,26 +551,66 @@ fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
                 }
                 None => msg_send![class!(NSDate), date],
             };
-            let format = |date_style: usize, time_style: usize| -> String {
-                let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
-                let _: () = msg_send![&*formatter, setDateStyle: date_style];
-                let _: () = msg_send![&*formatter, setTimeStyle: time_style];
-                if let Some(id) = locale.and_then(ns_string) {
-                    let locale: Retained<AnyObject> =
-                        msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
-                    let _: () = msg_send![&*formatter, setLocale: &*locale];
-                }
-                if fixed.is_some() {
-                    let utc: Retained<AnyObject> =
-                        msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
-                    let _: () = msg_send![&*formatter, setTimeZone: &*utc];
-                }
-                let text: Retained<AnyObject> = msg_send![&*formatter, stringFromDate: &*date];
-                rust_string(&text)
+            let format = |date_style, time_style| {
+                styled_date(&date, date_style, time_style, locale, fixed.is_some())
             };
             let time = format(0, SHORT);
             let day = format(if long { LONG } else { SHORT }, 0);
             format!("{time} {day}")
+        }
+    })
+}
+
+/// `date` in `NSDateFormatter`'s date and time styles (0 none, 1 short, 3 full), in `locale`
+/// (the current one without), in UTC with `utc`.
+///
+/// # Safety
+///
+/// Main thread, inside an autorelease pool; `date` is an `NSDate`.
+unsafe fn styled_date(
+    date: &AnyObject,
+    date_style: usize,
+    time_style: usize,
+    locale: Option<&str>,
+    utc: bool,
+) -> String {
+    // SAFETY: Foundation calls with the argument types their selectors declare.
+    unsafe {
+        let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+        let _: () = msg_send![&*formatter, setDateStyle: date_style];
+        let _: () = msg_send![&*formatter, setTimeStyle: time_style];
+        if let Some(id) = locale.and_then(ns_string) {
+            let locale: Retained<AnyObject> =
+                msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+            let _: () = msg_send![&*formatter, setLocale: &*locale];
+        }
+        if utc {
+            let utc: Retained<AnyObject> =
+                msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
+            let _: () = msg_send![&*formatter, setTimeZone: &*utc];
+        }
+        let text: Retained<AnyObject> = msg_send![&*formatter, stringFromDate: date];
+        rust_string(&text)
+    }
+}
+
+/// What the print header and footer's `$(SHORT_DATE)`, `$(LONG_DATE)` and `$(TIME)` stand for
+/// now, in the user's region format (`Printer.cpp:254-258`, FILE-PRINT-2): the short and full
+/// date styles and the short time style, as for Insert Date Time.
+pub(super) fn print_moment() -> npp_core::print::Moment {
+    let region = region_format_locale();
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let date: Retained<AnyObject> = msg_send![class!(NSDate), date];
+            let format = |date_style, time_style| {
+                styled_date(&date, date_style, time_style, region.as_deref(), false)
+            };
+            npp_core::print::Moment {
+                short_date: format(1, 0),
+                long_date: format(3, 0),
+                time: format(0, 1),
+            }
         }
     })
 }

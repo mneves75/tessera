@@ -45,6 +45,49 @@ pub fn printed_text(
         .join("\n")
 }
 
+/// The page variable, replaced on each page (`Printer.cpp:330`).
+pub const PAGE_VAR: &str = "$(CURRENT_PRINTING_PAGE)";
+
+/// Each header or footer part holds at most 255 UTF-16 units (`headerSize`, `Printer.cpp:236`).
+const PART_UNITS: usize = 256;
+
+/// The local time's texts the date variables stand for: `GetDateFormat` short and long, and
+/// `GetTimeFormat` without seconds (`Printer.cpp:254-258`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Moment {
+    pub short_date: String,
+    pub long_date: String,
+    pub time: String,
+}
+
+/// A header or footer part from `config.xml`'s `<GUIConfig name="Print">` as the page shows it,
+/// before the page number (`Printer.cpp:260-320`): empty stays empty; the first `$(SHORT_DATE)`,
+/// `$(LONG_DATE)` and `$(TIME)` are replaced once each (`replaceStr`, 24-30), then the Run
+/// dialog's variables are expanded into 256 units (`expandNppEnvironmentStrs`).
+pub fn expand_part(
+    part: &str,
+    moment: &Moment,
+    value: impl FnMut(crate::run::Var) -> String,
+) -> String {
+    if part.is_empty() {
+        return String::new();
+    }
+    let mut part = part.to_owned();
+    for (var, text) in [
+        ("$(SHORT_DATE)", &moment.short_date),
+        ("$(LONG_DATE)", &moment.long_date),
+        ("$(TIME)", &moment.time),
+    ] {
+        part = part.replacen(var, text, 1);
+    }
+    crate::run::expand_vars(&part, PART_UNITS, value)
+}
+
+/// `part` on page `page`: its first [`PAGE_VAR`] is the page number (`Printer.cpp:352-356`).
+pub fn on_page(part: &str, page: usize) -> String {
+    part.replacen(PAGE_VAR, &page.to_string(), 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +121,34 @@ mod tests {
             " 9  9\n10  l10"
         );
         assert_eq!(printed_text("", (0, 0), false, true), "1  ");
+    }
+
+    /// Header and footer parts expand the date variables once each, then the Run variables, and
+    /// the page variable once per page (`Printer.cpp:24-30`, 260-320, 352-356).
+    #[test]
+    fn parts_expand_as_do_print_does() {
+        let moment = Moment {
+            short_date: "1/2/26".into(),
+            long_date: "Friday".into(),
+            time: "10:30".into(),
+        };
+        let value = |var: crate::run::Var| match var {
+            crate::run::Var::FileName => "a.txt".to_owned(),
+            _ => String::new(),
+        };
+        assert_eq!(expand_part("", &moment, value), "");
+        assert_eq!(
+            expand_part("$(FILE_NAME) $(SHORT_DATE) $(TIME) $(TIME)", &moment, value),
+            "a.txt 1/2/26 10:30 $(TIME)"
+        );
+        assert_eq!(
+            expand_part("$(LONG_DATE) p. $(CURRENT_PRINTING_PAGE)", &moment, value),
+            "Friday p. $(CURRENT_PRINTING_PAGE)"
+        );
+        assert_eq!(
+            on_page("p. $(CURRENT_PRINTING_PAGE) $(CURRENT_PRINTING_PAGE)", 3),
+            "p. 3 $(CURRENT_PRINTING_PAGE)"
+        );
+        assert_eq!(expand_part(&"x".repeat(300), &moment, value).len(), 255);
     }
 }

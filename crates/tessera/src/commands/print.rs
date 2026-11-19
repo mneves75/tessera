@@ -23,6 +23,10 @@ pub(crate) struct Job {
     pub font: String,
     pub size: f64,
     pub show_dialog: bool,
+    /// The header's and the footer's left, middle and right parts, expanded but for the page
+    /// number (FILE-PRINT-2).
+    pub header: [String; 3],
+    pub footer: [String; 3],
 }
 
 #[cfg(test)]
@@ -41,6 +45,7 @@ pub(crate) fn run(
         return super::done();
     };
     let show_dialog = name == "IDM_FILE_PRINT";
+    let (header, footer) = header_and_footer(workspace, cx);
     let job = editor.update(cx, |editor, cx| {
         let buffer = editor.buffer().read(cx).as_singleton()?;
         let snapshot = editor.display_snapshot(cx);
@@ -62,12 +67,39 @@ pub(crate) fn run(
             font: theme.buffer_font.family.to_string(),
             size: f64::from(f32::from(theme.buffer_font_size(cx))),
             show_dialog,
+            header,
+            footer,
         })
     });
     if let Some(job) = job {
         print(window, job);
     }
     super::done()
+}
+
+/// `config.xml`'s `<GUIConfig name="Print">` header and footer parts as `doPrint` expands them
+/// (`Printer.cpp:260-320`), with the active document's Run variables.
+fn header_and_footer(
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> ([String; 3], [String; 3]) {
+    let parts = |names: [&str; 3], cx: &Context<Workspace>| {
+        names.map(|name| {
+            cx.try_global::<crate::preferences::Preferences>()
+                .and_then(|preferences| preferences.config.value("Print", Some(name)))
+                .unwrap_or_default()
+                .to_owned()
+        })
+    };
+    let header = parts(["headerLeft", "headerMiddle", "headerRight"], cx);
+    let footer = parts(["footerLeft", "footerMiddle", "footerRight"], cx);
+    if header.iter().chain(&footer).all(String::is_empty) {
+        return (header, footer);
+    }
+    let values = super::edit::run_values(workspace, cx);
+    let moment = super::edit::print_moment();
+    let expand = |part: &String| npp_core::print::expand_part(part, &moment, |var| values.get(var));
+    (header.each_ref().map(expand), footer.each_ref().map(expand))
 }
 
 #[cfg(test)]
@@ -86,6 +118,101 @@ mod appkit {
     use objc2::{class, msg_send};
 
     use super::Job;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+
+    // SAFETY: the layout of CGPoint on 64-bit macOS, with its Objective-C name.
+    unsafe impl Encode for Point {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    /// The key of the six header and footer parts a print view holds (an `NSArray`).
+    static PARTS: u8 = 0;
+
+    /// The NSTextView subclass that draws the header and footer on each page in
+    /// `drawPageBorderWithSize:`, as `doPrint` draws them in the margins (`Printer.cpp:344-470`):
+    /// left parts 5 points in from the left margin, right parts 5 points in from the right one,
+    /// middle parts centered, each centered in its margin, in AppKit's default 12-point font.
+    fn print_view_class() -> &'static objc2::runtime::AnyClass {
+        use std::sync::OnceLock;
+        static CLASS: OnceLock<&'static objc2::runtime::AnyClass> = OnceLock::new();
+        CLASS.get_or_init(|| {
+            let mut builder =
+                objc2::runtime::ClassBuilder::new(c"TesseraPrintView", class!(NSTextView))
+                    .expect("TesseraPrintView is registered once");
+            // SAFETY: `drawPageBorderWithSize:` takes an NSSize and returns nothing.
+            unsafe {
+                builder.add_method(
+                    objc2::sel!(drawPageBorderWithSize:),
+                    draw_page_border
+                        as extern "C-unwind" fn(*mut AnyObject, objc2::runtime::Sel, Size),
+                );
+            }
+            builder.register()
+        })
+    }
+
+    extern "C-unwind" fn draw_page_border(
+        this: *mut AnyObject,
+        _: objc2::runtime::Sel,
+        size: Size,
+    ) {
+        // SAFETY: AppKit calls this while printing, on the main thread, inside a print
+        // operation; the parts are the NSArray of six NSStrings `print` set on the view.
+        unsafe {
+            let parts = objc2::ffi::objc_getAssociatedObject(this, (&raw const PARTS).cast());
+            let operation: *mut AnyObject = msg_send![class!(NSPrintOperation), currentOperation];
+            let (Some(parts), Some(operation)) = (parts.as_ref(), operation.as_ref()) else {
+                return;
+            };
+            let page: isize = msg_send![operation, currentPage];
+            let info: *mut AnyObject = msg_send![operation, printInfo];
+            let Some(info) = info.as_ref() else {
+                return;
+            };
+            let top: f64 = msg_send![info, topMargin];
+            let bottom: f64 = msg_send![info, bottomMargin];
+            let left: f64 = msg_send![info, leftMargin];
+            let right: f64 = msg_send![info, rightMargin];
+            for index in 0..6usize {
+                let part: *mut AnyObject = msg_send![parts, objectAtIndex: index];
+                let Some(part) = part.as_ref() else {
+                    continue;
+                };
+                let utf8: *const std::ffi::c_char = msg_send![part, UTF8String];
+                if utf8.is_null() {
+                    continue;
+                }
+                let text = std::ffi::CStr::from_ptr(utf8).to_string_lossy();
+                if text.is_empty() {
+                    continue;
+                }
+                let page = usize::try_from(page).unwrap_or(1);
+                let Some(text) = ns_string(&npp_core::print::on_page(&text, page)) else {
+                    continue;
+                };
+                let none = std::ptr::null_mut::<AnyObject>();
+                let extent: Size = msg_send![&*text, sizeWithAttributes: none];
+                let x = match index % 3 {
+                    0 => left + 5.0,
+                    1 => (size.width - extent.width) / 2.0,
+                    _ => size.width - right - 5.0 - extent.width,
+                };
+                // The view is flipped: y grows down the page.
+                let y = if index < 3 {
+                    (top - extent.height) / 2.0
+                } else {
+                    size.height - (bottom + extent.height) / 2.0
+                };
+                let _: () = msg_send![&*text, drawAtPoint: Point { x, y }, withAttributes: none];
+            }
+        }
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -181,11 +308,34 @@ mod appkit {
                         height: 1.0,
                     },
                 };
-                let view: Allocated<AnyObject> = msg_send![class!(NSTextView), alloc];
+                let view: Allocated<AnyObject> = msg_send![print_view_class(), alloc];
                 let view: Option<Retained<AnyObject>> = msg_send![view, initWithFrame: frame];
                 let Some(view) = view else {
                     return;
                 };
+                let parts: Vec<Retained<AnyObject>> = job
+                    .header
+                    .iter()
+                    .chain(&job.footer)
+                    .filter_map(|part| ns_string(part))
+                    .collect();
+                if parts.len() == 6 {
+                    let pointers: Vec<*mut AnyObject> = parts
+                        .iter()
+                        .map(|part| Retained::as_ptr(part).cast_mut())
+                        .collect();
+                    let array: *mut AnyObject = msg_send![
+                        class!(NSArray),
+                        arrayWithObjects: pointers.as_ptr(),
+                        count: pointers.len()
+                    ];
+                    objc2::ffi::objc_setAssociatedObject(
+                        Retained::as_ptr(&view).cast_mut(),
+                        (&raw const PARTS).cast(),
+                        array,
+                        objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+                    );
+                }
                 let _: () = msg_send![&*view, setString: &*text];
                 if let Some(font) = &font {
                     let _: () = msg_send![&*view, setFont: &**font];
@@ -261,5 +411,32 @@ mod tests {
             [("2  wo", true), ("1  one\n2  two\n3  three", false)]
         );
         assert_eq!(jobs[0].title, "Untitled");
+    }
+
+    /// FILE-PRINT-2: the header and footer are config.xml's `Print` parts, the date variables
+    /// and the Run variables expanded and the page number left for each page
+    /// (`Printer.cpp:260-320`, 352-356); empty parts print nothing.
+    #[gpui::test]
+    async fn the_header_and_footer_come_from_config_xml(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "ˇx", cx);
+        cx.update(|_, cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            preferences.change(
+                "Print",
+                Some("headerLeft"),
+                "$(FILE_NAME) p. $(CURRENT_PRINTING_PAGE)",
+            );
+            preferences.change("Print", Some("footerRight"), "$(SHORT_DATE)|$(TIME)");
+        });
+        send("IDM_FILE_PRINTNOW", &workspace, cx);
+        let job = PRINTED.with(|printed| printed.take()).pop().expect("a job");
+        assert_eq!(job.header[0], "new 1 p. $(CURRENT_PRINTING_PAGE)");
+        assert_eq!(job.header[1..], ["", ""]);
+        assert_eq!(job.footer[..2], ["", ""]);
+        let (date, time) = job.footer[2].split_once('|').expect("both");
+        assert!(!date.is_empty() && !date.contains("$("), "{date}");
+        assert!(!time.is_empty() && !time.contains("$("), "{time}");
     }
 }
