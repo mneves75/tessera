@@ -398,6 +398,20 @@ pub fn init(
 }
 
 /// The loaded user-defined languages' names, in load order (LANG-MENU-2).
+/// The user-defined languages' names and the Language menu's item to check for `buffer`'s
+/// document (LANG-MENU-2, LANG-MENU-3), for the menu bar; none before highlighting is set up.
+pub(crate) fn language_menu(buffer: Option<EntityId>, cx: &App) -> (Vec<String>, Option<u32>) {
+    let Some(highlighter) = cx.try_global::<Highlighter>() else {
+        return (Vec::new(), None);
+    };
+    let udls = udl_names(cx);
+    let names: Vec<&str> = udls.iter().map(String::as_str).collect();
+    let checked = buffer
+        .and_then(|buffer| doc_lang(&highlighter.documents, buffer))
+        .and_then(|(lang, name)| lang_menu::checked(lang, &name, &names));
+    (udls, checked)
+}
+
 pub fn udl_names(cx: &App) -> Vec<String> {
     cx.global::<Highlighter>()
         .defaults
@@ -695,12 +709,7 @@ impl LanguageStatus {
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
-            let udls = udl_names(cx);
-            let names: Vec<&str> = udls.iter().map(String::as_str).collect();
-            let checked = self
-                .language(cx)
-                .and_then(|(lang, name)| lang_menu::checked(lang, &name, &names));
-            cx.set_menus(crate::menus::app_menus(checked, &udls));
+            crate::menus::refresh(cx);
         }
         cx.notify();
     }
@@ -1539,7 +1548,11 @@ pub(crate) mod tests {
                 "Markdown (preinstalled dark mode)"
             ]
         );
-        let language = crate::menus::app_menus(None, &names)
+        let state = crate::menus::MenuState {
+            udls: names.clone(),
+            ..Default::default()
+        };
+        let language = crate::menus::app_menus(&state)
             .into_iter()
             .find(|menu| menu.name.as_ref() == "Language")
             .expect("a Language menu");
@@ -2048,9 +2061,12 @@ pub(crate) mod tests {
                 }
             }
         }
+        // The Language menu's: the Window menu checks the active document too.
         let mut out = Vec::new();
         for menu in cx.update(|cx| cx.get_menus()).unwrap_or_default() {
-            walk(&menu.items, &mut out);
+            if menu.name.as_ref() == "Language" {
+                walk(&menu.items, &mut out);
+            }
         }
         out
     }

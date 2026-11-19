@@ -463,7 +463,9 @@ mod tests {
     #[gpui::test]
     async fn typing_moves_selection(cx: &mut TestAppContext) {
         let (window, workspace, editor, _folder) = open(b"foo food fool\n", cx).await;
-        cx.update(crate::load_keymap);
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
         let bar = bar(&workspace, cx);
         assert!(!shown(&bar, cx));
         select(window, &editor, 4..8, cx);
@@ -521,7 +523,9 @@ mod tests {
     #[gpui::test]
     async fn highlight_all_counts(cx: &mut TestAppContext) {
         let (window, workspace, editor, _folder) = open(b"foo food fool\n", cx).await;
-        cx.update(crate::load_keymap);
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
         let bar = bar(&workspace, cx);
         select(window, &editor, 0..0, cx);
         send(window, command("IDM_SEARCH_FINDINCREMENT"), cx);
@@ -549,7 +553,9 @@ mod tests {
     #[gpui::test]
     async fn counts_refresh_after_an_edit_or_a_tab_switch(cx: &mut TestAppContext) {
         let (window, workspace, editor, folder) = open(b"foo food fool\n", cx).await;
-        cx.update(crate::load_keymap);
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
         let bar = bar(&workspace, cx);
         select(window, &editor, 0..0, cx);
         send(window, command("IDM_SEARCH_FINDINCREMENT"), cx);

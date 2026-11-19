@@ -3,8 +3,11 @@
 mod ai_panel;
 mod autocomplete;
 mod chars_in_range;
+#[cfg(test)]
+mod command_seams;
 mod commands;
 mod configurator;
+mod dialog;
 mod documents;
 mod find;
 mod find_in_files;
@@ -12,9 +15,11 @@ mod find_window;
 mod fs;
 mod highlight;
 mod incremental;
+mod keymap;
 mod lifecycle;
 mod marks;
 mod menus;
+mod playback;
 mod quit_event;
 mod results;
 #[cfg(test)]
@@ -32,12 +37,12 @@ use anyhow::Context as _;
 use assets::Assets;
 use client::{Client, UserStore};
 use editor::Editor;
-use gpui::{AppContext as _, BorrowAppContext as _, KeyBinding, PromptLevel, WindowHandle};
+use gpui::{AppContext as _, BorrowAppContext as _, PromptLevel, WindowHandle};
 use http_client::BlockedHttpClient;
 use language::LanguageRegistry;
 use node_runtime::NodeRuntime;
 use session::{AppSession, Session};
-use settings::{KeymapFile, KeymapFileLoadResult, SettingsStore};
+use settings::SettingsStore;
 use workspace::{
     AppState, MultiWorkspace, NewFile, OpenOptions, OpenVisible, Workspace, WorkspaceStore,
 };
@@ -63,6 +68,7 @@ const TESSERA_SETTINGS: &str = r#"{
   "prettier": { "allowed": false },
   "format_on_save": "off",
   "remove_trailing_whitespace_on_save": false,
+  "show_whitespaces": "none",
   "ensure_final_newline_on_save": false,
   "restore_on_startup": "none",
   "session": { "restore_unsaved_buffers": false },
@@ -207,9 +213,11 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
 
+        commands::init(cx);
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
             menus::register(workspace);
+            menus::watch(workspace, window, cx);
             workspace.register_action(|_, _: &menus::About, window, cx| {
                 let detail = format!(
                     "Version {}\nA Notepad++-compatible editor built on Zed's editor. GPL-3.0-or-later.",
@@ -236,8 +244,10 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::Hide, cx| cx.hide());
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
-        load_keymap(cx);
-        cx.set_menus(menus::app_menus(None, &highlight::udl_names(cx)));
+        cx.on_action(menus::perform_without_a_window);
+        let shadowed = keymap::load(cx);
+        keymap::notify_once(shadowed, cx);
+        menus::refresh(cx);
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
         let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
@@ -272,87 +282,6 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
-}
-
-/// Zed's macOS keymap, with Tessera's own app commands bound after it so they take precedence.
-fn load_keymap(cx: &mut gpui::App) {
-    let keymap = util::asset_str::<settings::SettingsAssets>(settings::DEFAULT_KEYMAP_PATH);
-    match KeymapFile::load(&keymap, cx) {
-        KeymapFileLoadResult::Success { key_bindings } => cx.bind_keys(key_bindings),
-        KeymapFileLoadResult::SomeFailedToLoad {
-            key_bindings,
-            error_message,
-        } => {
-            log::warn!("keymap: some bindings were skipped: {}", error_message.0);
-            cx.bind_keys(key_bindings)
-        }
-        KeymapFileLoadResult::JsonParseFailure { error } => log::error!("keymap: {error:#}"),
-    }
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", menus::Quit, None),
-        KeyBinding::new("cmd-alt-s", menus::SaveAllDocuments, Some("Workspace")),
-        KeyBinding::new("cmd-h", menus::Hide, None),
-        KeyBinding::new("alt-cmd-h", menus::HideOthers, None),
-    ]);
-    cx.bind_keys(find_bindings());
-}
-
-/// Find's keys (SRCH-MAC-1): ⌘F opens Tessera's Find window, ⌘G and F3 find next, ⇧⌘G and ⇧F3
-/// previous, in place of Zed's search bar (`Editor && mode == full` is where Zed binds them,
-/// so these, bound later at the same depth, win). In the Find window, Return is the default
-/// button, Shift+Return reverses it, Escape closes the window, and Down and Up step through
-/// Find what's history.
-fn find_bindings() -> Vec<KeyBinding> {
-    let command = |name: &str| {
-        let id = npp_core::menu::commands()
-            .iter()
-            .find(|(_, _, id)| id.name == name)
-            .unwrap_or_else(|| panic!("{name} is a command"))
-            .2;
-        menus::NppCommand { id }
-    };
-    let editor = Some("Editor && mode == full");
-    let mut bindings = vec![
-        KeyBinding::new("cmd-f", command("IDM_SEARCH_FIND"), editor),
-        // Replace… is Ctrl+H in Notepad++; ⌘H hides the app, so ⌥⌘F (chapter 04).
-        KeyBinding::new("alt-cmd-f", command("IDM_SEARCH_REPLACE"), editor),
-        KeyBinding::new("cmd-g", command("IDM_SEARCH_FINDNEXT"), editor),
-        KeyBinding::new("f3", command("IDM_SEARCH_FINDNEXT"), editor),
-        KeyBinding::new("cmd-shift-g", command("IDM_SEARCH_FINDPREV"), editor),
-        KeyBinding::new("shift-f3", command("IDM_SEARCH_FINDPREV"), editor),
-    ];
-    for context in ["CharsInRange", "CharsInRange > Editor"] {
-        let context = Some(context);
-        bindings.extend([
-            KeyBinding::new("enter", chars_in_range::Find, context),
-            KeyBinding::new("escape", chars_in_range::Close, context),
-        ]);
-    }
-    for context in ["IncrementalBar", "IncrementalBar > Editor"] {
-        let context = Some(context);
-        bindings.extend([
-            KeyBinding::new("enter", incremental::Next, context),
-            KeyBinding::new("shift-enter", incremental::Previous, context),
-            KeyBinding::new("f3", incremental::Next, context),
-            KeyBinding::new("shift-f3", incremental::Previous, context),
-            KeyBinding::new("escape", incremental::Close, context),
-        ]);
-    }
-    for context in ["FindWindow", "FindWindow > Editor"] {
-        let context = Some(context);
-        bindings.extend([
-            KeyBinding::new("enter", find_window::FindNext, context),
-            KeyBinding::new("shift-enter", find_window::FindNextReversed, context),
-            KeyBinding::new("cmd-g", find_window::FindDown, context),
-            KeyBinding::new("f3", find_window::FindDown, context),
-            KeyBinding::new("cmd-shift-g", find_window::FindUp, context),
-            KeyBinding::new("shift-f3", find_window::FindUp, context),
-            KeyBinding::new("escape", find_window::Close, context),
-            KeyBinding::new("down", find_window::HistoryOlder, context),
-            KeyBinding::new("up", find_window::HistoryNewer, context),
-        ]);
-    }
-    bindings
 }
 
 /// A Finder "Open With" that starts the app delivers its files before the first window exists:
@@ -488,6 +417,18 @@ mod tests {
             serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
         let session = content.session.expect("session");
         assert_eq!(session.restore_unsaved_buffers, Some(false));
+    }
+
+    /// Whitespace is hidden until View > Show Symbol > Show Space and Tab, as in Notepad++
+    /// (ScintillaEditView.h:420, SCWS_INVISIBLE by default). Zed shows it in selections.
+    #[test]
+    fn whitespace_is_hidden_by_default() {
+        let content: SettingsContent =
+            serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
+        assert_eq!(
+            content.project.all_languages.defaults.show_whitespaces,
+            Some(settings::ShowWhitespaceSetting::None)
+        );
     }
 
     /// Notepad++ saves the bytes it holds: no trailing whitespace is trimmed and no final newline
@@ -698,6 +639,7 @@ mod tests {
                 }
             })
             .detach();
+            crate::commands::init(cx);
             app_state
         })
     }
@@ -827,7 +769,7 @@ mod tests {
     }
 
     /// Opens `bytes` as `name` in a new window and returns its buffer, once the registry has it.
-    async fn one_document(
+    pub(crate) async fn one_document(
         name: &str,
         bytes: &[u8],
         cx: &mut gpui::TestAppContext,

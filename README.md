@@ -8,7 +8,8 @@ workspace crates (v1.28.1), with Notepad++'s menu bar and behavior on top, and A
 languages, shortcuts and sessions, and to behave the same way when you edit, search and convert
 encodings.
 
-Status: 0.3.0 is the walking skeleton (M0): open, edit and save through an atomic writer that
+Status: 0.4.0 adds the first command wave (191 of Notepad++'s 480 commands performed) to 0.3.0's
+walking skeleton (M0): open, edit and save through an atomic writer that
 never writes in place, Notepad++'s full menu bar (commands not yet performed are shown disabled;
 [command-coverage.md](docs/spec/command-coverage.md) counts them), line ending and encoding in the
 status bar, and *Plugins > AI > Ask pi…*. Nothing reaches the network unless you ask pi. Encodings

@@ -10,8 +10,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+md-5.workspace = true
 npp_regex = { path = "../npp_regex" }
 roxmltree.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+unicode-width.workspace = true
 uchardet = { path = "../uchardet" }
 
 [dev-dependencies]

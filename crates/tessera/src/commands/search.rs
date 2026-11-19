@@ -1,11 +1,16 @@
 //! Tessera's handlers for the Search menu commands no Zed action performs
 //! (docs/specs/command-wave/map.md, SMALL rows). Each cites its `NppCommands.cpp` line at v8.9.9.
 
+use std::collections::BTreeSet;
+use std::ops::Range;
+
 use editor::Editor;
-use gpui::{App, Context, Entity, Window};
+use gpui::{App, ClipboardItem, Context, Entity, Window};
+use language::{Buffer, Point};
 use npp_core::search::Direction;
 use npp_core::search::dialog::Tab;
 use npp_core::search::marks::FOUND;
+use project::Project;
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
@@ -60,6 +65,13 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_SEARCH_GOTOPREVFOUND",
     "IDM_SEARCH_FINDINCREMENT",
     "IDM_SEARCH_FINDCHARINRANGE",
+    "IDM_SEARCH_CLEAR_BOOKMARKS",
+    "IDM_SEARCH_CUTMARKEDLINES",
+    "IDM_SEARCH_COPYMARKEDLINES",
+    "IDM_SEARCH_PASTEMARKEDLINES",
+    "IDM_SEARCH_DELETEMARKEDLINES",
+    "IDM_SEARCH_DELETEUNMARKEDLINES",
+    "IDM_SEARCH_INVERSEMARKS",
 ];
 
 pub(crate) fn run(
@@ -67,7 +79,32 @@ pub(crate) fn run(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> super::Done {
+    match name {
+        "IDM_SEARCH_CLEAR_BOOKMARKS"
+        | "IDM_SEARCH_CUTMARKEDLINES"
+        | "IDM_SEARCH_COPYMARKEDLINES"
+        | "IDM_SEARCH_PASTEMARKEDLINES"
+        | "IDM_SEARCH_DELETEMARKEDLINES"
+        | "IDM_SEARCH_DELETEUNMARKEDLINES"
+        | "IDM_SEARCH_INVERSEMARKS" => {
+            let project = workspace.project().clone();
+            let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+                return super::done();
+            };
+            let editable = !editor.read(cx).read_only(cx);
+            let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+                return super::done();
+            };
+            bookmark_command(name, &project, &buffer, editable, cx);
+        }
+        _ => find(name, workspace, window, cx),
+    }
+    super::done()
+}
+
+/// The Find dialog's commands, the marks and token styles, and the search results (M3).
+fn find(name: &str, workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let editor = workspace.active_item_as::<Editor>(cx);
     // NppCommands.cpp:1556-1575: Find, Replace and Mark open the dialog on their tab.
     let tab = match name {
@@ -183,5 +220,331 @@ fn token_style(name: &str, editor: &Entity<Editor>, window: &mut Window, cx: &mu
         // NppCommands.cpp:1863-1887.
         "STYLETOCLIP" => crate::marks::copy(editor, Some(style), window, cx),
         _ => {}
+    }
+}
+
+/// The bookmarked rows of `buffer`, from Zed's bookmark store.
+fn bookmarked_rows(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    cx: &mut App,
+) -> BTreeSet<u32> {
+    let snapshot = buffer.read(cx).text_snapshot();
+    let all = snapshot.anchor_before(0)..snapshot.anchor_after(snapshot.len());
+    project.read(cx).bookmark_store().update(cx, |store, cx| {
+        store
+            .bookmarks_for_buffer(buffer.clone(), all, &snapshot, cx)
+            .into_iter()
+            .map(|bookmark| bookmark.anchor.summary::<Point>(&snapshot).row)
+            .collect()
+    })
+}
+
+fn toggle_bookmarks(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    rows: impl IntoIterator<Item = u32>,
+    cx: &mut App,
+) {
+    let snapshot = buffer.read(cx).text_snapshot();
+    project.read(cx).bookmark_store().update(cx, |store, cx| {
+        for row in rows {
+            let anchor = snapshot.anchor_before(Point::new(row, 0));
+            store.toggle_bookmark(buffer.clone(), anchor, String::new(), cx);
+        }
+    });
+}
+
+/// The Search > Bookmark line commands, as Notepad_plus.cpp performs them. A line's text
+/// includes its line break, in the document's own ending (`getMarkedLine`, `SCI_LINELENGTH`);
+/// the last line has none. Edits are one finalized buffer transaction, so one Undo reverts the
+/// command and nothing else (`SCI_BEGINUNDOACTION`, Notepad_plus.cpp:3128-3136). A read-only document refuses the edits and nothing else
+/// (Document.cxx:1485): bookmarks still go and Cut still copies, as `deleteMarkedline` removes the
+/// bookmark before its refused `replaceTarget` (Notepad_plus.cpp:3144).
+fn bookmark_command(
+    name: &str,
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    editable: bool,
+    cx: &mut App,
+) {
+    let marked = bookmarked_rows(project, buffer, cx);
+    let (max_row, line_ending) = (
+        buffer.read(cx).max_point().row,
+        super::document_eol(buffer, cx),
+    );
+    let line = |row: u32, cx: &App| -> Range<Point> {
+        let buffer = buffer.read(cx);
+        if row < max_row {
+            Point::new(row, 0)..Point::new(row + 1, 0)
+        } else {
+            Point::new(row, 0)..Point::new(row, buffer.line_len(row))
+        }
+    };
+    let text_of = |rows: &BTreeSet<u32>, cx: &App| -> String {
+        let snapshot = buffer.read(cx).snapshot();
+        rows.iter()
+            .map(|row| {
+                snapshot
+                    .text_for_range(line(*row, cx))
+                    .collect::<String>()
+                    .replace('\n', line_ending)
+            })
+            .collect()
+    };
+    let edit = |edits: Vec<(Range<Point>, String)>, cx: &mut App| {
+        if editable {
+            // Its own undo step (`SCI_BEGINUNDOACTION`), never grouped with typing around it.
+            buffer.update(cx, |buffer, cx| {
+                buffer.finalize_last_transaction();
+                buffer.edit(edits, None, cx);
+                buffer.finalize_last_transaction();
+            });
+        }
+    };
+    let delete = |rows: &BTreeSet<u32>, cx: &mut App| {
+        let edits = rows
+            .iter()
+            .map(|row| (line(*row, cx), String::new()))
+            .collect();
+        edit(edits, cx);
+    };
+    match name {
+        // NppCommands.cpp:1977 (`bookmarkClearAll`): this document's bookmarks only.
+        "IDM_SEARCH_CLEAR_BOOKMARKS" => toggle_bookmarks(project, buffer, marked, cx),
+        // NppCommands.cpp:2392 (`copyMarkedLines`, Notepad_plus.cpp:3041).
+        "IDM_SEARCH_COPYMARKEDLINES" => {
+            let text = text_of(&marked, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        // NppCommands.cpp:2388 (`cutMarkedLines`, Notepad_plus.cpp:3058): copied, then deleted
+        // with their bookmarks.
+        "IDM_SEARCH_CUTMARKEDLINES" => {
+            let text = text_of(&marked, cx);
+            toggle_bookmarks(project, buffer, marked.iter().copied(), cx);
+            delete(&marked, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        // NppCommands.cpp:2396 (`pasteToMarkedLines`, Notepad_plus.cpp:3095): each bookmarked
+        // line's text, without its line break, becomes the whole clipboard text.
+        "IDM_SEARCH_PASTEMARKEDLINES" => {
+            let Some(clipboard) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                return;
+            };
+            let edits: Vec<_> = marked
+                .iter()
+                .map(|row| {
+                    let len = buffer.read(cx).line_len(*row);
+                    (
+                        Point::new(*row, 0)..Point::new(*row, len),
+                        clipboard.clone(),
+                    )
+                })
+                .collect();
+            edit(edits, cx);
+        }
+        // NppCommands.cpp:2400 (`deleteMarkedLines(true)`, Notepad_plus.cpp:3080).
+        "IDM_SEARCH_DELETEMARKEDLINES" => {
+            toggle_bookmarks(project, buffer, marked.iter().copied(), cx);
+            delete(&marked, cx);
+        }
+        // NppCommands.cpp:2404 (`deleteMarkedLines(false)`).
+        "IDM_SEARCH_DELETEUNMARKEDLINES" => {
+            let unmarked = (0..=max_row).filter(|row| !marked.contains(row)).collect();
+            delete(&unmarked, cx);
+        }
+        // NppCommands.cpp:2408 (`inverseMarks`, Notepad_plus.cpp:3149): every line's bookmark
+        // flips.
+        "IDM_SEARCH_INVERSEMARKS" => toggle_bookmarks(project, buffer, 0..=max_row, cx),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use editor::Editor;
+    use gpui::{ClipboardItem, Entity, TestAppContext, WindowHandle};
+    use workspace::{MultiWorkspace, Workspace};
+
+    use super::super::file::tests::{active_editor, run, window_with_files};
+
+    fn buffer(cx: &mut TestAppContext, editor: &Entity<Editor>) -> Entity<language::Buffer> {
+        editor.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().expect("one buffer")
+        })
+    }
+
+    fn marked(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> BTreeSet<u32> {
+        let editor = active_editor(cx, workspace);
+        let buffer = buffer(cx, &editor);
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        cx.update(|cx| super::bookmarked_rows(&project, &buffer, cx))
+    }
+
+    fn mark(cx: &mut TestAppContext, workspace: &Entity<Workspace>, rows: &[u32]) {
+        let editor = active_editor(cx, workspace);
+        let buffer = buffer(cx, &editor);
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        cx.update(|cx| super::toggle_bookmarks(&project, &buffer, rows.iter().copied(), cx));
+    }
+
+    /// The text after `name` with `rows` bookmarked, the bookmarks after it, and the text after
+    /// one Undo.
+    async fn after(
+        cx: &mut TestAppContext,
+        text: &str,
+        rows: &[u32],
+        name: &str,
+    ) -> (String, BTreeSet<u32>, String) {
+        let (window, workspace) = window_with_files(cx, &[("m.txt", text)]).await;
+        mark(cx, &workspace, rows);
+        run(cx, window, &workspace, name);
+        let editor = active_editor(cx, &workspace);
+        let edited = editor.read_with(cx, |editor, cx| editor.text(cx));
+        let bookmarks = marked(cx, &workspace);
+        undo(cx, window, &editor);
+        let undone = editor.read_with(cx, |editor, cx| editor.text(cx));
+        (edited, bookmarks, undone)
+    }
+
+    fn undo(
+        cx: &mut TestAppContext,
+        window: WindowHandle<MultiWorkspace>,
+        editor: &Entity<Editor>,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.undo(&editor::actions::Undo, window, cx)
+                })
+            })
+            .expect("window");
+    }
+
+    const TEXT: &str = "one\ntwo\nthree\nfour";
+
+    /// Notepad_plus.cpp:3041-3165, per command: the text after it from TEXT with the given rows
+    /// bookmarked, and the bookmarks left.
+    #[gpui::test]
+    async fn bookmark_line_commands_edit_as_notepad_plus_plus(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[u32], &str, &[u32])] = &[
+            ("IDM_SEARCH_DELETEMARKEDLINES", &[1, 3], "one\nthree\n", &[]),
+            (
+                "IDM_SEARCH_DELETEUNMARKEDLINES",
+                &[1, 3],
+                "two\nfour",
+                &[0, 1],
+            ),
+            ("IDM_SEARCH_DELETEUNMARKEDLINES", &[0], "one\n", &[0]),
+            ("IDM_SEARCH_CUTMARKEDLINES", &[0, 2], "two\nfour", &[]),
+            ("IDM_SEARCH_INVERSEMARKS", &[1], TEXT, &[0, 2, 3]),
+            ("IDM_SEARCH_CLEAR_BOOKMARKS", &[0, 2], TEXT, &[]),
+            ("IDM_SEARCH_COPYMARKEDLINES", &[1, 3], TEXT, &[1, 3]),
+        ];
+        for (name, rows, text, left) in cases {
+            let (edited, bookmarks, undone) = after(cx, TEXT, rows, name).await;
+            assert_eq!(edited, *text, "{name} on {rows:?}");
+            assert_eq!(
+                bookmarks,
+                left.iter().copied().collect(),
+                "{name} bookmarks"
+            );
+            assert_eq!(undone, TEXT, "{name}: one Undo restores the text");
+        }
+    }
+
+    /// Copy and Cut put each bookmarked line on the clipboard with its line break; the last line
+    /// has none.
+    #[gpui::test]
+    async fn copy_and_cut_bookmarked_lines_fill_the_clipboard(cx: &mut TestAppContext) {
+        after(cx, TEXT, &[1, 3], "IDM_SEARCH_COPYMARKEDLINES").await;
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard.as_deref(), Some("two\nfour"));
+        after(cx, TEXT, &[0, 2], "IDM_SEARCH_CUTMARKEDLINES").await;
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard.as_deref(), Some("one\nthree\n"));
+    }
+
+    /// Notepad_plus.cpp:3095: each bookmarked line's text is replaced by the clipboard.
+    #[gpui::test]
+    async fn paste_replaces_each_bookmarked_line(cx: &mut TestAppContext) {
+        cx.write_to_clipboard(ClipboardItem::new_string("X".into()));
+        let (edited, bookmarks, undone) =
+            after(cx, TEXT, &[0, 3], "IDM_SEARCH_PASTEMARKEDLINES").await;
+        assert_eq!(edited, "X\ntwo\nthree\nX");
+        assert_eq!(bookmarks, [0, 3].into_iter().collect());
+        assert_eq!(undone, TEXT);
+    }
+
+    /// The command is its own undo step (Notepad_plus.cpp:3128-3136, `SCI_BEGINUNDOACTION`):
+    /// typing just before or after it is never grouped with it, even within Zed's group interval.
+    #[gpui::test]
+    async fn a_bookmark_line_command_is_its_own_undo_step(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("u.txt", TEXT)]).await;
+        mark(cx, &workspace, &[1]);
+        let editor = active_editor(cx, &workspace);
+        buffer(cx, &editor).update(cx, |buffer, _| {
+            buffer.set_group_interval(std::time::Duration::from_secs(3600))
+        });
+        let type_text = |cx: &mut TestAppContext, text: &str| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.insert(text, window, cx))
+                })
+                .expect("window");
+            cx.run_until_parked();
+        };
+        let text = |cx: &mut TestAppContext| editor.read_with(cx, |editor, cx| editor.text(cx));
+        type_text(cx, "x");
+        run(cx, window, &workspace, "IDM_SEARCH_DELETEMARKEDLINES");
+        type_text(cx, "y");
+        assert_eq!(text(cx), "xyone\nthree\nfour");
+        undo(cx, window, &editor);
+        assert_eq!(text(cx), "xone\nthree\nfour", "typing after stays apart");
+        undo(cx, window, &editor);
+        assert_eq!(
+            text(cx),
+            "xone\ntwo\nthree\nfour",
+            "typing before stays apart"
+        );
+    }
+
+    /// A read-only document keeps its text: Scintilla refuses the edits (Document.cxx:1485), but
+    /// `deleteMarkedline` removes the bookmark first (Notepad_plus.cpp:3144) and Cut still fills
+    /// the clipboard (Notepad_plus.cpp:3077).
+    #[gpui::test]
+    async fn bookmark_line_commands_leave_a_read_only_document_unedited(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[u32])] = &[
+            ("IDM_SEARCH_CUTMARKEDLINES", &[]),
+            ("IDM_SEARCH_DELETEMARKEDLINES", &[]),
+            ("IDM_SEARCH_DELETEUNMARKEDLINES", &[1, 3]),
+            ("IDM_SEARCH_PASTEMARKEDLINES", &[1, 3]),
+        ];
+        for (name, left) in cases {
+            cx.write_to_clipboard(ClipboardItem::new_string("X".into()));
+            let (window, workspace) = window_with_files(cx, &[("r.txt", TEXT)]).await;
+            mark(cx, &workspace, &[1, 3]);
+            let editor = active_editor(cx, &workspace);
+            buffer(cx, &editor).update(cx, |buffer, cx| {
+                buffer.set_capability(language::Capability::Read, cx)
+            });
+            run(cx, window, &workspace, name);
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, TEXT, "{name} edits a read-only document");
+            assert_eq!(
+                marked(cx, &workspace),
+                left.iter().copied().collect(),
+                "{name} bookmarks"
+            );
+            let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+            let expected = if *name == "IDM_SEARCH_CUTMARKEDLINES" {
+                "two\nfour"
+            } else {
+                "X"
+            };
+            assert_eq!(clipboard.as_deref(), Some(expected), "{name} clipboard");
+        }
     }
 }

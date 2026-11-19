@@ -12,9 +12,10 @@ pub(crate) fn run(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> super::Done {
     // `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp:3898-3912`): the Style Configurator.
     if name == "IDM_LANGSTYLE_CONFIG_DLG" {
         crate::configurator::StyleConfigurator::show(workspace, window, cx);
     }
+    super::done()
 }

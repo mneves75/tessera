@@ -448,6 +448,131 @@ restore is not used. Tests: plan tickets 6 and 8, `kill_after_each_quit_step_los
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.
 
+## Sort Lines (EDIT-SORT-1, M5)
+
+Edit › Line Operations › Sort Lines (`NppCommands.cpp:936-1065`, sorters in
+`MISC/Common/Sorters.h`, locale order in `MISC/Common/SortLocale.cpp`); pure half in
+`crates/npp_core/src/sort.rs`.
+
+- Several selections sort only as a rectangular or thin selection (`NppCommands.cpp:956-970`);
+  any other set is refused. Zed keeps no block mode after a column selection
+  (`Z/editor/src/editor.rs:4219-4260`), so Tessera recognises one by its shape: one selection on
+  each of consecutive lines, none crossing a line end, all from one display column (a tab counts
+  to its next stop, as `SCI_GETCOLUMN` does) except an empty one at the end of a line too short
+  to reach it. Deviation: carets on consecutive lines at one column
+  count as a thin selection and are sorted, where Notepad++ refuses carets added one by one (a
+  stream multi-selection, `SC_SEL_STREAM`), because Zed's selections do not say how they were
+  made. The key columns are Notepad++'s: the offsets of the rectangle's anchor and caret within
+  their lines, plus their virtual space (`NppCommands.cpp:966-969`). Zed marks neither corner, so
+  the anchor is the top selection's start and the caret the bottom one's end, and a corner on a
+  short line gets the display columns it lacks as virtual space. So `\tb` over `    a` (tab width
+  4), selected at display column 4, keys on offsets 1 to 5. Offsets count UTF-16 units (Notepad++
+  uses byte offsets there, which agree for ASCII). Fixtures in `LINE_CASES`; afterwards the selections stay where the edit
+  leaves them (1059).
+- Keys compare as UTF-16 code units (`std::wstring`). A rectangular or thin selection sorts by the
+  columns it covers: a line shorter than the first column has an empty key, and equal first and
+  last columns take the rest of the line (`getSortKey`, `Sorters.h:36-60`).
+- **Lexicographic** compares code units; **ignoring case** is `_wcsicmp` in the C locale (Notepad++
+  never calls `setlocale`), so only `A-Z` fold, to lowercase, `_` sorts before letters, and each
+  key ends at its first NUL (`c_str()`), so keys equal up to a NUL tie and keep their order
+  (`Sorters.h:74-154`).
+- **As integers**: digit runs compare as numbers of any length, a `-` before a digit makes them
+  negative, positive beats negative, digits beat letters, and at equal value more leading zeros
+  sort first (`Sorters.h:156-500`).
+- **As decimals** (comma or dot): the key is cut at the first character outside
+  `" \t\r\n0123456789,-"` (comma, then `,` becomes `.`) or `" \t\r\n0123456789.-"` (dot) and read by
+  `_wcstod_l` in en-US; keys left with only whitespace keep their order and go first ascending,
+  last descending; a key that does not parse, or sets `ERANGE` (overflow, underflow, and a
+  subnormal result under UCRT: that boundary is unverified without a Windows run), stops the sort with "Unable to perform
+  numeric sorting due to line N" and changes nothing (`Sorters.h:505-633`, `Common.cpp:899-932`,
+  `NppCommands.cpp:1044-1055`). Tessera shows it as "Sorting Error" with the line counted from 1 in
+  the document (test `a_failed_numeric_sort_names_the_line`); the integer and decimal fixtures are
+  in `LINE_CASES`. After any sort of one selection, one that failed or changed nothing included,
+  Notepad++ selects the whole lines (`NppCommands.cpp:1059-1065`; test
+  `a_sort_reselects_whole_lines_after_an_error_or_no_change`).
+- **By length**, **reverse** and **randomly**: `Sorters.h:635-701`. Random keeps only the contract,
+  a shuffle of the lines from one seed: Notepad++'s sequence is the C++ library's.
+- **In locale order** (`SortLocale::sort`, `SortLocale.cpp:28-317`, called at
+  `NppCommands.cpp:1069-1081`) picks its lines its own way, not by the rules above:
+  - Several selections sort only as a block (recognised as above); each line's key is its own
+    selected span, or the rest of the line when every selection is empty (163-167). Any other set
+    shows the warning "Sort not performed" / "Sorting multiple selections is not supported."
+    (22, 97) and changes nothing (test `a_locale_sort_of_several_selections_is_not_performed`).
+  - One selection takes its lines whole with their EOLs; a selection ending at a line start does
+    not take that line (99-117). No selection takes the whole document except an empty last line,
+    so `b\na\n` sorts to `a\nb\n` where the other sorts give `\na\nb` (86-95).
+  - Under two lines nothing is sorted and nothing is said (`sortNothing` has status 0, 21, 119).
+  - A range ending in a last line without EOL gives that line one for the sort and drops the
+    result's last EOL (72-80, 110-114, 214-224).
+  - Keys compare as Windows `LCMapStringEx` sort keys for `LOCALE_NAME_USER_DEFAULT` with
+    ignore-case and digits-as-numbers on (31-37, 200-205; defaults `SortLocale.h:34-37`), in a
+    stable sort both ways (210-212). Tessera's counterpart is macOS's
+    `CFStringCompareWithOptionsAndLocale` with `kCFCompareLocalized`, `kCFCompareCaseInsensitive`
+    and `kCFCompareNumerically` under `CFLocaleCopyCurrent()`, the user's current locale
+    (`commands/edit.rs`, `locale_order`). Windows' word sort (no `SORT_STRINGSORT`) passes over
+    hyphens and apostrophes and CF does not, so keys compare first without them and whole on a
+    tie: `co-op` sorts beside `coop`, after `coo`. The two tables can still disagree on other
+    symbols and on ties Windows breaks; unverified until a Windows fixture exists.
+  - Afterwards a selection covers the sorted lines in its direction, and a caret follows its line
+    at the same offset (250-260, 304-316). Deviation: a block's selections stay where the edit
+    leaves them, as for the other sorts; Notepad++ restores the rectangle with its virtual space,
+    which Zed does not have. Fixtures in `LOCALE_CASES` (test `locale_sorts_follow_sortlocale_cpp`).
+- Without columns Notepad++'s `std::sort` may reorder equal keys; Tessera always sorts stably,
+  one of the orders `std::sort` may give.
+- `IntegerSorter`'s comparison is not a total order (a lone `-` reads by what follows it, and
+  non-numbers subtract code units, `Sorters.h:161-327`). Notepad++'s `std::sort` on it is
+  undefined behavior (C++ [alg.sorting]/3 asks for a strict weak ordering), so the order of keys
+  that compare inconsistently is implementation-defined: Tessera's is its own stable merge sort,
+  which never panics where Rust's `sort_by` may (test `numeric_sorts_never_panic_on_any_lines`,
+  2400 seeded cases through the integer and decimal kinds). Consistent keys sort as before.
+- Tests: `integer_sort_matches`, `decimal_sorts`, `lexicographic_length_and_reverse`,
+  `locale_sort`, `locale_sorts_follow_sortlocale_cpp`.
+
+## Column Editor numbers (EDIT-COLNUM-1, M5)
+
+Edit › Column Editor › Number to Insert (`ScintillaComponent/columnEditor.cpp:269-400`,
+`ScintillaEditView::columnReplace`, `ScintillaEditView.cpp:3985-4075`); pure half in
+`crates/npp_core/src/column_editor.rs`.
+
+- Fields parse as `std::stoi` in the chosen base with the whole field consumed; empty is 0, and a
+  failure (or a typed `-1`, the failure sentinel) flashes the field red (`columnEditor.cpp:750-791`).
+- Each value is written `repeat` times before the increase is added; a repeat of 0 counts as 1
+  (`columnEditor.cpp:295-298`). Values widen to `size_t`, so negative fields wrap.
+- Every number is as wide as the wider of the first and last value (`getNbDigits`,
+  `ScintillaEditView.cpp:331-342`, 4035-4037); leading zeros or spaces pad on the left, and "none"
+  pads with spaces on the right (`variedFormatNumber2String`, `ScintillaEditView.h:92-191`). Hex
+  is lowercase or uppercase; octal and binary have no prefix.
+- Tests: `column_number_sequences`, `column_fields_parse_as_stoi`.
+
+## Column Editor (EDIT-COLED-1, M5)
+
+Edit › Column Editor... (`IDM_EDIT_COLUMNMODE`, `NppCommands.cpp:1934-1939`) opens the "Column /
+Multi-Selection Editor" dialog (`ScintillaComponent/columnEditor.rc`, `columnEditor.cpp:198-400`),
+Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/commands/column.rs`.
+
+- Text to Insert, or Number to Insert with Initial number, Increase by, Repeat, Format (Dec, Hex
+  with a-f or A-F, Oct, Bin) and Leading (None, Zeros, Spaces). The fields start as
+  `ColumnEditorParam`'s defaults (`Parameters.h:1203-1215`).
+- A number field that does not parse keeps the dialog open with Notepad++'s balloon text
+  (`Entered string "9":` and the base's digits, `sendValidationErrorMessage`,
+  `columnEditor.cpp:793-821`) shown under the fields, and nothing is written (276-299).
+- With several selections, each one in position order gets the next text and then covers it
+  (`columnEditor.cpp:217-224`, 311-322; `columnReplace`, `ScintillaEditView.cpp:3920-4075`). Zed
+  has no virtual space, so Notepad++'s virtual-space padding does not arise.
+- With one selection, only its caret counts: every line from the caret's to the document's last
+  (an empty last line included) gets its text at the caret's column, a shorter line padded with
+  spaces to it first (229-261, 335-399). Columns count tabs to the next tab stop and any other
+  character as one (`Document::GetColumn` and `FindColumn`, `scintilla/src/Document.cxx:1831-1906`;
+  `column_of`, `find_column`, `caret_insertions`).
+- The edit goes through the registry's `apply_view_edits` as one undoable step, and every break
+  keeps its own ending (`Applied::of_edits`), as Notepad++'s `SCI_BEGINUNDOACTION` group does.
+- Deviation: the fields are not kept between openings or in `config.xml` (Notepad++ keeps them,
+  `Parameters.cpp` `ColumnEditor` node), until the settings door exists.
+- Tests: `columns_count_as_scintilla`, `caret_mode_inserts_down_to_the_last_line`,
+  `inserts_and_messages_follow_the_dialog`, `applied_moves_exceptions_past_insertions`,
+  `numbers_go_down_from_the_caret_as_one_undo`, `text_replaces_every_selection`,
+  `a_bad_field_keeps_the_dialog_open`.
+
 ## Implementation decisions (M2)
 
 ADR 0015 records these with their rejected alternatives.

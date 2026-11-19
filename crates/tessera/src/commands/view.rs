@@ -1,17 +1,885 @@
 //! Tessera's handlers for the View menu commands no Zed action performs
 //! (docs/specs/command-wave/map.md, SMALL rows). Each cites its `NppCommands.cpp` line at v8.9.9.
 
-use gpui::{Context, Window};
-use workspace::Workspace;
+use std::ops::Range;
+
+use editor::display_map::Crease;
+use editor::{Editor, FoldPlaceholder, MultiBufferOffset, ToPoint as _};
+use std::collections::{HashMap, HashSet};
+
+use gpui::{App, BorrowAppContext as _, Context, Global, Window, WindowId};
+use language::Point;
+use language::language_settings::AllLanguageSettings;
+use settings::{Settings as _, SettingsStore, ShowWhitespaceSetting};
+use workspace::{Pane, StatusBarSettings, TabBarSettings, ToggleZoom, Workspace};
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[];
-
+pub(crate) const COMMANDS: &[&str] = &[
+    "IDM_VIEW_ALWAYSONTOP",
+    "IDM_VIEW_POSTIT",
+    "IDM_VIEW_DISTRACTIONFREE",
+    "IDM_VIEW_IN_FIREFOX",
+    "IDM_VIEW_IN_CHROME",
+    "IDM_VIEW_IN_EDGE",
+    "IDM_VIEW_FULLSCREENTOGGLE",
+    "IDM_VIEW_TAB_SPACE",
+    "IDM_VIEW_SUMMARY",
+    "IDM_VIEW_GOTO_START",
+    "IDM_VIEW_GOTO_END",
+    "IDM_VIEW_UNFOLD_1",
+    "IDM_VIEW_UNFOLD_2",
+    "IDM_VIEW_UNFOLD_3",
+    "IDM_VIEW_UNFOLD_4",
+    "IDM_VIEW_UNFOLD_5",
+    "IDM_VIEW_UNFOLD_6",
+    "IDM_VIEW_UNFOLD_7",
+    "IDM_VIEW_UNFOLD_8",
+];
+/// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
     name: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
+) -> super::Done {
+    if name == "IDM_VIEW_SUMMARY" {
+        return summary(workspace, window, cx);
+    }
+    perform(name, workspace, window, cx);
+    super::done()
+}
+
+/// View › Summary... (`NppCommands.cpp:2831-2906`, VIEW-SUM-1): an alert titled "Summary" with the
+/// active document's counts; done when it is answered.
+fn summary(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return super::done();
+    };
+    let Some(text) = summary_text(&editor, super::edit::commafy, cx) else {
+        return super::done();
+    };
+    let answer = window.prompt(gpui::PromptLevel::Info, "Summary", Some(&text), &["OK"], cx);
+    cx.spawn(async move |_, _| {
+        answer.await.ok();
+        Ok(())
+    })
+}
+
+/// The Summary's text for `editor`'s document, counted over the bytes Scintilla would hold: each
+/// break as it really ends, from M1's registry, in the document's Unicode mode
+/// (`npp_core::summary`). The path and times come from the file on disk, only when there is one.
+fn summary_text(
+    editor: &gpui::Entity<Editor>,
+    commafy: impl Fn(usize) -> String,
+    cx: &mut App,
+) -> Option<String> {
+    let (selections, buffer) = editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton()?;
+        let snapshot = editor.display_snapshot(cx);
+        let mut selections = editor.selections.all::<MultiBufferOffset>(&snapshot);
+        // Scintilla's order: creation order, the main (newest) one last (Selection.cxx:490).
+        selections.sort_by_key(|selection| selection.id);
+        let selections: Vec<_> = selections
+            .iter()
+            .map(|selection| (selection.start.0, selection.end.0))
+            .collect();
+        Some((selections, buffer))
+    })?;
+    let (mode, eol, view, to_view) = super::document_view(&buffer, cx);
+    let selections: Vec<_> = selections
+        .into_iter()
+        .map(|(start, end)| (to_view(start), to_view(end)))
+        .collect();
+    let counts = npp_core::summary::counts(&view, mode, eol, &selections);
+    let path = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx));
+    let on_disk = path.and_then(|path| {
+        let metadata = std::fs::metadata(&path).ok()?;
+        let time = |time: std::io::Result<std::time::SystemTime>| {
+            time.map(super::edit::file_time).unwrap_or_default()
+        };
+        Some((
+            path.to_string_lossy().into_owned(),
+            time(metadata.created()),
+            time(metadata.modified()),
+        ))
+    });
+    let file = on_disk
+        .as_ref()
+        .map(|(path, created, modified)| (path.as_str(), created.as_str(), modified.as_str()));
+    Some(npp_core::summary::text(file, &counts, commafy))
+}
+
+fn perform(
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
 ) {
-    let _ = (name, workspace, window, cx);
+    match name {
+        "IDM_VIEW_ALWAYSONTOP" => toggle_always_on_top(window, cx),
+        // NppCommands.cpp:2484-2489: not while Distraction Free is on.
+        "IDM_VIEW_POSTIT" => {
+            if !distraction_free(window, cx) {
+                toggle_post_it(workspace, window, cx)
+            }
+        }
+        "IDM_VIEW_DISTRACTIONFREE" => toggle_distraction_free(workspace, window, cx),
+        "IDM_VIEW_IN_FIREFOX" | "IDM_VIEW_IN_CHROME" | "IDM_VIEW_IN_EDGE" => {
+            super::run::view_in_browser(name, workspace, window, cx, &super::run::System)
+        }
+        // NppCommands.cpp:2477-2482: Notepad++'s borderless maximised window; on macOS the
+        // window's own full screen space. Not while Distraction Free is on.
+        "IDM_VIEW_FULLSCREENTOGGLE" => {
+            if !distraction_free(window, cx) {
+                window.toggle_fullscreen()
+            }
+        }
+        "IDM_VIEW_TAB_SPACE" => {
+            show_space_and_tab(!space_and_tab_shown(cx), cx);
+            crate::menus::refresh(cx);
+        }
+        "IDM_VIEW_GOTO_START" => move_active_tab(false, workspace, window, cx),
+        "IDM_VIEW_GOTO_END" => move_active_tab(true, workspace, window, cx),
+        _ => {
+            if let Some(level) = name
+                .strip_prefix("IDM_VIEW_UNFOLD_")
+                .and_then(|level| level.parse().ok())
+                && let Some(editor) = workspace.active_item_as::<Editor>(cx)
+            {
+                editor.update(cx, |editor, cx| unfold_level(level, editor, window, cx));
+            }
+        }
+    }
+}
+
+/// Whether View › Show Symbol › Show Space and Tab is on.
+pub(super) fn space_and_tab_shown(cx: &App) -> bool {
+    AllLanguageSettings::get_global(cx)
+        .defaults
+        .show_whitespaces
+        == ShowWhitespaceSetting::All
+}
+
+/// NppCommands.cpp:2568: shows spaces and tabs in every view, or stops showing them. Zed's
+/// `show_whitespaces` is set in the user layer, which Tessera does not read from a file, so the
+/// choice lasts the session (M7 persists it in `config.xml`). Off hides whitespace entirely, as
+/// `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
+pub(super) fn show_space_and_tab(shown: bool, cx: &mut App) {
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        let mut user = store.raw_user_settings().cloned().unwrap_or_default();
+        user.content.project.all_languages.defaults.show_whitespaces = Some(if shown {
+            ShowWhitespaceSetting::All
+        } else {
+            ShowWhitespaceSetting::None
+        });
+        match serde_json::to_string(&user) {
+            Ok(json) => {
+                if let Some(error) = store.set_user_settings(&json, cx).parse_error() {
+                    log::error!("Show Space and Tab: {error}");
+                }
+            }
+            Err(error) => log::error!("Show Space and Tab: {error}"),
+        }
+    });
+}
+
+/// NppCommands.cpp:3535, 3539 (`TabBarPlus::tabToStart`/`tabToEnd`, TabBar.cpp:486): the active
+/// tab moves to the start or end of its group; a pinned tab never passes an unpinned one
+/// (`exchangeTabItemData` refuses, TabBar.cpp:1892). It stays active.
+fn move_active_tab(
+    to_end: bool,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let pane = workspace.active_pane().clone();
+    let (item, index) = {
+        let pane = pane.read(cx);
+        let Some(item) = pane.active_item() else {
+            return;
+        };
+        let pinned = pane.pinned_count();
+        let index = match (pane.active_item_index() < pinned, to_end) {
+            (true, false) => 0,
+            (true, true) => pinned - 1,
+            (false, false) => pinned,
+            (false, true) => pane.items_len() - 1,
+        };
+        (item.item_id(), index)
+    };
+    workspace::move_item(&pane, &pane, item, index, true, window, cx);
+}
+
+/// NppCommands.cpp:2464 (`ScintillaEditView::foldLevel`, ScintillaEditView.cpp:2583): every
+/// folded header at `level` (1 is the outermost) is expanded; deeper and outer folds stay as
+/// they are. The headers are Zed's creases, walked as its `fold_at_level` walks them
+/// (editor/src/fold.rs:746). Zed reports no indentation crease for a folded row, so the walk runs
+/// with every fold opened, and every fold but the expanded ones is then put back.
+fn unfold_level(level: u32, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let display = editor.display_snapshot(cx);
+    let buffer = display.buffer_snapshot();
+    let folds: Vec<(Range<Point>, FoldPlaceholder)> = display
+        .folds_in_range(MultiBufferOffset(0)..buffer.len())
+        .map(|fold| {
+            let range = fold.range.start.to_point(buffer)..fold.range.end.to_point(buffer);
+            (range, fold.placeholder.clone())
+        })
+        .collect();
+    if folds.is_empty() {
+        return;
+    }
+    let ranges: Vec<Range<Point>> = folds.iter().map(|(range, _)| range.clone()).collect();
+    editor.unfold_ranges(&ranges, true, false, cx);
+
+    let display = editor.display_snapshot(cx);
+    let max = display.buffer_snapshot().max_row();
+    // `MultiBufferRow` is not re-exported by `editor`; its field is public.
+    let row = |number: u32| {
+        let mut row = max;
+        row.0 = number;
+        row
+    };
+    let mut headers = Vec::new();
+    let mut stack = vec![(0, max.0, 1)];
+    while let Some((mut start, end, depth)) = stack.pop() {
+        while start < end {
+            let Some(crease) = display.crease_for_buffer_row(row(start)) else {
+                start += 1;
+                continue;
+            };
+            let range = crease.range().clone();
+            if depth < level {
+                stack.push((range.start.row + 1, range.end.row, depth + 1));
+            } else if depth == level {
+                headers.push(range.clone());
+            }
+            start = (start + 1).max(range.end.row);
+        }
+    }
+    let kept = folds
+        .into_iter()
+        .filter(|(range, _)| !headers.contains(range))
+        .map(|(range, placeholder)| Crease::simple(range, placeholder))
+        .collect();
+    editor.fold_creases(kept, false, window, cx);
+}
+
+/// A window's Post-It state (`_beforeSpecialView`, Notepad_plus.h), kept per window.
+#[derive(Default, Clone, Copy)]
+struct Special {
+    post_it: bool,
+    /// Always on Top was on when Post-It began (Notepad_plus.cpp:6308).
+    was_on_top: bool,
+    distraction_free: Option<BeforeDistractionFree>,
+}
+
+/// What Distraction Free changes besides full screen and Post-It (Notepad_plus.cpp:6447-6478).
+#[derive(Clone, Copy)]
+struct BeforeDistractionFree {
+    zoomed: bool,
+    centered: bool,
+}
+
+fn distraction_free(window: &Window, cx: &App) -> bool {
+    special(window.window_handle().window_id(), cx)
+        .distraction_free
+        .is_some()
+}
+
+/// NppCommands.cpp:2491-2496 and `distractionFreeToggle` (Notepad_plus.cpp:6412-6484): full
+/// screen, Post-It, the active view alone (Notepad++ hides the other view and the docked panels;
+/// Zed's zoom of the active pane does both) and padding on both sides (Zed's centered layout).
+/// It starts only when neither full screen nor Post-It is on. Notepad++ leaves only when all
+/// three are still on; a macOS window can leave full screen by its own button, so Tessera leaves
+/// Distraction Free whenever it is on, and leaves full screen only if the window is still in it.
+fn toggle_distraction_free(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let id = window.window_handle().window_id();
+    let state = special(id, cx);
+    let pane = workspace.active_pane().clone();
+    match state.distraction_free {
+        Some(before) => {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            set_distraction_free(id, None, cx);
+            toggle_post_it(workspace, window, cx);
+            if !before.zoomed && pane.read(cx).is_zoomed() {
+                pane.update(cx, |pane, cx| pane.toggle_zoom(&ToggleZoom, window, cx));
+            }
+            workspace.centered_layout = before.centered;
+        }
+        None if !state.post_it && !window.is_fullscreen() => {
+            let before = BeforeDistractionFree {
+                zoomed: pane.read(cx).is_zoomed(),
+                centered: workspace.centered_layout,
+            };
+            window.toggle_fullscreen();
+            toggle_post_it(workspace, window, cx);
+            set_distraction_free(id, Some(before), cx);
+            if !before.zoomed {
+                pane.update(cx, |pane, cx| pane.toggle_zoom(&ToggleZoom, window, cx));
+            }
+            workspace.centered_layout = true;
+        }
+        None => return,
+    }
+    cx.notify();
+}
+
+fn set_distraction_free(window: WindowId, before: Option<BeforeDistractionFree>, cx: &mut App) {
+    cx.update_default_global(|views: &mut SpecialViews, _| {
+        views.0.entry(window).or_default().distraction_free = before;
+    });
+}
+
+#[derive(Default)]
+struct SpecialViews(HashMap<WindowId, Special>);
+
+impl Global for SpecialViews {}
+
+fn special(window: WindowId, cx: &App) -> Special {
+    cx.try_global::<SpecialViews>()
+        .and_then(|views| views.0.get(&window).copied())
+        .unwrap_or_default()
+}
+
+pub(crate) fn post_it(window: WindowId, cx: &App) -> bool {
+    special(window, cx).post_it
+}
+
+/// Each pane's tab bar: hidden in a Post-It window, else as Zed's setting says. Installed on
+/// every pane by [`init`].
+pub(crate) fn shows_tab_bar(window: &Window, cx: &App) -> bool {
+    !post_it(window.window_handle().window_id(), cx) && TabBarSettings::get_global(cx).show
+}
+
+/// Gives every pane Post-It's tab bar rule, and forgets a window's view state when it closes.
+pub(crate) fn init(cx: &mut App) {
+    cx.observe_new(|pane: &mut Pane, _, _| {
+        pane.set_should_display_tab_bar(|window, cx| shows_tab_bar(window, cx));
+    })
+    .detach();
+    cx.on_window_closed(forget_window).detach();
+}
+
+/// A closed window drops its Post-It, Distraction Free and Always on Top state. If it was in
+/// Post-It, the status bar comes back unless another window is still in it.
+fn forget_window(cx: &mut App, window: WindowId) {
+    if let Some(on_top) = cx.try_global::<AlwaysOnTop>()
+        && on_top.0.contains(&window)
+    {
+        cx.update_global(|on_top: &mut AlwaysOnTop, _| on_top.0.remove(&window));
+    }
+    let Some(views) = cx.try_global::<SpecialViews>() else {
+        return;
+    };
+    if !views.0.contains_key(&window) {
+        return;
+    }
+    let was_post_it = cx.update_global(|views: &mut SpecialViews, _| {
+        views
+            .0
+            .remove(&window)
+            .is_some_and(|special| special.post_it)
+    });
+    if was_post_it {
+        let any_post_it = cx.global::<SpecialViews>().0.values().any(|s| s.post_it);
+        set_status_bar(!any_post_it, cx);
+    }
+}
+
+/// NppCommands.cpp:2484-2489 and `postItToggle` (Notepad_plus.cpp:6298-6409): the status bar and
+/// tab bar hide and the window goes on top; leaving gives them back, and turns Always on Top off
+/// only when it was off before. Notepad++ also hides its menu and caption (`WS_POPUP`) and shows
+/// a restore button; Tessera keeps the title bar, and the macOS menu bar stays, since AppKit hides
+/// it outside full screen only together with the Dock (Kiosk Mode tech note), so no restore
+/// button is needed. Zed's status bar is one setting for the app: it is hidden while any window
+/// is in Post-It.
+fn toggle_post_it(workspace: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let id = window.window_handle().window_id();
+    let mut state = special(id, cx);
+    if !state.post_it {
+        state.was_on_top = always_on_top(id, cx);
+    }
+    state.post_it = !state.post_it;
+    cx.update_default_global(|views: &mut SpecialViews, _| views.0.insert(id, state));
+    if !state.was_on_top {
+        toggle_always_on_top(window, cx);
+    }
+    let any_post_it = cx
+        .global::<SpecialViews>()
+        .0
+        .values()
+        .any(|special| special.post_it);
+    set_status_bar(!any_post_it, cx);
+    for pane in workspace.panes() {
+        pane.update(cx, |_, cx| cx.notify());
+    }
+}
+
+/// Zed's `status_bar.show`, in the user layer as `toggle_space_and_tab` writes it.
+fn set_status_bar(show: bool, cx: &mut App) {
+    if StatusBarSettings::get_global(cx).show == show {
+        return;
+    }
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        let mut user = store.raw_user_settings().cloned().unwrap_or_default();
+        user.content.status_bar.get_or_insert_default().show = Some(show);
+        match serde_json::to_string(&user) {
+            Ok(json) => {
+                if let Some(error) = store.set_user_settings(&json, cx).parse_error() {
+                    log::error!("Post-It: {error}");
+                }
+            }
+            Err(error) => log::error!("Post-It: {error}"),
+        }
+    });
+}
+
+/// The windows Always on Top is set for.
+#[derive(Default)]
+struct AlwaysOnTop(HashSet<WindowId>);
+
+impl Global for AlwaysOnTop {}
+
+pub(crate) fn always_on_top(window: WindowId, cx: &App) -> bool {
+    cx.try_global::<AlwaysOnTop>()
+        .is_some_and(|on_top| on_top.0.contains(&window))
+}
+
+/// NppCommands.cpp:2412-2418: the item's check flips, and the window becomes `HWND_TOPMOST` or
+/// stops being it; here `NSFloatingWindowLevel` (3) or `NSNormalWindowLevel` (0), the levels
+/// GPUI's own floating windows use (`Z/gpui_macos/src/window.rs:87-93`).
+fn toggle_always_on_top(window: &mut Window, cx: &mut Context<Workspace>) {
+    let id = window.window_handle().window_id();
+    let on = cx.update_default_global(|on_top: &mut AlwaysOnTop, _| {
+        let on = !on_top.0.remove(&id);
+        if on {
+            on_top.0.insert(id);
+        }
+        on
+    });
+    set_window_level(window, if on { 3 } else { 0 });
+    crate::menus::refresh(cx);
+}
+
+/// `-[NSWindow setLevel:]` on the window behind GPUI's AppKit view; nothing on a platform
+/// without one, such as GPUI's test platform.
+fn set_window_level(window: &Window, level: isize) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the view is GPUI's live NSView for `window`, on the main thread.
+    unsafe {
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if let Some(ns_window) = ns_window.as_ref() {
+            let _: () = msg_send![ns_window, setLevel: level];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::Editor;
+    use gpui::TestAppContext;
+    use language::language_settings::AllLanguageSettings;
+    use settings::{Settings as _, ShowWhitespaceSetting};
+
+    use super::super::file::tests::{active_editor, run, tabs, window_with_files};
+    use language::Point;
+
+    /// Summary counts the bytes Scintilla would hold: "héllo world\r\nfoo-bar\rbaz" read through
+    /// M1 is 25 bytes in 3 lines, 21 characters without line endings and 5 words, with the file's
+    /// path and times first (`NppCommands.cpp:2831-2906`). The command shows it in an alert.
+    #[gpui::test]
+    async fn summary_counts_the_documents_real_bytes(cx: &mut TestAppContext) {
+        let (_folder, path, window, _) =
+            crate::tests::one_document("s.txt", "héllo world\r\nfoo-bar\rbaz".as_bytes(), cx).await;
+        let editor = window
+            .read_with(cx, |multi, cx| {
+                multi.workspace().read(cx).active_item_as::<Editor>(cx)
+            })
+            .expect("window")
+            .expect("an editor");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.select_all(&editor::actions::SelectAll, window, cx)
+        });
+        let text = cx
+            .update(|_, cx| super::summary_text(&editor, |n| n.to_string(), cx))
+            .expect("a summary");
+        let head = format!("Full file path: {}\nCreated: ", path.display());
+        assert!(text.starts_with(&head), "{text}");
+        assert!(
+            text.ends_with(
+                "Characters (without line endings): 21\nWords: 5\nLines: 3\n\
+                 Document length: 25\n21 selected characters (25 bytes) in 1 ranges"
+            ),
+            "{text}"
+        );
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        workspace.update_in(cx, |workspace, window, cx| {
+            crate::commands::run("IDM_VIEW_SUMMARY", workspace, window, cx)
+                .expect("performed")
+                .detach()
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the Summary alert is shown");
+    }
+
+    /// Always on Top toggles its check mark and the window's level, per window
+    /// (NppCommands.cpp:2412-2418). The test platform has no NSWindow, so the level itself is not
+    /// observed here.
+    #[gpui::test]
+    async fn always_on_top_toggles_its_check_mark(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        let shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.read(|cx| crate::menus::shown(cx).map(|state| state.always_on_top))
+        };
+        run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
+        assert_eq!(shown(cx), Some(true));
+        run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
+        assert_eq!(shown(cx), Some(false));
+    }
+
+    /// What Post-It changes in a window: (Post-It, status bar shown, tab bar shown, on top).
+    fn chrome(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+    ) -> (bool, bool, bool, bool) {
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let id = window.window_handle().window_id();
+                (
+                    super::post_it(id, cx),
+                    workspace.read(cx).status_bar_visible(cx),
+                    super::shows_tab_bar(window, cx),
+                    super::always_on_top(id, cx),
+                )
+            })
+            .expect("window")
+    }
+
+    /// Post-It (Notepad_plus.cpp:6298-6409) hides the status bar and tab bar and keeps the window
+    /// on top, then gives back what was there; Always on Top stays on when it was on before.
+    #[gpui::test]
+    async fn post_it_hides_the_chrome_and_gives_it_back(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        assert_eq!(chrome(cx, window, &workspace), (false, true, true, false));
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(chrome(cx, window, &workspace), (true, false, false, true));
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(chrome(cx, window, &workspace), (false, true, true, false));
+
+        run(cx, window, &workspace, "IDM_VIEW_ALWAYSONTOP");
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(chrome(cx, window, &workspace), (false, true, true, true));
+    }
+
+    /// Zed's status bar is one setting for the app, hidden while any window is in Post-It; a
+    /// Post-It window that closes no longer counts, so the other windows get it back.
+    #[gpui::test]
+    async fn closing_a_post_it_window_gives_the_others_their_status_bar(cx: &mut TestAppContext) {
+        let (first, first_workspace) = window_with_files(cx, &[]).await;
+        let (second, second_workspace) = window_with_files(cx, &[]).await;
+        run(cx, first, &first_workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(
+            chrome(cx, second, &second_workspace),
+            (false, false, true, false)
+        );
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(
+            chrome(cx, second, &second_workspace),
+            (false, true, true, false)
+        );
+        let forgotten = cx.read(|cx| {
+            cx.try_global::<super::SpecialViews>()
+                .is_none_or(|views| views.0.is_empty())
+                && !cx
+                    .try_global::<super::AlwaysOnTop>()
+                    .is_some_and(|on_top| !on_top.0.is_empty())
+        });
+        assert!(forgotten);
+    }
+
+    /// Distraction Free's view of a window: (full screen, Post-It, active pane zoomed, centered).
+    fn distraction(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+    ) -> (bool, bool, bool, bool) {
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let workspace = workspace.read(cx);
+                (
+                    window.is_fullscreen(),
+                    super::post_it(window.window_handle().window_id(), cx),
+                    workspace.active_pane().read(cx).is_zoomed(),
+                    workspace.centered_layout,
+                )
+            })
+            .expect("window")
+    }
+
+    /// Distraction Free (`distractionFreeToggle`, Notepad_plus.cpp:6412-6484) is full screen plus
+    /// Post-It plus the active view alone with padding; while it is on, Full Screen and Post-It do
+    /// nothing (NppCommands.cpp:2477-2489), and it starts only from neither (2491-2496).
+    #[gpui::test]
+    async fn distraction_free_combines_full_screen_and_post_it(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (true, true, true, true)
+        );
+        run(cx, window, &workspace, "IDM_VIEW_FULLSCREENTOGGLE");
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (true, true, true, true)
+        );
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (false, false, false, false)
+        );
+
+        // Not from Post-It alone.
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (false, true, false, false)
+        );
+        run(cx, window, &workspace, "IDM_VIEW_POSTIT");
+
+        // Left full screen by the window's green button: the command still leaves the rest.
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .expect("window");
+        run(cx, window, &workspace, "IDM_VIEW_DISTRACTIONFREE");
+        assert_eq!(
+            distraction(cx, window, &workspace),
+            (false, false, false, false)
+        );
+    }
+
+    #[gpui::test]
+    async fn full_screen_toggles_the_window(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        let full = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .expect("window")
+        };
+        assert!(!full(cx));
+        run(cx, window, &workspace, "IDM_VIEW_FULLSCREENTOGGLE");
+        assert!(full(cx));
+        run(cx, window, &workspace, "IDM_VIEW_FULLSCREENTOGGLE");
+        assert!(!full(cx));
+    }
+
+    #[gpui::test]
+    async fn show_space_and_tab_toggles_whitespace(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                AllLanguageSettings::get_global(cx)
+                    .defaults
+                    .show_whitespaces
+            })
+        };
+        assert_eq!(shown(cx), ShowWhitespaceSetting::None);
+        run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
+        assert_eq!(shown(cx), ShowWhitespaceSetting::All);
+        // Off is SCWS_INVISIBLE (ScintillaEditView.h:420): no whitespace shown, even selected.
+        run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
+        assert_eq!(shown(cx), ShowWhitespaceSetting::None);
+        run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
+        assert_eq!(shown(cx), ShowWhitespaceSetting::All);
+    }
+
+    /// TabBar.cpp:486: the active tab moves to its group's edge and stays active; a pinned tab
+    /// stays among the pinned ones.
+    #[gpui::test]
+    async fn move_to_start_and_end_keep_pinned_tabs_first(cx: &mut TestAppContext) {
+        let files = [
+            ("a.txt", "a"),
+            ("b.txt", "b"),
+            ("c.txt", "c"),
+            ("d.txt", "d"),
+        ];
+        let (window, workspace) = window_with_files(cx, &files).await;
+        let activate = |cx: &mut TestAppContext, index: usize| {
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.active_pane().update(cx, |pane, cx| {
+                            pane.activate_item(index, true, true, window, cx)
+                        })
+                    })
+                })
+                .expect("window");
+        };
+        let active = |cx: &mut TestAppContext| {
+            active_editor(cx, &workspace).read_with(cx, |editor: &Editor, cx| editor.text(cx))
+        };
+        activate(cx, 2);
+        run(cx, window, &workspace, "IDM_VIEW_GOTO_START");
+        assert_eq!(tabs(cx, &workspace), ["c.txt", "a.txt", "b.txt", "d.txt"]);
+        assert_eq!(active(cx), "c");
+        run(cx, window, &workspace, "IDM_VIEW_GOTO_END");
+        assert_eq!(tabs(cx, &workspace), ["a.txt", "b.txt", "d.txt", "c.txt"]);
+        assert_eq!(active(cx), "c");
+
+        // Pin a.txt and b.txt; d.txt cannot go before them, b.txt cannot go after them.
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.active_pane().update(cx, |pane, cx| {
+                        pane.activate_item(0, true, true, window, cx);
+                        pane.set_pinned_count(2);
+                    })
+                })
+            })
+            .expect("window");
+        activate(cx, 2);
+        run(cx, window, &workspace, "IDM_VIEW_GOTO_START");
+        assert_eq!(tabs(cx, &workspace), ["a.txt", "b.txt", "d.txt", "c.txt"]);
+        activate(cx, 1);
+        run(cx, window, &workspace, "IDM_VIEW_GOTO_END");
+        assert_eq!(tabs(cx, &workspace), ["a.txt", "b.txt", "d.txt", "c.txt"]);
+        activate(cx, 1);
+        run(cx, window, &workspace, "IDM_VIEW_GOTO_START");
+        assert_eq!(tabs(cx, &workspace), ["b.txt", "a.txt", "d.txt", "c.txt"]);
+        assert_eq!(active(cx), "b");
+    }
+
+    /// Guard for Hide Lines: next to hidden lines, Delete and Backspace remove one character, as
+    /// Scintilla does (Editor.cxx:2418). Zed's folds and replace blocks both delete the hidden
+    /// range as a unit (`Z/editor/src/editor.rs:5325`), which is why Tessera does not perform Hide
+    /// Lines; this fails for an implementation built on them.
+    #[gpui::test]
+    async fn an_edit_beside_hidden_lines_removes_one_character(cx: &mut TestAppContext) {
+        for (at, backspace, expected) in [
+            (Point::new(0, 1), false, "asecret\nz"),
+            (Point::new(2, 0), true, "a\nsecretz"),
+        ] {
+            let (window, workspace) = window_with_files(cx, &[("h.txt", "a\nsecret\nz")]).await;
+            let editor = active_editor(cx, &workspace);
+            let select = |range: std::ops::Range<Point>, cx: &mut TestAppContext| {
+                window
+                    .update(cx, |_, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.change_selections(Default::default(), window, cx, |s| {
+                                s.select_ranges([range])
+                            })
+                        })
+                    })
+                    .expect("window");
+            };
+            select(Point::new(1, 0)..Point::new(1, 6), cx);
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        crate::commands::run("IDM_VIEW_HIDELINES", workspace, window, cx)
+                    })
+                })
+                .expect("window");
+            select(at..at, cx);
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        if backspace {
+                            editor.backspace(&Default::default(), window, cx);
+                        } else {
+                            editor.delete(&Default::default(), window, cx);
+                        }
+                    })
+                })
+                .expect("window");
+            let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+            assert_eq!(text, expected, "backspace: {backspace}");
+        }
+    }
+
+    const NESTED: &str = "a\n    b\n        c\n    d\n        e\nf";
+
+    /// ScintillaEditView.cpp:2583: Unfold Level N expands the folded headers at level N only.
+    #[gpui::test]
+    async fn unfold_level_opens_one_level_and_keeps_the_others(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("n.txt", NESTED)]).await;
+        let editor = active_editor(cx, &workspace);
+        let shown = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, _, cx| {
+                    editor.update(cx, |editor, cx| editor.display_text(cx))
+                })
+                .expect("window")
+        };
+        let fold_all = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    // Every header contracted, as Notepad++'s Fold All leaves them.
+                    editor.update(cx, |editor, cx| {
+                        editor.fold_at_level_2(&editor::actions::FoldAtLevel2, window, cx);
+                        editor.fold_at_level_1(&editor::actions::FoldAtLevel1, window, cx);
+                    })
+                })
+                .expect("window");
+        };
+        fold_all(cx);
+        let folded = shown(cx);
+        assert!(!folded.contains('b'), "{folded:?}");
+
+        // Level 1 opens `a`; `b` and `d` stay folded.
+        run(cx, window, &workspace, "IDM_VIEW_UNFOLD_1");
+        let text = shown(cx);
+        assert!(text.contains('b') && text.contains('d'), "{text:?}");
+        assert!(!text.contains('c') && !text.contains('e'), "{text:?}");
+        run(cx, window, &workspace, "IDM_VIEW_UNFOLD_2");
+        assert_eq!(shown(cx), NESTED);
+
+        // Level 2 under a folded level 1: nothing shows until level 1 opens, then all of it.
+        fold_all(cx);
+        run(cx, window, &workspace, "IDM_VIEW_UNFOLD_2");
+        assert_eq!(shown(cx), folded);
+        run(cx, window, &workspace, "IDM_VIEW_UNFOLD_1");
+        assert_eq!(shown(cx), NESTED);
+
+        // A level with no folded header changes nothing.
+        fold_all(cx);
+        run(cx, window, &workspace, "IDM_VIEW_UNFOLD_8");
+        assert_eq!(shown(cx), folded);
+    }
 }

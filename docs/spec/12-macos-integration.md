@@ -214,6 +214,41 @@ exact metrics are in [archive/swift/docs/specs/ui-chrome/spec.md](../../archive/
   Notepad++'s defaults (`Parameters.cpp:115–122`) through the Ctrl→⌘ rule of
   [windows-mapping.md](windows-mapping.md); Save As keeps ⇧⌘S, which macOS reserves for it, so
   Save All takes ⌥⌘S.
+- View › Always on Top (`NppCommands.cpp:2412-2418`) flips its check mark and keeps that window
+  above the others: `NSFloatingWindowLevel`, or `NSNormalWindowLevel` when turned off, set on the
+  NSWindow behind GPUI's view. The check follows the active window. Test
+  `always_on_top_toggles_its_check_mark` (the check; GPUI's test platform has no NSWindow, so the
+  level is not observed by a test).
+- View › Post-It (`NppCommands.cpp:2484-2489`, `postItToggle`, `Notepad_plus.cpp:6298-6409`)
+  hides the status bar and the window's tab bars and keeps the window on top; leaving it gives
+  them back and turns Always on Top off only if it was off before (6308). Departures: the title
+  bar stays (Notepad++ sets `WS_POPUP`); the menu bar stays, because AppKit hides it outside full
+  screen only with the Dock too (`NSApplicationPresentationAutoHideMenuBar` needs
+  `AutoHideDock` or `HideDock`, Apple's Kiosk Mode tech note, "Valid Combinations of
+  Settings"), so Notepad++'s restore button is not needed: the menu item or F12 leaves. Zed's
+  status bar is one setting for the app, so it stays hidden while any window is in Post-It. Test
+  `post_it_hides_the_chrome_and_gives_it_back` (the tab bar through the rule every pane gets,
+  `commands::view::shows_tab_bar`). A window that closes drops its Post-It, Distraction Free and
+  Always on Top state, so the other windows get their status bar back (test
+  `closing_a_post_it_window_gives_the_others_their_status_bar`).
+- View › Distraction Free (`NppCommands.cpp:2491-2496`, `distractionFreeToggle`,
+  `Notepad_plus.cpp:6412-6484`) is full screen, Post-It, the active view alone and padding on both
+  sides: Tessera zooms the active pane, which hides the other panes and the docks as Notepad++
+  hides its other view and docked panels, and turns on Zed's centered layout for the padding
+  (its width is Zed's, not `getDistractionFreePadding`). macOS full screen hides the menu bar. It
+  starts only when neither full screen nor Post-It is on, and while it is on Full Screen and
+  Post-It do nothing (2477-2489). Departure: Notepad++ leaves only while all three are still on;
+  a macOS window can leave full screen by its own button, so the command always leaves
+  Distraction Free and leaves full screen only if still in it. Test
+  `distraction_free_combines_full_screen_and_post_it`.
+- View › Hide Lines (`NppCommands.cpp:2758-2762`, `ScintillaEditView.cpp:4126-4148`) is not
+  performed. Notepad++ hides lines with markers of its own: Delete or Backspace beside them
+  removes one character (`Editor.cxx:2418`), Unfold All hides them again after expanding
+  (`ScintillaEditView.cpp:2702`), and margin arrows reveal them (4211). Zed v1.28.1 has no such
+  hiding: a fold and a replace block both delete the hidden range as a unit
+  (`Z/editor/src/editor.rs:5325`; probed 2026-11-16, a replace block on Backspace too), and Unfold
+  All opens folds. Test `an_edit_beside_hidden_lines_removes_one_character` guards a future
+  implementation.
 
 ### MAC-CHROME-3 — Status bar (M2a chrome)
 

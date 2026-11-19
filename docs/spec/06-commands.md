@@ -1,0 +1,377 @@
+# 06 — Commands and shortcuts (M5)
+
+Sources at tag `v8.9.9`, paths under `PowerEditor/src/`. Every rule is unverified until its fixture
+exists ([14-conformance.md](14-conformance.md)). The file format is
+[02-formats/shortcuts.md](02-formats/shortcuts.md); the plan behind these rules is
+[docs/specs/m5-commands/plan.md](../specs/m5-commands/plan.md).
+
+## The command funnel (CMD-FUNNEL-1)
+
+Notepad++ performs every command through one switch, `Notepad_plus::command(int id)`
+(`NppCommands.cpp:158`), reached by `WM_COMMAND` from the menu, the accelerator table, the toolbar,
+macro playback (`shortcut.cpp:1062-1065`) and plugins. After performing it, the same function
+appends the id to the macro being recorded when the id is recordable (CMD-REC-1).
+
+Tessera: every menu item and every command shortcut dispatches one action carrying the id,
+`NppCommand { id }`. Its handler, in order: (1) checks trust for macro and Run ids (SHORT-TRUST-1),
+(2) performs the command, (3) records it (CMD-REC-1). Three ranges are dispatched by range, as
+Notepad++ does after its named cases (`NppCommands.cpp:4330-4416`):
+
+| Range | Meaning | Source |
+|---|---|---|
+| `ID_MACRO` 20000 … `ID_MACRO_LIMIT` | saved macros, by position in `shortcuts.xml` | `resource.h:433`, `NppCommands.cpp:4381-4387` |
+| `ID_USER_CMD` 21000 … `ID_USER_CMD_LIMIT` | Run commands, by position | `resource.h:445`, `NppCommands.cpp:4388-4396` |
+| `IDM_WINDOW_MRU_FIRST` … `IDM_WINDOW_MRU_LIMIT` | Window menu's open documents | `NppCommands.cpp:4408-4411` |
+
+Performing a command a Zed action does means dispatching that action to the focused element
+(`Window::dispatch_action`), as its own key would, so Paste in a focused text field pastes there; the
+menu item keeps the action's `OsAction`, so Cut, Copy and Paste still reach native text fields.
+With no workspace window, a global handler sends the Zed action to Zed's global handlers (File ›
+New, Open). GPUI enables a menu item by its action's type (`Z/gpui/src/platform/app_menu.rs:341`),
+so every performed item is enabled while any handler exists, whatever the focus; only `NppMissing`
+items stay disabled. Tests `zed_commands_go_through_the_funnel`,
+`missing_commands_carry_an_action_nothing_handles`. Trust and recording (steps 1 and 3) come
+with tickets 7 and 8.
+
+**Menu rebuild.** GPUI fixes labels and check marks at `set_menus`
+(`Z/gpui_macos/src/platform.rs:346`), so `menus::refresh` rebuilds the bar from a `MenuState`
+(the active pane's documents, the active one, Begin/End Select's state) after any tab, pane,
+title, dirty-flag or window-activation change, and only when that state changed. The Window menu
+lists the active pane's documents where the "Recent Window" item stands, at most 40
+(`WindowsMenu::initPopupMenu`, `WindowsDlg.cpp:1339-1416`), labelled `npp_core::menu::window_menu_label`;
+the active one is checked, and choosing one sends `NppWindowDocument { pos }`, which activates
+that tab (`activateDoc`, `Notepad_plus.cpp:4424-4439`). While Begin/End Select is started, its
+item is checked and the sibling disabled (`NppCommands.cpp:929-932`); GPUI still sends a disabled
+item's action (`Z/gpui_macos/src/platform.rs:1536-1559`), so the handler refuses the sibling
+while the other variant is started. AppKit treats a menu named
+Window as its `windowsMenu` (`Z/gpui_macos/src/platform.rs:296-298`) and may add its own window
+items beside the list; that was not checked live. Tests `window_menu_lists_open_tabs`,
+`begin_end_select_selects_a_stream_or_a_rectangle`.
+
+**Begin/End Select** (`ScintillaEditView::beginOrEndSelect`, `ScintillaEditView.cpp:3025-3039`):
+the first press stores the caret offset, the second selects from it to the caret, as a stream or,
+in column mode, a rectangle of one selection per line between the two display columns, the shape
+Sort Lines reads (EDIT-SORT-1). Notepad++ keeps one start per view; Tessera keeps one per editor,
+so changing tabs never ends a selection begun elsewhere (deviation). **Column Mode...**
+(`NppCommands.cpp:1917-1931`) shows Notepad++'s tip with Tessera's two ways: ⇧⌘-drag or ⌥⇧-click
+(`Z/editor/src/editor.rs:4219-4233`), and Begin/End Select in Column Mode. Notepad++'s
+Alt+Shift+arrows has no Tessera key, since ⌥⇧ arrows stay macOS's (deviation). Test
+`column_mode_shows_its_tip`.
+
+Plugin ranges (`ID_PLUGINS_CMD`, the dynamic range) have no performer (no Windows plugins,
+[00-overview.md](00-overview.md)); their ids stay valid in `shortcuts.xml`.
+
+## Recordable commands (CMD-REC-1)
+
+While recording, a performed command is appended as a type-2 step (`recordedMacroStep(id)`) when its
+id is one of the 194 that `NppCommands.cpp:4418-4644` lists: 191 recorded directly (4421-4612) and
+the three Insert Date Time commands (4626-4641), which first remove the two Scintilla steps their own
+insertion recorded. Cut, Copy, Paste, Move Line Up and Move Line Down are not recorded as commands
+(4615-4621): the Scintilla messages they send are recorded instead. Tessera records Cut, Copy and
+Paste as `SCI_CUT`/`SCI_COPY`/`SCI_PASTE` steps for the same reason. The set is generated
+(`npp_core::shortcuts::RECORDABLE_COMMANDS`, test `recordable_ids_match_nppcommands`).
+
+## Default shortcuts (CMD-KEY-1)
+
+The defaults are `winKeyDefs` and `scintKeyDefs` (SHORT-DEF-1, SHORT-DEF-2), generated into
+`npp_core::shortcuts`. Notepad++'s accelerator table is built from the menu shortcuts, then
+macros, Run commands and plugin commands, in that order (`Accelerator::updateShortcuts`,
+`WinControls/shortcut/shortcut.cpp:709-784`); no validation is applied to it (731). Scintilla keys
+are bound to each editor after `SCI_CLEARALLCMDKEYS`, last row first so the top of the list wins
+(`ScintillaAccelerator::updateKeys`, `shortcut.cpp:1122-1149`).
+
+Tessera's keymap (plan, Decisions › Keymap): Zed's defaults are cleared, then two layers are
+loaded: Tessera's base (pickers, Tessera's search dialogs, native text editing; no multi-key chords), then
+Notepad++'s menu keys through CMD-MAC-1, with the user's `shortcuts.xml` applied to them before
+they are mapped (below), so a key the file moves leaves its default chord free. The menus show the
+resulting keys. Macro and Run command keys from the file are not bound yet: their commands have no
+menu items until the file is read from the settings folder.
+
+The menu-key layer is `npp_core::keys::bindings`: `winKeyDefs` in accelerator order through
+CMD-MAC-1 with the ⌥ rule of `OptionLayout::TypesCharacters`, the class every Apple Latin layout
+falls in (no layout detection), followed by every key of a `scintKeyDefs` row linked to a menu
+command (its last column, `Parameters.cpp:535-646`), bound to that menu command: Undo, Redo and
+Select All have their keys only there, and the accelerator table sees a key before Scintilla
+does, so the menu's rows come first. Only a Scintilla key that maps to a ⌘ chord joins: the others
+(Delete for Clear, ⌥⌫ for Alt+Backspace's Undo) are editing keys, which stay macOS's own as the
+navigation keys do (below). Each chord is written as GPUI keystroke text (`Chord::keystroke`).
+GPUI reports a keypad key as its character (`gpui_macos/src/events.rs:360-420`), so a keypad chord
+(Ctrl+Numpad+, zoom) binds the main key that types the same character. A keystroke two rows reach
+goes to the first, decided after that mapping, so keys Notepad++ tells apart (Ctrl+1, Ctrl+Numpad1)
+are never bound twice; each later row of another command is a `ChordConflict` the keymap logs, as the
+Shortcut Mapper marks a conflict (`ShortcutMapper.h:103-109`). The first row wins because that is
+Notepad++'s rule for two commands on one key: `Accelerator::updateShortcuts` puts every enabled row in
+the accelerator table in table order with "no validation performed"
+(`WinControls/shortcut/shortcut.cpp:731-748`), and `TranslateAccelerator` acts on the first entry that
+matches. Windows documents no tie rule ("About Keyboard Accelerators", Microsoft Learn); Wine's
+`NtUserTranslateAccelerator` (`dlls/win32u/menu.c`) stops at the first match, and still takes the key
+when that entry's menu item is disabled. Tessera departs on that last point: a command it does not
+perform is left out before keystrokes are shared out (above), since its menu item is not merely
+greyed but missing. Notepad++'s own defaults meet five times on a Mac, though not on Windows:
+Ctrl+1..5 (Next style of the nth style) and Ctrl+Numpad1..5 (go to tab n) are different keys there
+and both `cmd-1`..`cmd-5` in GPUI. The markers come first in the table, so they take them once
+performed, as M3 performs them: the tabs' Ctrl+Numpad1..5 rows are logged as conflicts (tests
+`a_shared_keystroke_goes_to_the_first_accelerator_entry`,
+`the_markers_take_cmd_digits_once_performed`). The user's `shortcuts.xml` changes the keys before they are mapped: an
+`InternalCommands` row replaces the key of the row it names, so the default key is gone
+(SHORT-CMD-1), and a `ScintillaKeys` entry replaces the keys of a Scintilla command linked to a
+menu command (SHORT-SCI-1), still through the ⌘-only rule above. A `ScintillaKeys` entry for a
+command with no menu link is kept in the file but not bound yet: it needs the Scintilla→Zed action
+table at the keymap. The parsed file is the app's `keymap::UserShortcuts`; until it is read from
+the settings folder at launch the keys are the defaults. Tests `file_keys_replace_their_rows`,
+`shortcuts_xml_layer_replaces_a_default_key`, `default_bindings_give_a_chord_to_its_first_row`,
+`chords_read_as_gpui_keystrokes`.
+
+The layers are loaded by `crates/tessera/src/keymap.rs` after `clear_key_bindings`; the base is
+`crates/tessera/src/keymap-base.json`, copied from Zed's `default-macos.json` (each group cites
+its lines) minus every chord a default takes: ⌘↩ (also in the replace field), ⌃H, ⇧⌘↑ and
+⇧⌘↓. A missing command's key is not bound, so it never swallows a keystroke, and it is left out
+before keystrokes are shared out, so it never takes one from a performed command (test
+`a_missing_command_takes_no_keystroke`). The base also keeps Zed's popup contexts (an inline input,
+the completion and code-action menus; `default-macos.json:894-956`), so Enter accepts a completion
+rather than inserting a newline (`Editor::newline` would run, `Z/editor/src/input.rs:543-548`;
+test `enter_accepts_a_completion`).
+
+Deliberate departures from macOS conventions (coordinator's decision, 2026-11-16): Notepad++'s
+bindings win where they meet macOS's. ⌘G is Go To Line, as Ctrl+G is in Notepad++, not Find
+Next, which is F3. ⇧⌘↑ and ⇧⌘↓ move lines (Ctrl+Shift+Up/Down), not select to the document's
+ends; ⌃H is Replace (Ctrl+H moved off ⌘H, which is Hide), not delete-backward; ⌘↩ is
+Notepad++'s, so pickers lose Secondary Confirm and the replace field loses Replace All by key. Tests `keymap_holds_no_zed_binding` (exactly the two layers,
+no chord, ⌘C ⌘V ⌘X ⌘Z ⌘A ⌘S ⌘F ⌘W bound), `no_base_binding_shadows_a_default`.
+
+**A menu key over a base key (CMD-KEY-2).** The user's `shortcuts.xml` can put a menu command on
+a keystroke the base layer uses: New on Windows Ctrl+Backspace is ⌘⌫, the editor's Delete to
+Beginning of Line. GPUI ranks a binding with no context as the deepest context and, at equal depth,
+the later one first (`Z/gpui/src/keymap.rs:150-160`); the menu keys have no context and load last,
+so the menu key wins wherever the base binding's context holds. Notepad++ has the same order (its
+accelerator table sees a key before Scintilla does, `shortcut.cpp:709-784`) and says nothing;
+Tessera keeps the order and reports it: `keymap::load` returns every base binding a menu key's
+keystroke matches (GPUI's own `KeyBinding::match_keystrokes`), logs each, and the first workspace
+window shows them once as a notice. Tests `a_menu_key_on_a_base_keystroke_is_reported`,
+`the_defaults_hide_no_base_binding`, `the_hidden_bindings_are_shown_once`.
+
+**Editor navigation keys.** Notepad++'s Scintilla defaults bind Ctrl+← to word left, Home to line
+start and so on, the Windows conventions. On macOS the same motions are ⌥← and ⌘←. Tessera keeps
+macOS-native navigation from its base layer; a `ScintillaKeys` entry the user's file changes is
+applied through CMD-MAC-1 only for a command linked to a menu command, as above (plan, open
+question 3; the owner decides after reading
+[collisions.md](../specs/m5-commands/collisions.md)).
+
+## From a Windows key to a macOS chord (CMD-MAC-1)
+
+`npp_core::keys` (`crates/npp_core/src/keys.rs`). A Notepad++ key is a `KeyCombo`
+(Ctrl, Alt, Shift, virtual key; `WinControls/shortcut/shortcut.h:61-66`).
+
+1. **Modifiers.** Ctrl → ⌘, Alt → ⌥, Shift → ⇧. ⌃ is never produced by this step.
+2. **Key.** The virtual key becomes a logical key by its US-layout name, the one Notepad++'s
+   Shortcut Mapper shows (`namedKeyArray`, `shortcut.cpp:35-221`): letters, digits, F1–F24, the
+   navigation keys, the US punctuation keys (`VK_OEM_1` is `;`, `VK_OEM_2` is `/`, and so on),
+   and the numeric keypad. Insert maps to Zed's `insert` key, which a PC keyboard on macOS sends
+   as `NSHelpFunctionKey` (Zed v1.28.1 `crates/gpui_macos/src/events.rs:384-385`), so Ctrl+Insert is ⌘Insert. A key
+   with no macOS counterpart (`VK_OEM_8`, `VK_OEM_102`, the reserved and OEM-specific codes) has no
+   chord: the shortcut is kept in the file and reported as unbound.
+3. **Collision rule.** The chord moves to its **⌃ form** when either holds:
+   - it is a chord macOS or the app menu reserves (CMD-MAC-2);
+   - it holds ⌥ without ⌘ on a character key (letter, digit, punctuation, Space) and the active
+     keyboard layout types a character with ⌥ there. Every Apple Latin layout does (⌥C types ç on
+     ABC and Brazilian), and on macOS a binding beats ⌥ text input
+     (`gpui_macos/src/events.rs:142` at Zed v1.28.1), so binding it would make the character
+     impossible to type.
+
+   The ⌃ form replaces ⌘ by ⌃ when the chord has ⌘ (⌘Q → ⌃Q), and otherwise adds ⌃ (⌥C → ⌃⌥C,
+   F11 → ⌃F11). A ⌃ chord never types a character.
+4. **Unbindable.** When the ⌃ form is itself reserved (⌃↑ is Mission Control), the shortcut is not
+   bound, and is reported.
+5. **Reporting.** Each moved or unbound shortcut is listed with its Windows and macOS keys: at
+   start-up in the log, in the Shortcut Mapper as a marked row, and for the defaults in the
+   generated [collisions.md](../specs/m5-commands/collisions.md). Two Windows keys that end on the
+   same macOS chord are a conflict (CMD-CONFLICT-1) on the macOS side; the first one in Notepad++'s
+   accelerator order is bound.
+6. **The file keeps Windows keys.** `shortcuts.xml` stores the virtual key and Notepad++'s three
+   modifiers only; ⌃ is never written (plan, open question 4), and a Tessera edit in the Shortcut
+   Mapper is stored in Notepad++'s terms ([windows-mapping.md](windows-mapping.md)).
+
+Tests: `ctrl_maps_to_cmd`, `reserved_chords_move_and_are_reported`.
+
+## Reserved chords (CMD-MAC-2)
+
+A chord is reserved when the system takes it before the app sees it, or when it is the standard
+app-menu item every Mac app has, so binding it would remove that item's key. The table is
+`keys::RESERVED`, one source per row:
+
+| Chord | Owner | Source |
+|---|---|---|
+| ⌘Q, ⌘H, ⌥⌘H, ⌘M, ⌥⌘M | app menu: Quit, Hide, Hide Others, Minimize | Apple, Mac keyboard shortcuts (support.apple.com/en-us/102650), "Cut, copy, paste, and other common shortcuts" |
+| ⌘Tab, ⇧⌘Tab, ⌘\`, ⇧⌘\` | app and window switching | same page; HIG Keyboards (developer.apple.com/design/human-interface-guidelines/keyboards), "Tab", "Grave accent" |
+| ⌘Space, ⌥⌘Space, ⌃⌘Space | Spotlight, Character Viewer | support.apple.com/en-us/102650; HIG Keyboards, "Space" |
+| ⌥⌘Esc | Force Quit | same |
+| ⇧⌘3, ⇧⌘4, ⇧⌘5, ⌃⇧⌘3, ⌃⇧⌘4 | screenshots | same |
+| ⌃⌘Q, ⇧⌘Q, ⌥⇧⌘Q | lock screen, log out | support.apple.com/en-us/102650, "Sleep, log out, and shut down shortcuts" |
+| ⌥⌘D | show or hide the Dock | support.apple.com/en-us/102650, "Finder and system shortcuts"; HIG Keyboards, "D" |
+| ⌃⌘F | full screen | support.apple.com/en-us/102650 |
+| ⌃↑, ⌃↓ | Mission Control, App Exposé | support.apple.com/en-us/102650, "Mission Control" |
+| ⌃←, ⌃→ | move between spaces | Apple, Work in multiple spaces (support.apple.com/guide/mac-help/mh14112/mac) |
+| ⌃F1–⌃F7, ⌃⇧F4, ⌃⇧F6, ⌘F5 | keyboard focus, VoiceOver | HIG Keyboards, "F1"–"F7" |
+| F11 | show desktop | HIG Keyboards, "F11" |
+| ⌃Space, ⌃⌥Space | previous and next input source | Apple, Use input sources (support.apple.com/guide/mac-help/mchlp1406/mac) |
+| ⌥⌘F5 | Accessibility Shortcuts panel | Apple, Accessibility shortcuts (support.apple.com/guide/mac-help/mchlp2975/mac) |
+
+Standard shortcuts that mean the same thing in Notepad++ (⌘S, ⌘N, ⌘F, ⌘Z) are not reserved; they
+are the point of the Ctrl→⌘ rule. ⌃Tab and ⌃⇧Tab are not reserved either: the HIG lists them as
+moving focus between control groups inside a dialog or table, which the app itself implements, so
+the editor window receives them (Notepad++'s Ctrl+Tab lands there, CMD-MAC-1).
+
+## Conflicts (CMD-CONFLICT-1)
+
+As the Shortcut Mapper finds them (`ShortcutMapper::findKeyConflicts`,
+`WinControls/Grid/ShortcutMapper.cpp:1422-1615`, equality `isConflict`, `ShortcutMapper.h:103-109`):
+
+- Two keys conflict when Ctrl, Alt, Shift and the virtual key are all equal.
+- A key of 0 never conflicts (1425-1426); an entry without a key is skipped (`isEnabled`,
+  `shortcut.h:139-141`; for a Scintilla command its first combo, `shortcut.cpp:416-419`).
+- The search covers the five tabs in order: Main menu, Macros, Run commands, Plugin commands,
+  Scintilla commands (`getTabString`, `ShortcutMapper.cpp:85-108`), and every combo of a Scintilla
+  command.
+- The entry being tested is skipped only in its own tab, by index (1443-1444): the same index in
+  another tab is another entry.
+- The report lists each conflict as `<tab>  |  <1-based index>   <name>  ( <keys> )`, a `*` after
+  the index for a Scintilla command's second or later combo (1601-1604), entries separated by a
+  line break; keys are written `Ctrl+Alt+Shift+<key>` (`Shortcut::toString`,
+  `shortcut.cpp:294-311`). The grid marks each conflicting row (`fillOutBabyGrid`, 389-390).
+
+Tessera reports the same set in the same form, on Notepad++'s keys; it then adds the macOS-side
+conflicts CMD-MAC-1 creates. Test: `conflicts_match_shortcut_mapper`.
+
+## Modal dialogs (CMD-DIALOG-1)
+
+Notepad++'s `StaticDialog`s with fields are Zed workspace modals (`Workspace::toggle_modal`), built
+from `crates/tessera/src/dialog.rs`: a titled frame, labelled rows, boxed one-line fields and
+text boxes, choice buttons for radio groups and combo boxes, checkboxes, and an error line where
+Notepad++ shows a balloon tip. Enter is `menu::Confirm` (OK) and Escape `menu::Cancel` from the base
+keymap; Tab and ⇧Tab (`menu::SelectNext`, `SelectPrevious`) move between the fields. The Column
+Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
+
+## The ? menu's dialogs (CMD-HELP-1)
+
+- **Debug Info...** (`NppCommands.cpp:3735-3742`, `AboutDlg.cpp:272-600`, dialog
+  `Notepad_plus.rc:1425-1434`): an alert titled "Debug Info" with Notepad++'s lines macOS has an
+  answer for, in its order: the version and architecture, "Zed included" where Notepad++ names
+  Scintilla, Path, Command Line, OS Name and Version, and "Plugins: none" (`npp_core::about`). Build
+  time, compiler, bundled libraries, admin, cloud, Windows rendering and display lines and the ANSI
+  code page are left out. "Copy debug info to clipboard" copies the text (`AboutDlg.cpp:644-651`)
+  and, unlike Notepad++'s, closes the alert. Tests `debug_info_lists_notepad_plus_plus_lines_macos_has`,
+  `debug_info_and_arguments_show_their_text`.
+- **Command Line Arguments...** (`NppCommands.cpp:3804-3808`, `AboutDlg.cpp:706-760`): Notepad++
+  shows its own usage; Tessera shows the arguments it parses, which are only files that must
+  exist (`crates/tessera/src/main.rs`). Tests `command_line_help_lists_only_files`,
+  `debug_info_and_arguments_show_their_text`.
+
+## Show Symbol (VIEW-SYM-1)
+
+- **Show End of Line** (`NppCommands.cpp:2587-2603`) flips its check and every view's
+  `SCI_SETVIEWEOL` (`ScintillaEditView.h:428-430`). Scintilla then draws the bytes each line really
+  ends with, CR and LF as their control-character names (`scintilla/src/PositionCache.cxx:713`),
+  so a mixed document shows CR LF, LF and CR on its own lines. Tessera takes each break's ending
+  from M1's registry (`Format::eol` and its exceptions, `npp_core::symbols::eol_marks`), never
+  from Zed's one line ending per buffer, and draws it as an inlay after the line's text, which the
+  caret steps over (`command_seams::eol_inlays_do_not_take_the_caret`). Every full editor of a
+  document keeps its own marks and redraws them on every edit, reload, encoding change or EOL
+  conversion of its buffer. Tests `mixed_endings_show_their_own_mark`,
+  `npp_core::symbols::tests`.
+- **Show All Characters** (`NppCommands.cpp:2666-2685`) sets every symbol to the opposite of its
+  own check; Show Space and Tab and Show End of Line each recompute that check (2579-2582,
+  2598-2601). All three items carry their check marks. Test
+  `all_characters_sets_both_and_follows_them`.
+- Off at launch, as Notepad++'s defaults; the choice lasts the session until M7 keeps it in
+  `config.xml`.
+- Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
+  label is Zed's small rounded inlay with a gap before it, in the theme's muted colour, not the
+  "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Notepad++'s All Characters also
+  sets Show Non-Printing Characters and Show Control Characters & Unicode EOL; Tessera draws
+  neither (their rows stay missing), so its All Characters is Space and Tab with End of Line.
+  Every redraw reads the whole document, which a very large file will feel while marks are shown.
+
+## Summary (VIEW-SUM-1)
+
+View › Summary... (`NppCommands.cpp:2831-2906`) shows an alert titled "Summary". For a document
+saved on disk (`getFileLength` is not -1, `Buffer.cpp:616-631`) it starts with the full path and
+the created and modified times (`Buffer::getTimeString`, `Buffer.cpp:633-651`: short date, space,
+time with seconds, in the user's locale). Then:
+
+- Characters (without line endings): `getCurrentDocCharCount` (`Notepad_plus.cpp:4509-4560`). In
+  UTF-8 and UTF-8 with BOM, the characters other than CR and LF; in any other mode, the document's
+  bytes less one or two (the EOL mode's width, not each break's) per line after the first.
+- Words: matches of ``[^ \t\\.,;:!?()+\r\n\-\*/=\]\[{}&~"'`|@$%<>\^]+`` (`wordCount`, 4590-4596).
+- Lines: `SCI_GETLINECOUNT`, breaks plus one; CR LF, LF and a lone CR each end a line.
+- Document length: `SCI_GETLENGTH`, the UTF-8 bytes Scintilla holds, every break as its own bytes;
+  not the file's size, so a UTF-16 or code-page file counts its UTF-8 form.
+- "N selected characters (B bytes) in R ranges": `getSelectedCharNumber` (4444-4485), which in
+  UTF-8 counts each selected line's part without its break, taking on each line the first range
+  that touches it (`SCI_GETLINESELSTARTPOSITION`, `Editor.cxx:8528-8540`), and elsewhere takes
+  bytes less the EOL mode's width per line crossed, doubled in UTF-16; `getSelectedBytes`
+  (4581-4588); `getSelectedAreas` (4573-4579).
+- Numbers are grouped as the user's locale groups them (`commafyInt`, `Common.cpp:72-78`).
+
+Tessera counts over the "view" of M1's document: its LF text with each break's own ending
+(`npp_core::summary::view`), in the document's Unicode mode and EOL mode from the registry, and
+maps Zed's selections to view offsets in creation order. Departures: Tessera has no rectangular
+selection, so a column selection is several ranges where Notepad++ counts one; lines are
+separated by line breaks, not Notepad++'s CR. Tests `summary_counts_the_documents_real_bytes`,
+`npp_core::summary::tests`.
+
+## Path Completion (EDIT-PATHC-1)
+
+Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
+`AutoCompletion::showPathCompletion`, `ScintillaComponent/AutoCompletion.cpp:534-676`):
+
+- It reads the 260 bytes (`MAX_PATH`) before the caret (612-616) and finds the path being typed
+  (`getRawPath`, 556-574). Notepad++ looks for a drive letter and colon at the input's start or
+  after whitespace, `'`, `"` or `(` (551-554); Tessera looks for the last `/` in that position,
+  so `a/b` and `http://` start no path.
+- A path naming a file, with or without a trailing separator, shows nothing (583-586). A folder
+  lists itself (587-592); otherwise the folder up to the last separator is listed (595-603).
+- Each entry is the folder with one trailing `/`, the name, and a `/` after a folder; `.` and `..`
+  are skipped and at most 2000 entries are read (634-668). A folder that cannot be read shows
+  nothing (666-667). Choosing an entry replaces the typed path (674).
+- It reads one directory listing and the kind of the typed path; nothing reaches the network.
+- Departures: Zed's completion menu filters fuzzily on the name typed after the listed folder,
+  where Scintilla's box selects the first entry with the typed prefix, ignoring case (671-673);
+  entries are sorted without case, since APFS lists them in no order. A listing over 2000 entries
+  takes the first 2000 the system returns. The menu replaces the editor's completion provider with
+  one that shows the listing once and then defers to Zed's project provider.
+- Tests `path_completion_lists_the_folder_and_replaces_the_path`,
+  `npp_core::path_completion::tests`.
+
+## Print (FILE-PRINT-1)
+
+File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::filePrint`,
+`Notepad_plus.cpp:2574-2583`; `ScintillaComponent/Printer.cpp`):
+
+- Print... opens the print panel; with a non-empty main selection it prints only the selection,
+  since Notepad++ preselects "Selection" (`PD_SELECTION`, `Printer.cpp:59`, 200-219). Print Now
+  takes the printer's defaults with no panel (`PD_RETURNDEFAULT`, 64) and prints the whole
+  document.
+- Line numbers print while the line-number margin shows (325-328, 507-508); Tessera follows Zed's
+  `gutter.line_numbers` and starts each line with its document line number, right-aligned to the
+  widest one printed, then two spaces (`npp_core::print::printed_text`).
+- Notepad++'s header and footer come from config.xml's `<GUIConfig name="Print">`
+  (`Parameters.cpp:6714-6743`) and are empty by default, so nothing is printed there. Tessera does
+  not read that element until M7, so it prints neither; `$(CURRENT_PRINTING_PAGE)` and the date
+  variables (264-371) wait with it.
+- macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
+  `NSTextView` in the editor's buffer font and size, black text, fitted to the paper's width. The
+  panel is a sheet on the window. The job is titled with the file name, "Untitled" for an
+  untitled tab.
+- Departures: no syntax colours (`SCI_SETPRINTCOLOURMODE`, 333), no form-feed page breaks
+  (`formFeedPageBreak`, 414-435) and no print margins from config.xml; long lines wrap at the
+  paper's width.
+- Test `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
+  `npp_core::print::tests`.
+
+## Edge cases
+
+- An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.
+- A key that Notepad++'s `Shortcut::isValid` rejects (a letter without Ctrl or Alt;
+  `shortcut.h:128-138`): the file can still hold it, Notepad++ binds it anyway (731), and so does
+  Tessera. Where the Shortcut dialog applies `isValid` has not been read yet (ticket 10).
+- A huge or malformed file: SHORT-PARSE-1.

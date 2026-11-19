@@ -245,8 +245,12 @@ async fn menu_reaches_workspace_from_find_window(cx: &mut TestAppContext) {
     let to_windows = NppCommand {
         id: id("IDM_FORMAT_TODOS"),
     };
+    // Every performed command's item sends `NppCommand`, Zed-performed ones too (CMD-FUNNEL-1).
+    let new_file = NppCommand {
+        id: id("IDM_FILE_NEW"),
+    };
     find.update(cx, |_, window, cx| {
-        assert!(window.is_action_available(&workspace::NewFile, cx));
+        assert!(window.is_action_available(&new_file, cx));
         assert!(window.is_action_available(&to_windows, cx));
         assert!(
             !window.is_action_available(&NppMissing { id: missing }, cx),
@@ -255,8 +259,8 @@ async fn menu_reaches_workspace_from_find_window(cx: &mut TestAppContext) {
     })
     .expect("window");
 
-    // File > New, a Zed action without data, opens a tab in the owner.
-    cx.update(|cx| cx.dispatch_action(&workspace::NewFile));
+    // File > New, Zed-performed, opens a tab in the owner.
+    cx.update(|cx| cx.dispatch_action(&new_file));
     run_until(cx, |cx| editors(cx).len() == 2);
     // Edit > EOL Conversion > Windows, Tessera's command with its id, converts the owner's active
     // document, which the new tab now is: back to a.txt first.

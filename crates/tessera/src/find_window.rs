@@ -1521,7 +1521,7 @@ pub(crate) fn menu_actions_by_type() -> (Vec<Box<dyn Action>>, Vec<&'static str>
     }
     let mut found = HashMap::new();
     let mut several = Vec::new();
-    for menu in crate::menus::app_menus(None, &[]) {
+    for menu in crate::menus::app_menus(&crate::menus::MenuState::default()) {
         walk(&menu.items, &mut found, &mut several);
     }
     several.sort_unstable();
@@ -1551,7 +1551,9 @@ pub(crate) mod tests {
         tempfile::TempDir,
     ) {
         let (window, _, editor, folder) = open(bytes, cx).await;
-        cx.update(crate::load_keymap);
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
         window
             .update(cx, |_, window, cx| {
                 window.focus(&editor.focus_handle(cx), cx)
@@ -1714,14 +1716,14 @@ pub(crate) mod tests {
         assert_eq!(selection(&editor, cx), 0..3);
     }
 
-    /// ⌘G does nothing before the dialog was opened this session (`NppCommands.cpp:1604`); once
+    /// F3 does nothing before the dialog was opened this session (`NppCommands.cpp:1604`); once
     /// it was, it finds Find what with the dialog's options, after the window closed too,
     /// leaving no status (the line is shown only with the dialog).
     #[gpui::test]
     async fn find_next_waits_for_the_dialog_and_outlives_its_window(cx: &mut TestAppContext) {
         let (window, editor, _folder) = setup(b"bar x bar\n", cx).await;
         select(window, &editor, 0..0, cx);
-        cx.simulate_keystrokes(window.into(), "cmd-g");
+        cx.simulate_keystrokes(window.into(), "f3");
         cx.run_until_parked();
         assert_eq!(selection(&editor, cx), 0..0);
         assert!(cx.update(|cx| super::dialog(cx)).is_none());
@@ -1735,7 +1737,7 @@ pub(crate) mod tests {
                 window.focus(&editor.focus_handle(cx), cx)
             })
             .expect("window");
-        cx.simulate_keystrokes(window.into(), "cmd-g");
+        cx.simulate_keystrokes(window.into(), "f3");
         cx.run_until_parked();
         assert_eq!(selection(&editor, cx), 4..5);
         let state = state(cx);
@@ -1888,9 +1890,9 @@ pub(crate) mod tests {
                 window.focus(&editor.focus_handle(cx), cx)
             })
             .expect("window");
-        cx.simulate_keystrokes(window.into(), "alt-cmd-f");
+        cx.simulate_keystrokes(window.into(), "ctrl-h");
         cx.run_until_parked();
-        assert_eq!(tab(cx), Tab::Replace, "alt-cmd-f is Replace");
+        assert_eq!(tab(cx), Tab::Replace, "ctrl-h is Replace (CMD-KEY-1)");
     }
 
     /// Replace All is one Undo (`SCI_BEGINUNDOACTION`/`SCI_ENDUNDOACTION` around `processAll`,

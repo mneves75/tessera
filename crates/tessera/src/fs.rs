@@ -455,10 +455,6 @@ fn file_door(cx: &App) -> Result<Door> {
 /// through `safe_save`. The document keeps its path, file, unsaved state and title. Refused when
 /// another document claims the destination. Call it in the turn the panel returns `destination`:
 /// what is there then is what the copy may replace ([`Documents::copy_of`]).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "feat/m5-commands' File commands call it")
-)]
 pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> Task<Result<()>> {
     let door = match file_door(cx) {
         Ok(door) => door,
@@ -478,10 +474,6 @@ pub fn save_copy(buffer: &Entity<Buffer>, destination: &Path, cx: &mut App) -> T
 /// Refused unless the document is the file's sole claimant and the entry that reaches the Trash is
 /// the file it is bound to ([`Door::trash`]). Returns the Trash entry, which `Fs::restore` puts
 /// back.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "feat/m5-commands' File commands call it")
-)]
 pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
     let door = match file_door(cx) {
         Ok(door) => door,

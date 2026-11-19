@@ -38,8 +38,8 @@ Codex account can run, Fable 5.2 at high takes the seat and the error is recorde
 | 8a | Zed's logs stay in Tessera's folder (found live: every launch truncated `~/Library/Logs/Zed/telemetry.log`) | `zed_logs_stay_in_tesseras_data_folder` fails without the vendored `paths` patch, passes with it | done (ba940d2) |
 | 8b | The built `Tessera.app`, started by launchd, with a real pi answer | byte-exact save, quit prompt, pi found without `TESSERA_PI` | done (live at 95e66f8: CRLF save byte-exact, real pi answered, Zed's telemetry.log untouched) |
 | 9 | T6 `init.sh`, `build.sh`, docs | `./init.sh` green | done (95e66f8; `./init.sh --app` all 8 checks pass) |
-| 10 | Review: crossed review on Codex (see Recorded conflict), mneves-verify, code-review, improve | no open finding above low | in progress: Codex review 1 (6 findings) and 2 (shutdown P2, fixed 9a52846); verify 1 FAIL (Find, save whitespace, Finder launch; fixed f626bfc); verify 2 (fresh, full, at f626bfc) FAIL: Dock/AppleScript quit loses unsaved edits, Save All refuses silently after Overwrite, no syntax colours; improve P1 folder trust fixed 772620f; Codex review 3: symlink-swap race and Finder-timing race documented, unreadable launch file opens as a tab (open). Owner 2026-11-16: "yes to all, continue". Fixed 580d392 (Dock/AppleScript quit asks, Save All and quit name refusals, syntax colours; unreadable file = error tab, pinned); verify 3 running |
-| 11 | Release 0.3.0: CHANGELOG, merge, tag v0.3.0, cleanup, `cargo clean` | tag on origin; `git status` clean | waits for verify 3 |
+| 10 | Review: crossed review on Codex (see Recorded conflict), mneves-verify, code-review, improve | no open finding above low | done: verify 3 FAIL (Save All) fixed 1f6a6ca; verify 4 FAIL (folder refusal named the folder) fixed 33c3a1c; verify 5 (Fable, fresh, full, at 33c3a1c) PASS, all 8 criteria |
+| 11 | Release 0.3.0: CHANGELOG, merge, tag v0.3.0, cleanup, `cargo clean` | tag on origin; `git status` clean | done: v0.3.0 at 031c829 on main (2026-11-16); feat/rust-zed deleted; evidence folders cleaned; `cargo clean` waits until no worker builds |
 
 ## Full coverage (owner goal, 2026-11-16)
 
@@ -50,7 +50,7 @@ performed, or disabled with a recorded reason. Each release ships a working app 
 
 | # | Release | Scope | Acceptance | State |
 |---|---|---|---|---|
-| C1 | 0.4.0 command wave | every missing command a linked Zed action performs, and the small Tessera ones (map: scratchpad command-wave-map.md, to be checked in as docs/specs/command-wave/) | coverage rises by every ZED/SMALL row; one test per Tessera command; live spot checks | planned |
+| C1 | 0.4.0 command wave | every missing command a linked Zed action performs, and the small Tessera ones (map: scratchpad command-wave-map.md, to be checked in as docs/specs/command-wave/) | coverage rises by every ZED/SMALL row; one test per Tessera command; live spot checks | built: 191 of 480 performed; crossed reviews closed (last: 9bb18d8 PASS); next: gate, fresh verify, release |
 | C2 | 0.5.0 M1 encodings | 05-encodings parity | 15-roadmap M1 exit checks | planned |
 | C3 | 0.6.0 M2 session and lifecycle | 02-formats/session, 03-editing; carries Codex review 4 (P2, plausible): AppleScript `quit` replies before the question is answered (suspend the event, reply userCanceledErr on Cancel); the refused-save slot is process-global (scope it to the quit); the quit question names a launched file "untitled" | M2 exit checks | planned |
 | C4 | 0.7.0 M3 search | 04-search, ADR 0013 | M3 exit checks | planned |

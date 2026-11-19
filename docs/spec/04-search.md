@@ -741,12 +741,12 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   `search_seams::borrowed_keys_paint_six_layers`. One `Buffer::edit` call over many ranges between
   finalized transactions is one Undo: `search_seams::edit_batch_is_one_undo`.
 - Return activates the default button. Shift+Return reverses the direction for that search
-  (SRCH-FIND-1 step 2). Inside the window ⌘G/F3 are Find Next (down) and ⇧⌘G/⇧F3 Find Previous
-  (up), adding to the history as the buttons do (`:2092-2105`); Escape closes it. ⌘F, ⌥⌘F, ⌘G,
-  F3, ⇧⌘G and ⇧F3 in a document are bound over Zed's keymap (`find_bindings` in `main.rs`).
-  Zed's keymap entries for its search bar's actions no longer load, and the keymap load logs
-  them as skipped. Tests: `cmd_f_opens_the_find_window_and_return_finds`,
-  `search_replace_opens_the_replace_tab`.
+  (SRCH-FIND-1 step 2); Escape closes the window; Down and Up step through Find what's history.
+  These are the `FindWindow` groups of the keymap's base layer (`keymap-base.json`). The menu
+  keys are Notepad++'s through CMD-KEY-1 ([06-commands.md](06-commands.md)): Find ⌘F, Replace ⌃H,
+  Find Next F3 and Find Previous ⇧F3, also inside the Find window, where they reach the menu
+  command (⌘G is Go To Line, the coordinator's decision there). Tests:
+  `cmd_f_opens_the_find_window_and_return_finds`, `search_replace_opens_the_replace_tab`.
 - Transparency: with mode 1, the panel's `alphaValue` becomes `transparency / 255` when the panel
   loses key status and goes back to 1 when it regains it. Mode 2 keeps it at that value. Mode 0 never
   changes it. These are the same values as `SetLayeredWindowAttributes` (`Parameters.cpp:1995–2003`).
@@ -760,10 +760,9 @@ this section). `npp_core::search::chars_in_range` is the pure half.
 - Count's digit grouping comes from the user's locale (`Locale.current`), because `std::locale("")`
   in a Finder-launched app reads no `LANG` and gives no grouping. It must give `1,234` under en-US and
   `1.234` under pt-BR, as on Windows.
-- Menu commands and shortcuts in M3a: Find… ⌘F (Ctrl+F); Replace… ⌥⌘F (Ctrl+H, because ⌘H hides
-  the app); Find Next ⌘G and F3; Find Previous ⇧⌘G and ⇧F3; Mark… with no default shortcut
-  (Ctrl+M maps to ⌘M, which minimizes); Copy Marked Text with none, as in Notepad++. The full key
-  table is chapter 06-commands (M5, not written yet).
+- Menu commands and shortcuts: the keys of CMD-KEY-1 ([06-commands.md](06-commands.md)); Mark…
+  has no default shortcut (Ctrl+M maps to ⌘M, which minimizes); Copy Marked Text has none, as in
+  Notepad++.
 - The Find pasteboard and Use Selection for Find (⌘E) follow MAC-FIND-1
   ([12-macos-integration.md](12-macos-integration.md)).
 - Macro recording (`saveInMacro`) is M5. The extract's macro pause around the selection change

@@ -1,6 +1,7 @@
 //! Notepad++ v8.9.9's XML files: `langs.xml` ([`langs`]), `stylers.xml` and the themes, which are
-//! styles files ([`stylers`]), and `session.xml` ([`session`]). Chapters
-//! `docs/spec/02-formats/langs.md`, `stylers.md` and `session.md` own the rules.
+//! styles files ([`stylers`]), `session.xml` ([`session`]) and `shortcuts.xml` ([`shortcuts`]).
+//! Chapters `docs/spec/02-formats/langs.md`, `stylers.md`, `session.md` and `shortcuts.md` own the
+//! rules.
 //!
 //! Each file type has a model (what Notepad++ reads into `NppParameters`) and a file (the model
 //! plus the document tree it came from). For `langs.xml` and `stylers.xml` writing patches the
@@ -10,6 +11,7 @@
 
 pub mod langs;
 pub mod session;
+pub mod shortcuts;
 pub mod stylers;
 mod xml;
 
@@ -21,7 +23,8 @@ pub const MAX_FILE_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FormatError {
-    /// The file is larger than [`MAX_FILE_BYTES`]; the size is attached.
+    /// The file is larger than its type's bound ([`MAX_FILE_BYTES`], or
+    /// [`shortcuts::MAX_BYTES`]); the size is attached.
     TooLarge(usize),
     /// The bytes are not UTF-8.
     NotUtf8,
@@ -51,12 +54,15 @@ pub enum FormatError {
     /// An element or attribute name uses a prefix no `xmlns:` declaration binds; the prefix is
     /// attached (Tessera deviation: pugixml stores names literally, `pugixml.cpp:3373-3401`).
     UndeclaredPrefix(String),
+    /// A `shortcuts.xml` macro has more than [`shortcuts::MAX_MACRO_STEPS`] steps; its position
+    /// among the `<Macro>` elements is attached.
+    MacroTooLong(usize),
 }
 
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooLarge(size) => write!(f, "file of {size} bytes exceeds {MAX_FILE_BYTES}"),
+            Self::TooLarge(size) => write!(f, "file of {size} bytes is too large"),
             Self::NotUtf8 => f.write_str("file is not UTF-8"),
             Self::Xml(message) => write!(f, "malformed XML: {message}"),
             Self::TooDeep => f.write_str("elements nest too deeply"),
@@ -75,6 +81,11 @@ impl fmt::Display for FormatError {
             Self::UndeclaredPrefix(prefix) => {
                 write!(f, "namespace prefix {prefix:?} is not declared")
             }
+            Self::MacroTooLong(index) => write!(
+                f,
+                "macro {index} has more than {} steps",
+                shortcuts::MAX_MACRO_STEPS
+            ),
         }
     }
 }

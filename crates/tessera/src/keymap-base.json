@@ -1,0 +1,202 @@
+// Tessera's base key layer (docs/spec/06-commands.md, CMD-KEY-1): the keys pickers, Tessera's
+// search dialogs, prompts and native text editing need, copied from Zed v1.28.1's
+// assets/keymaps/default-macos.json (the line of each group is noted), with no multi-key chord and
+// no key that a Notepad++ default takes. Notepad++'s defaults load after this layer.
+[
+  {
+    // default-macos.json:3-45, the pickers' menu keys, and the app menu's own keys.
+    "bindings": {
+      "home": "menu::SelectFirst",
+      "pageup": "menu::SelectFirst",
+      "cmd-up": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "pagedown": "menu::SelectLast",
+      "cmd-down": "menu::SelectLast",
+      "tab": "menu::SelectNext",
+      "ctrl-n": "menu::SelectNext",
+      "down": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious",
+      "ctrl-p": "menu::SelectPrevious",
+      "up": "menu::SelectPrevious",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "cmd-q": "tessera::Quit",
+      "cmd-h": "tessera::Hide",
+      "alt-cmd-h": "tessera::HideOthers"
+    }
+  },
+  {
+    // default-macos.json:48-54
+    "context": "menu",
+    "bindings": {
+      "right": "menu::SelectChild",
+      "left": "menu::SelectParent"
+    }
+  },
+  {
+    // default-macos.json:55-152, native text editing.
+    "context": "Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "escape": "editor::Cancel",
+      "backspace": "editor::Backspace",
+      "shift-backspace": "editor::Backspace",
+      "delete": "editor::Delete",
+      "ctrl-d": "editor::Delete",
+      "tab": "editor::Tab",
+      "shift-tab": "editor::Backtab",
+      "ctrl-t": "editor::Transpose",
+      "ctrl-k": "editor::KillRingCut",
+      "ctrl-y": "editor::KillRingYank",
+      "cmd-backspace": "editor::DeleteToBeginningOfLine",
+      "cmd-delete": "editor::DeleteToEndOfLine",
+      "alt-backspace": ["editor::DeleteToPreviousWordStart", { "ignore_newlines": false, "ignore_brackets": false }],
+      "alt-delete": ["editor::DeleteToNextWordEnd", { "ignore_newlines": false, "ignore_brackets": false }],
+      "up": "editor::MoveUp",
+      "pageup": "editor::MovePageUp",
+      "shift-pageup": "editor::SelectPageUp",
+      "down": "editor::MoveDown",
+      "pagedown": "editor::MovePageDown",
+      "shift-pagedown": "editor::SelectPageDown",
+      "ctrl-p": "editor::MoveUp",
+      "ctrl-n": "editor::MoveDown",
+      "ctrl-b": "editor::MoveLeft",
+      "left": "editor::MoveLeft",
+      "ctrl-f": "editor::MoveRight",
+      "right": "editor::MoveRight",
+      "alt-left": "editor::MoveToPreviousWordStart",
+      "alt-right": "editor::MoveToNextWordEnd",
+      "cmd-left": ["editor::MoveToBeginningOfLine", { "stop_at_soft_wraps": true, "stop_at_indent": true }],
+      "ctrl-a": ["editor::MoveToBeginningOfLine", { "stop_at_soft_wraps": false, "stop_at_indent": true }],
+      "home": ["editor::MoveToBeginningOfLine", { "stop_at_soft_wraps": true, "stop_at_indent": true }],
+      "cmd-right": ["editor::MoveToEndOfLine", { "stop_at_soft_wraps": true }],
+      "ctrl-e": ["editor::MoveToEndOfLine", { "stop_at_soft_wraps": false }],
+      "end": ["editor::MoveToEndOfLine", { "stop_at_soft_wraps": true }],
+      "cmd-up": "editor::MoveToBeginning",
+      "cmd-down": "editor::MoveToEnd",
+      "shift-up": "editor::SelectUp",
+      "shift-down": "editor::SelectDown",
+      "shift-left": "editor::SelectLeft",
+      "shift-right": "editor::SelectRight",
+      "alt-shift-left": "editor::SelectToPreviousWordStart",
+      "alt-shift-right": "editor::SelectToNextWordEnd",
+      "cmd-shift-left": ["editor::SelectToBeginningOfLine", { "stop_at_soft_wraps": true, "stop_at_indent": true }],
+      "shift-home": ["editor::SelectToBeginningOfLine", { "stop_at_soft_wraps": true, "stop_at_indent": true }],
+      "cmd-shift-right": ["editor::SelectToEndOfLine", { "stop_at_soft_wraps": true }],
+      "shift-end": ["editor::SelectToEndOfLine", { "stop_at_soft_wraps": true }],
+      "ctrl-cmd-space": "editor::ShowCharacterPalette"
+    }
+  },
+  {
+    // default-macos.json:154-160
+    "context": "Editor && mode == full",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::Newline",
+      "shift-enter": "editor::Newline"
+    }
+  },
+  {
+    // default-macos.json:894-900, inline inputs (rename).
+    "context": "Editor && inline_input",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm"
+    }
+  },
+  {
+    // default-macos.json:901-909, the completion menu.
+    "context": "Editor && showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::ConfirmCompletion",
+      "shift-enter": "editor::ConfirmCompletionReplace",
+      "tab": "editor::ComposeCompletion"
+    }
+  },
+  {
+    // default-macos.json:938-944
+    "context": "Editor && showing_code_actions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::ConfirmCodeAction"
+    }
+  },
+  {
+    // default-macos.json:945-956, moving in either popup.
+    "context": "Editor && (showing_code_actions || showing_completions)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "editor::ContextMenuPrevious",
+      "ctrl-p": "editor::ContextMenuPrevious",
+      "down": "editor::ContextMenuNext",
+      "ctrl-n": "editor::ContextMenuNext",
+      "pageup": "editor::ContextMenuFirst",
+      "pagedown": "editor::ContextMenuLast"
+    }
+  },
+  {
+    // Tessera's Find window (SRCH-MAC-1): Return is the default button, Shift+Return reverses
+    // it, Escape closes it, Down and Up step through Find what's history.
+    "context": "FindWindow",
+    "bindings": {
+      "enter": "find_window::FindNext",
+      "shift-enter": "find_window::FindNextReversed",
+      "escape": "find_window::Close",
+      "down": "find_window::HistoryOlder",
+      "up": "find_window::HistoryNewer"
+    }
+  },
+  {
+    "context": "FindWindow > Editor",
+    "bindings": {
+      "enter": "find_window::FindNext",
+      "shift-enter": "find_window::FindNextReversed",
+      "escape": "find_window::Close",
+      "down": "find_window::HistoryOlder",
+      "up": "find_window::HistoryNewer"
+    }
+  },
+  {
+    // Find Characters in Range (FINDCHARINRANGE): Return finds, Escape closes.
+    "context": "CharsInRange",
+    "bindings": {
+      "enter": "chars_in_range::Find",
+      "escape": "chars_in_range::Close"
+    }
+  },
+  {
+    "context": "CharsInRange > Editor",
+    "bindings": {
+      "enter": "chars_in_range::Find",
+      "escape": "chars_in_range::Close"
+    }
+  },
+  {
+    // The incremental search bar (FINDINCREMENT): Return finds the next match, Shift+Return the
+    // previous, Escape closes it.
+    "context": "IncrementalBar",
+    "bindings": {
+      "enter": "incremental_bar::Next",
+      "shift-enter": "incremental_bar::Previous",
+      "escape": "incremental_bar::Close"
+    }
+  },
+  {
+    "context": "IncrementalBar > Editor",
+    "bindings": {
+      "enter": "incremental_bar::Next",
+      "shift-enter": "incremental_bar::Previous",
+      "escape": "incremental_bar::Close"
+    }
+  },
+  {
+    // default-macos.json:1027-1035, prompts.
+    "context": "Prompt",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "menu::SelectPrevious",
+      "right": "menu::SelectNext"
+    }
+  }
+]
