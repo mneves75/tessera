@@ -806,8 +806,8 @@ fn host_call(
     plugin.respond(id, answer);
 }
 
-/// `NPPM_DOOPEN`, after the user allows this plugin that path, once per path for the session
-/// (red team P1). The prompt names the plugin and the path a link resolves to.
+/// `NPPM_DOOPEN`, after the user allows this plugin that path: once, or for this run of the
+/// plugin (red team P1). The prompt names the plugin and the path a link resolves to.
 fn open_file(
     folder: &str,
     name: &str,
@@ -847,23 +847,31 @@ fn open_file(
             PromptLevel::Warning,
             &format!("The plugin \"{name}\" wants to open a file"),
             Some(&path.display().to_string()),
-            &["Allow once", "Deny"],
+            &["Allow once", "Allow for this session", "Deny"],
             cx,
         )
     });
     cx.spawn_in(window, async move |workspace, cx| {
-        if let Some(asked) = asked
-            && asked.await != Ok(0)
-        {
-            let refusal = format!("the user did not allow opening {}", path.display());
-            plugin.respond(id, Err(refusal));
-            return;
-        }
+        // Allow once is this open only; Allow for this session keeps the path for this run.
+        let keep = match asked {
+            None => false,
+            Some(asked) => match asked.await {
+                Ok(0) => false,
+                Ok(1) => true,
+                _ => {
+                    let refusal = format!("the user did not allow opening {}", path.display());
+                    plugin.respond(id, Err(refusal));
+                    return;
+                }
+            },
+        };
         let opening = workspace.update_in(cx, |workspace, window, cx| {
-            cx.update_global::<Plugins, _>(|plugins, _| {
-                let paths = plugins.approved.entry(instance.clone()).or_default();
-                paths.insert(path.clone());
-            });
+            if keep {
+                cx.update_global::<Plugins, _>(|plugins, _| {
+                    let paths = plugins.approved.entry(instance.clone()).or_default();
+                    paths.insert(path.clone());
+                });
+            }
             let before: HashSet<EntityId> = workspace
                 .project()
                 .read(cx)

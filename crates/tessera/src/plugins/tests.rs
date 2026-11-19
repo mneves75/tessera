@@ -462,6 +462,13 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
         json!({"ok": "the secret"}),
         "the other plugin changed nothing"
     );
+    // Allow once was one open; Allow for this session keeps the path for this run.
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt after Allow once", |cx| {
+        cx.pending_prompt().is_some()
+    });
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
     assert_eq!(
         call(cx, "upper", "openFile", json!({"path": secret})),
         json!({"ok": true}),
