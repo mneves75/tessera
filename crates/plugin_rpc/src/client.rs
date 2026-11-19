@@ -3,10 +3,9 @@
 //! kills a plugin that does not answer in time.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,6 +15,7 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
+use crate::spawn::Child;
 use crate::{Error, Hello, HostCall, MAX_CALLS, MAX_RECORD, Notification, PROTOCOL};
 
 /// The sandbox every plugin runs under (ADR 0020).
@@ -25,9 +25,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// and is stopped (red team P2).
 const QUEUE_MAX: usize = 256;
 
-/// Deny-default: reads (but not of the home folder's contents beyond the plugin's own folders),
-/// starting programs that inherit the profile, writes only to `/dev/null`; no network, no Mach
-/// services, so no Launch Services, Apple Events or XPC to act outside the sandbox.
+/// Deny-default: reads, except the contents of anything in the home folder but the plugin's own
+/// folder and `plugins/Config`; starting programs that inherit the profile; writes only to
+/// `/dev/null`; no network, no Mach services, so no Launch Services, Apple Events or XPC to act
+/// outside the sandbox.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow process-exec)
@@ -46,10 +47,11 @@ pub struct Config {
     pub executable: PathBuf,
     /// The plugin's folder: its working folder, readable.
     pub dir: PathBuf,
-    /// `plugins/Config`, readable for the plugin's settings.
+    /// `plugins/Config`, readable for the plugin's settings; refused when it is a link.
     pub config_dir: PathBuf,
     pub home: PathBuf,
-    /// The login shell's `PATH` (ADR 0012); its folders under `home` are readable too.
+    /// The login shell's `PATH` (ADR 0012), without its folders inside `home`, which the
+    /// plugin may not read.
     pub path: Option<String>,
     /// `SANDBOX_EXEC`, or another path in tests that check the refusal.
     pub sandbox: PathBuf,
@@ -163,58 +165,49 @@ impl Plugin {
         if !config.sandbox.is_file() {
             return Err(Error::NoSandbox);
         }
+        if std::fs::symlink_metadata(&config.config_dir)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err(Error::Spawn(format!(
+                "{} is a link",
+                config.config_dir.display()
+            )));
+        }
         let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let home = real(&config.home);
-        let mut profile = PROFILE.to_owned();
-        let mut command = Command::new(&config.sandbox);
-        command
-            .arg("-D")
-            .arg(param("HOME", &home))
-            .arg("-D")
-            .arg(param("PLUGIN_DIR", &real(&config.dir)))
-            .arg("-D")
-            .arg(param("CONFIG_DIR", &real(&config.config_dir)));
-        // An interpreter on the login PATH inside the home folder (nvm, pyenv) stays readable.
-        let path_dirs: Vec<PathBuf> = config
-            .path
-            .iter()
-            .flat_map(std::env::split_paths)
-            .map(|dir| real(&dir))
-            .filter(|dir| dir.starts_with(&home))
-            .collect();
-        for (i, dir) in path_dirs.iter().enumerate() {
-            let name = format!("PATH_{i}");
-            profile.push_str(&format!(
-                "(allow file-read-data (subpath (param \"{name}\")))\n"
-            ));
-            command.arg("-D").arg(param(&name, dir));
-        }
-        command
-            .arg("-p")
-            .arg(&profile)
-            .arg(&config.executable)
-            .current_dir(&config.dir)
-            .env_clear()
-            .env(
+        // A login-PATH folder inside the home folder (nvm, pyenv) is not readable, so it is not
+        // searched either (red team P2).
+        let path = config.path.as_deref().map(|path| {
+            let kept: Vec<PathBuf> = std::env::split_paths(path)
+                .filter(|dir| !real(dir).starts_with(&home))
+                .collect();
+            std::env::join_paths(kept).unwrap_or_default()
+        });
+        let args = [
+            "-D".into(),
+            param("HOME", &home),
+            "-D".into(),
+            param("PLUGIN_DIR", &real(&config.dir)),
+            "-D".into(),
+            param("CONFIG_DIR", &real(&config.config_dir)),
+            "-p".into(),
+            PROFILE.into(),
+            config.executable.clone().into_os_string(),
+        ];
+        let env = [
+            (
                 "PATH",
-                config
-                    .path
-                    .as_deref()
-                    .unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin"),
-            )
-            .env("HOME", &config.home)
-            .env("LANG", "en_US.UTF-8")
-            .env("TESSERA_PLUGIN_DIR", &config.dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        let mut child = command.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
+                path.unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            ),
+            ("HOME", config.home.clone().into_os_string()),
+            ("LANG", "en_US.UTF-8".into()),
+            ("TESSERA_PLUGIN_DIR", config.dir.clone().into_os_string()),
+        ];
+        let spawned = crate::spawn::spawn(&config.sandbox, &args, &env, &config.dir)
+            .map_err(|e| Error::Spawn(e.to_string()))?;
+        let (child, stdin, stdout, stderr) =
+            (spawned.child, spawned.stdin, spawned.stdout, spawned.stderr);
         let pid = child.id();
-        let missing = || Error::Spawn("child pipe missing".into());
-        let stdin = child.stdin.take().ok_or_else(missing)?;
-        let stdout = child.stdout.take().ok_or_else(missing)?;
-        let stderr = child.stderr.take().ok_or_else(missing)?;
         let (queue, queued) = mpsc::sync_channel(QUEUE_MAX);
         let shared = Arc::new(Shared {
             stdin: Mutex::new(Some(queue)),
@@ -402,7 +395,7 @@ fn reply_line(id: &Value, answer: Result<Value, (i64, String)>) -> Vec<u8> {
     line
 }
 
-fn write_stdin(mut pipe: ChildStdin, queue: mpsc::Receiver<Out>, shared: &Shared) {
+fn write_stdin(mut pipe: File, queue: mpsc::Receiver<Out>, shared: &Shared) {
     for out in queue {
         let (line, reply) = match out {
             Out::Line(line) => (line, false),

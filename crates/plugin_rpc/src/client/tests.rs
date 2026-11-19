@@ -3,6 +3,7 @@ use crate::FuncItem;
 use futures::executor::block_on;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 
 const LONG: Duration = Duration::from_secs(20);
@@ -227,4 +228,82 @@ sleep 60
         matches!(exit, Exit::Killed(ref why) if why.contains("read")),
         "{exit:?}"
     );
+}
+
+/// A script that reports `$1`-style checks as its name: each check is `label=command`, run in
+/// the sandbox, answering `label=yes` or `label=no`.
+fn reporter(checks: &[(&str, &str)]) -> String {
+    let mut script = String::from("#!/bin/sh\n");
+    let mut name = Vec::new();
+    for (label, command) in checks {
+        script.push_str(&format!(
+            "{label}=no; {command} >/dev/null 2>&1 && {label}=yes\n"
+        ));
+        name.push(format!("{label}=${label}"));
+    }
+    script.push_str(&format!(
+        r#"read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocol":"tessera-plugin/1"}}}}'
+read l; echo "{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"name\":\"{}\"}}}}"
+read l; echo '{{"jsonrpc":"2.0","id":3,"result":{{"items":[]}}}}'
+while read l; do :; done
+"#,
+        name.join(" ")
+    ));
+    script
+}
+
+/// Red team P2 (sandbox reads): a login-PATH folder inside the home folder is not readable, and
+/// is not on the plugin's PATH; folders outside the home folder stay readable.
+#[test]
+fn a_home_path_folder_is_not_readable() {
+    let mut rig = rig(&reporter(&[
+        ("h", "cat \"$HOME/bin/tool\""),
+        ("p", "echo \"$PATH\" | grep -q \"$HOME\""),
+        ("s", "cat /usr/bin/true"),
+    ]));
+    let bin = rig.home.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::write(bin.join("tool"), "a tool").expect("tool");
+    rig.config.path = Some(format!("{}:/usr/bin:/bin", bin.display()));
+    let (plugin, _, _) = start(&rig.config);
+    assert_eq!(
+        block_on(plugin.hello(LONG)).expect("hello").name,
+        "h=no p=no s=yes"
+    );
+}
+
+/// Red team P2 (sandbox reads): a `Config` folder that is a link is refused; the plugin does not
+/// start.
+#[test]
+fn a_linked_config_folder_is_refused() {
+    let mut rig = rig(HELLO);
+    let linked = rig.home.join("plugins").join("Config-link");
+    std::os::unix::fs::symlink(&rig.home, &linked).expect("link");
+    rig.config.config_dir = linked;
+    let started = Plugin::start(&rig.config, |_, _| {}, |_| {});
+    assert!(
+        matches!(started, Err(Error::Spawn(ref why)) if why.contains("link")),
+        "{:?}",
+        started.err()
+    );
+}
+
+/// Red team P2 (descriptors): a descriptor Tessera holds open without close-on-exec does not
+/// reach the plugin; only stdin, stdout and stderr do.
+#[test]
+fn a_plugin_inherits_only_its_three_pipes() {
+    let file = tempfile::tempfile().expect("tmp");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+    // SAFETY: fcntl on a descriptor this test owns.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+    let rig = rig(&reporter(&[
+        ("i", &format!("test -e /dev/fd/{fd}")),
+        ("o", "test -e /dev/fd/2"),
+    ]));
+    let (plugin, _, _) = start(&rig.config);
+    assert_eq!(
+        block_on(plugin.hello(LONG)).expect("hello").name,
+        "i=no o=yes"
+    );
+    drop(file);
 }
