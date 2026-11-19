@@ -13,11 +13,14 @@ because 0020 is reserved for M8's plugin ADR, which runs in parallel from the sa
   (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, a folder only the user can enter). Both ends check the
   peer's uid with `getpeereid(2)` against their own effective uid. `TESSERA_CLI_SOCKET` names
   another path (tests use a temporary folder).
-- The socket's folder, the default and an override's alike, must be the user's, mode 0700 and
-  not a link (`lstat`), or the app serves no CLI. The socket is bound under umask 0177, so it is
-  0600 from the moment it exists; nothing is chmodded by path afterwards. An entry already at the
-  path is removed only when `lstat` shows a socket of the user that no app answers (stale); a file,
-  link, folder or another user's socket is refused and named, never removed.
+- The socket's folder, the default and an override's alike, is opened by descriptor
+  (`O_NOFOLLOW | O_DIRECTORY`) and must be, by `fstat` on it, the user's and mode 0700, or the app
+  serves no CLI. The socket is bound under umask 0177, so it is 0600 from the moment it exists;
+  nothing is chmodded by path afterwards. An entry already at the path is removed only when
+  `fstatat(AT_SYMLINK_NOFOLLOW)` on the folder's descriptor shows a socket of the user that no app
+  answers (stale), and still the same entry after that probe, and then by `unlinkat` on the same
+  descriptor, so a path component swapped meanwhile cannot redirect the removal; a file, link,
+  folder or another user's socket is refused and named, never removed.
 - Replies are written off the UI thread, by a 5 s deadline; a client that stops reading is
   dropped, so it cannot freeze the app.
 - Commands: `open <files> [-n line] [-c col]`, `list`, `goto <line> [col]`, `run <IDM_* name or

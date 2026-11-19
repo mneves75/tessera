@@ -63,10 +63,11 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
 
 - It reaches the running app over a Unix socket, `tessera-cli.sock` in the per-user temp folder
   (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, Apple `confstr(3)`). Its folder, also under
-  `TESSERA_CLI_SOCKET`, must be the user's, 0700 and no link (`lstat`); the socket is bound under
-  umask 0177, so it is 0600 when it appears. Each end checks the other's uid with `getpeereid(3)`
-  against its own. An entry at the path is replaced only when it is a socket of the user that no
-  app answers; anything else is refused and named. Replies leave the UI thread and a client that
+  `TESSERA_CLI_SOCKET`, is opened with `O_NOFOLLOW | O_DIRECTORY` and must be, by `fstat`, the
+  user's and 0700; the socket is bound under umask 0177, so it is 0600 when it appears. Each end
+  checks the other's uid with `getpeereid(3)` against its own. An entry at the path is replaced
+  only when `fstatat` on the folder's descriptor shows a socket of the user that no app answers,
+  and it is removed with `unlinkat` on that descriptor; anything else is refused and named. Replies leave the UI thread and a client that
   reads nothing for 5 s is dropped.
 - Commands: `open <files>`, `list`, `goto <line> [col]`, `run <IDM_* name or id>`, `text <file>`,
   `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
@@ -94,7 +95,8 @@ is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as 
 - Not yet: standard input as an untitled buffer (fixture MAC-06), the install menu item and
   `tessera.1`. The symlink is never installed system-wide by Tessera.
 - Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
-  an open or linked folder refused, a client that never reads, refusals, start), and
+  an open or linked folder refused, a folder swapped in after the check keeps its entry, a client
+  that never reads, refusals, start), and
   `cli_server::tests` (caret and read-only, `text` from the buffer, `wait` until the tab closes,
   `run` refusals, Search on Internet and Paste refused, no allowed command in `reaches_out`).
 

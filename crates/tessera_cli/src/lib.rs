@@ -5,7 +5,6 @@
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -231,81 +230,147 @@ pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-/// Refuses a socket folder that is not this user's, is open to others or is a link (`lstat`), so
-/// no other user can swap the entries in it.
-fn check_folder(folder: &Path) -> io::Result<()> {
-    let meta = std::fs::symlink_metadata(folder)?;
+/// Opens the socket folder by descriptor (`O_NOFOLLOW | O_DIRECTORY`) and refuses, by `fstat` on
+/// that descriptor, one that is not this user's or is open to others, so no other user can swap
+/// the entries in it. A link at the folder's own name fails the open.
+fn open_folder(folder: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
     let refuse = |why: &str| {
-        Err(io::Error::new(
+        io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("the socket folder {} {why}", folder.display()),
-        ))
+        )
     };
-    if meta.file_type().is_symlink() {
-        return refuse("is a link");
+    let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: `name` is a NUL-terminated path.
+    let fd = unsafe {
+        libc::open(
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::ELOOP) => refuse("is a link"),
+            Some(libc::ENOTDIR) => refuse("is not a folder"),
+            _ => error,
+        });
     }
-    if !meta.is_dir() {
-        return refuse("is not a folder");
+    // SAFETY: `fd` was just opened and is owned by nothing else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: the descriptor is open and `stat` is a valid out-pointer.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        return Err(refuse("is not a folder"));
     }
     // SAFETY: geteuid has no preconditions.
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return refuse("belongs to another user");
+    if stat.st_uid != unsafe { libc::geteuid() } {
+        return Err(refuse("belongs to another user"));
     }
-    if meta.mode() & 0o777 != 0o700 {
-        return refuse(&format!("has mode {:o}, not 0700", meta.mode() & 0o777));
+    let mode = stat.st_mode & 0o777;
+    if mode != 0o700 {
+        return Err(refuse(&format!("has mode {mode:o}, not 0700")));
     }
-    Ok(())
+    Ok(fd)
+}
+
+/// The entry `name` in the folder `dir`, not following a link (`fstatat`,
+/// `AT_SYMLINK_NOFOLLOW`); `None` when there is none.
+fn entry(dir: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<Option<libc::stat>> {
+    // SAFETY: the descriptor is open, `name` is NUL-terminated and `stat` a valid out-pointer.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result == 0 {
+        return Ok(Some(stat));
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::NotFound => Ok(None),
+        _ => Err(error),
+    }
 }
 
 /// What an entry at the socket path is, for a refusal.
-fn kind(meta: &std::fs::Metadata) -> &'static str {
-    let kind = meta.file_type();
-    if kind.is_symlink() {
-        "a link"
-    } else if kind.is_file() {
-        "a regular file"
-    } else if kind.is_dir() {
-        "a folder"
-    } else if kind.is_socket() {
-        "another user's socket"
-    } else {
-        "a special file"
+fn kind(stat: &libc::stat) -> &'static str {
+    match stat.st_mode & libc::S_IFMT {
+        libc::S_IFLNK => "a link",
+        libc::S_IFREG => "a regular file",
+        libc::S_IFDIR => "a folder",
+        libc::S_IFSOCK => "another user's socket",
+        _ => "a special file",
     }
 }
 
-/// Binds the socket at mode 0600 in a folder [`check_folder`] accepts. An entry already at the
-/// path is removed only when `lstat` shows a socket of this user that no app answers on (stale);
-/// one that answers belongs to a running app, and anything else is refused by kind.
+/// Binds the socket at mode 0600 in a folder [`open_folder`] accepts. An entry already at the path
+/// is removed only when `fstatat` on the folder's descriptor shows a socket of this user that no
+/// app answers on (stale), and then by `unlinkat` on that descriptor, so a path swapped meanwhile
+/// cannot redirect the removal; one that answers belongs to a running app, and anything else is
+/// refused by kind. The override path (`TESSERA_CLI_SOCKET`) goes the same way.
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    bind_with(path, |path| UnixStream::connect(path).is_ok())
+}
+
+/// [`bind`], with `answers` probing whether an app answers on a socket of this user at `path`.
+fn bind_with(path: &Path, answers: impl FnOnce(&Path) -> bool) -> io::Result<UnixListener> {
+    use std::os::unix::ffi::OsStrExt as _;
     let folder = path
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
         .ok_or_else(|| io::Error::other(format!("{} has no folder", path.display())))?;
-    check_folder(folder)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            // SAFETY: geteuid has no preconditions.
-            let mine = meta.uid() == unsafe { libc::geteuid() };
-            if !(meta.file_type().is_socket() && mine) {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other(format!("{} has no file name", path.display())))?;
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(io::Error::other)?;
+    let dir = open_folder(folder)?;
+    if let Some(stat) = entry(&dir, &name)? {
+        // SAFETY: geteuid has no preconditions.
+        let mine = stat.st_uid == unsafe { libc::geteuid() };
+        if !(stat.st_mode & libc::S_IFMT == libc::S_IFSOCK && mine) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} is {}, not Tessera's socket; it is left alone",
+                    path.display(),
+                    kind(&stat)
+                ),
+            ));
+        }
+        if answers(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "another Tessera answers on the socket",
+            ));
+        }
+        // The probe connects by path; only the entry checked, still in the folder checked, goes.
+        match entry(&dir, &name)? {
+            Some(again) if (again.st_dev, again.st_ino) == (stat.st_dev, stat.st_ino) => {
+                // SAFETY: the descriptor is open and `name` is NUL-terminated.
+                if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!(
-                        "{} is {}, not Tessera's socket; it is left alone",
-                        path.display(),
-                        kind(&meta)
+                        "{} changed while it was checked; it is left alone",
+                        path.display()
                     ),
                 ));
             }
-            if UnixStream::connect(path).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "another Tessera answers on the socket",
-                ));
-            }
-            std::fs::remove_file(path)?;
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
     }
     // The socket is 0600 from the moment it exists: no chmod by path afterwards, which a link
     // swapped in could redirect. The umask is the process's: binds take turns, so one cannot
@@ -566,8 +631,7 @@ mod tests {
         if std::env::var_os(SOCKET_ENV).is_none() {
             assert!(path.starts_with("/var/folders") || path.starts_with("/private/var/folders"));
             assert!(path.ends_with(SOCKET_NAME));
-            check_folder(path.parent().expect("a folder"))
-                .expect("the per-user temp folder passes");
+            open_folder(path.parent().expect("a folder")).expect("the per-user temp folder passes");
         }
     }
 
@@ -752,5 +816,31 @@ mod tests {
         let mut got = Vec::new();
         io::Read::read_to_end(&mut &client, &mut got).expect("read to the drop");
         assert!(got.len() < size, "the client was dropped mid-reply");
+    }
+
+    /// A stale socket is removed from the folder that was checked, by its descriptor: a folder
+    /// swapped in under the same path between the check and the removal keeps its entry.
+    #[test]
+    fn a_folder_swapped_in_after_the_check_keeps_its_entry() {
+        let root = private_folder();
+        let folder = root.path().join("sock");
+        std::fs::create_dir(&folder).expect("folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let path = folder.join("s.sock");
+        drop(bind(&path).expect("bind"));
+        let moved = root.path().join("moved");
+        let _ = bind_with(&path, |_| {
+            std::fs::rename(&folder, &moved).expect("move the checked folder away");
+            std::fs::create_dir(&folder).expect("a folder in its place");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod");
+            std::fs::write(&path, b"keep").expect("an entry in it");
+            false
+        });
+        assert_eq!(std::fs::read(&path).expect("kept"), b"keep");
+        assert!(
+            std::fs::symlink_metadata(moved.join("s.sock")).is_err(),
+            "the checked stale socket is the one removed"
+        );
     }
 }
