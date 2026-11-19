@@ -1,7 +1,7 @@
 diff --git a/src/buffer_store.rs b/src/buffer_store.rs
 --- a/src/buffer_store.rs
 +++ b/src/buffer_store.rs
-@@ -386,6 +386,32 @@
+@@ -386,6 +386,32 @@ impl RemoteBufferStore {
      }
  }
  
@@ -34,7 +34,7 @@ diff --git a/src/buffer_store.rs b/src/buffer_store.rs
  impl LocalBufferStore {
      /// `old_file` is given when saving the buffer to a new path, holding the file the buffer had
      /// before, if any.
-@@ -411,12 +437,21 @@
+@@ -411,12 +437,21 @@ impl LocalBufferStore {
                  .as_ref()
                  .is_some_and(|file| file.disk_state() == DiskState::New);
  
@@ -60,7 +60,7 @@ diff --git a/src/buffer_store.rs b/src/buffer_store.rs
              let mtime = new_file.disk_state().mtime();
              this.update(cx, |this, cx| {
                  if let Some((downstream_client, project_id)) = this.downstream_client.clone() {
-@@ -694,8 +729,13 @@
+@@ -694,8 +729,13 @@ impl LocalBufferStore {
          worktree: Entity<Worktree>,
          cx: &mut Context<BufferStore>,
      ) -> Task<Result<Entity<Buffer>>> {
@@ -74,3 +74,30 @@ diff --git a/src/buffer_store.rs b/src/buffer_store.rs
              let path = path.clone();
              let buffer = match load_file.await {
                  Ok(loaded) => {
+diff --git a/src/git_store.rs b/src/git_store.rs
+--- a/src/git_store.rs
++++ b/src/git_store.rs
+@@ -99,6 +99,12 @@ use worktree::{
+ };
+ use zeroize::Zeroize;
+ 
++/// Tessera (07-panels, FAW-GIT-1): when set, the repositories a visible worktree finds are not
++/// tracked, so no `Repository` is made for them, no scan is scheduled and no `git` process starts.
++pub struct NoVisibleWorktreeRepositories;
++
++impl gpui::Global for NoVisibleWorktreeRepositories {}
++
+ pub struct GitStore {
+     state: GitStoreState,
+     project: Option<WeakEntity<Project>>,
+@@ -2414,6 +2420,10 @@ impl GitStore {
+                 else {
+                     return;
+                 };
++                if cx.has_global::<NoVisibleWorktreeRepositories>() && worktree.read(cx).is_visible()
++                {
++                    return;
++                }
+                 log::debug!("received worktree update for repositories: {changed_repos:?}");
+                 self.update_repositories_from_worktree(
+                     *worktree_id,

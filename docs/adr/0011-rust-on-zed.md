@@ -30,6 +30,14 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   settings turn off telemetry, language servers, formatters (Prettier), git integration and edit
   predictions; the binary answers Zed's `--printenv` re-invocation as Zed's does. AI goes to pi in a
   child process, only on request (ADR 0012).
+- **Local side effects Tessera keeps.** The login-shell environment capture (`--printenv`), and
+  `git` on a repository enclosing a file opened from File > Open (invisible worktrees). A visible
+  folder (Folder as Workspace, a folder opened from Finder) tracks no repository, so Zed's git
+  store starts no `git` there (`project::git_store::NoVisibleWorktreeRepositories`, set in
+  `confine_folders`; 07-panels, FAW-GIT-1). The process sets `GIT_NO_LAZY_FETCH=1` before
+  anything else, and so does the environment it prints for `--printenv`, so the `git` that remains
+  never fetches a partial clone's missing objects from its remote. Adding a folder starts Zed's
+  worktree scan and file watcher: reads only.
 - **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
   (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
   `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before

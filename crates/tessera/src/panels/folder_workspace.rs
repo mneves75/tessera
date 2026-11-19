@@ -533,7 +533,7 @@ mod tests {
             .expect("canonical")
             .join("root");
         let old = root.join("a").join("b").join("old.txt");
-        std::fs::create_dir_all(old.parent().unwrap()).expect("mkdir");
+        std::fs::create_dir_all(root.join("a").join("b")).expect("mkdir");
         std::fs::write(&old, "old\n").expect("write");
         let outside = folder
             .path()
@@ -632,7 +632,7 @@ mod tests {
             .expect("canonical")
             .join("root");
         let kept = root.join("a").join("b").join("kept.txt");
-        std::fs::create_dir_all(kept.parent().unwrap()).expect("mkdir");
+        std::fs::create_dir_all(root.join("a").join("b")).expect("mkdir");
         std::fs::write(&kept, "kept\n").expect("write");
         let (_workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
         let cx = &mut cx;
@@ -655,6 +655,39 @@ mod tests {
         ] {
             assert!(cx.debug_bounds(dead).is_none(), "{dead}");
         }
+    }
+
+    /// FAW-GIT-1: a folder that is a git repository adds no repository to Zed's git store, so no
+    /// scan is scheduled and no `git` process starts; Tessera has no git UI.
+    #[gpui::test]
+    async fn a_repository_folder_starts_no_git(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let root = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("repo");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .expect("git init");
+        assert!(init.success());
+        let kept = root.join("kept.txt");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        // Zed's scanner reports the repository after its first pass.
+        for _ in 0..100 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let repositories =
+            project.read_with(cx, |p, cx| p.git_store().read(cx).repositories().len());
+        assert_eq!(repositories, 0, "no repository, so no git scan");
     }
 
     /// FAW-GUARD-1: every refused name is an action Tessera links, so none is left unguarded by a
