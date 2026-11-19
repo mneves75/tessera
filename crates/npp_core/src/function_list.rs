@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use npp_regex::{FindFlags, SearchDocument};
 
@@ -335,23 +336,91 @@ pub struct Found {
 
 type Zones = Vec<(usize, usize)>;
 
+/// The bytes one parse may search in all, summed over every search (07-panels, FL-RUN-6).
+/// Notepad++ sets no limit; Boost bounds each match, not the parse.
+pub const WORK_BYTES: u64 = 512 << 20;
+
+/// The most entries one parse may find (FL-RUN-6), so the panel never lays out more rows.
+pub const MAX_ENTRIES: usize = 10_000;
+
+/// What one parse may do: `bytes` searched in all, `entries` found, and a flag that stops it
+/// early when set (the panel sets it when a newer parse replaces this one).
+pub struct Budget<'a> {
+    pub bytes: u64,
+    pub entries: usize,
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+impl Default for Budget<'_> {
+    fn default() -> Self {
+        Self {
+            bytes: WORK_BYTES,
+            entries: MAX_ENTRIES,
+            cancel: None,
+        }
+    }
+}
+
+/// Why a parse found nothing it reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The parse needed more than its [`Budget`] allows.
+    OverBudget,
+    /// The budget's cancel flag was set.
+    Cancelled,
+}
+
 struct Search<'a> {
     doc: SearchDocument,
     text: &'a str,
+    bytes_left: u64,
+    entries: usize,
+    cancel: Option<&'a AtomicBool>,
+    stopped: Option<Stopped>,
 }
 
 impl Search<'_> {
     /// `searchInTarget` with the function list's flags. A pattern Boost refuses finds nothing:
     /// the negative return ends every loop that reads it (fp:403, :481, :548, :596, :641).
+    ///
+    /// Each search spends the bytes it covered, from `from` to the match's end or to `to`, and at
+    /// least one; once the budget is spent or cancelled every search finds nothing, which ends
+    /// every loop, and the parse reports [`Stopped`].
     fn find(&mut self, pattern: &str, from: usize, to: usize) -> Option<Range<usize>> {
+        if self.stopped.is_some() {
+            return None;
+        }
+        if self.cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            self.stopped = Some(Stopped::Cancelled);
+            return None;
+        }
         let flags = FindFlags {
             dot_matches_newline: true,
             ..FindFlags::default()
         };
-        self.doc
+        let hit = self
+            .doc
             .find(pattern, from as isize, to as isize, flags)
             .ok()
-            .flatten()
+            .flatten();
+        let reached = hit.as_ref().map_or(to, |hit| hit.end);
+        let cost = u64::try_from(reached.saturating_sub(from)).unwrap_or(u64::MAX).max(1);
+        if cost > self.bytes_left {
+            self.bytes_left = 0;
+            self.stopped = Some(Stopped::OverBudget);
+            return None;
+        }
+        self.bytes_left -= cost;
+        hit
+    }
+
+    /// Keeps an entry, or stops the parse once it would hold more than its budget allows.
+    fn push(&mut self, found: &mut Vec<Found>, entry: Found) {
+        if found.len() >= self.entries {
+            self.stopped = Some(Stopped::OverBudget);
+            return;
+        }
+        found.push(entry);
     }
 
     /// `getGenericText` into a 1024-byte buffer (`ScintillaEditView.cpp:2733-2738`,
@@ -450,7 +519,7 @@ impl Search<'_> {
                 let commented = comments
                     .is_some_and(|zones| in_zones(fi.pos, zones) || in_zones(fi.class_pos, zones));
                 if !commented {
-                    found.push(fi);
+                    self.push(found, fi);
                 }
             }
             begin = hit.end;
@@ -563,15 +632,21 @@ fn invert_zones(zones: &Zones, begin: usize, end: usize) -> Zones {
 }
 
 /// Runs a parser over a whole document (`FunctionParsersManager::parse`, fp:503-515, and each
-/// parser's `parse`, fp:700-746). The result is in the order Notepad++ finds it.
-pub fn parse(rules: &Rules, text: &str) -> Vec<Found> {
+/// parser's `parse`, fp:700-746). The result is in the order Notepad++ finds it, or
+/// [`Stopped`] when the parse ran out of its `budget` or was cancelled: a parse cut short reports
+/// nothing rather than a partial list.
+pub fn parse(rules: &Rules, text: &str, budget: &Budget<'_>) -> Result<Vec<Found>, Stopped> {
     let mut found = Vec::new();
     let Some(kind) = &rules.kind else {
-        return found;
+        return Ok(found);
     };
     let mut search = Search {
         doc: SearchDocument::new(text),
         text,
+        bytes_left: budget.bytes,
+        entries: budget.entries,
+        cancel: budget.cancel,
+        stopped: None,
     };
     let end = text.len();
     let comments = search.comment_zones(&rules.comment_expr, 0, end);
@@ -598,7 +673,10 @@ pub fn parse(rules: &Rules, text: &str) -> Vec<Found> {
             }
         }
     }
-    found
+    match search.stopped {
+        Some(stopped) => Err(stopped),
+        None => Ok(found),
+    }
 }
 
 /// A tree item: a class node (with children) or a function leaf. `pos` is the byte offset the

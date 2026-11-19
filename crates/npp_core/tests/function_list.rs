@@ -8,9 +8,14 @@
 use std::path::Path;
 
 use npp_core::function_list::{
-    Item, SHIPPED, build_tree, filter, parse, parse_override_map, parse_rules, sort_by_name,
-    sort_by_position,
+    Budget, Found, Item, MAX_ENTRIES, Rules, SHIPPED, Stopped, build_tree, filter, parse,
+    parse_override_map, parse_rules, sort_by_name, sort_by_position,
 };
+
+/// A parse within the default budget, which every fixture fits.
+fn found(rules: &Rules, text: &str) -> Vec<Found> {
+    parse(rules, text, &Budget::default()).expect("within the budget")
+}
 
 fn render(items: &[Item], text: &str, depth: usize, out: &mut String) {
     for item in items {
@@ -34,7 +39,7 @@ fn tree_of(file: &str, source: &str) -> Vec<Item> {
         .map(|(_, xml)| *xml)
         .unwrap_or_else(|| panic!("{file} is not shipped"));
     let rules = parse_rules(xml).unwrap_or_else(|| panic!("{file} does not load"));
-    let mut tree = build_tree(&parse(&rules, source));
+    let mut tree = build_tree(&found(&rules, source));
     sort_by_position(&mut tree);
     tree
 }
@@ -126,7 +131,7 @@ fn attribute_line_breaks_survive_so_free_spacing_comments_end() {
          </parser></functionList></NotepadPlus>",
     )
     .expect("loads");
-    let found = parse(&rules, "fn alpha\nfn beta\nend\n");
+    let found = found(&rules, "fn alpha\nfn beta\nend\n");
     let names: Vec<_> = found.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["alpha", "beta"]);
 }
@@ -148,7 +153,7 @@ fn unit(main: &str, name: &[&str], comment: &str) -> npp_core::function_list::Ru
 #[test]
 fn a_match_ending_at_the_documents_end_is_dropped() {
     let rules = unit("def \\w+", &[], "");
-    let names: Vec<_> = parse(&rules, "def a\ndef b")
+    let names: Vec<_> = found(&rules, "def a\ndef b")
         .into_iter()
         .map(|f| f.name)
         .collect();
@@ -159,7 +164,7 @@ fn a_match_ending_at_the_documents_end_is_dropped() {
 #[test]
 fn rules_match_without_regard_to_case() {
     let rules = unit("def \\w+", &["\\w+$"], "");
-    let names: Vec<_> = parse(&rules, "DEF Up\ndef low\n")
+    let names: Vec<_> = found(&rules, "DEF Up\ndef low\n")
         .into_iter()
         .map(|f| f.name)
         .collect();
@@ -171,13 +176,13 @@ fn rules_match_without_regard_to_case() {
 #[test]
 fn the_byte_after_a_comment_is_outside_every_zone() {
     let rules = unit("def \\w+", &["\\w+$"], "#[^\\n]*\\n");
-    let names: Vec<_> = parse(&rules, "#c\ndef a\ndef b\n")
+    let names: Vec<_> = found(&rules, "#c\ndef a\ndef b\n")
         .into_iter()
         .map(|f| f.name)
         .collect();
     // The comment is 0..3; the zone after it starts at 4, "ef a".
     assert_eq!(names, ["b"]);
-    let names: Vec<_> = parse(&rules, "#c\n\ndef a\ndef b\n")
+    let names: Vec<_> = found(&rules, "#c\n\ndef a\ndef b\n")
         .into_iter()
         .map(|f| f.name)
         .collect();
@@ -189,7 +194,7 @@ fn the_byte_after_a_comment_is_outside_every_zone() {
 fn a_name_is_cut_at_1023_bytes() {
     let rules = unit("def \\w+", &["\\w+$"], "");
     let long = "x".repeat(1500);
-    let found = parse(&rules, &format!("def {long}\n"));
+    let found = found(&rules, &format!("def {long}\n"));
     assert_eq!(found[0].name.len(), 1023);
 }
 
@@ -197,7 +202,7 @@ fn a_name_is_cut_at_1023_bytes() {
 #[test]
 fn an_invalid_pattern_finds_nothing() {
     let rules = unit("def (", &[], "");
-    assert!(parse(&rules, "def (\n").is_empty());
+    assert!(found(&rules, "def (\n").is_empty());
 }
 
 /// A rule file without an id, or not Notepad++'s layout, does not load (functionParser.cpp:191-208).
@@ -213,7 +218,7 @@ fn a_rule_file_needs_its_layout_and_an_id() {
             .expect("loads");
     assert_eq!(rules.display_name, "x");
     assert!(rules.kind.is_none());
-    assert!(parse(&rules, "anything\n").is_empty());
+    assert!(found(&rules, "anything\n").is_empty());
 }
 
 /// Entries of one class share the root's first node of that name; sorting by name and the
@@ -232,7 +237,7 @@ fn the_tree_groups_by_class_sorts_and_filters() {
         ..rules
     };
     let text = "B::zed\nA::one\nB::alpha\n";
-    let mut tree = build_tree(&parse(&rules, text));
+    let mut tree = build_tree(&found(&rules, text));
     let mut out = String::new();
     render(&tree, text, 0, &mut out);
     assert_eq!(out, "B :1\n  zed :1\n  alpha :3\nA :2\n  one :2\n");
@@ -270,7 +275,7 @@ fn the_caret_marks_the_nearest_entry_above_it() {
     use npp_core::function_list::mark;
     let rules = unit("def \\w+", &["\\w+$"], "");
     let text = "def a\n\ndef b\nx\n";
-    let tree = build_tree(&parse(&rules, text));
+    let tree = build_tree(&found(&rules, text));
     let line = |pos: usize| {
         text.as_bytes()[..pos]
             .iter()
@@ -280,6 +285,36 @@ fn the_caret_marks_the_nearest_entry_above_it() {
     assert_eq!(mark(&tree, 0, line), Some(vec![0]));
     assert_eq!(mark(&tree, 1, line), Some(vec![0]));
     assert_eq!(mark(&tree, 3, line), Some(vec![1]));
-    let tree = build_tree(&parse(&rules, "\ndef a\nx\n"));
+    let tree = build_tree(&found(&rules, "\ndef a\nx\n"));
     assert_eq!(mark(&tree, 0, |_| 1), None);
+}
+
+/// FL-RUN-6: a parse that needs more searching than its budget, or finds more than
+/// `MAX_ENTRIES`, or is cancelled, reports why instead of a partial list.
+#[test]
+fn a_parse_stops_at_its_budget_and_when_cancelled() {
+    let rules = unit("def \\w+", &["\\w+$"], "");
+    let text = "def a\n".repeat(100);
+    assert_eq!(found(&rules, &text).len(), 100);
+    let tight = Budget {
+        bytes: 50,
+        ..Budget::default()
+    };
+    assert_eq!(parse(&rules, &text, &tight), Err(Stopped::OverBudget));
+    let few = Budget {
+        entries: 99,
+        ..Budget::default()
+    };
+    assert_eq!(parse(&rules, &text, &few), Err(Stopped::OverBudget));
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    let budget = Budget {
+        cancel: Some(&cancelled),
+        ..Budget::default()
+    };
+    assert_eq!(parse(&rules, &text, &budget), Err(Stopped::Cancelled));
+    let many = "def a\n".repeat(MAX_ENTRIES + 1);
+    assert_eq!(
+        parse(&rules, &many, &Budget::default()),
+        Err(Stopped::OverBudget)
+    );
 }
