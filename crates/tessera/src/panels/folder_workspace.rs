@@ -207,13 +207,20 @@ impl Focusable for FolderPanel {
 
 impl Render for FolderPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let dragged = self.dragged.clone();
-        // A drag's payload is private to GPUI; its moves hand it over, so the last one is kept.
+        let (moved, exited) = (self.dragged.clone(), self.dragged.clone());
+        // A drag's payload is private to GPUI; its moves over the panel hand it over, so the last
+        // one is kept. It is cleared when the drag leaves the panel or the window (a cancel) and
+        // taken by the drop, so a later drop never opens a finished drag's files.
         div()
             .size_full()
             .on_drag_move::<ExternalPaths>(move |event, _, cx| {
-                *dragged.borrow_mut() = event.drag(cx).paths().to_vec();
+                *moved.borrow_mut() = if event.bounds.contains(&event.event.position) {
+                    event.drag(cx).paths().to_vec()
+                } else {
+                    Vec::new()
+                };
             })
+            .on_file_drop_exit(move |_, _, _| exited.borrow_mut().clear())
             .child(Guard {
                 refused: self.refused.clone(),
                 inner: self.inner.clone(),
@@ -743,6 +750,59 @@ mod tests {
             }
             assert_eq!(tree(&root), before, "{name} changed the folder");
         }
+    }
+
+    /// FAW-DROP-1: a Finder drag that leaves the window leaves nothing behind, so a later drag of
+    /// a row dropped on the panel opens nothing.
+    #[gpui::test]
+    async fn a_cancelled_finder_drag_opens_nothing_later(cx: &mut gpui::TestAppContext) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let base = folder.path().canonicalize().expect("canonical");
+        let root = base.join("root");
+        let kept = root.join("a").join("b").join("kept.txt");
+        std::fs::create_dir_all(root.join("a").join("b")).expect("mkdir");
+        std::fs::write(&kept, "kept\n").expect("write");
+        let finder = base.join("finder.txt");
+        std::fs::write(&finder, "from Finder\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &kept).await;
+        let cx = &mut cx;
+        let a = cx
+            .debug_bounds("project_panel_path_component_a")
+            .expect("the folded row is rendered")
+            .center();
+        let b = cx
+            .debug_bounds("project_panel_path_component_b")
+            .expect("the folded row is rendered")
+            .center();
+
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position: a,
+            paths: gpui::ExternalPaths([finder.clone()].into_iter().collect()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Pending { position: b });
+        cx.simulate_event(gpui::FileDropEvent::Exited);
+        cx.run_until_parked();
+
+        // A row dragged from `b` and dropped on `a`.
+        let none = gpui::Modifiers::default();
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(b, left, none);
+        cx.simulate_mouse_move(b + gpui::point(gpui::px(0.), gpui::px(20.)), left, none);
+        cx.simulate_mouse_move(a, left, none);
+        cx.simulate_mouse_up(a, left, none);
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let opened: Vec<_> = workspace.read_with(cx, |w, cx| {
+            w.items(cx)
+                .filter_map(|item| item.project_path(cx))
+                .filter_map(|path| project.read(cx).absolute_path(&path, cx))
+                .collect()
+        });
+        assert!(!opened.contains(&finder), "opened {opened:?}");
     }
 
     /// Opens a window, adds `root` to Folder as Workspace and draws it once `listed` is scanned.
