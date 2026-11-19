@@ -9777,6 +9777,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "tessera_cli",
  "text",
  "theme",
  "theme_settings",
@@ -9787,6 +9788,16 @@ dependencies = [
  "uuid",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "tessera_cli"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -403,6 +403,37 @@ pub fn coverage(id: CommandId) -> Coverage {
     }
 }
 
+/// Whether performing `id` can reach past the editor: the disk, the clipboard, a directory
+/// listing, another program or the network (ADR 0021). Read off what performs it: the Zed action
+/// it dispatches, the module handler that lists it, File > Open's panel, and an Encoding command
+/// that reads the file again. Closing and quitting are not counted: their only disk write is the
+/// user's own answer to the unsaved-work question.
+pub(crate) fn reaches_out(id: CommandId) -> bool {
+    use editor_actions::{Copy, CopyFileName, Cut, OpenSelectedFilename, Paste};
+    use zed_actions::{editor::RevealInFileManager, workspace::CopyPath};
+    let zed = [
+        Save::name_for_type(),
+        SaveAs::name_for_type(),
+        SaveAllDocuments::name_for_type(),
+        Cut::name_for_type(),
+        Copy::name_for_type(),
+        Paste::name_for_type(),
+        CopyPath::name_for_type(),
+        CopyFileName::name_for_type(),
+        OpenSelectedFilename::name_for_type(),
+        RevealInFileManager::name_for_type(),
+    ];
+    zed_action(id.name).is_some_and(|(action, _)| zed.contains(&action.name()))
+        || crate::commands::reaches_out(id.name)
+        || id.name == "IDM_FILE_OPEN"
+        || matches!(
+            conversion(id.name, id.value),
+            Some(Conversion::Encoding(
+                EncodingCommand::EncodeIn(_) | EncodingCommand::CharacterSet(_)
+            ))
+        )
+}
+
 /// A menu label: the localization file's, as a macOS label naming Tessera, else the
 /// resource's (L10N-MENU-1).
 fn text(english: &'static str, translated: Option<&str>) -> SharedString {

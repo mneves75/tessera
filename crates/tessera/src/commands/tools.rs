@@ -13,6 +13,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_TOOL_SHA256_GENERATEINTOCLIPBOARD",
     "IDM_TOOL_SHA512_GENERATEINTOCLIPBOARD",
 ];
+
+/// The commands here whose handler reaches past the editor: the clipboard (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = COMMANDS;
 /// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
     name: &str,

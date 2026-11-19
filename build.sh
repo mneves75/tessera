@@ -53,9 +53,9 @@ toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust-toolchain.toml")"
 cd "$repo"
 
 if [[ "$profile" == "release" ]]; then
-	rustup run "$toolchain" cargo build --release -p tessera
+	rustup run "$toolchain" cargo build --release -p tessera -p tessera_cli
 else
-	rustup run "$toolchain" cargo build -p tessera
+	rustup run "$toolchain" cargo build -p tessera -p tessera_cli
 fi
 binary="$CARGO_TARGET_DIR/$profile/tessera"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -68,11 +68,15 @@ cleanup() { rm -rf -- "$staging"; }
 trap cleanup EXIT INT TERM
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp "$binary" "$staging/Contents/MacOS/Tessera"
+# The agent CLI (ADR 0021); the user links it as `tessera`, Tessera never installs it.
+cp "$CARGO_TARGET_DIR/$profile/tessera-cli" "$staging/Contents/MacOS/tessera-cli"
 sed -e "s/@@SHORT_VERSION@@/$version/" -e "s/@@BUILD_NUMBER@@/$build_number/" \
 	Info.plist.in > "$staging/Contents/Info.plist"
 printf 'APPL????' > "$staging/Contents/PkgInfo"
 # Resource forks and Finder info break codesign.
 xattr -cr "$staging"
+# A nested executable is signed before the bundle that seals it.
+codesign "${sign_args[@]}" "$staging/Contents/MacOS/tessera-cli"
 codesign "${sign_args[@]}" "$staging"
 codesign --verify --strict "$staging"
 rm -rf -- "$built"

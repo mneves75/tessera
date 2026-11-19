@@ -19,6 +19,10 @@ use workspace::Workspace;
 /// The `IDM_*` names this module performs.
 pub(crate) const COMMANDS: &[&str] = &["IDM_EDIT_AUTOCOMPLETE_PATH"];
 
+/// The commands here whose handler reaches past the editor: a directory listing (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = COMMANDS;
+
 pub(crate) fn run(
     _: &str,
     workspace: &mut Workspace,

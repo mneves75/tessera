@@ -16,6 +16,17 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_CMDLINEARGUMENTS",
 ];
 
+/// The commands here whose handler reaches past the editor: URLs, and the clipboard (Debug Info's Copy) (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[
+    "IDM_HOMESWEETHOME",
+    "IDM_PROJECTPAGE",
+    "IDM_ONLINEDOCUMENT",
+    "IDM_FORUM",
+    "IDM_LANG_UDLCOLLECTION_PROJECT_SITE",
+    "IDM_DEBUGINFO",
+];
+
 /// The Zed tag Tessera is built on (the workspace `Cargo.toml`, ADR 0011).
 const ZED_TAG: &str = "v1.28.1";
 

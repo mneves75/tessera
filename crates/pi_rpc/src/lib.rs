@@ -29,6 +29,41 @@ pub const TESSERA_FLAGS: &[&str] = &[
     "--no-session",
 ];
 
+/// The only tools agent mode's child has, all defined by Tessera's pi extension (ADR 0021). The
+/// prefix keeps them apart from pi's built-in `find`, which an allowlist naming `find` would enable.
+pub const AGENT_TOOLS: [&str; 4] = [
+    "tessera_list_open_documents",
+    "tessera_read_document",
+    "tessera_propose_edit",
+    "tessera_find",
+];
+
+/// The `input` dialog title by which Tessera's extension hands a tool call to Tessera.
+pub const TOOL_CALL_TITLE: &str = "tessera-tool";
+
+/// Agent mode's flags (ADR 0021): `TESSERA_FLAGS` with `--no-tools` replaced by
+/// `--no-builtin-tools` ("Disable built-in tools by default but keep extension/custom tools
+/// enabled", `pi --help`, 1.5.2) and the allowlist `--tools` of [`AGENT_TOOLS`], so no built-in,
+/// MCP or other extension's tool is active; `--no-extensions` ("Disable extension discovery and
+/// built-in extensions (explicit -e paths still work)"), so no other extension's code runs at all;
+/// and `-e` loading Tessera's extension.
+pub fn agent_flags(extension: &std::path::Path) -> Vec<String> {
+    let mut flags = Vec::new();
+    for flag in TESSERA_FLAGS {
+        if *flag == "--no-tools" {
+            flags.push("--no-builtin-tools".to_owned());
+            flags.push("--no-extensions".to_owned());
+            flags.push("--tools".to_owned());
+            flags.push(AGENT_TOOLS.join(","));
+            flags.push("-e".to_owned());
+            flags.push(extension.to_string_lossy().into_owned());
+        } else {
+            flags.push((*flag).to_owned());
+        }
+    }
+    flags
+}
+
 /// Grace used by `Drop` when `shutdown` was not called.
 const DROP_GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(10);
@@ -40,14 +75,174 @@ pub struct Config {
     /// `pi`, or a path to it; a bare name is looked up on `PATH`.
     pub program: PathBuf,
     pub cwd: PathBuf,
-    /// Added to the inherited environment (pi needs `HOME` and `PATH`).
+    /// Added to the inherited environment (pi needs `HOME` and `PATH`); in agent mode, to the
+    /// part of it [`child_env`] keeps.
     pub env: Vec<(OsString, OsString)>,
     pub extra_args: Vec<String>,
+    /// Agent mode (ADR 0021): the child gets [`agent_flags`] instead of `TESSERA_FLAGS` and only
+    /// [`child_env`]. Chat mode keeps the user's pi setup, extensions included (ADR 0012).
+    pub agent: Option<Agent>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Agent {
+    /// Tessera's tool extension, loaded with `-e`.
+    pub extension: PathBuf,
+    /// pi's agent folder (`PI_CODING_AGENT_DIR`): a Tessera-owned folder, so no user setting,
+    /// package or extension list reaches the child.
+    pub dir: PathBuf,
+    /// The user's pi login file ([`user_login`]), linked as `dir/auth.json` so agent mode keeps
+    /// the user's logins; `None` leaves the folder without one.
+    pub login: Option<PathBuf>,
+}
+
+/// Makes agent mode's folder 0700, a folder that already existed included, and points its
+/// `auth.json` at the user's login file: a link, never a copy, so pi keeps one login (it locks and
+/// updates the resolved file, pi `core/auth-storage.js`, #11655). Whatever stood there before, in
+/// Tessera's own folder, goes, unless it is the user's login itself: when the user's pi folder is
+/// Tessera's agent folder, or Tessera's `auth.json` is the user's file (same device and inode),
+/// setup refuses and says why, and the user's file stays as it was.
+fn prepare_agent_dir(agent: &Agent) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&agent.dir)?;
+    // By descriptor, so a link at the folder's name is refused rather than followed.
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&agent.dir)?;
+    folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    let identity = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+    let link = agent.dir.join("auth.json");
+    let existing = match std::fs::symlink_metadata(&link) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(login) = &agent.login {
+        let refuse = |why: String| Err(io::Error::other(why));
+        let ours = identity(&folder.metadata()?);
+        let user_folder = login.parent().and_then(|dir| std::fs::metadata(dir).ok());
+        if user_folder.is_some_and(|meta| identity(&meta) == ours) {
+            return refuse(format!(
+                "pi's agent folder ({}) is Tessera's own agent folder ({}); Tessera leaves its \
+                 auth.json as it is and starts no agent",
+                login.parent().unwrap_or(login).display(),
+                agent.dir.display()
+            ));
+        }
+        let user_login = std::fs::metadata(login).ok();
+        if let (Some(existing), Some(user_login)) = (&existing, &user_login)
+            && !existing.file_type().is_symlink()
+            && identity(existing) == identity(user_login)
+        {
+            return refuse(format!(
+                "{} is the user's pi login file {}; Tessera leaves it as it is and starts no agent",
+                link.display(),
+                login.display()
+            ));
+        }
+    }
+    if existing.is_some() {
+        std::fs::remove_file(&link)?;
+    }
+    if let Some(login) = &agent.login {
+        std::os::unix::fs::symlink(login, &link)?;
+    }
+    Ok(())
+}
+
+/// The user's pi login file, `auth.json` in pi's agent folder (pi `config.js` `getAuthPath`,
+/// 1.5.2: `PI_CODING_AGENT_DIR`, `~` expanded, else `~/.pi/agent`), when it exists. pi has no
+/// option or variable naming the file itself.
+pub fn user_login() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = match std::env::var_os("PI_CODING_AGENT_DIR") {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            match dir.strip_prefix("~") {
+                Ok(rest) => home?.join(rest),
+                Err(_) => dir,
+            }
+        }
+        None => home?.join(".pi").join("agent"),
+    };
+    let path = dir.join("auth.json");
+    path.is_file().then_some(path)
+}
+
+/// Inherited variables the child keeps: what pi and its runtime need to run, locale, proxies and
+/// certificates, provider credentials (pi-ai `env-api-keys.js`, 1.5.2), and the pi variables that
+/// only take network or behavior away: `PI_OFFLINE` (any value; `main.js:494`,
+/// `core/model-runtime.js:97`, `core/package-manager.js:40`, `utils/version-check.js:37`) and
+/// `PI_SKIP_VERSION_CHECK` (`utils/version-check.js:66`). Everything else is dropped, notably every
+/// other `PI_*` (agent folder, package folder, `PI_TELEMETRY`, which can also turn telemetry on),
+/// `NODE_OPTIONS`, `NODE_PATH`, `BUN_*` and `DYLD_*`, which can point pi at other code.
+fn keeps(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "HOME",
+        "PATH",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "LANG",
+        "TZ",
+        "TERM",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "HF_TOKEN",
+        "COPILOT_GITHUB_TOKEN",
+        "PI_OFFLINE",
+        "PI_SKIP_VERSION_CHECK",
+    ];
+    const PREFIXES: &[&str] = &["LC_", "ANTHROPIC_", "AWS_", "AZURE_", "GOOGLE_", "GCLOUD_"];
+    NAMES.contains(&name)
+        || PREFIXES.iter().any(|p| name.starts_with(p))
+        || name.ends_with("_API_KEY")
+}
+
+/// Agent mode's whole environment: the kept part of `inherited`, then `config.env`, then the
+/// agent folder. `Client::spawn` clears the inherited environment and sets exactly this.
+pub fn child_env(
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    config: &Config,
+    agent: &Agent,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<_> = inherited
+        .into_iter()
+        .filter(|(name, _)| name.to_str().is_some_and(keeps))
+        .collect();
+    env.extend(config.env.iter().cloned());
+    env.push((
+        "PI_CODING_AGENT_DIR".into(),
+        agent.dir.clone().into_os_string(),
+    ));
+    env
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     TextDelta(String),
+    /// Tessera's extension asks Tessera to perform a tool call; answer it with
+    /// [`Client::answer_tool`]. Any process extension can send this, so the app decides each one.
+    ToolCall {
+        id: Value,
+        name: String,
+        arguments: Value,
+    },
     /// Must not happen with `TESSERA_FLAGS`; surfaced so the app can flag it.
     ToolStarted {
         name: String,
@@ -64,7 +259,7 @@ pub enum Event {
         command: String,
         error: String,
     },
-    /// A line that is not a JSON object; the client keeps reading.
+    /// A line that is not a JSON object, as [`redact`] shows it; the client keeps reading.
     Malformed(String),
     /// Child stdout closed; the exit code when the child ended normally within a short wait.
     Exited(Option<i32>),
@@ -132,12 +327,22 @@ impl Client {
         config: Config,
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Client, Error> {
+        if let Some(agent) = &config.agent {
+            prepare_agent_dir(agent).map_err(Error::Spawn)?;
+        }
         let mut command = Command::new(&config.program);
+        match &config.agent {
+            Some(agent) => command
+                .args(agent_flags(&agent.extension))
+                .env_clear()
+                .envs(child_env(std::env::vars_os(), &config, agent)),
+            None => command
+                .args(TESSERA_FLAGS)
+                .envs(config.env.iter().map(|(k, v)| (k, v))),
+        };
         command
-            .args(TESSERA_FLAGS)
             .args(&config.extra_args)
             .current_dir(&config.cwd)
-            .envs(config.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -190,6 +395,14 @@ impl Client {
         write_record(
             &self.stdin,
             &json!({"id": id, "type": "prompt", "message": message}),
+        )
+    }
+
+    /// Answers a [`Event::ToolCall`] with the tool's result text.
+    pub fn answer_tool(&self, id: &Value, result: &str) -> Result<(), Error> {
+        write_record(
+            &self.stdin,
+            &json!({"type": "extension_ui_response", "id": id, "value": result}),
         )
     }
 
@@ -278,6 +491,31 @@ impl Drop for Client {
     }
 }
 
+/// How many leading characters [`redact`] shows.
+const REDACTED_PREFIX: usize = 24;
+
+/// What pi writes outside a record, for a log: its length and the shape of its first
+/// [`REDACTED_PREFIX`] characters as character classes only: every letter `x`, every digit `0`,
+/// every whitespace character `_` and every other character `.`, so no text, punctuation or
+/// spacing from a document (or a secret) survives.
+pub fn redact(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut shape: String = text
+        .chars()
+        .take(REDACTED_PREFIX)
+        .map(|c| match c {
+            c if c.is_alphabetic() => 'x',
+            c if c.is_numeric() => '0',
+            c if c.is_whitespace() => '_',
+            _ => '.',
+        })
+        .collect();
+    if text.chars().nth(REDACTED_PREFIX).is_some() {
+        shape.push('…');
+    }
+    format!("{} bytes: \"{shape}\"", bytes.len())
+}
+
 fn drain_stderr(stderr: impl Read) {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
@@ -285,7 +523,10 @@ fn drain_stderr(stderr: impl Read) {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
-            Ok(_) => log::debug!("pi stderr: {}", String::from_utf8_lossy(&line).trim_end()),
+            Ok(_) => {
+                let line = line.strip_suffix(b"\n").unwrap_or(&line);
+                log::debug!("pi stderr: {}", redact(line));
+            }
         }
     }
 }
@@ -347,9 +588,7 @@ fn handle_record(record: &[u8], stdin: &SharedStdin) -> Vec<Event> {
     let value = match serde_json::from_slice::<Value>(record) {
         Ok(value) if value.is_object() => value,
         _ => {
-            return vec![Event::Malformed(
-                String::from_utf8_lossy(record).into_owned(),
-            )];
+            return vec![Event::Malformed(redact(record))];
         }
     };
     match value
@@ -400,18 +639,34 @@ fn handle_ui_request(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
         .and_then(Value::as_str)
         .unwrap_or_default()
     {
-        // Dialogs block pi until answered (pi `docs/rpc-extension-ui.md`).
-        "select" | "confirm" | "input" | "editor" => {
-            let id = request.get("id").cloned().unwrap_or(Value::Null);
-            let response = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
-            if let Err(e) = write_record(stdin, &response) {
-                log::debug!("pi_rpc: could not cancel dialog: {e}");
+        "input" if request["title"] == TOOL_CALL_TITLE => {
+            let call = request
+                .get("placeholder")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            match call {
+                Some(call) if call["tool"].is_string() => vec![Event::ToolCall {
+                    id: request.get("id").cloned().unwrap_or(Value::Null),
+                    name: str_field(&call, "tool"),
+                    arguments: call.get("arguments").cloned().unwrap_or(Value::Null),
+                }],
+                _ => cancel(request, stdin),
             }
-            Vec::new()
         }
+        // Dialogs block pi until answered (pi `docs/rpc-extension-ui.md`).
+        "select" | "confirm" | "input" | "editor" => cancel(request, stdin),
         "notify" => vec![Event::Status(str_field(request, "message"))],
         "setStatus" => vec![Event::Status(str_field(request, "statusText"))],
         // setWidget, setTitle, set_editor_text and anything newer: no response.
         _ => Vec::new(),
     }
+}
+
+fn cancel(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let response = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
+    if let Err(e) = write_record(stdin, &response) {
+        log::debug!("pi_rpc: could not cancel dialog: {e}");
+    }
+    Vec::new()
 }

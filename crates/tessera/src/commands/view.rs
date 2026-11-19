@@ -35,6 +35,15 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_VIEW_UNFOLD_7",
     "IDM_VIEW_UNFOLD_8",
 ];
+
+/// The commands here whose handler reaches past the editor: a browser, and the file's dates on disk (Summary) (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[
+    "IDM_VIEW_IN_FIREFOX",
+    "IDM_VIEW_IN_CHROME",
+    "IDM_VIEW_IN_EDGE",
+    "IDM_VIEW_SUMMARY",
+];
 /// Performs `name`; every command here is done when it returns.
 pub(crate) fn run(
     name: &str,

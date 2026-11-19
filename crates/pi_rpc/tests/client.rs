@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{Client, Config, Error, Event, TESSERA_FLAGS};
+use pi_rpc::{AGENT_TOOLS, Agent, Client, Config, Error, Event, TESSERA_FLAGS, child_env};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -43,6 +43,7 @@ impl Rig {
             cwd: self.dir.path().to_path_buf(),
             env: Vec::new(),
             extra_args,
+            agent: None,
         };
         let client = Client::spawn(config, move |event| {
             let _ = tx.send(event);
@@ -99,6 +100,98 @@ fn flags_then_extra_args_reach_the_child() {
     expected.extend(["--provider".to_owned(), "x y".to_owned()]);
     assert_eq!(rig.out_lines(), expected);
     client.shutdown(WAIT).expect("shutdown");
+}
+
+/// Agent mode's child gets no built-in tool and only Tessera's four (ADR 0021): `--no-tools` is
+/// replaced by `--no-builtin-tools`, the `--tools` allowlist and Tessera's extension.
+#[test]
+fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
+    let rig = Rig::new();
+    let program = rig.script(r#"printf '%s\n' "$@" > "$OUT""#);
+    let (tx, rx) = channel();
+    let client = Client::spawn(
+        Config {
+            program,
+            cwd: rig.dir.path().to_path_buf(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent: Some(Agent {
+                extension: "/x/tessera-tools.js".into(),
+                dir: rig.path("agent"),
+                login: None,
+            }),
+        },
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("spawn stand-in");
+    collect_until(&rx, is_exited);
+    let args = rig.out_lines();
+    assert!(!args.contains(&"--no-tools".to_owned()), "{args:?}");
+    for flag in [
+        "--no-builtin-tools",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-skills",
+        "--no-session",
+        "--no-context-files",
+    ] {
+        assert!(args.contains(&flag.to_owned()), "{flag} in {args:?}");
+    }
+    let at = args
+        .iter()
+        .position(|a| a == "--tools")
+        .expect("an allowlist");
+    assert_eq!(args[at + 1], AGENT_TOOLS.join(","));
+    assert!(
+        AGENT_TOOLS.iter().all(|t| t.starts_with("tessera_")),
+        "no built-in name"
+    );
+    let at = args.iter().position(|a| a == "-e").expect("the extension");
+    assert_eq!(args[at + 1], "/x/tessera-tools.js");
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+/// A tool call from Tessera's extension is surfaced, not cancelled, and answered with its value;
+/// a malformed one is cancelled like any other dialog.
+#[test]
+fn tool_calls_are_surfaced_and_answered() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"exec 3<&0; cat <&3 > "$OUT" &
+printf '%s\n' '{{"type":"extension_ui_request","id":"t1","method":"input","title":"tessera-tool","placeholder":"{{\"tool\":\"tessera_find\",\"arguments\":{{\"text\":\"a\"}}}}"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"t2","method":"input","title":"tessera-tool","placeholder":"not json"}}'
+{MARKER}
+wait"#
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, marker);
+    assert_eq!(
+        events[0],
+        Event::ToolCall {
+            id: "t1".into(),
+            name: "tessera_find".into(),
+            arguments: serde_json::json!({"text": "a"}),
+        }
+    );
+    client
+        .answer_tool(&"t1".into(), "line 1: a")
+        .expect("answer");
+    std::thread::sleep(Duration::from_millis(200));
+    client.shutdown(WAIT).expect("shutdown");
+    let responses: Vec<Value> = rig
+        .out_lines()
+        .iter()
+        .map(|l| serde_json::from_str(l).expect("response is JSON"))
+        .collect();
+    assert_eq!(
+        responses,
+        vec![
+            serde_json::json!({"type":"extension_ui_response","id":"t2","cancelled":true}),
+            serde_json::json!({"type":"extension_ui_response","id":"t1","value":"line 1: a"}),
+        ]
+    );
 }
 
 #[test]
@@ -213,9 +306,9 @@ fn malformed_lines_are_reported_and_reading_continues() {
     assert_eq!(
         &events[..4],
         &[
-            Event::Malformed("not json".into()),
-            Event::Malformed("[1,2]".into()),
-            Event::Malformed("\"str\"".into()),
+            Event::Malformed("8 bytes: \"xxx_xxxx\"".into()),
+            Event::Malformed("5 bytes: \".0.0.\"".into()),
+            Event::Malformed("5 bytes: \".xxx.\"".into()),
             Event::TextDelta("ok".into()),
         ]
     );
@@ -348,6 +441,7 @@ fn missing_program_is_not_found() {
         cwd: rig.dir.path().to_path_buf(),
         env: Vec::new(),
         extra_args: Vec::new(),
+        agent: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::NotFound { program: p }) => assert_eq!(p, program),
@@ -365,6 +459,7 @@ fn missing_working_folder_is_a_spawn_error_not_not_found() {
         cwd: rig.path("no-such-folder"),
         env: Vec::new(),
         extra_args: Vec::new(),
+        agent: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::Spawn(_)) => {}
@@ -383,6 +478,7 @@ fn live_pi_answers_without_tools() {
         cwd: std::env::temp_dir(),
         env: Vec::new(),
         extra_args: Vec::new(),
+        agent: None,
     };
     let client = Client::spawn(config, move |e| {
         let _ = tx.send(e);
@@ -451,4 +547,172 @@ cat > /dev/null"#
         matches!(responsive, Ok(Ok(()))),
         "prompt blocked its caller while pi was not reading; the UI cannot process Stop: {responsive:?}"
     );
+}
+
+/// The child's environment keeps what pi needs and provider keys, drops every `PI_*` and other
+/// code-loading variable, and names Tessera's agent folder last.
+#[test]
+fn child_env_drops_pi_and_code_loading_variables() {
+    let config = Config {
+        program: "pi".into(),
+        cwd: "/".into(),
+        env: vec![("PATH".into(), "/login/bin".into())],
+        extra_args: Vec::new(),
+        agent: None,
+    };
+    let agent = Agent {
+        extension: "/x/tessera-tools.js".into(),
+        dir: "/tessera/pi/agent".into(),
+        login: None,
+    };
+    let inherited = [
+        ("HOME", "/Users/u"),
+        ("PATH", "/usr/bin"),
+        ("PI_CODING_AGENT_DIR", "/evil"),
+        ("PI_PACKAGE_DIR", "/evil"),
+        ("NODE_OPTIONS", "--require /evil.js"),
+        ("NODE_PATH", "/evil"),
+        ("BUN_INSTALL", "/evil"),
+        ("DYLD_INSERT_LIBRARIES", "/evil.dylib"),
+        ("ANTHROPIC_API_KEY", "k"),
+        ("OPENCODE_API_KEY", "k"),
+        ("LC_ALL", "C"),
+    ]
+    .map(|(k, v)| (k.into(), v.into()));
+    let env = child_env(inherited, &config, &agent);
+    let names: Vec<_> = env
+        .iter()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "HOME",
+            "PATH",
+            "ANTHROPIC_API_KEY",
+            "OPENCODE_API_KEY",
+            "LC_ALL",
+            "PATH",
+            "PI_CODING_AGENT_DIR"
+        ]
+    );
+    assert_eq!(
+        env.last().map(|(_, v)| v.clone()),
+        Some("/tessera/pi/agent".into())
+    );
+}
+
+/// Spawns a stand-in in agent mode with `dir` as Tessera's agent folder and `login` as the user's
+/// login file.
+fn spawn_agent(rig: &Rig, dir: PathBuf, login: PathBuf) -> Result<Client, Error> {
+    let program = rig.script("exit 0");
+    Client::spawn(
+        Config {
+            program,
+            cwd: rig.dir.path().to_path_buf(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent: Some(Agent {
+                extension: rig.path("tessera-tools.js"),
+                dir,
+                login: Some(login),
+            }),
+        },
+        |_| {},
+    )
+}
+
+/// Login setup never deletes its source: when the user's pi folder is Tessera's agent folder, or
+/// Tessera's `auth.json` is the user's file under another name (a hard link), setup refuses, says
+/// why, and leaves the user's login as it was.
+#[test]
+fn login_setup_refuses_when_the_users_login_is_tesseras_own() {
+    let rig = Rig::new();
+    let dir = rig.path("agent");
+    fs::create_dir(&dir).expect("folder");
+    let same = dir.join("auth.json");
+    fs::write(&same, "{\"login\":1}").expect("login");
+    let error = spawn_agent(&rig, dir.clone(), same.clone())
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("auth.json"), "{error}");
+    assert_eq!(fs::read_to_string(&same).expect("kept"), "{\"login\":1}");
+
+    let user = rig.path("user");
+    fs::create_dir(&user).expect("folder");
+    let login = user.join("auth.json");
+    fs::rename(&same, &login).expect("move");
+    fs::hard_link(&login, &same).expect("hard link");
+    let error = spawn_agent(&rig, dir.clone(), login.clone())
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("auth.json"), "{error}");
+    assert_eq!(fs::read_to_string(&login).expect("kept"), "{\"login\":1}");
+    assert!(same.exists(), "the alias is not removed either");
+}
+
+/// Tessera's agent folder is 0700 even when it existed before with a wider mode.
+#[test]
+fn an_existing_agent_folder_is_made_private() {
+    let rig = Rig::new();
+    let dir = rig.path("agent");
+    fs::create_dir(&dir).expect("folder");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let login = rig.path("auth.json");
+    fs::write(&login, "{}").expect("login");
+    let client = spawn_agent(&rig, dir.clone(), login.clone()).expect("spawn");
+    client.shutdown(WAIT).expect("shutdown");
+    let mode = fs::metadata(&dir).expect("folder").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(
+        fs::symlink_metadata(dir.join("auth.json"))
+            .expect("link")
+            .is_symlink()
+    );
+}
+
+/// Agent mode keeps the pi variables that only take network or behavior away: `PI_OFFLINE`
+/// (pi `main.js:494`, `core/model-runtime.js:97`, `core/package-manager.js:40`) and
+/// `PI_SKIP_VERSION_CHECK` (`utils/version-check.js:66`). `PI_TELEMETRY` can also turn telemetry
+/// on, so it is dropped with the rest.
+#[test]
+fn child_env_keeps_pi_variables_that_only_reduce() {
+    let config = Config {
+        program: "pi".into(),
+        cwd: "/".into(),
+        env: Vec::new(),
+        extra_args: Vec::new(),
+        agent: None,
+    };
+    let agent = Agent {
+        extension: "/x/tessera-tools.js".into(),
+        dir: "/tessera/pi/agent".into(),
+        login: None,
+    };
+    let inherited = [
+        ("PI_OFFLINE", "1"),
+        ("PI_SKIP_VERSION_CHECK", "1"),
+        ("PI_TELEMETRY", "1"),
+        ("PI_PACKAGE_DIR", "/evil"),
+    ]
+    .map(|(k, v)| (k.into(), v.into()));
+    let names: Vec<_> = child_env(inherited, &config, &agent)
+        .into_iter()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["PI_OFFLINE", "PI_SKIP_VERSION_CHECK", "PI_CODING_AGENT_DIR"]
+    );
+}
+
+/// The log shape keeps only character classes: letters `x`, digits `0`, whitespace `_` and every
+/// other character `.`, so neither punctuation nor spacing from a document reaches the log.
+#[test]
+fn redact_keeps_only_character_classes() {
+    assert_eq!(
+        pi_rpc::redact("Dear Al, PIN: 4921!".as_bytes()),
+        "19 bytes: \"xxxx_xx._xxx._0000.\""
+    );
+    assert_eq!(pi_rpc::redact("é€\t\"{}".as_bytes()), "9 bytes: \"x._...\"");
 }

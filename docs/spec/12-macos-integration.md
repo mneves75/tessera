@@ -55,27 +55,81 @@ for Find.
 - Fixture MAC-04: after Find Next for `abc`, the Find pasteboard holds `abc`; copying another
   string to it from outside does not change the next Find Next.
 
-### MAC-CLI-1 — Command-line tool (chapter 11)
+### MAC-CLI-1 — Command-line tool (M9, landed; ADR 0021)
 
 BBEdit ships a small tool separate from the app (`Contents/Helpers/bbedit_tool`, man page
-`Resources/bbedit.1`) that hands files to the running app, can wait until they close, and reads
-standard input; a menu command installs it ("Install Command Line Tools…").
+`Resources/bbedit.1`) that hands files to the running app and can wait until they close. Tessera's
+is `Contents/MacOS/tessera-cli` (crate `tessera_cli`), installed by the user as `tessera`.
 
-- `tessera` accepts every Notepad++ v8.9.9 switch with Notepad++'s meaning (`winmain.cpp:340–362`
-  and the `-n -c -p -x -y -l -L -z` family). Those are single-dash.
-- Tessera's own switches are double-dash only, so they cannot collide: `--wait` (return when the
-  named buffers are closed; exit 0, or non-zero if the app could not be reached), `--background`,
-  `--version`, and `--` to end switch parsing. Notepad++ defines only `--help` with two dashes
-  (`winmain.cpp:349`).
-- With no file arguments and standard input not a terminal, the bytes open as an untitled buffer
-  through ENC-LOAD-1.
-- BBEdit's `+N file` and `file:N:C` forms are not adopted: an existing file may be named that way,
-  and Notepad++'s `-n` and `-c` already cover it.
-- The app's menu installs the tool as a symlink in a directory the user picks from those on
-  `PATH`, and installs `tessera.1`. When the directory is not writable it shows the path and the
-  exact command, and never asks for a password itself.
-- Fixtures MAC-05 (`EDITOR="tessera --wait" git commit` returns after the tab closes), MAC-06
-  (`printf 'a\r\n' | tessera` opens an untitled CRLF buffer).
+- It reaches the running app over a Unix socket, `tessera-cli.sock` in the per-user temp folder
+  (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, Apple `confstr(3)`). Its folder, also under
+  `TESSERA_CLI_SOCKET`, is opened with `O_NOFOLLOW | O_DIRECTORY` and must be, by `fstat`, the
+  user's and 0700; the socket is bound under umask 0177, so it is 0600 when it appears. Each end
+  checks the other's uid with `getpeereid(3)` against its own. An entry at the path is replaced
+  only when `fstatat` on the folder's descriptor shows a socket of the user that no app answers,
+  and it is removed with `unlinkat` on that descriptor; anything else is refused and named. Replies leave the UI thread, at most 8 at
+  once (the next client is dropped unanswered), and a client that reads nothing for 5 s is dropped.
+- Commands: `open <files>`, `list`, `goto <line> [col]`, `run <IDM_* name or id>`, `text <file>`,
+  `wait <files>`. Bare files mean `open`. `text` reads an open document's buffer, its breaks as
+  their own bytes, never the disk, and refuses a file that is not open. `run` goes through the
+  menu's funnel (CMD-FUNNEL-1) and performs only the editor commands in `RUN_ALLOWED`: none
+  touches the disk, the clipboard or a directory listing, starts another program, opens a URL or
+  reaches the network (`menus::reaches_out`, read off each command's handler, holds none of them).
+  It refuses, naming the command, one the menu shows disabled and every other one (Save and its
+  variants, Reload, Move to Trash, Open, Open file under caret, every cut, copy and paste, path
+  completion, the digests, Debug Info, Summary, Encode in and the character sets, Search on
+  Internet, View Current File in, Open Containing Folder, Open in Default Viewer, the ? menu links,
+  printing, macro playback). `wait` replies once
+  every file it opened has no tab, so `EDITOR="tessera wait"` works (fixture MAC-05).
+- Notepad++'s own flags where they map, with their meaning: `-nLINE`, `-cCOL`
+  (`winmain.cpp:759–760`; applied as `Notepad_plus.cpp:7162–7187` does: past the last line goes to
+  the last line, and the column counts a tab to its stop, `SCI_FINDCOLUMN`, at Notepad++'s default
+  tab size 4), `-lLANG` (`winmain.cpp:267–273`; the Language menu command `IDM_LANG_<LANG>` when
+  Tessera performs it), `-ro` (`winmain.cpp:342, 730`; Edit › Read-Only on the files opened),
+  `-multiInst` (`winmain.cpp:340, 722`; Tessera is one process, so a new window), `-nosession`
+  (`winmain.cpp:345, 733`; accepted, as Tessera restores no session). The value is attached as in
+  Notepad++ (`getParamVal`, `winmain.cpp:229–243`); `-n 12` apart is also taken. `--` ends switches,
+  and an unknown flag is ignored, as Notepad++ ignores it.
+- With no app answering, the tool starts the bundle it sits in (`open -g -a`) or the `tessera`
+  binary beside it, and waits up to 60 s for the socket.
+- Not yet: standard input as an untitled buffer (fixture MAC-06), the install menu item and
+  `tessera.1`. The symlink is never installed system-wide by Tessera.
+- Tests: `crates/tessera_cli` (parsing, 0600 socket, stale socket, a file or link at the path and
+  an open or linked folder refused, a folder swapped in after the check keeps its entry, a client
+  that never reads, the reply-writer cap, refusals, start), and
+  `cli_server::tests` (caret and read-only, `text` from the buffer, `wait` until the tab closes,
+  `run` refusals, Search on Internet and Paste refused, no allowed command in `reaches_out`).
+
+### MAC-AGENT-1 — AI agent mode (M9, landed; ADR 0021)
+
+- Off by default; "Agent mode" in the AI panel toggles it per request. While on, the panel shows
+  "can read and edit: <open documents>" and the request carries no document text: pi reads what it
+  needs through tools.
+- pi gets four tools from Tessera's extension (`crates/tessera/assets/pi/tessera-tools.js`):
+  `tessera_list_open_documents`, `tessera_read_document` (64 KiB a call), `tessera_propose_edit`
+  and `tessera_find` (literal text; `npp_regex` is not on this branch yet). Built-ins are off by
+  `--no-builtin-tools` and the `--tools` allowlist; `--no-mcp` and the other ADR 0012 flags stay.
+- pi loads only Tessera's extension: `--no-extensions`, a cleared environment keeping only what pi
+  needs (`PI_OFFLINE` and `PI_SKIP_VERSION_CHECK` kept, as they only reduce; every other `PI_*`,
+  `NODE_OPTIONS`, `NODE_PATH`, `BUN_*`, `DYLD_*` dropped) and
+  `PI_CODING_AGENT_DIR` at Tessera's `<data>/pi/agent` (ADR 0021). That folder's `auth.json` is a
+  link to the user's pi login file, made at each agent start, so the user's logins work; nothing
+  else from the user's pi folder is read. The folder is made 0700 even when it exists, and setup
+  refuses, naming why, when the user's pi folder or login file is Tessera's own (same device and
+  inode), so it never deletes the user's login. A provider that only an extension supplies
+  (`pi-claude-auth`) is unavailable in agent mode, the accepted cost (ADR 0021).
+- pi's stderr and non-JSON stdout are logged only as a byte count and a 24-character shape of
+  character classes (`pi_rpc::redact`: letter `x`, digit `0`, whitespace `_`, other `.`).
+- `agent::decide` answers each call. Refused: every call with the mode off; a document named by a
+  path or by an id no open document has; any tool Tessera did not define (a built-in that starts
+  anyway stops the request).
+- A proposal shows as old and new text with Apply and Reject. Apply is one undo step through
+  `Documents::apply_view_edits` on the snapshot the proposal was made on, so a document changed
+  since, or an edit whose range is not the proposed text, is refused.
+- Tests: `agent::tests` (the negative control), `pi_rpc` (agent flags, tool calls answered, the
+  environment kept, an aliased login refused and kept, an existing agent folder made 0700), `pi_rpc/tests/isolation.rs` (the real pi, started by `Client::spawn`, does not
+  load an extension in the inherited agent folder that registers `tessera_read_document`, a plain
+  pi with the same environment does, and a login in that folder's `auth.json` is pi's), `pi_rpc/tests/logs.rs` (no document text in the log).
 
 ### MAC-OPEN-1 — Encoding in the Open and Save panels (M7)
 
@@ -114,6 +168,33 @@ BBEdit exposes a few text-in/text-out actions (`Metadata.appintents`: Sort Lines
 Text, get and set front document text), not its whole command set. Tessera's intents do the same
 and call the same NppCore extract as the menu command (ADR 0008, sorters). Fixture MAC-10: output
 equals the menu command's for the same input and options.
+
+### MAC-INT-2 — App Intents "Open in Tessera" and "New Tessera document with text" (M9, deferred)
+
+Deferred on 2026-11-19 (ADR 0021 allows it: "don't fake it"). An intent reaches Shortcuts only
+through the `Metadata.appintents` bundle Xcode's build system extracts
+(`appintentsmetadataprocessor`, fed by `swiftc -emit-const-values` outputs and dependency lists
+whose command line Apple does not document; Apple, "App Intents", "Making actions and content
+discoverable"). Tessera builds with `build.sh` and `swiftc` only; a target whose intents do not
+appear in Shortcuts would be a fake. Next step: a minimal Xcode project for the shim alone, or the
+documented `xcodebuild` path, decided by the main session.
+
+### MAC-QL-1 — Quick Look previews of Notepad++'s own files (M9, deferred)
+
+Deferred on 2026-11-19. A preview extension (`com.apple.quicklook.preview`,
+`QLPreviewingController`; Apple, "Quick Look") is a sandboxed `.appex` that the system registers
+only from an installed app through `pluginkit`. It can be compiled with `swiftc`, but checking that
+it registers and previews `.session`, `.udl.xml` and `shortcuts.xml` needs an installed bundle, and
+the M9 rules forbid touching `~/Applications/Tessera.app`. It ships when that check can be run.
+
+### MAC-SPOT-1 — Spotlight (M9; privacy decision, ADR 0021)
+
+- Opening a file donates nothing to Spotlight: Tessera makes no Core Spotlight or
+  `NSUserActivity` call (checked: no such symbol in `crates/`).
+- "Index recent files in Spotlight" (`UserDefaults` key `TesseraIndexRecentFilesInSpotlight`, off
+  by default, MAC-PREF-1) indexes only a path and a file name, never contents. Deferred with the
+  Preferences window: M7's MAC-PREF-1 table and Settings window are not on this branch, and a
+  setting the user cannot see would be one nobody turns on knowingly.
 
 ### MAC-PLUG-1 — Loading third-party code (chapter 10, M8)
 

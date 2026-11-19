@@ -34,7 +34,11 @@ The child always gets these flags:
 | `--no-session` | pi stores nothing on disk for these calls |
 
 Extensions stay loaded, so providers that come from extensions (this profile: `pi-claude-auth`)
-remain usable. The provider and model are pi's own defaults (`defaultProvider`/`defaultModel` in
+remain usable. They are the user's own installed pi extensions, run as the user's pi runs them:
+they see the prompt text, the document context included, and run with pi's permissions. Tools
+stay off by flag, so the model can call nothing. This is the user's choice of pi setup, not an
+escalation by Tessera (recorded 2026-11-19 after Codex's final M9 pass; ADR 0021 keeps agent
+mode, where Tessera grants tools, to Tessera's extension alone). The provider and model are pi's own defaults (`defaultProvider`/`defaultModel` in
 `~/.pi/agent/settings.json`) unless the user picks one; Tessera never stores credentials.
 
 A request is sent only on an explicit user action. Its text is the user's instruction plus the

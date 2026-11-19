@@ -22,6 +22,10 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_FILE_DELETE",
 ];
 
+/// The commands here whose handler reaches past the editor: the disk, Terminal, the default viewer (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = COMMANDS;
+
 pub(crate) fn run(
     name: &str,
     workspace: &mut Workspace,

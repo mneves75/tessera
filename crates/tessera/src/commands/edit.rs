@@ -100,6 +100,18 @@ pub(crate) const COMMANDS: &[&str] = &[
     "IDM_EDIT_FUNCCALLTIP_NEXT",
 ];
 
+/// The commands here whose handler reaches past the editor: clipboard, a URL, Finder (ADR 0021; `tessera-cli
+/// run` refuses them).
+pub(crate) const REACHES_OUT: &[&str] = &[
+    "IDM_EDIT_CURRENTDIRTOCLIP",
+    "IDM_EDIT_COPY_ALL_NAMES",
+    "IDM_EDIT_COPY_ALL_PATHS",
+    "IDM_EDIT_SEARCHONINTERNET",
+    "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER",
+    "IDM_EDIT_PASTE_AS_HTML",
+    "IDM_EDIT_PASTE_AS_RTF",
+];
+
 /// Performs `name`. Each is done when it returns, but a numeric sort that fails waits for its
 /// prompt's answer.
 pub(crate) fn run(

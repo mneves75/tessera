@@ -1,0 +1,911 @@
+//! The agent CLI's protocol (ADR 0021, MAC-CLI-1): argument parsing, with Notepad++'s own
+//! command-line flags where they map, and one JSON request and one JSON reply per connection over
+//! a Unix socket only the same user can reach. No Zed or GPUI here: the app links this crate for
+//! the server side, and `tessera-cli` for the client side.
+
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+/// The socket's file name in the per-user temp folder.
+pub const SOCKET_NAME: &str = "tessera-cli.sock";
+/// Names another socket path; tests use a temporary folder.
+pub const SOCKET_ENV: &str = "TESSERA_CLI_SOCKET";
+
+/// One request; the app answers each with one [`Reply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Request {
+    /// Opens `paths` (absolute). With `wait`, the reply comes once every one of them is closed.
+    Open {
+        paths: Vec<PathBuf>,
+        line: Option<u32>,
+        column: Option<u32>,
+        language: Option<String>,
+        read_only: bool,
+        new_window: bool,
+        wait: bool,
+    },
+    /// The open documents, front window first.
+    List,
+    /// Moves the caret of the active document (1-based line and column).
+    Goto { line: u32, column: Option<u32> },
+    /// Runs a menu command by `IDM_*` name or numeric id.
+    Run { command: String },
+    /// The text of an open document, as the editor holds it; never read from disk.
+    Text { path: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
+    /// The file's path, or the untitled name ("new 1").
+    pub name: String,
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub error: Option<String>,
+    #[serde(default)]
+    pub documents: Vec<Document>,
+    pub text: Option<String>,
+}
+
+impl Reply {
+    pub fn refused(error: impl Into<String>) -> Reply {
+        Reply {
+            error: Some(error.into()),
+            ..Reply::default()
+        }
+    }
+}
+
+pub const USAGE: &str =
+    "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
+       tessera list
+       tessera goto <line> [col]
+       tessera run <IDM_* name or id>
+       tessera text <file>";
+
+/// What the command line asks for: a request, or the usage text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parsed {
+    Request(Request),
+    Help,
+}
+
+/// Parses the arguments after the program name. Relative paths are made absolute against `cwd`.
+///
+/// Bare arguments mean `open`. Notepad++'s flags are single-dash and take their value attached
+/// (`-n12`, `getParamVal`, `winmain.cpp:229–243`); `-n 12` with the value apart is also taken,
+/// as the CLI's own usage writes it. `-multiInst`, `-ro` and `-nosession` are Notepad++'s
+/// (`winmain.cpp:340–345`, read at `722–733`); `-n`, `-c` at `759–760`; `-l` at `267–273`.
+/// Notepad++ ignores a flag it does not know; so does Tessera, rather than open a file named `-x`.
+pub fn parse(args: &[String], cwd: &Path) -> Result<Parsed, String> {
+    let (command, rest) = match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => return Ok(Parsed::Help),
+        Some(c @ ("open" | "wait" | "list" | "goto" | "run" | "text")) => (c, &args[1..]),
+        Some(_) => ("open", args),
+    };
+    let request = match command {
+        "list" => {
+            no_more(rest)?;
+            Request::List
+        }
+        "goto" => {
+            let line = number(rest.first(), "goto needs a line number")?;
+            let column = rest
+                .get(1)
+                .map(|c| number(Some(c), "the column must be a number"))
+                .transpose()?;
+            no_more(rest.get(2..).unwrap_or_default())?;
+            Request::Goto { line, column }
+        }
+        "run" => match rest {
+            [command] => Request::Run {
+                command: command.clone(),
+            },
+            _ => return Err("run needs one command".into()),
+        },
+        "text" => match rest {
+            [path] => Request::Text {
+                path: absolute(path, cwd),
+            },
+            _ => return Err("text needs one file".into()),
+        },
+        _ => open(rest, cwd, command == "wait")?,
+    };
+    Ok(Parsed::Request(request))
+}
+
+fn open(args: &[String], cwd: &Path, wait: bool) -> Result<Request, String> {
+    let (mut line, mut column, mut language) = (None, None, None);
+    let (mut read_only, mut new_window) = (false, false);
+    let mut paths = Vec::new();
+    let mut args = args.iter().peekable();
+    let mut switches = true;
+    while let Some(arg) = args.next() {
+        if !switches || !arg.starts_with('-') || arg == "-" {
+            paths.push(absolute(arg, cwd));
+            continue;
+        }
+        match arg.as_str() {
+            "--" => switches = false,
+            "-multiInst" => new_window = true,
+            "-ro" => read_only = true,
+            "-nosession" => {}
+            _ => {
+                let (flag, value) = arg[1..].split_at(1);
+                let value = match (value.is_empty(), args.peek()) {
+                    (true, Some(_)) if matches!(flag, "n" | "c") => {
+                        args.next().cloned().unwrap_or_default()
+                    }
+                    _ => value.to_string(),
+                };
+                match flag {
+                    "n" => line = Some(number(Some(&value), "-n needs a line number")?),
+                    "c" => column = Some(number(Some(&value), "-c needs a column number")?),
+                    "l" if !value.is_empty() => language = Some(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if wait && paths.is_empty() {
+        return Err("wait needs at least one file".into());
+    }
+    Ok(Request::Open {
+        paths,
+        line,
+        column,
+        language,
+        read_only,
+        new_window,
+        wait,
+    })
+}
+
+fn number(arg: Option<&String>, error: &str) -> Result<u32, String> {
+    arg.and_then(|a| a.parse().ok()).ok_or_else(|| error.into())
+}
+
+fn no_more(rest: &[String]) -> Result<(), String> {
+    match rest.first() {
+        Some(extra) => Err(format!("unexpected argument {extra}")),
+        None => Ok(()),
+    }
+}
+
+fn absolute(path: &str, cwd: &Path) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
+}
+
+/// The socket path: `TESSERA_CLI_SOCKET`, or [`SOCKET_NAME`] in the per-user temp folder
+/// (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, which only the user can enter).
+pub fn socket_path() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os(SOCKET_ENV) {
+        return Ok(PathBuf::from(path));
+    }
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the buffer is writable for its whole length, which is passed.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    if len == 0 || len > buffer.len() {
+        return Err(io::Error::other("no per-user temp folder"));
+    }
+    buffer.truncate(len - 1);
+    let folder = String::from_utf8(buffer).map_err(io::Error::other)?;
+    Ok(Path::new(&folder).join(SOCKET_NAME))
+}
+
+/// Refuses a peer that is not this user (`getpeereid(2)`).
+pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: the descriptor is the stream's and both out-pointers are valid.
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    if uid != me {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the socket's peer is uid {uid}, not {me}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Opens the socket folder by descriptor (`O_NOFOLLOW | O_DIRECTORY`) and refuses, by `fstat` on
+/// that descriptor, one that is not this user's or is open to others, so no other user can swap
+/// the entries in it. A link at the folder's own name fails the open.
+fn open_folder(folder: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    let refuse = |why: &str| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the socket folder {} {why}", folder.display()),
+        )
+    };
+    let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: `name` is a NUL-terminated path.
+    let fd = unsafe {
+        libc::open(
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::ELOOP) => refuse("is a link"),
+            Some(libc::ENOTDIR) => refuse("is not a folder"),
+            _ => error,
+        });
+    }
+    // SAFETY: `fd` was just opened and is owned by nothing else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: the descriptor is open and `stat` is a valid out-pointer.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        return Err(refuse("is not a folder"));
+    }
+    // SAFETY: geteuid has no preconditions.
+    if stat.st_uid != unsafe { libc::geteuid() } {
+        return Err(refuse("belongs to another user"));
+    }
+    let mode = stat.st_mode & 0o777;
+    if mode != 0o700 {
+        return Err(refuse(&format!("has mode {mode:o}, not 0700")));
+    }
+    Ok(fd)
+}
+
+/// The entry `name` in the folder `dir`, not following a link (`fstatat`,
+/// `AT_SYMLINK_NOFOLLOW`); `None` when there is none.
+fn entry(dir: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<Option<libc::stat>> {
+    // SAFETY: the descriptor is open, `name` is NUL-terminated and `stat` a valid out-pointer.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result == 0 {
+        return Ok(Some(stat));
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::NotFound => Ok(None),
+        _ => Err(error),
+    }
+}
+
+/// What an entry at the socket path is, for a refusal.
+fn kind(stat: &libc::stat) -> &'static str {
+    match stat.st_mode & libc::S_IFMT {
+        libc::S_IFLNK => "a link",
+        libc::S_IFREG => "a regular file",
+        libc::S_IFDIR => "a folder",
+        libc::S_IFSOCK => "another user's socket",
+        _ => "a special file",
+    }
+}
+
+/// Binds the socket at mode 0600 in a folder [`open_folder`] accepts. An entry already at the path
+/// is removed only when `fstatat` on the folder's descriptor shows a socket of this user that no
+/// app answers on (stale), and then by `unlinkat` on that descriptor, so a path swapped meanwhile
+/// cannot redirect the removal; one that answers belongs to a running app, and anything else is
+/// refused by kind. The override path (`TESSERA_CLI_SOCKET`) goes the same way.
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    bind_with(path, |path| UnixStream::connect(path).is_ok())
+}
+
+/// [`bind`], with `answers` probing whether an app answers on a socket of this user at `path`.
+fn bind_with(path: &Path, answers: impl FnOnce(&Path) -> bool) -> io::Result<UnixListener> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::other(format!("{} has no folder", path.display())))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other(format!("{} has no file name", path.display())))?;
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(io::Error::other)?;
+    let dir = open_folder(folder)?;
+    if let Some(stat) = entry(&dir, &name)? {
+        // SAFETY: geteuid has no preconditions.
+        let mine = stat.st_uid == unsafe { libc::geteuid() };
+        if !(stat.st_mode & libc::S_IFMT == libc::S_IFSOCK && mine) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} is {}, not Tessera's socket; it is left alone",
+                    path.display(),
+                    kind(&stat)
+                ),
+            ));
+        }
+        if answers(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "another Tessera answers on the socket",
+            ));
+        }
+        // The probe connects by path; only the entry checked, still in the folder checked, goes.
+        match entry(&dir, &name)? {
+            Some(again) if (again.st_dev, again.st_ino) == (stat.st_dev, stat.st_ino) => {
+                // SAFETY: the descriptor is open and `name` is NUL-terminated.
+                if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} changed while it was checked; it is left alone",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    // The socket is 0600 from the moment it exists: no chmod by path afterwards, which a link
+    // swapped in could redirect. The umask is the process's: binds take turns, so one cannot
+    // restore another's 0177, and it is restored at once.
+    static UMASK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = UMASK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: umask has no preconditions.
+    let previous = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(path);
+    // SAFETY: as above.
+    unsafe { libc::umask(previous) };
+    bound
+}
+
+/// One accepted connection: its request, and the way to answer it once.
+pub struct Incoming {
+    pub request: Request,
+    stream: UnixStream,
+    /// Reply writers running for this listener (at most [`MAX_REPLY_WRITERS`]).
+    writers: Arc<AtomicUsize>,
+}
+
+impl Incoming {
+    /// Sends `reply` from a thread of its own, so the caller (the app's UI task) never waits on
+    /// the client. A client that reads nothing for [`REPLY_TIMEOUT`] is dropped, and one answered
+    /// while [`MAX_REPLY_WRITERS`] replies are being written is dropped unanswered.
+    pub fn reply(self, reply: &Reply) {
+        /// Frees the writer's slot however the writer ends.
+        struct Slot(Arc<AtomicUsize>);
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        if self.writers.fetch_add(1, Ordering::AcqRel) >= MAX_REPLY_WRITERS {
+            self.writers.fetch_sub(1, Ordering::AcqRel);
+            log_debug("tessera-cli reply: too many replies in flight; client dropped");
+            return;
+        }
+        let slot = Slot(self.writers);
+        let mut line = serde_json::to_vec(reply).unwrap_or_default();
+        line.push(b'\n');
+        let mut stream = self.stream;
+        let sent = std::thread::Builder::new()
+            .name("tessera-cli-reply".into())
+            .spawn(move || {
+                let _slot = slot;
+                if let Err(error) = write_by(&mut stream, &line, Instant::now() + REPLY_TIMEOUT) {
+                    log_debug(&format!("tessera-cli reply: {error}"));
+                }
+            });
+        if let Err(error) = sent {
+            log_debug(&format!("tessera-cli reply thread: {error}"));
+        }
+    }
+}
+
+/// How many replies one listener writes at once; a client answered while that many are being
+/// written is dropped unanswered, so clients that stop reading cannot make the app start threads
+/// without end.
+pub const MAX_REPLY_WRITERS: usize = 8;
+
+/// How long a whole reply may take before the client is dropped.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Writes all of `bytes` by `deadline` or fails: each write may wait only for what is left, since
+/// a socket write timeout alone restarts whenever a write makes some progress.
+fn write_by(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the client stopped reading"))?;
+        stream.set_write_timeout(Some(left))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn log_debug(message: &str) {
+    if std::env::var_os("TESSERA_CLI_DEBUG").is_some() {
+        eprintln!("{message}");
+    }
+}
+
+/// Accepts connections until the listener fails, handing each checked request to `handle` on the
+/// accepting thread. A peer of another user, or a line that is no request, is answered with a
+/// refusal and dropped.
+pub fn serve(listener: UnixListener, mut handle: impl FnMut(Incoming)) {
+    let writers = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let writers = Arc::clone(&writers);
+        match read_request(&stream) {
+            Ok(request) => handle(Incoming {
+                request,
+                stream,
+                writers,
+            }),
+            Err(error) => Incoming {
+                request: Request::List,
+                stream,
+                writers,
+            }
+            .reply(&Reply::refused(error.to_string())),
+        }
+    }
+}
+
+fn read_request(stream: &UnixStream) -> io::Result<Request> {
+    check_peer(stream)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // One line of at most 1 MiB, so a peer cannot make the app buffer without end.
+    let mut line = String::new();
+    BufReader::new(io::Read::take(stream, 1 << 20)).read_line(&mut line)?;
+    serde_json::from_str(&line).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Sends `request` and waits for the reply (no time limit: `wait` blocks until documents close).
+pub fn call(stream: UnixStream, request: &Request) -> io::Result<Reply> {
+    check_peer(&stream)?;
+    let mut line = serde_json::to_vec(request).map_err(io::Error::other)?;
+    line.push(b'\n');
+    (&stream).write_all(&line)?;
+    let mut answer = String::new();
+    BufReader::new(&stream).read_line(&mut answer)?;
+    if answer.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Tessera closed the connection",
+        ));
+    }
+    serde_json::from_str(&answer).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Connects to the app, starting it with `start` when nothing answers, then waiting up to `limit`
+/// for its socket.
+pub fn connect_or_start(
+    path: &Path,
+    start: impl FnOnce() -> io::Result<()>,
+    limit: Duration,
+) -> io::Result<UnixStream> {
+    match UnixStream::connect(path) {
+        Ok(stream) => return Ok(stream),
+        // Only "nothing listens there" starts the app; any other failure (a path too long for a
+        // socket, no permission) would fail for the started app too.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Err(error);
+        }
+        Err(_) => {}
+    }
+    start()?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match UnixStream::connect(path) {
+            Ok(stream) => return Ok(stream),
+            Err(error) if Instant::now() >= deadline => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("Tessera did not start within {limit:?}: {error}"),
+                ));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    fn parsed(list: &[&str]) -> Request {
+        match parse(&args(list), Path::new("/work")).expect("parses") {
+            Parsed::Request(request) => request,
+            Parsed::Help => panic!("help"),
+        }
+    }
+
+    #[test]
+    fn bare_files_open_with_notepad_plus_plus_flags() {
+        assert_eq!(
+            parsed(&[
+                "a.txt",
+                "-n12",
+                "-c3",
+                "-lpython",
+                "-ro",
+                "-multiInst",
+                "-nosession",
+                "/b"
+            ]),
+            Request::Open {
+                paths: vec!["/work/a.txt".into(), "/b".into()],
+                line: Some(12),
+                column: Some(3),
+                language: Some("python".into()),
+                read_only: true,
+                new_window: true,
+                wait: false,
+            }
+        );
+    }
+
+    #[test]
+    fn open_takes_a_line_and_column_apart_and_wait_waits() {
+        assert_eq!(
+            parsed(&["wait", "-n", "4", "-c", "2", "x"]),
+            Request::Open {
+                paths: vec!["/work/x".into()],
+                line: Some(4),
+                column: Some(2),
+                language: None,
+                read_only: false,
+                new_window: false,
+                wait: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_double_dash_ends_switches_and_unknown_flags_are_ignored() {
+        let Request::Open { paths, .. } = parsed(&["-zzz", "--", "-ro"]) else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/-ro")]);
+    }
+
+    #[test]
+    fn the_other_commands_parse_and_bad_input_is_refused() {
+        assert_eq!(parsed(&["list"]), Request::List);
+        assert_eq!(
+            parsed(&["goto", "7", "2"]),
+            Request::Goto {
+                line: 7,
+                column: Some(2)
+            }
+        );
+        assert_eq!(
+            parsed(&["run", "IDM_EDIT_UPPERCASE"]),
+            Request::Run {
+                command: "IDM_EDIT_UPPERCASE".into()
+            }
+        );
+        assert_eq!(
+            parsed(&["text", "f"]),
+            Request::Text {
+                path: "/work/f".into()
+            }
+        );
+        let cwd = Path::new("/");
+        for bad in [
+            &["goto"][..],
+            &["goto", "x"],
+            &["goto", "1", "2", "3"],
+            &["run"],
+            &["text"],
+            &["list", "x"],
+            &["wait"],
+            &["a", "-nx"],
+            &["a", "-n"],
+        ] {
+            assert!(parse(&args(bad), cwd).is_err(), "{bad:?} is refused");
+        }
+        assert_eq!(parse(&[], cwd), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn the_default_socket_is_in_the_per_user_temp_folder() {
+        let path = socket_path().expect("a socket path");
+        if std::env::var_os(SOCKET_ENV).is_none() {
+            assert!(path.starts_with("/var/folders") || path.starts_with("/private/var/folders"));
+            assert!(path.ends_with(SOCKET_NAME));
+            open_folder(path.parent().expect("a folder")).expect("the per-user temp folder passes");
+        }
+    }
+
+    #[test]
+    fn a_request_round_trips_over_a_0600_socket() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        let listener = bind(&path).expect("bind");
+        let mode = std::fs::metadata(&path)
+            .expect("socket")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "only the user may connect");
+        let server = std::thread::spawn(move || {
+            let mut seen = None;
+            serve(listener, |incoming| {
+                seen = Some(incoming.request.clone());
+                incoming.reply(&Reply {
+                    text: Some("hi".into()),
+                    ..Reply::default()
+                });
+            });
+            seen
+        });
+        let stream = UnixStream::connect(&path).expect("connect");
+        let reply = call(stream, &Request::List).expect("reply");
+        assert_eq!(reply.text.as_deref(), Some("hi"));
+        drop(server);
+    }
+
+    #[test]
+    fn a_running_app_keeps_its_socket_and_a_stale_one_is_replaced() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        let live = bind(&path).expect("bind");
+        assert_eq!(
+            bind(&path).expect_err("in use").kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(live);
+        bind(&path).expect("a stale socket is replaced");
+    }
+
+    #[test]
+    fn a_line_that_is_no_request_is_refused() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        let listener = bind(&path).expect("bind");
+        std::thread::spawn(move || serve(listener, |_| panic!("no request reaches the app")));
+        let mut stream = UnixStream::connect(&path).expect("connect");
+        stream.write_all(b"{\"cmd\":\"rm\"}\n").expect("write");
+        let mut answer = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .expect("read");
+        let reply: Reply = serde_json::from_str(&answer).expect("a reply");
+        assert!(reply.error.is_some());
+    }
+
+    #[test]
+    fn a_peer_of_this_user_passes_the_owner_check() {
+        let (a, b) = UnixStream::pair().expect("pair");
+        check_peer(&a).expect("same user");
+        check_peer(&b).expect("same user");
+    }
+
+    #[test]
+    fn a_socket_path_that_cannot_work_does_not_start_the_app() {
+        let long = PathBuf::from(format!("/tmp/{}/s.sock", "x".repeat(120)));
+        let error =
+            connect_or_start(&long, || panic!("not started"), Duration::ZERO).expect_err("refused");
+        assert_ne!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn nothing_answering_starts_the_app_and_waits_for_its_socket() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        let mut started = false;
+        let server_path = path.clone();
+        let stream = connect_or_start(
+            &path,
+            || {
+                started = true;
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let listener = bind(&server_path).expect("bind");
+                    serve(listener, |incoming| incoming.reply(&Reply::default()));
+                });
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .expect("connected");
+        assert!(started);
+        call(stream, &Request::List).expect("reply");
+        // A second call finds the app and does not start another.
+        connect_or_start(&path, || panic!("not started twice"), Duration::ZERO).expect("connected");
+    }
+
+    /// A folder only this user can enter, as the per-user temp folder is.
+    fn private_folder() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        folder
+    }
+
+    /// A regular file at the socket path is not Tessera's: it is named and kept.
+    #[test]
+    fn a_regular_file_at_the_socket_path_is_refused_and_kept() {
+        let folder = private_folder();
+        let path = folder.path().join("s.sock");
+        std::fs::write(&path, b"keep").expect("file");
+        let error = bind(&path).expect_err("refused");
+        assert!(error.to_string().contains("regular file"), "{error}");
+        assert_eq!(std::fs::read(&path).expect("kept"), b"keep");
+    }
+
+    /// A link at the socket path is refused: neither it nor its target is touched.
+    #[test]
+    fn a_link_at_the_socket_path_is_refused_and_its_target_untouched() {
+        let folder = private_folder();
+        let target = folder.path().join("target");
+        std::fs::write(&target, b"keep").expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let path = folder.path().join("s.sock");
+        std::os::unix::fs::symlink(&target, &path).expect("link");
+        let error = bind(&path).expect_err("refused");
+        assert!(error.to_string().contains("link"), "{error}");
+        assert!(std::fs::symlink_metadata(&path).expect("kept").is_symlink());
+        let mode = std::fs::metadata(&target)
+            .expect("target")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    /// The socket's folder must be this user's, mode 0700 and no link, or nothing is bound.
+    #[test]
+    fn a_socket_folder_others_can_enter_or_a_linked_one_is_refused() {
+        let folder = private_folder();
+        let open = folder.path().join("open");
+        std::fs::create_dir(&open).expect("folder");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let error = bind(&open.join("s.sock")).expect_err("refused");
+        assert!(error.to_string().contains("0700"), "{error}");
+        assert!(!open.join("s.sock").exists());
+
+        let linked = folder.path().join("linked");
+        std::os::unix::fs::symlink(folder.path(), &linked).expect("link");
+        let error = bind(&linked.join("s.sock")).expect_err("refused");
+        assert!(error.to_string().contains("link"), "{error}");
+        assert!(!folder.path().join("s.sock").exists());
+    }
+
+    /// A client that never reads a large reply cannot hold the caller (the app's UI task):
+    /// `reply` returns at once, and the client is dropped after the write timeout.
+    #[test]
+    fn a_client_that_never_reads_does_not_block_the_reply() {
+        let (client, server) = UnixStream::pair().expect("pair");
+        let incoming = Incoming {
+            request: Request::List,
+            stream: server,
+            writers: Arc::default(),
+        };
+        let size = 16 << 20;
+        let big = Reply {
+            text: Some("x".repeat(size)),
+            ..Reply::default()
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            incoming.reply(&big);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reply returned without the client reading");
+        std::thread::sleep(REPLY_TIMEOUT + Duration::from_secs(1));
+        let mut got = Vec::new();
+        io::Read::read_to_end(&mut &client, &mut got).expect("read to the drop");
+        assert!(got.len() < size, "the client was dropped mid-reply");
+    }
+
+    /// A stale socket is removed from the folder that was checked, by its descriptor: a folder
+    /// swapped in under the same path between the check and the removal keeps its entry.
+    #[test]
+    fn a_folder_swapped_in_after_the_check_keeps_its_entry() {
+        let root = private_folder();
+        let folder = root.path().join("sock");
+        std::fs::create_dir(&folder).expect("folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let path = folder.join("s.sock");
+        drop(bind(&path).expect("bind"));
+        let moved = root.path().join("moved");
+        let _ = bind_with(&path, |_| {
+            std::fs::rename(&folder, &moved).expect("move the checked folder away");
+            std::fs::create_dir(&folder).expect("a folder in its place");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod");
+            std::fs::write(&path, b"keep").expect("an entry in it");
+            false
+        });
+        assert_eq!(std::fs::read(&path).expect("kept"), b"keep");
+        assert!(
+            std::fs::symlink_metadata(moved.join("s.sock")).is_err(),
+            "the checked stale socket is the one removed"
+        );
+    }
+
+    /// Replies are written by at most [`MAX_REPLY_WRITERS`] threads per listener: with that many
+    /// clients not reading, the next client is dropped unanswered at once.
+    #[test]
+    fn reply_writers_are_capped() {
+        let writers = Arc::new(AtomicUsize::new(0));
+        let big = Reply {
+            text: Some("x".repeat(1 << 20)),
+            ..Reply::default()
+        };
+        let mut stalled = Vec::new();
+        for _ in 0..MAX_REPLY_WRITERS {
+            let (client, server) = UnixStream::pair().expect("pair");
+            Incoming {
+                request: Request::List,
+                stream: server,
+                writers: Arc::clone(&writers),
+            }
+            .reply(&big);
+            stalled.push(client);
+        }
+        let (client, server) = UnixStream::pair().expect("pair");
+        Incoming {
+            request: Request::List,
+            stream: server,
+            writers: Arc::clone(&writers),
+        }
+        .reply(&Reply::default());
+        let mut got = Vec::new();
+        io::Read::read_to_end(&mut &client, &mut got).expect("dropped, not left waiting");
+        assert!(got.is_empty(), "the client over the cap gets no reply");
+        drop(stalled);
+    }
+}
