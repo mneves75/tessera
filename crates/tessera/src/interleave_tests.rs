@@ -2597,6 +2597,69 @@ async fn m1i_raw_mutations_are_confined_to_internal_folders(cx: &mut TestAppCont
     assert!(!user.path().join("escape.txt").exists());
 }
 
+/// Codex review of 79041cd, P1: another program swaps a folder inside a raw root for a link to a
+/// user folder after the boundary checked a mutation and before it acts. Each mutation acts
+/// through the folder descriptors it walked from the root, so nothing outside changes.
+#[gpui::test]
+async fn raw_mutations_act_through_what_they_checked(cx: &mut TestAppContext) {
+    let (app_state, _window, _project) = window(cx).await;
+    let user = tempfile::tempdir_in(std::env::current_dir().expect("cwd")).expect("user folder");
+    let inside = tempfile::tempdir().expect("internal folder");
+    let sub = inside.path().join("sub");
+    type Change = Box<
+        dyn FnOnce(
+            Arc<dyn fs::Fs>,
+            PathBuf,
+        ) -> futures::future::BoxFuture<'static, anyhow::Result<()>>,
+    >;
+    let changes: Vec<(&str, Change)> = vec![
+        (
+            "remove_file",
+            Box::new(|fs, path| {
+                Box::pin(async move { fs.remove_file(&path, Default::default()).await })
+            }),
+        ),
+        (
+            "rename",
+            Box::new(|fs, path| {
+                let to = path.with_file_name("moved.txt");
+                Box::pin(async move { fs.rename(&path, &to, Default::default()).await })
+            }),
+        ),
+        (
+            "atomic_write",
+            Box::new(|fs, path| Box::pin(async move { fs.atomic_write(path, "raw".into()).await })),
+        ),
+    ];
+    for (name, change) in changes {
+        std::fs::create_dir_all(&sub).expect("folder");
+        let victim = sub.join("victim.txt");
+        std::fs::write(&victim, b"inside").expect("seed");
+        let outside = user.path().join("victim.txt");
+        std::fs::write(&outside, b"outside").expect("seed");
+        let door = gate::hold_checked(&victim);
+        let task = cx
+            .background_executor
+            .spawn(change(app_state.fs.clone(), victim.clone()));
+        run_until(cx, |_| door.reached() >= 1);
+        std::fs::rename(&sub, inside.path().join(format!("{name}.old"))).expect("moved aside");
+        std::os::unix::fs::symlink(user.path(), &sub).expect("a link to a user folder");
+        door.open();
+        let result = task.await;
+        std::fs::remove_file(&sub).expect("the link goes");
+        assert_eq!(
+            std::fs::read(&outside).expect(name),
+            b"outside",
+            "{name}: {result:?}"
+        );
+        assert!(
+            !user.path().join("moved.txt").exists(),
+            "{name}: nothing arrived outside"
+        );
+        result.expect_err(name);
+    }
+}
+
 /// Another program's atomic save: a new file renamed over the path.
 fn replace(path: &Path, bytes: &[u8]) {
     let incoming = path.with_extension("incoming");

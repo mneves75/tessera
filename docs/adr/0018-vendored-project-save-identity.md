@@ -48,8 +48,20 @@ Zed's raw `Fs` mutations are confined to the resolved Tessera data folder (the
 `TESSERA_DATA_DIR` override or `~/Library/Application Support/Tessera/zed`, set in
 `main.rs` before any Zed paths initialize) and `std::env::temp_dir()`. A user-file
 mutation is refused even when no document has it open. The error names its path:
-“Tessera doesn't let Zed change user files”. Resolving existing ancestors prevents
-an internal symlink or `..` from granting access to a user folder. Within the two
+“Tessera doesn't let Zed change user files”. That first check reads only the path's
+spelling; what keeps an operation inside is how it acts (Codex review of 79041cd, P1):
+`safe_save::within` opens the root, walks to the entry's folder one name at a time with
+`openat(O_DIRECTORY | O_NOFOLLOW)` (making missing folders with `mkdirat` where Zed's call
+makes them), and acts relative to that folder's descriptor: `mkdirat`, `symlinkat`,
+`openat(O_CREAT | O_NOFOLLOW)`, `unlinkat` (a recursive removal lists and unlinks through
+descriptors, never following a link), `renameat` or `renameatx_np` with `RENAME_EXCL`, and
+raw writes through the bound writer in that folder (`Within::write`). No path is handed to
+`RealFs` or looked up again after the walk, so an internal symlink, a `..`, or a folder
+another program swaps for a link after the check fails the walk (ENOTDIR or ELOOP) instead of
+leading outside (`raw_mutations_act_through_what_they_checked`). A link at a raw write's final
+name is refused, not followed. What cannot act through a descriptor is refused after the
+checks: `Fs::trash` and its restore (the system Trash call takes a path), and `git_init`,
+`git_clone` and `git_config` (a `git` subprocess takes a path). Within the two
 internal roots, open-document and pending-load claims still protect documents:
 opening a document in a temporary folder must not make its bytes raw-writable.
 There is one shared boundary, rather than separate mutation-specific ownership
@@ -68,13 +80,13 @@ marked vendored. Test-only calls are exercised by tests, not product features.
 
 | Caller | Mutation / feature | Outcome |
 | --- | --- | --- |
-| Tessera `fs.rs` | All raw Fs entry points; `seams.rs` delegates in tests | One internal-root boundary; user mutations return errors. Raw git init/clone/config and trash restore are confined too. |
+| Tessera `fs.rs` | All raw Fs entry points; `seams.rs` delegates in tests | One internal-root boundary; user mutations return errors. Each allowed mutation acts through the folder descriptor it walked from its root (`safe_save::within`); raw `trash`, its restore, and git init/clone/config are refused, since they act only by path. |
 | `project/buffer_store.rs:389-455`, `worktree/worktree.rs:1845-1917` | Save, Save As, Save All, close/quit save | BufferWriter bypasses raw Fs; preserved through safe_save. |
-| `worktree/worktree.rs:1778-1805,1921-1970`, vendored `project/worktree_store.rs:630-706` | Project create, copy, rename, delete, trash | User paths refused. Project panel is not linked or initialized by Tessera; no performed Notepad++ command uses these paths. |
+| `worktree/worktree.rs:1778-1805,1921-1970`, vendored `project/worktree_store.rs:630-706` | Project create, copy, rename, delete, trash | User paths refused; trash refused everywhere. Project panel is not linked or initialized by Tessera; no performed Notepad++ command uses these paths. |
 | `workspace/workspace.rs:11646-11665` | Create/open Zed configuration files | Tessera's config/keymap paths are below its data root; allowed. Arbitrary user destinations refused. |
 | `settings/settings_store.rs:591-597` | Settings atomic writes | Global config below Tessera data root allowed; local project settings outside it refused. Static key bindings are loaded by Tessera. `settings_file.rs:82` creates a symlink only in a test. |
 | vendored `project/lsp_store.rs:3829-3938` | LSP workspace edits: create, rename, delete | User raw operations refused. Text buffer edits still save through BufferWriter. Tessera trusts no folder, disables LSP, and performs no Notepad++ LSP file operation. |
-| vendored `project/git_store.rs:9576` | Remove a Git worktree | User paths refused; no performed Notepad++ Git command. Repository Git subprocess operations do not use Fs and are not made safe by this boundary. |
+| vendored `project/git_store.rs:9576`, `:3227-3296`; `git_ui/src/clone.rs:42` | Remove a Git worktree; Git panel init, clone, config | User paths refused; init, clone and config refused everywhere; no performed Notepad++ Git command. Repository Git subprocess operations do not use Fs and are not made safe by this boundary. |
 | `search/project_search.rs:838`, `:6507` | Search / Replace in Files | Search reads only; replacement edits buffers and saves through BufferWriter. `remove_file` at 6507 is a test. No raw user mutation required. |
 | vendored `project/prettier_store.rs:922-941` | Formatter installation/config | Internal roots allowed; external paths refused. Node runtime unavailable; formatter downloading off. |
 | vendored `project/agent_registry_store.rs:372-538`, `agent_server_store.rs:1104-1412` | Agent caches/installations | Internal roots allowed; network blocked, these services not initialized. Tessera AI uses pi RPC instead. |

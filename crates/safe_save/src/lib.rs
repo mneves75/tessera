@@ -14,6 +14,7 @@ mod settings_checker;
 mod sys;
 #[cfg(test)]
 mod tests;
+pub mod within;
 
 use std::ffi::{CStr, CString, OsString, c_int};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -435,6 +436,22 @@ pub(crate) fn write_atomically_with(
             failure(code)
         }
     })?;
+    write_into(path, &folder, bytes, binding, seams)
+}
+
+/// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
+/// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
+fn write_into(
+    path: &Path,
+    folder: &OpenedFolder,
+    bytes: &[u8],
+    binding: &FileBinding,
+    seams: &mut Seams<'_>,
+) -> Result<FileBinding, SaveError> {
+    let changed = || SaveError::FileChangedOnDisk {
+        path: path.to_path_buf(),
+    };
+    let failure = |code| write_failed(path, code);
     seams.at(Step::Resolved).map_err(failure)?;
     // The folder before anything else: a hard link to the bound file in another folder has the
     // file's identity, but not the folder's (K7.1, F1).
@@ -625,7 +642,7 @@ pub(crate) fn write_atomically_with(
     Ok(FileBinding::File {
         folder: folder.identity,
         file: NodeIdentity::of(&published),
-        name: folder.name,
+        name: folder.name.clone(),
         permissions: FilePermissions::of(&published),
     })
 }

@@ -45,23 +45,55 @@ fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding)> {
     })
 }
 
+/// The two folders Zed's raw mutations may change: Tessera's data folder and the system
+/// temporary folder (ADR 0018, the raw-mutation boundary).
+fn raw_roots() -> [PathBuf; 2] {
+    [paths::data_dir().clone(), std::env::temp_dir()]
+}
+
+/// Runs `change` with the raw roots as the slice `safe_save::within` takes.
+fn in_roots<T>(change: impl FnOnce(&[&Path]) -> T) -> T {
+    let roots = raw_roots();
+    change(&[roots[0].as_path(), roots[1].as_path()])
+}
+
 /// A raw write (`Fs::save`, `Fs::write`): `bytes` to `path` through the bound writer against
 /// `known`, what Tessera last read or raw-wrote at the path, and the binding of the file written.
+/// The folder is reached from a raw root by descriptors (`safe_save::within`), missing folders
+/// made on the way, and the writer works in that folder: no path is looked up after the walk
+/// (Codex review of 79041cd, P1). A link at the name is never followed.
 fn write_bound(
     path: &Path,
     bytes: &[u8],
     known: Option<FileBinding>,
 ) -> Result<FileBinding, SaveError> {
-    let binding = binding_for(path, known, true)?;
-    safe_save::write_atomically(path, bytes, &binding)
+    let within =
+        in_roots(|roots| safe_save::within::within(roots, path, true)).map_err(|error| {
+            SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: error.to_string(),
+            }
+        })?;
+    let binding = match known {
+        None => within.binding()?,
+        // A raw write recreates a file deleted since in the same folder, as a Save does (K9).
+        Some(known) => match (&known, within.binding()) {
+            (FileBinding::File { folder, .. }, Ok(FileBinding::Absent { .. }))
+                if *folder == within.folder() =>
+            {
+                known.after_deletion()
+            }
+            _ => known,
+        },
+    };
+    within.write(bytes, &binding)
 }
 
-/// What a write to `path` is bound to: `known`, the binding it is checked against (a document's
-/// base, [`Documents::save_binding`], or what a raw write's path named at Tessera's last read or
-/// raw write of it), or, with none, what is there now. `recreate` lets a file deleted since then
-/// be written again in the same folder: only a Save of the document's own file and a raw write;
-/// a Save As whose destination was deleted after its panel is refused (Codex review of e49ba0b,
-/// P2).
+/// What a document's write to `path` is bound to: `known`, the binding it is checked against
+/// (its base, [`Documents::save_binding`]), or, with none, what is there now. `recreate` lets a
+/// file deleted since then be written again in the same folder: only a Save of the document's own
+/// file; a Save As whose destination was deleted after its panel is refused (Codex review of
+/// e49ba0b, P2).
 fn binding_for(
     path: &Path,
     known: Option<FileBinding>,
@@ -193,13 +225,20 @@ impl Door {
             self.documents.1.refused();
             return Err(Refused::Document(refusal));
         }
+        // A raw write is checked; another program may act before it reaches its folder.
+        #[cfg(test)]
+        if ticket.is_none() {
+            gate::pass(path, gate::Call::Checked);
+        }
         // Zed's `Fs::save` and `Fs::write` create a missing folder first (`fs/src/fs.rs:1027-1046`);
-        // safe_save then writes the file itself in the folder as it finds it. A Save As whose
-        // folders were not made when its panel returned makes each one new, and writes only there.
+        // safe_save then writes the file itself in the folder as it finds it (a raw write makes
+        // its folders on its walk from a raw root, [`write_bound`]). A Save As whose folders were
+        // not made when its panel returned makes each one new, and writes only there.
         let made = match ticket.and_then(Ticket::unmade) {
             Some(unmade) => Some(unmade.make(path).map_err(Refused::Writer)?),
             None => {
-                if let Some(folder) = path.parent()
+                if ticket.is_some()
+                    && let Some(folder) = path.parent()
                     && let Err(error) = std::fs::create_dir_all(folder)
                 {
                     return Err(Refused::Writer(SaveError::WriteFailed {
@@ -621,18 +660,20 @@ impl TesseraFs {
     }
 
     /// The single boundary for Zed's raw mutations. The check and operation share the save
-    /// door; user files are never eligible, even when no document claims them.
-    async fn raw_change<T, F>(
+    /// door; user files are never eligible, even when no document claims them. `change` acts
+    /// through `safe_save::within`, which reaches each entry from a raw root by descriptors and
+    /// acts relative to its folder's descriptor, so what it changes is inside the root whatever
+    /// another program swaps in after the check (Codex review of 79041cd, P1); it never hands a
+    /// path to `RealFs`.
+    async fn raw_change<T>(
         &self,
         paths: Vec<PathBuf>,
-        change: impl FnOnce(Arc<RealFs>) -> F + Send + 'static,
+        change: impl FnOnce(&[&Path]) -> std::io::Result<T> + Send + 'static,
     ) -> Result<T>
     where
         T: Send + 'static,
-        F: Future<Output = Result<T>>,
     {
         let door = self.door.clone();
-        let inner = self.inner.clone();
         smol::unblock(move || {
             #[cfg(test)]
             if let Some(path) = paths.first() {
@@ -645,7 +686,25 @@ impl TesseraFs {
                     return Err(for_prompt(Refusal::Raw(open)));
                 }
             }
-            smol::block_on(change(inner))
+            #[cfg(test)]
+            gate::pass(
+                paths.first().map_or(Path::new(""), PathBuf::as_path),
+                gate::Call::Checked,
+            );
+            Ok(in_roots(change)?)
+        })
+        .await
+    }
+
+    /// A raw mutation Tessera cannot do through a descriptor: refused after the boundary's
+    /// checks, never handed to `RealFs` by path.
+    async fn raw_refused<T: Send + 'static>(&self, path: &Path, what: &'static str) -> Result<T> {
+        let path = path.to_path_buf();
+        self.raw_change(vec![path.clone()], move |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!("{}: Tessera does not {what}", path.display()),
+            ))
         })
         .await
     }
@@ -659,14 +718,11 @@ impl TesseraFs {
     }
 }
 
-/// Only Tessera's state and system temporary files may be mutated without a document save.
+/// Only Tessera's state and system temporary files may be mutated without a document save. By
+/// spelling only, for a quick refusal: the operation itself walks from the root by descriptors
+/// (`safe_save::within`), which is what keeps it inside.
 fn check_raw_path(path: &Path) -> Result<()> {
-    let resolved = safe_save::identity_path(path);
-    let allowed = resolved.as_ref().is_some_and(|path| {
-        [paths::data_dir().as_path(), std::env::temp_dir().as_path()]
-            .iter()
-            .any(|root| safe_save::identity_path(root).is_some_and(|root| path.starts_with(root)))
-    });
+    let allowed = in_roots(|roots| safe_save::within::is_inside(roots, path));
     anyhow::ensure!(
         allowed,
         "{}: Tessera doesn't let Zed change user files",
@@ -818,15 +874,15 @@ impl Fs for TesseraFs {
 
     async fn create_dir(&self, path: &Path) -> Result<()> {
         let path = path.to_path_buf();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.create_dir(&path).await
+        self.raw_change(vec![path.clone()], move |roots| {
+            safe_save::within::create_dir_all(roots, &path)
         })
         .await
     }
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
         let path = path.to_path_buf();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.create_symlink(&path, target).await
+        self.raw_change(vec![path.clone()], move |roots| {
+            safe_save::within::create_symlink(roots, &path, &target)
         })
         .await
     }
@@ -835,8 +891,8 @@ impl Fs for TesseraFs {
             return self.save_bytes(path, Vec::new()).await;
         }
         let path = path.to_path_buf();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.create_file(&path, options).await
+        self.raw_change(vec![path.clone()], move |roots| {
+            safe_save::within::create_file(roots, &path, options.ignore_if_exists)
         })
         .await
     }
@@ -862,39 +918,72 @@ impl Fs for TesseraFs {
         check_raw_path(path)?;
         anyhow::bail!("Tessera does not unpack archives into {path:?}")
     }
+    /// The source is read as any read is; the target is written relative to its walked folder,
+    /// never through a link at its name.
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
-        self.raw_change(vec![target.clone()], move |fs| async move {
-            fs.copy_file(&source, &target, options).await
+        self.raw_change(vec![target.clone()], move |roots| {
+            let bytes = std::fs::read(&source)?;
+            safe_save::within::copy_into(
+                roots,
+                &target,
+                &bytes,
+                options.overwrite,
+                options.ignore_if_exists,
+            )
         })
         .await
     }
     async fn rename(&self, source: &Path, target: &Path, options: RenameOptions) -> Result<()> {
         let (source, target) = (source.to_path_buf(), target.to_path_buf());
-        self.raw_change(vec![source.clone(), target.clone()], move |fs| async move {
-            fs.rename(&source, &target, options).await
+        self.raw_change(vec![source.clone(), target.clone()], move |roots| {
+            safe_save::within::rename(
+                roots,
+                &source,
+                &target,
+                options.overwrite,
+                options.ignore_if_exists,
+                options.create_parents,
+            )
         })
         .await
     }
     async fn remove_dir(&self, path: &Path, options: RemoveOptions) -> Result<()> {
         let folder = path.to_path_buf();
-        self.raw_change(vec![folder.clone()], move |fs| async move {
-            fs.remove_dir(&folder, options).await
-        })
+        self.raw_change(
+            vec![folder.clone()],
+            move |roots| match safe_save::within::remove_dir(roots, &folder, options.recursive) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && options.ignore_if_not_exists =>
+                {
+                    Ok(())
+                }
+                other => other,
+            },
+        )
         .await
     }
-    async fn trash(&self, path: &Path, options: RemoveOptions) -> Result<TrashId> {
-        let path = path.to_path_buf();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.trash(&path, options).await
-        })
-        .await
+    /// Refused: the system's Trash call takes a path (`trash` in Zed's `RealFs`), which Tessera
+    /// does not hand over after its check. File > Move to Recycle Bin is [`trash`].
+    async fn trash(&self, path: &Path, _options: RemoveOptions) -> Result<TrashId> {
+        self.raw_refused(path, "move Zed's files to the Trash")
+            .await
     }
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
         let file = path.to_path_buf();
-        self.raw_change(vec![file.clone()], move |fs| async move {
-            fs.remove_file(&file, options).await
-        })
+        self.raw_change(
+            vec![file.clone()],
+            move |roots| match safe_save::within::remove_file(roots, &file) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && options.ignore_if_not_exists =>
+                {
+                    Ok(())
+                }
+                other => other,
+            },
+        )
         .await
     }
     async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
@@ -959,31 +1048,20 @@ impl Fs for TesseraFs {
     ) -> Result<Arc<dyn GitRepository>> {
         self.inner.open_repo(abs_dot_git, system_git_binary_path)
     }
+    /// Refused, with `git_clone` and `git_config`: a `git` subprocess takes a path, which Tessera
+    /// does not hand over after its check. Only Zed's Git panel calls them.
     async fn git_init(
         &self,
         abs_work_directory: &Path,
-        fallback_branch_name: String,
+        _fallback_branch_name: String,
     ) -> Result<()> {
-        let path = abs_work_directory.to_path_buf();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.git_init(&path, fallback_branch_name).await
-        })
-        .await
+        self.raw_refused(abs_work_directory, "run git").await
     }
-    async fn git_clone(&self, abs_work_directory: &Path, repo_url: &str) -> Result<()> {
-        let path = abs_work_directory.to_path_buf();
-        let url = repo_url.to_owned();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.git_clone(&path, &url).await
-        })
-        .await
+    async fn git_clone(&self, abs_work_directory: &Path, _repo_url: &str) -> Result<()> {
+        self.raw_refused(abs_work_directory, "run git").await
     }
-    async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
-        let path = abs_work_directory.to_path_buf();
-        self.raw_change(vec![path.clone()], move |fs| async move {
-            fs.git_config(&path, args).await
-        })
-        .await
+    async fn git_config(&self, abs_work_directory: &Path, _args: Vec<String>) -> Result<String> {
+        self.raw_refused(abs_work_directory, "run git").await
     }
     fn is_fake(&self) -> bool {
         self.inner.is_fake()
@@ -995,9 +1073,7 @@ impl Fs for TesseraFs {
         self.inner.subscribe_to_jobs()
     }
     fn original_path_for_trash_id(&self, trash_id: TrashId) -> Option<PathBuf> {
-        self.door
-            .trashed_from(trash_id)
-            .or_else(|| self.inner.original_path_for_trash_id(trash_id))
+        self.door.trashed_from(trash_id)
     }
     /// A file Move to Recycle Bin trashed goes back through the door ([`Door::restore`]). Any
     /// other fails on anything at the path (`RestoreCollision`, Zed's trash-rs 41c6c80
@@ -1008,16 +1084,9 @@ impl Fs for TesseraFs {
             let door = self.door.clone();
             return smol::unblock(move || door.restore(trash_id)).await;
         }
-        let path = self
-            .inner
-            .original_path_for_trash_id(trash_id)
-            .ok_or(TrashRestoreError::AlreadyRestored)?;
-        self.raw_change(vec![path], move |fs| async move {
-            fs.restore(trash_id).await.map_err(anyhow::Error::new)
-        })
-        .await
-        .map_err(|error| TrashRestoreError::Unknown {
-            description: error.to_string(),
+        // `Fs::trash` is refused, so no other id is Tessera's; `RealFs` would put it back by path.
+        Err(TrashRestoreError::Unknown {
+            description: "Tessera did not move it to the Trash".to_owned(),
         })
     }
 }
