@@ -64,6 +64,8 @@ menu = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 node_runtime = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 paths = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 project = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+project_panel = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
+remote_connection = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 release_channel = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 rope = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }
 search = { git = "https://github.com/zed-industries/zed", tag = "v1.28.1" }

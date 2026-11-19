@@ -154,6 +154,7 @@ fn main() -> anyhow::Result<()> {
         editor::init(cx);
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
+        project_panel::init(cx);
         search::init(cx);
         add_search_bars(cx);
         go_to_line::init(cx);
@@ -555,6 +556,7 @@ mod tests {
             let app_state = workspace::AppState::test(cx);
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
+            project_panel::init(cx);
             super::trust_no_folder(cx);
             app_state
         });

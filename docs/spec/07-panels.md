@@ -81,6 +81,46 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
 - Zed's minimap follows its own scaling and wrapping, not Notepad++'s zoom -10 (dm:340) and the
   editor's wrap mode (dm:169-205). The map's folding sync (dm:305-313) is absent.
 
+## Folder as Workspace
+
+`fb:` is `src/WinControls/FileBrowser/fileBrowser.cpp`. The panel is Zed's project panel
+(`project_panel` at v1.28.1, unpatched) inside Tessera's `FolderPanel`, one visible worktree per
+root; files opened from File > Open stay invisible worktrees and never show here.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| FAW-PANEL-1 | View > Folder as Workspace (`IDM_VIEW_FILEBROWSER`) shows the panel or hides it; File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`) asks for a folder, shows the panel and adds it | `src/NppCommands.cpp:1211-1247`, `:325-359` | `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
+| FAW-ROOT-1 | A folder that does not exist is ignored; one trailing separator is dropped; a root already there changes nothing; a folder inside a root is revealed in that root; a folder holding a root is refused with "A sub-folder of the folder you want to add exists"; folders compare case-sensitively, component by component | fb:109-127, :1047-1089 | `a_folder_is_added_once_and_never_nested_in_another_root`, `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
+| FAW-GUARD-1 | Zed's Trash, Delete, Undo and Redo (whose undo of a creation trashes) and its git actions (Restore File, Add to .gitignore, Add to .git/info/exclude, File History, Open and Copy File Permalink, Clone) are stopped in the capture phase by a dispatch node around the panel, so neither the context menu nor a key reaches them; File > Move to Recycle Bin stays the only way Tessera removes a file | Tessera rule (AGENTS.md, ADR 0018) | `folder_as_workspace_adds_roots_refuses_delete_and_hides`, `every_refused_action_is_registered` |
+
+Project-panel actions left enabled, each through Tessera's `Fs` wrapper or without writing:
+
+- New File, New Folder, Rename, Cut, Copy, Paste, Duplicate and drag and drop: Zed's worktree
+  calls `Fs::create_file`, `create_dir`, `rename` and `copy_file`, which `crate::fs` routes and may
+  refuse.
+- Remove from Project (a root's menu): drops the worktree; the folder stays on disk, as
+  Notepad++'s Remove does.
+- Open, the splits, Find in Folder, Copy Path, Copy Relative Path, Compare Marked Files, Reveal in
+  Finder and Open in Default App (these two hand the path to macOS on the user's click), fold and
+  unfold, collapse and expand.
+- Open in Terminal does nothing: Tessera links no terminal.
+
+The git entries never appear in practice: `git.disable_git` is on in `TESSERA_SETTINGS`, so no
+repository is found and the menu hides them; the guard holds if that changes. Adding a folder
+starts Zed's worktree scan and file watcher on it, as opening a folder from Finder already did:
+reads only, no process, nothing on the network (ADR 0011's list is unchanged).
+
+### Deviations
+
+- The menu still lists Trash, Delete, Undo and Redo; choosing one does nothing (hiding them needs
+  a vendored `project_panel`, which the pinned-Zed rule avoids).
+- Not yet: the folder list in `session.xml` and `config.xml`'s `<FileBrowser>` (`root@foldername`,
+  `expanded@path`, `latestSelectedItem`; `src/Parameters.cpp:3668-3750`, `:4942-4958`,
+  `:5677-5720`): Tessera has no writer for either on this branch (M2's session writer, M7's
+  config). Roots last until the window closes.
+- Not yet: Notepad++'s own root menu (Remove All, Locate Current File, Explorer and cmd here,
+  Find in Files) and the folder-updater thread; Zed's watcher does that work.
+
 ## Projects 1-3
 
 `pp:` is `src/WinControls/ProjectPanel/ProjectPanel.cpp`; the file format is

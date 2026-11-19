@@ -44,6 +44,7 @@ menu.workspace = true
 node_runtime.workspace = true
 paths.workspace = true
 project.workspace = true
+project_panel.workspace = true
 release_channel.workspace = true
 rope.workspace = true
 search.workspace = true
@@ -64,5 +65,7 @@ fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
+# Tests turn on `remote/test-support`, whose `Mock` connection project_panel's remote_connection must match.
+remote_connection = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

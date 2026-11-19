@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &[];
+pub(crate) const COMMANDS: &[&str] = &["IDM_FILE_OPENFOLDERASWORKSPACE"];
 
 pub(crate) fn run(
     name: &str,
@@ -13,5 +13,9 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let _ = (name, workspace, window, cx);
+    let _ = workspace;
+    // NppCommands.cpp:325-359
+    if name == "IDM_FILE_OPENFOLDERASWORKSPACE" {
+        crate::panels::folder_workspace::open_folder(window, cx);
+    }
 }

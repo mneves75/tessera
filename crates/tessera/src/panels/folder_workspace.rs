@@ -1,0 +1,469 @@
+//! Folder as Workspace (07-panels, FAW-*): Zed's project panel, one root per folder added, inside
+//! a guard that refuses the actions that delete files, undo file operations or run git. Every
+//! action it leaves goes through Tessera's `Fs` wrapper (`crate::fs`). Sources: `fileBrowser.cpp`
+//! (`fb:`) and `NppCommands.cpp` at v8.9.9.
+
+use std::{any::TypeId, path::Path, rc::Rc};
+
+use gpui::{
+    AnyElement, App, Context, DispatchPhase, Element, Entity, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, PromptLevel, Subscription, Window,
+    prelude::*, px,
+};
+use npp_core::file_browser::{AddRoot, add_root};
+use project_panel::ProjectPanel;
+use ui::IconName;
+use workspace::{
+    Workspace,
+    dock::{DockPosition, Panel, PanelEvent},
+};
+
+gpui::actions!(tessera, [ToggleFolderAsWorkspace]);
+
+/// The actions the guard refuses (07-panels, FAW-GUARD-1). Zed's Trash and Delete remove files
+/// outside File > Move to Recycle Bin; its Undo and Redo replay creations as trashing; the git
+/// actions run git or reach a remote.
+pub(crate) const REFUSED: &[&str] = &[
+    "project_panel::Trash",
+    "project_panel::Delete",
+    "project_panel::Undo",
+    "project_panel::Redo",
+    "git::RestoreFile",
+    "git::AddToGitignore",
+    "git::AddToGitInfoExclude",
+    "git::FileHistory",
+    "git::OpenFilePermalink",
+    "git::CopyFilePermalink",
+    "git::Clone",
+];
+
+pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let refused: Rc<[TypeId]> = REFUSED
+        .iter()
+        .filter_map(|name| match cx.build_action(name, None) {
+            Ok(action) => Some((*action).type_id()),
+            Err(error) => {
+                log::error!("Folder as Workspace cannot refuse {name}: {error}");
+                None
+            }
+        })
+        .collect();
+    // `ProjectPanel::new` is private; `load` takes the workspace this hook is updating.
+    cx.spawn_in(window, async move |workspace, cx| {
+        let inner = ProjectPanel::load(workspace.clone(), cx.clone()).await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| FolderPanel::new(inner, refused, cx));
+            workspace.add_panel(panel, window, cx);
+        })
+    })
+    .detach_and_log_err(cx);
+    workspace.register_action(|workspace, _: &ToggleFolderAsWorkspace, window, cx| {
+        super::toggle::<FolderPanel>(workspace, window, cx);
+    });
+}
+
+/// File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`, NppCommands.cpp:325-359):
+/// asks for a folder, shows the panel and adds the folder.
+pub(crate) fn open_folder(window: &mut Window, cx: &mut Context<Workspace>) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Select a folder to add in Folder as Workspace panel".into()),
+    });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let Some(folder) = paths
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|paths| paths.into_iter().next())
+        else {
+            return anyhow::Ok(());
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            add_folder(workspace, &folder, window, cx)
+        })?;
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Shows the panel and adds `folder` as a root, as `FileBrowser::addRootFolder` does (fb:1047-1089,
+/// FAW-ROOT-1): a folder inside a root is revealed there, and a folder holding a root is refused.
+pub(crate) fn add_folder(
+    workspace: &mut Workspace,
+    folder: &Path,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !folder.is_dir() {
+        return;
+    }
+    if !super::is_shown::<FolderPanel>(workspace, cx) {
+        workspace.open_panel::<FolderPanel>(window, cx);
+    }
+    let project = workspace.project().clone();
+    let roots: Vec<String> = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
+        .collect();
+    match add_root(&roots, &folder.to_string_lossy()) {
+        AddRoot::Added(root) => {
+            project
+                .update(cx, |project, cx| {
+                    project.find_or_create_worktree(root, true, cx)
+                })
+                .detach_and_log_err(cx);
+        }
+        AddRoot::AlreadyRoot => {}
+        AddRoot::InsideRoot(_) => {
+            let entry = project
+                .read(cx)
+                .find_project_path(folder, cx)
+                .and_then(|path| {
+                    project
+                        .read(cx)
+                        .entry_for_path(&path, cx)
+                        .map(|entry| entry.id)
+                });
+            if let Some(entry) = entry {
+                project.update(cx, |_, cx| {
+                    cx.emit(project::Event::RevealInProjectPanel(entry))
+                });
+            }
+        }
+        AddRoot::ContainsRoot(_) => {
+            // fb:1079-1085
+            let detail = format!(
+                "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"{}\".",
+                folder.display()
+            );
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                "Folder as Workspace adding folder problem",
+                Some(&detail),
+                &["OK"],
+                cx,
+            );
+            cx.background_spawn(answer).detach();
+        }
+    }
+}
+
+pub struct FolderPanel {
+    inner: Entity<ProjectPanel>,
+    refused: Rc<[TypeId]>,
+    position: DockPosition,
+    _events: Subscription,
+}
+
+impl FolderPanel {
+    fn new(inner: Entity<ProjectPanel>, refused: Rc<[TypeId]>, cx: &mut Context<Self>) -> Self {
+        // Zed's panel asks to be shown when it reveals an entry.
+        let events = cx.subscribe(&inner, |_, _, event: &PanelEvent, cx| match event {
+            PanelEvent::Activate => cx.emit(PanelEvent::Activate),
+            PanelEvent::Close => cx.emit(PanelEvent::Close),
+            PanelEvent::ZoomIn | PanelEvent::ZoomOut => {}
+        });
+        Self {
+            inner,
+            refused,
+            position: DockPosition::Left,
+            _events: events,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Entity<ProjectPanel> {
+        &self.inner
+    }
+}
+
+impl EventEmitter<PanelEvent> for FolderPanel {}
+
+impl Focusable for FolderPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.inner.focus_handle(cx)
+    }
+}
+
+impl Render for FolderPanel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Guard {
+            refused: self.refused.clone(),
+            child: self.inner.clone().into_any_element(),
+        }
+    }
+}
+
+impl Panel for FolderPanel {
+    fn persistent_name() -> &'static str {
+        "FolderAsWorkspace"
+    }
+
+    fn panel_key() -> &'static str {
+        "FolderAsWorkspace"
+    }
+
+    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        self.position
+    }
+
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        matches!(position, DockPosition::Left | DockPosition::Right)
+    }
+
+    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
+        self.position = position;
+        cx.notify();
+    }
+
+    fn default_size(&self, _window: &Window, _cx: &App) -> gpui::Pixels {
+        px(240.)
+    }
+
+    fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
+        Some(IconName::FileTree)
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Folder as Workspace")
+    }
+
+    fn toggle_action(&self) -> Box<dyn gpui::Action> {
+        Box::new(ToggleFolderAsWorkspace)
+    }
+
+    fn activation_priority(&self) -> u32 {
+        14
+    }
+
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.inner
+            .update(cx, |inner, cx| inner.set_active(active, window, cx));
+    }
+}
+
+/// Paints its child under a dispatch node that stops the refused actions in the capture phase,
+/// before Zed's panel (or its context menu, drawn deferred inside it) can handle them. Zed's
+/// action types are private, so they are matched by the `TypeId` of an action built by name.
+struct Guard {
+    refused: Rc<[TypeId]>,
+    child: AnyElement,
+}
+
+impl IntoElement for Guard {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for Guard {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for &refused in self.refused.iter() {
+            window.on_action(refused, |_, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    log::info!("Folder as Workspace refuses this action (07-panels, FAW-GUARD-1)");
+                    cx.stop_propagation();
+                }
+            });
+        }
+        self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::command;
+    use super::*;
+
+    fn roots(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .map(|w| w.read(cx).abs_path().to_string_lossy().into_owned())
+                .collect()
+        })
+    }
+
+    /// FAW-PANEL-1, FAW-ROOT-1, FAW-GUARD-1: View > Folder as Workspace shows the panel; a folder
+    /// is added once, and a folder inside it adds no root; Zed's Delete is refused while Remove
+    /// from Project still reaches the panel; the command hides the panel.
+    #[gpui::test]
+    async fn folder_as_workspace_adds_roots_refuses_delete_and_hides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let folder_path = folder.path().canonicalize().expect("canonical");
+        let kept = folder_path.join("keep.txt");
+        std::fs::write(&kept, "kept\n").expect("write");
+        std::fs::create_dir(folder_path.join("sub")).expect("mkdir");
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        for name in ["IDM_VIEW_FILEBROWSER", "IDM_FILE_OPENFOLDERASWORKSPACE"] {
+            assert_eq!(
+                crate::menus::coverage(command(name)),
+                crate::menus::Coverage::Tessera,
+                "{name}"
+            );
+        }
+        let id = command("IDM_VIEW_FILEBROWSER");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, super::super::is_shown::<FolderPanel>));
+
+        let root = folder_path.to_string_lossy().into_owned();
+        for added in [
+            folder_path.clone(),
+            folder_path.clone(),
+            folder_path.join("sub"),
+        ] {
+            workspace.update_in(cx, |w, window, cx| add_folder(w, &added, window, cx));
+            // The worktree loads on the real file system.
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if !roots(&workspace, cx).is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(roots(&workspace, cx), std::slice::from_ref(&root));
+        }
+
+        // Select keep.txt once the scan lists it, focus the panel, and ask Zed to delete it.
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let mut kept_path = None;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            kept_path = project.read_with(cx, |p, cx| {
+                p.find_project_path(&kept, cx)
+                    .filter(|path| p.entry_for_path(path, cx).is_some())
+            });
+            if kept_path.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let kept_path = kept_path.expect("the scan lists keep.txt");
+        let root_path = project::ProjectPath {
+            worktree_id: kept_path.worktree_id,
+            path: util::rel_path::RelPath::empty().into(),
+        };
+        inner.update_in(cx, |inner, window, cx| {
+            inner.select_path_for_test(kept_path, cx);
+            window.focus(&inner.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        let delete = cx
+            .update(|_, cx| {
+                cx.build_action(
+                    "project_panel::Delete",
+                    Some(serde_json::json!({ "skip_prompt": true })),
+                )
+            })
+            .expect("Zed's Delete");
+        cx.update(|window, cx| window.dispatch_action(delete, cx));
+        // A delete would land on the real file system after the executor parks.
+        for _ in 0..100 {
+            cx.run_until_parked();
+            if !kept.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(kept.exists(), "Delete is refused");
+
+        // Remove from Project is not refused: the root leaves the panel, the folder stays.
+        inner.update(cx, |inner, cx| inner.select_path_for_test(root_path, cx));
+        let remove = cx
+            .update(|_, cx| cx.build_action("project_panel::RemoveFromProject", None))
+            .expect("Zed's Remove from Project");
+        cx.update(|window, cx| window.dispatch_action(remove, cx));
+        cx.run_until_parked();
+        assert!(roots(&workspace, cx).is_empty());
+        assert!(kept.exists());
+
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        assert!(!workspace.read_with(cx, super::super::is_shown::<FolderPanel>));
+    }
+
+    /// FAW-GUARD-1: every refused name is an action Tessera links, so none is left unguarded by a
+    /// typo or a Zed rename.
+    #[gpui::test]
+    fn every_refused_action_is_registered(cx: &mut gpui::TestAppContext) {
+        let _ = crate::tests::real_app_state(cx);
+        cx.update(|cx| {
+            for name in REFUSED {
+                assert!(cx.build_action(name, None).is_ok(), "{name}");
+            }
+        });
+    }
+}

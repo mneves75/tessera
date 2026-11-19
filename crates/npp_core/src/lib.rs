@@ -6,5 +6,6 @@ mod menu_table;
 pub mod codepage;
 pub mod doc;
 pub mod doc_list;
+pub mod file_browser;
 pub mod function_list;
 pub mod project;

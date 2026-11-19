@@ -680,6 +680,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "auto_update"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "anyhow",
+ "client",
+ "db",
+ "futures-lite",
+ "gpui",
+ "http_client",
+ "log",
+ "paths",
+ "release_channel",
+ "semver",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "util",
+ "which",
+ "workspace",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3301,6 +3326,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "git_ui_core"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "anyhow",
+ "askpass",
+ "buffer_diff",
+ "collections",
+ "db",
+ "editor",
+ "fs",
+ "futures",
+ "fuzzy",
+ "git",
+ "gpui",
+ "language",
+ "log",
+ "menu",
+ "notifications",
+ "picker",
+ "project",
+ "proto",
+ "rand 0.9.4",
+ "remote",
+ "remote_connection",
+ "serde",
+ "serde_json",
+ "settings",
+ "terminal",
+ "ui",
+ "util",
+ "watch",
+ "workspace",
+ "zed_actions",
+ "zeroize",
+ "ztracing",
+]
+
+[[package]]
 name = "github_releases"
 version = "0.1.0"
 source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
@@ -5360,6 +5424,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "markdown_preview"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "anyhow",
+ "db",
+ "editor",
+ "gpui",
+ "language",
+ "log",
+ "markdown",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "urlencoding",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5819,6 +5906,25 @@ name = "noop_proc_macro"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
+
+[[package]]
+name = "notifications"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "anyhow",
+ "client",
+ "component",
+ "futures-lite",
+ "gpui",
+ "rpc",
+ "sum_tree",
+ "time",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
 
 [[package]]
 name = "notify"
@@ -7686,6 +7792,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "project_panel"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "anyhow",
+ "client",
+ "collections",
+ "editor",
+ "file_icons",
+ "fs",
+ "futures",
+ "git",
+ "git_ui_core",
+ "gpui",
+ "itertools 0.14.0",
+ "language",
+ "log",
+ "markdown",
+ "markdown_preview",
+ "menu",
+ "notifications",
+ "project",
+ "rayon",
+ "schemars",
+ "serde",
+ "serde_json",
+ "settings",
+ "smallvec",
+ "svg_preview",
+ "telemetry",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+ "worktree",
+ "zed_actions",
+]
+
+[[package]]
 name = "proptest"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8282,6 +8428,29 @@ dependencies = [
  "thiserror 2.0.17",
  "util",
  "which",
+]
+
+[[package]]
+name = "remote_connection"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "anyhow",
+ "askpass",
+ "auto_update",
+ "futures",
+ "gpui",
+ "log",
+ "markdown",
+ "menu",
+ "release_channel",
+ "remote",
+ "semver",
+ "settings",
+ "theme_settings",
+ "ui",
+ "ui_input",
+ "workspace",
 ]
 
 [[package]]
@@ -9577,6 +9746,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0193cc4331cfd2f3d2011ef287590868599a2f33c3e69bc22c1a3d3acf9e02fb"
 
 [[package]]
+name = "svg_preview"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?tag=v1.28.1#e8bc16acee5ae1937600d571d441c4b5d7b0d288"
+dependencies = [
+ "file_icons",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "ui",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "svgtypes"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9843,7 +10027,9 @@ dependencies = [
  "paths",
  "pi_rpc",
  "project",
+ "project_panel",
  "release_channel",
+ "remote_connection",
  "rope",
  "safe_save",
  "search",
