@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{Client, Config, Error, Event, TESSERA_FLAGS};
+use pi_rpc::{AGENT_TOOLS, Client, Config, Error, Event, TESSERA_FLAGS};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -43,6 +43,7 @@ impl Rig {
             cwd: self.dir.path().to_path_buf(),
             env: Vec::new(),
             extra_args,
+            agent_extension: None,
         };
         let client = Client::spawn(config, move |event| {
             let _ = tx.send(event);
@@ -99,6 +100,79 @@ fn flags_then_extra_args_reach_the_child() {
     expected.extend(["--provider".to_owned(), "x y".to_owned()]);
     assert_eq!(rig.out_lines(), expected);
     client.shutdown(WAIT).expect("shutdown");
+}
+
+/// Agent mode's child gets no built-in tool and only Tessera's four (ADR 0021): `--no-tools` is
+/// replaced by `--no-builtin-tools`, the `--tools` allowlist and Tessera's extension.
+#[test]
+fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
+    let rig = Rig::new();
+    let program = rig.script(r#"printf '%s\n' "$@" > "$OUT""#);
+    let (tx, rx) = channel();
+    let client = Client::spawn(
+        Config {
+            program,
+            cwd: rig.dir.path().to_path_buf(),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            agent_extension: Some("/x/tessera-tools.js".into()),
+        },
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("spawn stand-in");
+    collect_until(&rx, is_exited);
+    let args = rig.out_lines();
+    assert!(!args.contains(&"--no-tools".to_owned()), "{args:?}");
+    for flag in ["--no-builtin-tools", "--no-mcp", "--no-skills", "--no-session", "--no-context-files"] {
+        assert!(args.contains(&flag.to_owned()), "{flag} in {args:?}");
+    }
+    let at = args.iter().position(|a| a == "--tools").expect("an allowlist");
+    assert_eq!(args[at + 1], AGENT_TOOLS.join(","));
+    assert!(AGENT_TOOLS.iter().all(|t| t.starts_with("tessera_")), "no built-in name");
+    let at = args.iter().position(|a| a == "-e").expect("the extension");
+    assert_eq!(args[at + 1], "/x/tessera-tools.js");
+    client.shutdown(WAIT).expect("shutdown");
+}
+
+/// A tool call from Tessera's extension is surfaced, not cancelled, and answered with its value;
+/// a malformed one is cancelled like any other dialog.
+#[test]
+fn tool_calls_are_surfaced_and_answered() {
+    let rig = Rig::new();
+    let program = rig.script(&format!(
+        r#"exec 3<&0; cat <&3 > "$OUT" &
+printf '%s\n' '{{"type":"extension_ui_request","id":"t1","method":"input","title":"tessera-tool","placeholder":"{{\"tool\":\"tessera_find\",\"arguments\":{{\"text\":\"a\"}}}}"}}'
+printf '%s\n' '{{"type":"extension_ui_request","id":"t2","method":"input","title":"tessera-tool","placeholder":"not json"}}'
+{MARKER}
+wait"#
+    ));
+    let (client, rx) = rig.spawn(program, Vec::new());
+    let events = collect_until(&rx, marker);
+    assert_eq!(
+        events[0],
+        Event::ToolCall {
+            id: "t1".into(),
+            name: "tessera_find".into(),
+            arguments: serde_json::json!({"text": "a"}),
+        }
+    );
+    client.answer_tool(&"t1".into(), "line 1: a").expect("answer");
+    std::thread::sleep(Duration::from_millis(200));
+    client.shutdown(WAIT).expect("shutdown");
+    let responses: Vec<Value> = rig
+        .out_lines()
+        .iter()
+        .map(|l| serde_json::from_str(l).expect("response is JSON"))
+        .collect();
+    assert_eq!(
+        responses,
+        vec![
+            serde_json::json!({"type":"extension_ui_response","id":"t2","cancelled":true}),
+            serde_json::json!({"type":"extension_ui_response","id":"t1","value":"line 1: a"}),
+        ]
+    );
 }
 
 #[test]
@@ -348,6 +422,7 @@ fn missing_program_is_not_found() {
         cwd: rig.dir.path().to_path_buf(),
         env: Vec::new(),
         extra_args: Vec::new(),
+        agent_extension: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::NotFound { program: p }) => assert_eq!(p, program),
@@ -365,6 +440,7 @@ fn missing_working_folder_is_a_spawn_error_not_not_found() {
         cwd: rig.path("no-such-folder"),
         env: Vec::new(),
         extra_args: Vec::new(),
+        agent_extension: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::Spawn(_)) => {}
@@ -383,6 +459,7 @@ fn live_pi_answers_without_tools() {
         cwd: std::env::temp_dir(),
         env: Vec::new(),
         extra_args: Vec::new(),
+        agent_extension: None,
     };
     let client = Client::spawn(config, move |e| {
         let _ = tx.send(e);

@@ -1,5 +1,6 @@
 //! Tessera: a Notepad++-compatible editor for macOS on Zed's editor and workspace (ADR 0011).
 
+mod agent;
 mod ai_panel;
 mod cli_server;
 #[cfg(test)]

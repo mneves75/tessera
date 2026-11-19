@@ -29,6 +29,38 @@ pub const TESSERA_FLAGS: &[&str] = &[
     "--no-session",
 ];
 
+/// The only tools agent mode's child has, all defined by Tessera's pi extension (ADR 0021). The
+/// prefix keeps them apart from pi's built-in `find`, which an allowlist naming `find` would enable.
+pub const AGENT_TOOLS: [&str; 4] = [
+    "tessera_list_open_documents",
+    "tessera_read_document",
+    "tessera_propose_edit",
+    "tessera_find",
+];
+
+/// The `input` dialog title by which Tessera's extension hands a tool call to Tessera.
+pub const TOOL_CALL_TITLE: &str = "tessera-tool";
+
+/// Agent mode's flags (ADR 0021): `TESSERA_FLAGS` with `--no-tools` replaced by
+/// `--no-builtin-tools` ("Disable built-in tools by default but keep extension/custom tools
+/// enabled", `pi --help`, 1.5.2) and the allowlist `--tools` of [`AGENT_TOOLS`], so no built-in,
+/// MCP or other extension's tool is active, and `-e` loading Tessera's extension.
+pub fn agent_flags(extension: &std::path::Path) -> Vec<String> {
+    let mut flags = Vec::new();
+    for flag in TESSERA_FLAGS {
+        if *flag == "--no-tools" {
+            flags.push("--no-builtin-tools".to_owned());
+            flags.push("--tools".to_owned());
+            flags.push(AGENT_TOOLS.join(","));
+            flags.push("-e".to_owned());
+            flags.push(extension.to_string_lossy().into_owned());
+        } else {
+            flags.push((*flag).to_owned());
+        }
+    }
+    flags
+}
+
 /// Grace used by `Drop` when `shutdown` was not called.
 const DROP_GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(10);
@@ -43,11 +75,21 @@ pub struct Config {
     /// Added to the inherited environment (pi needs `HOME` and `PATH`).
     pub env: Vec<(OsString, OsString)>,
     pub extra_args: Vec<String>,
+    /// Agent mode: the path of Tessera's tool extension, and the child gets [`agent_flags`]
+    /// instead of `TESSERA_FLAGS`.
+    pub agent_extension: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     TextDelta(String),
+    /// Tessera's extension asks Tessera to perform a tool call; answer it with
+    /// [`Client::answer_tool`]. Any process extension can send this, so the app decides each one.
+    ToolCall {
+        id: Value,
+        name: String,
+        arguments: Value,
+    },
     /// Must not happen with `TESSERA_FLAGS`; surfaced so the app can flag it.
     ToolStarted {
         name: String,
@@ -133,8 +175,11 @@ impl Client {
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Client, Error> {
         let mut command = Command::new(&config.program);
+        match &config.agent_extension {
+            Some(extension) => command.args(agent_flags(extension)),
+            None => command.args(TESSERA_FLAGS),
+        };
         command
-            .args(TESSERA_FLAGS)
             .args(&config.extra_args)
             .current_dir(&config.cwd)
             .envs(config.env.iter().map(|(k, v)| (k, v)))
@@ -190,6 +235,14 @@ impl Client {
         write_record(
             &self.stdin,
             &json!({"id": id, "type": "prompt", "message": message}),
+        )
+    }
+
+    /// Answers a [`Event::ToolCall`] with the tool's result text.
+    pub fn answer_tool(&self, id: &Value, result: &str) -> Result<(), Error> {
+        write_record(
+            &self.stdin,
+            &json!({"type": "extension_ui_response", "id": id, "value": result}),
         )
     }
 
@@ -400,18 +453,34 @@ fn handle_ui_request(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
         .and_then(Value::as_str)
         .unwrap_or_default()
     {
-        // Dialogs block pi until answered (pi `docs/rpc-extension-ui.md`).
-        "select" | "confirm" | "input" | "editor" => {
-            let id = request.get("id").cloned().unwrap_or(Value::Null);
-            let response = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
-            if let Err(e) = write_record(stdin, &response) {
-                log::debug!("pi_rpc: could not cancel dialog: {e}");
+        "input" if request["title"] == TOOL_CALL_TITLE => {
+            let call = request
+                .get("placeholder")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            match call {
+                Some(call) if call["tool"].is_string() => vec![Event::ToolCall {
+                    id: request.get("id").cloned().unwrap_or(Value::Null),
+                    name: str_field(&call, "tool"),
+                    arguments: call.get("arguments").cloned().unwrap_or(Value::Null),
+                }],
+                _ => cancel(request, stdin),
             }
-            Vec::new()
         }
+        // Dialogs block pi until answered (pi `docs/rpc-extension-ui.md`).
+        "select" | "confirm" | "input" | "editor" => cancel(request, stdin),
         "notify" => vec![Event::Status(str_field(request, "message"))],
         "setStatus" => vec![Event::Status(str_field(request, "statusText"))],
         // setWidget, setTitle, set_editor_text and anything newer: no response.
         _ => Vec::new(),
     }
+}
+
+fn cancel(request: &Value, stdin: &SharedStdin) -> Vec<Event> {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let response = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
+    if let Err(e) = write_record(stdin, &response) {
+        log::debug!("pi_rpc: could not cancel dialog: {e}");
+    }
+    Vec::new()
 }
