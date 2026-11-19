@@ -67,7 +67,9 @@ impl Plugin {
         let text = text.as_str().ok_or("no text")?;
         let start = selection["start"].as_u64().ok_or("no selection")? as usize;
         let end = selection["end"].as_u64().ok_or("no selection")? as usize;
-        let selected = text.get(start..end).ok_or("the selection is not in the text")?;
+        let selected = text
+            .get(start..end)
+            .ok_or("the selection is not in the text")?;
         self.call("replaceSelection", json!({"text": selected.to_uppercase()}))
     }
 

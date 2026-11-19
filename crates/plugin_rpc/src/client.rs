@@ -170,7 +170,10 @@ impl Plugin {
             .env_clear()
             .env(
                 "PATH",
-                config.path.as_deref().unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin"),
+                config
+                    .path
+                    .as_deref()
+                    .unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin"),
             )
             .env("HOME", &config.home)
             .env("LANG", "en_US.UTF-8")
@@ -201,7 +204,10 @@ impl Plugin {
                 .map(drop)
                 .map_err(|e| Error::Spawn(e.to_string()))
         };
-        spawn("plugin-writer", Box::new(move || write_stdin(stdin, queued)))?;
+        spawn(
+            "plugin-writer",
+            Box::new(move || write_stdin(stdin, queued)),
+        )?;
         spawn("plugin-stderr", Box::new(move || drain_stderr(stderr)))?;
         let reader = Arc::clone(&shared);
         spawn(
@@ -236,7 +242,8 @@ impl Plugin {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
         let record = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        lock(&self.shared.pending).insert(id, (Instant::now() + timeout, method.to_owned(), answer));
+        lock(&self.shared.pending)
+            .insert(id, (Instant::now() + timeout, method.to_owned(), answer));
         let sent = self.shared.send(&record);
         if let Err(e) = &sent {
             lock(&self.shared.pending).remove(&id);
@@ -258,7 +265,10 @@ impl Plugin {
             )
             .await?;
         if answer.get("protocol").and_then(Value::as_str) != Some(PROTOCOL) {
-            let error = Error::Protocol(format!("it speaks {:?}, not {PROTOCOL:?}", answer.get("protocol")));
+            let error = Error::Protocol(format!(
+                "it speaks {:?}, not {PROTOCOL:?}",
+                answer.get("protocol")
+            ));
             self.shared.kill(error.to_string());
             return Err(error);
         }
@@ -323,7 +333,8 @@ impl Plugin {
             }
             thread::sleep(POLL);
         }
-        self.shared.kill(format!("it did not exit within {grace:?} of shutdown"));
+        self.shared
+            .kill(format!("it did not exit within {grace:?} of shutdown"));
     }
 }
 
@@ -376,7 +387,10 @@ fn drain_stderr(stderr: impl Read) {
         line.clear();
         match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
-            Ok(_) => log::debug!("plugin stderr: {}", String::from_utf8_lossy(&line).trim_end()),
+            Ok(_) => log::debug!(
+                "plugin stderr: {}",
+                String::from_utf8_lossy(&line).trim_end()
+            ),
         }
     }
 }

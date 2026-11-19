@@ -10,6 +10,7 @@ mod fs;
 mod keymap;
 mod menus;
 mod playback;
+mod plugins;
 mod quit_event;
 #[cfg(test)]
 mod scale;
@@ -77,6 +78,9 @@ fn main() -> anyhow::Result<()> {
         None => paths::home_dir().join("Library/Application Support/Tessera/zed"),
     };
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
+    // Notepad++'s settings tree is the parent of Zed's state folder (01-architecture.md, Settings
+    // location); its `plugins` folder holds the plugins (PLUG-DIR-1).
+    let plugins_root = data_dir.parent().unwrap_or(&data_dir).join("plugins");
 
     let paths = std::env::args()
         .skip(1)
@@ -188,6 +192,7 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         commands::init(cx);
+        plugins::init(plugins_root, cx);
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
             menus::register(workspace);

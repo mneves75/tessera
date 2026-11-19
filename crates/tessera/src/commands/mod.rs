@@ -107,6 +107,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (help::COMMANDS, help::run),
     (macros::COMMANDS, macros::run),
     (path_completion::COMMANDS, path_completion::run),
+    (crate::plugins::COMMANDS, crate::plugins::run_menu),
     (print::COMMANDS, print::run),
     (search::COMMANDS, search::run),
     (symbols::COMMANDS, symbols::run),

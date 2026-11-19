@@ -70,6 +70,8 @@ pub struct MenuState {
     pub has_macro: bool,
     /// View › Show Symbol's checks: Show Space and Tab, Show End of Line, Show All Characters.
     pub symbols: [bool; 3],
+    /// The running or stopped plugins' submenus (PLUG-MENU-1).
+    pub plugins: Vec<crate::plugins::PluginMenu>,
 }
 
 impl MenuState {
@@ -107,6 +109,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         recording: false,
         has_macro: false,
         symbols: [false; 3],
+        plugins: Vec::new(),
     }
 }
 
@@ -146,6 +149,10 @@ pub fn refresh(cx: &mut App) {
                 state
             })
             .unwrap_or_default();
+        let state = MenuState {
+            plugins: crate::plugins::menus(cx),
+            ..state
+        };
         if cx
             .try_global::<ShownMenus>()
             .is_some_and(|shown| shown.0 == state)
@@ -474,6 +481,7 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
         if let MenuEntry::Popup(name, items) = entry {
             let mut items = menu_items(items, state);
             if *name == "Plugins" {
+                items = plugins_menu(items, state);
                 items.push(MenuItem::separator());
                 items.push(MenuItem::submenu(Menu::new("AI").items([item(
                     "Ask pi…",
@@ -485,6 +493,58 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
         }
     }
     menus
+}
+
+/// The Plugins menu as `PluginsManager::initMenu` builds it (`PluginsManager.cpp:622-640`): each
+/// plugin's submenu first, then a separator when there is one, Plugins Admin and a separator,
+/// before the menu's own items. With no plugin, Plugins Admin and its separator land after the
+/// first item, where Notepad++'s fixed positions put them. A stopped plugin's items stay,
+/// disabled.
+fn plugins_menu(own: Vec<MenuItem>, state: &MenuState) -> Vec<MenuItem> {
+    use crate::plugins::{PluginCommand, PluginItemOff, PluginsAdmin};
+    use plugin_rpc::FuncItem;
+    let mut items: Vec<MenuItem> = state
+        .plugins
+        .iter()
+        .map(|plugin| {
+            let entries = plugin
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| match item {
+                    FuncItem::Separator => MenuItem::separator(),
+                    FuncItem::Command { name, checked, .. } => MenuItem::Action {
+                        name: name.clone().into(),
+                        action: if plugin.live {
+                            Box::new(PluginCommand {
+                                folder: plugin.folder.clone(),
+                                index,
+                            })
+                        } else {
+                            Box::new(PluginItemOff)
+                        },
+                        os_action: None,
+                        checked: *checked,
+                        disabled: !plugin.live,
+                    },
+                });
+            MenuItem::submenu(Menu::new(plugin.name.clone()).items(entries.collect::<Vec<_>>()))
+        })
+        .collect();
+    let admin = item("Plugins Admin...", Box::new(PluginsAdmin), None);
+    if items.is_empty() {
+        let mut own = own.into_iter();
+        items.extend(own.next());
+        items.push(admin);
+        items.push(MenuItem::separator());
+        items.extend(own);
+    } else {
+        items.push(MenuItem::separator());
+        items.push(admin);
+        items.push(MenuItem::separator());
+        items.extend(own);
+    }
+    items
 }
 
 /// The funnel with no workspace window to reach (File › New or Open with every window closed):
@@ -501,6 +561,12 @@ pub fn register(workspace: &mut Workspace) {
         run(workspace, action.id, window, cx);
     });
     workspace.register_action(save_all);
+    workspace.register_action(|_, action: &crate::plugins::PluginCommand, window, cx| {
+        crate::plugins::run_item(action, window, cx).detach();
+    });
+    workspace.register_action(|workspace, _: &crate::plugins::PluginsAdmin, window, cx| {
+        crate::plugins::open_admin(workspace, window, cx);
+    });
     workspace.register_action(|workspace, action: &NppWindowDocument, window, cx| {
         activate_document(workspace, action.pos, window, cx);
     });
@@ -829,6 +895,10 @@ mod tests {
                 "M5 ticket 8: needs its dialog and the saved macros read from the settings folder (settings door, M4)",
             ),
             ("IDM_EXECUTE", "M5 ticket 9 (Run dialog)"),
+            (
+                "IDM_SETTING_IMPORTPLUGIN",
+                "M8: Notepad++ copies DLLs; a Tessera plugin is installed by copying its folder into Open Plugins Folder (10-plugins.md, PLUG-DIR-1)",
+            ),
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_EDGE", "M5 ticket 9 (Run)"),

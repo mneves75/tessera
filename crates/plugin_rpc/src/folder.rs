@@ -244,10 +244,12 @@ impl Enabled {
     pub fn load(root: &Path) -> Enabled {
         let path = Self::path(root);
         match read_bounded(&path, RECORD_MAX) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map(Enabled).unwrap_or_else(|e| {
-                log::warn!("{}: {e}; no plugin is enabled", path.display());
-                Enabled::default()
-            }),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Enabled)
+                .unwrap_or_else(|e| {
+                    log::warn!("{}: {e}; no plugin is enabled", path.display());
+                    Enabled::default()
+                }),
             Err(FolderError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 Enabled::default()
             }
@@ -340,7 +342,11 @@ mod tests {
             .map(|p| p.as_ref().expect("valid").folder.clone())
             .collect();
         assert_eq!(names, ["a", "b"]);
-        assert!(discover(&root.path().join("missing")).expect("ok").is_empty());
+        assert!(
+            discover(&root.path().join("missing"))
+                .expect("ok")
+                .is_empty()
+        );
     }
 
     /// Red team R4: links, escapes, oversized or foreign manifests are refused.
@@ -379,8 +385,9 @@ mod tests {
             let error = result.expect_err("every folder here is refused");
             let text = error.to_string();
             match &error {
-                FolderError::Link(_) | FolderError::TooBig { .. } | FolderError::Manifest { .. } => {
-                }
+                FolderError::Link(_)
+                | FolderError::TooBig { .. }
+                | FolderError::Manifest { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
             assert!(!text.is_empty());
@@ -402,7 +409,10 @@ mod tests {
         let reloaded = Enabled::load(root.path());
         assert!(reloaded.allows(&installed));
         fs::write(&installed.executable, "#!/bin/sh\necho swapped\n").expect("swap");
-        assert!(!reloaded.allows(&installed), "a swapped binary does not start");
+        assert!(
+            !reloaded.allows(&installed),
+            "a swapped binary does not start"
+        );
         assert!(reloaded.lists("p"));
         let mut reloaded = reloaded;
         reloaded.disable("p");

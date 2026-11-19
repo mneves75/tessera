@@ -516,6 +516,7 @@ fn write_buffer(
     let abs_path = local.absolutize(&path);
     let is_private = local.is_path_private(&path);
     let fs = local.fs().clone();
+    crate::plugins::before_save(&abs_path, cx);
     let ticket = match door.documents.begin_save(buffer, save_as, &abs_path, cx) {
         Ok(ticket) => ticket,
         Err(refusal) => return Task::ready(Err(door.refuse(Refused::Document(refusal)))),

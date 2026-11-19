@@ -1,0 +1,298 @@
+//! The M8 exit test (15-roadmap.md): the sample plugin, built here, loads, appears in the menu,
+//! runs a command, receives notifications, is killed mid-request without hurting the editor,
+//! unloads and reloads.
+
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use std::process::Command;
+use std::time::Instant;
+
+/// Builds `examples/plugins/upper` into its own target folder (the test's own cargo holds the
+/// shared one) and returns the binary.
+fn build_upper() -> PathBuf {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/upper/Cargo.toml");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("plugin-upper");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["build", "--offline", "--quiet", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .expect("cargo runs");
+    assert!(status.success(), "the sample plugin builds");
+    target.join("debug").join("upper")
+}
+
+/// Installs the sample as `<root>/upper`, as a user copying it in would.
+fn install(root: &Path, binary: &Path) {
+    let dir = root.join("upper");
+    std::fs::create_dir_all(&dir).expect("plugin folder");
+    std::fs::copy(binary, dir.join("upper")).expect("binary");
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/upper/plugin.toml");
+    std::fs::copy(manifest, dir.join("plugin.toml")).expect("manifest");
+}
+
+/// Runs the app until `done` holds, sleeping between rounds: the plugin is a real process.
+fn until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn live(cx: &mut VisualTestContext) -> Option<PluginMenu> {
+    cx.update(|_, cx| menus(cx))
+        .into_iter()
+        .find(|menu| menu.folder == "upper" && menu.live)
+}
+
+fn upper(cx: &mut VisualTestContext) -> Option<Arc<Plugin>> {
+    cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .slots
+            .iter()
+            .find_map(|slot| match &slot.run {
+                Run::Running(plugin) if slot.folder == "upper" => Some(plugin.clone()),
+                _ => None,
+            })
+    })
+}
+
+fn notifications(cx: &mut VisualTestContext) -> Vec<String> {
+    let plugin = upper(cx).expect("running");
+    let answer = plugin.message(json!("notifications"), Duration::from_secs(20));
+    let answer = futures::executor::block_on(answer).expect("messageProc answers");
+    serde_json::from_value(answer["notifications"].clone()).expect("a list")
+}
+
+#[gpui::test]
+async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut TestAppContext) {
+    let binary = build_upper();
+    let settings = tempfile::tempdir().expect("settings");
+    let root = settings
+        .path()
+        .canonicalize()
+        .expect("real")
+        .join("plugins");
+    install(&root, &binary);
+    cx.update(|cx| {
+        init(root.clone(), cx);
+        cx.update_global::<Plugins, _>(|plugins, _| {
+            plugins.login_path = Some(None);
+            plugins.timeout = Duration::from_secs(3);
+        });
+    });
+    let (_folder, path, window, buffer) =
+        crate::tests::one_document("doc.txt", b"hello world\r\nline two\r\n", cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+    // Installed is not enabled: the first window started nothing (PLUG-ENABLE-1).
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(
+        upper(cx).is_none() && live(cx).is_none(),
+        "an installed plugin waits to be enabled"
+    );
+
+    // Loads, and its submenu appears from getFuncsArray (PLUG-MENU-1).
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the plugin to start", |cx| live(cx).is_some());
+    let menu = live(cx).expect("live");
+    assert_eq!(menu.name, "Upper");
+    assert_eq!(menu.items.len(), 4);
+    let shown = cx.update(|_, cx| crate::menus::shown(cx).map(|state| state.plugins.clone()));
+    assert_eq!(shown, Some(vec![menu.clone()]), "the menu bar shows it");
+    let bar = cx.update(|_, _| {
+        crate::menus::app_menus(&crate::menus::MenuState {
+            plugins: vec![menu],
+            ..Default::default()
+        })
+    });
+    let plugins_menu = bar
+        .iter()
+        .find(|m| m.name == "Plugins")
+        .expect("Plugins menu");
+    let names: Vec<String> = plugins_menu
+        .items
+        .iter()
+        .map(|item| match item {
+            gpui::MenuItem::Submenu(menu) => format!("> {}", menu.name),
+            gpui::MenuItem::Action { name, .. } => name.to_string(),
+            gpui::MenuItem::Separator => "-".into(),
+            _ => "?".into(),
+        })
+        .collect();
+    assert_eq!(
+        &names[..5],
+        [
+            "> Upper",
+            "-",
+            "Plugins Admin...",
+            "-",
+            "Open Plugins Folder..."
+        ],
+        "PluginsManager.cpp:622-640's order"
+    );
+
+    // Runs a command: "world" (view bytes 6..11) upper-cased as one undo step (PLUG-HOST-1).
+    let editor = window
+        .read_with(cx, |multi, cx| {
+            multi.workspace().read(cx).active_item_as::<Editor>(cx)
+        })
+        .expect("window")
+        .expect("editor");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(6)..MultiBufferOffset(11)])
+            })
+        })
+    });
+    let command = PluginCommand {
+        folder: "upper".into(),
+        index: 0,
+    };
+    cx.dispatch_action(command.clone());
+    until(cx, "Uppercase", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text()) == "hello WORLD\nline two\n"
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.undo(&Default::default(), window, cx)
+        })
+    });
+    assert_eq!(
+        buffer.read_with(cx, |b, _| b.text()),
+        "hello world\nline two\n",
+        "one undo step"
+    );
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.redo(&Default::default(), window, cx)
+        })
+    });
+
+    // Receives notifications: saving sends before-save and saved (PLUG-NOTIFY-1).
+    let project = window
+        .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+        .expect("window");
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+    let save = cx.background_spawn(save);
+    until(cx, "the save", |cx| {
+        !buffer.read_with(cx, |b, _| b.is_dirty())
+    });
+    futures::executor::block_on(save).expect("saved");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        b"hello WORLD\r\nline two\r\n",
+        "CR LF kept"
+    );
+    let seen = notifications(cx);
+    for code in ["NPPN_READY", "NPPN_FILEBEFORESAVE", "NPPN_FILESAVED"] {
+        assert!(seen.iter().any(|name| name == code), "{code} in {seen:?}");
+    }
+
+    // Killed mid-request (Hang), the editor unharmed, the items disabled (PLUG-CRASH-1).
+    let stuck = upper(cx).expect("running");
+    cx.dispatch_action(PluginCommand {
+        folder: "upper".into(),
+        index: 3,
+    });
+    until(cx, "the crash prompt", |cx| {
+        cx.pending_prompt()
+            .is_some_and(|(message, _)| message.contains("\"Upper\" stopped"))
+    });
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert!(live(cx).is_none(), "its items are disabled");
+    let stopped = cx.update(|_, cx| menus(cx));
+    assert_eq!(
+        stopped.len(),
+        1,
+        "a stopped plugin's submenu stays, disabled"
+    );
+    assert!(stuck.is_done(), "the stuck plugin's process is gone");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(11)..MultiBufferOffset(11)])
+            });
+            editor.insert("!", window, cx);
+        });
+    });
+    assert_eq!(
+        buffer.read_with(cx, |b, _| b.text()),
+        "hello WORLD!\nline two\n",
+        "the editor still edits"
+    );
+
+    // Unloads: Disable ends the process and removes the submenu.
+    cx.update(|_, cx| enable("upper", cx)).expect("restarted");
+    until(cx, "the restart", |cx| live(cx).is_some());
+    let restarted = upper(cx).expect("running");
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    until(cx, "the unload", |cx| {
+        restarted.is_done() && cx.update(|_, cx| menus(cx)).is_empty()
+    });
+
+    // Reloads: Enable starts it again and its command works.
+    cx.update(|_, cx| enable("upper", cx))
+        .expect("enabled again");
+    until(cx, "the reload", |cx| live(cx).is_some());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(13)..MultiBufferOffset(17)])
+            })
+        })
+    });
+    cx.dispatch_action(command);
+    until(cx, "Uppercase after the reload", |cx| {
+        buffer
+            .read_with(cx, |buffer, _| buffer.text())
+            .contains("LINE two")
+    });
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    until(cx, "the final unload", |cx| upper(cx).is_none());
+}
+
+/// Settings › Plugins › Open Plugins Folder is performed, and the Plugins menu without plugins
+/// keeps Plugins Admin after its first item (`PluginsManager.cpp:628-633`).
+#[test]
+fn the_plugins_menu_without_plugins() {
+    let bar = crate::menus::app_menus(&crate::menus::MenuState::default());
+    let plugins = bar
+        .iter()
+        .find(|m| m.name == "Plugins")
+        .expect("Plugins menu");
+    let names: Vec<String> = plugins
+        .items
+        .iter()
+        .map(|item| match item {
+            gpui::MenuItem::Action { name, .. } => name.to_string(),
+            gpui::MenuItem::Separator => "-".into(),
+            _ => "?".into(),
+        })
+        .collect();
+    assert_eq!(
+        &names[..3],
+        ["Open Plugins Folder...", "Plugins Admin...", "-"]
+    );
+    assert!(crate::commands::handles("IDM_SETTING_OPENPLUGINSDIR"));
+}

@@ -86,7 +86,10 @@ fn another_protocol_is_refused_and_killed() {
         "#!/bin/sh\nread l; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":\"tessera-plugin/2\"}}'\nwhile read l; do :; done\n",
     );
     let (plugin, _, exits) = start(&rig.config);
-    assert!(matches!(block_on(plugin.hello(LONG)), Err(Error::Protocol(_))));
+    assert!(matches!(
+        block_on(plugin.hello(LONG)),
+        Err(Error::Protocol(_))
+    ));
     assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
 }
 
@@ -98,19 +101,24 @@ fn a_stuck_plugin_is_killed_at_its_deadline() {
     let (plugin, _, exits) = start(&rig.config);
     let started = Instant::now();
     let answer = block_on(plugin.run_command(0, Duration::from_millis(300)));
-    assert!(matches!(answer, Err(Error::Killed(ref why)) if why.contains("runCommand")), "{answer:?}");
+    assert!(
+        matches!(answer, Err(Error::Killed(ref why)) if why.contains("runCommand")),
+        "{answer:?}"
+    );
     assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
     // The sleeping child went with the group: the exit came well before LONG.
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert!(matches!(block_on(plugin.run_command(0, LONG)), Err(Error::Closed)));
+    assert!(matches!(
+        block_on(plugin.run_command(0, LONG)),
+        Err(Error::Closed)
+    ));
 }
 
 /// PLUG-HOST-1 and red team R5: host calls reach the caller and are answered; an unknown method
 /// is refused by the client itself.
 #[test]
 fn host_calls_are_answered_and_unknown_ones_refused() {
-    let rig = rig(
-        r#"#!/bin/sh
+    let rig = rig(r#"#!/bin/sh
 echo '{"jsonrpc":"2.0","id":"c2","method":"deleteFile","params":{}}'
 read -r refusal
 echo '{"jsonrpc":"2.0","id":"c1","method":"getText"}'
@@ -118,16 +126,21 @@ read -r answer
 read request
 printf '{"jsonrpc":"2.0","id":1,"result":[%s,%s]}\n' "$answer" "$refusal"
 while read l; do :; done
-"#,
-    );
+"#);
     let (plugin, calls, _) = start(&rig.config);
     let (id, call) = calls.recv_timeout(LONG).expect("a call");
     assert_eq!(call, HostCall::GetText);
     plugin.respond(id, Ok(json!("hello")));
     let echoed = block_on(plugin.message(json!("echo"), LONG)).expect("answer");
-    assert_eq!(echoed[0], json!({"jsonrpc": "2.0", "id": "c1", "result": "hello"}));
+    assert_eq!(
+        echoed[0],
+        json!({"jsonrpc": "2.0", "id": "c1", "result": "hello"})
+    );
     assert_eq!(echoed[1]["error"]["code"], json!(-32601));
-    assert!(calls.try_recv().is_err(), "the unknown method never reached the host");
+    assert!(
+        calls.try_recv().is_err(),
+        "the unknown method never reached the host"
+    );
 }
 
 /// Red team R5: a record past the cap kills the plugin.
@@ -136,7 +149,10 @@ fn an_oversized_record_kills_the_plugin() {
     let rig = rig("#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' a\nwhile :; do sleep 1; done\n");
     let (_plugin, _, exits) = start(&rig.config);
     let exit = exits.recv_timeout(LONG).expect("exit");
-    assert!(matches!(exit, Exit::Killed(ref why) if why.contains("over")), "{exit:?}");
+    assert!(
+        matches!(exit, Exit::Killed(ref why) if why.contains("over")),
+        "{exit:?}"
+    );
 }
 
 #[test]
@@ -172,7 +188,10 @@ while read l; do :; done
     let hello = block_on(plugin.hello(LONG)).expect("hello");
     assert_eq!(hello.name, "w=no r=no o=yes n=no");
     assert!(!rig.home.join("written").exists());
-    assert!(listener.accept().is_err(), "no connection reached the listener");
+    assert!(
+        listener.accept().is_err(),
+        "no connection reached the listener"
+    );
 
     let control = Command::new(&rig.config.executable)
         .env_clear()

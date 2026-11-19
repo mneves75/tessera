@@ -9855,6 +9855,7 @@ dependencies = [
  "objc2 0.6.3",
  "paths",
  "pi_rpc",
+ "plugin_rpc",
  "project",
  "raw-window-handle",
  "release_channel",
