@@ -772,6 +772,12 @@ fn host_call(
                  document in memory",
                 command.name
             )),
+            Some(_)
+                if active_buffer(workspace, cx)
+                    .is_some_and(|buffer| !may_read(folder, &buffer, cx)) =>
+            {
+                Err(NOT_YOURS.to_owned())
+            }
             Some(command) => {
                 crate::menus::run(workspace, command, window, cx);
                 Ok(Value::Null)
@@ -876,7 +882,11 @@ fn open_file(
     .detach();
 }
 
-/// Whether `folder` may read `buffer`'s text: a document the user opened, or one this plugin
+/// The one refusal of a call on a document the plugin may not touch.
+const NOT_YOURS: &str =
+    "another plugin opened this document; the user did not allow it for this one";
+
+/// Whether `folder` may read or change `buffer`:a document the user opened, or one this plugin
 /// opened or was allowed (red team P1).
 fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
     let Some(plugins) = cx.try_global::<Plugins>() else {
@@ -930,6 +940,10 @@ fn document_call(
         .read(cx)
         .as_singleton()
         .context("the active editor is not one document")?;
+    // One gate for every call on the active document (red team P1).
+    if !may_read(folder, &buffer, cx) {
+        return Err(anyhow!(NOT_YOURS));
+    }
     let (_, _, view, to_view) = crate::commands::document_view(&buffer, cx);
     let text = buffer.read(cx).text();
     let (start, end) = editor.update(cx, |editor, cx| {
@@ -943,10 +957,7 @@ fn document_call(
             .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
     };
     match call {
-        HostCall::GetText if may_read(folder, &buffer, cx) => Ok(json!(view)),
-        HostCall::GetText => Err(anyhow!(
-            "another plugin opened this document; the user did not allow it for this one"
-        )),
+        HostCall::GetText => Ok(json!(view)),
         HostCall::GetSelection => Ok(json!({"start": to_view(start), "end": to_view(end)})),
         HostCall::SetSelection { start, end } => {
             let (anchor, caret) = (to_lf(start)?, to_lf(end)?);

@@ -447,6 +447,21 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
         other["error"].is_string(),
         "not for another plugin: {other}"
     );
+    // One gate for every call on that document, with one refusal.
+    let uppercase = command_value("IDM_EDIT_UPPERCASE");
+    for (method, params) in [
+        ("getSelection", json!({})),
+        ("setSelection", json!({"start": 0, "end": 3})),
+        ("replaceSelection", json!({"text": "gone"})),
+        ("menuCommand", json!({"id": uppercase})),
+    ] {
+        assert_eq!(call(cx, "other", method, params), other, "{method}");
+    }
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "the other plugin changed nothing"
+    );
     assert_eq!(
         call(cx, "upper", "openFile", json!({"path": secret})),
         json!({"ok": true}),
