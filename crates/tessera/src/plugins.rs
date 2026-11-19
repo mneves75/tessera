@@ -30,6 +30,96 @@ use crate::dialog;
 /// The menu commands this module performs.
 pub(crate) const COMMANDS: &[&str] = &["IDM_SETTING_OPENPLUGINSDIR"];
 
+/// The menu commands a plugin may run (`NPPM_MENUCOMMAND`): each edits or views the active
+/// document in memory, where the user can undo it and saving stays the user's. Nothing that
+/// writes to disk, touches the clipboard, starts another program or opens a URL, changes
+/// settings, closes or quits (red team P1).
+pub(crate) const PLUGIN_COMMANDS: &[&str] = &[
+    "IDM_EDIT_UNDO",
+    "IDM_EDIT_REDO",
+    "IDM_EDIT_DELETE",
+    "IDM_EDIT_SELECTALL",
+    "IDM_EDIT_BEGINENDSELECT",
+    "IDM_EDIT_BEGINENDSELECT_COLUMNMODE",
+    "IDM_EDIT_INS_TAB",
+    "IDM_EDIT_RMV_TAB",
+    "IDM_EDIT_JOIN_LINES",
+    "IDM_EDIT_DUP_LINE",
+    "IDM_EDIT_LINE_UP",
+    "IDM_EDIT_LINE_DOWN",
+    "IDM_EDIT_BLANKLINEABOVECURRENT",
+    "IDM_EDIT_BLANKLINEBELOWCURRENT",
+    "IDM_EDIT_REMOVE_ANY_DUP_LINES",
+    "IDM_EDIT_REMOVE_CONSECUTIVE_DUP_LINES",
+    "IDM_EDIT_REMOVEEMPTYLINES",
+    "IDM_EDIT_REMOVEEMPTYLINESWITHBLANK",
+    "IDM_EDIT_SORTLINES_REVERSE_ORDER",
+    "IDM_EDIT_SORTLINES_RANDOMLY",
+    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING",
+    "IDM_EDIT_SORTLINES_LEXICOGRAPHIC_DESCENDING",
+    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_ASCENDING",
+    "IDM_EDIT_SORTLINES_LEXICO_CASE_INSENS_DESCENDING",
+    "IDM_EDIT_SORTLINES_LENGTH_ASCENDING",
+    "IDM_EDIT_SORTLINES_LENGTH_DESCENDING",
+    "IDM_EDIT_SORTLINES_INTEGER_ASCENDING",
+    "IDM_EDIT_SORTLINES_INTEGER_DESCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALCOMMA_ASCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALCOMMA_DESCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING",
+    "IDM_EDIT_SORTLINES_DECIMALDOT_DESCENDING",
+    "IDM_EDIT_SORTLINES_LOCALE_ASCENDING",
+    "IDM_EDIT_SORTLINES_LOCALE_DESCENDING",
+    "IDM_EDIT_TRIMTRAILING",
+    "IDM_EDIT_TRIMLINEHEAD",
+    "IDM_EDIT_TRIM_BOTH",
+    "IDM_EDIT_EOL2WS",
+    "IDM_EDIT_TRIMALL",
+    "IDM_EDIT_TAB2SW",
+    "IDM_EDIT_SW2TAB_ALL",
+    "IDM_EDIT_SW2TAB_LEADING",
+    "IDM_EDIT_UPPERCASE",
+    "IDM_EDIT_LOWERCASE",
+    "IDM_EDIT_INVERTCASE",
+    "IDM_EDIT_PROPERCASE_FORCE",
+    "IDM_EDIT_PROPERCASE_BLEND",
+    "IDM_EDIT_SENTENCECASE_FORCE",
+    "IDM_EDIT_SENTENCECASE_BLEND",
+    "IDM_EDIT_RANDOMCASE",
+    "IDM_EDIT_REDACT_SELECTION",
+    "IDM_EDIT_MULTISELECTALL",
+    "IDM_EDIT_MULTISELECTALLMATCHCASE",
+    "IDM_EDIT_MULTISELECTALLWHOLEWORD",
+    "IDM_EDIT_MULTISELECTALLMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTNEXT",
+    "IDM_EDIT_MULTISELECTNEXTMATCHCASE",
+    "IDM_EDIT_MULTISELECTNEXTWHOLEWORD",
+    "IDM_EDIT_MULTISELECTNEXTMATCHCASEWHOLEWORD",
+    "IDM_EDIT_MULTISELECTUNDO",
+    "IDM_EDIT_MULTISELECTSSKIP",
+    "IDM_EDIT_INSERT_DATETIME_SHORT",
+    "IDM_EDIT_INSERT_DATETIME_LONG",
+    "IDM_FORMAT_TODOS",
+    "IDM_FORMAT_TOUNIX",
+    "IDM_FORMAT_TOMAC",
+    "IDM_VIEW_WRAP",
+    "IDM_VIEW_ZOOMIN",
+    "IDM_VIEW_ZOOMOUT",
+    "IDM_VIEW_ZOOMRESTORE",
+    "IDM_VIEW_EOL",
+    "IDM_VIEW_ALL_CHARACTERS",
+    "IDM_VIEW_TAB_SPACE",
+    "IDM_VIEW_GOTO_START",
+    "IDM_VIEW_GOTO_END",
+    "IDM_VIEW_UNFOLD_1",
+    "IDM_VIEW_UNFOLD_2",
+    "IDM_VIEW_UNFOLD_3",
+    "IDM_VIEW_UNFOLD_4",
+    "IDM_VIEW_UNFOLD_5",
+    "IDM_VIEW_UNFOLD_6",
+    "IDM_VIEW_UNFOLD_7",
+    "IDM_VIEW_UNFOLD_8",
+];
+
 /// How long a plugin has to answer a request before it is killed (PLUG-RPC-2).
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a plugin has to exit after its stdin closes.
@@ -677,6 +767,11 @@ fn host_call(
             Ok(Value::Null)
         }
         HostCall::MenuCommand { id: value } => match command_by_value(MAIN_MENU, value) {
+            Some(command) if !PLUGIN_COMMANDS.contains(&command.name) => Err(format!(
+                "{} is refused: a plugin may run only commands that edit or view the active \
+                 document in memory",
+                command.name
+            )),
             Some(command) => {
                 crate::menus::run(workspace, command, window, cx);
                 Ok(Value::Null)

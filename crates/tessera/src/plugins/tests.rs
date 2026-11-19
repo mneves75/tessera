@@ -390,7 +390,6 @@ fn call(cx: &mut VisualTestContext, folder: &str, method: &str, params: Value) -
     answered(cx, rx)
 }
 
-#[allow(dead_code)]
 fn active_editor(booted: &mut Booted) -> Entity<Editor> {
     booted
         .window
@@ -454,4 +453,91 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
         "allowed for the session without asking again"
     );
     assert!(cx.pending_prompt().is_none());
+}
+
+fn command_value(name: &str) -> u32 {
+    fn find(entries: &'static [MenuEntry], name: &str) -> Option<u32> {
+        entries.iter().find_map(|entry| match entry {
+            MenuEntry::Popup(_, items) => find(items, name),
+            MenuEntry::Item(_, id) if id.name == name => Some(id.value),
+            _ => None,
+        })
+    }
+    find(MAIN_MENU, name).expect("a menu command")
+}
+
+/// Red team P1: a plugin's menu command edits or views the active document in memory; Save
+/// and Paste are refused by name, and the document stays as it was.
+#[gpui::test]
+async fn plugins_run_only_in_memory_commands(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let editor = active_editor(&mut booted);
+    let (buffer, path) = (booted.buffer.clone(), booted.path.clone());
+    let cx = &mut booted.cx;
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(5)])
+            });
+        })
+    });
+    let upper = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_EDIT_UPPERCASE")}),
+    );
+    assert_eq!(upper, json!({"ok": null}));
+    until(cx, "Uppercase", |cx| {
+        buffer.read_with(cx, |b, _| b.text()) == "HELLO world\nline two\n"
+    });
+
+    for name in [
+        "IDM_FILE_SAVE",
+        "IDM_FILE_SAVEALL",
+        "IDM_EDIT_PASTE",
+        "IDM_FILE_EXIT",
+    ] {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
+        let refused = call(
+            cx,
+            "upper",
+            "menuCommand",
+            json!({"id": command_value(name)}),
+        );
+        assert!(
+            refused["error"].as_str().is_some_and(|e| e.contains(name)),
+            "{name}: {refused}"
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.text()),
+            "HELLO world\nline two\n",
+            "{name} changed nothing"
+        );
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "{name} saved nothing"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            b"hello world\r\nline two\r\n"
+        );
+    }
+}
+
+/// Every command a plugin may run is a menu command that edits or views the active document.
+#[test]
+fn the_plugin_command_list_is_in_memory_only() {
+    for name in PLUGIN_COMMANDS {
+        command_value(name);
+        for refused in [
+            "FILE", "CLIP", "PASTE", "CUT", "COPY", "SETTING", "INTERNET", "EXPLORER",
+        ] {
+            assert!(
+                !name.split('_').any(|word| word.starts_with(refused)),
+                "{name}"
+            );
+        }
+    }
 }
