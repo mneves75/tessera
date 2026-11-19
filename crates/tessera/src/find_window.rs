@@ -27,7 +27,7 @@ use workspace::{MoveItemToPaneInDirection, MultiWorkspace, pane::ActivateItem};
 use crate::find::{self, Outcome, Query, Replaced, ReplacedOne};
 use crate::find_in_files::{ReplacedIn, Scope};
 use crate::menus::{NppCommand, NppMissing};
-use crate::results::{FindAll, InWhat};
+use crate::results::{FindAll, InWhat, ResultsPanel};
 
 actions!(
     find_window,
@@ -1157,7 +1157,12 @@ impl Render for FindWindow {
                 this.recall(status::Step::Newer, window, cx)
             }));
         if let Some(owner) = owner {
-            root = forward_menu_actions(root, owner, &self.menu_actions);
+            let has_results = owner
+                .downcast::<MultiWorkspace>()
+                .and_then(|owner| owner.read(cx).ok())
+                .and_then(|multi| multi.workspace().read(cx).panel::<ResultsPanel>(cx))
+                .is_some_and(|panel| panel.read(cx).has_results());
+            root = forward_menu_actions(root, owner, has_results, &self.menu_actions);
         }
         let dialog = &self.state.read(cx).dialog;
         let find_previous = dialog.enabled(Control::FindPrevious);
@@ -1461,14 +1466,19 @@ fn forward(owner: AnyWindowHandle, action: Box<dyn Action>, cx: &mut App) {
 
 /// While the Find window is key, the menu bar sends its actions there (`app_menu.rs:351-357`,
 /// `app.rs:2942`): `root` forwards them to `owner`, the typed ones value and all, the rest as
-/// the one value of `menu_actions`. `NppMissing` is never forwarded, so its items stay disabled.
+/// the one value of `menu_actions`. `NppMissing` is never forwarded, so its items stay disabled;
+/// nor are Next and Previous Search Result before the owner's results panel holds a search
+/// (`has_results`, `Notepad_plus.cpp:700-701`).
 pub(crate) fn forward_menu_actions(
     mut root: gpui::Div,
     owner: AnyWindowHandle,
+    has_results: bool,
     menu_actions: &[Box<dyn Action>],
 ) -> gpui::Div {
     root = forward_typed::<NppCommand>(root, owner);
-    root = forward_typed::<crate::menus::NppOnResults>(root, owner);
+    if has_results {
+        root = forward_typed::<crate::menus::NppOnResults>(root, owner);
+    }
     root = forward_typed::<SelectNext>(root, owner);
     root = forward_typed::<ActivateItem>(root, owner);
     root = forward_typed::<MoveItemToPaneInDirection>(root, owner);

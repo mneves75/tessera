@@ -242,11 +242,13 @@ fn bookmark_rows(
     })
 }
 
-/// Bookmarks the rows of `now` not in `before` and removes those of `before` not in `now`.
-/// Zed keeps bookmarks of files only: an untitled document gets none.
+/// Bookmarks the rows of `now` not in `before` and removes those of `before` not in `now`:
+/// every bookmark of a removed row with `every` (`SCI_MARKERDELETEALL`), one otherwise
+/// (`SCI_MARKERDELETE`). Zed keeps bookmarks of files only: an untitled document gets none.
 fn set_bookmark_rows(
     editor: &Entity<Editor>,
     buffer: &Entity<Buffer>,
+    every: bool,
     before: &BTreeSet<usize>,
     now: &BTreeSet<usize>,
     cx: &mut App,
@@ -270,10 +272,14 @@ fn set_bookmark_rows(
                 store.toggle_bookmark(buffer.clone(), anchor, String::new(), cx);
                 return;
             }
-            // Every bookmark of the row: two land on one after lines join, and Notepad++
-            // deletes each marker (`FindReplaceDlg.cpp:4869-4875`, `Document.cxx:497-501`).
+            // Two land on one row after lines join. Clearing the whole document deletes each
+            // marker (`FindReplaceDlg.cpp:4869-4875`, `Document.cxx:497-501`); clearing In
+            // selection deletes one per line (`:4845-4866`).
             while store.find_bookmark(buffer, anchor, cx).is_some() {
                 store.toggle_bookmark(buffer.clone(), anchor, String::new(), cx);
+                if !every {
+                    break;
+                }
             }
         });
     }
@@ -281,10 +287,12 @@ fn set_bookmark_rows(
 
 /// Runs `rule` on `editor`'s document: its marks over the view, its selections and its caret
 /// (`SCI_GETCURRENTPOS`) in view offsets. Then stores the marks, sets the bookmarks they hold,
-/// paints every editor of the document and selects what `rule` returns. None, with nothing
+/// paints every editor of the document and selects what `rule` returns. A row whose bookmark
+/// `rule` removed loses every bookmark on it with `every`, one otherwise. None, with nothing
 /// done, where `find::with_view` cannot search.
 fn with_marks<R>(
     editor: &Entity<Editor>,
+    every: bool,
     window: &mut Window,
     cx: &mut App,
     rule: impl FnOnce(&mut Engine, &mut Marks, Selections, usize) -> (Option<Selections>, R),
@@ -334,7 +342,14 @@ fn with_marks<R>(
         layer
             .into_iter()
             .map(|(range, mid)| Run {
-                range: snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end),
+                // An end inside a CR LF is the break itself, after the text before it: what is
+                // typed there goes before the break, so the end moves with it (a run over only
+                // the CR keeps it, `RunStyles::InsertSpace`, `RunStyles.cxx:199-224`).
+                range: snapshot.anchor_after(range.start)..if mid[1] {
+                    snapshot.anchor_after(range.end)
+                } else {
+                    snapshot.anchor_before(range.end)
+                },
                 mid,
             })
             .collect::<Vec<_>>()
@@ -362,7 +377,7 @@ fn with_marks<R>(
             );
         }
     });
-    set_bookmark_rows(editor, &buffer, &rows, &now, cx);
+    set_bookmark_rows(editor, &buffer, every, &rows, &now, cx);
     paint(&buffer, cx);
     Some(result)
 }
@@ -376,7 +391,7 @@ pub(crate) fn mark_all(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Result<MarkAll, Error>> {
-    with_marks(editor, window, cx, |engine, marks, selections, _| {
+    with_marks(editor, true, window, cx, |engine, marks, selections, _| {
         let done = marks.mark_all(
             &mut engine.searcher,
             query,
@@ -396,15 +411,21 @@ pub(crate) fn clear_marks(
     window: &mut Window,
     cx: &mut App,
 ) {
-    with_marks(editor, window, cx, |engine, marks, selections, _| {
-        marks.clear(
-            engine.view.text(),
-            options,
-            bookmark_line,
-            selections.main(),
-        );
-        (None, ())
-    });
+    with_marks(
+        editor,
+        !options.in_selection,
+        window,
+        cx,
+        |engine, marks, selections, _| {
+            marks.clear(
+                engine.view.text(),
+                options,
+                bookmark_line,
+                selections.main(),
+            );
+            (None, ())
+        },
+    );
 }
 
 /// Copy Marked Text and Copy Styled Text (`markedTextToClipboard`, `ScintillaEditView.cpp:
@@ -416,7 +437,7 @@ pub(crate) fn copy(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let copied = with_marks(editor, window, cx, |engine, marks, _, _| {
+    let copied = with_marks(editor, true, window, cx, |engine, marks, _, _| {
         let layers: Vec<&Indicator> = match layer {
             Some(layer) => vec![&marks.layers[layer]],
             None => marks.layers[1..].iter().collect(),
@@ -443,7 +464,7 @@ pub(crate) fn jump(
     window: &mut Window,
     cx: &mut App,
 ) {
-    with_marks(editor, window, cx, |_, marks, _, caret| {
+    with_marks(editor, true, window, cx, |_, marks, _, caret| {
         let indicator = &marks.layers[layer];
         let found = match direction {
             Direction::Down => indicator.next(caret),
@@ -461,28 +482,41 @@ pub(crate) fn jump(
 /// `style` everywhere with `_markAllCaseSensitive` off and `_markAllWordOnly` on
 /// (`Parameters.h:775-776`; M7 reads them from `config.xml`).
 pub(crate) fn mark_token(editor: &Entity<Editor>, style: usize, window: &mut Window, cx: &mut App) {
-    with_marks(editor, window, cx, |engine, marks, mut selections, _| {
-        let (text, expanded) = selections.take_text(engine, usize::MAX);
-        if !text.is_empty()
-            && let Err(error) = marks.mark_token(&mut engine.searcher, style, &text, false, true)
-        {
-            log::error!("Style all occurrences of token: {error}");
-        }
-        (expanded.then_some(selections), ())
-    });
+    with_marks(
+        editor,
+        true,
+        window,
+        cx,
+        |engine, marks, mut selections, _| {
+            let (text, expanded) = selections.take_text(engine, usize::MAX);
+            if !text.is_empty()
+                && let Err(error) =
+                    marks.mark_token(&mut engine.searcher, style, &text, false, true)
+            {
+                log::error!("Style all occurrences of token: {error}");
+            }
+            (expanded.then_some(selections), ())
+        },
+    );
 }
 
 /// Style one token (`IDM_SEARCH_MARKONEEXT1`…`5`, `NppCommands.cpp:1748-1779`): the main
 /// selection, or the caret's word, filled in `style`.
 pub(crate) fn mark_one(editor: &Entity<Editor>, style: usize, window: &mut Window, cx: &mut App) {
-    with_marks(editor, window, cx, |engine, marks, selections, caret| {
-        let mut range = selections.main();
-        if range.is_empty() {
-            range = word_at(engine.view.text(), caret);
-        }
-        marks.layers[style].fill(range);
-        (None, ())
-    });
+    with_marks(
+        editor,
+        true,
+        window,
+        cx,
+        |engine, marks, selections, caret| {
+            let mut range = selections.main();
+            if range.is_empty() {
+                range = word_at(engine.view.text(), caret);
+            }
+            marks.layers[style].fill(range);
+            (None, ())
+        },
+    );
 }
 
 /// Clear style 1 to 5 (`IDM_SEARCH_UNMARKALLEXT1`…`5`, `:1781-1801`), or with None all five
@@ -493,7 +527,7 @@ pub(crate) fn clear_style(
     window: &mut Window,
     cx: &mut App,
 ) {
-    with_marks(editor, window, cx, |_, marks, _, _| {
+    with_marks(editor, true, window, cx, |_, marks, _, _| {
         match style {
             Some(style) => marks.layers[style].clear_all(),
             None => marks.clear_styles(),
@@ -703,6 +737,54 @@ pub(crate) mod tests {
         edit(&editor, 1..2, "", cx);
         crate::find_window::tests::in_find_window(crate::find_window::ClearMarks, cx);
         assert_eq!(bookmark_count(&editor, cx), 0);
+    }
+
+    /// Clear all marks with In selection and Bookmark line deletes one bookmark from each line
+    /// of the selection (`SCI_MARKERDELETE`, `FindReplaceDlg.cpp:4845-4866`): of the two a join
+    /// left on one line, one stays.
+    #[gpui::test]
+    async fn scoped_clear_removes_one_bookmark_of_a_joined_line(cx: &mut TestAppContext) {
+        use npp_core::search::dialog::Check;
+        let (window, _, editor, _folder) = open(b"a\nb\n", cx).await;
+        mark_all_of(
+            window,
+            "[ab]",
+            |dialog| {
+                dialog.set_mode(npp_core::search::Mode::Regex);
+                dialog.toggle(Check::BookmarkLine, true);
+            },
+            cx,
+        );
+        edit(&editor, 1..2, "", cx);
+        assert_eq!(bookmark_count(&editor, cx), 2);
+        select(window, &editor, 0..2, cx);
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        let state = crate::find_window::tests::state(cx);
+        state.update(cx, |state, _| state.dialog.toggle(Check::InSelection, true));
+        assert!(cx.read(|cx| state.read(cx).dialog.checked(Check::InSelection)));
+        crate::find_window::tests::in_find_window(crate::find_window::ClearMarks, cx);
+        assert_eq!(bookmark_count(&editor, cx), 1);
+    }
+
+    /// Text typed just before a mark that covers only the CR of a CR LF goes before it, and the
+    /// mark stays on the CR (`RunStyles::InsertSpace`, `RunStyles.cxx:199-224`).
+    #[gpui::test]
+    async fn typing_before_a_cr_only_mark_keeps_it(cx: &mut TestAppContext) {
+        use npp_core::search::dialog::Check;
+        let (window, _, editor, _folder) = open(b"ab\r\ncd", cx).await;
+        mark_all_of(
+            window,
+            "\\r",
+            |dialog| {
+                dialog.set_mode(npp_core::search::Mode::Extended);
+                dialog.toggle(Check::Purge, true);
+            },
+            cx,
+        );
+        edit(&editor, 2..2, "x", cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".to_owned()));
+        crate::find_window::tests::in_find_window(crate::find_window::CopyMarked, cx);
+        assert_eq!(clipboard(cx), "\r");
     }
 
     /// Copy Marked Text copies the exact view span of each run (`markedTextToClipboard`,

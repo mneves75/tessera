@@ -146,7 +146,8 @@ struct FindProbe {
 impl Render for FindProbe {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let root = div().track_focus(&self.focus).size_full();
-        crate::find_window::forward_menu_actions(root, self.owner, &self.menu_actions).child("Find")
+        crate::find_window::forward_menu_actions(root, self.owner, true, &self.menu_actions)
+            .child("Find")
     }
 }
 

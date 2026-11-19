@@ -302,7 +302,9 @@ SRCH-MARK-2:
 
 - Clear all marks (`:2713–2722`, `clearMarks` `:4843–4879`) clears indicator 31 in the selection
   (In selection) or the whole document. With Bookmark line on, it also deletes marker 20 from those
-  lines (all lines when not In selection). Then it clears the status line.
+  lines: one bookmark from each line of the selection (`SCI_MARKERDELETE`, `:4845-4866`), so of
+  two a join left on one line one stays (`marks::tests::scoped_clear_removes_one_bookmark_of_a_joined_line`),
+  and every bookmark when not In selection (`SCI_MARKERDELETEALL`). Then it clears the status line.
 - Copy Marked Text (`NppCommands.cpp:1893–1897`, `markedTextToClipboard`,
   `ScintillaEditView.cpp:4739–4821`, part of the extract) copies each run of indicator 31, in document order. The
   separator is `\r\n----\r\n` when any run contains a CR or LF and there is more than one run,
@@ -328,7 +330,9 @@ SRCH-MARK-2:
   alone or the LF alone copies exactly that byte (`ScintillaEditView.cpp:4765-4787`). After an
   edit that deletes text, two runs it brings together become one, as `RunStyles::DeleteRange`
   merges them (`RunStyles.cxx:235-253`), so text typed at the join, or replacing the text
-  between in one edit, is marked (`InsertSpace`, `:199-224`). A blank Find what returns before
+  between in one edit, is marked (`InsertSpace`, `:199-224`). Text typed just before a run that
+  starts at a break goes before it: a mark over only the CR of a CR LF stays on the CR
+  (`marks::tests::typing_before_a_cr_only_mark_keeps_it`). A blank Find what returns before
   Purge clears anything (`FindReplaceDlg.cpp:3507-3511`, fixture SRCH-MARK-06). Marker 20 is
   Zed's bookmark; Clear all marks with Bookmark line deletes every bookmark of a line, two that
   a join put on one included (`:4869-4875`, `Document.cxx:497-501`). Zed keeps bookmarks for
@@ -569,7 +573,8 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   "foofooZ" the second "foo" opens, `results::tests::double_click_opens_the_hit_under_the_click`).
   Next and Previous Search Result carry their own action type
   (`menus::NppOnResults`), handled only while the panel holds a search, so their menu items are
-  disabled before the first one. Exceptions: the `searchResult` styles (per-file group colours)
+  disabled before the first one, from the floating Find window too, which forwards them only
+  then (`Notepad_plus.cpp:700-701`). Exceptions: the `searchResult` styles (per-file group colours)
   and folding of search and file headers are not done yet; Search Results Window does nothing
   until a search has run.
 - Fixtures: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
@@ -636,8 +641,9 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   Each skipped file is named in the status line (`Skipped (link): …`). Each file is searched whole
   (`isEntire`, `findInFiles`, `Notepad_plus.cpp:2266-2400`): an open one in its buffer, any
   other through `npp_core::search::files` on bytes read through the walk's descriptors and loaded
-  as opening it would; a file that does not load is skipped (an exception). `searched` counts
-  the files the filters matched.
+  as opening it would; a file that does not load is skipped (an exception) but counted:
+  `searched` counts every file the filters matched, as `filesCount` does
+  (`Notepad_plus.cpp:2300`, `:2380`).
 - Replace in Files (`replaceInFilelist`, `Notepad_plus.cpp:2069-2170`), after "Are you sure?"
   (`replaceInFilesConfirmCheck`, `FindReplaceDlg.cpp:5645-5663`): an open document is replaced
   in its buffer as one Undo and saved when something changed (`saveBuffer`,
@@ -695,13 +701,16 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   a selection end inside a character, so the byte found is selected with the rest of its
   character, and a CR or LF with the rest of its CR LF, in the search's direction
   (`chars_in_range::widen`, an exception): a two-byte character is found once, not once per
-  byte. The scan runs on the view's UTF-8 bytes for every document, so in an ANSI document a
-  custom range meant for its code-page bytes (é as 0xE9) does not match them (an exception);
-  the Non-ASCII and ASCII choices find the same characters there. A custom field that is not a
-  number is `GetDlgItemInt`'s failure.
+  byte. The scan runs on the view's UTF-8 bytes for every document, as Notepad++'s does: it
+  transcodes an ANSI file to UTF-8 when it loads it, so Scintilla's document holds UTF-8
+  (`Buffer.cpp:2329-2336`), and every choice, a custom range included, finds the same bytes in
+  both; only the whole-character selection above differs. The range fields are editable only
+  with Custom range and hold at most three characters (`EnableWindow`, `EM_LIMITTEXT`,
+  `FindCharsInRange.cpp:31-40`, `:98-111`). A custom field that is not a number is
+  `GetDlgItemInt`'s failure.
 - Fixture: `non_ascii_range_wraps` and its neighbours in `crates/npp_core/tests/chars_in_range.rs`
   (source-derived), `widen_selects_the_whole_character`; app: `chars_in_range::tests::non_ascii_range_wraps`,
-  `custom_range_is_checked`.
+  `custom_range_is_checked`, `range_fields_are_custom_only_and_three_digits`.
 
 ## SRCH-MAC-1 — macOS adaptation
 

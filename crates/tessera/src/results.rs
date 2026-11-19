@@ -880,12 +880,31 @@ mod tests {
                 visual.update(|window, cx| window.is_action_available(action.as_ref(), cx))
             })
         };
+        // The same items while the floating Find window is key (`Notepad_plus.cpp:700-701`).
+        let in_find = |cx: &mut TestAppContext| {
+            let find = crate::find_window::tests::find_window(cx);
+            let mut visual = gpui::VisualTestContext::from_window(find.into(), cx);
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+            ["Next Search Result", "Previous Search Result"].map(|label| {
+                let action = menu_action(label);
+                visual.update(|window, cx| window.is_action_available(action.as_ref(), cx))
+            })
+        };
         let (window, _, _, _folder) = open(b"ab\n", cx).await;
         assert_eq!(available(window, cx), [false, false], "before a search");
         send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(
+            in_find(cx),
+            [false, false],
+            "the Find window, before a search"
+        );
         type_query("ab", cx);
         in_find_window(FindAllCurrent, cx);
         assert_eq!(available(window, cx), [true, true], "after one");
+        // Find All closed the Find window; it opens again.
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(in_find(cx), [true, true], "the Find window, after one");
     }
 
     fn text_changed(panel: &Entity<ResultsPanel>, cx: &mut TestAppContext) -> bool {

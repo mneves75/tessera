@@ -176,6 +176,9 @@ pub(crate) fn find_in_files(
         let query = query.clone();
         let options = options.clone();
         async move {
+            // Every listed file counts as searched, one that fails to load too (`filesCount`,
+            // `Notepad_plus.cpp:2300`, `:2380`).
+            let searched = paths.len();
             let mut found: Vec<(PathBuf, Result<Result<files::Found, Error>, usize>)> = Vec::new();
             for listed in paths {
                 let file = listed.file();
@@ -201,12 +204,11 @@ pub(crate) fn find_in_files(
                     found.push((path, Ok(result)));
                 }
             }
-            (found, in_buffers)
+            (found, in_buffers, searched)
         }
     });
     Some(window.spawn(cx, async move |cx| {
-        let (found, in_buffers) = task.await;
-        let files = found.len();
+        let (found, in_buffers, files) = task.await;
         cx.update(|window, cx| {
             let mut searched = Vec::new();
             let mut error = None;
@@ -563,6 +565,31 @@ mod tests {
                 root.join("a.txt").display(),
                 root.join("sub/c.txt").display()
             )
+        );
+    }
+
+    /// A file that fails to load still counts as searched, as Notepad++ counts every file of the
+    /// list (`filesCount`, `Notepad_plus.cpp:2300`, `:2380`).
+    #[gpui::test]
+    async fn a_file_that_fails_to_load_counts_as_searched(cx: &mut TestAppContext) {
+        let files: [(&str, &[u8]); 1] = [("u.txt", b"ab\n")];
+        let (text, _, _folder) = find_in(
+            &files,
+            "ab",
+            "*.txt",
+            |root| {
+                std::fs::set_permissions(
+                    root.join("u.txt"),
+                    std::fs::Permissions::from_mode(0o000),
+                )
+                .expect("mode");
+            },
+            cx,
+        )
+        .await;
+        assert!(
+            text.starts_with("Search \"ab\" (1 hit in 1 file of 2 searched) [Normal]\n"),
+            "{text}"
         );
     }
 

@@ -4,10 +4,10 @@
 //! view bytes; the byte found is selected with the rest of its character
 //! (`npp_core::search::chars_in_range::widen`, an exception).
 
-use editor::{Editor, MultiBufferOffset};
+use editor::{Editor, EditorEvent, MultiBufferOffset};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
-    WeakEntity, Window, actions,
+    Subscription, WeakEntity, Window, actions,
 };
 use npp_core::search::Direction;
 use npp_core::search::chars_in_range::{CharRange, find_char_in_range, widen};
@@ -50,7 +50,11 @@ pub(crate) struct CharsInRange {
     end: Entity<Editor>,
     direction: Direction,
     wrap: bool,
+    _fields: [Subscription; 2],
 }
+
+/// `EM_LIMITTEXT` on the range fields (`FindCharsInRange.cpp:31-32`).
+const FIELD_LIMIT: usize = 3;
 
 impl EventEmitter<DismissEvent> for CharsInRange {}
 impl ModalView for CharsInRange {}
@@ -65,22 +69,44 @@ impl CharsInRange {
     /// `WM_INITDIALOG` (`:27-42`): Non-ASCII, the custom fields 0 and 255, Down, no wrap (the
     /// handler's `isWrap = true` is overwritten by `getDirectionFromUI`, `:138`, `:212-216`).
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Disabled until Custom range is chosen (`EnableWindow`, `:39-40`).
         let field = |text: &str, window: &mut Window, cx: &mut Context<Self>| {
             let text = text.to_owned();
             cx.new(|cx| {
                 let mut field = Editor::single_line(window, cx);
                 field.set_text(text, window, cx);
+                field.set_read_only(true);
                 field
             })
         };
+        let start = field("0", window, cx);
+        let end = field("255", window, cx);
+        let limit = |field: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>| {
+            cx.subscribe_in(
+                field,
+                window,
+                |_, field, event: &EditorEvent, window, cx| {
+                    if !matches!(event, EditorEvent::BufferEdited) {
+                        return;
+                    }
+                    let text = field.read(cx).text(cx);
+                    if text.chars().count() > FIELD_LIMIT {
+                        let kept: String = text.chars().take(FIELD_LIMIT).collect();
+                        field.update(cx, |field, cx| field.set_text(kept, window, cx));
+                    }
+                },
+            )
+        };
+        let fields = [limit(&start, window, cx), limit(&end, window, cx)];
         CharsInRange {
             workspace,
             focus: cx.focus_handle(),
             choice: Choice::NonAscii,
-            start: field("0", window, cx),
-            end: field("255", window, cx),
+            start,
+            end,
             direction: Direction::Down,
             wrap: false,
+            _fields: fields,
         }
     }
 
@@ -156,12 +182,21 @@ impl CharsInRange {
         Checkbox::new(id, ToggleState::from(self.choice == choice))
             .label(label)
             .on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.choice = choice;
-                    cx.notify();
-                })
-                .ok();
+                this.update(cx, |this, cx| this.set_choice(choice, cx)).ok();
             })
+    }
+
+    /// A choice (`:98-111`): the range fields are editable only with Custom range.
+    fn set_choice(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.choice = choice;
+        let read_only = choice != Choice::Custom;
+        for field in [&self.start, &self.end] {
+            field.update(cx, |field, cx| {
+                field.set_read_only(read_only);
+                cx.notify();
+            });
+        }
+        cx.notify();
     }
 
     fn direction(
@@ -345,7 +380,7 @@ mod tests {
         select(window, &editor, 0..0, cx);
         send(window, command("IDM_SEARCH_FINDCHARINRANGE"), cx);
         let dialog = dialog(&workspace, cx);
-        dialog.update(cx, |dialog, _| dialog.choice = Choice::Custom);
+        dialog.update(cx, |dialog, cx| dialog.set_choice(Choice::Custom, cx));
         for (start, end) in [("0", "256"), ("9", "8"), ("", "255"), ("x", "1")] {
             window
                 .update(cx, |_, window, cx| {
@@ -364,12 +399,44 @@ mod tests {
             cx.simulate_prompt_answer("OK");
             assert_eq!(selection(&editor, cx), 0..0, "nothing searched");
         }
-        dialog.update(cx, |dialog, _| dialog.choice = Choice::Ascii);
+        dialog.update(cx, |dialog, cx| dialog.set_choice(Choice::Ascii, cx));
         find(window, &dialog, cx);
         assert_eq!(
             selection(&editor, cx),
             2..3,
             "the CR LF, one break in the LF text"
         );
+    }
+
+    /// The range fields are editable only with "Custom range" and hold at most three characters
+    /// (`EnableWindow`, `EM_LIMITTEXT`, `FindCharsInRange.cpp:31-40`, `:98-111`).
+    #[gpui::test]
+    async fn range_fields_are_custom_only_and_three_digits(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, _folder) = open(b"a", cx).await;
+        send(window, command("IDM_SEARCH_FINDCHARINRANGE"), cx);
+        let dialog = dialog(&workspace, cx);
+        let read_only = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let dialog = dialog.read(cx);
+                [&dialog.start, &dialog.end].map(|field| field.read(cx).read_only(cx))
+            })
+        };
+        assert_eq!(read_only(cx), [true, true], "Non-ASCII");
+        dialog.update(cx, |dialog, cx| dialog.set_choice(Choice::Custom, cx));
+        assert_eq!(read_only(cx), [false, false], "Custom");
+        window
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog
+                        .start
+                        .update(cx, |field, cx| field.set_text("1234", window, cx));
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        let text = cx.read(|cx| dialog.read(cx).start.read(cx).text(cx));
+        assert_eq!(text, "123");
+        dialog.update(cx, |dialog, cx| dialog.set_choice(Choice::Ascii, cx));
+        assert_eq!(read_only(cx), [true, true], "ASCII");
     }
 }
