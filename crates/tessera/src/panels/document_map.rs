@@ -20,13 +20,12 @@ pub(crate) fn toggle(cx: &mut App) {
     } else {
         ShowMinimap::Always
     };
-    cx.update_global::<SettingsStore, _>(|store, cx| {
-        store.update_user_settings(cx, |content| {
-            let minimap = content.editor.minimap.get_or_insert_default();
-            minimap.show = Some(show);
-            minimap.display_in = Some(DisplayIn::ActiveEditor);
-        });
-    });
+    // `override_global` exists outside tests and leaves the user's settings content alone;
+    // updating the store as a global notifies the editors that observe it.
+    let mut settings = EditorSettings::get_global(cx).clone();
+    settings.minimap.show = show;
+    settings.minimap.display_in = DisplayIn::ActiveEditor;
+    cx.update_global::<SettingsStore, _>(|store, _| store.override_global(settings));
 }
 
 #[cfg(test)]

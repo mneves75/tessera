@@ -76,7 +76,7 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
 
 - The map sits inside the editor, not in a dock; it is Zed's `minimap.show` (`always` or `never`)
   with `display_in: active_editor`.
-- The shown state lasts for the session (Zed's in-memory user settings); Notepad++ keeps it in
-  `config.xml`'s docking state (M7).
+- The shown state is an in-memory override of Zed's editor settings: it lasts until the session
+  ends or Zed's settings file changes. Notepad++ keeps it in `config.xml`'s docking state (M7).
 - Zed's minimap follows its own scaling and wrapping, not Notepad++'s zoom -10 (dm:340) and the
   editor's wrap mode (dm:169-205). The map's folding sync (dm:305-313) is absent.
