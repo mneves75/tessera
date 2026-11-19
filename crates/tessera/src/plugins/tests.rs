@@ -30,7 +30,11 @@ fn build_upper() -> PathBuf {
 
 /// Installs the sample as `<root>/upper`, as a user copying it in would.
 fn install(root: &Path, binary: &Path) {
-    let dir = root.join("upper");
+    install_as(root, "upper", binary);
+}
+
+fn install_as(root: &Path, folder: &str, binary: &Path) {
+    let dir = root.join(folder);
     std::fs::create_dir_all(&dir).expect("plugin folder");
     std::fs::copy(binary, dir.join("upper")).expect("binary");
     let manifest =
@@ -295,4 +299,159 @@ fn the_plugins_menu_without_plugins() {
         ["Open Plugins Folder...", "Plugins Admin...", "-"]
     );
     assert!(crate::commands::handles("IDM_SETTING_OPENPLUGINSDIR"));
+}
+
+/// A running app with the sample installed and enabled under each of `folders`, one document
+/// open, and a fake home folder holding the plugins.
+#[allow(dead_code)]
+struct Booted {
+    _settings: tempfile::TempDir,
+    _document: tempfile::TempDir,
+    home: PathBuf,
+    root: PathBuf,
+    path: PathBuf,
+    window: gpui::WindowHandle<MultiWorkspace>,
+    buffer: Entity<Buffer>,
+    cx: VisualTestContext,
+}
+
+async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
+    let binary = build_upper();
+    let settings = tempfile::tempdir().expect("settings");
+    let home = settings.path().canonicalize().expect("real");
+    let root = home.join("Tessera").join("plugins");
+    for folder in folders {
+        install_as(&root, folder, &binary);
+    }
+    cx.update(|cx| {
+        init(root.clone(), cx);
+        cx.update_global::<Plugins, _>(|plugins, _| {
+            plugins.home = home.clone();
+            plugins.login_path = Some(None);
+            plugins.timeout = Duration::from_secs(3);
+        });
+    });
+    let (document, path, window, buffer) =
+        crate::tests::one_document("doc.txt", b"hello world\r\nline two\r\n", cx).await;
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    for folder in folders {
+        visual.update(|_, cx| enable(folder, cx)).expect("enabled");
+        until(&mut visual, "the plugin to start", |cx| {
+            running(cx, folder).is_some()
+        });
+    }
+    Booted {
+        _settings: settings,
+        _document: document,
+        home,
+        root,
+        path,
+        window,
+        buffer,
+        cx: visual,
+    }
+}
+
+fn running(cx: &mut VisualTestContext, folder: &str) -> Option<Arc<Plugin>> {
+    cx.update(|_, cx| cx.global::<Plugins>().running_plugin(folder))
+}
+
+/// Has `folder`'s plugin make one host call (the sample's relay); the answer arrives later.
+fn relay(
+    cx: &mut VisualTestContext,
+    folder: &str,
+    method: &str,
+    params: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let plugin = running(cx, folder).expect("running");
+    let answer = plugin.message(
+        json!({"call": method, "params": params}),
+        Duration::from_secs(30),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(futures::executor::block_on(answer).expect("messageProc answers"))
+            .ok();
+    });
+    rx
+}
+
+fn answered(cx: &mut VisualTestContext, rx: std::sync::mpsc::Receiver<Value>) -> Value {
+    let mut got = None;
+    until(cx, "the relayed call", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("answered")
+}
+
+fn call(cx: &mut VisualTestContext, folder: &str, method: &str, params: Value) -> Value {
+    let rx = relay(cx, folder, method, params);
+    answered(cx, rx)
+}
+
+#[allow(dead_code)]
+fn active_editor(booted: &mut Booted) -> Entity<Editor> {
+    booted
+        .window
+        .read_with(&booted.cx, |multi, cx| {
+            multi.workspace().read(cx).active_item_as::<Editor>(cx)
+        })
+        .expect("window")
+        .expect("editor")
+}
+
+/// Red team P1: a plugin opens a path only after the user allows it, once per path for the
+/// session, and reads only the documents the user opened or allowed for that plugin.
+#[gpui::test]
+async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "hello world\r\nline two\r\n"}),
+        "the user's document is readable"
+    );
+
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| {
+        cx.pending_prompt().is_some_and(|(message, detail)| {
+            message.contains("\"Upper\"") && detail.contains("secret.txt")
+        })
+    });
+    cx.simulate_prompt_answer("Deny");
+    let denied = answered(cx, asked);
+    assert!(denied["error"].is_string(), "{denied}");
+    assert_ne!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "nothing opened"
+    );
+
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"ok": secret})
+    );
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "allowed for this plugin"
+    );
+    let other = call(cx, "other", "getText", json!({}));
+    assert!(
+        other["error"].is_string(),
+        "not for another plugin: {other}"
+    );
+    assert_eq!(
+        call(cx, "upper", "openFile", json!({"path": secret})),
+        json!({"ok": true}),
+        "allowed for the session without asking again"
+    );
+    assert!(cx.pending_prompt().is_none());
 }

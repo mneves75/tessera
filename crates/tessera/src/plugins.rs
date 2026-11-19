@@ -3,7 +3,7 @@
 //! Tessera's notifications reach it, and its host calls are answered here on the main thread.
 //! Plugins Admin enables, disables and removes plugins.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,6 +111,11 @@ pub(crate) struct Plugins {
     events: mpsc::UnboundedSender<Event>,
     window_seen: bool,
     watched_buffers: HashSet<EntityId>,
+    /// The paths the user let each plugin open, for this session (red team P1).
+    approved: HashMap<String, HashSet<PathBuf>>,
+    /// The documents a plugin's `openFile` opened, by buffer: only that plugin, and plugins the
+    /// user allowed the same path for, read them.
+    opened_by: HashMap<EntityId, String>,
 }
 
 impl Global for Plugins {}
@@ -161,6 +166,13 @@ impl Plugins {
             _ => None,
         })
     }
+
+    fn running_plugin(&self, folder: &str) -> Option<Arc<Plugin>> {
+        self.slots.iter().find_map(|slot| match &slot.run {
+            Run::Running(plugin) if slot.folder == folder => Some(plugin.clone()),
+            _ => None,
+        })
+    }
 }
 
 fn folder_name_of(error: &folder::FolderError) -> String {
@@ -195,6 +207,8 @@ pub(crate) fn init(root: PathBuf, cx: &mut App) {
         events,
         window_seen: false,
         watched_buffers: HashSet::new(),
+        approved: HashMap::new(),
+        opened_by: HashMap::new(),
     };
     plugins.rescan();
     cx.set_global(plugins);
@@ -617,12 +631,11 @@ fn handle(event: Event, cx: &mut App) {
             else {
                 return;
             };
-            let name = display_name(&folder, cx);
             let answered = with_window(cx, |workspace, window, cx| {
                 host_call(
                     workspace,
                     call,
-                    &name,
+                    &folder,
                     plugin.clone(),
                     id.clone(),
                     window,
@@ -640,36 +653,16 @@ fn handle(event: Event, cx: &mut App) {
 fn host_call(
     workspace: &mut Workspace,
     call: HostCall,
-    name: &str,
+    folder: &str,
     plugin: Arc<Plugin>,
     id: Value,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let name = &display_name(folder, cx);
     let answer = match call {
         HostCall::OpenFile { path } => {
-            let path = PathBuf::from(path);
-            if !path.is_absolute() {
-                plugin.respond(id, Err("openFile needs an absolute path".into()));
-                return;
-            }
-            let open = workspace.open_abs_path(
-                path,
-                OpenOptions {
-                    visible: Some(OpenVisible::None),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            );
-            cx.spawn(async move |_, _| {
-                let answer = open
-                    .await
-                    .map(|_| json!(true))
-                    .map_err(|e| format!("{e:#}"));
-                plugin.respond(id, answer);
-            })
-            .detach();
+            open_file(folder, name, path, plugin, id, window, cx);
             return;
         }
         HostCall::ShowMessage { title, text } => {
@@ -690,9 +683,120 @@ fn host_call(
             }
             None => Err(format!("{value} is not a menu command")),
         },
-        call => document_call(workspace, call, window, cx).map_err(|e| format!("{e:#}")),
+        call => document_call(workspace, folder, call, window, cx).map_err(|e| format!("{e:#}")),
     };
     plugin.respond(id, answer);
+}
+
+/// `NPPM_DOOPEN`, after the user allows this plugin that path, once per path for the session
+/// (red team P1). The prompt names the plugin and the path a link resolves to.
+fn open_file(
+    folder: &str,
+    name: &str,
+    path: String,
+    plugin: Arc<Plugin>,
+    id: Value,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        plugin.respond(id, Err("openFile needs an absolute path".into()));
+        return;
+    }
+    let path = match std::fs::canonicalize(&path) {
+        Ok(path) => path,
+        Err(e) => {
+            plugin.respond(id, Err(format!("{}: {e}", path.display())));
+            return;
+        }
+    };
+    let allowed = cx.try_global::<Plugins>().is_some_and(|plugins| {
+        plugins
+            .approved
+            .get(folder)
+            .is_some_and(|paths| paths.contains(&path))
+    });
+    let asked = (!allowed).then(|| {
+        window.prompt(
+            PromptLevel::Warning,
+            &format!("The plugin \"{name}\" wants to open a file"),
+            Some(&path.display().to_string()),
+            &["Allow once", "Deny"],
+            cx,
+        )
+    });
+    let folder = folder.to_owned();
+    cx.spawn_in(window, async move |workspace, cx| {
+        if let Some(asked) = asked
+            && asked.await != Ok(0)
+        {
+            let refusal = format!("the user did not allow opening {}", path.display());
+            plugin.respond(id, Err(refusal));
+            return;
+        }
+        let opening = workspace.update_in(cx, |workspace, window, cx| {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                let paths = plugins.approved.entry(folder.clone()).or_default();
+                paths.insert(path.clone());
+            });
+            let before: HashSet<EntityId> = workspace
+                .project()
+                .read(cx)
+                .opened_buffers(cx)
+                .iter()
+                .map(Entity::entity_id)
+                .collect();
+            let options = OpenOptions {
+                visible: Some(OpenVisible::None),
+                ..Default::default()
+            };
+            (before, workspace.open_abs_path(path, options, window, cx))
+        });
+        let answer = match opening {
+            Ok((before, open)) => match open.await {
+                Ok(item) => {
+                    workspace
+                        .update(cx, |_, cx| {
+                            let buffer = item.act_as::<Editor>(cx).and_then(|editor| {
+                                editor.read(cx).buffer().read(cx).as_singleton()
+                            });
+                            if let Some(buffer) = buffer
+                                && !before.contains(&buffer.entity_id())
+                            {
+                                cx.update_global::<Plugins, _>(|plugins, _| {
+                                    plugins.opened_by.insert(buffer.entity_id(), folder);
+                                });
+                            }
+                        })
+                        .ok();
+                    Ok(json!(true))
+                }
+                Err(e) => Err(format!("{e:#}")),
+            },
+            Err(e) => Err(format!("{e:#}")),
+        };
+        plugin.respond(id, answer);
+    })
+    .detach();
+}
+
+/// Whether `folder` may read `buffer`'s text: a document the user opened, or one this plugin
+/// opened or was allowed (red team P1).
+fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        return false;
+    };
+    match plugins.opened_by.get(&buffer.entity_id()) {
+        None => true,
+        Some(opener) if opener == folder => true,
+        Some(_) => path_of(buffer, cx).is_some_and(|path| {
+            plugins
+                .approved
+                .get(folder)
+                .is_some_and(|paths| paths.contains(Path::new(&path)))
+        }),
+    }
 }
 
 fn command_by_value(entries: &'static [MenuEntry], value: u32) -> Option<CommandId> {
@@ -707,6 +811,7 @@ fn command_by_value(entries: &'static [MenuEntry], value: u32) -> Option<Command
 /// each break with its own bytes (`commands::document_view`).
 fn document_call(
     workspace: &mut Workspace,
+    folder: &str,
     call: HostCall,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -743,7 +848,10 @@ fn document_call(
             .ok_or_else(|| anyhow!("{at} is not a character position of the document"))
     };
     match call {
-        HostCall::GetText => Ok(json!(view)),
+        HostCall::GetText if may_read(folder, &buffer, cx) => Ok(json!(view)),
+        HostCall::GetText => Err(anyhow!(
+            "another plugin opened this document; the user did not allow it for this one"
+        )),
         HostCall::GetSelection => Ok(json!({"start": to_view(start), "end": to_view(end)})),
         HostCall::SetSelection { start, end } => {
             let (anchor, caret) = (to_lf(start)?, to_lf(end)?);
@@ -793,11 +901,7 @@ pub(crate) fn run_item(
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return gpui::Task::ready(());
     };
-    let plugin = plugins.slots.iter().find_map(|slot| match &slot.run {
-        Run::Running(plugin) if slot.folder == command.folder => Some(plugin.clone()),
-        _ => None,
-    });
-    let Some(plugin) = plugin else {
+    let Some(plugin) = plugins.running_plugin(&command.folder) else {
         return gpui::Task::ready(());
     };
     let answer = plugin.run_command(command.index, plugins.timeout);

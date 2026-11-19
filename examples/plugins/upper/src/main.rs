@@ -1,6 +1,7 @@
 //! Tessera's sample plugin (docs/spec/10-plugins.md): `tessera-plugin/1` on stdin and stdout.
 //! Uppercase replaces the selection with its upper case; Count shows how many notifications
-//! arrived; Hang never answers, so the host's deadline can be seen killing it.
+//! arrived; Hang never answers, so the host's deadline can be seen killing it. A `messageProc`
+//! `{"call": method, "params": …}` relays one host call and answers its result.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
@@ -95,7 +96,18 @@ impl Plugin {
                 },
                 _ => Err("no such command".to_owned()),
             },
-            "messageProc" => Ok(json!({"notifications": self.notifications})),
+            // `{"call": method, "params": …}` makes that host call and answers what the host
+            // said, so a test can drive the host API through a real plugin.
+            "messageProc" => match request["params"]["message"]["call"].as_str() {
+                Some(method) => {
+                    let params = request["params"]["message"]["params"].clone();
+                    Ok(match self.call(method, params) {
+                        Ok(result) => json!({"ok": result}),
+                        Err(error) => json!({"error": error}),
+                    })
+                }
+                None => Ok(json!({"notifications": self.notifications})),
+            },
             _ => Err(format!("unknown method {method}")),
         })
     }
