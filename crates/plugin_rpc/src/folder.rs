@@ -1,6 +1,6 @@
 //! The plugins folder (10-plugins.md, PLUG-DIR-1, PLUG-ENABLE-1): `<root>/<name>/plugin.toml`,
-//! read with bounded reads and no symbolic link followed, and the enable record that says which
-//! installed plugins the user enabled.
+//! read with bounded reads and no symbolic link followed; the private copy a plugin runs from;
+//! and the enable record that says which copies the user approved.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{ITEM_NAME_MAX, PROTOCOL};
@@ -17,8 +17,10 @@ use crate::{ITEM_NAME_MAX, PROTOCOL};
 pub const MANIFEST_MAX: u64 = 64 * 1024;
 /// The largest enable record read.
 pub const RECORD_MAX: u64 = 1024 * 1024;
-/// The largest executable hashed.
-pub const EXECUTABLE_MAX: u64 = 512 * 1024 * 1024;
+/// The most bytes a plugin's folder may hold, all files together.
+pub const TREE_MAX: u64 = 512 * 1024 * 1024;
+/// The most entries (files and folders) a plugin's folder may hold.
+pub const TREE_ENTRIES_MAX: usize = 10_000;
 /// Folders in `plugins/` that are never plugins (`PluginsManager.cpp:357-359`).
 pub const RESERVED: &[&str] = &["Config", "disabled"];
 /// The enable record, under `plugins/Config/`.
@@ -207,33 +209,257 @@ pub fn discover(root: &Path) -> Result<Vec<Result<Installed, FolderError>>, Fold
         .collect())
 }
 
-/// The SHA-256 of `path`'s bytes, lowercase hex; the file must not be a link.
-pub fn executable_hash(path: &Path) -> Result<String, FolderError> {
-    let mut file = open_no_follow(path)?.take(EXECUTABLE_MAX + 1);
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = file.read(&mut buffer).map_err(io_error(path))?;
-        if n == 0 {
-            break;
+/// What the user approved when enabling a plugin: the SHA-256 of its private copy's tree and, for
+/// a script, the interpreter its `#!` line names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    pub tree: String,
+    pub interpreter: Option<PathBuf>,
+}
+
+/// A plugin's private copy, verified against its approval: what runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copy {
+    pub dir: PathBuf,
+    pub executable: PathBuf,
+}
+
+fn tree_error(path: &Path, reason: impl Into<String>) -> FolderError {
+    FolderError::Manifest {
+        path: path.to_owned(),
+        reason: reason.into(),
+    }
+}
+
+/// The entries of `dir`, sorted by name, each a real folder or a regular file; a link or any
+/// other kind is refused.
+fn tree_entries(dir: &Path) -> Result<Vec<(std::ffi::OsString, bool)>, FolderError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).map_err(io_error(dir))? {
+        let entry = entry.map_err(io_error(dir))?;
+        let kind = entry.file_type().map_err(io_error(&entry.path()))?;
+        if kind.is_symlink() {
+            return Err(FolderError::Link(entry.path()));
         }
-        total += n as u64;
-        hasher.update(&buffer[..n]);
+        if !kind.is_dir() && !kind.is_file() {
+            return Err(FolderError::NotFile(entry.path()));
+        }
+        entries.push((entry.file_name(), kind.is_dir()));
     }
-    if total > EXECUTABLE_MAX {
-        return Err(FolderError::TooBig {
-            path: path.to_owned(),
-            limit: EXECUTABLE_MAX,
-        });
+    entries.sort();
+    Ok(entries)
+}
+
+/// Bounds kept across a whole tree walk.
+#[derive(Default)]
+struct Budget {
+    bytes: u64,
+    entries: usize,
+}
+
+impl Budget {
+    fn take(&mut self, at: &Path, bytes: u64) -> Result<(), FolderError> {
+        self.entries += 1;
+        self.bytes += bytes;
+        if self.entries > TREE_ENTRIES_MAX {
+            return Err(tree_error(
+                at,
+                format!("the plugin's folder holds over {TREE_ENTRIES_MAX} entries"),
+            ));
+        }
+        if self.bytes > TREE_MAX {
+            return Err(FolderError::TooBig {
+                path: at.to_owned(),
+                limit: TREE_MAX,
+            });
+        }
+        Ok(())
     }
+}
+
+/// Copies `from` into the new folder `to`: folders 0700, files 0700 when executable and 0600
+/// otherwise; no link is followed or copied.
+fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), FolderError> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(to)
+        .map_err(io_error(to))?;
+    for (name, is_dir) in tree_entries(from)? {
+        let (source, target) = (from.join(&name), to.join(&name));
+        if is_dir {
+            budget.take(&source, 0)?;
+            copy_tree(&source, &target, budget)?;
+            continue;
+        }
+        let file = open_no_follow(&source)?;
+        let meta = file.metadata().map_err(io_error(&source))?;
+        budget.take(&source, meta.len())?;
+        let mode = if meta.permissions().mode() & 0o111 != 0 {
+            0o700
+        } else {
+            0o600
+        };
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&target)
+            .map_err(io_error(&target))?;
+        let copied =
+            io::copy(&mut file.take(meta.len() + 1), &mut out).map_err(io_error(&target))?;
+        if copied != meta.len() {
+            return Err(tree_error(&source, "it changed while it was copied"));
+        }
+    }
+    Ok(())
+}
+
+/// The SHA-256 of a tree, lowercase hex: every entry's relative path, kind (folder, file,
+/// executable file) and bytes, in name order. No link is followed.
+pub fn tree_hash(dir: &Path) -> Result<String, FolderError> {
+    fn walk(
+        dir: &Path,
+        relative: &Path,
+        hasher: &mut Sha256,
+        budget: &mut Budget,
+    ) -> Result<(), FolderError> {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        for (name, is_dir) in tree_entries(dir)? {
+            let (path, inside) = (dir.join(&name), relative.join(&name));
+            let bytes = inside.as_os_str().as_bytes();
+            hasher.update((bytes.len() as u64).to_be_bytes());
+            hasher.update(bytes);
+            if is_dir {
+                budget.take(&path, 0)?;
+                hasher.update(b"d");
+                walk(&path, &inside, hasher, budget)?;
+                continue;
+            }
+            let mut file = open_no_follow(&path)?;
+            let meta = file.metadata().map_err(io_error(&path))?;
+            budget.take(&path, meta.len())?;
+            let kind = if meta.permissions().mode() & 0o111 != 0 {
+                b"x"
+            } else {
+                b"f"
+            };
+            hasher.update(kind);
+            hasher.update(meta.len().to_be_bytes());
+            let mut buffer = vec![0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                let n = file.read(&mut buffer).map_err(io_error(&path))?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+                hasher.update(&buffer[..n]);
+            }
+            if total != meta.len() {
+                return Err(tree_error(&path, "it changed while it was read"));
+            }
+        }
+        Ok(())
+    }
+    real_dir(dir)?;
+    let mut hasher = Sha256::new();
+    walk(dir, Path::new(""), &mut hasher, &mut Budget::default())?;
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Which plugins the user enabled: folder name → the executable's SHA-256 when enabled
-/// (PLUG-ENABLE-1).
+/// The private store's folder for a plugin: `store` must be a real folder this user owns with
+/// no access for anyone else, made 0700 when missing.
+fn store_dir(store: &Path) -> Result<(), FolderError> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    match fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(store)
+    {
+        Ok(()) => {}
+        Err(e) => return Err(io_error(store)(e)),
+    }
+    real_dir(store)?;
+    let meta = fs::symlink_metadata(store).map_err(io_error(store))?;
+    // SAFETY: getuid(2) has no preconditions.
+    let me = unsafe { libc::getuid() };
+    if meta.uid() != me {
+        return Err(tree_error(store, "the plugin store is not this user's"));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(store, fs::Permissions::from_mode(0o700)).map_err(io_error(store))?;
+    }
+    Ok(())
+}
+
+/// The interpreter a script's `#!` line names: an absolute path to a file outside `home`.
+/// A file without `#!` has none.
+fn interpreter(executable: &Path, home: &Path) -> Result<Option<PathBuf>, FolderError> {
+    let mut head = Vec::new();
+    open_no_follow(executable)?
+        .take(512)
+        .read_to_end(&mut head)
+        .map_err(io_error(executable))?;
+    let Some(line) = head.strip_prefix(b"#!") else {
+        return Ok(None);
+    };
+    let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
+    let first = String::from_utf8_lossy(line)
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let path = PathBuf::from(&first);
+    let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
+    let real = fs::canonicalize(&path).ok();
+    let system = path.is_absolute()
+        && real
+            .as_deref()
+            .is_some_and(|real| real.is_file() && !real.starts_with(&home))
+        && !path.starts_with(&home);
+    if !system {
+        return Err(tree_error(
+            executable,
+            format!(
+                "its interpreter {first:?} must be an absolute system path outside the home folder"
+            ),
+        ));
+    }
+    Ok(Some(path))
+}
+
+/// Enabling: copies `plugin`'s whole folder into `store/<folder>` (replacing an earlier copy),
+/// hashes the copy, never the original, and reads the copy's interpreter (red team P2).
+pub fn approve(plugin: &Installed, store: &Path, home: &Path) -> Result<Approval, FolderError> {
+    store_dir(store)?;
+    let staged = store.join(format!(".{}.{}", plugin.folder, std::process::id()));
+    if fs::symlink_metadata(&staged).is_ok() {
+        fs::remove_dir_all(&staged).map_err(io_error(&staged))?;
+    }
+    let copied = copy_tree(&plugin.dir, &staged, &mut Budget::default());
+    if let Err(e) = copied {
+        fs::remove_dir_all(&staged).ok();
+        return Err(e);
+    }
+    let copy = store.join(&plugin.folder);
+    if fs::symlink_metadata(&copy).is_ok() {
+        fs::remove_dir_all(&copy).map_err(io_error(&copy))?;
+    }
+    fs::rename(&staged, &copy).map_err(io_error(&copy))?;
+    let copied = read_plugin(&copy)?;
+    Ok(Approval {
+        interpreter: interpreter(&copied.executable, home)?,
+        tree: tree_hash(&copy)?,
+    })
+}
+
+/// Which plugins the user enabled: folder name → what was approved (PLUG-ENABLE-1).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Enabled(BTreeMap<String, String>);
+pub struct Enabled(BTreeMap<String, Approval>);
 
 impl Enabled {
     fn path(root: &Path) -> PathBuf {
@@ -288,22 +514,35 @@ impl Enabled {
         })
     }
 
-    /// Whether `plugin` may start: enabled, and its executable is the one that was enabled.
-    pub fn allows(&self, plugin: &Installed) -> bool {
-        self.0.get(&plugin.folder).is_some_and(|enabled| {
-            executable_hash(&plugin.executable).is_ok_and(|now| &now == enabled)
+    /// At every start: `folder`'s private copy in `store`, when it is enabled and the copy's tree
+    /// still hashes to what was approved; otherwise why not. The executable is the one the
+    /// copy's own manifest names.
+    pub fn verify(&self, folder: &str, store: &Path) -> Result<Copy, FolderError> {
+        let dir = store.join(folder);
+        let approval = self
+            .0
+            .get(folder)
+            .ok_or_else(|| tree_error(&dir, "it is not enabled"))?;
+        if tree_hash(&dir)? != approval.tree {
+            return Err(tree_error(
+                &dir,
+                "its private copy changed since it was enabled; enable it again",
+            ));
+        }
+        let copied = read_plugin(&dir)?;
+        Ok(Copy {
+            executable: copied.executable,
+            dir,
         })
     }
 
-    /// Whether `folder` has an entry, whatever its executable is now.
+    /// Whether `folder` has an entry.
     pub fn lists(&self, folder: &str) -> bool {
         self.0.contains_key(folder)
     }
 
-    pub fn enable(&mut self, plugin: &Installed) -> Result<(), FolderError> {
-        let hash = executable_hash(&plugin.executable)?;
-        self.0.insert(plugin.folder.clone(), hash);
-        Ok(())
+    pub fn enable(&mut self, folder: &str, approval: Approval) {
+        self.0.insert(folder.to_owned(), approval);
     }
 
     pub fn disable(&mut self, folder: &str) {
@@ -395,28 +634,87 @@ mod tests {
         assert_eq!(discover(root.path()).expect("discover").len(), 8);
     }
 
-    /// PLUG-ENABLE-1 and red team R3: installed is not enabled; a replaced executable is not the
-    /// one the user enabled; the record survives a reload.
+    /// PLUG-ENABLE-1 and red team P2: enabling copies the folder into the private store and
+    /// binds the copy's tree; the original changing afterwards changes nothing that runs; a
+    /// changed copy is refused; the record survives a reload.
     #[test]
-    fn enabling_binds_the_executable() {
+    fn enabling_copies_and_binds_the_tree() {
+        use std::os::unix::fs::MetadataExt as _;
         let root = tempfile::tempdir().expect("tmp");
-        plugin(root.path(), "p", GOOD);
-        let installed = read_plugin(&root.path().join("p")).expect("valid");
+        let store = root.path().join("store");
+        let dir = plugin(root.path(), "p", GOOD);
+        fs::create_dir_all(dir.join("lib")).expect("lib");
+        fs::write(dir.join("lib").join("code.sh"), "good").expect("code");
+        let installed = read_plugin(&dir).expect("valid");
         let mut enabled = Enabled::load(root.path());
-        assert!(!enabled.allows(&installed), "installed is not enabled");
-        enabled.enable(&installed).expect("enable");
+        assert!(
+            enabled.verify("p", &store).is_err(),
+            "installed is not enabled"
+        );
+        let approval = approve(&installed, &store, root.path()).expect("approve");
+        assert_eq!(approval.interpreter, Some(PathBuf::from("/bin/sh")));
+        assert_eq!(
+            fs::metadata(&store).expect("store").mode() & 0o777,
+            0o700,
+            "the store is private"
+        );
+        enabled.enable("p", approval);
         enabled.save(root.path()).expect("save");
         let reloaded = Enabled::load(root.path());
-        assert!(reloaded.allows(&installed));
+        let copy = reloaded.verify("p", &store).expect("verified");
+        assert_eq!(copy.dir, store.join("p"));
+        assert_eq!(copy.executable, store.join("p").join("run"));
+
         fs::write(&installed.executable, "#!/bin/sh\necho swapped\n").expect("swap");
-        assert!(
-            !reloaded.allows(&installed),
-            "a swapped binary does not start"
+        fs::write(dir.join("lib").join("code.sh"), "evil").expect("swap");
+        assert_eq!(reloaded.verify("p", &store).expect("still verified"), copy);
+        assert_eq!(
+            fs::read(copy.dir.join("lib").join("code.sh")).expect("read"),
+            b"good"
         );
+
+        fs::write(copy.dir.join("lib").join("code.sh"), "evil").expect("tamper");
+        let refused = reloaded.verify("p", &store).expect_err("a changed copy");
+        assert!(refused.to_string().contains("changed"), "{refused}");
+        fs::write(copy.dir.join("lib").join("code.sh"), "good").expect("put back");
+        fs::write(copy.dir.join("new"), "").expect("add");
+        assert!(reloaded.verify("p", &store).is_err(), "an added file");
+
         assert!(reloaded.lists("p"));
         let mut reloaded = reloaded;
         reloaded.disable("p");
         assert!(!reloaded.lists("p"));
+    }
+
+    /// Red team P2: a script's interpreter is an absolute system path outside the home folder,
+    /// and a link inside the plugin's folder is not copied.
+    #[test]
+    fn a_script_interpreter_is_a_system_path() {
+        let root = tempfile::tempdir().expect("tmp");
+        let home = fs::canonicalize(root.path()).expect("real");
+        let store = home.join("store");
+        let tool = home.join("python");
+        fs::write(&tool, "").expect("tool");
+        for (line, ok) in [
+            ("#!/bin/sh\n".to_owned(), true),
+            ("#!/usr/bin/env python3\n".to_owned(), true),
+            (format!("#!{}\n", tool.display()), false),
+            ("#!python3\n".to_owned(), false),
+            ("#!/no/such/interpreter\n".to_owned(), false),
+        ] {
+            let dir = plugin(&home, "s", GOOD);
+            fs::write(dir.join("run"), &line).expect("script");
+            let installed = read_plugin(&dir).expect("valid");
+            let approved = approve(&installed, &store, &home);
+            assert_eq!(approved.is_ok(), ok, "{line:?}: {approved:?}");
+        }
+        let dir = plugin(&home, "linked", GOOD);
+        symlink(&tool, dir.join("lib")).expect("link");
+        let installed = read_plugin(&dir).expect("valid");
+        assert!(matches!(
+            approve(&installed, &store, &home),
+            Err(FolderError::Link(_))
+        ));
     }
 
     #[test]

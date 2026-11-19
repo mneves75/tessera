@@ -192,7 +192,7 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         commands::init(cx);
-        plugins::init(plugins_root, cx);
+        plugins::init(plugins_root, paths::data_dir().join("plugins"), cx);
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
             menus::register(workspace);

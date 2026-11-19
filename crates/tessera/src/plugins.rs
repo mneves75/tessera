@@ -200,6 +200,8 @@ enum Event {
 
 pub(crate) struct Plugins {
     root: PathBuf,
+    /// The private copies plugins run from, in Tessera's data folder (red team P2).
+    store: PathBuf,
     home: PathBuf,
     sandbox: PathBuf,
     timeout: Duration,
@@ -308,11 +310,13 @@ fn folder_name_of(error: &folder::FolderError) -> String {
         .unwrap_or_default()
 }
 
-/// Reads `root` (`<settings>/plugins`) and installs the hooks; nothing starts until a window opens.
-pub(crate) fn init(root: PathBuf, cx: &mut App) {
+/// Reads `root` (`<settings>/plugins`) and installs the hooks; nothing starts until a window
+/// opens. Enabled plugins run from their private copies in `store`.
+pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     let (events, mut received) = mpsc::unbounded();
     let mut plugins = Plugins {
         root,
+        store,
         home: paths::home_dir().clone(),
         sandbox: PathBuf::from(plugin_rpc::SANDBOX_EXEC),
         timeout: REQUEST_TIMEOUT,
@@ -474,8 +478,9 @@ fn active_buffer(workspace: &Workspace, cx: &App) -> Option<Entity<Buffer>> {
         .as_singleton()
 }
 
-/// Starts `folder` when it is installed and enabled for its current executable (PLUG-ENABLE-1);
-/// otherwise nothing runs.
+/// Starts `folder` when it is installed and enabled, from its private copy once the copy's tree
+/// hashes to what the user approved (PLUG-ENABLE-1); otherwise nothing runs, and a copy that
+/// changed is named in its slot.
 fn start(folder: &str, cx: &mut App) {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
@@ -483,18 +488,26 @@ fn start(folder: &str, cx: &mut App) {
     let Some(slot) = plugins.slots.iter().find(|slot| slot.folder == folder) else {
         return;
     };
-    let Ok(installed) = slot.installed.clone() else {
-        return;
-    };
-    if !plugins.enabled.allows(&installed) {
-        if plugins.enabled.lists(folder) {
-            log::warn!("plugins: {folder}'s executable changed since it was enabled; not started");
-        }
+    if slot.installed.is_err() || !plugins.enabled.lists(folder) {
         return;
     }
+    let copy = match plugins.enabled.verify(folder, &plugins.store) {
+        Ok(copy) => copy,
+        Err(e) => {
+            log::warn!("plugins: {folder} not started: {e}");
+            let why = e.to_string();
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                if let Some(slot) = plugins.slot(folder) {
+                    slot.run = Run::Failed(why);
+                }
+            });
+            crate::menus::refresh(cx);
+            return;
+        }
+    };
     let config = plugin_rpc::Config {
-        executable: installed.executable.clone(),
-        dir: installed.dir.clone(),
+        executable: copy.executable,
+        dir: copy.dir,
         config_dir: plugins.root.join("Config"),
         home: plugins.home.clone(),
         path: None,
@@ -1177,7 +1190,8 @@ pub(crate) fn run_menu(
     crate::commands::done()
 }
 
-/// Enables `folder` for its current executable, saves the record and starts it.
+/// Enables `folder`: copies its folder into the private store, records the copy's tree hash
+/// and interpreter, saves the record and starts the copy.
 pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
     cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.rescan();
@@ -1187,7 +1201,8 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
             .find(|slot| slot.folder == folder)
             .and_then(|slot| slot.installed.clone().ok())
             .with_context(|| format!("{folder} is not a valid plugin"))?;
-        plugins.enabled.enable(&installed)?;
+        let approval = folder::approve(&installed, &plugins.store, &plugins.home)?;
+        plugins.enabled.enable(folder, approval);
         plugins.enabled.save(&plugins.root)?;
         anyhow::Ok(())
     })?;
@@ -1195,9 +1210,12 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Disables `folder`: the record forgets it and its process is told to shut down and stopped
-/// (unload is a process exit).
+/// Disables `folder`: the record forgets it, its process is told to shut down and stopped
+/// (unload is a process exit), and its private copy is deleted.
 pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
+    let copy = cx
+        .try_global::<Plugins>()
+        .map(|plugins| plugins.store.join(folder));
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.enabled.disable(folder);
         plugins.forget(folder);
@@ -1212,6 +1230,14 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
             }
         }))
     })?;
+    // Tessera's own copy in its own store, deleted now so a quick Enable's new copy is never
+    // the one deleted; a running process keeps its open files until it exits.
+    if let Some(copy) = copy
+        && std::fs::symlink_metadata(&copy).is_ok()
+        && let Err(e) = std::fs::remove_dir_all(&copy)
+    {
+        log::warn!("plugins: {}: {e}", copy.display());
+    }
     if let Some(plugin) = plugin {
         plugin.notify(&Notification::Shutdown).ok();
         cx.background_spawn(async move { plugin.shutdown(SHUTDOWN_GRACE) })
@@ -1309,13 +1335,7 @@ impl Render for Admin {
                             (Ok(_), Run::Running(_)) => "Running".to_owned(),
                             (Ok(_), Run::Starting) => "Starting".to_owned(),
                             (Ok(_), Run::Failed(why)) => format!("Stopped: {why}"),
-                            (Ok(installed), Run::Stopped) if enabled => {
-                                if plugins.enabled.allows(installed) {
-                                    "Enabled".to_owned()
-                                } else {
-                                    "Changed since enabled; enable it again".to_owned()
-                                }
-                            }
+                            (Ok(_), Run::Stopped) if enabled => "Enabled".to_owned(),
                             (Ok(_), Run::Stopped) => "Disabled".to_owned(),
                         };
                         let running = matches!(slot.run, Run::Running(_) | Run::Starting);

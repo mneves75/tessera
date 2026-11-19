@@ -94,8 +94,9 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
         .expect("real")
         .join("plugins");
     install(&root, &binary);
+    let store = settings.path().canonicalize().expect("real").join("store");
     cx.update(|cx| {
-        init(root.clone(), cx);
+        init(root.clone(), store, cx);
         cx.update_global::<Plugins, _>(|plugins, _| {
             plugins.login_path = Some(None);
             plugins.timeout = Duration::from_secs(3);
@@ -324,7 +325,11 @@ async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
         install_as(&root, folder, &binary);
     }
     cx.update(|cx| {
-        init(root.clone(), cx);
+        init(
+            root.clone(),
+            home.join("Tessera").join("zed").join("plugins"),
+            cx,
+        );
         cx.update_global::<Plugins, _>(|plugins, _| {
             plugins.home = home.clone();
             plugins.login_path = Some(None);
@@ -658,7 +663,8 @@ async fn a_recreated_slot_is_a_new_run(cx: &mut TestAppContext) {
     std::fs::rename(root.join("upper"), &away).expect("moved away");
     cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan()));
     assert!(
-        cx.update(|_, cx| cx.global::<Plugins>().instance("upper")).is_none(),
+        cx.update(|_, cx| cx.global::<Plugins>().instance("upper"))
+            .is_none(),
         "the slot is gone"
     );
     std::fs::rename(&away, root.join("upper")).expect("moved back");
@@ -666,4 +672,84 @@ async fn a_recreated_slot_is_a_new_run(cx: &mut TestAppContext) {
     until(cx, "the new run", |cx| running(cx, "upper").is_some());
     let read = call(cx, "upper", "getText", json!({}));
     assert!(read["error"].is_string(), "the new run read it: {read}");
+}
+
+/// A `/bin/sh` plugin whose name comes from `lib.sh` beside it, which `run` sources.
+fn install_script(root: &Path, folder: &str, name: &str) {
+    let dir = root.join(folder);
+    std::fs::create_dir_all(&dir).expect("plugin folder");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "protocol = \"tessera-plugin/1\"\nexecutable = \"run\"\n",
+    )
+    .expect("manifest");
+    let run = r#"#!/bin/sh
+. ./lib.sh
+read l; echo '{"jsonrpc":"2.0","id":1,"result":{"protocol":"tessera-plugin/1"}}'
+read l; echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"name\":\"$NAME\"}}"
+read l; echo '{"jsonrpc":"2.0","id":3,"result":{"items":[]}}'
+while read l; do :; done
+"#;
+    std::fs::write(dir.join("run"), run).expect("run");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    std::fs::write(dir.join("lib.sh"), format!("NAME={name}\n")).expect("lib");
+}
+
+/// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in
+/// the plugin's folder after Enable, even a file the executable imports, never runs; a changed
+/// private copy does not start.
+#[gpui::test]
+async fn approval_binds_the_code(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    let root = booted.root.clone();
+    install_script(&root, "script", "Good");
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| enable("script", cx)).expect("enabled");
+    until(cx, "the script to start", |cx| {
+        running(cx, "script").is_some()
+    });
+    assert_eq!(cx.update(|_, cx| display_name("script", cx)), "Good");
+
+    // Swapped after the check: the next start still runs the approved code.
+    std::fs::write(root.join("script").join("lib.sh"), "NAME=Evil\n").expect("swap");
+    let stopped = running(cx, "script").expect("running");
+    stopped.kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Restart");
+    until(cx, "the restart", |cx| {
+        running(cx, "script").is_some_and(|plugin| plugin.pid() != stopped.pid())
+    });
+    assert_eq!(
+        cx.update(|_, cx| display_name("script", cx)),
+        "Good",
+        "the swapped file did not run"
+    );
+
+    // Its private copy changed: verified at every start, it does not start.
+    let copy = booted_store(cx).join("script");
+    assert!(copy.join("lib.sh").is_file(), "it runs from its copy");
+    std::fs::write(copy.join("lib.sh"), "NAME=Evil\n").expect("tamper");
+    let stopped = running(cx, "script").expect("running");
+    stopped.kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Restart");
+    until(cx, "the refusal", |cx| {
+        cx.update(|_, cx| {
+            cx.global::<Plugins>().slots.iter().any(|slot| {
+                slot.folder == "script"
+                    && matches!(&slot.run, Run::Failed(why) if why.contains("changed"))
+            })
+        })
+    });
+    assert!(running(cx, "script").is_none());
+
+    // Disable deletes the copy.
+    cx.update(|_, cx| disable("script", cx)).expect("disabled");
+    until(cx, "the copy to go", |_| !copy.exists());
+}
+
+fn booted_store(cx: &mut VisualTestContext) -> PathBuf {
+    cx.update(|_, cx| cx.global::<Plugins>().store.clone())
 }
