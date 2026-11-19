@@ -26,8 +26,9 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
 | FL-TREE-2 | Unsorted is by position at every level; Sort is by name at every level, ignoring case | panel:123-172, `TreeView.cpp:820-845` | same |
 | FL-TREE-3 | The search box shows every leaf whose label contains the text, ignoring case, flat, in the current order | panel:582-628, `TreeView.cpp:713-756` | same, `the_function_list_lists_jumps_sorts_filters_and_hides` |
 | FL-TREE-4 | The caret marks the first leaf with the greatest line at or above the caret's | panel:374-436 | `the_caret_marks_the_nearest_entry_above_it` |
-| FL-PANEL-1 | View > Function List (`IDM_VIEW_FUNC_LIST`) shows the panel or hides it; showing, switching documents and saving reload it; a leaf click moves the caret to its position and centers it, unfolding it; a document whose language has no parser shows no root | `src/NppCommands.cpp:1288-1303`, `src/Notepad_plus.cpp:6997-6998`, `src/NppIO.cpp:844-847`, panel:480-505 | `the_function_list_lists_jumps_sorts_filters_and_hides`, `a_language_without_a_parser_shows_no_root` |
+| FL-PANEL-1 | View > Function List (`IDM_VIEW_FUNC_LIST`) shows the panel or hides it; showing, switching documents and saving reload it; a leaf's jump (FL-PANEL-4) moves the caret to its position and centers it, unfolding it; a document whose language has no parser shows no root | `src/NppCommands.cpp:1288-1303`, `src/Notepad_plus.cpp:6997-6998`, `src/NppIO.cpp:844-847`, panel:480-505 | `the_function_list_lists_jumps_sorts_filters_and_hides`, `a_language_without_a_parser_shows_no_root` |
 | FL-PANEL-3 | A reload cancels the parse still running, copies the document off the UI thread, and greys the previous rows, which do nothing until the new parse lands, so a click never jumps by a range the document no longer has | Tessera rule (panel:247-346 parses on the UI thread) | `a_row_from_before_a_reparse_never_jumps` |
+| FL-PANEL-4 | A click selects a row (the caret's entry is selected too, as `markEntry` selects it) and focuses the list; a double click jumps; Enter jumps to the selected row | panel:532-534, :543-549 | `a_row_jumps_on_double_click_and_enter_not_on_a_click` |
 | FL-PANEL-2 | Search text and Sort are kept per document across switches | panel:89-121, :318-334 | not yet tested |
 | FL-LANG-1 | A document's language is the first `langs.model.xml` language listing its extension, ignoring ASCII case; otherwise the Zed language the Language menu set | `src/langs.model.xml` | `an_extension_names_its_languages_parser` |
 
@@ -156,11 +157,13 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
 |---|---|---|---|
 | CHAR-PANEL-1 | Edit > Character Panel (`IDM_EDIT_CHAR_PANEL`) shows the panel or hides it; its rows follow the active document's character set, and a document without one (Unicode, or ANSI with none chosen) reads as `CP_ACP`, Tessera's 1252 (ENC-SYS-1) | `src/NppCommands.cpp:1096-1111`, acp:41-45, :70-71, alv:31-39 | `the_character_panel_inserts_characters_and_cells` |
 | CHAR-ROW-1 | 256 rows of Value, Hex (two upper-case digits), Character (NULL to US and Space for 0-32, DEL for 127, else the byte decoded in the code page), HTML Name, HTML Decimal and HTML Hexadecimal; the HTML columns only for `CP_ACP` and 1252: 32-126 and 160-255 numbered as themselves except `-` (U+2212), 128-159 by their Unicode values where 1252 has one | acp:55-67, alv:43-126, :128-447, :449-514, :516-575 | `rows_follow_the_code_page_and_fill_html_only_for_1252` |
+| CHAR-INS-2 | The Character column inserts the byte itself: CR (13) stays a lone CR and LF (10) a lone LF whatever the document's EOL mode, as `SCI_ADDTEXT` adds it; Tessera applies it as an edit of the Notepad++ view, an exception to the EOL mode, and the caret follows it | acp:163-194 | `the_character_column_inserts_a_break_byte_as_it_is` |
+| CHAR-INS-3 | A click selects a row and focuses the panel; Enter inserts the selected row's character | acp:123-135 | `enter_inserts_the_selected_rows_character` |
 | CHAR-INS-1 | A double click on the Character column replaces the selection with the byte's character in the code page; on another column, with that cell's text; the document takes focus | acp:94-117, :163-221 | `the_character_column_inserts_the_character_and_others_their_text`, `the_character_panel_inserts_characters_and_cells` |
 
 ### Deviations
 
-- Enter on a selected row (acp:120-131) is not wired: rows have no keyboard selection yet.
+- The arrow keys do not move the row selection yet; a click selects.
 - An ANSI document without a character set holds Unicode text in Tessera, so the Character
   column inserts the 1252 character, which is what Notepad++'s raw byte shows in `CP_ACP`.
 

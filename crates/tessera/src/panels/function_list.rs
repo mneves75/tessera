@@ -279,6 +279,15 @@ impl FunctionListPanel {
         });
     }
 
+    /// Enter on the list (panel:543-549): the selected row jumps.
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows = Vec::new();
+        self.rows(&self.shown(cx), 1, &mut Vec::new(), &mut rows);
+        if let Some(row) = rows.into_iter().find(|row| row.marked) {
+            self.open(&row.item, window, cx);
+        }
+    }
+
     fn rows(&self, items: &[Item], depth: usize, path: &mut Vec<usize>, out: &mut Vec<Row>) {
         for (ix, item) in items.iter().enumerate() {
             path.push(ix);
@@ -286,6 +295,7 @@ impl FunctionListPanel {
                 item: item.clone(),
                 depth,
                 marked: self.marked.as_deref() == Some(path.as_slice()),
+                path: path.clone(),
             });
             self.rows(&item.children, depth + 1, path, out);
             path.pop();
@@ -296,7 +306,9 @@ impl FunctionListPanel {
 struct Row {
     item: Item,
     depth: usize,
+    /// The selected row: the caret's entry (`markEntry` selects it) or the one last clicked.
     marked: bool,
+    path: Vec<usize>,
 }
 
 /// Notepad++'s `LangType` for the Zed languages Tessera's Language menu sets (`menus.rs`,
@@ -390,6 +402,12 @@ impl Render for FunctionListPanel {
         v_flex()
             .key_context("FunctionList")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" && panel.focus.is_focused(window) {
+                    panel.confirm(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .p_2()
             .gap_2()
@@ -437,8 +455,10 @@ impl Render for FunctionListPanel {
                     })
                     .children(rows.into_iter().enumerate().map(|(ix, row)| {
                         let item = row.item.clone();
+                        let path = row.path.clone();
                         h_flex()
                             .id(("fl-row", ix))
+                            .debug_selector(move || format!("fl-row-{ix}"))
                             .pl(px(12. * row.depth as f32))
                             .when(row.marked, |this| this.bg(selected))
                             .child(
@@ -446,8 +466,14 @@ impl Render for FunctionListPanel {
                                     .size(LabelSize::Small)
                                     .when(self.stale, |label| label.color(Color::Disabled)),
                             )
-                            .on_click(cx.listener(move |panel, _, window, cx| {
-                                panel.open(&item, window, cx)
+                            // A click selects; a double click jumps (panel:532-534).
+                            .on_click(cx.listener(move |panel, event: &gpui::ClickEvent, window, cx| {
+                                panel.marked = Some(path.clone());
+                                window.focus(&panel.focus, cx);
+                                if event.click_count() >= 2 {
+                                    panel.open(&item, window, cx);
+                                }
+                                cx.notify();
                             }))
                     })),
             )
@@ -613,6 +639,47 @@ mod tests {
         panel.update_in(cx, |panel, window, cx| panel.open(&zeta, window, cx));
         let text = format!("{moved}{SOURCE}");
         assert_eq!(caret(&editor, cx), text.find("zeta").expect("in the text"));
+    }
+
+    /// FL-PANEL-4: a single click on a row selects it and leaves the caret; a double click
+    /// jumps (panel:532-534); Enter jumps to the selected row (panel:543-549).
+    #[gpui::test]
+    async fn a_row_jumps_on_double_click_and_enter_not_on_a_click(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_list(cx).await;
+        let cx = &mut cx;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let none = gpui::Modifiers::default();
+        // Rows: Point, move, zeta, alpha.
+        let zeta = cx.debug_bounds("fl-row-2").expect("zeta's row").center();
+        let start = caret(&editor, cx);
+        cx.simulate_click(zeta, none);
+        cx.run_until_parked();
+        assert_eq!(caret(&editor, cx), start, "a click only selects");
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: zeta,
+            modifiers: none,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: zeta,
+            modifiers: none,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+        });
+        cx.run_until_parked();
+        assert_eq!(caret(&editor, cx), SOURCE.find("zeta").expect("in the source"));
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let alpha = cx.debug_bounds("fl-row-3").expect("alpha's row").center();
+        cx.simulate_click(alpha, none);
+        cx.run_until_parked();
+        assert_eq!(caret(&editor, cx), SOURCE.find("zeta").expect("in the source"));
+        panel.update_in(cx, |panel, window, cx| window.focus(&panel.focus_handle(cx), cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(caret(&editor, cx), SOURCE.find("alpha").expect("in the source"));
     }
 
     /// FL-PANEL-1: View > Function List shows the active Python file's functions as Notepad++'s

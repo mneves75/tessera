@@ -2,12 +2,13 @@
 //! with value, hex, character and HTML forms (`npp_core::char_panel`); a double click inserts a
 //! cell. Sources: `ansiCharPanel.cpp` and `asciiListView.cpp` at v8.9.9.
 
-use editor::Editor;
+use editor::{Editor, MultiBufferOffset, ToOffset as _};
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription,
     WeakEntity, Window, prelude::*, px,
 };
 use npp_core::char_panel::{self as cp, COLUMNS, Column};
+use npp_core::doc::{Applied, Eol};
 use ui::{IconName, Label, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::{
     Workspace,
@@ -28,6 +29,8 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 pub struct CharacterPanel {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
+    /// The row a click selected, which Enter inserts (CHAR-INS-3).
+    selected: Option<u8>,
     position: DockPosition,
     _workspace_events: Option<Subscription>,
 }
@@ -42,6 +45,7 @@ impl CharacterPanel {
         Self {
             workspace,
             focus: cx.focus_handle(),
+            selected: None,
             position: DockPosition::Right,
             _workspace_events: events,
         }
@@ -71,9 +75,69 @@ impl CharacterPanel {
         let code_page = self.code_page(cx);
         let rows = cp::rows(code_page);
         let text = cp::insertion(&rows[byte as usize], column, code_page);
-        editor.update(cx, |editor, cx| editor.insert(&text, window, cx));
+        let byte_break = match (column, byte) {
+            (Column::Character, b'\r') => Some(Eol::Mac),
+            (Column::Character, b'\n') => Some(Eol::Unix),
+            _ => None,
+        };
+        if !byte_break.is_some_and(|eol| insert_break(&editor, eol, window, cx)) {
+            editor.update(cx, |editor, cx| editor.insert(&text, window, cx));
+        }
         window.focus(&editor.focus_handle(cx), cx);
     }
+}
+
+/// Replaces the selection with one break written as `eol` whatever the document's EOL mode, as
+/// `insertChar`'s `SCI_ADDTEXT` adds the byte itself (ansiCharPanel.cpp:163-194, CHAR-INS-2):
+/// Zed's buffer holds LF breaks only, so the break goes in as an edit of the Notepad++ view.
+/// `false` when the editor shows no document Tessera keeps a format for.
+fn insert_break(editor: &Entity<Editor>, eol: Eol, window: &mut Window, cx: &mut App) -> bool {
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return false;
+    };
+    let Some(documents) = crate::documents::global(cx) else {
+        return false;
+    };
+    let Some((Some(format), _)) = documents.format_of(&buffer, cx) else {
+        return false;
+    };
+    let (start, end) = {
+        let editor = editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let selection = editor.selections.newest_anchor();
+        let (a, b) = (
+            selection.start.to_offset(&snapshot).0,
+            selection.end.to_offset(&snapshot).0,
+        );
+        (a.min(b), a.max(b))
+    };
+    let mode = format.eol.unwrap_or(Eol::Unix);
+    let mut exceptions: Vec<(usize, Eol)> = format
+        .exceptions
+        .iter()
+        .filter(|&&(at, _)| at < start || at >= end)
+        .map(|&(at, ending)| (if at >= end { at - (end - start) + 1 } else { at }, ending))
+        .collect();
+    if eol != mode {
+        exceptions.push((start, eol));
+    }
+    exceptions.sort_by_key(|&(at, _)| at);
+    let applied = Applied {
+        edits: vec![(start..end, "\n".to_owned())],
+        exceptions,
+    };
+    let based_on = buffer.read(cx).text_snapshot();
+    if let Err(refusal) = documents.apply_view_edits(&buffer, &based_on, &format, &applied, cx) {
+        log::info!("Character Panel: {refusal}");
+        return true;
+    }
+    editor.update(cx, |editor, cx| {
+        let after = MultiBufferOffset(start + 1);
+        editor.change_selections(Default::default(), window, cx, |s| {
+            s.select_ranges([after..after])
+        });
+    });
+    true
 }
 
 fn width(column: Column) -> gpui::Pixels {
@@ -98,6 +162,7 @@ impl Focusable for CharacterPanel {
 impl Render for CharacterPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = cp::rows(self.code_page(cx));
+        let selected = cx.theme().colors().element_selected;
         let header = h_flex().children(COLUMNS.map(|column| {
             div()
                 .w(width(column))
@@ -107,6 +172,15 @@ impl Render for CharacterPanel {
         v_flex()
             .key_context("CharacterPanel")
             .track_focus(&self.focus)
+            // Enter inserts the selected row's character (ansiCharPanel.cpp:123-135).
+            .on_key_down(cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter"
+                    && let Some(byte) = panel.selected
+                {
+                    panel.insert(byte, Column::Character, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .p_2()
             .child(header)
@@ -117,9 +191,12 @@ impl Render for CharacterPanel {
                     .overflow_y_scroll()
                     .children(rows.into_iter().map(|row| {
                         let byte = row.byte;
-                        h_flex().children(COLUMNS.map(|column| {
+                        h_flex()
+                            .when(self.selected == Some(byte), |this| this.bg(selected))
+                            .children(COLUMNS.map(|column| {
                             div()
                                 .id(("char-cell", byte as usize * COLUMNS.len() + column as usize))
+                                .debug_selector(move || format!("char-{byte}-{}", column as usize))
                                 .w(width(column))
                                 .flex_none()
                                 .overflow_hidden()
@@ -129,9 +206,12 @@ impl Render for CharacterPanel {
                                 )
                                 .on_click(cx.listener(
                                     move |panel, event: &ClickEvent, window, cx| {
+                                        panel.selected = Some(byte);
+                                        window.focus(&panel.focus, cx);
                                         if event.click_count() == 2 {
                                             panel.insert(byte, column, window, cx);
                                         }
+                                        cx.notify();
                                     },
                                 ))
                         }))
@@ -187,6 +267,123 @@ impl Panel for CharacterPanel {
 mod tests {
     use super::super::command;
     use super::*;
+
+    /// Opens `a.txt` holding `text`, shows the Character Panel and returns it with the editor.
+    async fn shown_panel(
+        cx: &mut gpui::TestAppContext,
+        text: &str,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Editor>,
+        Entity<CharacterPanel>,
+        gpui::VisualTestContext,
+    ) {
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let file = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("a.txt");
+        std::fs::write(&file, text).expect("write");
+        cx.update(|cx| crate::open_in_new_window(vec![file.clone()], app_state, cx))
+            .await
+            .expect("window");
+        let window = cx
+            .update(|cx| cx.windows()[0].downcast::<workspace::MultiWorkspace>())
+            .expect("a workspace window");
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let mut editor = None;
+        for _ in 0..200 {
+            cx.run_until_parked();
+            editor = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx));
+            if editor.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let editor = editor.expect("a.txt is open");
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let id = command("IDM_EDIT_CHAR_PANEL");
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::menus::NppCommand { id }), cx)
+        });
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(&cx, |w, cx| w.panel::<CharacterPanel>(cx))
+            .expect("the panel is registered");
+        (folder, editor, panel, cx)
+    }
+
+    fn select(editor: &Entity<Editor>, range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([
+                    editor::MultiBufferOffset(range.start)..editor::MultiBufferOffset(range.end)
+                ])
+            });
+        });
+    }
+
+    /// CHAR-INS-2: the Character column inserts the byte itself, so CR stays a lone CR in an LF
+    /// document and LF a lone LF (`insertChar`, ansiCharPanel.cpp:163-194, `SCI_ADDTEXT`).
+    #[gpui::test]
+    async fn the_character_column_inserts_a_break_byte_as_it_is(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_panel(cx, "xy\n").await;
+        let cx = &mut cx;
+        select(&editor, 0..1, cx);
+        panel.update_in(cx, |p, window, cx| p.insert(b'\r', Column::Character, window, cx));
+        cx.run_until_parked();
+        let buffer = editor.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().expect("one buffer")
+        });
+        let documents = cx.update(|_, cx| crate::documents::global(cx).expect("the registry"));
+        let format = cx
+            .update(|_, cx| documents.format_of(&buffer, cx))
+            .and_then(|(format, _)| format)
+            .expect("a format");
+        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "\ny\n");
+        assert_eq!(format.eol, Some(npp_core::doc::Eol::Unix));
+        assert_eq!(
+            format.exceptions,
+            [(0, npp_core::doc::Eol::Mac)],
+            "the break is a lone CR"
+        );
+        let caret = editor.update(cx, |editor, cx| {
+            use editor::ToOffset as _;
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .selections
+                .newest_anchor()
+                .head()
+                .to_offset(&snapshot)
+                .0
+        });
+        assert_eq!(caret, 1, "the caret follows the byte");
+    }
+
+    /// CHAR-INS-3: a click selects a row; Enter inserts its character (ansiCharPanel.cpp:123-135).
+    #[gpui::test]
+    async fn enter_inserts_the_selected_rows_character(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, panel, mut cx) = shown_panel(cx, "xy\n").await;
+        let cx = &mut cx;
+        select(&editor, 0..1, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Byte 5's Value cell, a row on screen: Enter inserts the character all the same.
+        let cell = cx
+            .debug_bounds("char-5-0")
+            .expect("the row is rendered")
+            .center();
+        cx.simulate_click(cell, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "xy\n");
+        panel.update_in(cx, |panel, window, cx| window.focus(&panel.focus_handle(cx), cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |editor, cx| editor.text(cx)), "\u{5}y\n");
+    }
 
     /// CHAR-PANEL-1, CHAR-INS-1: Edit > Character Panel shows the panel; a double click on a
     /// character inserts it over the selection and on another column inserts that cell's text;
