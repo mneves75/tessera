@@ -473,7 +473,8 @@ impl Render for AiPanel {
                             |panel, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     panel.answer.clone(),
-                                ))
+                                ));
+                                crate::panels::clipboard_history::record_clipboard(cx);
                             },
                         ))),
                 )

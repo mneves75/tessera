@@ -121,6 +121,27 @@ reads only, no process, nothing on the network (ADR 0011's list is unchanged).
 - Not yet: Notepad++'s own root menu (Remove All, Locate Current File, Explorer and cmd here,
   Find in Files) and the folder-updater thread; Zed's watcher does that work.
 
+## Clipboard History
+
+`ch:` is `src/WinControls/ClipboardHistory/clipboardHistoryPanel.cpp`.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| CH-PANEL-1 | Edit > Clipboard History (`IDM_EDIT_CLIPBOARDHISTORY_PANEL`) shows the panel or hides it; copies are kept from the panel's first showing, as Notepad++ joins the clipboard chain only when the panel's dialog is created | `src/NppCommands.cpp:1113-1128`, ch:317-321 | `clipboard_history_keeps_copies_and_inserts_them` |
+| CH-ADD-1 | A copy equal to the newest entry changes nothing; one equal to an older entry moves to the top; any other goes on top; nothing is ever dropped (v8.9.9 has no cap) | ch:140-167, :224-252 | `a_copy_goes_on_top_once_and_nothing_is_dropped`, `clipboard_history_keeps_copies_and_inserts_them` |
+| CH-SHOW-1 | A label is the entry cut at 256 UTF-16 units, one fewer when the cut would split a surrogate pair, then `...` | ch:169-222 | `a_label_stops_at_256_utf16_units_without_splitting_a_pair` |
+| CH-INS-1 | A double click replaces the active document's selection with the entry and focuses the document; the insert is an editor edit, so undo and `safe_save` stay the only paths | ch:254-311 | `clipboard_history_keeps_copies_and_inserts_them` |
+
+### Deviations
+
+- Notepad++ reads the clipboard on every `WM_DRAWCLIPBOARD`, including other programs' copies.
+  Tessera reads the pasteboard only right after a copy it performs (Zed's Copy, Cut and Copy and
+  Trim, seen in the capture phase and read after the dispatch, and the AI panel's Copy): nothing
+  in the background, no polling, so other apps' copies are not listed.
+- No binary entries: Notepad++'s `CF_NPPTEXTLEN` copies (text with NULs) and its 257-byte binary
+  label have no Zed counterpart; Zed's pasteboard text is kept whole.
+- The history lives in memory for the app's life and is shared by every window.
+
 ## Projects 1-3
 
 `pp:` is `src/WinControls/ProjectPanel/ProjectPanel.cpp`; the file format is
