@@ -634,3 +634,36 @@ async fn plugin_keys_leave_with_the_plugin(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(plugin_keys(cx), 0, "unbound when it stops");
 }
+
+/// Red team (run identity): a slot that a rescan drops and makes again starts its runs with new
+/// ids, so a new run cannot read a document an earlier run opened.
+#[gpui::test]
+async fn a_recreated_slot_is_a_new_run(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let root = booted.root.clone();
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"})
+    );
+
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let away = root.parent().expect("parent").join("upper-away");
+    std::fs::rename(root.join("upper"), &away).expect("moved away");
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan()));
+    assert!(
+        cx.update(|_, cx| cx.global::<Plugins>().instance("upper")).is_none(),
+        "the slot is gone"
+    );
+    std::fs::rename(&away, root.join("upper")).expect("moved back");
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the new run", |cx| running(cx, "upper").is_some());
+    let read = call(cx, "upper", "getText", json!({}));
+    assert!(read["error"].is_string(), "the new run read it: {read}");
+}

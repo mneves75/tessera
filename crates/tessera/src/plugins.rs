@@ -171,8 +171,17 @@ struct Slot {
     run: Run,
     /// Its declarations from the last start; kept after a crash so its items show disabled.
     hello: Option<Hello>,
-    /// Bumped at every start and stop: events of an earlier process are dropped.
+    /// A new run id ([`next_run`]) at every start and stop: events of an earlier process are
+    /// dropped. 0 until the first start.
     generation: u64,
+}
+
+/// Run ids for the whole process, never reused: a slot a rescan drops and makes again cannot
+/// take an id an earlier run had (red team, run identity).
+static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_run() -> u64 {
+    RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 enum Event {
@@ -208,8 +217,9 @@ pub(crate) struct Plugins {
     opened_by: HashMap<EntityId, Instance>,
 }
 
-/// One run of a plugin: its folder and the slot's generation. What the user allows belongs to
-/// the run, so a restart, a disable or a changed plugin starts with nothing allowed.
+/// One run of a plugin: its folder and its run id, which is never reused. What the user allows
+/// belongs to the run, so a restart, a disable, a rescan or a changed plugin starts with nothing
+/// allowed.
 type Instance = (String, u64);
 
 impl Global for Plugins {}
@@ -370,7 +380,7 @@ pub(crate) fn init(root: PathBuf, cx: &mut App) {
             .unwrap_or_default();
         cx.update_global::<Plugins, _>(|plugins, _| {
             for slot in &mut plugins.slots {
-                slot.generation += 1;
+                slot.generation = next_run();
                 slot.run = Run::Stopped;
             }
         });
@@ -496,7 +506,7 @@ fn start(folder: &str, cx: &mut App) {
     let folder = folder.to_owned();
     let generation = cx.update_global::<Plugins, _>(|plugins, _| {
         let slot = plugins.slot(&folder).expect("the slot just found");
-        slot.generation += 1;
+        slot.generation = next_run();
         slot.run = Run::Starting;
         let generation = slot.generation;
         plugins.forget(&folder);
@@ -1194,7 +1204,7 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         plugins.enabled.save(&plugins.root)?;
         let slot = plugins.slot(folder);
         anyhow::Ok(slot.and_then(|slot| {
-            slot.generation += 1;
+            slot.generation = next_run();
             slot.hello = None;
             match std::mem::replace(&mut slot.run, Run::Stopped) {
                 Run::Running(plugin) => Some(plugin),
