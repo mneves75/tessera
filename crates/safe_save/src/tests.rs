@@ -2344,3 +2344,41 @@ fn a_negative_dev_t_is_one_identity() {
         NodeIdentity::from_raw(zero_extended, 9)
     );
 }
+
+/// Red team P2 (plugin removal): the entry moves by descriptor into the Trash folder, never
+/// over an entry there; a name not in the listing, a link entry and a linked ancestor are
+/// refused.
+#[test]
+fn trash_entry_moves_only_a_listed_folder() {
+    let tmp = temp();
+    let base = fs::canonicalize(tmp.path()).expect("real");
+    let (folder, trash) = (base.join("plugins"), base.join("Trash"));
+    fs::create_dir_all(folder.join("p")).expect("p");
+    fs::write(folder.join("p").join("f"), "x").expect("f");
+    fs::create_dir_all(trash.join("p")).expect("taken");
+    assert_eq!(
+        trash_entry(&folder, "p", &trash).expect("moved"),
+        trash.join("p 2")
+    );
+    assert_eq!(read(&trash.join("p 2").join("f")), "x");
+    assert!(trash.join("p").is_dir(), "the taken name kept its entry");
+
+    for name in ["missing", "..", "a/b", ""] {
+        assert!(trash_entry(&folder, name, &trash).is_err(), "{name:?}");
+    }
+    fs::create_dir_all(base.join("elsewhere")).expect("dir");
+    symlink(base.join("elsewhere"), folder.join("link")).expect("link");
+    assert!(
+        trash_entry(&folder, "link", &trash).is_err(),
+        "a link entry"
+    );
+    assert!(base.join("elsewhere").is_dir());
+
+    fs::create_dir_all(base.join("real").join("q")).expect("q");
+    symlink(base.join("real"), base.join("linked")).expect("link");
+    assert!(
+        trash_entry(&base.join("linked"), "q", &trash).is_err(),
+        "a linked folder"
+    );
+    assert!(base.join("real").join("q").is_dir(), "nothing moved");
+}

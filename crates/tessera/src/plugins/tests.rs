@@ -753,3 +753,85 @@ async fn approval_binds_the_code(cx: &mut TestAppContext) {
 fn booted_store(cx: &mut VisualTestContext) -> PathBuf {
     cx.update(|_, cx| cx.global::<Plugins>().store.clone())
 }
+
+fn slot_names(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .slots
+            .iter()
+            .map(|slot| slot.folder.clone())
+            .collect()
+    })
+}
+
+/// Red team P2 (removal): a folder's name comes from the plugins folder's listing, never from an
+/// error, so a folder whose error names a sibling is not listed, or removed, as that sibling.
+#[gpui::test]
+async fn a_folder_is_named_by_the_listing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["victim"], cx).await;
+    let root = booted.root.clone();
+    let evil = root.join("evil");
+    std::fs::create_dir_all(evil.join("plugins")).expect("evil");
+    std::fs::write(
+        evil.join("plugin.toml"),
+        "protocol = \"tessera-plugin/1\"\nexecutable = \"plugins/victim/run\"\n",
+    )
+    .expect("manifest");
+    std::os::unix::fs::symlink(&booted.home, evil.join("plugins").join("victim")).expect("link");
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan()));
+    assert_eq!(slot_names(cx), ["evil", "victim"]);
+}
+
+/// Red team P2 (removal): Remove moves the entry it listed through a descriptor of the plugins
+/// folder; a folder above it swapped for a link is refused and nothing elsewhere moves.
+#[gpui::test]
+async fn remove_moves_only_the_listed_entry(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "sibling"], cx).await;
+    let (root, home) = (booted.root.clone(), booted.home.clone());
+    let trash = home.join(".Trash");
+    std::fs::create_dir_all(&trash).expect("trash");
+    let cx = &mut booted.cx;
+
+    // An ancestor of the plugins folder becomes a link to a decoy holding plugins/upper.
+    let ancestor = root.parent().expect("parent").to_owned();
+    let real = ancestor.with_file_name("Tessera-real");
+    let decoy = home.join("decoy");
+    std::fs::create_dir_all(decoy.join("plugins").join("upper")).expect("decoy");
+    std::fs::create_dir_all(decoy.join("plugins").join("Config")).expect("decoy");
+    std::fs::rename(&ancestor, &real).expect("moved");
+    std::os::unix::fs::symlink(&decoy, &ancestor).expect("link");
+    let refused = removing(cx, "upper");
+    cx.run_until_parked();
+    std::fs::remove_file(&ancestor).expect("unlink");
+    std::fs::rename(&real, &ancestor).expect("moved back");
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        decoy.join("plugins").join("upper").is_dir(),
+        "nothing elsewhere moved"
+    );
+
+    let removed = removing(cx, "upper").expect("removed");
+    assert_eq!(removed, trash.join("upper"));
+    assert!(removed.join("plugin.toml").is_file());
+    assert!(!root.join("upper").exists());
+    assert!(root.join("sibling").join("plugin.toml").is_file());
+}
+
+/// Runs Remove for `folder` to its end, driving the app while it runs.
+fn removing(cx: &mut VisualTestContext, folder: &str) -> anyhow::Result<PathBuf> {
+    let task = cx.update(|_, cx| remove(folder, cx));
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(task.await).ok();
+        })
+        .detach()
+    });
+    let mut got = None;
+    until(cx, "Remove", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("done")
+}

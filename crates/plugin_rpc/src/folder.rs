@@ -183,9 +183,13 @@ pub fn read_plugin(dir: &Path) -> Result<Installed, FolderError> {
     })
 }
 
-/// Every plugin folder in `root`, sorted by name; a folder that is not a valid plugin is an error
-/// in the list, so Plugins Admin can name it. A missing `root` has none.
-pub fn discover(root: &Path) -> Result<Vec<Result<Installed, FolderError>>, FolderError> {
+/// A folder of the plugins folder: its name from the listing and what reading it gave.
+pub type Listed = (String, Result<Installed, FolderError>);
+
+/// Every plugin folder in `root`, sorted by name, each with its name from `root`'s listing (never
+/// from an error); a folder that is not a valid plugin is an error in the list, so Plugins Admin
+/// can name it. A name that is not UTF-8 is skipped. A missing `root` has none.
+pub fn discover(root: &Path) -> Result<Vec<Listed>, FolderError> {
     match fs::symlink_metadata(root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         _ => real_dir(root)?,
@@ -193,19 +197,21 @@ pub fn discover(root: &Path) -> Result<Vec<Result<Installed, FolderError>>, Fold
     let mut names: Vec<_> = fs::read_dir(root)
         .map_err(io_error(root))?
         .filter_map(Result::ok)
-        .map(|entry| entry.file_name())
+        .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| {
-            let name = name.to_string_lossy();
             !name.starts_with('.')
                 && !RESERVED
                     .iter()
-                    .any(|reserved| reserved.eq_ignore_ascii_case(&name))
+                    .any(|reserved| reserved.eq_ignore_ascii_case(name))
         })
         .collect();
     names.sort();
     Ok(names
         .into_iter()
-        .map(|name| read_plugin(&root.join(name)))
+        .map(|name| {
+            let read = read_plugin(&root.join(&name));
+            (name, read)
+        })
         .collect())
 }
 
@@ -578,7 +584,10 @@ mod tests {
         let found = discover(root.path()).expect("discover");
         let names: Vec<_> = found
             .iter()
-            .map(|p| p.as_ref().expect("valid").folder.clone())
+            .map(|(name, p)| {
+                assert_eq!(&p.as_ref().expect("valid").folder, name);
+                name.clone()
+            })
             .collect();
         assert_eq!(names, ["a", "b"]);
         assert!(
@@ -620,7 +629,7 @@ mod tests {
         plugin(root.path(), "big", &big);
         let dir = plugin(root.path(), "noexec", GOOD);
         fs::set_permissions(dir.join("run"), fs::Permissions::from_mode(0o644)).expect("chmod");
-        for result in discover(root.path()).expect("discover") {
+        for (_, result) in discover(root.path()).expect("discover") {
             let error = result.expect_err("every folder here is refused");
             let text = error.to_string();
             match &error {

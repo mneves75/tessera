@@ -237,11 +237,8 @@ impl Plugins {
             }
         };
         let mut slots = Vec::new();
-        for result in found {
-            let (name, installed) = match result {
-                Ok(installed) => (installed.folder.clone(), Ok(installed)),
-                Err(e) => (folder_name_of(&e), Err(e.to_string())),
-            };
+        for (name, result) in found {
+            let installed = result.map_err(|e| e.to_string());
             // A running plugin keeps its process across a rescan.
             if let Some(at) = self.slots.iter().position(|slot| slot.folder == name) {
                 let mut slot = self.slots.remove(at);
@@ -290,24 +287,6 @@ impl Plugins {
             _ => None,
         })
     }
-}
-
-fn folder_name_of(error: &folder::FolderError) -> String {
-    let path = match error {
-        folder::FolderError::Link(path) | folder::FolderError::NotFile(path) => path,
-        folder::FolderError::TooBig { path, .. }
-        | folder::FolderError::Manifest { path, .. }
-        | folder::FolderError::Io { path, .. } => path,
-    };
-    path.ancestors()
-        .find_map(|at| {
-            (at.parent().and_then(Path::file_name) == Some("plugins".as_ref()))
-                .then(|| at.file_name())
-                .flatten()
-        })
-        .or_else(|| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// Reads `root` (`<settings>/plugins`) and installs the hooks; nothing starts until a window
@@ -1248,34 +1227,32 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Disables `folder` and moves its folder to the Trash.
-pub(crate) fn remove(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<fs::TrashId>> {
+/// Disables `folder` and moves its folder to the Trash by descriptor (red team P2): the entry
+/// named in the plugins folder's own listing, through a descriptor of that folder opened with no
+/// link in its path, never replacing anything in the Trash ([`safe_save::trash_entry`]).
+/// Returns where it went.
+pub(crate) fn remove(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<PathBuf>> {
     if let Err(e) = disable(folder, cx) {
         return gpui::Task::ready(Err(e));
     }
-    let Some(dir) = cx
+    let Some((root, trash)) = cx
         .try_global::<Plugins>()
-        .map(|plugins| plugins.root.join(folder))
+        .map(|plugins| (plugins.root.clone(), plugins.home.join(".Trash")))
     else {
         return gpui::Task::ready(Err(anyhow!("no plugins")));
     };
-    let real = ::fs::RealFs::new(None, cx.background_executor().clone());
+    let folder = folder.to_owned();
+    let moving = cx.background_spawn(async move {
+        safe_save::trash_entry(&root, &folder, &trash)
+            .with_context(|| format!("{folder} was not moved to the Trash"))
+    });
     cx.spawn(async move |cx| {
-        use ::fs::Fs as _;
-        let id = real
-            .trash(
-                &dir,
-                ::fs::RemoveOptions {
-                    recursive: true,
-                    ignore_if_not_exists: false,
-                },
-            )
-            .await?;
+        let moved = moving.await;
         cx.update(|cx| {
             cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan());
             crate::menus::refresh(cx);
         });
-        Ok(id)
+        moved
     })
 }
 
