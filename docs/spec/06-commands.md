@@ -342,6 +342,32 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
 - Tests `path_completion_lists_the_folder_and_replaces_the_path`,
   `npp_core::path_completion::tests`.
 
+## Print (FILE-PRINT-1)
+
+File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::filePrint`,
+`Notepad_plus.cpp:2574-2583`; `ScintillaComponent/Printer.cpp`):
+
+- Print... opens the print panel; with a non-empty main selection it prints only the selection,
+  since Notepad++ preselects "Selection" (`PD_SELECTION`, `Printer.cpp:59`, 200-219). Print Now
+  takes the printer's defaults with no panel (`PD_RETURNDEFAULT`, 64) and prints the whole
+  document.
+- Line numbers print while the line-number margin shows (325-328, 507-508); Tessera follows Zed's
+  `gutter.line_numbers` and starts each line with its document line number, right-aligned to the
+  widest one printed, then two spaces (`npp_core::print::printed_text`).
+- Notepad++'s header and footer come from config.xml's `<GUIConfig name="Print">`
+  (`Parameters.cpp:6714-6743`) and are empty by default, so nothing is printed there. Tessera does
+  not read that element until M7, so it prints neither; `$(CURRENT_PRINTING_PAGE)` and the date
+  variables (264-371) wait with it.
+- macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
+  `NSTextView` in the editor's buffer font and size, black text, fitted to the paper's width. The
+  panel is a sheet on the window. The job is titled with the file name, "Untitled" for an
+  untitled tab.
+- Departures: no syntax colours (`SCI_SETPRINTCOLOURMODE`, 333), no form-feed page breaks
+  (`formFeedPageBreak`, 414-435) and no print margins from config.xml; long lines wrap at the
+  paper's width.
+- Test `print_takes_the_selection_and_print_now_the_document` (the job, in place of AppKit),
+  `npp_core::print::tests`.
+
 ## Edge cases
 
 - An unknown virtual key in the file (a code no keyboard sends): kept, reported unbound.

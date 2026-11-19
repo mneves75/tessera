@@ -840,10 +840,6 @@ mod tests {
                 "IDM_VIEW_HIDELINES",
                 "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
             ),
-            (
-                "IDM_FILE_PRINT",
-                "M5 ticket 13: not attempted: printing styled text through NSPrintOperation",
-            ),
             // ENC-SYS-1: every document is UTF-8, so there is no ANSI code page to encode in.
             ("IDM_FORMAT_ANSI", "ENC-SYS-1"),
             ("IDM_FORMAT_CONV2_ANSI", "ENC-SYS-1"),
