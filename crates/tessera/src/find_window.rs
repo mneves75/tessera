@@ -1531,7 +1531,7 @@ pub(crate) fn menu_actions_by_type() -> (Vec<Box<dyn Action>>, Vec<&'static str>
     }
     let mut found = HashMap::new();
     let mut several = Vec::new();
-    for menu in crate::menus::app_menus(&crate::menus::MenuState::default()) {
+    for menu in crate::menus::app_menus(&crate::menus::MenuState::default(), None) {
         walk(&menu.items, &mut found, &mut several);
     }
     several.sort_unstable();

@@ -20,6 +20,7 @@ pub mod menu;
 #[rustfmt::skip]
 mod menu_table;
 pub mod path_completion;
+pub mod preferences;
 pub mod print;
 pub mod run;
 pub mod search;

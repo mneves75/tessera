@@ -71,6 +71,12 @@ impl Notices {
         log::error!("{error}");
         self.0.push(error.to_string());
     }
+
+    /// Logs `message` and keeps it for the notice.
+    pub(crate) fn push(&mut self, message: String) {
+        log::error!("{message}");
+        self.0.push(message);
+    }
 }
 
 /// The styles Tessera paints with, read from the settings folder `root` (STYLE-USER-1). The light
@@ -486,7 +492,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
     };
     let (face, size) = buffer_font(stylers, &defaults.langs, cx);
     cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-        store.update_user_settings(cx, |content| {
+        update_user_settings(store, cx, |content| {
             content.theme.theme = Some(settings::ThemeSelection::Dynamic {
                 mode: settings::ThemeAppearanceMode::System,
                 light: settings::ThemeName(LIGHT.into()),
@@ -497,6 +503,31 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
         });
     });
     theme_settings::reload_theme(cx);
+}
+
+/// Changes Zed's in-memory user settings. Zed's own `update_user_settings` is built only for its
+/// tests (`settings_store.rs:533-552`); this is its body over the public `raw_user_settings` and
+/// `set_user_settings`, so a release build has it.
+pub fn update_user_settings(
+    store: &mut settings::SettingsStore,
+    cx: &mut App,
+    update: impl FnOnce(&mut settings::SettingsContent),
+) {
+    let mut content = store
+        .raw_user_settings()
+        .cloned()
+        .unwrap_or_default()
+        .content;
+    update(&mut content);
+    match serde_json::to_string(&settings::UserSettingsContent {
+        content,
+        ..Default::default()
+    }) {
+        Ok(text) => {
+            _ = store.set_user_settings(&text, cx);
+        }
+        Err(error) => log::error!("{error}"),
+    }
 }
 
 #[cfg(test)]

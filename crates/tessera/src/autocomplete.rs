@@ -576,7 +576,7 @@ pub(crate) fn function_completion(
     let (_, api) = buffer_api(buffer.entity_id(), cx);
     let text = buffer.read(cx).text();
     let settings = WordSettings {
-        ignore_numbers: true,
+        ignore_numbers: crate::preferences::auto_completion(cx).ignore_numbers,
         normal_text: false,
     };
     let list = api::completions(
@@ -634,16 +634,18 @@ impl CompletionProvider for Provider {
         _: &mut Window,
         cx: &mut Context<Editor>,
     ) -> Task<anyhow::Result<Vec<CompletionResponse>>> {
-        // Typing asks for keywords and words, Notepad++'s default (`autoc_both`,
-        // `Parameters.h:822`); the command asks for keywords alone.
+        // Typing asks for what `autoCAction` names (`AutoCompletion.cpp:1074-1082`), keywords and
+        // words by default (`autoc_both`, `Parameters.h:822`); the command asks for keywords alone.
+        let preferences = crate::preferences::auto_completion(cx);
         let source = state(cx.entity_id(), cx)
             .borrow_mut()
             .source
             .take()
+            .or(preferences.typing)
             .unwrap_or(Source::ApiAndWords);
         let (lang, api) = buffer_api(buffer.entity_id(), cx);
         let settings = WordSettings {
-            ignore_numbers: true,
+            ignore_numbers: preferences.ignore_numbers,
             normal_text: lang == Some(LangType::Text),
         };
         let snapshot = buffer.read(cx).snapshot();
@@ -700,9 +702,9 @@ impl CompletionProvider for Provider {
         })
     }
 
-    /// `AutoCompletion::update` (`AutoCompletion.cpp:1047-1084`) with Notepad++'s defaults: a
-    /// word character typed opens the list from the first character (`_autocFromLen`,
-    /// `Parameters.h:823`), unless the call tip took it (`:1056-1062`).
+    /// `AutoCompletion::update` (`AutoCompletion.cpp:1047-1084`): a word character typed opens
+    /// the list once the word before the caret is `triggerFromNbChar` bytes long (`:1072`,
+    /// `_autocFromLen`), unless `autoCAction` is 0 or the call tip took it (`:1056-1062`).
     fn is_completion_trigger(
         &self,
         buffer: &gpui::Entity<Buffer>,
@@ -736,7 +738,16 @@ impl CompletionProvider for Provider {
                 }
             }
         }
-        api::is_word_char(ch)
+        let preferences = crate::preferences::auto_completion(cx);
+        if preferences.typing.is_none() || !api::is_word_char(ch) {
+            return false;
+        }
+        let snapshot = buffer.read(cx).snapshot();
+        let at = position.to_offset(&snapshot);
+        let point = snapshot.offset_to_point(at);
+        let line_start = snapshot.point_to_offset(text::Point::new(point.row, 0));
+        let line: String = snapshot.text_for_range(line_start..at).collect();
+        line.len() - api::word_start(&line, line.len()) >= preferences.from_len
     }
 
     /// Notepad++'s order (`sortInsensitive`, `AutoCompletion.cpp:288-305`), never re-sorted.

@@ -5,11 +5,12 @@
 use crate::documents::EncodingCommand;
 use editor::{Editor, actions as editor_actions};
 use gpui::{
-    Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
-    actions,
+    Action, App, Menu, MenuItem, OsAction, PromptLevel, SharedString, SystemMenuType, TaskExt as _,
+    Window, actions,
 };
 use npp_core::doc::{Eol, UniMode};
 use npp_core::formats::langs::LangType;
+use npp_core::formats::native_lang::{self, NativeLang};
 use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
@@ -86,6 +87,8 @@ pub struct MenuState {
     /// The user-defined languages' names in load order, listed before "User-Defined", the
     /// Language menu's last item (LANG-MENU-2, `Notepad_plus.cpp:668-675`).
     pub udls: Vec<String>,
+    /// The menus' language, `nativeLang.xml`'s (L10N-MENU-1); a switch rebuilds the menu bar.
+    pub localization: &'static str,
 }
 
 impl MenuState {
@@ -125,6 +128,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         symbols: [false; 3],
         language: None,
         udls: Vec::new(),
+        localization: "",
     }
 }
 
@@ -172,13 +176,17 @@ pub fn refresh(cx: &mut App) {
                 state
             })
             .unwrap_or_default();
+        let localization = cx.try_global::<crate::localization::Localization>();
+        let mut state = state;
+        state.localization = localization.map_or("", |l| l.language());
         if cx
             .try_global::<ShownMenus>()
             .is_some_and(|shown| shown.0 == state)
         {
             return;
         }
-        cx.set_menus(app_menus(&state));
+        let lang = localization.and_then(|l| l.translation());
+        cx.set_menus(app_menus(&state, lang));
         cx.set_global(ShownMenus(state));
     });
 }
@@ -395,14 +403,40 @@ pub fn coverage(id: CommandId) -> Coverage {
     }
 }
 
-fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem> {
+/// A menu label: the localization file's, as a macOS label naming Tessera, else the
+/// resource's (L10N-MENU-1).
+fn text(english: &'static str, translated: Option<&str>) -> SharedString {
+    match translated {
+        Some(name) => native_lang::plain(name)
+            .replace("Notepad++", "Tessera")
+            .into(),
+        None => label(english).into(),
+    }
+}
+
+/// The items of `entries`, the menu at position `at` (`MenuPosition`), as `state` shows it, with
+/// the labels of `lang` (L10N-MENU-1).
+fn menu_items(
+    entries: &'static [MenuEntry],
+    state: &MenuState,
+    lang: Option<&NativeLang>,
+    at: &[i32],
+) -> Vec<MenuItem> {
     let mut items = Vec::new();
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         match entry {
             MenuEntry::Separator => items.push(MenuItem::separator()),
-            MenuEntry::Popup(name, entries) => items.push(MenuItem::submenu(
-                Menu::new(label(name)).items(menu_items(entries, state)),
-            )),
+            MenuEntry::Popup(name, entries) => {
+                let mut path = at.to_vec();
+                path.push(index as i32);
+                let position = |i: usize| path.get(i).copied().unwrap_or(-1);
+                let translated = native_lang::sub_menu_id(position(0), position(1), position(2))
+                    .and_then(|id| lang?.sub_entry(id));
+                items.push(MenuItem::submenu(
+                    Menu::new(text(name, translated))
+                        .items(menu_items(entries, state, lang, &path)),
+                ))
+            }
             // The same test the coverage table counts with, so the two cannot disagree.
             // A browser Launch Services cannot find is greyed out the same way: AppKit validates
             // by handler (`Z/gpui_macos/src/platform.rs:1536-1559`), not by `disabled`.
@@ -411,7 +445,8 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                     || state.missing_browsers.contains(&id.name)
                     || state.greys(id.name) =>
             {
-                items.push(item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true))
+                let name = text(name, lang.and_then(|lang| lang.command(id.value)));
+                items.push(item(name, Box::new(NppMissing { id: *id }), None).disabled(true))
             }
             // Every performed command goes through the funnel (CMD-FUNNEL-1); a Zed-performed
             // one keeps its OS action, so Cut, Copy and Paste still reach native text fields.
@@ -429,7 +464,8 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                 }
             }
             MenuEntry::Item(name, id) if crate::results::needs_results(id.name) => {
-                items.push(item(label(name), Box::new(NppOnResults { id: *id }), None))
+                let name = text(name, lang.and_then(|lang| lang.command(id.value)));
+                items.push(item(name, Box::new(NppOnResults { id: *id }), None))
             }
             MenuEntry::Item(name, id) => {
                 let started = |column| state.begin_select == Some(column);
@@ -443,7 +479,7 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
                     _ => (state.language == Some(id.value), false),
                 };
                 items.push(MenuItem::Action {
-                    name: label(name).into(),
+                    name: text(name, lang.and_then(|lang| lang.command(id.value))),
                     action: Box::new(NppCommand { id: *id }),
                     os_action: zed_action(id.name).and_then(|(_, os_action)| os_action),
                     checked,
@@ -455,7 +491,11 @@ fn menu_items(entries: &'static [MenuEntry], state: &MenuState) -> Vec<MenuItem>
     items
 }
 
-fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>) -> MenuItem {
+fn item(
+    name: impl Into<SharedString>,
+    action: Box<dyn Action>,
+    os_action: Option<OsAction>,
+) -> MenuItem {
     MenuItem::Action {
         name: name.into(),
         action,
@@ -465,8 +505,9 @@ fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>
     }
 }
 
-/// The menu bar, as `state` shows it.
-pub fn app_menus(state: &MenuState) -> Vec<Menu> {
+/// The menu bar, as `state` shows it, relabelled by `lang` (L10N-MENU-1, `changeMenuLang`,
+/// `localization.cpp:378-468`).
+pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
     let mut menus = vec![Menu::new("Tessera").items([
         item("About Tessera", Box::new(About), None),
         MenuItem::separator(),
@@ -478,9 +519,10 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
         MenuItem::separator(),
         item("Quit Tessera", Box::new(Quit), None),
     ])];
-    for entry in MAIN_MENU {
+    for (x, entry) in MAIN_MENU.iter().enumerate() {
         if let MenuEntry::Popup(name, items) = entry {
-            let mut items = menu_items(items, state);
+            let x = x as i32;
+            let mut items = menu_items(items, state, lang, &[x]);
             if *name == "Language" {
                 let at = items.len().saturating_sub(1);
                 items.splice(
@@ -510,7 +552,8 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
                     None,
                 )])));
             }
-            menus.push(Menu::new(label(name)).items(items));
+            let translated = native_lang::sub_menu_id(x, -1, -1).and_then(|id| lang?.entry(id));
+            menus.push(Menu::new(text(name, translated)).items(items));
         }
     }
     menus
@@ -821,7 +864,7 @@ mod tests {
             }
         }
         let mut names = Vec::new();
-        for menu in app_menus(&MenuState::default()) {
+        for menu in app_menus(&MenuState::default(), None) {
             walk(&menu.items, &mut names);
         }
         let count = |kind| {
@@ -1128,7 +1171,7 @@ mod tests {
         assert!(state.documents[0].starts_with("1: ") && state.documents[0].ends_with('*'));
         assert!(state.documents[1].starts_with("2: ") && !state.documents[1].ends_with('*'));
         assert_eq!(state.active, Some(1));
-        let menus = app_menus(&state);
+        let menus = app_menus(&state, None);
         let window_menu = menus
             .iter()
             .find(|menu| menu.name.as_ref() == "Window")
@@ -1209,7 +1252,7 @@ mod tests {
         send("IDM_EDIT_BEGINENDSELECT", cx);
         let state = workspace.read_with(cx, menu_state);
         assert_eq!(state.begin_select, Some(false));
-        let edit_menu = app_menus(&state)
+        let edit_menu = app_menus(&state, None)
             .into_iter()
             .find(|menu| menu.name.as_ref() == "Edit")
             .expect("an Edit menu");
@@ -1315,7 +1358,7 @@ mod tests {
                 }
             }
         }
-        for menu in app_menus(&state) {
+        for menu in app_menus(&state, None) {
             walk(&menu.items, &mut actions);
         }
         let action = |name: &str| actions.iter().find(|(n, _)| n == name).map(|(_, a)| *a);
@@ -1341,7 +1384,7 @@ mod tests {
                 }
             }
             let mut out = Vec::new();
-            for menu in app_menus(state) {
+            for menu in app_menus(state, None) {
                 walk(&menu.items, &mut out);
             }
             out

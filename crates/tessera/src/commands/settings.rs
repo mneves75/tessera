@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use workspace::Workspace;
 
 /// The `IDM_*` names this module performs.
-pub(crate) const COMMANDS: &[&str] = &["IDM_LANGSTYLE_CONFIG_DLG"];
+pub(crate) const COMMANDS: &[&str] = &["IDM_LANGSTYLE_CONFIG_DLG", "IDM_SETTING_PREFERENCE"];
 
 pub(crate) fn run(
     name: &str,
@@ -16,6 +16,10 @@ pub(crate) fn run(
     // `IDM_LANGSTYLE_CONFIG_DLG` (`NppCommands.cpp:3898-3912`): the Style Configurator.
     if name == "IDM_LANGSTYLE_CONFIG_DLG" {
         crate::configurator::StyleConfigurator::show(workspace, window, cx);
+    }
+    // `IDM_SETTING_PREFERENCE` (`NppCommands.cpp:3509-3519`): the Preferences dialog.
+    if name == "IDM_SETTING_PREFERENCE" {
+        crate::preferences_dialog::PreferencesDialog::show(workspace, window, cx);
     }
     super::done()
 }

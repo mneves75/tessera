@@ -861,7 +861,7 @@ mod tests {
                 _ => None,
             })
         }
-        crate::menus::app_menus(&crate::menus::MenuState::default())
+        crate::menus::app_menus(&crate::menus::MenuState::default(), None)
             .iter()
             .find_map(|menu| find(&menu.items, label))
             .unwrap_or_else(|| panic!("{label} is a menu item"))

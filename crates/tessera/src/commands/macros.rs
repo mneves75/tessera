@@ -1083,6 +1083,7 @@ mod tests {
         let app_state = crate::tests::real_app_state(cx);
         cx.update(|cx| {
             crate::keymap::load(cx);
+            crate::preferences::replace_tabs_by_spaces(cx);
         });
         let project = project::Project::test(app_state.fs.clone(), [], cx).await;
         let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));

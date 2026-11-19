@@ -114,7 +114,7 @@ async fn funnel_binding_is_found_for_its_menu_item(cx: &mut TestAppContext) {
     let randomly = NppCommand {
         id: command("IDM_EDIT_SORTLINES_RANDOMLY"),
     };
-    let menu_action = crate::menus::app_menus(&crate::menus::MenuState::default())
+    let menu_action = crate::menus::app_menus(&crate::menus::MenuState::default(), None)
         .iter()
         .find_map(|menu| find_action(&menu.items, &reverse))
         .expect("Reverse Line Order is a menu item");

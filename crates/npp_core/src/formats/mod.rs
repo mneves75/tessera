@@ -1,7 +1,7 @@
-//! Notepad++ v8.9.9's XML files: `langs.xml` ([`langs`]), `stylers.xml` and the themes, which are
-//! styles files ([`stylers`]), `session.xml` ([`session`]) and `shortcuts.xml` ([`shortcuts`]).
-//! Chapters `docs/spec/02-formats/langs.md`, `stylers.md`, `session.md` and `shortcuts.md` own the
-//! rules.
+//! Notepad++ v8.9.9's XML files: `config.xml` ([`config`]), `langs.xml` ([`langs`]), `stylers.xml`
+//! and the themes, which are styles files ([`stylers`]), `session.xml` ([`session`]) and
+//! `shortcuts.xml` ([`shortcuts`]). Chapters `docs/spec/02-formats/config.md`, `langs.md`,
+//! `stylers.md`, `session.md` and `shortcuts.md` own the rules.
 //!
 //! Each file type has a model (what Notepad++ reads into `NppParameters`) and a file (the model
 //! plus the document tree it came from). For `langs.xml` and `stylers.xml` writing patches the
@@ -9,7 +9,9 @@
 //! elements the model does not hold survive. `session.xml` is written new from the model, as
 //! Notepad++ does, with the unknown attributes and elements of the file it was read from.
 
+pub mod config;
 pub mod langs;
+pub mod native_lang;
 pub mod session;
 pub mod shortcuts;
 pub mod stylers;

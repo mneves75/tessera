@@ -2901,6 +2901,7 @@ pub(super) mod tests {
         Entity<Editor>,
     ) {
         let app_state = crate::tests::real_app_state(cx);
+        cx.update(crate::preferences::replace_tabs_by_spaces);
         let project = project::Project::test(app_state.fs.clone(), [], cx).await;
         let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = window
