@@ -708,7 +708,7 @@ impl LanguageStatus {
             let checked = self
                 .language(cx)
                 .and_then(|(lang, name)| lang_menu::checked(lang, &name, &names));
-            cx.set_menus(crate::menus::app_menus(checked, &udls));
+            crate::menus::set(checked, cx);
         }
         cx.notify();
     }
@@ -1547,7 +1547,7 @@ pub(crate) mod tests {
                 "Markdown (preinstalled dark mode)"
             ]
         );
-        let language = crate::menus::app_menus(None, &names)
+        let language = crate::menus::app_menus(None, &names, None)
             .into_iter()
             .find(|menu| menu.name.as_ref() == "Language")
             .expect("a Language menu");

@@ -5,11 +5,12 @@
 use crate::documents::EncodingCommand;
 use editor::{Editor, actions as editor_actions};
 use gpui::{
-    Action, App, Menu, MenuItem, OsAction, PromptLevel, SystemMenuType, TaskExt as _, Window,
-    actions,
+    Action, App, Menu, MenuItem, OsAction, PromptLevel, SharedString, SystemMenuType, TaskExt as _,
+    Window, actions,
 };
 use npp_core::doc::{Eol, UniMode};
 use npp_core::formats::langs::LangType;
+use npp_core::formats::native_lang::{self, NativeLang};
 use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry};
 use workspace::notifications::DetachAndPromptErr as _;
@@ -258,34 +259,67 @@ fn tessera_handles(id: CommandId) -> bool {
         || conversion(id.name, id.value).is_some()
 }
 
-/// The items of `entries`, with the command `checked` checked.
-fn menu_items(entries: &'static [MenuEntry], checked: Option<u32>) -> Vec<MenuItem> {
+/// A menu label: the localization file's, as a macOS label naming Tessera, else the
+/// resource's (L10N-MENU-1).
+fn text(english: &'static str, translated: Option<&str>) -> SharedString {
+    match translated {
+        Some(name) => native_lang::plain(name)
+            .replace("Notepad++", "Tessera")
+            .into(),
+        None => label(english).into(),
+    }
+}
+
+/// The items of `entries`, the menu at position `at` (`MenuPosition`), with the command
+/// `checked` checked and the labels of `lang`.
+fn menu_items(
+    entries: &'static [MenuEntry],
+    checked: Option<u32>,
+    lang: Option<&NativeLang>,
+    at: &[i32],
+) -> Vec<MenuItem> {
     entries
         .iter()
-        .map(|entry| match entry {
+        .enumerate()
+        .map(|(index, entry)| match entry {
             MenuEntry::Separator => MenuItem::separator(),
             MenuEntry::Popup(name, items) => {
-                MenuItem::submenu(Menu::new(label(name)).items(menu_items(items, checked)))
+                let mut path = at.to_vec();
+                path.push(index as i32);
+                let position = |i: usize| path.get(i).copied().unwrap_or(-1);
+                let translated = native_lang::sub_menu_id(position(0), position(1), position(2))
+                    .and_then(|id| lang?.sub_entry(id));
+                MenuItem::submenu(
+                    Menu::new(text(name, translated))
+                        .items(menu_items(items, checked, lang, &path)),
+                )
             }
-            MenuEntry::Item(name, id) => match zed_action(id.name) {
-                Some((action, os_action)) => item(label(name), action, os_action),
-                // The same test the coverage table counts with, so the two cannot disagree.
-                None if coverage(*id) == Coverage::Missing => {
-                    item(label(name), Box::new(NppMissing { id: *id }), None).disabled(true)
+            MenuEntry::Item(name, id) => {
+                let name = text(name, lang.and_then(|lang| lang.command(id.value)));
+                match zed_action(id.name) {
+                    Some((action, os_action)) => item(name, action, os_action),
+                    // The same test the coverage table counts with, so the two cannot disagree.
+                    None if coverage(*id) == Coverage::Missing => {
+                        item(name, Box::new(NppMissing { id: *id }), None).disabled(true)
+                    }
+                    None => MenuItem::Action {
+                        name,
+                        action: Box::new(NppCommand { id: *id }),
+                        os_action: None,
+                        checked: checked == Some(id.value),
+                        disabled: false,
+                    },
                 }
-                None => MenuItem::Action {
-                    name: label(name).into(),
-                    action: Box::new(NppCommand { id: *id }),
-                    os_action: None,
-                    checked: checked == Some(id.value),
-                    disabled: false,
-                },
-            },
+            }
         })
         .collect()
 }
 
-fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>) -> MenuItem {
+fn item(
+    name: impl Into<SharedString>,
+    action: Box<dyn Action>,
+    os_action: Option<OsAction>,
+) -> MenuItem {
     MenuItem::Action {
         name: name.into(),
         action,
@@ -298,7 +332,8 @@ fn item(name: &'static str, action: Box<dyn Action>, os_action: Option<OsAction>
 /// The menu bar, with the command `checked` checked: the Language menu's item for the active
 /// document (LANG-MENU-3). `udls` are the user-defined languages' names in load order, listed
 /// before "User-Defined", the menu's last item (LANG-MENU-2, `Notepad_plus.cpp:668-675`).
-pub fn app_menus(checked: Option<u32>, udls: &[String]) -> Vec<Menu> {
+/// `lang` relabels it (L10N-MENU-1, `changeMenuLang`, `localization.cpp:378-468`).
+pub fn app_menus(checked: Option<u32>, udls: &[String], lang: Option<&NativeLang>) -> Vec<Menu> {
     let mut menus = vec![Menu::new("Tessera").items([
         item("About Tessera", Box::new(About), None),
         MenuItem::separator(),
@@ -310,9 +345,10 @@ pub fn app_menus(checked: Option<u32>, udls: &[String]) -> Vec<Menu> {
         MenuItem::separator(),
         item("Quit Tessera", Box::new(Quit), None),
     ])];
-    for entry in MAIN_MENU {
+    for (x, entry) in MAIN_MENU.iter().enumerate() {
         if let MenuEntry::Popup(name, items) = entry {
-            let mut items = menu_items(items, checked);
+            let x = x as i32;
+            let mut items = menu_items(items, checked, lang, &[x]);
             if *name == "Language" {
                 let at = items.len().saturating_sub(1);
                 items.splice(
@@ -342,10 +378,34 @@ pub fn app_menus(checked: Option<u32>, udls: &[String]) -> Vec<Menu> {
                     None,
                 )])));
             }
-            menus.push(Menu::new(label(name)).items(items));
+            let translated = native_lang::sub_menu_id(x, -1, -1).and_then(|id| lang?.entry(id));
+            menus.push(Menu::new(text(name, translated)).items(items));
         }
     }
     menus
+}
+
+/// The Language menu item last checked, so a language switch rebuilds the same menu bar.
+struct Checked(Option<u32>);
+
+impl gpui::Global for Checked {}
+
+/// Sets the menu bar, with `checked` checked, in the current localization.
+pub fn set(checked: Option<u32>, cx: &mut App) {
+    cx.set_global(Checked(checked));
+    let udls = crate::highlight::udl_names(cx);
+    let lang = cx
+        .try_global::<crate::localization::Localization>()
+        .and_then(|l| l.translation());
+    let menus = app_menus(checked, &udls, lang);
+    cx.set_menus(menus);
+}
+
+/// Rebuilds the menu bar after a language switch (`NPPM_INTERNAL_RELOADNATIVELANG`,
+/// `NppBigSwitch.cpp:1025-1039`).
+pub fn reload(cx: &mut App) {
+    let checked = cx.try_global::<Checked>().and_then(|c| c.0);
+    set(checked, cx);
 }
 
 /// Tessera's handlers for the Notepad++ commands no Zed action performs.
@@ -572,7 +632,7 @@ mod tests {
             }
         }
         let mut names = Vec::new();
-        for menu in app_menus(None, &[]) {
+        for menu in app_menus(None, &[], None) {
             walk(&menu.items, &mut names);
         }
         let count = |kind| {

@@ -15,7 +15,7 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
 - The fields Tessera honors are applied to Zed's user settings at start-up and after each change
   (CFG-APPLY-1); the mapping is in 02-formats/config.md.
 
-## The dialog (PREF-PAGE-1, PREF-CTRL-1..2)
+## The dialog (PREF-PAGE-1, PREF-CTRL-1..3)
 
 - **PREF-PAGE-1.** Settings > Preferences... (`IDM_SETTING_PREFERENCE`,
   `P/NppCommands.cpp:3509-3519`) opens the dialog, with Notepad++'s 24 pages in its order
@@ -23,16 +23,22 @@ what it changes), `crates/tessera/src/preferences_dialog.rs` (the dialog) and
   Deviation: the dialog is a modal over the window, as the Style Configurator is; Notepad++'s is
   modeless.
 - **PREF-CTRL-1.** The controls Tessera performs carry Notepad++'s label and resource ID
-  (`preference.rc`, `preference_rc.h`): Editing 1's caret width and blink (`preference.rc:125-133`);
+  (`preference.rc`, `preference_rc.h`), named by the localization file when one is loaded:
+  Editing 1's caret width and blink (`preference.rc:125-133`);
   Margins' line-number Display (`:237`); New Document's format and encoding (`:262-271`;
   ANSI is not offered, the UTF-8 code page makes it UTF-8 with BOM); Indentation's size, tab or
   spaces and auto-indent (`:339-349`); Auto-Completion's enable, kind, "From" and Ignore numbers
   (`:485-502`). A change writes `config.xml` and applies at once, as each sub-dialog applies its
   control when it changes.
-- **PREF-CTRL-2.** Every other field of a page's `config.xml` entries is shown disabled, named by
-  its entry and attribute, with Tessera's reason as its tooltip (the field table's last column).
-  Notepad++'s update checker and auto-updater (`noUpdate`) are listed so: Tessera has no updater
-  and reaches no network.
+- **PREF-CTRL-2.** Every other item of the page, in the order of the localization file's
+  `<Dialog><Preference><page>` (L10N-DLG-1), shows with Notepad++'s own label: a group box or
+  static text (the `IDC_*` names with `STATIC` or `GB` in `preference_rc.h`) as a heading, any
+  other control disabled with a tooltip. The tooltip says Tessera does not perform the control
+  and `config.xml` keeps its field (the per-field effects are in 02-formats/config.md); the
+  auto-updater (`IDC_AUTOUPDATE_STATIC`, `preference_rc.h:293`) says Tessera has no updater and
+  reaches no network. A drop-down's own entries (`<ComboBox>`) are not listed.
+- **PREF-CTRL-3.** General's Localization group is performed as the language list
+  (L10N-SWITCH-1, chapter 13).
 - Settings menu: Preferences... is performed. Edit Popup ContextMenu
   (`NppCommands.cpp:3521-3533`) opens `contextMenu.xml`, which Tessera does not read, so it stays
   disabled; Shortcut Mapper is M5's.

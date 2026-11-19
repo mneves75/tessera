@@ -10,6 +10,7 @@
 
 pub mod config;
 pub mod langs;
+pub mod native_lang;
 pub mod session;
 pub mod stylers;
 mod xml;

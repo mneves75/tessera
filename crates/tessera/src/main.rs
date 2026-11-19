@@ -7,6 +7,7 @@ mod configurator;
 mod documents;
 mod fs;
 mod highlight;
+mod localization;
 mod menus;
 mod preferences;
 mod preferences_dialog;
@@ -147,6 +148,7 @@ fn main() -> anyhow::Result<()> {
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
         highlight::init(registry, languages.clone(), themes::init(&settings_dir, cx), cx);
         preferences::init(cx);
+        localization::init(cx);
         autocomplete::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -232,7 +234,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_action(|_: &menus::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &menus::ShowAll, cx| cx.unhide_other_apps());
         load_keymap(cx);
-        cx.set_menus(menus::app_menus(None, &highlight::udl_names(cx)));
+        menus::set(None, cx);
 
         // The Dock's Quit and AppleScript `quit` take the same path as Quit in the menu.
         let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
@@ -688,6 +690,7 @@ mod tests {
                 cx,
             );
             crate::preferences::init(cx);
+            crate::localization::init(cx);
             crate::autocomplete::init(cx);
             tessera_fs.install(cx);
             cx.set_global(tessera_fs.refused_save());

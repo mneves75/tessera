@@ -2,13 +2,15 @@
 //! `docs/spec/08-preferences.md`): Notepad++'s page list, the controls Tessera performs, and the
 //! other fields of each page shown disabled with the reason. Each change is written to
 //! `config.xml` through the settings door and applied at once, as Notepad++'s sub-dialogs apply
-//! each control when it changes (`preferenceDlg.cpp`).
+//! each control when it changes (`preferenceDlg.cpp`). Every string is the localization file's
+//! (`changePrefereceDlgLang`), English when none is loaded (L10N-DLG-1).
 
 use gpui::{App, DismissEvent, EventEmitter, FocusHandle, Focusable, Render};
-use npp_core::preferences::{self, Control, Kind, PAGES};
+use npp_core::preferences::{self, Control, Kind, PAGES, Row};
 use ui::{Button, Checkbox, Label, LabelSize, ListItem, ToggleState, Tooltip, prelude::*};
 use workspace::{ModalView, Workspace};
 
+use crate::localization::{self, Localization};
 use crate::preferences::Preferences;
 
 pub struct PreferencesDialog {
@@ -41,6 +43,14 @@ impl PreferencesDialog {
         crate::preferences::save(cx);
         cx.notify();
     }
+
+    /// General > Localization: the language switches at once (L10N-SWITCH-1).
+    pub fn pick_language(&mut self, language: &'static str, cx: &mut Context<Self>) {
+        if let Err(error) = localization::switch(language, cx) {
+            log::error!("{error}");
+        }
+        cx.notify();
+    }
 }
 
 fn field(control: &Control, cx: &App) -> String {
@@ -64,29 +74,66 @@ impl ModalView for PreferencesDialog {}
 impl Render for PreferencesDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = &PAGES[self.page];
-        let list = PAGES.iter().enumerate().map(|(index, page)| {
-            ListItem::new(("page", index))
-                .toggle_state(index == self.page)
-                .on_click(cx.listener(move |this, _, _, cx| this.select_page(index, cx)))
-                .child(Label::new(page.title).size(LabelSize::Small))
-        });
+        let localization = cx.global::<Localization>();
+        let strings = localization.strings();
+        let title = |page: &preferences::Page| {
+            strings
+                .page(page.key)
+                .and_then(|p| p.title.as_deref())
+                .map(npp_core::formats::native_lang::plain)
+                .unwrap_or_else(|| page.title.to_owned())
+        };
+        let items = strings
+            .page(page.key)
+            .map(|p| p.items.clone())
+            .unwrap_or_default();
+        let page_title = title(page);
+        let list: Vec<_> = PAGES
+            .iter()
+            .enumerate()
+            .map(|(index, page)| {
+                ListItem::new(("page", index))
+                    .toggle_state(index == self.page)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(index, cx)))
+                    .child(Label::new(title(page)).size(LabelSize::Small))
+            })
+            .collect();
         let mut controls = v_flex().gap_1();
+        if page.key == "Global" {
+            let current = localization.language();
+            let heading = items
+                .iter()
+                .find(|(id, _)| *id == preferences::LOCALIZATION)
+                .map(|(_, name)| npp_core::formats::native_lang::plain(name))
+                .unwrap_or_else(|| "Localization".to_owned());
+            controls = controls.child(Label::new(heading).size(LabelSize::Small));
+            for (index, language) in localization::languages().enumerate() {
+                controls = controls.child(
+                    Button::new(("language", index), language)
+                        .toggle_state(language == current)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.pick_language(language, cx)),
+                        ),
+                );
+            }
+        }
         for (index, control) in page.controls.iter().enumerate() {
             let value = field(control, cx);
             let set = preferences::is_set(control, &value);
+            let label = preferences::label(control, &items);
             let element =
                 match control.kind {
                     Kind::Check { .. } => Checkbox::new(("control", index), ToggleState::from(set))
-                        .label(control.label)
+                        .label(label)
                         .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
                         .into_any_element(),
-                    Kind::Radio { .. } => Button::new(("control", index), control.label)
+                    Kind::Radio { .. } => Button::new(("control", index), label)
                         .toggle_state(set)
                         .on_click(cx.listener(move |this, _, _, cx| this.click(control, 0, cx)))
                         .into_any_element(),
                     Kind::Number { .. } => h_flex()
                         .gap_1()
-                        .child(Label::new(control.label).size(LabelSize::Small))
+                        .child(Label::new(label).size(LabelSize::Small))
                         .child(Button::new(("less", index), "-").on_click(
                             cx.listener(move |this, _, _, cx| this.click(control, -1, cx)),
                         ))
@@ -98,19 +145,24 @@ impl Render for PreferencesDialog {
                 };
             controls = controls.child(element);
         }
-        let disabled = preferences::disabled(page)
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                div()
-                    .id(("disabled", index))
-                    .tooltip(Tooltip::text(row.tooltip))
-                    .child(
-                        Label::new(row.label)
-                            .size(LabelSize::Small)
-                            .color(Color::Disabled),
-                    )
-            });
+        let disabled =
+            preferences::rows(page, &items)
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| match row {
+                    Row::Heading(label) => div()
+                        .id(("disabled", index))
+                        .pt_1()
+                        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+                    Row::Disabled { label, tooltip } => div()
+                        .id(("disabled", index))
+                        .tooltip(Tooltip::text(tooltip))
+                        .child(
+                            Label::new(label)
+                                .size(LabelSize::Small)
+                                .color(Color::Disabled),
+                        ),
+                });
         h_flex()
             .key_context("Preferences")
             .track_focus(&self.focus)
@@ -134,7 +186,7 @@ impl Render for PreferencesDialog {
                     .p_2()
                     .gap_2()
                     .overflow_y_scroll()
-                    .child(Label::new(page.title))
+                    .child(Label::new(page_title))
                     .child(controls)
                     .children(disabled),
             )
@@ -193,5 +245,53 @@ mod tests {
             let config = Config::parse(&bytes).expect("parses");
             assert_eq!(config.value("TabSetting", Some("size")), Some("5"));
         });
+    }
+
+    fn menu_names(cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            cx.get_menus()
+                .expect("menus set")
+                .iter()
+                .map(|menu| menu.name.to_string())
+                .collect()
+        })
+    }
+
+    /// L10N-SWITCH-1: General > Localization switches the menus and the dialog at once, and
+    /// writes the chosen file over `nativeLang.xml` through the door; English restores the
+    /// resource labels.
+    #[gpui::test]
+    async fn localization_switches_menus_at_once(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.txt", "x\n");
+        let (window, workspace, _editor) = window_with(path, cx).await;
+        cx.update(|cx| crate::menus::set(None, cx));
+        assert!(menu_names(cx).contains(&"File".to_owned()));
+        menu(command("IDM_SETTING_PREFERENCE"), window, &workspace, cx);
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<PreferencesDialog>(cx)
+            })
+            .expect("the dialog opens");
+        dialog.update(cx, |dialog, cx| dialog.pick_language("Français", cx));
+        cx.run_until_parked();
+        let names = menu_names(cx);
+        assert!(names.contains(&"Fichier".to_owned()), "{names:?}");
+        assert!(!names.iter().any(|name| name.contains('&')), "{names:?}");
+        cx.update(|cx| {
+            let localization = cx.global::<Localization>();
+            assert_eq!(localization.language(), "Français");
+            let root = cx
+                .global::<crate::themes::Themes>()
+                .root
+                .as_ref()
+                .expect("settings folder");
+            let bytes = root
+                .read(Path::new(localization::NATIVE_LANG), MAX_FILE_BYTES)
+                .expect("nativeLang.xml written");
+            assert_eq!(bytes, localization::SHIPPED[1].1);
+        });
+        dialog.update(cx, |dialog, cx| dialog.pick_language("English", cx));
+        cx.run_until_parked();
+        assert!(menu_names(cx).contains(&"File".to_owned()));
     }
 }
