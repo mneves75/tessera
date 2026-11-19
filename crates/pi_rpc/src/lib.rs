@@ -21,6 +21,9 @@ pub const TESSERA_FLAGS: &[&str] = &[
     "--mode",
     "rpc",
     "--no-tools",
+    // No extension discovery (agent folder, project folder, settings packages, built-ins); `-e`
+    // paths still load (`pi --help`, 1.5.2: "explicit -e paths still work").
+    "--no-extensions",
     "--no-mcp",
     "--no-skills",
     "--no-prompt-templates",
@@ -72,12 +75,67 @@ pub struct Config {
     /// `pi`, or a path to it; a bare name is looked up on `PATH`.
     pub program: PathBuf,
     pub cwd: PathBuf,
-    /// Added to the inherited environment (pi needs `HOME` and `PATH`).
+    /// Added to the environment [`child_env`] keeps (pi needs `HOME` and `PATH`).
     pub env: Vec<(OsString, OsString)>,
     pub extra_args: Vec<String>,
     /// Agent mode: the path of Tessera's tool extension, and the child gets [`agent_flags`]
     /// instead of `TESSERA_FLAGS`.
     pub agent_extension: Option<PathBuf>,
+    /// pi's agent folder (`PI_CODING_AGENT_DIR`): a Tessera-owned folder, so no user setting,
+    /// package or extension list reaches the child. `None` leaves pi's default (`~/.pi/agent`).
+    pub agent_dir: Option<PathBuf>,
+}
+
+/// Inherited variables the child keeps: what pi and its runtime need to run, locale, proxies and
+/// certificates, and provider credentials (pi-ai `env-api-keys.js`, 1.5.2). Everything else is
+/// dropped, notably every `PI_*` (agent folder, package folder), `NODE_OPTIONS`, `NODE_PATH`,
+/// `BUN_*` and `DYLD_*`, which can point pi at other code.
+fn keeps(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "HOME",
+        "PATH",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "LANG",
+        "TZ",
+        "TERM",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "HF_TOKEN",
+        "COPILOT_GITHUB_TOKEN",
+    ];
+    const PREFIXES: &[&str] = &["LC_", "ANTHROPIC_", "AWS_", "AZURE_", "GOOGLE_", "GCLOUD_"];
+    NAMES.contains(&name)
+        || PREFIXES.iter().any(|p| name.starts_with(p))
+        || name.ends_with("_API_KEY")
+}
+
+/// The child's whole environment: the kept part of `inherited`, then `config.env`, then the agent
+/// folder. `Client::spawn` clears the inherited environment and sets exactly this.
+pub fn child_env(
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    config: &Config,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<_> = inherited
+        .into_iter()
+        .filter(|(name, _)| name.to_str().is_some_and(keeps))
+        .collect();
+    env.extend(config.env.iter().cloned());
+    if let Some(dir) = &config.agent_dir {
+        env.push(("PI_CODING_AGENT_DIR".into(), dir.clone().into_os_string()));
+    }
+    env
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,7 +240,8 @@ impl Client {
         command
             .args(&config.extra_args)
             .current_dir(&config.cwd)
-            .envs(config.env.iter().map(|(k, v)| (k, v)))
+            .env_clear()
+            .envs(child_env(std::env::vars_os(), &config))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

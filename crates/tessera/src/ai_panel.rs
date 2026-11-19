@@ -295,6 +295,11 @@ impl AiPanel {
                 cwd: paths::home_dir().clone(),
                 env: vec![("PATH".into(), path)],
                 extra_args: Vec::new(),
+                // Agent mode's pi reads no user agent folder: no settings, packages or
+                // extension lists from it (ADR 0021).
+                agent_dir: agent_extension
+                    .as_ref()
+                    .map(|_| paths::data_dir().join("pi").join("agent")),
                 agent_extension,
             },
             move |event| {

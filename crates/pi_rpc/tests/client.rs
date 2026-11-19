@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{AGENT_TOOLS, Client, Config, Error, Event, TESSERA_FLAGS};
+use pi_rpc::{AGENT_TOOLS, Client, Config, Error, Event, TESSERA_FLAGS, child_env};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -44,6 +44,7 @@ impl Rig {
             env: Vec::new(),
             extra_args,
             agent_extension: None,
+            agent_dir: None,
         };
         let client = Client::spawn(config, move |event| {
             let _ = tx.send(event);
@@ -116,6 +117,7 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
             env: Vec::new(),
             extra_args: Vec::new(),
             agent_extension: Some("/x/tessera-tools.js".into()),
+            agent_dir: None,
         },
         move |event| {
             let _ = tx.send(event);
@@ -127,6 +129,7 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
     assert!(!args.contains(&"--no-tools".to_owned()), "{args:?}");
     for flag in [
         "--no-builtin-tools",
+        "--no-extensions",
         "--no-mcp",
         "--no-skills",
         "--no-session",
@@ -437,6 +440,7 @@ fn missing_program_is_not_found() {
         env: Vec::new(),
         extra_args: Vec::new(),
         agent_extension: None,
+        agent_dir: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::NotFound { program: p }) => assert_eq!(p, program),
@@ -455,6 +459,7 @@ fn missing_working_folder_is_a_spawn_error_not_not_found() {
         env: Vec::new(),
         extra_args: Vec::new(),
         agent_extension: None,
+        agent_dir: None,
     };
     match Client::spawn(config, |_| {}) {
         Err(Error::Spawn(_)) => {}
@@ -474,6 +479,7 @@ fn live_pi_answers_without_tools() {
         env: Vec::new(),
         extra_args: Vec::new(),
         agent_extension: None,
+        agent_dir: None,
     };
     let client = Client::spawn(config, move |e| {
         let _ = tx.send(e);
@@ -541,5 +547,54 @@ cat > /dev/null"#
     assert!(
         matches!(responsive, Ok(Ok(()))),
         "prompt blocked its caller while pi was not reading; the UI cannot process Stop: {responsive:?}"
+    );
+}
+
+/// The child's environment keeps what pi needs and provider keys, drops every `PI_*` and other
+/// code-loading variable, and names Tessera's agent folder last.
+#[test]
+fn child_env_drops_pi_and_code_loading_variables() {
+    let config = Config {
+        program: "pi".into(),
+        cwd: "/".into(),
+        env: vec![("PATH".into(), "/login/bin".into())],
+        extra_args: Vec::new(),
+        agent_extension: None,
+        agent_dir: Some("/tessera/pi/agent".into()),
+    };
+    let inherited = [
+        ("HOME", "/Users/u"),
+        ("PATH", "/usr/bin"),
+        ("PI_CODING_AGENT_DIR", "/evil"),
+        ("PI_PACKAGE_DIR", "/evil"),
+        ("NODE_OPTIONS", "--require /evil.js"),
+        ("NODE_PATH", "/evil"),
+        ("BUN_INSTALL", "/evil"),
+        ("DYLD_INSERT_LIBRARIES", "/evil.dylib"),
+        ("ANTHROPIC_API_KEY", "k"),
+        ("OPENCODE_API_KEY", "k"),
+        ("LC_ALL", "C"),
+    ]
+    .map(|(k, v)| (k.into(), v.into()));
+    let env = child_env(inherited, &config);
+    let names: Vec<_> = env
+        .iter()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "HOME",
+            "PATH",
+            "ANTHROPIC_API_KEY",
+            "OPENCODE_API_KEY",
+            "LC_ALL",
+            "PATH",
+            "PI_CODING_AGENT_DIR"
+        ]
+    );
+    assert_eq!(
+        env.last().map(|(_, v)| v.clone()),
+        Some("/tessera/pi/agent".into())
     );
 }
