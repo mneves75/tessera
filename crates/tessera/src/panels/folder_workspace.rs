@@ -1,7 +1,7 @@
 //! Folder as Workspace (07-panels, FAW-*): Zed's project panel, one root per folder added, inside
-//! a guard that refuses the actions that delete files, undo file operations or run git. Every
-//! action it leaves goes through Tessera's `Fs` wrapper (`crate::fs`). Sources: `fileBrowser.cpp`
-//! (`fb:`) and `NppCommands.cpp` at v8.9.9.
+//! a guard that refuses the actions that delete files, undo file operations or run git; the
+//! vendored panel itself moves, copies, renames and creates no entry (FAW-MOVE-1). Sources:
+//! `fileBrowser.cpp` (`fb:`) and `NppCommands.cpp` at v8.9.9.
 
 use std::{
     any::TypeId,
@@ -589,6 +589,162 @@ mod tests {
         );
     }
 
+    /// Every file and folder under `root` with each file's bytes, sorted.
+    fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read_dir") {
+                let path = entry.expect("entry").path();
+                let relative = path.strip_prefix(root).expect("inside").to_path_buf();
+                if path.is_dir() {
+                    pending.push(path);
+                    found.push((relative, None));
+                } else {
+                    found.push((relative, Some(std::fs::read(&path).expect("read"))));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    enum Step {
+        Select(&'static str),
+        Action(&'static str),
+        Type(&'static str),
+        FinderPaths,
+    }
+
+    /// FAW-MOVE-1: no project-panel action moves, copies, renames or creates an entry, whichever
+    /// way it is reached by name: Notepad++'s FileBrowser has no such command (fb:400-448).
+    #[gpui::test]
+    async fn no_project_panel_action_changes_the_folder(cx: &mut gpui::TestAppContext) {
+        use Step::*;
+        let app_state = crate::tests::real_app_state(cx);
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let base = folder.path().canonicalize().expect("canonical");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("a")).expect("mkdir");
+        std::fs::create_dir_all(root.join("b")).expect("mkdir");
+        let file = root.join("a").join("x.txt");
+        std::fs::write(&file, "x\n").expect("write");
+        let finder = base.join("finder.txt");
+        std::fs::write(&finder, "from Finder\n").expect("write");
+        let (workspace, mut cx) = open_root(cx, app_state, &root, &file).await;
+        let cx = &mut cx;
+        let project = workspace.read_with(cx, |w, _| w.project().clone());
+        let panel = workspace
+            .read_with(cx, |w, cx| w.panel::<FolderPanel>(cx))
+            .expect("the panel is registered");
+        let inner = panel.read_with(cx, |p, _| p.inner().clone());
+        let before = tree(&root);
+
+        let cases: &[(&str, &[Step])] = &[
+            (
+                "Cut, Paste",
+                &[
+                    Select("a/x.txt"),
+                    Action("Cut"),
+                    Select("b"),
+                    Action("Paste"),
+                ],
+            ),
+            (
+                "Copy, Paste",
+                &[
+                    Select("a/x.txt"),
+                    Action("Copy"),
+                    Select("b"),
+                    Action("Paste"),
+                ],
+            ),
+            (
+                "Duplicate",
+                &[
+                    Select("a/x.txt"),
+                    Action("Duplicate"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "Rename",
+                &[
+                    Select("a/x.txt"),
+                    Action("Rename"),
+                    Type("renamed.txt"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "New File",
+                &[
+                    Select("a"),
+                    Action("NewFile"),
+                    Type("new.txt"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "New Folder",
+                &[
+                    Select("a"),
+                    Action("NewDirectory"),
+                    Type("new"),
+                    Action("menu::Confirm"),
+                ],
+            ),
+            (
+                "Paste from Finder",
+                &[FinderPaths, Select("b"), Action("Paste")],
+            ),
+        ];
+        for (name, steps) in cases {
+            for step in *steps {
+                match step {
+                    Select(relative) => {
+                        let path = project
+                            .read_with(cx, |p, cx| p.find_project_path(root.join(relative), cx))
+                            .expect("inside the root");
+                        inner.update_in(cx, |inner, window, cx| {
+                            inner.select_path_for_test(path, cx);
+                            window.focus(&inner.focus_handle(cx), cx);
+                        });
+                    }
+                    Action(action) => {
+                        let full = if action.contains("::") {
+                            action.to_string()
+                        } else {
+                            format!("project_panel::{action}")
+                        };
+                        let action = cx
+                            .update(|_, cx| cx.build_action(&full, None))
+                            .expect("a linked action");
+                        cx.update(|window, cx| window.dispatch_action(action, cx));
+                    }
+                    Type(text) => cx.simulate_input(text),
+                    FinderPaths => cx.update(|_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem {
+                            entries: vec![gpui::ClipboardEntry::ExternalPaths(
+                                gpui::ExternalPaths([finder.clone()].into_iter().collect()),
+                            )],
+                        })
+                    }),
+                }
+                cx.run_until_parked();
+            }
+            // A move lands on the real file system after the executor parks.
+            for _ in 0..30 {
+                cx.run_until_parked();
+                if cx.has_pending_prompt() {
+                    cx.simulate_prompt_answer("Replace");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(tree(&root), before, "{name} changed the folder");
+        }
+    }
+
     /// Opens a window, adds `root` to Folder as Workspace and draws it once `listed` is scanned.
     async fn open_root(
         cx: &mut gpui::TestAppContext,
@@ -624,8 +780,9 @@ mod tests {
         (workspace, cx)
     }
 
-    /// FAW-MENU-1: a folder's context menu lists no entry Tessera refuses (Trash, Delete, Undo,
-    /// Redo) and no Open in Terminal, which does nothing without a terminal; Rename stays.
+    /// FAW-MENU-1, FAW-MOVE-1: a folder's context menu lists no entry Tessera refuses (Trash,
+    /// Delete, Undo, Redo), none that moves, copies, renames or creates an entry, and no Open in
+    /// Terminal, which does nothing without a terminal; Copy Path stays.
     #[gpui::test]
     async fn the_context_menu_shows_no_dead_entry(cx: &mut gpui::TestAppContext) {
         let app_state = crate::tests::real_app_state(cx);
@@ -650,7 +807,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
-            cx.debug_bounds("MENU_ITEM-Rename").is_some(),
+            cx.debug_bounds("MENU_ITEM-Copy Path").is_some(),
             "the menu is open"
         );
         for dead in [
@@ -659,6 +816,13 @@ mod tests {
             "MENU_ITEM-Undo",
             "MENU_ITEM-Redo",
             "MENU_ITEM-Open in Terminal",
+            "MENU_ITEM-New File",
+            "MENU_ITEM-New Folder",
+            "MENU_ITEM-Cut",
+            "MENU_ITEM-Copy",
+            "MENU_ITEM-Duplicate",
+            "MENU_ITEM-Paste",
+            "MENU_ITEM-Rename",
         ] {
             assert!(cx.debug_bounds(dead).is_none(), "{dead}");
         }
