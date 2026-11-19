@@ -420,6 +420,28 @@ Deviation: Notepad++'s save panel asks before replacing a file, and `MoveFileEx`
 `rename_onto_an_existing_name_is_refused`, `rename_moves_the_same_file_in_another_window`,
 `rename_names_an_untitled_tab`, and safe_save's `rename_bound_*`.
 
+## Load and Save Session (VIEW-SESSION-1)
+
+- **Save Session...** (`IDM_FILE_SAVESESSION`, `NppCommands.cpp:461`; `fileSaveSession`,
+  `NppIO.cpp:2921-2995`): a save panel picks the file. The current session
+  (`getCurrentOpenedFiles`, `Notepad_plus.cpp:6588-6666`) is written there in session.xml's format
+  ([02-formats/session.md](02-formats/session.md)). Each file's `startPos` and `endPos` are the
+  anchor and the caret as Scintilla's byte offsets, every CR counted. `lang` is the Language
+  menu's text (LANG-SESSION-1).
+- **Load Session...** (`IDM_FILE_LOADSESSION`, `NppCommands.cpp:457`; `fileLoadSession`,
+  `NppIO.cpp:2852-2918`, then `loadSession` with snapshot mode off, `NppIO.cpp:2494-2850`): an
+  open panel picks one file. Every listed file that exists opens in this window, with its
+  language, code page (`encoding`, through Encoding › Character sets) and selection. A missing
+  file is left out (*KeepSessionAbsentFileEntries* off).
+
+Tessera: Save Session writes through the door (`crate::fs::write_chosen`), with safe_save and the
+destination bound in the turn its panel returns. A file any document claims is refused, so a
+session never lands on an open document. Not yet carried, in both directions: `firstVisibleLine`
+(the caret is scrolled into view instead), bookmarks, folds, a UDL's name, and the sub view, whose
+files open in the active pane. Notepad++'s multi-instance setting, which can load a session in a
+new instance (`NppIO.cpp:2890-2900`), is VIEW-MOVE-1's. Tests: `save_session_writes_the_open_files`,
+`load_session_opens_the_listed_files`.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in

@@ -24,7 +24,7 @@ use fs::{
 };
 use futures::{AsyncRead, AsyncReadExt as _, Stream};
 use git::repository::GitRepository;
-use gpui::{App, Entity, EntityId, Task};
+use gpui::{App, AppContext as _, Entity, EntityId, Task};
 use language::{Buffer, DiskState};
 use project::{File, Worktree, buffer_store::BufferWriter};
 use rope::Rope;
@@ -525,6 +525,34 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
         }
         Ok(trashed)
     })
+}
+
+/// File › Save Session (NppIO.cpp:2921-2964): writes `bytes` to the file the user chose through
+/// safe_save, under the save lock. `approved` is the destination as the panel's path named it the
+/// moment the panel returned ([`FileBinding::destination`]): the file the user agreed to replace,
+/// or none, which the write then creates exclusively. A file any document claims is refused
+/// (Save As's rule), so a session never lands on an open document.
+pub fn write_chosen(
+    path: &Path,
+    bytes: Vec<u8>,
+    approved: std::result::Result<FileBinding, SaveError>,
+    cx: &App,
+) -> Task<Result<()>> {
+    let door = match file_door(cx) {
+        Ok(door) => door,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let path = path.to_path_buf();
+    let writing = smol::unblock(move || {
+        let _one_at_a_time = door.lock();
+        let binding = approved.map_err(Refused::Writer)?;
+        if door.documents.claimant(&path, None).is_some() {
+            return Err(Refused::Document(Refusal::Open(path.clone())));
+        }
+        safe_save::write_atomically(&path, &bytes, &binding).map_err(Refused::Writer)?;
+        Ok(())
+    });
+    cx.background_spawn(async move { writing.await.map_err(for_prompt) })
 }
 
 /// File › Rename for a saved file (`NppIO.cpp:2097-2133`, `Buffer.cpp:1212-1237`): moves

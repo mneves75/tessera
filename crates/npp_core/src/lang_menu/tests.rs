@@ -114,3 +114,24 @@ fn each_row_names_its_language() {
         assert_eq!(format!("{lang:?}").to_lowercase(), expected, "{name}");
     }
 }
+
+// LANG-SESSION-1: a session stores the Language menu's text (`getLangFromMenu`,
+// Notepad_plus.cpp:7387-7404), the UDL name for a UDL, and reads it back through the menu.
+#[test]
+fn session_text_is_the_menu_text_and_reads_back() {
+    assert_eq!(session_text(LangType::Cpp, ""), "C++");
+    assert_eq!(session_text(LangType::Bash, ""), "Shell");
+    assert_eq!(session_text(LangType::Text, ""), "None (Normal Text)");
+    assert_eq!(
+        session_text(LangType::User, "Markdown (preinstalled)"),
+        "Markdown (preinstalled)"
+    );
+    assert_eq!(from_session_text("C++"), Some(LangType::Cpp));
+    assert_eq!(from_session_text("Shell"), Some(LangType::Bash));
+    assert_eq!(
+        from_session_text("None (Normal Text)"),
+        Some(LangType::Text)
+    );
+    assert_eq!(from_session_text("No such language"), None);
+    assert_eq!(from_session_text(""), None);
+}

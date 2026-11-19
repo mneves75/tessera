@@ -23,7 +23,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use editor::Editor;
+use editor::{Editor, ToOffset as _};
 use gpui::{App, AppContext as _, Entity, EntityId, Global, Task};
 use language::Buffer;
 use npp_core::{
@@ -191,7 +191,7 @@ pub fn snapshot(cx: &mut App) -> Task<Result<()>> {
             }
         }
         let result = if changed {
-            let session = cx.update(|cx| current_session(&lifecycle, cx));
+            let session = cx.update(|cx| current_session(Some(&lifecycle), cx));
             let settings = lifecycle.settings.clone();
             cx.background_spawn(async move { write_session(&settings, session) })
                 .await
@@ -267,12 +267,13 @@ fn views(cx: &App) -> Views {
 /// The current session (`getCurrentOpenedFiles`, `Notepad_plus.cpp:6588-6666`): the first pane of
 /// each window is the main view, any other the sub view, and an empty clean untitled document is
 /// left out. With more than one window every window's tabs are in it, so no payload is orphaned.
-fn current_session(lifecycle: &Lifecycle, cx: &App) -> Session {
+fn current_session(lifecycle: Option<&Lifecycle>, cx: &App) -> Session {
     let mut session = Session::default();
     let Some(documents) = crate::documents::global(cx) else {
         return session;
     };
-    let payloads = lock(&lifecycle.payloads);
+    let none = Mutex::default();
+    let payloads = lock(lifecycle.map_or(&none, |lifecycle| &lifecycle.payloads));
     for (panes, active_view) in views(cx) {
         for (index, (editors, active)) in panes.into_iter().enumerate() {
             let view = if index == 0 {
@@ -292,6 +293,15 @@ fn current_session(lifecycle: &Lifecycle, cx: &App) -> Session {
                     continue;
                 }
                 let mut entry = FileEntry::new(name);
+                // `getCurrentOpenedFiles` (Notepad_plus.cpp:6612-6640): the anchor and the caret
+                // as Scintilla's byte offsets, and the Language menu's text.
+                let (anchor, caret) = selection(&editor, &buffer, cx);
+                entry.position.start_pos = i64::try_from(anchor).unwrap_or(i64::MAX);
+                entry.position.end_pos = i64::try_from(caret).unwrap_or(i64::MAX);
+                if let Some(lang) = documents.language(buffer.entity_id()) {
+                    let user_name = documents.user_name(buffer.entity_id()).unwrap_or_default();
+                    entry.lang = npp_core::lang_menu::session_text(lang, &user_name);
+                }
                 if let Some(payload) = payloads.get(&buffer.entity_id()) {
                     entry.backup_file_path = payload.path.to_string_lossy().into_owned();
                 }
@@ -320,6 +330,123 @@ fn current_session(lifecycle: &Lifecycle, cx: &App) -> Session {
         }
     }
     session
+}
+
+/// The newest selection's anchor and caret, as offsets into the document as Scintilla holds it
+/// (every break its own bytes, `commands::document_view`).
+fn selection(editor: &Entity<Editor>, buffer: &Entity<Buffer>, cx: &App) -> (usize, usize) {
+    let editor = editor.read(cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let newest = editor.selections.newest_anchor();
+    let (_, _, _, to_view) = crate::commands::document_view(buffer, cx);
+    (
+        to_view(newest.tail().to_offset(&snapshot).0),
+        to_view(newest.head().to_offset(&snapshot).0),
+    )
+}
+
+/// The Zed offset of a Scintilla offset `view` (the inverse of `commands::document_view`'s map):
+/// the last offset that maps at or before it.
+fn from_view(buffer: &Entity<Buffer>, view: usize, cx: &App) -> usize {
+    let (_, _, _, to_view) = crate::commands::document_view(buffer, cx);
+    let (mut low, mut high) = (0, buffer.read(cx).len());
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if to_view(middle) <= view {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    low
+}
+
+/// File › Save Session (`fileSaveSession`, NppIO.cpp:2921-2964): the current session
+/// (`getCurrentOpenedFiles`) written to `path` in session.xml's format (SES-WRITE-1), through the
+/// door: `approved` is what the save panel's path named the moment it returned, and a file a
+/// document claims is refused (`crate::fs::write_chosen`).
+pub fn save_session(
+    path: &Path,
+    approved: Result<FileBinding, safe_save::SaveError>,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let lifecycle = cx
+        .try_global::<GlobalLifecycle>()
+        .map(|global| global.0.clone());
+    let session = current_session(lifecycle.as_deref(), cx);
+    match SessionFile::from(session).to_bytes() {
+        Ok(bytes) => crate::fs::write_chosen(path, bytes, approved, cx),
+        Err(error) => Task::ready(Err(anyhow::anyhow!("writing the session: {error}"))),
+    }
+}
+
+/// File › Load Session (`fileLoadSession`, NppIO.cpp:2852-2918; `loadSession` with snapshot mode
+/// off, NppIO.cpp:2494-2850): every listed file that exists opens in this window, with its
+/// language, code page and selection. A file that no longer exists is left out
+/// (*KeepSessionAbsentFileEntries* off); an untitled entry has no file to open.
+pub fn load_session(
+    path: PathBuf,
+    workspace: gpui::WeakEntity<workspace::Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Task<Result<()>> {
+    cx.spawn(async move |cx| {
+        let (bytes, _) = safe_save::read_bound(&path)?;
+        let file = SessionFile::parse(&bytes)
+            .map_err(|error| anyhow::anyhow!("{} is not a session: {error}", path.display()))?;
+        let session = file.session;
+        let entries = session
+            .main_view
+            .files
+            .iter()
+            .chain(&session.sub_view.files);
+        for entry in entries {
+            let file = PathBuf::from(&entry.file_name);
+            if !file.is_absolute() || !file.is_file() {
+                continue;
+            }
+            let opening = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(file.clone(), Default::default(), window, cx)
+            })?;
+            let Ok(item) = opening.await else { continue };
+            let Some(editor) = cx.update(|_, cx| item.act_as::<Editor>(cx))? else {
+                continue;
+            };
+            let Some(buffer) =
+                cx.update(|_, cx| editor.read(cx).buffer().read(cx).as_singleton())?
+            else {
+                continue;
+            };
+            if let Some(lang) = npp_core::lang_menu::from_session_text(&entry.lang) {
+                cx.update(|_, cx| crate::highlight::set_language(&buffer, lang, "", cx))?;
+            }
+            let (start, end) = (entry.position.start_pos, entry.position.end_pos);
+            editor.update_in(cx, |editor, window, cx| {
+                let buffer_entity = buffer.clone();
+                let anchor = from_view(&buffer_entity, usize::try_from(start).unwrap_or(0), cx);
+                let caret = from_view(&buffer_entity, usize::try_from(end).unwrap_or(0), cx);
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([
+                        editor::MultiBufferOffset(anchor)..editor::MultiBufferOffset(caret)
+                    ])
+                });
+            })?;
+            let page = u32::try_from(entry.encoding)
+                .ok()
+                .and_then(|number| npp_core::codepage::CodePage::new(number).ok());
+            if let Some(page) = page {
+                workspace.update_in(cx, |workspace, window, cx| {
+                    crate::documents::run_encoding(
+                        workspace,
+                        buffer.clone(),
+                        crate::documents::EncodingCommand::CharacterSet(page),
+                        window,
+                        cx,
+                    )
+                })?;
+            }
+        }
+        anyhow::Ok(())
+    })
 }
 
 /// SES-WRITE-1 with SES-EX-2's step 1, then an atomic write. Unknown XML of the session on disk
