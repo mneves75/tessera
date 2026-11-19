@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 md-5.workspace = true
 npp_regex = { path = "../npp_regex" }
+quick-xml = "0.41"
 roxmltree.workspace = true
 sha1.workspace = true
 sha2.workspace = true
@@ -21,3 +22,4 @@ uchardet = { path = "../uchardet" }
 [dev-dependencies]
 libc.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true

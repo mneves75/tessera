@@ -92,6 +92,8 @@ pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_EDIT_FUNCCALLTIP",
     "IDM_EDIT_FUNCCALLTIP_PREVIOUS",
     "IDM_EDIT_FUNCCALLTIP_NEXT",
+    "IDM_EDIT_CHAR_PANEL",
+    "IDM_EDIT_CLIPBOARDHISTORY_PANEL",
 ];
 
 /// The commands here whose handler reaches past the editor: clipboard, a URL, Finder (ADR 0021; `tessera-cli
@@ -126,7 +128,16 @@ fn perform(
     cx: &mut Context<Workspace>,
     answered: &mut Option<super::Done>,
 ) {
+    use crate::panels::{char_panel::CharacterPanel, clipboard_history::ClipboardHistoryPanel};
     match name {
+        // NppCommands.cpp:1096-1111
+        "IDM_EDIT_CHAR_PANEL" => {
+            return crate::panels::toggle::<CharacterPanel>(workspace, window, cx);
+        }
+        // NppCommands.cpp:1113-1128
+        "IDM_EDIT_CLIPBOARDHISTORY_PANEL" => {
+            return crate::panels::toggle::<ClipboardHistoryPanel>(workspace, window, cx);
+        }
         "IDM_EDIT_COPY_ALL_NAMES" => return copy_all_names(workspace, false, cx),
         "IDM_EDIT_COPY_ALL_PATHS" => return copy_all_names(workspace, true, cx),
         "IDM_EDIT_SETREADONLYFORALLDOCS" => return set_read_only_for_all(workspace, true, cx),

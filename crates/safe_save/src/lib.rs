@@ -325,6 +325,12 @@ pub fn read_bound(path: &Path) -> Result<(Vec<u8>, FileBinding), SaveError> {
     read_bound_with(path, &mut Seams::default())
 }
 
+/// [`read_bound`], refusing a file larger than `limit` bytes before reading it, or once more
+/// than `limit` bytes have come (a file that grows while it is read).
+pub fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    read_bound_limited(path, limit, &mut Seams::default())
+}
+
 // MARK: - A bound folder
 
 /// A folder opened once and kept open, for a walk that must stay inside it (Replace in Files,
@@ -507,7 +513,14 @@ impl Folder {
             }
         };
         let folder = self.opened(name).map_err(failure)?;
-        read_in(&path, folder, nofollow, failure, &mut Seams::default())
+        read_in(
+            &path,
+            folder,
+            nofollow,
+            u64::MAX,
+            failure,
+            &mut Seams::default(),
+        )
     }
 
     /// [`write_atomically`] of `name` here, through this descriptor. Refused with
@@ -555,23 +568,36 @@ pub(crate) fn read_bound_with(
     path: &Path,
     seams: &mut Seams<'_>,
 ) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    read_bound_limited(path, u64::MAX, seams)
+}
+
+fn read_bound_limited(
+    path: &Path,
+    limit: u64,
+    seams: &mut Seams<'_>,
+) -> Result<(Vec<u8>, FileBinding), SaveError> {
     let failure = |code| SaveError::NotReadable {
         path: path.to_path_buf(),
         reason: strerror(code),
     };
     let folder = open_folder(path, true, &mut Seams::default()).map_err(failure)?;
-    read_in(path, folder, libc::O_NOFOLLOW, failure, seams)
+    read_in(path, folder, libc::O_NOFOLLOW, limit, failure, seams)
 }
 
 /// Reads the regular file `folder.name` in the opened folder, a link there followed only when
-/// `nofollow` is 0, and binds the bytes to it.
+/// `nofollow` is 0, and binds the bytes to it; a file larger than `limit` bytes is refused.
 fn read_in(
     path: &Path,
     folder: OpenedFolder,
     nofollow: c_int,
+    limit: u64,
     failure: impl Fn(c_int) -> SaveError,
     seams: &mut Seams<'_>,
 ) -> Result<(Vec<u8>, FileBinding), SaveError> {
+    let too_large = || SaveError::NotReadable {
+        path: path.to_path_buf(),
+        reason: format!("it is larger than {limit} bytes"),
+    };
     let name = sys::c_bytes(folder.name.as_bytes()).map_err(&failure)?;
     // O_NONBLOCK: a FIFO at the path must not hang the caller; it is refused below.
     let file = Fd::open_at(
@@ -599,6 +625,9 @@ fn read_in(
         return Err(failure(errno()));
     }
 
+    if u64::try_from(info.st_size).unwrap_or(0) > limit {
+        return Err(too_large());
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(info.st_size).unwrap_or(0));
     let mut chunk = vec![0u8; 1 << 20];
     loop {
@@ -615,6 +644,9 @@ fn read_in(
             break;
         }
         bytes.extend_from_slice(&chunk[..count.unsigned_abs()]);
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+            return Err(too_large());
+        }
     }
     seams.at(Step::Read).map_err(&failure)?;
     Ok((

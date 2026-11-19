@@ -1,0 +1,5 @@
+build :1
+  ::build :1
+  again :3
+clean :5
+  ::clean :5

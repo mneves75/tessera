@@ -31,15 +31,22 @@ pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_VIEW_UNFOLD_6",
     "IDM_VIEW_UNFOLD_7",
     "IDM_VIEW_UNFOLD_8",
+    "IDM_VIEW_FUNC_LIST",
+    "IDM_VIEW_DOCLIST",
+    "IDM_VIEW_DOC_MAP",
 ];
 
-/// The commands here whose handler reaches past the editor: a browser, and the file's dates on disk (Summary) (ADR 0021; `tessera-cli
+/// The commands here whose handler reaches past the editor: a browser, and the file's dates on disk (Summary), a folder's listing (Folder as Workspace) and the `.workspace` files (Project Panels) (ADR 0021; `tessera-cli
 /// run` refuses them).
 pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_VIEW_IN_FIREFOX",
     "IDM_VIEW_IN_CHROME",
     "IDM_VIEW_IN_EDGE",
     "IDM_VIEW_SUMMARY",
+    "IDM_VIEW_FILEBROWSER",
+    "IDM_VIEW_PROJECT_PANEL_1",
+    "IDM_VIEW_PROJECT_PANEL_2",
+    "IDM_VIEW_PROJECT_PANEL_3",
 ];
 
 /// Performs `name`; every command here is done when it returns.
@@ -49,10 +56,33 @@ pub(crate) fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
-    if name == "IDM_VIEW_SUMMARY" {
-        return summary(workspace, window, cx);
+    use crate::panels::{
+        document_list::DocumentListPanel, folder_workspace::FolderPanel,
+        function_list::FunctionListPanel, project::ProjectPanel,
+    };
+    // Each panel command shows its panel when hidden and hides it when shown.
+    match name {
+        "IDM_VIEW_SUMMARY" => return summary(workspace, window, cx),
+        // NppCommands.cpp:1288-1303
+        "IDM_VIEW_FUNC_LIST" => crate::panels::toggle::<FunctionListPanel>(workspace, window, cx),
+        // NppCommands.cpp:1146-1166
+        "IDM_VIEW_DOCLIST" => crate::panels::toggle::<DocumentListPanel>(workspace, window, cx),
+        // NppCommands.cpp:1249-1269
+        "IDM_VIEW_DOC_MAP" => crate::panels::document_map::toggle(cx),
+        // NppCommands.cpp:1211-1247
+        "IDM_VIEW_FILEBROWSER" => crate::panels::toggle::<FolderPanel>(workspace, window, cx),
+        // NppCommands.cpp:1168-1198
+        "IDM_VIEW_PROJECT_PANEL_1" => {
+            crate::panels::toggle::<ProjectPanel<1>>(workspace, window, cx)
+        }
+        "IDM_VIEW_PROJECT_PANEL_2" => {
+            crate::panels::toggle::<ProjectPanel<2>>(workspace, window, cx)
+        }
+        "IDM_VIEW_PROJECT_PANEL_3" => {
+            crate::panels::toggle::<ProjectPanel<3>>(workspace, window, cx)
+        }
+        _ => perform(name, workspace, window, cx),
     }
-    perform(name, workspace, window, cx);
     super::done()
 }
 

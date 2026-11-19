@@ -32,7 +32,7 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The Zed crates Tessera vendors, each with a row in docs/spec/portability-ledger.csv.
-CRATES = ("language", "paths", "project")
+CRATES = ("language", "paths", "project", "project_panel")
 ZED_URL = "https://github.com/zed-industries/zed"
 DROPPED_SECTIONS = {"lints", "dev-dependencies"}
 FILE_MODES = {"100644": 0o644, "100755": 0o755}
@@ -138,7 +138,8 @@ def manifest(crate, upstream_text, zed_manifest, tag):
                 fail(f"workspace key in [{section}]: {line}")
         out.append(line)
     text = "\n".join(out) + "\n"
-    if "workspace" in json.dumps(tomllib.loads(text)):
+    # A dependency may be named `workspace` (project_panel's); only an inherited key is refused.
+    if '"workspace": true' in json.dumps(tomllib.loads(text)):
         fail("the generated Cargo.toml still names the workspace")
     return text
 

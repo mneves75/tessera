@@ -22,6 +22,7 @@ mod lifecycle;
 mod localization;
 mod marks;
 mod menus;
+mod panels;
 mod playback;
 mod preferences;
 mod preferences_dialog;
@@ -83,7 +84,9 @@ const TESSERA_SETTINGS: &str = r#"{
 }"#;
 
 fn main() -> anyhow::Result<()> {
-    // Zed captures a login shell's environment by running this binary with `--printenv`.
+    forbid_git_lazy_fetch();
+    // Zed captures a login shell's environment by running this binary with `--printenv`, so the
+    // variable above is in that environment too, which Zed's `git` commands are given.
     if std::env::args().nth(1).as_deref() == Some("--printenv") {
         util::shell_env::print_env();
         return Ok(());
@@ -169,7 +172,7 @@ fn main() -> anyhow::Result<()> {
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
         Client::set_global(client.clone(), cx);
         project::Project::init(&client, cx);
-        trust_no_folder(cx);
+        confine_folders(cx);
         client::init(&client, cx);
 
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -194,6 +197,7 @@ fn main() -> anyhow::Result<()> {
         workspace::init(app_state.clone(), cx);
         command_palette::init(cx);
         never_empty(cx);
+        project_panel::init(cx);
         go_to_line::init(cx);
 
         close_windows(cx);
@@ -222,6 +226,7 @@ fn main() -> anyhow::Result<()> {
             themes::show_notices(window, cx);
             results::register(workspace, window, cx);
             incremental::register(workspace, window, cx);
+            panels::register(workspace, window, cx);
         })
         .detach();
 
@@ -412,7 +417,7 @@ fn open_in_front_window(paths: Vec<PathBuf>, app_state: Arc<AppState>, cx: &mut 
 
 /// A new window with the given files as tabs, or one empty document when there are none. Files
 /// open as invisible single-file worktrees, as File > Open does; a folder stays visible, so Zed's
-/// trust check holds back its own settings (see `trust_no_folder`). Zed's `open_paths` would
+/// trust check holds back its own settings (see `confine_folders`). Zed's `open_paths` would
 /// make every path visible, and a visible file brings Zed's trust prompt.
 fn open_in_new_window(
     paths: Vec<PathBuf>,
@@ -447,8 +452,19 @@ fn open_in_new_window(
 /// No folder is trusted: a folder's own `.zed/settings.json` and the language servers it names
 /// wait, so they cannot turn back on what Tessera's settings turn off (spec R4, R7). Zed creates
 /// this store in its `zed` crate, which Tessera does not link; without it Zed trusts every folder.
-fn trust_no_folder(cx: &mut gpui::App) {
+///
+/// No repository in a visible folder (Folder as Workspace, a folder opened from Finder) is
+/// tracked, so Zed's git store runs no `git` there: Tessera has no git UI (07-panels, FAW-GIT-1).
+fn confine_folders(cx: &mut gpui::App) {
     project::trusted_worktrees::init(Default::default(), cx);
+    cx.set_global(project::git_store::NoVisibleWorktreeRepositories);
+}
+
+/// A `git` Zed still runs on a repository enclosing an opened file never fetches the objects a
+/// partial clone left out from its remote (ADR 0011). Called before any other thread starts.
+fn forbid_git_lazy_fetch() {
+    // SAFETY: `main` calls this before it starts a thread, so nothing reads the environment.
+    unsafe { std::env::set_var("GIT_NO_LAZY_FETCH", "1") };
 }
 
 #[cfg(test)]
@@ -574,7 +590,8 @@ mod tests {
             let app_state = workspace::AppState::test(cx);
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
-            super::trust_no_folder(cx);
+            project_panel::init(cx);
+            super::confine_folders(cx);
             app_state
         });
         let fs = app_state.fs.as_fake();
@@ -909,7 +926,7 @@ mod tests {
             crate::marks::init(cx);
             workspace::init(app_state.clone(), cx);
             AppState::set_global(app_state.clone(), cx);
-            super::trust_no_folder(cx);
+            super::confine_folders(cx);
             super::close_windows(cx);
             super::never_empty(cx);
             cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -919,6 +936,7 @@ mod tests {
                     crate::documents::add_status_item(workspace, window, cx);
                     crate::results::register(workspace, window, cx);
                     crate::incremental::register(workspace, window, cx);
+                    crate::panels::register(workspace, window, cx);
                 }
             })
             .detach();

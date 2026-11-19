@@ -287,14 +287,14 @@ mod tests {
     }
 
     /// A command Tessera does not perform takes no keystroke from one it does: Ctrl+S given to
-    /// Open Folder as Workspace (41022, missing) leaves ⌘S with Save.
+    /// Open Containing Folder › Folder as Workspace (41025, missing) leaves ⌘S with Save.
     #[gpui::test]
     fn a_missing_command_takes_no_keystroke(cx: &mut TestAppContext) {
         crate::tests::real_app_state(cx);
         cx.update(|cx| {
             let file = ShortcutsFile::parse(
                 b"<NotepadPlus><InternalCommands>\
-                  <Shortcut id=\"41022\" Ctrl=\"yes\" Alt=\"no\" Shift=\"no\" Key=\"83\" />\
+                  <Shortcut id=\"41025\" Ctrl=\"yes\" Alt=\"no\" Shift=\"no\" Key=\"83\" />\
                   </InternalCommands></NotepadPlus>",
             )
             .expect("parses");

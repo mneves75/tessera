@@ -5,12 +5,17 @@ pub mod api;
 #[rustfmt::skip]
 mod char_category_table;
 pub mod char_class;
+pub mod char_panel;
 mod charclass;
+pub mod clipboard_history;
 pub mod codepage;
 pub mod column_editor;
 pub mod comment;
 pub mod doc;
+pub mod doc_list;
+pub mod file_browser;
 pub mod formats;
+pub mod function_list;
 pub mod hash;
 pub mod keys;
 pub mod lang_menu;
@@ -22,6 +27,7 @@ mod menu_table;
 pub mod path_completion;
 pub mod preferences;
 pub mod print;
+pub mod project;
 pub mod run;
 pub mod search;
 #[rustfmt::skip]

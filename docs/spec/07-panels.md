@@ -1,0 +1,192 @@
+# 07 — Panels
+
+Notepad++ v8.9.9's docked panels on Zed's docks (M6, [the plan](../specs/m6-panels/plan.md)).
+Paths are under `PowerEditor/` at tag `v8.9.9`; `fp:` is
+`src/WinControls/FunctionList/functionParser.cpp`, `panel:` is `functionListPanel.cpp` beside it.
+There is no Windows oracle yet: the fixtures are written from the rules and run on Notepad++'s own
+regex wrapper, so every row is "unverified against the reference build" (00-overview).
+
+## Function List
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| FL-LOAD-1 | `overrideMap.xml` maps a `langID` or a UDL name to a rule file; an entry needs an `id`; `langID` reads as pugixml's `as_int` with −1 when absent; each UDL takes the next slot after `L_EXTERNAL`, up to the table's size | fp:253-304 | `the_shipped_override_map_names_the_four_udl_parsers`, `an_association_overrides_the_lexer_named_file` |
+| FL-LOAD-2 | Without an entry, a language reads `<lexer name>.xml` (`_langNameInfoArray`, `src/ScintillaComponent/ScintillaEditView.cpp:99-200`); `L_JS_EMBEDDED` reads JavaScript's rules; a UDL reads only its entry | fp:151-180, panel:276-277 | same |
+| FL-LOAD-3 | The user's `functionList/` folder first, then the installed one (Tessera: the 48 shipped files, embedded unchanged); a file that does not load falls back | fp:35-48, :334-338 | `a_rule_file_needs_its_layout_and_an_id` |
+| FL-LOAD-4 | Rule files load with `parse_cdata \| parse_escapes \| parse_eol` and no `parse_wconv_attribute`: an attribute keeps its line breaks and tabs, which `(?x)` rules with `#` comments need | `src/NppXml.h:89-91` | `attribute_line_breaks_survive_so_free_spacing_comments_end` |
+| FL-LOAD-5 | A parser needs `NotepadPlus/functionList/parser` with an `id`; `displayName` defaults to the id; `classRange` and `function` make a mix parser, either alone a zone or unit parser; a zone's functions are named by `functionName/funcNameExpr` | fp:50-149, :188-250 | `a_rule_file_needs_its_layout_and_an_id` |
+| FL-RUN-1 | Every search is `SCI_SEARCHINTARGET` with `SCFIND_REGEXP \| SCFIND_POSIX \| SCFIND_REGEXP_DOTMATCHESNL`, no `SCFIND_MATCHCASE` (M3's `npp_regex`, ADR 0013); a pattern Boost refuses finds nothing | fp:397, :476, :540, :591, :636 | `rules_match_without_regard_to_case`, `an_invalid_pattern_finds_nothing` |
+| FL-RUN-2 | A match past its range, or ending exactly at its end, stops the loop | fp:407-413, :610-617, :645-652 | `a_match_ending_at_the_documents_end_is_dropped` |
+| FL-RUN-3 | Comment zones split the document; the zones between them start one byte after a comment and end one byte before the next | fp:671-697 | `the_byte_after_a_comment_is_outside_every_zone` |
+| FL-RUN-4 | Names are a chain of searches, each inside the last match; a name is the text of the last one, cut at 1023 bytes or its first NUL | fp:465-500, `ScintillaEditView.cpp:2733-2738` | `a_name_is_cut_at_1023_bytes` |
+| FL-RUN-5 | A class range ends where its open and close symbols balance, skipping symbols inside comments; the mix parser runs the class search again inside each class, then the unit parser in the text no class covers | fp:518-578, :580-628, :722-746 | the fixtures |
+| FL-RUN-6 | Tessera's addition, Notepad++ has no limit (Boost bounds each match, not the parse): one parse may search 512 MiB in all (`WORK_BYTES`, each search spending the bytes from its start to its match's end or its range's end) and find at most 10,000 entries (`MAX_ENTRIES`, so the panel never lays out more rows); a parse past either shows the root and "Too large to list", never a partial list | none (hardening) | `a_parse_stops_at_its_budget_and_when_cancelled` |
+| FL-FIX-1 | One fixture per shipped rule file (47): a source written for the rules and the expected tree | `installer/functionList/*.xml` | `every_shipped_rule_file_has_a_fixture_that_matches` |
+| FL-TREE-1 | An entry with a class goes under the root's first node of that exact name (compared through a `MAX_PATH` buffer, so a name over 259 UTF-16 units never matches), made with the entry's position | panel:55-82, `src/WinControls/TreeView/TreeView.cpp:284-305` | `the_tree_groups_by_class_sorts_and_filters` |
+| FL-TREE-2 | Unsorted is by position at every level; Sort is by name at every level, ignoring case | panel:123-172, `TreeView.cpp:820-845` | same |
+| FL-TREE-3 | The search box shows every leaf whose label contains the text, ignoring case, flat, in the current order | panel:582-628, `TreeView.cpp:713-756` | same, `the_function_list_lists_jumps_sorts_filters_and_hides` |
+| FL-TREE-4 | The caret marks the first leaf with the greatest line at or above the caret's | panel:374-436 | `the_caret_marks_the_nearest_entry_above_it` |
+| FL-PANEL-1 | View > Function List (`IDM_VIEW_FUNC_LIST`) shows the panel or hides it; showing, switching documents and saving reload it; a leaf's jump (FL-PANEL-4) moves the caret to its position and centers it, unfolding it; a document whose language has no parser shows no root | `src/NppCommands.cpp:1288-1303`, `src/Notepad_plus.cpp:6997-6998`, `src/NppIO.cpp:844-847`, panel:480-505 | `the_function_list_lists_jumps_sorts_filters_and_hides`, `a_language_without_a_parser_shows_no_root` |
+| FL-PANEL-3 | A reload cancels the parse still running, copies the document off the UI thread, and greys the previous rows, which do nothing until the new parse lands, so a click never jumps by a range the document no longer has | Tessera rule (panel:247-346 parses on the UI thread) | `a_row_from_before_a_reparse_never_jumps` |
+| FL-PANEL-4 | A click selects a row (the caret's entry is selected too, as `markEntry` selects it) and focuses the list; a double click jumps; Enter jumps to the selected row | panel:532-534, :543-549 | `a_row_jumps_on_double_click_and_enter_not_on_a_click` |
+| FL-PANEL-2 | Search text and Sort are kept per document across switches | panel:89-121, :318-334 | not yet tested |
+| FL-LANG-1 | A document's language is the first `langs.model.xml` language listing its extension, ignoring ASCII case; otherwise the Zed language the Language menu set | `src/langs.model.xml` | `an_extension_names_its_languages_parser` |
+
+### Deviations
+
+- **Sort order** compares Unicode lowercase, not the Windows locale's `TVM_SORTCHILDREN`.
+- **Folding state** of class nodes is not kept: nodes are always expanded (`retrieveFoldingStateTo`,
+  `TreeView.cpp:759-818`).
+- **Language** follows the extension before a Language menu choice; Notepad++ follows the
+  buffer's `LangType`, which the menu changes. Tessera has no per-buffer `LangType` before M4 merges.
+- The panel's toolbar has no preferences menu (`panel:348-372`: sort by default and
+  `funcListKeepState` belong to M7's `config.xml`).
+
+## Document List
+
+`vfs:` is `src/WinControls/VerticalFileSwitcher/VerticalFileSwitcher.cpp`, `vfslv:` is
+`VerticalFileSwitcherListView.cpp` beside it.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| DL-ROW-1 | A row's name is the file name without its extension (`PathFindFileName`, `PathRemoveExtension`), its extension keeps the dot (`PathFindExtension`: the last `.` with no space after it; a leading dot starts the extension), its path is the folder with its trailing separator (`_wsplitpath_s` drive and dir); an untitled document has a name only | vfslv:139-170 | `a_row_splits_name_extension_and_folder_as_the_shell_does` |
+| DL-ROW-2 | The rows are the active view's tabs in order, then the other view's | `src/Notepad_plus.cpp:6018-6042` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+| DL-SORT-1 | A header click on another column sorts it up; on the same column it cycles up, down, and the list's own order; up compares the column's text (`lstrcmp`), down reverses it | vfs:41-56, :434-448, :633-669 | `a_header_click_cycles_up_down_and_the_lists_own_order` |
+| DL-PANEL-1 | View > Document List (`IDM_VIEW_DOCLIST`) shows the panel or hides it; the current document's row is selected; a click switches to the document; a middle click closes it; a right click switches to it and shows the tab context menu, whose Close closes it, asking about unsaved changes as the tab's Close does | `src/NppCommands.cpp:1146-1166`, vfs:305-333, :362-420, :603-631, `src/NppNotification.cpp:1026-1112` | `the_document_list_lists_switches_sorts_closes_and_hides` |
+
+### Deviations
+
+- **Columns.** Name, Ext. and Path always show; Notepad++ hides Path by default
+  (`src/Parameters.h:866-868`, `fileSwitcherWithoutPathColumn`), a `config.xml` setting for M7.
+- **Sort order** approximates `lstrcmp`'s word sort: case-insensitive, lowercase first on a tie.
+  The `MAX_PATH` text buffers of `ListViewCompareProc` are not modeled.
+- **Context menu** has Close only, not the rest of the tab menu; the multi-selection menu
+  (`IDM_DOCLIST_FILESCLOSE` and the others) is absent because rows select one at a time.
+- Not yet: the status icons (saved, unsaved, read-only, monitored, vfslv:247), view groups,
+  double-click on the empty area opening a new document (vfs:351-360), Enter on a row, the
+  path tooltip, and column widths.
+
+## Document Map
+
+`dm:` is `src/WinControls/DocumentMap/documentMap.cpp`. Zed v1.28.1's minimap stands for the map
+(portability ledger, `rewritten`).
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| DM-1 | View > Document Map (`IDM_VIEW_DOC_MAP`) shows the map or hides it; the map is one scaled copy of the active document, with the visible zone marked; a click or drag in it scrolls the editor | `src/NppCommands.cpp:1249-1269`, dm:32-59, :207-244, :510-620 | `the_document_map_is_the_active_editors_minimap` |
+
+### Deviations
+
+- The map sits inside the editor, not in a dock; it is Zed's `minimap.show` (`always` or `never`)
+  with `display_in: active_editor`.
+- The shown state is an in-memory override of Zed's editor settings: it lasts until the session
+  ends or Zed's settings file changes. Notepad++ keeps it in `config.xml`'s docking state (M7).
+- Zed's minimap follows its own scaling and wrapping, not Notepad++'s zoom -10 (dm:340) and the
+  editor's wrap mode (dm:169-205). The map's folding sync (dm:305-313) is absent.
+
+## Folder as Workspace
+
+`fb:` is `src/WinControls/FileBrowser/fileBrowser.cpp`. The panel is Zed's project panel
+(`project_panel` at v1.28.1, its menu patched by FAW-MENU-1) inside Tessera's `FolderPanel`, one visible worktree per
+root; files opened from File > Open stay invisible worktrees and never show here.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| FAW-PANEL-1 | View > Folder as Workspace (`IDM_VIEW_FILEBROWSER`) shows the panel or hides it; File > Open Folder as Workspace (`IDM_FILE_OPENFOLDERASWORKSPACE`) asks for a folder, shows the panel and adds it | `src/NppCommands.cpp:1211-1247`, `:325-359` | `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
+| FAW-ROOT-1 | A folder that does not exist is ignored; one trailing separator is dropped; a root already there changes nothing; a folder inside a root is revealed in that root; a folder holding a root is refused with "A sub-folder of the folder you want to add exists"; folders compare case-sensitively, component by component | fb:109-127, :1047-1089 | `a_folder_is_added_once_and_never_nested_in_another_root`, `folder_as_workspace_adds_roots_refuses_delete_and_hides` |
+| FAW-DROP-1 | Nothing dropped on the panel moves, copies, replaces or removes an entry: the tree accepts no drop (`addCanNotDropInList` for every node); files dropped from Finder open in the editor as `dropFiles` opens them; a drag from the panel to the editor still opens the file. Tessera's guard takes every mouse-up of a drag over the panel in the capture phase, before Zed's rows (whose Replace removes the destination before copying) see it | fb:217-227, `src/Notepad_plus.cpp:4702-4762` | `a_drop_on_the_panel_moves_and_replaces_nothing` |
+| FAW-MENU-1 | The context menu lists no entry that removes a file or does nothing: no Trash, Delete, Undo, Redo (refused, FAW-GUARD-1) or Open in Terminal (Tessera links no terminal); Notepad++'s FileBrowser menus have no delete either. Zed's `project_panel` is vendored for it (portability ledger) | fb:400-448 | `the_context_menu_shows_no_dead_entry` |
+| FAW-GIT-1 | Adding a folder starts no `git`: Zed's git store tracks no repository a visible worktree finds (vendored `project`, portability ledger), so no scan is scheduled; `GIT_NO_LAZY_FETCH=1` is in Tessera's environment for the `git` Zed still runs on a repository enclosing an opened file (ADR 0011) | Tessera rule (AGENTS.md, local only) | `a_repository_folder_starts_no_git`, `the_printed_environment_forbids_git_lazy_fetch` |
+| FAW-GUARD-1 | Zed's Trash, Delete, Undo and Redo (whose undo of a creation trashes) and its git actions (Restore File, Add to .gitignore, Add to .git/info/exclude, File History, Open and Copy File Permalink, Clone) are stopped in the capture phase by a dispatch node around the panel, so neither the context menu nor a key reaches them; File > Move to Recycle Bin stays the only way Tessera removes a file | Tessera rule (AGENTS.md, ADR 0018) | `folder_as_workspace_adds_roots_refuses_delete_and_hides`, `every_refused_action_is_registered` |
+
+Project-panel actions left enabled, each through Tessera's `Fs` wrapper or without writing:
+
+- New File, New Folder, Rename, Cut, Copy, Paste and Duplicate: Zed's worktree
+  calls `Fs::create_file`, `create_dir`, `rename` and `copy_file`, which `crate::fs` routes and may
+  refuse.
+- Remove from Project (a root's menu): drops the worktree; the folder stays on disk, as
+  Notepad++'s Remove does.
+- Open, the splits, Find in Folder, Copy Path, Copy Relative Path, Compare Marked Files, Reveal in
+  Finder and Open in Default App (these two hand the path to macOS on the user's click), fold and
+  unfold, collapse and expand.
+
+The git entries never appear: no repository is tracked in a root (FAW-GIT-1), so the menu hides
+them; the guard holds if that changes. Adding a folder starts Zed's worktree scan and file watcher
+on it, as opening a folder from Finder already did: reads only, no process, nothing on the network
+(ADR 0011).
+
+### Deviations
+
+- Not yet: the folder list in `session.xml` and `config.xml`'s `<FileBrowser>` (`root@foldername`,
+  `expanded@path`, `latestSelectedItem`; `src/Parameters.cpp:3668-3750`, `:4942-4958`,
+  `:5677-5720`): Tessera has no writer for either on this branch (M2's session writer, M7's
+  config). Roots last until the window closes.
+- Folders dropped from Finder are ignored; Notepad++ adds them as roots when only folders are
+  dropped (`launchFileBrowser`, `src/Notepad_plus.cpp:4776-4781`).
+- Not yet: Notepad++'s own root menu (Remove All, Locate Current File, Explorer and cmd here,
+  Find in Files) and the folder-updater thread; Zed's watcher does that work.
+
+## Clipboard History
+
+`ch:` is `src/WinControls/ClipboardHistory/clipboardHistoryPanel.cpp`.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| CH-PANEL-1 | Edit > Clipboard History (`IDM_EDIT_CLIPBOARDHISTORY_PANEL`) shows the panel or hides it; copies are kept from the panel's first showing, as Notepad++ joins the clipboard chain only when the panel's dialog is created | `src/NppCommands.cpp:1113-1128`, ch:317-321 | `clipboard_history_keeps_copies_and_inserts_them` |
+| CH-ADD-1 | A copy equal to the newest entry changes nothing; one equal to an older entry moves to the top; any other goes on top; nothing is ever dropped (v8.9.9 has no cap) | ch:140-167, :224-252 | `a_copy_goes_on_top_once_and_nothing_is_dropped`, `clipboard_history_keeps_copies_and_inserts_them` |
+| CH-ADD-2 | Only what Tessera wrote is recorded: the pasteboard's `changeCount` is taken when Tessera's copy starts and the text is read only if the count moved, so a command that writes nothing (Cut in a read-only document) never reads another app's copy. Notepad++ needs no such check: its chain listener sees every copy (Deviations) | ch:342-354 | `a_command_that_writes_nothing_records_nothing`, `a_write_raises_the_change_count` |
+| CH-SHOW-1 | A label is the entry cut at 256 UTF-16 units, one fewer when the cut would split a surrogate pair, then `...` | ch:169-222 | `a_label_stops_at_256_utf16_units_without_splitting_a_pair` |
+| CH-INS-1 | A double click replaces the active document's selection with the entry and focuses the document; the insert is an editor edit, so undo and `safe_save` stay the only paths | ch:254-311 | `clipboard_history_keeps_copies_and_inserts_them` |
+
+### Deviations
+
+- Notepad++ reads the clipboard on every `WM_DRAWCLIPBOARD`, including other programs' copies.
+  Tessera reads the pasteboard only right after a copy it performs (Zed's Copy, Cut and Copy and
+  Trim, seen in the capture phase and read after the dispatch, and the AI panel's Copy), and only
+  when that copy changed it (CH-ADD-2): nothing in the background, no polling, so other apps'
+  copies are not listed.
+- No binary entries: Notepad++'s `CF_NPPTEXTLEN` copies (text with NULs) and its 257-byte binary
+  label have no Zed counterpart; Zed's pasteboard text is kept whole.
+- The history lives in memory for the app's life and is shared by every window.
+
+## Character Panel
+
+`acp:` is `src/WinControls/AnsiCharPanel/ansiCharPanel.cpp`, `alv:` is `asciiListView.cpp` beside it.
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| CHAR-PANEL-1 | Edit > Character Panel (`IDM_EDIT_CHAR_PANEL`) shows the panel or hides it; its rows follow the active document's character set, and a document without one (Unicode, or ANSI with none chosen) reads as `CP_ACP`, Tessera's 1252 (ENC-SYS-1) | `src/NppCommands.cpp:1096-1111`, acp:41-45, :70-71, alv:31-39 | `the_character_panel_inserts_characters_and_cells` |
+| CHAR-ROW-1 | 256 rows of Value, Hex (two upper-case digits), Character (NULL to US and Space for 0-32, DEL for 127, else the byte decoded in the code page), HTML Name, HTML Decimal and HTML Hexadecimal; the HTML columns only for `CP_ACP` and 1252: 32-126 and 160-255 numbered as themselves except `-` (U+2212), 128-159 by their Unicode values where 1252 has one | acp:55-67, alv:43-126, :128-447, :449-514, :516-575 | `rows_follow_the_code_page_and_fill_html_only_for_1252` |
+| CHAR-INS-2 | The Character column inserts the byte itself: CR (13) stays a lone CR and LF (10) a lone LF whatever the document's EOL mode, as `SCI_ADDTEXT` adds it; Tessera applies it as an edit of the Notepad++ view, an exception to the EOL mode, and the caret follows it | acp:163-194 | `the_character_column_inserts_a_break_byte_as_it_is` |
+| CHAR-INS-3 | A click selects a row and focuses the panel; Enter inserts the selected row's character | acp:123-135 | `enter_inserts_the_selected_rows_character` |
+| CHAR-INS-1 | A double click on the Character column replaces the selection with the byte's character in the code page; on another column, with that cell's text; the document takes focus | acp:94-117, :163-221 | `the_character_column_inserts_the_character_and_others_their_text`, `the_character_panel_inserts_characters_and_cells` |
+
+### Deviations
+
+- The arrow keys do not move the row selection yet; a click selects.
+- An ANSI document without a character set holds Unicode text in Tessera, so the Character
+  column inserts the 1252 character, which is what Notepad++'s raw byte shows in `CP_ACP`.
+
+## Projects 1-3
+
+`pp:` is `src/WinControls/ProjectPanel/ProjectPanel.cpp`; the file format is
+[02-formats/project.md](02-formats/project.md).
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| PRJ-PANEL-1 | View > Project > Project Panel 1-3 (`IDM_VIEW_PROJECT_PANEL_1`-`3`) shows that panel or hides it; each panel holds its own workspace; the root shows the workspace file's name, or Workspace for a new one, marked when unsaved | `src/NppCommands.cpp:1168-1198`, pp:341-398, :818-852 | `a_project_panel_opens_edits_and_saves_a_workspace` |
+| PRJ-PANEL-2 | The root's menu opens a workspace (a file that is not one is refused with a message naming it, the tree unchanged), adds a project named Project Name, saves, and saves as; a save writes through `safe_save`, and a failed write says the workspace was not saved | pp:400-468, :1006-1018, :1092-1158 | same |
+| PRJ-PANEL-3 | A project's or folder's menu renames it (an empty name is refused), adds a folder named Folder Name, adds files, adds a directory's files (PRJ-ADD-2) and removes it, asking when it has content; a file's menu removes it, always asking | pp:1043-1100, :1165-1205, :1288-1393 | same |
+| PRJ-PANEL-5 | Open Workspace with unsaved edits first asks "The current workspace was modified. Do you want to save the current project?" with Yes, No and Cancel: Yes saves (to its file, or through Save As for a new one) and stops if that fails or is cancelled, No goes on without saving, Cancel stops before the file dialog | pp:935-962, :1092-1096 | `open_workspace_asks_before_replacing_unsaved_edits` |
+| PRJ-PANEL-4 | A double click on a file opens it | pp:627-653 | not yet tested |
+
+### Deviations
+
+- `IDM_VIEW_SWITCHTO_PROJECT_PANEL_1`-`3` are in Notepad++'s shortcut table only
+  (`src/Parameters.cpp:391-393`), not in a menu, so they are Tessera actions
+  (`tessera::SwitchToProjectPanel1`-`3`) that show and focus the panel, not menu commands.
+- Not yet: Move Up/Down, New Workspace, Reload, Save a Copy As, Find in Projects, Modify File
+  Path, the invalid-file icon, folding state, drag and drop, and asking to save an unsaved
+  workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
+- Add Folder is refused, and Add Files from Directory stops, where the tree would pass
+  PRJ-FMT-5's 256 levels.

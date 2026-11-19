@@ -2806,3 +2806,20 @@ fn a_folder_reads_and_writes_only_where_it_was_opened() {
         .expect("written in place");
     assert_eq!(read(&root.join("sub/doc.txt")), "new\n");
 }
+
+/// A capped read takes a file at the cap whole and refuses one past it, naming the cap
+/// (02-formats/project.md, PRJ-FMT-7).
+#[test]
+fn read_bound_at_most_refuses_a_file_past_its_cap() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.workspace", "12345");
+    let (bytes, _) = read_bound_at_most(&document, 5).expect("at the cap");
+    assert_eq!(bytes, b"12345");
+    assert_eq!(
+        read_bound_at_most(&document, 4).err(),
+        Some(SaveError::NotReadable {
+            path: document.clone(),
+            reason: "it is larger than 4 bytes".to_owned()
+        })
+    );
+}

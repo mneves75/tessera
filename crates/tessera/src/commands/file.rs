@@ -16,7 +16,7 @@ type Context<'a> = gpui::Context<'a, Workspace>;
 /// (ADR 0021; `tessera-cli run` performs them).
 pub(crate) const STAYS_IN: &[&str] = &[];
 
-/// The commands here whose handler reaches past the editor: the disk, Terminal, the default viewer (ADR 0021; `tessera-cli
+/// The commands here whose handler reaches past the editor: the disk, Terminal, the default viewer, a folder chosen in a panel (ADR 0021; `tessera-cli
 /// run` refuses them).
 pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_FILE_OPEN_CMD",
@@ -25,6 +25,7 @@ pub(crate) const REACHES_OUT: &[&str] = &[
     "IDM_FILE_RELOAD",
     "IDM_FILE_SAVECOPYAS",
     "IDM_FILE_DELETE",
+    "IDM_FILE_OPENFOLDERASWORKSPACE",
 ];
 
 pub(crate) fn run(
@@ -35,6 +36,10 @@ pub(crate) fn run(
 ) -> super::Done {
     match name {
         "IDM_FILE_RELOAD" => return reload(workspace, window, cx),
+        // NppCommands.cpp:325-359
+        "IDM_FILE_OPENFOLDERASWORKSPACE" => {
+            crate::panels::folder_workspace::open_folder(window, cx)
+        }
         "IDM_FILE_SAVECOPYAS" => return save_a_copy_as(workspace, window, cx),
         "IDM_FILE_DELETE" => return move_to_trash(workspace, window, cx),
         "IDM_FILE_OPEN_DEFAULT_VIEWER" => {

@@ -1,0 +1,11 @@
+[Setup]
+AppName=Test
+
+[Files]
+Source: "a.exe"
+
+[Code]
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+end;
