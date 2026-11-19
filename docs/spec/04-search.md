@@ -644,6 +644,14 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   its code page cannot hold, is never rewritten (data safety, an exception: Notepad++ saves
   what it decoded). Status: `Replace in Files: 1 occurrence was replaced.` or `… <n>
   occurrences were replaced.` (`:2158-2166`).
+  Limit, a rewrite in place: the binding a write is checked against is the folder's and the
+  file's device and inode, so another program that rewrites a file's bytes in place, keeping
+  its inode, between Replace in Files' read and its write is not seen, and its bytes are
+  replaced by the ones Replace in Files computed from the earlier read. This is ADR 0018's
+  Limit 1 ("A rewrite in place … keeps its inode, so identity cannot see it, and the save
+  overwrites that program's bytes"; stated on `feat/m2-lifecycle` at 916434f), which M2 ticket
+  5's modification-time check owns. Notepad++ has the same window and no check at all: it loads
+  the file, replaces in the buffer and saves over it (`Notepad_plus.cpp:2112-2139`).
 - Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
   asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
   read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
