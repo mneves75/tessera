@@ -109,6 +109,20 @@ entitlement.
   open, or a path; an edit whose text is not found exactly once, and applying a proposal to a
   document changed since; any tool name Tessera did not define (the request is stopped).
 
+### Accepted after Codex's final M9 pass (2026-11-19)
+
+- **Chat mode runs the user's installed pi extensions.** Chat mode's pi is the user's pi: it loads
+  the extensions the user installed, as the user's own pi does, and they see the prompt text and
+  run with pi's permissions (P `dist/core/agent-session.js:1658`). Tools stay off by flag
+  (`--no-tools`, `--no-mcp`), so the model can call nothing. This is the user's choice of pi
+  setup, not an escalation by Tessera; agent mode, where Tessera grants tools, loads only
+  Tessera's extension. ADR 0012 records the same for chat.
+- **Retargeting the `auth.json` link.** pi locks the resolved login file and writes through the
+  link's path (P `core/auth-storage.js:92,143–148`), so whoever can replace the link, or a
+  folder above it, can point a token refresh at another file. That takes write access to a
+  folder of the user's own (Tessera's data folder, now 0700, or the user's pi folder), which a
+  process of the same user already has; the threat model above gives it no more.
+
 ## Spotlight
 
 None by default: opening a file donates nothing. A Tessera-only setting, "Index recent files in
