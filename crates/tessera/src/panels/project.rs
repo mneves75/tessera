@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use editor::Editor;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Pixels,
-    Point, PromptLevel, Subscription, WeakEntity, Window, anchored, deferred, prelude::*, px,
+    Point, PromptLevel, Subscription, Task, WeakEntity, Window, anchored, deferred, prelude::*, px,
 };
 use npp_core::project::{self as prj, Folder, Node};
 use safe_save::FileBinding;
@@ -132,21 +132,30 @@ impl<const N: usize> ProjectPanel<N> {
         }
     }
 
-    /// `openWorkSpace` (pp:341-389): reads the file through `safe_save` and replaces the tree; a
-    /// file that is not a workspace is refused and the tree stays.
-    pub(crate) fn open_workspace(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
-        let Ok((bytes, binding)) = safe_save::read_bound(path) else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let Some(projects) = prj::parse(&text, &path.to_string_lossy()) else {
-            return false;
-        };
-        self.projects = projects;
-        self.file = Some((path.to_path_buf(), binding));
-        self.dirty = false;
-        cx.notify();
-        true
+    /// `openWorkSpace` (pp:341-389): reads the file through `safe_save` off the UI thread, at most
+    /// `MAX_FILE_BYTES` (PRJ-FMT-7), and replaces the tree; a file that is not a workspace, or is
+    /// cut short (PRJ-FMT-6), is refused and the tree stays. Only the workspace file is read:
+    /// none of the files it names opens, wherever its paths point (PRJ-FMT-3).
+    pub(crate) fn open_workspace(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<bool> {
+        let load = cx.background_spawn(async move {
+            let (bytes, binding) = safe_save::read_bound_at_most(&path, prj::MAX_FILE_BYTES).ok()?;
+            let text = String::from_utf8_lossy(&bytes);
+            let projects = prj::parse(&text, &path.to_string_lossy())?;
+            Some((path, projects, binding))
+        });
+        cx.spawn(async move |panel, cx| {
+            let Some((path, projects, binding)) = load.await else {
+                return false;
+            };
+            panel
+                .update(cx, |panel, cx| {
+                    panel.projects = projects;
+                    panel.file = Some((path, binding));
+                    panel.dirty = false;
+                    cx.notify();
+                })
+                .is_ok()
+        })
     }
 
     /// `writeWorkSpace` (pp:416-468) to `path` through `safe_save`, bound to the file last read or
@@ -350,19 +359,24 @@ impl<const N: usize> ProjectPanel<N> {
             let Some(path) = paths.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next()) else {
                 return;
             };
+            let Ok(opening) = panel.update(cx, |panel, cx| panel.open_workspace(path.clone(), cx))
+            else {
+                return;
+            };
+            if opening.await {
+                return;
+            }
             panel
-                .update_in(cx, |panel, window, cx| {
-                    if !panel.open_workspace(&path, cx) {
-                        // pp:1092-1114
-                        let name = path.display().to_string();
-                        drop(window.prompt(
-                            PromptLevel::Warning,
-                            "The workspace could not be opened.\nIt seems the file to open is not a valid project file.",
-                            Some(&name),
-                            &["OK"],
-                            cx,
-                        ));
-                    }
+                .update_in(cx, |_, window, cx| {
+                    // pp:1092-1114
+                    let name = path.display().to_string();
+                    drop(window.prompt(
+                        PromptLevel::Warning,
+                        "The workspace could not be opened.\nIt seems the file to open is not a valid project file.",
+                        Some(&name),
+                        &["OK"],
+                        cx,
+                    ));
                 })
                 .ok();
         })
@@ -749,7 +763,36 @@ mod tests {
             .read_with(cx, |w, cx| w.panel::<ProjectPanel<2>>(cx))
             .expect("registered");
 
-        assert!(panel.update(cx, |p, cx| p.open_workspace(&ws, cx)));
+        // Absolute and `..` names load as Notepad++ loads them, and opening opens none of them.
+        let far = dir.join("far.workspace");
+        std::fs::write(
+            &far,
+            "<NotepadPlus><Project name=\"Far\"><File name=\"/etc/hosts\" /><File name=\"../up.txt\" /></Project></NotepadPlus>",
+        )
+        .expect("write");
+        let items = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.items(cx).count())
+        };
+        let before = items(cx);
+        let opening = panel.update(cx, |p, cx| p.open_workspace(far.clone(), cx));
+        assert!(opening.await);
+        assert_eq!(
+            labels(&panel, cx),
+            ["far.workspace", "  Far", "    hosts", "    up.txt"]
+        );
+        let up = dir.parent().expect("a parent").join("up.txt");
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.projects[0].children.clone()),
+            [
+                Node::File("/etc/hosts".to_owned()),
+                Node::File(up.to_string_lossy().into_owned())
+            ]
+        );
+        cx.run_until_parked();
+        assert_eq!(items(cx), before, "no file the workspace names opens");
+
+        let opening = panel.update(cx, |p, cx| p.open_workspace(ws.clone(), cx));
+        assert!(opening.await);
         assert_eq!(labels(&panel, cx), ["site.workspace", "  Web", "    a.txt"]);
 
         let b = dir.join("b.txt");
@@ -793,7 +836,14 @@ mod tests {
         );
         assert_eq!(labels(&panel, cx)[0], "site.workspace");
 
-        assert!(!panel.update(cx, |p, cx| p.open_workspace(&bad, cx)));
+        let opening = panel.update(cx, |p, cx| p.open_workspace(bad.clone(), cx));
+        assert!(!opening.await);
+        // A file past the cap is refused before it is read (PRJ-FMT-7).
+        let huge = dir.join("huge.workspace");
+        let file = std::fs::File::create(&huge).expect("create");
+        file.set_len(prj::MAX_FILE_BYTES + 1).expect("grow");
+        let opening = panel.update(cx, |p, cx| p.open_workspace(huge.clone(), cx));
+        assert!(!opening.await);
         assert_eq!(labels(&panel, cx)[1], "  Web");
 
         cx.update(|window, cx| window.dispatch_action(Box::new(SwitchToProjectPanel3), cx));

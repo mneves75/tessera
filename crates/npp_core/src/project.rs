@@ -8,6 +8,10 @@ use quick_xml::{
     events::{BytesStart, Event},
 };
 
+/// The largest workspace file read (PRJ-FMT-7). Notepad++ sets no limit; Tessera refuses a
+/// larger file so the panel never holds more than this in memory to parse it.
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
+
 /// The deepest an element may sit, `<NotepadPlus>` being level 1 (PRJ-FMT-5). Notepad++ sets
 /// no limit; Tessera refuses a deeper file so no tree walk can exhaust the stack.
 pub const MAX_DEPTH: usize = 256;
@@ -74,7 +78,8 @@ pub fn absolute_path(name: &str, workspace: &str) -> String {
 /// projects under `<NotepadPlus>`; `None` when that root or its first `<Project>` is missing.
 /// Elements other than `Folder` and `File` are skipped; a missing `name` reads as empty. Attribute
 /// whitespace is normalized to spaces, as pugixml's default `parse_wconv_attribute` does. Any
-/// element nested deeper than [`MAX_DEPTH`] refuses the file.
+/// element nested deeper than [`MAX_DEPTH`] refuses the file, and so does a file that ends before
+/// its elements close (PRJ-FMT-6), as pugixml's load does (`src/pugixml/pugixml.cpp:3586-3587`).
 #[must_use]
 pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
     let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
@@ -93,7 +98,8 @@ pub fn parse(xml: &str, workspace: &str) -> Option<Vec<Folder>> {
                 close(closed, &mut stack, &mut projects);
                 continue;
             }
-            Event::Eof => break,
+            Event::Eof if stack.is_empty() => break,
+            Event::Eof => return None,
             _ => continue,
         };
         let Some(start) = start else { continue };

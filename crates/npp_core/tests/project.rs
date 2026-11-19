@@ -159,3 +159,15 @@ fn a_directory_walk_stops_at_its_level_budget() {
     );
     assert_eq!(folder_nodes(root, 0), []);
 }
+
+/// PRJ-FMT-6: a file that ends before every element is closed is refused, as pugixml's load is
+/// (`status_end_element_mismatch` when the last tag is not closed, `src/pugixml/pugixml.cpp:3586-3587`,
+/// checked by `openWorkSpace`, pp:357-360): no cut of a valid file reads as projects.
+#[test]
+fn a_truncated_workspace_is_refused() {
+    let whole = "<NotepadPlus>\r\n    <Project name=\"A\">\r\n        <File name=\"a.txt\" />\r\n    </Project>\r\n    <Project name=\"B\" />\r\n</NotepadPlus>";
+    assert!(parse(whole, WS).is_some());
+    for cut in 0..whole.len() {
+        assert_eq!(parse(&whole[..cut], WS), None, "cut at {cut}: {:?}", &whole[..cut]);
+    }
+}

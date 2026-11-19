@@ -2442,3 +2442,20 @@ fn a_removal_takes_a_link_to_the_bound_file_not_its_target() {
     assert_eq!(refused, Err(changed(&link)));
     assert!(fs::symlink_metadata(&link).is_ok(), "the link is back");
 }
+
+/// A capped read takes a file at the cap whole and refuses one past it, naming the cap
+/// (02-formats/project.md, PRJ-FMT-7).
+#[test]
+fn read_bound_at_most_refuses_a_file_past_its_cap() {
+    let directory = temp();
+    let document = write(directory.path(), "doc.workspace", "12345");
+    let (bytes, _) = read_bound_at_most(&document, 5).expect("at the cap");
+    assert_eq!(bytes, b"12345");
+    assert_eq!(
+        read_bound_at_most(&document, 4).err(),
+        Some(SaveError::NotReadable {
+            path: document.clone(),
+            reason: "it is larger than 4 bytes".to_owned()
+        })
+    );
+}
