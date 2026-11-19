@@ -24,6 +24,7 @@ todo = "deny"
 npp_core = { path = "crates/npp_core" }
 pi_rpc = { path = "crates/pi_rpc" }
 safe_save = { path = "crates/safe_save" }
+tessera_cli = { path = "crates/tessera_cli" }
 
 # Third-party crates, at the versions Zed v1.28.1's lock already resolves
 anyhow = "1.0"

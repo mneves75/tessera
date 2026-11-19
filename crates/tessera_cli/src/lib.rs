@@ -1,0 +1,527 @@
+//! The agent CLI's protocol (ADR 0021, MAC-CLI-1): argument parsing, with Notepad++'s own
+//! command-line flags where they map, and one JSON request and one JSON reply per connection over
+//! a Unix socket only the same user can reach. No Zed or GPUI here: the app links this crate for
+//! the server side, and `tessera-cli` for the client side.
+
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+/// The socket's file name in the per-user temp folder.
+pub const SOCKET_NAME: &str = "tessera-cli.sock";
+/// Names another socket path; tests use a temporary folder.
+pub const SOCKET_ENV: &str = "TESSERA_CLI_SOCKET";
+
+/// One request; the app answers each with one [`Reply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Request {
+    /// Opens `paths` (absolute). With `wait`, the reply comes once every one of them is closed.
+    Open {
+        paths: Vec<PathBuf>,
+        line: Option<u32>,
+        column: Option<u32>,
+        language: Option<String>,
+        read_only: bool,
+        new_window: bool,
+        wait: bool,
+    },
+    /// The open documents, front window first.
+    List,
+    /// Moves the caret of the active document (1-based line and column).
+    Goto { line: u32, column: Option<u32> },
+    /// Runs a menu command by `IDM_*` name or numeric id.
+    Run { command: String },
+    /// The text of an open document, as the editor holds it; never read from disk.
+    Text { path: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
+    /// The file's path, or the untitled name ("new 1").
+    pub name: String,
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub error: Option<String>,
+    #[serde(default)]
+    pub documents: Vec<Document>,
+    pub text: Option<String>,
+}
+
+impl Reply {
+    pub fn refused(error: impl Into<String>) -> Reply {
+        Reply {
+            error: Some(error.into()),
+            ..Reply::default()
+        }
+    }
+}
+
+pub const USAGE: &str = "usage: tessera [open|wait] <files> [-nLINE] [-cCOL] [-lLANG] [-ro] [-multiInst] [-nosession]
+       tessera list
+       tessera goto <line> [col]
+       tessera run <IDM_* name or id>
+       tessera text <file>";
+
+/// What the command line asks for: a request, or the usage text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parsed {
+    Request(Request),
+    Help,
+}
+
+/// Parses the arguments after the program name. Relative paths are made absolute against `cwd`.
+///
+/// Bare arguments mean `open`. Notepad++'s flags are single-dash and take their value attached
+/// (`-n12`, `getParamVal`, `winmain.cpp:229–243`); `-n 12` with the value apart is also taken,
+/// as the CLI's own usage writes it. `-multiInst`, `-ro` and `-nosession` are Notepad++'s
+/// (`winmain.cpp:340–345`, read at `722–733`); `-n`, `-c` at `759–760`; `-l` at `267–273`.
+/// Notepad++ ignores a flag it does not know; so does Tessera, rather than open a file named `-x`.
+pub fn parse(args: &[String], cwd: &Path) -> Result<Parsed, String> {
+    let (command, rest) = match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => return Ok(Parsed::Help),
+        Some(c @ ("open" | "wait" | "list" | "goto" | "run" | "text")) => (c, &args[1..]),
+        Some(_) => ("open", args),
+    };
+    let request = match command {
+        "list" => {
+            no_more(rest)?;
+            Request::List
+        }
+        "goto" => {
+            let line = number(rest.first(), "goto needs a line number")?;
+            let column = rest
+                .get(1)
+                .map(|c| number(Some(c), "the column must be a number"))
+                .transpose()?;
+            no_more(rest.get(2..).unwrap_or_default())?;
+            Request::Goto { line, column }
+        }
+        "run" => match rest {
+            [command] => Request::Run {
+                command: command.clone(),
+            },
+            _ => return Err("run needs one command".into()),
+        },
+        "text" => match rest {
+            [path] => Request::Text {
+                path: absolute(path, cwd),
+            },
+            _ => return Err("text needs one file".into()),
+        },
+        _ => open(rest, cwd, command == "wait")?,
+    };
+    Ok(Parsed::Request(request))
+}
+
+fn open(args: &[String], cwd: &Path, wait: bool) -> Result<Request, String> {
+    let (mut line, mut column, mut language) = (None, None, None);
+    let (mut read_only, mut new_window) = (false, false);
+    let mut paths = Vec::new();
+    let mut args = args.iter().peekable();
+    let mut switches = true;
+    while let Some(arg) = args.next() {
+        if !switches || !arg.starts_with('-') || arg == "-" {
+            paths.push(absolute(arg, cwd));
+            continue;
+        }
+        match arg.as_str() {
+            "--" => switches = false,
+            "-multiInst" => new_window = true,
+            "-ro" => read_only = true,
+            "-nosession" => {}
+            _ => {
+                let (flag, value) = arg[1..].split_at(1);
+                let value = match (value.is_empty(), args.peek()) {
+                    (true, Some(next)) if matches!(flag, "n" | "c") => {
+                        args.next().cloned().unwrap_or_default()
+                    }
+                    _ => value.to_string(),
+                };
+                match flag {
+                    "n" => line = Some(number(Some(&value), "-n needs a line number")?),
+                    "c" => column = Some(number(Some(&value), "-c needs a column number")?),
+                    "l" if !value.is_empty() => language = Some(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if wait && paths.is_empty() {
+        return Err("wait needs at least one file".into());
+    }
+    Ok(Request::Open {
+        paths,
+        line,
+        column,
+        language,
+        read_only,
+        new_window,
+        wait,
+    })
+}
+
+fn number(arg: Option<&String>, error: &str) -> Result<u32, String> {
+    arg.and_then(|a| a.parse().ok()).ok_or_else(|| error.into())
+}
+
+fn no_more(rest: &[String]) -> Result<(), String> {
+    match rest.first() {
+        Some(extra) => Err(format!("unexpected argument {extra}")),
+        None => Ok(()),
+    }
+}
+
+fn absolute(path: &str, cwd: &Path) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
+}
+
+/// The socket path: `TESSERA_CLI_SOCKET`, or [`SOCKET_NAME`] in the per-user temp folder
+/// (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, which only the user can enter).
+pub fn socket_path() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os(SOCKET_ENV) {
+        return Ok(PathBuf::from(path));
+    }
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the buffer is writable for its whole length, which is passed.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    if len == 0 || len > buffer.len() {
+        return Err(io::Error::other("no per-user temp folder"));
+    }
+    buffer.truncate(len - 1);
+    let folder = String::from_utf8(buffer).map_err(io::Error::other)?;
+    Ok(Path::new(&folder).join(SOCKET_NAME))
+}
+
+/// Refuses a peer that is not this user (`getpeereid(2)`).
+pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: the descriptor is the stream's and both out-pointers are valid.
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    if uid != me {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the socket's peer is uid {uid}, not {me}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Binds the socket at mode 0600. A socket file that no app answers on is stale and replaced; one
+/// that answers belongs to a running app and is left alone.
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    if path.exists() {
+        if UnixStream::connect(path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "another Tessera answers on the socket",
+            ));
+        }
+        std::fs::remove_file(path)?;
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// One accepted connection: its request, and the way to answer it once.
+pub struct Incoming {
+    pub request: Request,
+    stream: UnixStream,
+}
+
+impl Incoming {
+    pub fn reply(mut self, reply: &Reply) {
+        let mut line = serde_json::to_vec(reply).unwrap_or_default();
+        line.push(b'\n');
+        if let Err(error) = self.stream.write_all(&line) {
+            log_debug(&format!("tessera-cli reply: {error}"));
+        }
+    }
+}
+
+fn log_debug(message: &str) {
+    if std::env::var_os("TESSERA_CLI_DEBUG").is_some() {
+        eprintln!("{message}");
+    }
+}
+
+/// Accepts connections until the listener fails, handing each checked request to `handle` on the
+/// accepting thread. A peer of another user, or a line that is no request, is answered with a
+/// refusal and dropped.
+pub fn serve(listener: UnixListener, mut handle: impl FnMut(Incoming)) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        match read_request(&stream) {
+            Ok(request) => handle(Incoming { request, stream }),
+            Err(error) => Incoming {
+                request: Request::List,
+                stream,
+            }
+            .reply(&Reply::refused(error.to_string())),
+        }
+    }
+}
+
+fn read_request(stream: &UnixStream) -> io::Result<Request> {
+    check_peer(stream)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // One line of at most 1 MiB, so a peer cannot make the app buffer without end.
+    let mut line = String::new();
+    BufReader::new(io::Read::take(stream, 1 << 20)).read_line(&mut line)?;
+    serde_json::from_str(&line).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Sends `request` and waits for the reply (no time limit: `wait` blocks until documents close).
+pub fn call(stream: UnixStream, request: &Request) -> io::Result<Reply> {
+    check_peer(&stream)?;
+    let mut line = serde_json::to_vec(request).map_err(io::Error::other)?;
+    line.push(b'\n');
+    (&stream).write_all(&line)?;
+    let mut answer = String::new();
+    BufReader::new(&stream).read_line(&mut answer)?;
+    if answer.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Tessera closed the connection",
+        ));
+    }
+    serde_json::from_str(&answer).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Connects to the app, starting it with `start` when nothing answers, then waiting up to `limit`
+/// for its socket.
+pub fn connect_or_start(
+    path: &Path,
+    start: impl FnOnce() -> io::Result<()>,
+    limit: Duration,
+) -> io::Result<UnixStream> {
+    if let Ok(stream) = UnixStream::connect(path) {
+        return Ok(stream);
+    }
+    start()?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match UnixStream::connect(path) {
+            Ok(stream) => return Ok(stream),
+            Err(error) if Instant::now() >= deadline => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("Tessera did not start within {limit:?}: {error}"),
+                ));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    fn parsed(list: &[&str]) -> Request {
+        match parse(&args(list), Path::new("/work")).expect("parses") {
+            Parsed::Request(request) => request,
+            Parsed::Help => panic!("help"),
+        }
+    }
+
+    #[test]
+    fn bare_files_open_with_notepad_plus_plus_flags() {
+        assert_eq!(
+            parsed(&["a.txt", "-n12", "-c3", "-lpython", "-ro", "-multiInst", "-nosession", "/b"]),
+            Request::Open {
+                paths: vec!["/work/a.txt".into(), "/b".into()],
+                line: Some(12),
+                column: Some(3),
+                language: Some("python".into()),
+                read_only: true,
+                new_window: true,
+                wait: false,
+            }
+        );
+    }
+
+    #[test]
+    fn open_takes_a_line_and_column_apart_and_wait_waits() {
+        assert_eq!(
+            parsed(&["wait", "-n", "4", "-c", "2", "x"]),
+            Request::Open {
+                paths: vec!["/work/x".into()],
+                line: Some(4),
+                column: Some(2),
+                language: None,
+                read_only: false,
+                new_window: false,
+                wait: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_double_dash_ends_switches_and_unknown_flags_are_ignored() {
+        let Request::Open { paths, .. } = parsed(&["-zzz", "--", "-ro"]) else {
+            panic!("open")
+        };
+        assert_eq!(paths, vec![PathBuf::from("/work/-ro")]);
+    }
+
+    #[test]
+    fn the_other_commands_parse_and_bad_input_is_refused() {
+        assert_eq!(parsed(&["list"]), Request::List);
+        assert_eq!(
+            parsed(&["goto", "7", "2"]),
+            Request::Goto {
+                line: 7,
+                column: Some(2)
+            }
+        );
+        assert_eq!(
+            parsed(&["run", "IDM_EDIT_UPPERCASE"]),
+            Request::Run {
+                command: "IDM_EDIT_UPPERCASE".into()
+            }
+        );
+        assert_eq!(
+            parsed(&["text", "f"]),
+            Request::Text {
+                path: "/work/f".into()
+            }
+        );
+        let cwd = Path::new("/");
+        for bad in [
+            &["goto"][..],
+            &["goto", "x"],
+            &["goto", "1", "2", "3"],
+            &["run"],
+            &["text"],
+            &["list", "x"],
+            &["wait"],
+            &["a", "-nx"],
+            &["a", "-n"],
+        ] {
+            assert!(parse(&args(bad), cwd).is_err(), "{bad:?} is refused");
+        }
+        assert_eq!(parse(&[], cwd), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn the_default_socket_is_in_the_per_user_temp_folder() {
+        let path = socket_path().expect("a socket path");
+        if std::env::var_os(SOCKET_ENV).is_none() {
+            assert!(path.starts_with("/var/folders") || path.starts_with("/private/var/folders"));
+            assert!(path.ends_with(SOCKET_NAME));
+        }
+    }
+
+    #[test]
+    fn a_request_round_trips_over_a_0600_socket() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("s.sock");
+        let listener = bind(&path).expect("bind");
+        let mode = std::fs::metadata(&path).expect("socket").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "only the user may connect");
+        let server = std::thread::spawn(move || {
+            let mut seen = None;
+            serve(listener, |incoming| {
+                seen = Some(incoming.request.clone());
+                incoming.reply(&Reply {
+                    text: Some("hi".into()),
+                    ..Reply::default()
+                });
+            });
+            seen
+        });
+        let stream = UnixStream::connect(&path).expect("connect");
+        let reply = call(stream, &Request::List).expect("reply");
+        assert_eq!(reply.text.as_deref(), Some("hi"));
+        drop(server);
+    }
+
+    #[test]
+    fn a_running_app_keeps_its_socket_and_a_stale_one_is_replaced() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("s.sock");
+        let live = bind(&path).expect("bind");
+        assert_eq!(
+            bind(&path).expect_err("in use").kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(live);
+        bind(&path).expect("a stale socket is replaced");
+    }
+
+    #[test]
+    fn a_line_that_is_no_request_is_refused() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("s.sock");
+        let listener = bind(&path).expect("bind");
+        std::thread::spawn(move || serve(listener, |_| panic!("no request reaches the app")));
+        let mut stream = UnixStream::connect(&path).expect("connect");
+        stream.write_all(b"{\"cmd\":\"rm\"}\n").expect("write");
+        let mut answer = String::new();
+        BufReader::new(&stream).read_line(&mut answer).expect("read");
+        let reply: Reply = serde_json::from_str(&answer).expect("a reply");
+        assert!(reply.error.is_some());
+    }
+
+    #[test]
+    fn a_peer_of_this_user_passes_the_owner_check() {
+        let (a, b) = UnixStream::pair().expect("pair");
+        check_peer(&a).expect("same user");
+        check_peer(&b).expect("same user");
+    }
+
+    #[test]
+    fn nothing_answering_starts_the_app_and_waits_for_its_socket() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("s.sock");
+        let mut started = false;
+        let server_path = path.clone();
+        let stream = connect_or_start(
+            &path,
+            || {
+                started = true;
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let listener = bind(&server_path).expect("bind");
+                    serve(listener, |incoming| incoming.reply(&Reply::default()));
+                });
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .expect("connected");
+        assert!(started);
+        call(stream, &Request::List).expect("reply");
+        // A second call finds the app and does not start another.
+        connect_or_start(&path, || panic!("not started twice"), Duration::ZERO).expect("connected");
+    }
+}
