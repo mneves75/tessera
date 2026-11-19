@@ -1,0 +1,500 @@
+//! One plugin process (10-plugins.md, PLUG-PROC-1, PLUG-RPC-1): started under Seatbelt, records
+//! queued to a writer thread, read on a reader thread, deadlines kept by a watchdog thread that
+//! kills a plugin that does not answer in time.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use futures::channel::oneshot;
+use serde_json::{Value, json};
+
+use crate::{Error, Hello, HostCall, MAX_CALLS, MAX_RECORD, Notification, PROTOCOL};
+
+/// The sandbox every plugin runs under (ADR 0020).
+pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+const POLL: Duration = Duration::from_millis(10);
+
+/// Deny-default: reads (but not of the home folder's contents beyond the plugin's own folders),
+/// starting programs that inherit the profile, writes only to `/dev/null`; no network, no Mach
+/// services, so no Launch Services, Apple Events or XPC to act outside the sandbox.
+const PROFILE: &str = r#"(version 1)
+(deny default)
+(allow process-exec)
+(allow process-fork)
+(allow file-read*)
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (subpath (param "PLUGIN_DIR")))
+(allow file-read-data (subpath (param "CONFIG_DIR")))
+(allow file-write-data (literal "/dev/null"))
+(allow sysctl-read)
+(allow signal (target self))
+"#;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub executable: PathBuf,
+    /// The plugin's folder: its working folder, readable.
+    pub dir: PathBuf,
+    /// `plugins/Config`, readable for the plugin's settings.
+    pub config_dir: PathBuf,
+    pub home: PathBuf,
+    /// The login shell's `PATH` (ADR 0012); its folders under `home` are readable too.
+    pub path: Option<String>,
+    /// `SANDBOX_EXEC`, or another path in tests that check the refusal.
+    pub sandbox: PathBuf,
+}
+
+/// How the process ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    /// It exited by itself, with its code when it had one.
+    Ended(Option<i32>),
+    /// Tessera killed it, and why.
+    Killed(String),
+}
+
+type Pending = HashMap<u64, (Instant, String, oneshot::Sender<Result<Value, Error>>)>;
+
+struct Shared {
+    stdin: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    child: Mutex<Child>,
+    pending: Mutex<Pending>,
+    killed: Mutex<Option<String>>,
+    calls: AtomicUsize,
+    done: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn send(&self, record: &Value) -> Result<(), Error> {
+        let mut line = serde_json::to_vec(record).map_err(|e| Error::Protocol(e.to_string()))?;
+        if line.len() > MAX_RECORD {
+            return Err(Error::TooBig);
+        }
+        line.push(b'\n');
+        let guard = lock(&self.stdin);
+        let queue = guard.as_ref().ok_or(Error::Closed)?;
+        queue.send(line).map_err(|_| Error::Closed)
+    }
+
+    /// Kills the process, once, and fails every pending request with `why`.
+    fn kill(&self, why: String) {
+        {
+            let mut killed = lock(&self.killed);
+            if killed.is_some() {
+                return;
+            }
+            *killed = Some(why.clone());
+        }
+        {
+            // Under the lock, right after `try_wait` saw it running: a reaped pid could be reused.
+            let mut child = lock(&self.child);
+            if matches!(child.try_wait(), Ok(None)) {
+                // The whole group: a plugin's own children go with it and cannot hold its pipes.
+                if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+                    // SAFETY: kill(2) takes plain integers; the group is our unreaped child's.
+                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                }
+                if let Err(e) = child.kill() {
+                    log::debug!("plugin_rpc: kill failed: {e}");
+                }
+            }
+        }
+        drop(lock(&self.stdin).take());
+        for (_, (_, _, answer)) in lock(&self.pending).drain() {
+            answer.send(Err(Error::Killed(why.clone()))).ok();
+        }
+    }
+}
+
+/// A running plugin. Dropping it stops the process.
+pub struct Plugin {
+    shared: Arc<Shared>,
+    next_id: AtomicU64,
+    pid: u32,
+}
+
+impl Plugin {
+    /// Starts the plugin under the sandbox; `on_call` gets each host call (answer it with
+    /// [`Plugin::respond`]) and `on_exit` the end of the process, both on the reader thread.
+    pub fn start(
+        config: &Config,
+        on_call: impl FnMut(Value, HostCall) + Send + 'static,
+        on_exit: impl FnOnce(Exit) + Send + 'static,
+    ) -> Result<Plugin, Error> {
+        if !config.sandbox.is_file() {
+            return Err(Error::NoSandbox);
+        }
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let home = real(&config.home);
+        let mut profile = PROFILE.to_owned();
+        let mut command = Command::new(&config.sandbox);
+        command
+            .arg("-D")
+            .arg(param("HOME", &home))
+            .arg("-D")
+            .arg(param("PLUGIN_DIR", &real(&config.dir)))
+            .arg("-D")
+            .arg(param("CONFIG_DIR", &real(&config.config_dir)));
+        // An interpreter on the login PATH inside the home folder (nvm, pyenv) stays readable.
+        let path_dirs: Vec<PathBuf> = config
+            .path
+            .iter()
+            .flat_map(std::env::split_paths)
+            .map(|dir| real(&dir))
+            .filter(|dir| dir.starts_with(&home))
+            .collect();
+        for (i, dir) in path_dirs.iter().enumerate() {
+            let name = format!("PATH_{i}");
+            profile.push_str(&format!(
+                "(allow file-read-data (subpath (param \"{name}\")))\n"
+            ));
+            command.arg("-D").arg(param(&name, dir));
+        }
+        command
+            .arg("-p")
+            .arg(&profile)
+            .arg(&config.executable)
+            .current_dir(&config.dir)
+            .env_clear()
+            .env(
+                "PATH",
+                config.path.as_deref().unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin"),
+            )
+            .env("HOME", &config.home)
+            .env("LANG", "en_US.UTF-8")
+            .env("TESSERA_PLUGIN_DIR", &config.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = command.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
+        let pid = child.id();
+        let missing = || Error::Spawn("child pipe missing".into());
+        let stdin = child.stdin.take().ok_or_else(missing)?;
+        let stdout = child.stdout.take().ok_or_else(missing)?;
+        let stderr = child.stderr.take().ok_or_else(missing)?;
+        let (queue, queued) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            stdin: Mutex::new(Some(queue)),
+            child: Mutex::new(child),
+            pending: Mutex::new(HashMap::new()),
+            killed: Mutex::new(None),
+            calls: AtomicUsize::new(0),
+            done: AtomicBool::new(false),
+        });
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            thread::Builder::new()
+                .name(name.into())
+                .spawn(f)
+                .map(drop)
+                .map_err(|e| Error::Spawn(e.to_string()))
+        };
+        spawn("plugin-writer", Box::new(move || write_stdin(stdin, queued)))?;
+        spawn("plugin-stderr", Box::new(move || drain_stderr(stderr)))?;
+        let reader = Arc::clone(&shared);
+        spawn(
+            "plugin-reader",
+            Box::new(move || read_stdout(stdout, &reader, on_call, on_exit)),
+        )?;
+        let watchdog = Arc::clone(&shared);
+        spawn("plugin-watchdog", Box::new(move || watch(&watchdog)))?;
+        Ok(Plugin {
+            shared,
+            next_id: AtomicU64::new(1),
+            pid,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Whether the process has ended.
+    pub fn is_done(&self) -> bool {
+        self.shared.done.load(Ordering::SeqCst)
+    }
+
+    /// Sends a request; its answer must come within `timeout` or the plugin is killed.
+    pub fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<Value, Error>> + use<> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = oneshot::channel();
+        let record = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        lock(&self.shared.pending).insert(id, (Instant::now() + timeout, method.to_owned(), answer));
+        let sent = self.shared.send(&record);
+        if let Err(e) = &sent {
+            lock(&self.shared.pending).remove(&id);
+            log::debug!("plugin_rpc: {method} not sent: {e}");
+        }
+        async move {
+            sent?;
+            answered.await.unwrap_or(Err(Error::Closed))
+        }
+    }
+
+    /// The handshake and the two declarations: `initialize`, `getName`, `getFuncsArray`.
+    pub async fn hello(&self, timeout: Duration) -> Result<Hello, Error> {
+        let answer = self
+            .request(
+                "initialize",
+                json!({"protocol": PROTOCOL, "host": "Tessera", "hostVersion": env!("CARGO_PKG_VERSION")}),
+                timeout,
+            )
+            .await?;
+        if answer.get("protocol").and_then(Value::as_str) != Some(PROTOCOL) {
+            let error = Error::Protocol(format!("it speaks {:?}, not {PROTOCOL:?}", answer.get("protocol")));
+            self.shared.kill(error.to_string());
+            return Err(error);
+        }
+        let name = self.request("getName", json!({}), timeout).await?;
+        let name = name
+            .get("name")
+            .and_then(Value::as_str)
+            .map(crate::label)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| Error::Protocol("getName did not answer a name".into()))?;
+        let items = self.request("getFuncsArray", json!({}), timeout).await?;
+        Ok(Hello {
+            name,
+            items: crate::parse_items(&items)?,
+        })
+    }
+
+    /// Runs the menu item at `index` (`PluginsManager::runPluginCommand`).
+    pub fn run_command(
+        &self,
+        index: usize,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<Value, Error>> + use<> {
+        self.request("runCommand", json!({"index": index}), timeout)
+    }
+
+    /// `messageProc`: a message the plugin answers.
+    pub fn message(
+        &self,
+        message: Value,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<Value, Error>> + use<> {
+        self.request("messageProc", json!({"message": message}), timeout)
+    }
+
+    /// `beNotified`, a JSON-RPC notification: no answer.
+    pub fn notify(&self, notification: &Notification) -> Result<(), Error> {
+        self.shared.send(&json!({
+            "jsonrpc": "2.0",
+            "method": "beNotified",
+            "params": notification.params(),
+        }))
+    }
+
+    /// Answers host call `id`: a result, or an error message.
+    pub fn respond(&self, id: Value, answer: Result<Value, String>) {
+        respond(&self.shared, id, answer);
+    }
+
+    /// Kills the process now; pending requests fail with `why`.
+    pub fn kill(&self, why: &str) {
+        self.shared.kill(why.to_owned());
+    }
+
+    /// Closes stdin and waits up to `grace` for the plugin to exit, then kills it.
+    pub fn shutdown(&self, grace: Duration) {
+        drop(lock(&self.shared.stdin).take());
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if !matches!(lock(&self.shared.child).try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(POLL);
+        }
+        self.shared.kill(format!("it did not exit within {grace:?} of shutdown"));
+    }
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        self.shutdown(Duration::from_millis(200));
+    }
+}
+
+fn param(name: &str, path: &Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from(format!("{name}="));
+    arg.push(path.as_os_str());
+    arg
+}
+
+fn respond(shared: &Shared, id: Value, answer: Result<Value, String>) {
+    shared
+        .calls
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .ok();
+    let record = |answer: Result<Value, String>| match answer {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(message) => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}})
+        }
+    };
+    let sent = match shared.send(&record(answer)) {
+        Err(Error::TooBig) => shared.send(&record(Err(format!(
+            "the answer is over {MAX_RECORD} bytes"
+        )))),
+        other => other,
+    };
+    if let Err(e) = sent {
+        log::debug!("plugin_rpc: answer not sent: {e}");
+    }
+}
+
+fn write_stdin(mut pipe: ChildStdin, queue: mpsc::Receiver<Vec<u8>>) {
+    for line in queue {
+        if pipe.write_all(&line).and_then(|()| pipe.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+fn drain_stderr(stderr: impl Read) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => log::debug!("plugin stderr: {}", String::from_utf8_lossy(&line).trim_end()),
+        }
+    }
+}
+
+fn watch(shared: &Shared) {
+    while !shared.done.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        let late = lock(&shared.pending)
+            .values()
+            .find(|(deadline, _, _)| *deadline <= now)
+            .map(|(_, method, _)| method.clone());
+        if let Some(method) = late {
+            shared.kill(format!("it did not answer {method} in time"));
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn read_stdout(
+    stdout: impl Read,
+    shared: &Shared,
+    mut on_call: impl FnMut(Value, HostCall),
+    on_exit: impl FnOnce(Exit),
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader)
+            .take(MAX_RECORD as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        // At most `MAX_RECORD` bytes and its LF were read: more, and no LF yet, is too long.
+        let record = line.strip_suffix(b"\n").unwrap_or(&line);
+        if record.len() > MAX_RECORD {
+            shared.kill(format!("it sent a record over {MAX_RECORD} bytes"));
+            break;
+        }
+        if !record.iter().all(u8::is_ascii_whitespace) {
+            handle(record, shared, &mut on_call);
+        }
+    }
+    // Its output is closed: a plugin still running after that cannot be talked to.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let code = loop {
+        match lock(&shared.child).try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if Instant::now() >= deadline => {
+                shared.kill("it closed its output but kept running".into());
+            }
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        thread::sleep(POLL);
+    };
+    drop(lock(&shared.stdin).take());
+    for (_, (_, _, answer)) in lock(&shared.pending).drain() {
+        answer.send(Err(Error::Closed)).ok();
+    }
+    shared.done.store(true, Ordering::SeqCst);
+    on_exit(match lock(&shared.killed).clone() {
+        Some(why) => Exit::Killed(why),
+        None => Exit::Ended(code),
+    });
+}
+
+fn handle(record: &[u8], shared: &Shared, on_call: &mut impl FnMut(Value, HostCall)) {
+    let Ok(value) = serde_json::from_slice::<Value>(record) else {
+        log::debug!("plugin_rpc: not JSON: {}", String::from_utf8_lossy(record));
+        return;
+    };
+    let id = value.get("id").cloned().unwrap_or(Value::Null);
+    if let Some(method) = value.get("method").and_then(Value::as_str) {
+        if id.is_null() {
+            // A notification from the plugin: none is defined.
+            return;
+        }
+        if shared.calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
+            respond(
+                shared,
+                id,
+                Err(format!("more than {MAX_CALLS} calls are unanswered")),
+            );
+            return;
+        }
+        match HostCall::parse(method, value.get("params").unwrap_or(&Value::Null)) {
+            Ok(call) => on_call(id, call),
+            Err((code, message)) => {
+                shared.calls.fetch_sub(1, Ordering::SeqCst);
+                let record = json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
+                shared.send(&record).ok();
+            }
+        }
+        return;
+    }
+    let Some(id) = id.as_u64() else { return };
+    let Some((_, _, answer)) = lock(&shared.pending).remove(&id) else {
+        return;
+    };
+    let result = match (value.get("result"), value.get("error")) {
+        (_, Some(error)) => Err(Error::Remote {
+            code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
+            message: error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        }),
+        (Some(result), None) => Ok(result.clone()),
+        (None, None) => Err(Error::Protocol("an answer with no result".into())),
+    };
+    answer.send(result).ok();
+}
+
+#[cfg(test)]
+mod tests;

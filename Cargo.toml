@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = ["crates/*", "examples/plugins/*"]
 # Vendored Zed crates build as Zed wrote them, outside our lints.
 exclude = ["vendor"]
 
@@ -23,6 +23,7 @@ todo = "deny"
 # Tessera's own crates
 npp_core = { path = "crates/npp_core" }
 pi_rpc = { path = "crates/pi_rpc" }
+plugin_rpc = { path = "crates/plugin_rpc" }
 safe_save = { path = "crates/safe_save" }
 
 # Third-party crates, at the versions Zed v1.28.1's lock already resolves
@@ -32,6 +33,7 @@ async-trait = "0.1"
 encoding_rs = "0.8"
 env_logger = "0.11"
 futures = "0.3"
+hex = "0.4"
 libc = "0.2"
 log = "0.4"
 md-5 = "0.10"
@@ -42,6 +44,7 @@ sha2 = "0.10"
 smol = "2.0"
 tempfile = "3"
 thiserror = "2"
+toml = "0.9"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 unicase = "2.8.1"
