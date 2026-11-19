@@ -10,6 +10,7 @@ mod edit;
 mod file;
 mod hash;
 mod help;
+mod instance;
 mod language;
 mod macros;
 mod path_completion;
@@ -107,6 +108,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (file::COMMANDS, file::run),
     (hash::COMMANDS, hash::run),
     (help::COMMANDS, help::run),
+    (instance::COMMANDS, instance::run),
     (language::COMMANDS, language::run),
     (macros::COMMANDS, macros::run),
     (path_completion::COMMANDS, path_completion::run),
@@ -120,6 +122,7 @@ const MODULES: &[(&[&str], Run)] = &[
 ];
 
 pub(crate) use edit::begin_select_mode;
+pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command};
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use view::always_on_top;

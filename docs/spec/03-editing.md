@@ -442,6 +442,26 @@ files open in the active pane. Notepad++'s multi-instance setting, which can loa
 new instance (`NppIO.cpp:2890-2900`), is VIEW-MOVE-1's. Tests: `save_session_writes_the_open_files`,
 `load_session_opens_the_listed_files`.
 
+## New instance (VIEW-INST-1)
+
+View › Move/Clone Current Document › Move to New Instance and Open in New Instance
+(`IDM_VIEW_GOTO_NEW_INSTANCE`, `IDM_VIEW_LOAD_IN_NEW_INSTANCE`, `NppCommands.cpp:3555-3561`;
+`docOpenInNewInstance`, `Notepad_plus.cpp:5121-5175`):
+
+- An untitled or unsaved document does nothing (`:5125-5126`).
+- Otherwise a second instance starts on the file with `-multiInst -nosession`, `-l<lang>` unless
+  the language is a UDL's, and the caret's 1-based `-n<line>` and `-c<column>` (`:5130-5166`).
+  Move then closes the document here, and the window when it was the last (`:5170-5174`).
+
+Tessera starts the instance the macOS way: `open -n <bundle> --args …` inside the app bundle, the
+same executable otherwise. Tessera reads Notepad++'s options at launch (`npp_core::command_line`;
+`-multiInst`, `-nosession`, `-n`, `-c`, `-l`), so none is opened as a file, and applies `-n`, `-c`
+and `-l` to the front document. Deviation: Move keeps the document open, as Open does, because no
+instance can yet confirm that it opened the file. Closing it first could lose it if the launch
+failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in the line, not
+Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
+`an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in

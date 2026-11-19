@@ -946,14 +946,6 @@ mod tests {
             ),
             ("IDM_EDIT_RTL", "Right-to-left needs GPUI text layout"),
             ("IDM_EDIT_LTR", "Right-to-left needs GPUI text layout"),
-            (
-                "IDM_VIEW_GOTO_NEW_INSTANCE",
-                "New Instance follows M2's multi-instance rules",
-            ),
-            (
-                "IDM_VIEW_LOAD_IN_NEW_INSTANCE",
-                "New Instance follows M2's multi-instance rules",
-            ),
         ];
         // The longest prefix wins, so IDM_EXECUTE_VALIDATE_… is not IDM_EXECUTE's.
         if let Some((_, reason)) = M5

@@ -105,9 +105,13 @@ fn main() -> anyhow::Result<()> {
     };
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
 
-    let paths = std::env::args()
-        .skip(1)
-        .map(|path| std::fs::canonicalize(&path).with_context(|| format!("open {path}")))
+    // Notepad++'s options (`-multiInst`, `-nosession`, `-n`, `-c`, `-l`) are read, never opened
+    // as files (VIEW-INST-1).
+    let command_line = npp_core::command_line::parse(std::env::args().skip(1));
+    let paths = command_line
+        .files
+        .iter()
+        .map(|path| std::fs::canonicalize(path).with_context(|| format!("open {path}")))
         .collect::<anyhow::Result<Vec<PathBuf>>>()?;
 
     let (opened_tx, opened_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
@@ -256,9 +260,10 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         let opening = open_in_new_window(paths, app_state, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = opening.await {
-                log::error!("open failed: {error:#}");
+        cx.spawn(async move |cx| {
+            match opening.await {
+                Ok(()) => cx.update(|cx| commands::apply_command_line(&command_line, cx)),
+                Err(error) => log::error!("open failed: {error:#}"),
             }
         })
         .detach();

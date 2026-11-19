@@ -8,6 +8,7 @@ pub mod char_class;
 mod charclass;
 pub mod codepage;
 pub mod column_editor;
+pub mod command_line;
 pub mod comment;
 pub mod doc;
 pub mod formats;
