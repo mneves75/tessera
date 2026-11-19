@@ -133,7 +133,10 @@ permissions it recreates a deleted file with (K9).
   one that changes after. A Save As never recreates a destination deleted after its
   panel; only a Save of the document's own file recreates it (K9). When the folder did
   not exist at the panel, the approval holds the nearest existing folder above by
-  identity, and the door makes each missing folder itself (`Unmade::make`) and writes
+  identity, and the door makes each missing folder itself (`Unmade::make`): `mkdirat`
+  relative to the descriptor of the folder above, then `openat(O_DIRECTORY | O_NOFOLLOW)`
+  from it, and the write is approved for that descriptor's identity, never a sample by path
+  (Codex review of 79041cd, P2; `unmade_folders_are_approved_by_what_made_them`). It writes
   only into the folder it made: a folder or a link put there meanwhile is refused, never
   followed. A Save As onto a file another document has open is still refused by the
   claims below.
@@ -243,10 +246,11 @@ Limits:
    replaced (limit 7). The door lock serializes only Tessera's own operations. Save a Copy
    As and Move to Recycle Bin add no window of their own: a copy writes only through the
    binding it checked, and the Trash checks the entry after moving it into the Trash by
-   descriptor (limit 5). The folders a Save As makes are made by path, one `create_dir` at
-   a time: the last one is bound by identity, so a link swapped in for it before the write
-   is refused, but with two or more to make, a link swapped in for one just made, before
-   the next `create_dir`, is followed.
+   descriptor (limit 5). The folders a Save As makes are made relative to their parent's
+   descriptor and opened from it without following, so a link is never followed and a
+   folder swapped in after a folder's open is refused. No call makes a folder and returns its
+   descriptor, so a real folder another program swaps in between one folder's `mkdirat` and
+   its `openat` is the one opened and approved.
 3. **Inode reuse.** Identity is device and inode. A file deleted and another created
    that the file system gives the same inode (and, for an entry, the same folder and
    name) is the same file to every check here.

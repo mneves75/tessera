@@ -30,7 +30,7 @@ use npp_core::{
     formats::langs::{DETECT_BLOCK_BYTES, LangType, lang_from_text_beginning},
 };
 use project::buffer_store::{BufferLoads, BufferStore, BufferStoreEvent};
-use safe_save::{FileBinding, FileId, NodeIdentity, SaveError};
+use safe_save::{FileBinding, FileId, NodeIdentity, SaveError, within::Folder};
 use text::{Anchor, BufferSnapshot, ToOffset as _};
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -183,34 +183,52 @@ impl Unmade {
 
     /// Makes every missing folder under the one above, each one new, and binds `path` to no file
     /// in the last of them; the writer then refuses `path` unless its folder is that one, however
-    /// Zed spells it. Anything already at one of their names, a link included, refuses the write:
-    /// no folder Tessera did not make here is written into. Call it under the door's lock.
+    /// Zed spells it. Each folder is made with `mkdirat` relative to its parent's descriptor and
+    /// opened from it with `O_NOFOLLOW`, and the binding is that descriptor's identity, never a
+    /// sample by path (Codex review of 79041cd, P2): a folder or link put in place of one made is
+    /// another folder, which the writer refuses. Anything already at one of their names, a link
+    /// included, refuses the write: no folder Tessera did not make here is written into. Call it
+    /// under the door's lock.
     pub(crate) fn make(&self, path: &Path) -> Result<FileBinding, SaveError> {
-        let changed = || SaveError::FileChangedOnDisk {
-            path: path.to_path_buf(),
-        };
-        if !self.holds() {
-            return Err(changed());
-        }
-        let mut at = self.ancestor.clone();
-        for name in self.missing.components() {
-            at.push(name);
-            std::fs::create_dir(&at).map_err(|error| match error.kind() {
-                std::io::ErrorKind::AlreadyExists => changed(),
-                _ => SaveError::WriteFailed {
+        let refused = |error: std::io::Error| match error.raw_os_error() {
+            Some(libc::EEXIST | libc::ESTALE | libc::ENOTDIR | libc::ELOOP | libc::ENOENT) => {
+                SaveError::FileChangedOnDisk {
                     path: path.to_path_buf(),
-                    reason: format!("its folder could not be created: {error}"),
-                },
-            })?;
+                }
+            }
+            _ => SaveError::WriteFailed {
+                path: path.to_path_buf(),
+                reason: format!("its folder could not be created: {error}"),
+            },
+        };
+        let mut folder = Folder::open(&self.ancestor, self.folder).map_err(refused)?;
+        let mut made = self.ancestor.clone();
+        for step in self.missing.components() {
+            folder = folder.make(step.as_os_str()).map_err(refused)?;
+            made.push(step);
+            #[cfg(test)]
+            after_make(&made);
         }
-        let made = std::fs::symlink_metadata(&at)
-            .ok()
-            .filter(std::fs::Metadata::is_dir)
-            .ok_or_else(changed)?;
         Ok(FileBinding::Absent {
-            folder: Some(NodeIdentity::of_metadata(&made)),
+            folder: Some(folder.identity()),
             previous: None,
         })
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// What runs on this thread after [`Unmade::make`] makes each folder: another program.
+    static AFTER_MAKE: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn after_make(made: &Path) {
+    let taken = AFTER_MAKE.with(|slot| slot.borrow_mut().take());
+    if let Some(mut then) = taken {
+        then(made);
+        AFTER_MAKE.with(|slot| *slot.borrow_mut() = Some(then));
     }
 }
 
@@ -3108,6 +3126,35 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    /// Codex review of 79041cd, P2: another program swaps a folder of its own in for one a Save As
+    /// just made. The write is approved for the folder made, by the descriptor that made it, never
+    /// for what the path names afterwards, so nothing lands in the substitute.
+    #[test]
+    fn unmade_folders_are_approved_by_what_made_them() {
+        let folder = tempfile::tempdir().expect("folder");
+        let real = folder.path().canonicalize().expect("canonical");
+        let path = real.join("new/q.txt");
+        let unmade = Unmade::of(&path).expect("a folder to make");
+        AFTER_MAKE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(|made: &Path| {
+                std::fs::rename(made, made.with_extension("aside")).expect("moved aside");
+                std::fs::create_dir(made).expect("a substitute");
+            }))
+        });
+        let made = unmade.make(&path);
+        AFTER_MAKE.with(|slot| slot.borrow_mut().take());
+        if let Ok(made) = made {
+            let written = safe_save::write_atomically(&path, b"x", &made);
+            let substitute = std::fs::read_dir(real.join("new"))
+                .expect("substitute")
+                .count();
+            assert_eq!(
+                substitute, 0,
+                "nothing lands in the substitute: {written:?}"
+            );
+        }
     }
 
     /// Finding 4 (Codex review of e49ba0b, P2): a read a load may still adopt is never evicted.

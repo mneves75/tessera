@@ -172,6 +172,55 @@ impl Within {
     }
 }
 
+/// A folder held by its descriptor, from which new folders are made and entries reached without
+/// looking a path up again (a Save As into folders not made yet, ADR 0018).
+pub struct Folder {
+    fd: Fd,
+    identity: NodeIdentity,
+    path: PathBuf,
+}
+
+impl Folder {
+    /// Opens the folder at `path`, however it is spelled (a link to it included), only while it
+    /// is `identity`: ESTALE when another folder is there by now.
+    pub fn open(path: &Path, identity: NodeIdentity) -> io::Result<Folder> {
+        let fd = Fd::open(
+            &sys::c_path(path).map_err(os)?,
+            libc::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+        .map_err(os)?;
+        if NodeIdentity::of(&sys::fstat(fd.raw()).map_err(os)?) != identity {
+            return Err(os(libc::ESTALE));
+        }
+        Ok(Folder {
+            fd,
+            identity,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Makes `name` new in this folder (`mkdirat`; EEXIST when anything is there already) and
+    /// opens it relative to this folder's descriptor with `O_NOFOLLOW`, so a link put there is
+    /// refused (ENOTDIR or ELOOP) and the folder returned is known by its own descriptor.
+    pub fn make(&self, name: &OsStr) -> io::Result<Folder> {
+        let c = c_name(name)?;
+        // SAFETY: `c` is NUL-terminated; `mkdirat` only reads it.
+        check(unsafe { libc::mkdirat(self.fd.raw(), c.as_ptr(), 0o777) }).map_err(os)?;
+        let fd = Fd::open_at(self.fd.raw(), &c, WALK, 0).map_err(os)?;
+        let identity = NodeIdentity::of(&sys::fstat(fd.raw()).map_err(os)?);
+        Ok(Folder {
+            fd,
+            identity,
+            path: self.path.join(name),
+        })
+    }
+
+    /// The folder's identity, from its descriptor.
+    pub fn identity(&self) -> NodeIdentity {
+        self.identity
+    }
+}
+
 /// `create_dir_all`: every missing folder down to `path`, each made relative to its parent.
 pub fn create_dir_all(roots: &[&Path], path: &Path) -> io::Result<()> {
     let within = within(roots, path, true)?;
