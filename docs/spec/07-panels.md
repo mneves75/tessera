@@ -80,3 +80,26 @@ regex wrapper, so every row is "unverified against the reference build" (00-over
   ends or Zed's settings file changes. Notepad++ keeps it in `config.xml`'s docking state (M7).
 - Zed's minimap follows its own scaling and wrapping, not Notepad++'s zoom -10 (dm:340) and the
   editor's wrap mode (dm:169-205). The map's folding sync (dm:305-313) is absent.
+
+## Projects 1-3
+
+`pp:` is `src/WinControls/ProjectPanel/ProjectPanel.cpp`; the file format is
+[02-formats/project.md](02-formats/project.md).
+
+| Id | Behavior | Source | Test |
+|---|---|---|---|
+| PRJ-PANEL-1 | View > Project > Project Panel 1-3 (`IDM_VIEW_PROJECT_PANEL_1`-`3`) shows that panel or hides it; each panel holds its own workspace; the root shows the workspace file's name, or Workspace for a new one, marked when unsaved | `src/NppCommands.cpp:1168-1198`, pp:341-398, :818-852 | `a_project_panel_opens_edits_and_saves_a_workspace` |
+| PRJ-PANEL-2 | The root's menu opens a workspace (a file that is not one is refused with a message naming it, the tree unchanged), adds a project named Project Name, saves, and saves as; a save writes through `safe_save`, and a failed write says the workspace was not saved | pp:400-468, :1006-1018, :1092-1158 | same |
+| PRJ-PANEL-3 | A project's or folder's menu renames it (an empty name is refused), adds a folder named Folder Name, adds files, adds a directory's files (PRJ-ADD-2) and removes it, asking when it has content; a file's menu removes it, always asking | pp:1043-1100, :1165-1205, :1288-1393 | same |
+| PRJ-PANEL-4 | A double click on a file opens it | pp:627-653 | not yet tested |
+
+### Deviations
+
+- `IDM_VIEW_SWITCHTO_PROJECT_PANEL_1`-`3` are in Notepad++'s shortcut table only
+  (`src/Parameters.cpp:391-393`), not in a menu, so they are Tessera actions
+  (`tessera::SwitchToProjectPanel1`-`3`) that show and focus the panel, not menu commands.
+- Not yet: Move Up/Down, New Workspace, Reload, Save a Copy As, Find in Projects, Modify File
+  Path, the invalid-file icon, folding state, drag and drop, and asking to save an unsaved
+  workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
+- Add Folder is refused, and Add Files from Directory stops, where the tree would pass
+  PRJ-FMT-5's 256 levels.

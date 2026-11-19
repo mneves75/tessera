@@ -8,10 +8,12 @@ use workspace::{Workspace, dock::Panel};
 pub mod document_list;
 pub mod document_map;
 pub mod function_list;
+pub mod project;
 
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     function_list::register(workspace, window, cx);
     document_list::register(workspace, window, cx);
+    project::register(workspace, window, cx);
 }
 
 /// A panel command shows its panel when it is hidden and hides it when it is shown, as
