@@ -436,7 +436,7 @@ pub const FIELDS: &[Field] = &[
     text("KeepSessionAbsentFileEntries", TEXT_YN, "no"),
     text("DetectEncoding", TEXT_YN_KEEP, "yes"),
     text("SaveAllConfirm", TEXT_YN_KEEP, "yes"),
-    f("NewDocDefaultSettings", "format", Rule::Special, "0"),
+    f("NewDocDefaultSettings", "format", Rule::Special, "2"),
     f("NewDocDefaultSettings", "encoding", Rule::Special, "4"),
     f("NewDocDefaultSettings", "lang", int(Some("0")), "0"),
     f("NewDocDefaultSettings", "udl", s(Some("")), ""),
@@ -1238,10 +1238,11 @@ impl Config {
                 let v = int_or(-1);
                 (v != -1).then(|| v.clamp(0, 2).to_string())
             }
-            // `:6519-6537`: 0, 1 and 2 are kept; anything else is `osdefault` (0).
+            // `:6519-6537`: 0, 1 and 2 are kept; anything else, or none, is `osdefault`, which is
+            // Unix (2) on macOS where Notepad++'s is Windows (0) (CFG-DEV-5, ENC-EOL-1).
             ("NewDocDefaultSettings", Some("format")) => {
-                let v = int_or(0);
-                Some(if (0..=2).contains(&v) { v } else { 0 }.to_string())
+                let v = int_or(2);
+                Some(if (0..=2).contains(&v) { v } else { 2 }.to_string())
             }
             // `:6540-6547`: ANSI becomes UTF-8 with BOM (1) on the UTF-8 system code page,
             // which Tessera runs (ADR 0006).
@@ -1617,10 +1618,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "UserDefineDlg",
         "kept, no effect on macOS: the UDL editor is a window, not a docked panel",
     ),
-    (
-        "TabSetting",
-        "kept; M7 ticket 4 applies it: Zed's `tab_size` and `hard_tabs`",
-    ),
+    ("TabSetting", "kept, no effect yet"),
     (
         "AppPosition",
         "kept, no effect on macOS: Zed restores window bounds itself",
@@ -1648,12 +1646,12 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MaintainIndent",
-        "kept; M7 ticket 4 applies it: Zed's `auto_indent`",
+        "applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`)",
     ),
     ("TagsMatchHighLight", "kept, no effect yet"),
     (
         "RememberLastSession",
-        "kept; M7 ticket 4 applies it: session restore at launch (VIEW-SNAP-1)",
+        "kept, no effect yet: Tessera restores no session (AGENTS.md, `session.restore_unsaved_buffers` off)",
     ),
     ("KeepSessionAbsentFileEntries", "kept, no effect yet"),
     (
@@ -1661,10 +1659,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "kept, no effect yet: detection always runs (05-encodings)",
     ),
     ("SaveAllConfirm", "kept, no effect yet"),
-    (
-        "NewDocDefaultSettings",
-        "kept; M7 ticket 4 applies it: EOL and encoding of a new document",
-    ),
+    ("NewDocDefaultSettings", "kept, no effect yet"),
     (
         "langsExcluded",
         "kept, no effect yet: the Language menu shows every language",
@@ -1672,7 +1667,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("Print", "kept, no effect yet: printing is not performed"),
     (
         "Backup",
-        "kept; M7 ticket 4 applies it: snapshot timing and backup on save, through safe_save",
+        "kept, no effect yet: no backup or snapshot is written (open question in the M7 plan)",
     ),
     (
         "TaskList",
@@ -1688,10 +1683,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "globalOverride",
         "kept, no effect yet: the Style Configurator writes it (M4)",
     ),
-    (
-        "auto-completion",
-        "kept; M7 ticket 4 applies it: EDIT-AC-1's settings (M4)",
-    ),
+    ("auto-completion", "kept, no effect yet"),
     ("auto-insert", "kept, no effect yet"),
     ("sessionExt", "kept, no effect yet"),
     ("workspaceExt", "kept, no effect yet"),
@@ -1703,7 +1695,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "DialogFont",
         "kept, no effect on macOS: dialogs use the system font",
     ),
-    ("Caret", "kept; M7 ticket 4 applies it: Zed's cursor blink"),
+    ("Caret", "kept, no effect yet"),
     (
         "openSaveDir",
         "kept, no effect yet: the open and save panels start where macOS left them",
@@ -1713,7 +1705,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("wordCharList", "kept, no effect yet"),
     (
         "delimiterSelection",
-        "kept; M7 ticket 4 applies it: the delimiters of Select between delimiters",
+        "kept, no effect yet: Zed's Select Around Delimiters takes brackets only",
     ),
     (
         "largeFileRestriction",
@@ -1725,7 +1717,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MISC",
-        "kept; M7 ticket 4 applies part of it, the rest kept, no effect on macOS (Windows rendering, sounds, the Ctrl+Tab switcher)",
+        "kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher)",
     ),
     ("Searching", "kept, no effect yet: the find bar (M3)"),
     (
@@ -1746,16 +1738,97 @@ const EFFECTS: &[(&str, &str)] = &[
         "ColorPickerCustomColors",
         "kept, no effect on macOS: the system colour panel keeps its own",
     ),
-    (
-        "ScintillaPrimaryView",
-        "kept; M7 ticket 4 applies the line-number margin, wrap and whitespace, the rest has no effect yet",
-    ),
+    ("ScintillaPrimaryView", "kept, no effect yet"),
     (
         "FindHistory",
         "kept, no effect yet: the find bar's history (M3)",
     ),
-    ("History", "kept; M7 ticket 4 applies it: Open Recent"),
+    (
+        "History",
+        "kept, no effect yet: File > Recent Files is not performed",
+    ),
 ];
+
+/// Effects of single fields, before their entry's: the fields Tessera applies, and how
+/// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
+const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "TabSetting",
+        Some("size"),
+        "applied: Zed's `tab_size`, where langs.xml sets no `tabSettings` (`ScintillaEditView.cpp:4436-4451`)",
+    ),
+    (
+        "TabSetting",
+        Some("replaceBySpace"),
+        "applied: Zed's `hard_tabs` is its opposite, where langs.xml sets no `tabSettings`",
+    ),
+    (
+        "TabSetting",
+        Some("backspaceUnindent"),
+        "kept, no effect yet: Zed has no backspace-unindent setting",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("lineNumberMargin"),
+        "applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("Wrap"),
+        "applied: Zed's `soft_wrap`, `editor_width` or `none` (`Notepad_plus.cpp:394-395`)",
+    ),
+    (
+        "Caret",
+        Some("width"),
+        "applied: 0–3 Zed's `bar` cursor, 4 and 5 `block` (`NppBigSwitch.cpp:1981-2000`); Zed's bar has one width",
+    ),
+    (
+        "Caret",
+        Some("blinkRate"),
+        "applied: 0 turns Zed's `cursor_blink` off (`SCI_SETCARETPERIOD`, `NppBigSwitch.cpp:2130-2131`); Zed's blink has one period",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("format"),
+        "applied: a new document's EOL (`Buffer.cpp:110`, ENC-EOL-1); 2 when absent (CFG-DEV-5)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("encoding"),
+        "applied: a new document's encoding (`Buffer.cpp:111`); `codepage` is kept, no effect yet",
+    ),
+    (
+        "auto-completion",
+        Some("autoCAction"),
+        "applied: 0 opens no list while typing (EDIT-AC-1, `AutoCompletion.cpp:1047-1084`)",
+    ),
+    (
+        "auto-completion",
+        Some("triggerFromNbChar"),
+        "applied: the list opens once the word has this many characters (EDIT-AC-1)",
+    ),
+    (
+        "auto-completion",
+        Some("autoCIgnoreNumbers"),
+        "applied: EDIT-AC-1's \"Ignore numbers\"",
+    ),
+];
+
+/// What Tessera does with a field: its own effect, else its entry's (CFG-APPLY-1). The field
+/// table and the Preferences dialog's tooltips both say it.
+pub fn effect(entry: &str, attr: Option<&str>) -> &'static str {
+    FIELD_EFFECTS
+        .iter()
+        .find(|(name, a, _)| *name == entry && *a == attr)
+        .map(|(_, _, effect)| *effect)
+        .or_else(|| {
+            EFFECTS
+                .iter()
+                .find(|(name, _)| *name == entry)
+                .map(|(_, effect)| *effect)
+        })
+        .unwrap_or("kept, no effect")
+}
 
 /// The field table of `docs/spec/02-formats/config.md`: one row per field.
 pub fn doc_rows() -> String {
@@ -1802,10 +1875,7 @@ pub fn doc_rows() -> String {
         } else {
             format!("`{}`", field.default)
         };
-        let effect = EFFECTS
-            .iter()
-            .find(|(name, _)| *name == field.entry)
-            .map_or("kept, no effect", |(_, effect)| effect);
+        let effect = effect(field.entry, field.attr);
         rows.push_str(&format!(
             "| {} | {} | {rule} | {default} | `Parameters.cpp:{}` | `:{}` | {effect} |\n",
             field.entry,

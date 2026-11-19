@@ -465,3 +465,47 @@ async fn a_right_click_in_the_selection_closes_the_tip(cx: &mut TestAppContext) 
     assert_eq!(selected, 0..text.len(), "the selection is kept");
     assert_eq!(tip(&editor, cx), None, "the right click closed the tip");
 }
+
+/// CFG-APPLY-1: `auto-completion` from `config.xml` drives typing (`AutoCompletion.cpp:1047-1084`):
+/// `triggerFromNbChar` waits for that many characters, `autoCAction` 2 lists only the document's
+/// words, and 0 lists nothing.
+#[gpui::test]
+async fn config_auto_completion_drives_typing(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "int fopen_count;\n", cx).await;
+    cx.update(|cx| {
+        cx.bind_keys([KeyBinding::new(
+            "escape",
+            editor::actions::Cancel,
+            Some("Editor"),
+        )]);
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-completion", Some("triggerFromNbChar"), "3"));
+        assert!(preferences.change("auto-completion", Some("autoCAction"), "2"));
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input("f");
+    cx.run_until_parked();
+    let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert!(listed.is_empty(), "one character opens nothing: {listed:?}");
+    cx.simulate_input("o");
+    cx.run_until_parked();
+    let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert!(listed.is_empty(), "two open nothing: {listed:?}");
+    cx.simulate_input("p");
+    cx.run_until_parked();
+    let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert_eq!(
+        listed,
+        vec!["fopen_count".to_owned()],
+        "the document's words only"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-completion", Some("autoCAction"), "0"));
+    });
+    cx.simulate_input("e");
+    cx.run_until_parked();
+    let listed = editor.read_with(cx, |editor, _| words(editor));
+    assert!(listed.is_empty(), "autoCAction 0 lists nothing: {listed:?}");
+}

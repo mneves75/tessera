@@ -973,12 +973,13 @@ impl Documents {
         self.lock().documents.remove(&buffer);
     }
 
-    /// A buffer with no file is a new document in the New Document format: UTF-8 without BOM
-    /// and this system's EOL (`Parameters.h:496-503`, ENC-EOL-1).
+    /// A buffer with no file is a new document in the New Document format, `config.xml`'s
+    /// `NewDocDefaultSettings` (`Buffer.cpp:107-114`, ENC-EOL-1, CFG-APPLY-1).
     fn register_untitled(&self, buffer: &Entity<Buffer>, cx: &mut App) {
         if buffer.read(cx).file().is_some() {
             return;
         }
+        let (mode, eol) = crate::preferences::new_document(cx);
         let snapshot = buffer.read(cx).text_snapshot();
         let mut state = self.lock();
         state.documents.insert(
@@ -988,9 +989,9 @@ impl Documents {
                 place: None,
                 untitled: None,
                 format: Some(Format {
-                    mode: UniMode::Utf8NoBom,
+                    mode,
                     code_page: None,
-                    eol: None,
+                    eol,
                     exceptions: Vec::new(),
                 }),
                 exceptions: Vec::new(),
@@ -3892,6 +3893,38 @@ mod tests {
 
         new_file(window, &workspace, cx);
         assert_eq!(tab_text(&active_editor(&workspace, cx), cx), "new 1");
+    }
+
+    /// CFG-APPLY-1: a new document takes `config.xml`'s `NewDocDefaultSettings` EOL and
+    /// encoding (`Buffer.cpp:107-114`); the first, made before the change, keeps the defaults.
+    #[gpui::test]
+    async fn new_documents_take_the_preferred_format(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let real = folder.path().canonicalize().expect("canonical");
+        let (window, workspace) = window_on(Vec::new(), cx).await;
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("NewDocDefaultSettings", Some("format"), "0"));
+            assert!(preferences.change("NewDocDefaultSettings", Some("encoding"), "1"));
+        });
+        cx.dispatch_action(window.into(), workspace::NewFile);
+        run_until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count() == 2)
+        });
+        let first = buffer_of(&editor_at(0, &workspace, cx), cx);
+        let second = buffer_of(&editor_at(1, &workspace, cx), cx);
+        edit(&first, 0, "a\nb", cx);
+        edit(&second, 0, "a\nb", cx);
+        save_as(0, &real.join("first.txt"), window, &workspace, cx);
+        save_as(1, &real.join("second.txt"), window, &workspace, cx);
+        assert_eq!(
+            std::fs::read(real.join("first.txt")).expect("read"),
+            b"a\nb"
+        );
+        assert_eq!(
+            std::fs::read(real.join("second.txt")).expect("read"),
+            b"\xEF\xBB\xBFa\r\nb"
+        );
     }
 
     /// Encoding > Character sets on an untitled document keeps the code page: there is no file to

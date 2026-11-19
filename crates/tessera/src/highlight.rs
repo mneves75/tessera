@@ -409,7 +409,7 @@ pub fn udl_names(cx: &App) -> Vec<String> {
 
 /// Zed's built-in language for `lang`, kept for brackets, indentation and outline only
 /// (ADR 0017); Plain Text where Zed has no grammar.
-fn zed_language(lang: LangType) -> &'static str {
+pub(crate) fn zed_language(lang: LangType) -> &'static str {
     match lang {
         LangType::Bash => "Shell Script",
         LangType::C => "C",
@@ -425,6 +425,14 @@ fn zed_language(lang: LangType) -> &'static str {
         LangType::Yaml => "YAML",
         _ => "Plain Text",
     }
+}
+
+/// The languages of `langs.xml` the highlighter loaded; the shipped ones before it is set up.
+pub(crate) fn langs(cx: &App) -> Langs {
+    cx.try_global::<Highlighter>().map_or_else(
+        || Defaults::shipped().langs,
+        |highlighter| highlighter.defaults.langs.clone(),
+    )
 }
 
 /// A Language-menu pick on `buffer` (LANG-MENU-1): the document's language, repainted, marked as

@@ -122,7 +122,7 @@ fn sample(index: usize) -> &'static str {
     match (field.entry, field.attr, field.rule) {
         ("noUpdate", None, _) => "yes",
         ("noUpdate", Some("autoUpdateMode"), _) => "2",
-        ("NewDocDefaultSettings", Some("format"), _) => "2",
+        ("NewDocDefaultSettings", Some("format"), _) => "0",
         ("NewDocDefaultSettings", Some("encoding"), _) => "2",
         ("NewDocDefaultSettings", Some("openAnsiAsUTF8"), _) => "no",
         ("langsExcluded", Some(a), _) if a.starts_with("gr") => "1",
@@ -675,4 +675,27 @@ fn config_doc_is_current() {
         "config.md is stale: run with TESSERA_UPDATE_CONFIG_DOC=1"
     );
     assert_eq!(rows.lines().count(), FIELDS.len() + 2, "one row per field");
+}
+
+/// CFG-DEV-5: a new document's EOL is `osdefault` when absent or out of range, and that is Unix
+/// on macOS (ENC-EOL-1); 0, 1 and 2 are kept as written (`Parameters.cpp:6519-6537`).
+#[test]
+fn new_document_eol_defaults_to_unix() {
+    let read = |attr: &str| {
+        let xml = gui(&format!(
+            r#"<GUIConfig name="NewDocDefaultSettings" {attr} />"#
+        ));
+        let config = Config::parse(xml.as_bytes()).expect("parses");
+        config
+            .value("NewDocDefaultSettings", Some("format"))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        Config::default().value("NewDocDefaultSettings", Some("format")),
+        Some("2")
+    );
+    assert_eq!(read("").as_deref(), Some("2"));
+    assert_eq!(read(r#"format="7""#).as_deref(), Some("2"));
+    assert_eq!(read(r#"format="0""#).as_deref(), Some("0"));
+    assert_eq!(read(r#"format="1""#).as_deref(), Some("1"));
 }
