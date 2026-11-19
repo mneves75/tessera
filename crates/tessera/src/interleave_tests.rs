@@ -2867,6 +2867,57 @@ async fn two_loads_keep_their_own_reads(cx: &mut TestAppContext) {
     assert_eq!(documents.waiting_claims(), 0, "both loads' claims went");
 }
 
+/// Codex review of 79041cd, P2: two loads of one link read two hard links of one file (another
+/// program re-points the link between them). Two hard links are two entries, so neither load may
+/// adopt the other's: a document is bound only to an entry it read, or to none.
+#[gpui::test]
+async fn overlapping_loads_never_adopt_another_entry(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("folder");
+    let dir = folder.path().canonicalize().expect("canonical");
+    let (h1, h2, link) = (dir.join("h1.txt"), dir.join("h2.txt"), dir.join("link.txt"));
+    let (c_path, d_path) = (dir.join("c.txt"), dir.join("d.txt"));
+    std::fs::write(&h1, b"x\n").expect("seed");
+    std::fs::hard_link(&h1, &h2).expect("a second name");
+    std::os::unix::fs::symlink(&h1, &link).expect("link");
+    std::fs::write(&c_path, b"c\n").expect("seed");
+    std::fs::write(&d_path, b"d\n").expect("seed");
+    let (one, two) = two_windows(vec![c_path], vec![d_path], cx).await;
+    let documents = registry(cx);
+    let (project_one, project_two) = (project_of(&one, cx), project_of(&two, cx));
+
+    let first = gate::hold_decodes(&link);
+    let a_open = project_one.update(cx, |project, cx| project.open_local_buffer(&link, cx));
+    run_until(cx, |_| first.reached() >= 1);
+    let staged = dir.join("link.next");
+    std::os::unix::fs::symlink(&h2, &staged).expect("a new link");
+    std::fs::rename(&staged, &link).expect("re-pointed");
+    let b_read = gate::hold(&link);
+    let second = gate::hold_decodes(&link);
+    let b_open = project_two.update(cx, |project, cx| project.open_local_buffer(&link, cx));
+    run_until(cx, |_| b_read.reached() >= 1);
+    let reads = documents.1.reads();
+    b_read.open();
+    first.open();
+    wait_off("B's read of h2", || second.reached() >= 1);
+    second.open();
+    wait_off("both decodes", || documents.1.reads() >= reads + 2);
+
+    let a = a_open.await.expect("A opens");
+    let b = b_open.await.expect("B opens");
+    cx.run_until_parked();
+    let name = |buffer: &Entity<Buffer>| match documents.binding_of(buffer.entity_id()) {
+        Some(safe_save::FileBinding::File { name, .. }) => Some(name),
+        _ => None,
+    };
+    for (buffer, read) in [(&a, "h1.txt"), (&b, "h2.txt")] {
+        let bound = name(buffer);
+        assert!(
+            bound.as_deref().is_none_or(|bound| bound == read),
+            "a document that read {read} is bound to {bound:?}"
+        );
+    }
+}
+
 /// One file open in two windows, changed by another program to another encoding: each window's
 /// reload is adopted by its own document, so both show the new format and no reload is left.
 #[gpui::test]

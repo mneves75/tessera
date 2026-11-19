@@ -156,7 +156,10 @@ permissions it recreates a deleted file with (K9).
   path, not a buffer, so Tessera cannot know which twin asked, and the vendored `project`
   is not patched to say. A reload read may still be filed for every document on the
   path. A buffer adopts a read's identity only when every read it could have been built
-  from (same path, same text) is of one file. Reads of two files that decode to one text
+  from (same path, same text) is of one entry: one folder, final name and file. Two hard
+  links of one file are two entries, so two loads of one link that read two of them contest
+  each other and neither adopts the other's name (Codex review of 79041cd, P2;
+  `overlapping_loads_never_adopt_another_entry`). Reads of two files that decode to one text
   (I in UTF-8, J in UTF-16) mark each other contested. Whoever adopts either is unbound,
   and a twin keeps its copy of a contested reload read, so it is unbound too. One read of
   one file adopted by both windows binds both (`one_file_in_two_windows_reloads_into_both`).

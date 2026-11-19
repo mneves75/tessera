@@ -1357,8 +1357,9 @@ impl Documents {
             // A reload Zed took: one of this buffer's reads with its text is the one applied, and
             // every reload of the buffer ends here. Only then does its binding take effect; with
             // no read of that text, K1 keeps the old one and a save is refused. `load_bytes` names
-            // only the path, so when reads of two files match, which one was applied is unknown
-            // and the document is unbound (ADR 0018, the one rule).
+            // only the path, so when reads of two entries match, which one was applied is unknown
+            // and the document is unbound (ADR 0018, the one rule). Two hard links of one file are
+            // two entries (Codex review of 79041cd, P2).
             let candidate = |reload: &Reload| {
                 reload.buffer == id && reload.read.path == path && reload.read.text == text
             };
@@ -1370,7 +1371,7 @@ impl Documents {
             if let Some(taken) = &mut taken {
                 taken.contested |= state.reloads.iter().any(|reload| {
                     candidate(reload)
-                        && !same_node(&reload.read.binding.binding, &taken.binding.binding)
+                        && !same_entry(&reload.read.binding.binding, &taken.binding.binding)
                 });
             }
             state.reloads.retain(|reload| reload.buffer != id);
@@ -1396,10 +1397,13 @@ impl Documents {
                 return;
             };
             let mut read = state.reads.remove(at).expect("position is in range");
-            // Loads whose reads decode to this text from another file cannot be told apart
-            // (`open_sync` names only the path): none of them is bound.
+            // Loads whose reads decode to this text from another entry cannot be told apart
+            // (`open_sync` names only the path): none of them is bound. An entry is a folder, a
+            // final name and a file, so two loads of one link that read two hard links of one
+            // file contest each other too: neither adopts the other's name (Codex review of
+            // 79041cd, P2).
             for other in state.reads.iter_mut() {
-                if candidate(other) && !same_node(&other.binding.binding, &read.binding.binding) {
+                if candidate(other) && !same_entry(&other.binding.binding, &read.binding.binding) {
                     other.contested = true;
                     read.contested = true;
                 }
@@ -2241,7 +2245,8 @@ fn lossy_text(bytes: &[u8], error: &DecodeError) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Whether two bindings are one file by identity (device and inode), never by name.
+/// Whether two bindings are one file by identity (device and inode), never by name: only a rename
+/// Zed reports follows a file by it; adoption and chaining match entries ([`same_entry`]).
 fn same_node(a: &FileBinding, b: &FileBinding) -> bool {
     matches!(
         (a, b),
