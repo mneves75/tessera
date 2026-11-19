@@ -13,7 +13,12 @@
 //!   folder, or the file the user chose to replace;
 //! - a refused write leaves every file in the folder as it was;
 //! - each document's binding is exactly the entry its own latest adopted read or landed write
-//!   produced, or none.
+//!   produced, or none;
+//! - a Save a Copy As that lands replaced what its destination held when its panel returned, and
+//!   one onto its document's own file moves that document's binding and queued Saves onto the file
+//!   it wrote, and no other document's;
+//! - a Move to Recycle Bin that succeeds took away exactly the entry its document is bound to, and
+//!   nothing else.
 //!
 //! Each write is two steps, its decision and its landing, and another program may act between
 //! them: replace, rewrite, rename, link or delete a file, or swap a link in for a folder.
@@ -42,7 +47,7 @@ use safe_save::FileBinding;
 use settings::WorktreeId;
 use util::{paths::PathStyle, rel_path::RelPath};
 
-use super::{BOM, Documents, Loading, PENDING_READS, SaveClaim, Ticket, abs_path};
+use super::{BOM, Copy, Documents, Loading, PENDING_READS, SaveClaim, Ticket, abs_path};
 use crate::fs::{TesseraFs, gate};
 
 /// A file as the file system names it: device (low 32 bits, as safe_save keeps it) and inode.
@@ -227,6 +232,12 @@ enum Op {
     Abandon(Doc),
     /// The document's tab closes: its buffer is released.
     Close(Doc),
+    /// Save a Copy As's panel returns the name for the write numbered: the copy's bytes and its
+    /// destination are frozen; the write is decided at its `Check` and lands at its `Commit`.
+    CopyPanel(Doc, Name, usize),
+    /// Move to Recycle Bin of the document's file, numbered: decided at its `Check` (the claims),
+    /// moved at its `Commit`.
+    TrashStart(Doc, usize),
 }
 
 impl Op {
@@ -557,6 +568,108 @@ fn r2_scenarios() -> Vec<Scenario> {
     ]
 }
 
+/// Save a Copy As and Move to Recycle Bin (Codex review of 79041cd, P3).
+fn r3_scenarios() -> Vec<Scenario> {
+    use Content::*;
+    use Doc::*;
+    use Name::*;
+    use Op::*;
+    let a_dirty = || [open(A).to_vec(), vec![Edit(A)]].concat();
+    let twins = || [open(A), open(B)].concat();
+    let copy = |name, k| vec![CopyPanel(A, name, k), Check(k), Commit(k)];
+    vec![
+        // The destination as the copy's panel left it is all the copy may replace (P1).
+        Scenario {
+            name: "copy onto a destination replaced after its panel",
+            setup: [a_dirty(), vec![Replace(Q, Theirs)]].concat(),
+            threads: vec![copy(Q, 0), vec![Replace(Q, Same)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        Scenario {
+            name: "copy onto a destination made after its panel",
+            setup: a_dirty(),
+            threads: vec![copy(Q, 0), vec![Replace(Q, Theirs)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // s points at a, then at b: two hard links of one file are two entries.
+        Scenario {
+            name: "copy through a retargeted link",
+            setup: [
+                a_dirty(),
+                vec![
+                    Replace(LinkA, Theirs),
+                    Link(LinkA, LinkB),
+                    Symlink(S, LinkA),
+                ],
+            ]
+            .concat(),
+            threads: vec![copy(S, 0), vec![Symlink(S, LinkB)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // A copy onto the document's own file is its own write: its queued Save chains (P3).
+        Scenario {
+            name: "copy onto its own file chains its queued save",
+            setup: a_dirty(),
+            threads: vec![vec![
+                Freeze(A, 0),
+                Edit(A),
+                CopyPanel(A, P, 1),
+                Run(1),
+                Run(0),
+            ]],
+            after: vec![],
+            live: true,
+            case_only: false,
+        },
+        Scenario {
+            name: "copy onto its own file through a link, with a replacement",
+            setup: [a_dirty(), vec![Symlink(S, P)]].concat(),
+            threads: vec![
+                vec![Freeze(A, 0), CopyPanel(A, S, 1), Run(1), Run(0)],
+                vec![Replace(P, Theirs)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // Only the copying document is rebound: the twin's Save stays on its own read.
+        Scenario {
+            name: "copy onto a file a twin has open",
+            setup: [twins(), vec![Edit(A), Edit(B)]].concat(),
+            threads: vec![copy(P, 0), vec![Freeze(B, 1), Run(1)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        // Move to Recycle Bin takes away only the entry the document is bound to.
+        Scenario {
+            name: "trash of a file replaced or renamed since its read",
+            setup: a_dirty(),
+            threads: vec![
+                vec![TrashStart(A, 0), Check(0), Commit(0)],
+                vec![Replace(P, Same), Rename(P, Q)],
+            ],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+        Scenario {
+            name: "trash of a file a twin has open",
+            setup: twins(),
+            threads: vec![vec![TrashStart(A, 0), Run(0)], vec![Close(B)]],
+            after: vec![],
+            live: false,
+            case_only: false,
+        },
+    ]
+}
+
 /// Every write in the threads in two steps, its decision and its landing.
 fn split(scenarios: Vec<Scenario>) -> Vec<Scenario> {
     scenarios
@@ -582,7 +695,7 @@ fn split(scenarios: Vec<Scenario>) -> Vec<Scenario> {
 fn enabled(op: Op, done: &[Op]) -> bool {
     let frozen = |k| {
         done.iter().any(
-            |op| matches!(op, Op::Freeze(_, frozen) | Op::FreezeAs(_, _, frozen) | Op::StartAs(_, _, frozen) if *frozen == k),
+            |op| matches!(op, Op::Freeze(_, frozen) | Op::FreezeAs(_, _, frozen) | Op::StartAs(_, _, frozen) | Op::CopyPanel(_, _, frozen) | Op::TrashStart(_, frozen) if *frozen == k),
         )
     };
     let checked = |k| done.contains(&Op::Check(k));
@@ -758,6 +871,11 @@ struct World {
     documents: Arc<Documents>,
     actors: HashMap<Doc, Actor>,
     tickets: BTreeMap<usize, Option<Frozen>>,
+    /// Each Save a Copy As frozen at its panel, by number: its document, destination, copy, and
+    /// what the panel approved there.
+    copies: BTreeMap<usize, (Doc, PathBuf, Copy, Option<Place>)>,
+    /// Each Move to Recycle Bin started, by number.
+    trashes: BTreeMap<usize, Doc>,
     /// What each Save As panel approved, by save number.
     approved: HashMap<usize, Option<Place>>,
     /// The bytes Tessera read from or wrote to each file.
@@ -952,11 +1070,7 @@ impl World {
                 }
                 self.tickets.insert(k, frozen);
             }
-            Op::Run(k) => {
-                if let Some(frozen) = self.tickets.remove(&k).flatten() {
-                    self.write(frozen, &[], cx)?;
-                }
-            }
+            Op::Run(k) => self.decide(k, &[], cx)?,
             Op::Check(_) | Op::Commit(_) => unreachable!("a write's two steps run in `run`"),
             Op::Save(doc) => match self.freeze(doc, None, cx) {
                 Some(frozen) => self.write(frozen, &[], cx)?,
@@ -1083,8 +1197,41 @@ impl World {
                 cx.run_until_parked();
                 self.actor(doc).subscriptions.clear();
             }
+            Op::CopyPanel(doc, name, k) => {
+                if let Some(buffer) = self.buffer(doc) {
+                    let path = self.path(name);
+                    let documents = self.documents.clone();
+                    // Frozen in the panel's turn, as `save_copy` freezes it.
+                    let copy = cx.update(|cx| documents.copy_of(&buffer, &path, cx));
+                    let approved = Place::of(&path);
+                    if let Ok(copy) = copy {
+                        self.copies.insert(k, (doc, path, copy, approved));
+                    }
+                }
+            }
+            Op::TrashStart(doc, k) => {
+                self.trashes.insert(k, doc);
+            }
         }
         self.check_bindings(cx)
+    }
+
+    /// The write numbered `k` is decided, `between` acts, and it lands: a save's, a copy's or a
+    /// move to the Trash.
+    fn decide(&mut self, k: usize, between: &[Op], cx: &mut TestAppContext) -> Result<(), String> {
+        if let Some(frozen) = self.tickets.remove(&k).flatten() {
+            return self.write(frozen, between, cx);
+        }
+        if let Some((doc, path, copy, approved)) = self.copies.remove(&k) {
+            return self.copy(doc, &path, copy, approved, between);
+        }
+        if let Some(doc) = self.trashes.remove(&k) {
+            return self.trash(doc, between, cx);
+        }
+        for &op in between {
+            Self::outside(&self.root, op);
+        }
+        Ok(())
     }
 
     /// Zed's events on the buffer, wired as `documents::init` wires a project's buffers.
@@ -1166,6 +1313,65 @@ impl World {
     ) -> Result<(), String> {
         let doc = frozen.doc;
         let path = frozen.ticket.path().to_path_buf();
+        let landed = self.judge(
+            doc,
+            &path,
+            &frozen.ticket.bytes,
+            &frozen.allowed,
+            between,
+            |fs| fs.write_ticket(&frozen.ticket),
+        )?;
+        let Some((replaced, written_place)) = landed else {
+            return Ok(());
+        };
+        // Chaining moves only queued plain Saves; a Save As stays at its panel's approval.
+        self.chain(doc, &path, &replaced, &written_place);
+        let clock = self.clock;
+        let model = &mut self.actor(doc).model;
+        if frozen.save_as || model.path.as_deref() == Some(path.as_path()) {
+            model.base = Some((written_place, clock));
+        }
+        if let Some(buffer) = self.buffer(doc) {
+            if frozen.save_as {
+                self.actor(doc).model.path = Some(path.clone());
+                let file = self.file(doc, &path);
+                buffer.update(cx, |buffer, cx| buffer.file_updated(file, cx));
+            }
+            let version = frozen.ticket.snapshot.version().clone();
+            buffer.update(cx, |buffer, cx| buffer.did_save(version, None, cx));
+            cx.run_until_parked();
+        }
+        drop(frozen.claim);
+        Ok(())
+    }
+
+    /// Every queued plain Save of `doc` at `path` that may replace `replaced` may replace
+    /// `written` too: the document's own write put it there (ADR 0018, Chaining).
+    fn chain(&mut self, doc: Doc, path: &Path, replaced: &Place, written: &Place) {
+        for other in self.tickets.values_mut().flatten() {
+            if other.doc == doc
+                && !other.save_as
+                && other.ticket.path() == path
+                && other.allowed.contains(replaced)
+            {
+                other.allowed.insert(written.clone());
+            }
+        }
+    }
+
+    /// Runs one write through `act` with `between` played at its decision and judges it: a
+    /// refused write changed nothing; a landed one replaced an allowed entry, holds its bytes at
+    /// `path`, and changed nothing else. The entry it replaced and the one it wrote, or `None`
+    /// when it was refused.
+    fn judge(
+        &mut self,
+        doc: Doc,
+        path: &Path,
+        bytes: &[u8],
+        allowed: &HashSet<Place>,
+        between: &[Op],
+        act: impl FnOnce(&TesseraFs) -> Result<(), String>,
+    ) -> Result<Option<(Place, Place)>, String> {
         let (start, folders) = Self::snapshot(&self.root);
         // Taken at the decision, after the other program acted: what the landing replaces.
         let decided: Rc<RefCell<Option<Decided>>> = Rc::default();
@@ -1174,7 +1380,7 @@ impl World {
                 self.root.clone(),
                 between.to_vec(),
                 decided.clone(),
-                path.clone(),
+                path.to_path_buf(),
             );
             let _between = gate::between_writes(move || {
                 for &op in &ops {
@@ -1182,7 +1388,7 @@ impl World {
                 }
                 *decided.borrow_mut() = Some((Self::snapshot(&root).0, Place::of(&path)));
             });
-            self.fs.write_ticket(&frozen.ticket)
+            act(&self.fs)
         };
         let after = Self::snapshot(&self.root).0;
         let decided = decided.borrow_mut().take();
@@ -1208,7 +1414,7 @@ impl World {
             if self.live {
                 return Err(format!("{doc:?}'s save was refused: {why}"));
             }
-            return Ok(());
+            return Ok(None);
         }
         let Some(replaced) = replaced else {
             return Err(format!(
@@ -1225,13 +1431,12 @@ impl World {
             } => !folders.contains(folder) && Some(name.as_os_str()) == path.file_name(),
             _ => false,
         };
-        let fits = frozen.allowed.contains(&replaced)
-            || frozen.allowed.contains(&Place::Unmade) && made(&replaced);
+        let fits =
+            allowed.contains(&replaced) || allowed.contains(&Place::Unmade) && made(&replaced);
         if !fits {
             return Err(format!(
-                "{doc:?}'s write replaced {replaced:?} at {}, but its bytes are based on {:?}",
+                "{doc:?}'s write replaced {replaced:?} at {}, but its bytes are based on {allowed:?}",
                 path.display(),
-                frozen.allowed
             ));
         }
         if let Some(node) = replaced.file()
@@ -1242,15 +1447,13 @@ impl World {
         {
             self.limit += 1;
         }
-        let Some((written, bytes)) =
-            Self::look(&path).filter(|(_, bytes)| *bytes == frozen.ticket.bytes)
-        else {
+        let Some((written, on_disk)) = Self::look(path).filter(|(_, found)| *found == bytes) else {
             return Err(format!(
                 "{doc:?}'s write landed, but {} does not hold its bytes",
                 path.display()
             ));
         };
-        let landed_at = std::fs::canonicalize(&path)
+        let landed_at = std::fs::canonicalize(path)
             .ok()
             .and_then(|real| {
                 real.strip_prefix(&self.root)
@@ -1266,32 +1469,126 @@ impl World {
                 ));
             }
         }
-        let Some(written_place) = Place::of(&path) else {
+        let Some(written_place) = Place::of(path) else {
             return Err(format!("{} leads nowhere after the write", path.display()));
         };
-        for other in self.tickets.values_mut().flatten() {
-            if other.doc == doc && other.ticket.path() == path && other.allowed.contains(&replaced)
-            {
-                other.allowed.insert(written_place.clone());
+        self.content.insert(written, on_disk);
+        Ok(Some((replaced, written_place)))
+    }
+
+    /// A Save a Copy As's write through the door, judged as a write allowed only what its panel
+    /// approved. Landed on its document's own entry, that document's base and queued Saves move
+    /// onto the file written; no other document's do.
+    fn copy(
+        &mut self,
+        doc: Doc,
+        path: &Path,
+        copy: Copy,
+        approved: Option<Place>,
+        between: &[Op],
+    ) -> Result<(), String> {
+        let allowed: HashSet<Place> = approved.into_iter().collect();
+        let bytes = copy.bytes.clone();
+        let landed = self.judge(doc, path, &bytes, &allowed, between, |fs| {
+            fs.write_copy(path, &copy)
+        })?;
+        let Some((replaced, written_place)) = landed else {
+            return Ok(());
+        };
+        let model = &self.actors[&doc].model;
+        let own = model
+            .base
+            .as_ref()
+            .is_some_and(|(base, _)| *base == replaced || base.emptied() == replaced);
+        if own {
+            let own_path = model.path.clone().expect("an open document has a path");
+            self.chain(doc, &own_path, &replaced, &written_place);
+            let clock = self.clock;
+            self.actor(doc).model.base = Some((written_place, clock));
+        }
+        Ok(())
+    }
+
+    /// A Move to Recycle Bin of the document's file through the door, `between` played at its
+    /// decision: refused, it changed nothing; done, it took away exactly the entry at the
+    /// document's name that is the file it is bound to, and the document is gone.
+    fn trash(&mut self, doc: Doc, between: &[Op], cx: &mut TestAppContext) -> Result<(), String> {
+        let Some(buffer) = self.buffer(doc) else {
+            for &op in between {
+                Self::outside(&self.root, op);
             }
-        }
-        self.content.insert(written, bytes);
-        let clock = self.clock;
-        let model = &mut self.actor(doc).model;
-        if frozen.save_as || model.path.as_deref() == Some(path.as_path()) {
-            model.base = Some((written_place, clock));
-        }
-        if let Some(buffer) = self.buffer(doc) {
-            if frozen.save_as {
-                self.actor(doc).model.path = Some(path.clone());
-                let file = self.file(doc, &path);
-                buffer.update(cx, |buffer, cx| buffer.file_updated(file, cx));
+            return Ok(());
+        };
+        let path = self.actors[&doc].model.path.clone().expect("a path");
+        let start = Self::snapshot(&self.root).0;
+        let decided: Rc<RefCell<Option<BTreeMap<String, Entry>>>> = Rc::default();
+        let result = {
+            let (root, ops, decided) = (self.root.clone(), between.to_vec(), decided.clone());
+            let _between = gate::between_writes(move || {
+                for &op in &ops {
+                    Self::outside(&root, op);
+                }
+                *decided.borrow_mut() = Some(Self::snapshot(&root).0);
+            });
+            self.fs.trash_document(buffer.entity_id(), &path)
+        };
+        let after = Self::snapshot(&self.root).0;
+        let before = match decided.borrow_mut().take() {
+            Some(before) => before,
+            None => {
+                for &op in between {
+                    Self::outside(&self.root, op);
+                }
+                if result.is_ok() {
+                    return Err(format!("{doc:?}'s trash happened without being decided"));
+                }
+                start
             }
-            let version = frozen.ticket.snapshot.version().clone();
-            buffer.update(cx, |buffer, cx| buffer.did_save(version, None, cx));
-            cx.run_until_parked();
+        };
+        if let Err(why) = result {
+            if before != after {
+                return Err(format!(
+                    "{doc:?}'s refused trash ({why}) changed the folder: {before:?} -> {after:?}"
+                ));
+            }
+            return Ok(());
         }
-        drop(frozen.claim);
+        let name = path
+            .strip_prefix(&self.root)
+            .expect("in the folder")
+            .to_string_lossy()
+            .into_owned();
+        let base = self.actors[&doc].model.base.clone().map(|(place, _)| place);
+        let bound = base.as_ref().and_then(|base| match base {
+            Place::Entry {
+                name: bound_name,
+                file: Some(file),
+                ..
+            } if path.file_name() == Some(bound_name.as_os_str()) => Some(*file),
+            _ => None,
+        });
+        let took = match before.get(&name) {
+            Some(Entry::File { node, .. }) => Some(*node),
+            _ => None,
+        };
+        if took.is_none() || took != bound {
+            return Err(format!(
+                "{doc:?}'s trash took {:?} at {name}, but it is bound to {base:?}",
+                before.get(&name)
+            ));
+        }
+        let mut expected = before.clone();
+        expected.remove(&name);
+        if after != expected {
+            return Err(format!(
+                "{doc:?}'s trash changed more than {name}: {before:?} -> {after:?}"
+            ));
+        }
+        let actor = self.actor(doc);
+        actor.buffer = None;
+        actor.model.base = None;
+        cx.run_until_parked();
+        self.actor(doc).subscriptions.clear();
         Ok(())
     }
 
@@ -1347,6 +1644,8 @@ fn run(
         documents,
         actors: HashMap::from([(Doc::A, Actor::default()), (Doc::B, Actor::default())]),
         tickets: BTreeMap::new(),
+        copies: BTreeMap::new(),
+        trashes: BTreeMap::new(),
         approved: HashMap::new(),
         content: HashMap::new(),
         clock: 0,
@@ -1368,16 +1667,9 @@ fn run(
                         .expect("a commit after its check");
                 let between = &ops[step + 1..commit];
                 world.clock += 1;
-                let applied = match world.tickets.remove(&k).flatten() {
-                    Some(frozen) => world.write(frozen, between, cx),
-                    None => {
-                        for &op in between {
-                            World::outside(&world.root, op);
-                        }
-                        Ok(())
-                    }
-                }
-                .and_then(|()| world.check_bindings(cx));
+                let applied = world
+                    .decide(k, between, cx)
+                    .and_then(|()| world.check_bindings(cx));
                 (applied, commit + 1)
             }
             op => (world.apply(op, cx), step + 1),
@@ -1389,7 +1681,14 @@ fn run(
         step = next;
     }
     let limit = world.limit;
+    // What a Move to Recycle Bin put in this Mac's Trash goes now, so a run leaves nothing there.
+    for trashed in world.fs.trashed_at() {
+        std::fs::remove_file(&trashed)
+            .or_else(|_| std::fs::remove_dir_all(&trashed))
+            .ok();
+    }
     world.tickets.clear();
+    world.copies.clear();
     for actor in world.actors.values_mut() {
         actor.buffer = None;
         actor.open = None;
@@ -1521,4 +1820,12 @@ async fn eviction_never_binds_an_unread_replacement(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn every_ordering_after_the_panel_keeps_the_one_rule(cx: &mut TestAppContext) {
     check(r2_scenarios(), cx);
+}
+
+/// Codex review of 79041cd, P3: Save a Copy As and Move to Recycle Bin keep the one rule. A copy
+/// replaces only what its panel approved and chains only its own document's queued Saves; a move
+/// to the Trash takes away only the entry its document is bound to.
+#[gpui::test]
+async fn copy_and_trash_keep_the_one_rule(cx: &mut TestAppContext) {
+    check(r3_scenarios(), cx);
 }

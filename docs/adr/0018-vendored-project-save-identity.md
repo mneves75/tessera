@@ -179,8 +179,9 @@ path, and when a reload ends only documents with a reload in flight keep theirs 
 review of 23369d5, finding 4).
 
 The checker is `crates/tessera/src/one_rule_checker.rs`. It enumerates every interleaving
-of 22 scenarios (1137 orderings at e8f2080: fourteen first-round scenarios, 1009, and eight
-from the Codex review of e49ba0b, 128). It drives the real `Documents`, `TesseraFs`'s door
+of 30 scenarios (1176 orderings: fourteen first-round scenarios, 1009; eight from the Codex
+review of e49ba0b, 128; and eight of Save a Copy As and Move to Recycle Bin from the Codex
+review of 79041cd, 39, in `copy_and_trash_keep_the_one_rule`). It drives the real `Documents`, `TesseraFs`'s door
 and safe_save, with Zed's own `Buffer::reload`, in a fresh temporary folder per ordering.
 A Save As starts at its panel's return; each write is two steps, its decision and its
 landing, with only another program acting between them; that program replaces, rewrites,
@@ -192,7 +193,15 @@ the product judges each step:
   As panel approved;
 - a refused write changes nothing;
 - each document's binding is exactly the entry its own latest adopted read or landed write
-  produced, never one it saw earlier.
+  produced, never one it saw earlier;
+- a landed copy replaced what its panel approved; onto its document's own entry it moves that
+  document's binding and queued plain Saves onto the file written, and no other document's;
+- a Move to Recycle Bin that succeeds took away exactly the entry at the document's name that
+  is the file it is bound to, and nothing else.
+
+The copy and Trash scenarios were shown to catch a broken rule: with the copy's worker
+sampling its destination again, the copy's own-file chaining removed, and the Trash taking
+whatever is at the name, five of the eight scenarios failed.
 
 Case-only scenarios run only where the volume ignores case, and the test prints which it
 skips. At 2521491 four scenarios failed: the queued Save after a Save As, both case-only

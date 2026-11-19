@@ -328,6 +328,9 @@ impl Door {
         }
         #[cfg(test)]
         gate::pass(path, gate::Call::Checked);
+        // The copy is decided; the one-rule checker plays another program here.
+        #[cfg(test)]
+        gate::between();
         #[cfg(test)]
         let mut journal = self.documents.1.lock();
         let written =
@@ -358,6 +361,9 @@ impl Door {
         let bound = (self.documents.binding_of(buffer)).unwrap_or(FileBinding::Unknown);
         #[cfg(test)]
         gate::pass(path, gate::Call::Checked);
+        // The move is decided; the one-rule checker plays another program here.
+        #[cfg(test)]
+        gate::between();
         let moved = safe_save::trash_bound(path, &bound).map_err(|error| match error {
             SaveError::FileChangedOnDisk { .. } => Refused::Document(Refusal::NotTrashed(
                 path.to_path_buf(),
@@ -594,6 +600,41 @@ impl TesseraFs {
         self.door
             .write(ticket.path(), &ticket.bytes, Some(ticket))
             .map_err(|refused| refused.to_string())
+    }
+
+    /// A Save a Copy As's write through the door, as [`save_copy`]'s worker runs it.
+    #[cfg(test)]
+    pub(crate) fn write_copy(&self, path: &Path, copy: &Copy) -> std::result::Result<(), String> {
+        self.door
+            .write_copy(path, copy)
+            .map_err(|refused| refused.to_string())
+    }
+
+    /// A Move to Recycle Bin of `buffer`'s document at `path` through the door, as [`trash`]'s
+    /// worker runs it.
+    #[cfg(test)]
+    pub(crate) fn trash_document(
+        &self,
+        buffer: EntityId,
+        path: &Path,
+    ) -> std::result::Result<(), String> {
+        self.door
+            .trash(buffer, path)
+            .map(drop)
+            .map_err(|refused| refused.to_string())
+    }
+
+    /// Where in the Trash each file this door moved there went.
+    #[cfg(test)]
+    pub(crate) fn trashed_at(&self) -> Vec<PathBuf> {
+        (self
+            .door
+            .trashed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
+        .iter()
+        .map(|(_, _, moved)| moved.at.clone())
+        .collect()
     }
 
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
