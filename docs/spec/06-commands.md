@@ -357,8 +357,10 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   `representations::apply` sets from `config.xml` and again after the styles change. Tests
   `the_eol_mode_chooses_box_and_colour`,
   `the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`.
-- Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
-  label is Zed's small rounded inlay with a gap before it, its text in the theme's muted colour
+- VIEW-EOL-3: a CR LF break draws two labels, CR then LF, as Scintilla draws one representation
+  for each character (`setCRLF`, `ScintillaEditView.cpp:1690-1699`). Test
+  `a_cr_lf_break_draws_a_cr_label_and_an_lf_label`.
+- Departures: each label is Zed's small rounded inlay with a gap before it, its text in the theme's muted colour
   (Scintilla's blob draws the text in the background colour). Every redraw reads the whole
   document, which a very large file will feel while marks are shown.
 

@@ -23,10 +23,12 @@ pub fn eol_marks(text: &str, mode: Option<Eol>, exceptions: &[(usize, Eol)]) -> 
 }
 
 /// The mark's text: the names of the control characters a break holds, as Scintilla's
-/// representations name them (`scintilla/src/PositionCache.cxx:713`): CR, LF, or both.
+/// representations name them (`scintilla/src/PositionCache.cxx:713`): CR, LF, or both, apart, so
+/// each is drawn as its own label (`setCRLF` sets one representation each,
+/// `ScintillaEditView.cpp:1690-1699`).
 pub fn eol_label(eol: Eol) -> &'static str {
     match eol {
-        Eol::Windows => "CRLF",
+        Eol::Windows => "CR LF",
         Eol::Mac => "CR",
         Eol::Unix => "LF",
     }
@@ -366,7 +368,7 @@ mod tests {
         let marks = eol_marks(text, Some(Eol::Windows), &[(3, Eol::Unix), (5, Eol::Mac)]);
         assert_eq!(marks, [(1, Eol::Windows), (3, Eol::Unix), (5, Eol::Mac)]);
         let labels: Vec<_> = marks.iter().map(|&(_, eol)| eol_label(eol)).collect();
-        assert_eq!(labels, ["CRLF", "LF", "CR"]);
+        assert_eq!(labels, ["CR LF", "LF", "CR"]);
     }
 
     #[test]

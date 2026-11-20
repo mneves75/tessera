@@ -231,7 +231,7 @@ mod tests {
     }
 
     /// Show End of Line draws each break's own ending, not the document's mode: a file with CR LF,
-    /// LF and CR breaks shows CRLF, LF and CR (`SCI_SETVIEWEOL`, `ScintillaEditView.h:428`). A
+    /// LF and CR breaks shows CR LF, LF and CR (`SCI_SETVIEWEOL`, `ScintillaEditView.h:428`). A
     /// conversion, an edit at a line's end and a second document follow; off removes every mark.
     #[gpui::test]
     async fn mixed_endings_show_their_own_mark(cx: &mut TestAppContext) {
@@ -240,14 +240,14 @@ mod tests {
         let first = editor(window, cx);
         assert_eq!(shown(&first, cx), "a\nb\nc\nd", "off at launch");
         perform("IDM_VIEW_EOL", window, cx);
-        assert_eq!(shown(&first, cx), "aCRLF\nbLF\ncCR\nd");
+        assert_eq!(shown(&first, cx), "aCR LF\nbLF\ncCR\nd");
 
         // Typing at a line's end goes before its mark.
         buffer.update(cx, |buffer, cx| buffer.edit([(1..1, "x")], None, cx));
-        assert_eq!(shown(&first, cx), "axCRLF\nbLF\ncCR\nd");
+        assert_eq!(shown(&first, cx), "axCR LF\nbLF\ncCR\nd");
         // Joining two lines takes the joined break's mark away.
         buffer.update(cx, |buffer, cx| buffer.edit([(4..5, "")], None, cx));
-        assert_eq!(shown(&first, cx), "axCRLF\nbcCR\nd");
+        assert_eq!(shown(&first, cx), "axCR LF\nbcCR\nd");
 
         // Edit › EOL Conversion changes every mark.
         cx.update(|cx| crate::documents::convert_eol(&buffer, npp_core::doc::Eol::Unix, cx));
@@ -285,11 +285,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let second = second.expect("an editor");
-        assert_eq!(shown(&second, cx), "pCRLF\nq");
+        assert_eq!(shown(&second, cx), "pCR LF\nq");
 
         perform("IDM_VIEW_EOL", window, cx);
         assert_eq!(shown(&first, cx), "ax\nbc\nd");
         assert_eq!(shown(&second, cx), "p\nq");
+    }
+
+    /// A CR LF break draws two labels, CR then LF, as Scintilla draws one representation for
+    /// each character (`setCRLF`, `ScintillaEditView.cpp:1690-1699`); no "CRLF" label is drawn.
+    #[gpui::test]
+    async fn a_cr_lf_break_draws_a_cr_label_and_an_lf_label(cx: &mut TestAppContext) {
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("crlf.txt", b"a\r\nb", cx).await;
+        perform("IDM_VIEW_EOL", window, cx);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let cr = visual.debug_bounds("eol-mark-CR").expect("a CR label");
+        let lf = visual.debug_bounds("eol-mark-LF").expect("an LF label");
+        assert!(lf.left() >= cr.right(), "LF after CR: {cr:?} {lf:?}");
+        assert!(visual.debug_bounds("eol-mark-CRLF").is_none());
     }
 
     /// Encoding › Character sets on a file Rust text cannot hold reads it again and makes it
@@ -323,7 +339,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(shown(&first, cx).ends_with("aCRLF\ncaféLF\n"));
+        assert!(shown(&first, cx).ends_with("aCR LF\ncaféLF\n"));
         window
             .update(cx, |_, window, cx| {
                 first.update(cx, |editor, cx| editor.insert("x", window, cx))
@@ -361,7 +377,7 @@ mod tests {
         assert_eq!(checks(cx), [true, false, false]);
         perform("IDM_VIEW_ALL_CHARACTERS", window, cx);
         assert_eq!(checks(cx), [true, true, true]);
-        assert_eq!(shown(&first, cx), "aCRLF\nb");
+        assert_eq!(shown(&first, cx), "aCR LF\nb");
         assert_eq!(menu(cx), Some([true, true, true, true, true, false]));
         perform("IDM_VIEW_EOL", window, cx);
         assert_eq!(checks(cx), [true, false, false]);
