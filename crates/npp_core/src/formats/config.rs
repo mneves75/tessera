@@ -2035,7 +2035,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("titleBar", "kept, no effect yet: the window title is Zed's"),
     (
         "insertDateTime",
-        "kept, no effect yet: only the customized format applies (EDIT-DATE-1)",
+        "applied: the customized format (EDIT-DATE-1) and the short and long order (EDIT-DATE-2)",
     ),
     (
         "wordCharList",
@@ -2150,6 +2150,11 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "insertDateTime",
         Some("customizedFormat"),
         "applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1)",
+    ),
+    (
+        "insertDateTime",
+        Some("reverseDefaultOrder"),
+        "applied: Date Time (short/long) puts the date first (EDIT-DATE-2, test `insert_date_time_follows_reverse_default_order`)",
     ),
     (
         "ScintillaPrimaryView",

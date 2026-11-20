@@ -349,7 +349,7 @@ field changes in Tessera.
 | openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
 | titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet: the window title is Zed's |
 | insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1) |
-| insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet: only the customized format applies (EDIT-DATE-1) |
+| insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | applied: Date Time (short/long) puts the date first (EDIT-DATE-2, test `insert_date_time_follows_reverse_default_order`) |
 | wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | applied: the word keys, double-click and word commands (EDIT-WORD-1) |
 | wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | applied: the word keys, double-click and word commands (EDIT-WORD-1) |
 | delimiterSelection | `leftmostDelimiter` | see CFG-READ | `40` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |

@@ -1068,6 +1068,14 @@ then `buf->setFileReadOnly`. macOS's equivalent is the owner write bit (windows-
 - Only a document read from an existing file has the command; an untitled one does nothing
   (`Notepad_plus.cpp:2788-2795` greys it).
 
+## Date Time order (EDIT-DATE-2)
+
+Edit > Insert > Date Time (short) and (long) insert the time without seconds, a space, then the
+short or long date, in the user's region format; with `config.xml`'s `insertDateTime
+reverseDefaultOrder="yes"` the date comes first (`NppCommands.cpp:168-194`). Preferences'
+Multi-Instance & Date page writes the field (`preference.rc:535`). Tessera:
+`commands::edit::date_time`, test `insert_date_time_follows_reverse_default_order`.
+
 ## Date Time (customized) (EDIT-DATE-1)
 
 Edit > Insert > Date Time (customized) (`NppCommands.cpp:205-220`) replaces the selection with

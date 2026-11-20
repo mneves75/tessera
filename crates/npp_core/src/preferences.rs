@@ -370,7 +370,21 @@ pub const PAGES: &[Page] = &[
             ),
         ],
     ),
-    page("Multi-Instance & Date", "MultiInstance", &[]),
+    page(
+        "Multi-Instance & Date",
+        "MultiInstance",
+        &[
+            // `preference.rc:535`, EDIT-DATE-2.
+            check(
+                6175,
+                "Reverse default date time order (short && long formats)",
+                "insertDateTime",
+                Some("reverseDefaultOrder"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc:557-576`, `DelimiterSubDlg::run_dlgProc` (`preferenceDlg.cpp:6529-6705`):
     // the word characters (EDIT-WORD-1) and Ctrl+double-click's delimiters. The two delimiter
     // boxes take the ids of their labels, "Open" and "Close", which name them.
@@ -616,7 +630,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("AutoCompletion", 6869) => "The group of the TAB and ENTER boxes, which set the keys.",
         ("AutoCompletion", 6872) => "Not performed: the brief list is not wired (EDIT-AC-1).",
         ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
-        ("MultiInstance", 6175) => config::effect("insertDateTime", Some("reverseDefaultOrder")),
         ("MultiInstance", 6182..=6190) => {
             "Not performed: one instance, and panels do not reopen at launch."
         }
