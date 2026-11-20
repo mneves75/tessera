@@ -367,7 +367,7 @@ mod tests {
             let bytes = root
                 .read(Path::new(localization::NATIVE_LANG), MAX_FILE_BYTES)
                 .expect("nativeLang.xml written");
-            assert_eq!(bytes, localization::SHIPPED[1].1);
+            assert_eq!(bytes, localization::shipped("french.xml").expect("french"));
         });
         dialog.update(cx, |dialog, cx| dialog.pick_language("English", cx));
         cx.run_until_parked();

@@ -81,13 +81,17 @@ fn reload(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
     if !buffer.read(cx).is_dirty() {
         return editor.update(cx, |editor, cx| editor.reload(project, window, cx));
     }
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        "Are you sure you want to reload the current file and lose the changes made in Tessera?",
-        None,
-        &["Yes", "No"],
+    // `DocReloadWarning` (`NppIO.cpp:592`): its message is the question.
+    let (_, question) = crate::localization::message(
         cx,
+        "DocReloadWarning",
+        "Reload",
+        "Are you sure you want to reload the current file and lose the changes made in Notepad++?",
+        0,
+        None,
     );
+    let question = crate::menus::rename_app(&question);
+    let answer = window.prompt(PromptLevel::Warning, &question, None, &["Yes", "No"], cx);
     let editor = editor.downgrade();
     window.spawn(cx, async move |cx| {
         if answer.await? == 0 {

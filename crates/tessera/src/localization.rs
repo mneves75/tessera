@@ -16,21 +16,16 @@ use crate::themes::Themes;
 pub const NATIVE_LANG: &str = "nativeLang.xml";
 
 /// The localization folder Tessera ships, Notepad++'s `localization\` (`Notepad_plus_Window.cpp:
-/// 220-227`): three of its files, by name.
-pub const SHIPPED: &[(&str, &[u8])] = &[
-    (
-        "english.xml",
-        include_bytes!("../../npp_core/tests/fixtures/nativeLang/english.xml"),
-    ),
-    (
-        "french.xml",
-        include_bytes!("../../npp_core/tests/fixtures/nativeLang/french.xml"),
-    ),
-    (
-        "brazilian_portuguese.xml",
-        include_bytes!("../../npp_core/tests/fixtures/nativeLang/brazilian_portuguese.xml"),
-    ),
-];
+/// 220-227`): its 95 files, by name, in file-name order (L10N-SHIP-1).
+pub const SHIPPED: &[(&str, &[u8])] = include!("localization_files.rs");
+
+/// The shipped file named `name`.
+pub fn shipped(name: &str) -> Option<&'static [u8]> {
+    SHIPPED
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, bytes)| *bytes)
+}
 
 pub struct Localization {
     english: NativeLang,
@@ -47,7 +42,9 @@ impl Localization {
             .and_then(|root| root.read(Path::new(NATIVE_LANG), MAX_FILE_BYTES).ok())
             .and_then(|bytes| NativeLang::parse(&bytes).ok());
         Localization {
-            english: NativeLang::parse(SHIPPED[0].1).unwrap_or_default(),
+            english: shipped("english.xml")
+                .and_then(|bytes| NativeLang::parse(bytes).ok())
+                .unwrap_or_default(),
             current,
         }
     }
@@ -159,24 +156,99 @@ mod tests {
         root.write(Path::new(NATIVE_LANG), b"<NotepadPlus><Native")
             .expect("write");
         assert_eq!(Localization::load(Some(&root)).language(), "English");
-        root.write(Path::new(NATIVE_LANG), SHIPPED[0].1)
-            .expect("write");
+        root.write(
+            Path::new(NATIVE_LANG),
+            shipped("english.xml").expect("english"),
+        )
+        .expect("write");
         let english = Localization::load(Some(&root));
         assert!(english.translation().is_none(), "English is not applied");
         assert_eq!(english.strings().preference_title(), Some("Preferences"));
-        root.write(Path::new(NATIVE_LANG), SHIPPED[1].1)
-            .expect("write");
+        root.write(
+            Path::new(NATIVE_LANG),
+            shipped("french.xml").expect("french"),
+        )
+        .expect("write");
         let french = Localization::load(Some(&root));
         assert_eq!(french.language(), "Français");
         assert_ne!(french.strings().preference_title(), Some("Preferences"));
     }
 
+    /// L10N-SHIP-1: the Localization list names every shipped file, in file-name order, as
+    /// Notepad++ lists its `localization\` folder (`Notepad_plus_Window.cpp:220-227`).
     #[test]
     fn shipped_languages_are_listed() {
+        let listed: Vec<_> = languages().collect();
+        assert_eq!(listed.len(), 95);
         assert_eq!(
-            languages().collect::<Vec<_>>(),
-            ["English", "Français", "Português (Brasil)"]
+            listed.len(),
+            npp_core::formats::native_lang::LOCALIZATIONS.len()
         );
+        for language in ["English", "Français", "Português (Brasil)", "日本語"] {
+            assert!(listed.contains(&language), "{language} is listed");
+        }
+    }
+
+    /// L10N-SHIP-1: the shipped list is the folder's files, so a file added there is shipped.
+    #[test]
+    fn the_shipped_list_is_the_folder() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("localization");
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .expect("folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        let shipped: Vec<&str> = SHIPPED.iter().map(|(name, _)| *name).collect();
+        assert_eq!(shipped, names);
+    }
+
+    /// L10N-SHIP-1: every shipped file parses, is the language its name says, and relabels the
+    /// menu bar: each top-level menu takes the file's name for it (L10N-MENU-1).
+    #[test]
+    fn every_shipped_file_parses_and_relabels_the_menus() {
+        let state = crate::menus::MenuState::default();
+        let english: Vec<String> = crate::menus::app_menus(&state, None)
+            .iter()
+            .map(|menu| menu.name.to_string())
+            .collect();
+        for (file, bytes) in SHIPPED {
+            let lang = NativeLang::parse(bytes).unwrap_or_else(|error| panic!("{file}: {error}"));
+            assert!(
+                npp_core::formats::native_lang::language_of(file).is_some(),
+                "{file} is listed"
+            );
+            // v8.9.9's azerbaijani.xml names itself `azerbaijan.xml`, a name the list does not
+            // know: loaded, it selects English there, in Notepad++ too.
+            if *file != "azerbaijani.xml" {
+                assert_eq!(
+                    lang.language(),
+                    npp_core::formats::native_lang::language_of(file),
+                    "{file}"
+                );
+            }
+            let names: Vec<String> = crate::menus::app_menus(&state, Some(&lang))
+                .iter()
+                .map(|menu| menu.name.to_string())
+                .collect();
+            assert_eq!(names.len(), english.len(), "{file}");
+            for menu_id in ["file", "edit", "search", "view", "settings"] {
+                let expected = lang.entry(menu_id).map(|name| {
+                    crate::menus::rename_app(&npp_core::formats::native_lang::plain(name))
+                });
+                if let Some(expected) = expected {
+                    assert!(names.contains(&expected), "{file}: {expected} in {names:?}");
+                }
+            }
+            if !lang.is_english() && file.contains("french") {
+                assert_ne!(names, english, "{file} relabels");
+            }
+        }
     }
 }
 
@@ -192,8 +264,9 @@ mod message_tests {
             let english = message(cx, "ContextMenuXmlEditWarning", "T", "M", 0, None);
             assert_eq!(english, ("T".to_owned(), "M".to_owned()), "no localization");
             cx.set_global(Localization {
-                english: NativeLang::parse(SHIPPED[0].1).expect("english"),
-                current: NativeLang::parse(SHIPPED[1].1).ok(),
+                english: NativeLang::parse(shipped("english.xml").expect("english"))
+                    .expect("english"),
+                current: NativeLang::parse(shipped("french.xml").expect("french")).ok(),
             });
             let (title, _) = message(cx, "ContextMenuXmlEditWarning", "T", "M", 0, None);
             assert_eq!(title, "Édition du Menu Contextuel");

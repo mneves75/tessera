@@ -204,14 +204,16 @@ fn perform(
             let (change, failed) = sort(name, &doc, 0);
             if let Some(line) = failed {
                 // NppCommands.cpp:1044-1055: the line, one-based in the document; the text stays.
-                let detail = format!("Unable to perform numeric sorting due to line {line}.");
-                let answer = window.prompt(
-                    gpui::PromptLevel::Info,
-                    "Sorting Error",
-                    Some(&detail),
-                    &["OK"],
+                let (title, detail) = crate::localization::message(
                     cx,
+                    "SortingError",
+                    "Sorting Error",
+                    "Unable to perform numeric sorting due to line $INT_REPLACE$.",
+                    i64::try_from(line).unwrap_or(i64::MAX),
+                    None,
                 );
+                let answer =
+                    window.prompt(gpui::PromptLevel::Info, &title, Some(&detail), &["OK"], cx);
                 *answered = Some(cx.background_executor().spawn(async move {
                     answer.await.ok();
                     Ok(())
@@ -4414,6 +4416,26 @@ pub(super) mod tests {
         assert_eq!(message, "Sorting Error");
         assert_eq!(detail, "Unable to perform numeric sorting due to line 4.");
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "x\n2\n1\n-");
+    }
+
+    /// L10N-MSG-1: with a translation loaded, the prompt is its `<SortingError>`, the line filled
+    /// in (`localization.cpp:1493-1523`).
+    #[gpui::test]
+    async fn a_failed_numeric_sort_speaks_the_translation(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            assert!(crate::localization::switch("Français", cx).expect("switch"));
+        });
+        set_marked(&editor, "x\n«2\n1\n-ˇ»", cx);
+        send("IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING", &workspace, cx);
+        cx.run_until_parked();
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        assert_eq!(message, "Erreur de tri");
+        assert_eq!(
+            detail,
+            "Impossible d’effectuer le tri numérique à cause de la ligne 4."
+        );
     }
 
     /// Sort Lines in Locale Order (SortLocale.cpp:28-317), each "after" written from that code.

@@ -10,3 +10,6 @@ vendor/zed/*.patch -whitespace
 vendor/zed/language/** -text -whitespace
 # Notepad++'s built-in contextMenu.xml (CONTEXTMENU_XML_CONTENT) keeps its CR LF bytes.
 crates/npp_core/src/formats/context_menu/default.xml -text -whitespace
+
+# Notepad++ v8.9.9 localization files, shipped byte for byte.
+crates/tessera/localization/*.xml -text -whitespace

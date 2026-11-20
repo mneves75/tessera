@@ -376,16 +376,22 @@ pub(crate) fn grouping_separator() -> String {
 
 /// `regexBackwardMsgBox` (`:4142-4170`): OK shows the dialog on its Find tab.
 fn regex_backward_refused(state: &Entity<FindDialog>, window: &mut Window, cx: &mut App) {
+    let (title, text) = crate::localization::message(
+        cx,
+        "FindRegexBackwardDisabled",
+        "Regex backward search disabled",
+        "By default, backward regex searching is disabled due to potentially unexpected results. \
+         To perform a backward search, open the Find dialog and select either normal or extended \
+         search mode instead of regular expression.\nPress the OK button to open the Find dialog \
+         or set focus on it.\n\nIf you require the backward regex searching feature, consult the \
+         user manual for instructions on enabling it.",
+        0,
+        None,
+    );
     let answer = window.prompt(
         gpui::PromptLevel::Info,
-        "Regex backward search disabled",
-        Some(
-            "By default, backward regex searching is disabled due to potentially unexpected \
-             results. To perform a backward search, open the Find dialog and select either normal \
-             or extended search mode instead of regular expression.\nPress the OK button to open \
-             the Find dialog or set focus on it.\n\nIf you require the backward regex searching \
-             feature, consult the user manual for instructions on enabling it.",
-        ),
+        &title,
+        Some(&text),
         &["OK", "Cancel"],
         cx,
     );

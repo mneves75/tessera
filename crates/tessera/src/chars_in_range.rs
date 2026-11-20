@@ -129,13 +129,15 @@ impl CharsInRange {
     /// Find (`:122-140`, `findCharInRange`, `:156-210`) in the active document.
     fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bounds) = self.range(cx).bounds() else {
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                "Range Value problem",
-                Some("You should type between 0 and 255."),
-                &["OK"],
+            let (title, text) = crate::localization::message(
                 cx,
+                "FindCharRangeValueError",
+                "Range Value problem",
+                "You should type between 0 and 255.",
+                0,
+                None,
             );
+            let answer = window.prompt(PromptLevel::Warning, &title, Some(&text), &["OK"], cx);
             cx.background_spawn(answer).detach();
             return;
         };
