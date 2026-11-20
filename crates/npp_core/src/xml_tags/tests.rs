@@ -256,10 +256,16 @@ fn offsets_fall_on_characters_beyond_ascii() {
     assert_eq!(lit("<\u{212A}>x</k>", 8), (vec![6..10, 0..4, 4..5], vec![]));
     assert_eq!(
         lit("<\u{212A} é=\"ü\">x</k>", 16),
-        (vec![14..18, 0..4, 12..13], vec![5..12])
+        (
+            vec![14..18, 0..4, 12..13],
+            std::slice::from_ref(&(5..12)).to_vec()
+        )
     );
     assert_eq!(
         lit("<i\u{307} ü=ö>x</\u{130}>", 13),
-        (vec![12..17, 0..4, 10..11], vec![5..10])
+        (
+            vec![12..17, 0..4, 10..11],
+            std::slice::from_ref(&(5..10)).to_vec()
+        )
     );
 }
