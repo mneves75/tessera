@@ -131,11 +131,12 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   U+200E, U+200F, U+202A-202E, U+2066-2069) or a Unicode tag character (U+E0000-E007F): they are
   always drawn as their abbreviation ("TAG" for a tag), against Trojan Source (CVE-2021-42574);
   a character Tessera gives no label keeps Zed's visible placeholder rather than Scintilla's
-  plain glyph (VIEW-NPC-1 in [06-commands.md](../06-commands.md)). One exception: the tags of a
-  valid emoji tag sequence draw as the emoji, as a flag such as Scotland's needs: U+1F3F4, a
-  subdivision code in tags (two letters, then one to four letters or digits) and U+E007F (UTS #51
-  ED-14a and Annex C; `npp_core::symbols::in_emoji_tag_sequence`). A longer or other tag run
-  behind the flag stays labelled, so tags cannot hide text behind an emoji.
+  plain glyph (VIEW-NPC-1 in [06-commands.md](../06-commands.md)). One exception: the tags of the
+  three RGI emoji tag sequences draw as the emoji: U+1F3F4, then `gbeng`, `gbsct` or `gbwls` in
+  tags, then U+E007F (England, Scotland, Wales; Unicode's `emoji-sequences.txt` lists no other
+  RGI_Emoji_Tag_Sequence; `npp_core::symbols::in_emoji_tag_sequence`). Only that list is exempt,
+  not every well-formed subdivision code (UTS #51 Annex C): any code drawn invisibly could spell
+  hidden text behind the flag, as `abcdef` would, so every other tag run stays labelled.
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

@@ -198,7 +198,7 @@ pub fn drawn(c: char, npc: bool, cc_uni_eol: bool) -> Drawn {
 /// (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069; its `g_nonPrintingChars` abbreviation) or
 /// a Unicode tag character (U+E0000-E007F, "TAG"), whatever Show Non-Printing Characters says, so
 /// text that reorders or hides itself cannot pass unseen (Trojan Source, CVE-2021-42574). The
-/// one exception is drawn by the app: a tag of a valid emoji tag sequence ([`in_emoji_tag_sequence`]).
+/// one exception is drawn by the app: a tag of an RGI emoji tag sequence ([`in_emoji_tag_sequence`]).
 pub fn always_shown(c: char) -> Option<&'static str> {
     match c {
         '\u{061C}'
@@ -214,11 +214,11 @@ pub fn always_shown(c: char) -> Option<&'static str> {
     }
 }
 
-/// Whether the character at byte `offset` of `text` is a tag of a valid emoji tag sequence,
-/// which draws as one emoji: the black flag U+1F3F4, a subdivision code in tag characters (two
-/// letters, then one to four letters or digits), and the cancel tag U+E007F (UTS #51 ED-14a and
-/// Annex C, its only valid tag base; Scotland is `🏴` + "gbsct" + U+E007F). Any other tag stays
-/// labelled (CFG-DEV-9), so tags cannot hide text behind an emoji.
+/// Whether the character at byte `offset` of `text` is a tag of an RGI emoji tag sequence, which
+/// draws as one emoji: the black flag U+1F3F4, then `gbeng`, `gbsct` or `gbwls` spelled in tag
+/// characters, then the cancel tag U+E007F (England, Scotland, Wales; Unicode's
+/// `emoji-sequences.txt`, RGI_Emoji_Tag_Sequence, lists only these). Any other tag stays labelled
+/// (CFG-DEV-9): a well-formed but unlisted code, such as `abcdef`, could carry hidden text.
 pub fn in_emoji_tag_sequence(text: &str, offset: usize) -> bool {
     const BASE: char = '\u{1F3F4}';
     const CANCEL: char = '\u{E007F}';
@@ -234,10 +234,10 @@ pub fn in_emoji_tag_sequence(text: &str, offset: usize) -> bool {
     if !head.ends_with(BASE) {
         return false;
     }
-    let mut code = Vec::new();
+    let mut code = String::new();
     for c in text[head.len()..].chars() {
         if c == CANCEL {
-            return is_subdivision(&code);
+            return RGI_TAG_SPECS.contains(&code.as_str());
         }
         if !spec(c) {
             return false;
@@ -247,15 +247,8 @@ pub fn in_emoji_tag_sequence(text: &str, offset: usize) -> bool {
     false
 }
 
-/// A Unicode subdivision code as its tags spell it: two lowercase letters, then one to four
-/// lowercase letters or digits (UTS #51 Annex C, `unicode_subdivision_id`).
-fn is_subdivision(code: &[char]) -> bool {
-    (3..=6).contains(&code.len())
-        && code[..2].iter().all(char::is_ascii_lowercase)
-        && code[2..]
-            .iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-}
+/// The tag specs of the RGI emoji tag sequences (England, Scotland, Wales).
+const RGI_TAG_SPECS: [&str; 3] = ["gbeng", "gbsct", "gbwls"];
 
 #[cfg(test)]
 mod tests {
@@ -333,9 +326,9 @@ mod tests {
         }
     }
 
-    /// CFG-DEV-9: the tags of a valid emoji tag sequence draw as the emoji (England, Scotland,
-    /// Wales, and any subdivision code's form); a tag outside one, or in a sequence with a wrong
-    /// base, no cancel tag, or a tag spec that is not a subdivision code, stays labelled.
+    /// CFG-DEV-9: the tags of the three RGI emoji tag sequences draw as the emoji (England,
+    /// Scotland, Wales); a tag outside one, or in a sequence with a wrong base, no cancel tag, or
+    /// any other tag spec, even a well-formed subdivision code such as `usca`, stays labelled.
     #[test]
     fn only_a_valid_emoji_tag_sequence_hides_its_tags() {
         fn tags(spec: &str) -> String {
@@ -350,7 +343,7 @@ mod tests {
                 .map(|(offset, _)| in_emoji_tag_sequence(text, offset))
                 .collect()
         };
-        for spec in ["gbeng", "gbsct", "gbwls", "usca", "fr75", "us1234"] {
+        for spec in ["gbeng", "gbsct", "gbwls"] {
             let flag = format!("x\u{1F3F4}{}{cancel}y", tags(spec));
             assert!(in_sequence(&flag).iter().all(|&hid| hid), "{spec}");
             assert_eq!(in_sequence(&flag).len(), spec.len() + 1);
@@ -364,6 +357,9 @@ mod tests {
             format!("\u{1F3F4}{}{cancel}", tags("g")),
             format!("\u{1F3F4}{}{cancel}", tags("gbscotland")),
             format!("\u{1F3F4}{}{cancel}", tags("1bsct")),
+            format!("\u{1F3F4}{}{cancel}", tags("abcdef")),
+            format!("\u{1F3F4}{}{cancel}", tags("usca")),
+            format!("\u{1F3F4}{}{cancel}", tags("gbsctx")),
             format!("\u{1F3F4}{cancel}"),
             format!("\u{1F3F4}\u{E0001}{}{cancel}", tags("gbsct")),
         ] {

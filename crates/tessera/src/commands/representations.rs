@@ -58,7 +58,7 @@ fn represent(c: char) -> Option<Representation> {
 }
 
 /// A character Tessera represents is drawn as its own even inside a grapheme, as Scintilla draws
-/// each one, except a tag of a valid emoji tag sequence, which draws as the emoji (CFG-DEV-9).
+/// each one, except a tag of an RGI emoji tag sequence, which draws as the emoji (CFG-DEV-9).
 fn drawn_alone(text: &str, offset: usize) -> bool {
     text[offset..]
         .chars()
@@ -404,9 +404,9 @@ mod tests {
         assert_eq!(rows(cx), shown);
     }
 
-    /// CFG-DEV-9 (VIEW-NPC-1): the Scotland flag, a valid emoji tag sequence, draws as the emoji,
-    /// its tags unlabelled; a tag after a letter and the tags of a sequence with no cancel tag
-    /// stay labelled.
+    /// CFG-DEV-9 (VIEW-NPC-1): the England, Scotland and Wales flags, the RGI emoji tag
+    /// sequences, draw as the emoji, their tags unlabelled; a tag after a letter, a well-formed
+    /// sequence spelling `abcdef` and a sequence with no cancel tag stay labelled.
     #[expect(
         clippy::await_holding_lock,
         reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
@@ -414,11 +414,26 @@ mod tests {
     #[gpui::test]
     async fn an_emoji_tag_sequence_draws_as_its_emoji(cx: &mut TestAppContext) {
         let _lock = exclusive();
-        let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
-        let text = format!("{scotland} a\u{E0061} \u{1F3F4}\u{E0067}\u{E0062}\n");
+        let flag = |spec: &str, cancel: bool| -> String {
+            let tags = spec
+                .chars()
+                .map(|c| char::from_u32(0xE0000 + c as u32).expect("a tag"));
+            std::iter::once('\u{1F3F4}')
+                .chain(tags)
+                .chain(cancel.then_some('\u{E007F}'))
+                .collect()
+        };
+        let text = format!(
+            "{} {} {} a\u{E0061} {} {}\n",
+            flag("gbeng", true),
+            flag("gbsct", true),
+            flag("gbwls", true),
+            flag("abcdef", true),
+            flag("gb", false),
+        );
         let (_folder, _path, window, _) =
             crate::tests::one_document("flags.txt", text.as_bytes(), cx).await;
         let editor = editor(window, cx);
-        assert_eq!(replaced(window, &editor, cx), ["TAG", "TAG", "TAG"]);
+        assert_eq!(replaced(window, &editor, cx), ["TAG"; 10]);
     }
 }
