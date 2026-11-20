@@ -587,16 +587,19 @@ fn from_view(buffer: &Entity<Buffer>, view: usize, cx: &App) -> usize {
 /// File › Save Session (`fileSaveSession`, NppIO.cpp:2921-2964): the current session
 /// (`getCurrentOpenedFiles`) written to `path` in session.xml's format (SES-WRITE-1), through the
 /// door: `approved` is what the save panel's path named the moment it returned, and a file a
-/// document claims is refused (`crate::fs::write_chosen`).
+/// document claims is refused (`crate::fs::write_chosen`). `file_browser` is the Folder as
+/// Workspace part, when the user asked for it (`<FileBrowser>`, Parameters.cpp:4942-4958).
 pub fn save_session(
     path: &Path,
     approved: Result<FileBinding, safe_save::SaveError>,
+    file_browser: Option<npp_core::formats::session::FileBrowser>,
     cx: &mut App,
 ) -> Task<Result<()>> {
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone());
-    let session = current_session(lifecycle.as_deref(), cx);
+    let mut session = current_session(lifecycle.as_deref(), cx);
+    session.file_browser = file_browser;
     match SessionFile::from(session).to_bytes() {
         Ok(bytes) => crate::fs::write_chosen(path, bytes, approved, cx),
         Err(error) => Task::ready(Err(anyhow::anyhow!("writing the session: {error}"))),
@@ -614,7 +617,41 @@ pub fn load_session(
         let (bytes, _) = safe_save::read_bound(&path)?;
         let file = SessionFile::parse(&bytes)
             .map_err(|error| anyhow::anyhow!("{} is not a session: {error}", path.display()))?;
-        open_session(file.session, workspace, Restore::default(), cx).await
+        let roots: Vec<PathBuf> = file
+            .session
+            .file_browser
+            .iter()
+            .flat_map(|browser| &browser.roots)
+            .map(|root| PathBuf::from(&root.folder))
+            .collect();
+        open_session(file.session, workspace.clone(), Restore::default(), cx).await?;
+        // NppIO.cpp:2829-2835: a user's session file with roots shows Folder as Workspace with
+        // exactly those roots (`launchFileBrowser` from scratch, Notepad_plus.cpp:7797-7807); a
+        // root that is not a folder is left out (`add_folder`). session.xml's roots live in
+        // config.xml instead (`writeFileBrowserSettings`, Parameters.cpp:5677).
+        if !roots.is_empty() {
+            workspace.update_in(cx, |workspace, window, cx| {
+                let project = workspace.project().clone();
+                let old: Vec<_> = project
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).id())
+                    .collect();
+                project.update(cx, |project, cx| {
+                    for id in old {
+                        project.remove_worktree(id, cx);
+                    }
+                });
+                use crate::panels::folder_workspace::FolderPanel;
+                if !crate::panels::is_shown::<FolderPanel>(workspace, cx) {
+                    workspace.open_panel::<FolderPanel>(window, cx);
+                }
+                for root in &roots {
+                    crate::panels::folder_workspace::add_folder(workspace, root, window, cx);
+                }
+            })?;
+        }
+        Ok(())
     })
 }
 

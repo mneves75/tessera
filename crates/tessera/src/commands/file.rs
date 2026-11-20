@@ -319,17 +319,56 @@ fn rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> s
 /// NppCommands.cpp:461 (`fileSaveSession`, NppIO.cpp:2967-2995): a save panel picks the file and
 /// the current session is written there (`crate::lifecycle::save_session`). The destination is
 /// bound in the turn the panel returns, as Save a Copy As binds it.
+///
+/// While Folder as Workspace is shown, Notepad++'s save dialog has a "Save Folder as Workspace"
+/// box, unticked at first (CustomFileDialog.cpp:818-834); ticked, the panel's roots go in the
+/// file (NppIO.cpp:2937-2958). GPUI's save panel takes no extra control, so Tessera asks after
+/// the panel returns, No by default.
 fn save_session(workspace: &mut Workspace, window: &mut Window, cx: &mut Context) -> super::Done {
     let project = workspace.project().clone();
     let lister = DirectoryLister::Local(project.clone(), project.read(cx).fs().clone());
     let chosen = workspace.prompt_for_new_path(lister, None, window, cx);
-    // Outside the window's own update, so every window's tabs can be read.
-    let saved = cx.spawn(async move |_, cx| {
+    let roots: Option<Vec<String>> =
+        crate::panels::is_shown::<crate::panels::folder_workspace::FolderPanel>(workspace, cx)
+            .then(|| {
+                project
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
+                    .collect()
+            });
+    let saved = cx.spawn_in(window, async move |_, cx| {
         let Some(path) = chosen.await.ok().flatten().into_iter().flatten().next() else {
             return anyhow::Ok(());
         };
         let approved = safe_save::FileBinding::destination(&path);
-        cx.update(|cx| crate::lifecycle::save_session(&path, approved, cx))
+        let file_browser = match roots {
+            Some(roots) => {
+                let answer = cx.update(|window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Info,
+                        "Save Folder as Workspace in the session too?",
+                        None,
+                        &["No", "Yes"],
+                        cx,
+                    )
+                })?;
+                (answer.await == Ok(1)).then(|| npp_core::formats::session::FileBrowser {
+                    selected_item: String::new(),
+                    roots: roots
+                        .into_iter()
+                        .map(|folder| npp_core::formats::session::BrowserRoot {
+                            folder,
+                            ..Default::default()
+                        })
+                        .collect(),
+                })
+            }
+            None => None,
+        };
+        // At app level, outside the window's own update, so every window's tabs can be read.
+        let app: gpui::AsyncApp = (**cx).clone();
+        app.update(|cx| crate::lifecycle::save_session(&path, approved, file_browser, cx))
             .await
     });
     let prompted = saved.prompt_err("Failed to save the session", window, cx, |_, _, _| None);
@@ -1171,6 +1210,114 @@ pub(super) mod tests {
         until(cx, |cx| cx.has_pending_prompt());
         answer(cx, "OK");
         assert_eq!(std::fs::read(&a).expect("kept"), b"alpha");
+    }
+
+    /// The Folder as Workspace roots of `workspace`'s project, in order.
+    fn browser_roots(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
+                .collect()
+        })
+    }
+
+    fn add_browser_root(
+        cx: &mut TestAppContext,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        folder: &std::path::Path,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::panels::folder_workspace::add_folder(workspace, folder, window, cx)
+                })
+            })
+            .expect("window");
+        let want = folder.to_string_lossy().into_owned();
+        until(cx, |cx| browser_roots(cx, workspace).contains(&want));
+    }
+
+    /// NppIO.cpp:2937-2958 and Parameters.cpp:4942-4958: Save Session with "Save Folder as
+    /// Workspace" ticked writes the panel's roots in `<FileBrowser>`; the box starts unticked
+    /// (CustomFileDialog.cpp:818), so No writes none.
+    #[gpui::test]
+    async fn save_session_keeps_the_folder_as_workspace_roots_when_asked(cx: &mut TestAppContext) {
+        let (_folder, root) = user_folder();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "alpha").expect("seed");
+        let browsed = root.join("project");
+        std::fs::create_dir(&browsed).expect("folder");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
+        add_browser_root(cx, window, &workspace, &browsed);
+        for (answer_with, want) in [("Yes", true), ("No", false)] {
+            let session = root.join(format!("{answer_with}.session"));
+            run(cx, window, &workspace, "IDM_FILE_SAVESESSION");
+            let chosen = session.clone();
+            cx.simulate_new_path_selection(move |_| Some(chosen));
+            until(cx, |cx| cx.has_pending_prompt());
+            answer(cx, answer_with);
+            until(cx, |_| session.exists());
+            let written = npp_core::formats::session::SessionFile::parse(
+                &std::fs::read(&session).expect("written"),
+            )
+            .expect("a session");
+            let roots: Option<Vec<String>> = written
+                .session
+                .file_browser
+                .map(|browser| browser.roots.into_iter().map(|r| r.folder).collect());
+            if want {
+                assert_eq!(roots, Some(vec![browsed.to_string_lossy().into_owned()]));
+            } else {
+                assert_eq!(roots, None, "{answer_with}");
+            }
+        }
+    }
+
+    /// NppIO.cpp:2830-2836 and Notepad_plus.cpp:7797-7807: a session file with Folder as
+    /// Workspace roots shows the panel with exactly those roots (`fromScratch`), the ones there
+    /// before removed; a root that is not a folder is left out.
+    #[gpui::test]
+    async fn load_session_restores_the_folder_as_workspace_roots(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{
+            BrowserRoot, FileBrowser, FileEntry, Session, SessionFile,
+        };
+        let (_folder, root) = user_folder();
+        let (x, a) = (root.join("x.txt"), root.join("a.txt"));
+        std::fs::write(&x, "x").expect("seed");
+        std::fs::write(&a, "a").expect("seed");
+        let (before, saved) = (root.join("before"), root.join("saved"));
+        std::fs::create_dir(&before).expect("folder");
+        std::fs::create_dir(&saved).expect("folder");
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(a.to_string_lossy())];
+        let folder = |path: &std::path::Path| BrowserRoot {
+            folder: path.to_string_lossy().into_owned(),
+            ..BrowserRoot::default()
+        };
+        session.file_browser = Some(FileBrowser {
+            selected_item: String::new(),
+            roots: vec![folder(&saved), folder(&root.join("gone"))],
+        });
+        let file = root.join("work.session");
+        std::fs::write(&file, SessionFile::from(session).to_bytes().expect("bytes")).expect("seed");
+        let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&x)).await;
+        add_browser_root(cx, window, &workspace, &before);
+        run(cx, window, &workspace, "IDM_FILE_LOADSESSION");
+        let chosen = file.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        let want = vec![saved.to_string_lossy().into_owned()];
+        assert!(
+            reached(cx, |cx| browser_roots(cx, &workspace) == want),
+            "{:?}",
+            browser_roots(cx, &workspace)
+        );
+        assert!(workspace.read_with(cx, |workspace, cx| {
+            crate::panels::is_shown::<crate::panels::folder_workspace::FolderPanel>(workspace, cx)
+        }));
     }
 
     /// NppIO.cpp:2494-2850 with snapshot mode off: Load Session opens every listed file that
