@@ -22,6 +22,15 @@ skips reopening (`Localizable.strings`: `UNCLEAN_START_MAIN`, `STARTUP_BYPASS_MA
   byte-identical, so the next normal launch can still recover them.
 - Fixture MAC-01: a marker left behind produces the question; after "Don't Reopen" and a quit,
   `session.xml` and every payload are unchanged.
+- Tessera (`lifecycle::restore_at_launch`): the marker is written and removed through the
+  settings door, and any entry at `launching` (a link or a folder too) counts as left behind.
+  Shift is `+[NSEvent modifierFlags]` as the app starts. The question reads "Reopen the
+  documents of the last session?". After "Don't Reopen Documents" the marker stays, so the next
+  launch asks again; nothing in the run lifts the `-nosession` it set, a later `-nosession` or
+  preference change included. A launch with `-nosession` loads no session and asks nothing.
+  Tests: `mac_01_an_interrupted_launch_asks_and_dont_reopen_keeps_the_session`,
+  `an_interrupted_launch_reopened_loads_and_clears_the_marker`,
+  `shift_at_launch_asks_before_reopening`.
 
 ### MAC-LIFE-1 — The app owns what reopens (M1)
 

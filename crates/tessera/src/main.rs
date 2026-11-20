@@ -286,13 +286,15 @@ fn main() -> anyhow::Result<()> {
         .detach();
 
         cli_server::start(app_state.clone(), cx);
+        // MAC-LAUNCH-1: Shift as the app starts, before a window can take the key.
+        let shift = shift_held();
         let opening = open_in_new_window(paths, app_state, cx);
         cx.spawn(async move |cx| {
             match opening.await {
                 Ok(()) => {
                     if !command_line.no_session {
                         let keep_active = !command_line.files.is_empty();
-                        cx.update(|cx| lifecycle::restore_at_launch(keep_active, cx))
+                        cx.update(|cx| lifecycle::restore_at_launch(keep_active, shift, cx))
                             .await;
                     }
                     cx.update(|cx| commands::apply_command_line(&command_line, cx))
@@ -304,6 +306,17 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Whether Shift is held now (`+[NSEvent modifierFlags]`), for MAC-LAUNCH-1.
+fn shift_held() -> bool {
+    use objc2::{class, msg_send};
+    /// `NSEventModifierFlagShift`.
+    const SHIFT: usize = 1 << 17;
+    // SAFETY: an AppKit class method with no argument that returns `NSEventModifierFlags`, an
+    // `NSUInteger`.
+    let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+    flags & SHIFT != 0
 }
 
 /// Closing a window asks about its unsaved documents (Zed does this in its `zed` crate), and

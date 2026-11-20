@@ -41,6 +41,8 @@ use crate::documents::Documents;
 const SESSION: &str = "session.xml";
 /// The payloads' folder, in the settings folder.
 const BACKUP: &str = "backup";
+/// MAC-LAUNCH-1: there while a launch loads its session.
+const LAUNCHING: &str = "launching";
 /// The most `session.xml` read (stylers.md STYLE-READ-4's 64 MiB).
 const SESSION_LIMIT: usize = 64 << 20;
 /// The most a payload read: Notepad++ takes no snapshot of a large file (`isLargeFile`,
@@ -60,8 +62,17 @@ struct Lifecycle {
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
-    /// `-nosession`: no session is restored or written, and no snapshot taken.
-    no_session: bool,
+    /// `-nosession`, or "Don't Reopen Documents" (MAC-LAUNCH-1): no session is restored or
+    /// written, and no snapshot taken. Once set it stays for the run.
+    no_session: AtomicBool,
+}
+
+impl Lifecycle {
+    /// The rest of the run is `-nosession` (MAC-LAUNCH-1's "Don't Reopen Documents"); nothing
+    /// lifts it.
+    fn skip_sessions(&self) {
+        self.no_session.store(true, Ordering::SeqCst);
+    }
 }
 
 struct GlobalLifecycle(Arc<Lifecycle>);
@@ -80,7 +91,7 @@ pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     };
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         root,
-        no_session,
+        no_session: AtomicBool::new(no_session),
         payloads: Mutex::default(),
         busy: AtomicBool::new(false),
     })));
@@ -263,7 +274,13 @@ fn payloads_hold_every_text(cx: &mut App) -> Task<bool> {
 /// with its payloads in snapshot mode. `keep_active` keeps the tab that is active now, the file
 /// the command line named, in front. A clean, empty untitled tab the window opened with closes
 /// once something was restored, as Notepad++ starts without it.
-pub fn restore_at_launch(keep_active: bool, cx: &mut App) -> Task<()> {
+///
+/// MAC-LAUNCH-1: the `launching` marker is there, through the settings door, from before the
+/// session loads until every document of it has. When a launch finds it, or `shift` (Shift held
+/// at launch), it asks first; "Don't Reopen Documents" makes the whole run `-nosession`
+/// ([`Lifecycle::skip_sessions`]), so `session.xml` and `backup/` stay as they are for a later
+/// launch. The marker stays then, and that launch asks again.
+pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
     let mode = mode(cx);
     let Some(lifecycle) = cx
         .try_global::<GlobalLifecycle>()
@@ -283,6 +300,66 @@ pub fn restore_at_launch(keep_active: bool, cx: &mut App) -> Task<()> {
     };
     cx.spawn(async move |cx| {
         let disk = lifecycle.clone();
+        let interrupted = cx
+            .background_spawn(async move {
+                // Any entry there counts, a link or a folder included: asking is the safe side.
+                !matches!(
+                    disk.root.read(Path::new(LAUNCHING), 0),
+                    Err(error) if error.is_not_found()
+                )
+            })
+            .await;
+        if interrupted || shift {
+            let answer = window.update(cx, |_, window, cx| {
+                window.prompt(
+                    gpui::PromptLevel::Warning,
+                    "Reopen the documents of the last session?",
+                    Some(if interrupted {
+                        "Tessera did not finish opening them the last time it started."
+                    } else {
+                        "The Shift key was held at launch."
+                    }),
+                    &["Reopen Documents", "Don't Reopen Documents"],
+                    cx,
+                )
+            });
+            let reopen = match answer {
+                Ok(answer) => answer.await.map_or(true, |index| index == 0),
+                Err(_) => true,
+            };
+            if !reopen {
+                lifecycle.skip_sessions();
+                return;
+            }
+        }
+        let disk = lifecycle.clone();
+        if let Err(error) = cx
+            .background_spawn(async move { disk.root.write(Path::new(LAUNCHING), b"") })
+            .await
+        {
+            log::error!("the launch marker: {error}");
+        }
+        restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await;
+        let disk = lifecycle.clone();
+        if let Err(error) = cx
+            .background_spawn(async move { disk.root.remove(Path::new(LAUNCHING)) })
+            .await
+        {
+            log::error!("the launch marker: {error}");
+        }
+    })
+}
+
+/// The last session, read and opened in `window`.
+async fn restore_session(
+    lifecycle: &Arc<Lifecycle>,
+    window: gpui::WindowHandle<MultiWorkspace>,
+    snapshot: bool,
+    keep_active: bool,
+    cx: &mut gpui::AsyncApp,
+) {
+    {
+        let disk = lifecycle.clone();
         let loaded = cx
             .background_spawn(async move {
                 let primary = disk.root.read(Path::new(SESSION), SESSION_LIMIT).ok();
@@ -299,7 +376,7 @@ pub fn restore_at_launch(keep_active: bool, cx: &mut App) -> Task<()> {
             }
         };
         let restore = Restore {
-            payloads: mode.snapshot.then(|| lifecycle.clone()),
+            payloads: snapshot.then(|| lifecycle.clone()),
             keep_active,
         };
         let Ok(opening) = window.update(cx, |multi, window, cx| {
@@ -313,7 +390,7 @@ pub fn restore_at_launch(keep_active: bool, cx: &mut App) -> Task<()> {
         if let Err(error) = opening.await {
             log::error!("restoring the last session: {error:#}");
         }
-    })
+    }
 }
 
 /// How [`open_session`] treats payloads and the active tab.
@@ -337,7 +414,7 @@ struct Mode {
 fn mode(cx: &App) -> Mode {
     let no_session = cx
         .try_global::<GlobalLifecycle>()
-        .is_none_or(|global| global.0.no_session);
+        .is_none_or(|global| global.0.no_session.load(Ordering::SeqCst));
     let config = cx
         .try_global::<crate::preferences::Preferences>()
         .map(|preferences| &preferences.config);
@@ -1691,7 +1768,7 @@ mod tests {
                     .ok();
             }
             cx.run_until_parked();
-            unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+            unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
         }
 
         /// Sets document `index` to code page `number`, as Encoding > Character sets does, and
@@ -2021,7 +2098,7 @@ mod tests {
         std::fs::write(rig.session_file(), corrupt).expect("corrupt");
         std::fs::write(&backup, &good).expect("backup");
 
-        unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
         assert_eq!(rig.text_of(&a, cx), Some(("one\n".into(), false)));
         append(&buffer_at(&a, cx), "two\n", cx);
         assert!(unasked(cx.update(quit), cx), "the app may quit");
@@ -2184,7 +2261,7 @@ mod tests {
         )
         .expect("session");
 
-        unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
         assert_eq!(rig.text_of(&a, cx), Some(("one\ntwo\n".into(), false)));
         assert_eq!(rig.text_of(&b, cx), Some(("b\nedited\n".into(), true)));
         assert_eq!(
@@ -2457,6 +2534,141 @@ mod tests {
         assert_eq!(ids(&written.sub_view), [0, -1]);
     }
 
+    /// A last session in snapshot mode: `a.txt` with a payload of its edit.
+    fn last_session_with_a_payload(rig: &Rig) -> PathBuf {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let a = rig.seed("a.txt", b"one\n");
+        std::fs::create_dir(rig.backup()).expect("backup");
+        let payload = rig.backup().join("a.txt@2026-11-20_101010");
+        std::fs::write(&payload, b"one\nedited\n").expect("payload");
+        let mut entry = FileEntry::new(a.to_string_lossy());
+        entry.backup_file_path = payload.to_string_lossy().into_owned();
+        let mut session = Session::default();
+        session.main_view.files = vec![entry];
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+        a
+    }
+
+    /// Every file of the settings folder, `launching` aside, by name with its bytes.
+    fn settings_files(rig: &Rig) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(folder: &Path, found: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for entry in std::fs::read_dir(folder).expect("list") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.file_name() != Some(std::ffi::OsStr::new(LAUNCHING)) {
+                    found.push((path.clone(), std::fs::read(&path).expect("read")));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(rig.settings.path(), &mut found);
+        found.sort();
+        found
+    }
+
+    /// Runs `task`, answering its one question with `button`; the question's text.
+    fn answering<T: 'static>(task: Task<T>, button: &str, cx: &mut TestAppContext) -> String {
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(task.await))
+            .detach();
+        let mut asked = None;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                assert!(asked.is_none(), "asked twice");
+                let (message, detail) = cx.pending_prompt().expect("a prompt");
+                asked = Some(format!("{message}\n{detail}"));
+                cx.simulate_prompt_answer(button);
+            }
+            if done.borrow().is_some() {
+                return asked.expect("a question was asked");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(10));
+        }
+        panic!("never finished");
+    }
+
+    /// MAC-LAUNCH-1, fixture MAC-01: a `launching` marker left by a launch that never finished
+    /// asks before the session reopens. "Don't Reopen Documents" makes the run `-nosession`: the
+    /// session does not load, and a snapshot moment and a quit leave `session.xml` and every
+    /// payload byte-identical.
+    #[gpui::test]
+    async fn mac_01_an_interrupted_launch_asks_and_dont_reopen_keeps_the_session(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = last_session_with_a_payload(&rig);
+        std::fs::write(rig.settings.path().join(LAUNCHING), b"").expect("marker");
+        let before = settings_files(&rig);
+        let asked = answering(
+            cx.update(|cx| restore_at_launch(false, false, cx)),
+            "Don't Reopen Documents",
+            cx,
+        );
+        assert!(asked.contains("Reopen"), "{asked}");
+        assert_eq!(rig.text_of(&a, cx), None, "the session did not load");
+        let x = rig.buffer(0, cx);
+        append(&x, "y\n", cx);
+        cx.update(moment).await.expect("moment");
+        rig.project
+            .update(cx, |project, cx| project.save_buffer(x, cx))
+            .await
+            .expect("saved");
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+        assert_eq!(
+            settings_files(&rig),
+            before,
+            "session.xml and backup/ are untouched"
+        );
+    }
+
+    /// MAC-LAUNCH-1: "Reopen Documents" reopens the session, payloads included, and the marker
+    /// goes once it has loaded; a launch that finds no marker asks nothing and leaves none.
+    #[gpui::test]
+    async fn an_interrupted_launch_reopened_loads_and_clears_the_marker(cx: &mut TestAppContext) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = last_session_with_a_payload(&rig);
+        let marker = rig.settings.path().join(LAUNCHING);
+        std::fs::write(&marker, b"").expect("marker");
+        answering(
+            cx.update(|cx| restore_at_launch(false, false, cx)),
+            "Reopen Documents",
+            cx,
+        );
+        assert_eq!(rig.text_of(&a, cx), Some(("one\nedited\n".into(), true)));
+        assert!(!marker.exists(), "the marker went once the session loaded");
+
+        rig.relaunch(cx).await;
+        assert!(!marker.exists(), "a finished launch leaves no marker");
+        assert_eq!(rig.text_of(&a, cx), Some(("one\nedited\n".into(), true)));
+    }
+
+    /// MAC-LAUNCH-1: Shift held at launch asks too, with no marker.
+    #[gpui::test]
+    async fn shift_at_launch_asks_before_reopening(cx: &mut TestAppContext) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = last_session_with_a_payload(&rig);
+        let before = settings_files(&rig);
+        answering(
+            cx.update(|cx| restore_at_launch(false, true, cx)),
+            "Don't Reopen Documents",
+            cx,
+        );
+        assert_eq!(rig.text_of(&a, cx), None);
+        assert!(unasked(cx.update(quit), cx));
+        assert_eq!(settings_files(&rig), before);
+    }
+
     /// With *Remember current session* off nothing is restored (`Notepad_plus_Window.cpp:185`).
     #[gpui::test]
     async fn launch_restores_nothing_when_not_remembered(cx: &mut TestAppContext) {
@@ -2471,7 +2683,7 @@ mod tests {
         )
         .expect("session");
         prefer("RememberLastSession", None, "no", cx);
-        unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
         assert_eq!(rig.text_of(&a, cx), None);
     }
 }
