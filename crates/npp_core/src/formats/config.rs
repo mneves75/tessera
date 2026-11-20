@@ -2198,6 +2198,11 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "ScintillaPrimaryView",
+        Some("lineCopyCutWithoutSelection"),
+        "applied: `no` makes Cut and Copy with nothing selected do nothing (EDIT-LINECOPY-1, test `cut_without_a_selection_follows_config_xml`)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("Wrap"),
         "applied: Zed's `soft_wrap`, `editor_width` or `none` (`Notepad_plus.cpp:394-395`)",
     ),

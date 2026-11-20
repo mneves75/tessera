@@ -20,6 +20,7 @@ mod highlight;
 mod incremental;
 mod keymap;
 mod lifecycle;
+mod line_copy;
 mod links;
 mod localization;
 mod marks;

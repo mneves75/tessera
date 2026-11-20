@@ -1202,6 +1202,18 @@ and `sql.xml`.
     `ComposeCompletion` that runs before Zed's (`autocomplete::list_key`; test
     `list_keys_and_hints_follow_config_xml`).
 
+## Cut and Copy without a selection (EDIT-LINECOPY-1)
+
+With nothing selected in the editor, Cut copies the caret's line with its EOL and deletes it, and
+Copy copies it (`SCI_COPYALLOWLINE`, `SCI_LINEDELETE`), while `config.xml`'s `ScintillaPrimaryView
+lineCopyCutWithoutSelection` is `yes`, its default (`Parameters.h:964`); with `no` both do nothing
+(`NppCommands.cpp:495-529`). Preferences' Editing 1 page writes the field (`preference.rc:145`).
+Tessera: Zed's Cut and Copy already take the line; a listener that runs before them stops them
+when the field is `no` and every selection is empty (`line_copy::guard`, test
+`cut_without_a_selection_follows_config_xml`). Deviation: Notepad++ also greys Cut and Copy out
+in the menu then (`checkClipboard`, `Notepad_plus.cpp:2711-2735`); Tessera's menu does not
+follow the selection.
+
 ## Auto-insert (EDIT-PAIR-1)
 
 `AutoCompletion::insertMatchedChars` (`ScintillaComponent/AutoCompletion.cpp:856-1041`), run on

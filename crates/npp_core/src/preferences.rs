@@ -157,6 +157,15 @@ pub const PAGES: &[Page] = &[
             radio(0, "Block", "Caret", Some("width"), "4"),
             radio(0, "Block After", "Caret", Some("width"), "5"),
             check(6219, "Blink rate:", "Caret", Some("blinkRate"), "600", "0"),
+            // `preference.rc:145`, EDIT-LINECOPY-1.
+            check(
+                6214,
+                "Enable Copy/Cut Line without selection",
+                "ScintillaPrimaryView",
+                Some("lineCopyCutWithoutSelection"),
+                "yes",
+                "no",
+            ),
             // `preference.rc:143`, VIEW-FOLD-1.
             check(
                 6246,
@@ -574,9 +583,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Scintillas", 6236) => "Not performed: Zed's own scrolling past the last line is kept.",
         ("Scintillas", 6239) => "Not performed: Zed's context menu decides the selection.",
         ("Scintillas", 6245) => "Not performed: Zed has no virtual space.",
-        ("Scintillas", 6214) => {
-            "Not performed: Zed copies and cuts the line when nothing is selected, always."
-        }
         ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
         ("Scintillas", 6225 | 6652..=6654) => {
             "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
