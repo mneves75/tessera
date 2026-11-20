@@ -1940,7 +1940,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "FinderConfig",
-        "kept, no effect yet: the search results panel (M3)",
+        "applied: the results panel starts wrapped and purging from it and its menu writes them, the one-entry rule is read at each search, and Find and Replace in Files read open files from disk with `FiF_ignoreunsavedChangesInOpenedFiles` (SRCH-FINDER-1; `results::tests::finder_config_applies_and_is_written`, `find_in_files::tests::ignoring_unsaved_changes_reads_open_files_from_disk`)",
     ),
     (
         "noUpdate",
