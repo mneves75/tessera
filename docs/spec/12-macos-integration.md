@@ -28,7 +28,10 @@ skips reopening (`Localizable.strings`: `UNCLEAN_START_MAIN`, `STARTUP_BYPASS_MA
   settings door, and any entry at `launching` (a link or a folder too) counts as left behind.
   Shift is `+[NSEvent modifierFlags]` as the app starts. The question reads "Reopen the
   documents of the last session?". After "Don't Reopen Documents" the marker stays, so the next
-  launch asks again; nothing in the run lifts the `-nosession` it set, a later `-nosession` or
+  launch asks again. The marker is removed only when every document of the session loaded
+  without an error; a session that would not parse, a file that would not open, or a payload
+  of `backup/` that would not read or decode keeps it, so the next launch asks too
+  (`a_restore_error_keeps_the_launch_marker`). Nothing in the run lifts the `-nosession` it set, a later `-nosession` or
   preference change included. A launch with `-nosession` loads no session and asks nothing.
   Tests: `mac_01_an_interrupted_launch_asks_and_dont_reopen_keeps_the_session`,
   `an_interrupted_launch_reopened_loads_and_clears_the_marker`,

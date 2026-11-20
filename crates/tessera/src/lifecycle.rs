@@ -432,7 +432,11 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
         {
             log::error!("the launch marker: {error}");
         }
-        restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await;
+        if !restore_session(&lifecycle, window, mode.snapshot, keep_active, cx).await {
+            // The next launch asks again.
+            log::error!("the last session did not load cleanly; the launch marker stays");
+            return;
+        }
         let disk = lifecycle.clone();
         if let Err(error) = cx
             .background_spawn(async move { disk.root.remove(Path::new(LAUNCHING)) })
@@ -443,14 +447,15 @@ pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<(
     })
 }
 
-/// The last session, read and opened in `window`.
+/// The last session, read and opened in `window`; whether every document of it loaded without
+/// an error (no session at all is a clean load).
 async fn restore_session(
     lifecycle: &Arc<Lifecycle>,
     window: gpui::WindowHandle<MultiWorkspace>,
     snapshot: bool,
     keep_active: bool,
     cx: &mut gpui::AsyncApp,
-) {
+) -> bool {
     {
         let disk = lifecycle.clone();
         let loaded = cx
@@ -462,10 +467,10 @@ async fn restore_session(
             .await;
         let session = match loaded {
             Ok(Some(loaded)) => loaded.file.session,
-            Ok(None) => return,
+            Ok(None) => return true,
             Err(error) => {
                 log::error!("session.xml: {error}");
-                return;
+                return false;
             }
         };
         let restore = Restore {
@@ -478,10 +483,14 @@ async fn restore_session(
                 open_session(session, workspace, restore, cx).await
             })
         }) else {
-            return;
+            return false;
         };
-        if let Err(error) = opening.await {
-            log::error!("restoring the last session: {error:#}");
+        match opening.await {
+            Ok(clean) => clean,
+            Err(error) => {
+                log::error!("restoring the last session: {error:#}");
+                false
+            }
         }
     }
 }
@@ -922,13 +931,16 @@ pub fn load_session(
 /// code page and selection. In snapshot mode an entry with a payload in `backup/` loads the
 /// payload's text over its file, dirty, the file on disk untouched; a missing file or an untitled
 /// tab with a payload opens untitled under its name (`:2570-2620`). Anything else with no file is
-/// left out (*KeepSessionAbsentFileEntries* off).
+/// left out (*KeepSessionAbsentFileEntries* off). Resolves to whether every entry loaded without
+/// an error: a file that would not open, or a payload of `backup/` that would not read or decode,
+/// is logged and skipped, and makes it false (MAC-LAUNCH-1 then keeps the launch marker).
 async fn open_session(
     session: Session,
     workspace: gpui::WeakEntity<workspace::Workspace>,
     restore: Restore,
     cx: &mut gpui::AsyncWindowContext,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut clean = true;
     let (before, active_before) = workspace.read_with(cx, |workspace, cx| {
         (
             workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>(),
@@ -953,9 +965,18 @@ async fn open_session(
         .map(|entry| (0, entry))
         .chain(session.sub_view.files.iter().map(|entry| (1, entry)));
     for (view, entry) in entries {
-        let payload = backup
+        let payload = match backup
             .as_deref()
-            .and_then(|lifecycle| payload_of(lifecycle, &entry.backup_file_path));
+            .and_then(|lifecycle| payload_of(lifecycle, &entry.backup_file_path))
+        {
+            Some(Ok(payload)) => Some(payload),
+            Some(Err(error)) => {
+                log::error!("{}: {error:#}", entry.backup_file_path);
+                clean = false;
+                None
+            }
+            None => None,
+        };
         let file = PathBuf::from(&entry.file_name);
         let exists = file.is_absolute() && file.is_file();
         // The first payload of a file goes into its document, whichever view shows it and
@@ -987,8 +1008,16 @@ async fn open_session(
             let opening = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(file.clone(), Default::default(), window, cx)
             })?;
-            let Ok(item) = opening.await else { continue };
+            let item = match opening.await {
+                Ok(item) => item,
+                Err(error) => {
+                    log::error!("{}: {error:#}", file.display());
+                    clean = false;
+                    continue;
+                }
+            };
             let Some(editor) = cx.update(|_, cx| item.act_as::<Editor>(cx))? else {
+                clean = false;
                 continue;
             };
             editor
@@ -1118,7 +1147,10 @@ async fn open_session(
                         );
                     }
                 })?,
-                Err(error) => log::error!("payload {name}: {error:?}"),
+                Err(error) => {
+                    log::error!("payload {name}: {error:?}");
+                    clean = false;
+                }
             }
         }
         // Bookmarks (`SCI_MARKERADD`, NppIO.cpp:2632-2635) join any the document has; Zed keeps
@@ -1195,7 +1227,7 @@ async fn open_session(
             }
         })?;
     }
-    Ok(())
+    Ok(clean)
 }
 
 /// Puts `editor` in `view`'s pane, the sub view's made by a split the first time: moved there, or,
@@ -1410,19 +1442,20 @@ fn payload_encoding(page: Option<npp_core::codepage::CodePage>) -> doc::Encoding
 
 /// A payload's name and bytes, when `written` names a file right inside the settings folder's
 /// `backup` (session.md, payload loader: `Parameters.cpp:3575-3617` confines it there), read
-/// through the run's `backup/` door.
-fn payload_of(lifecycle: &Lifecycle, written: &str) -> Option<(String, Vec<u8>)> {
+/// through the run's `backup/` door. None when `written` names no payload of `backup/`; an error
+/// when it does and the payload cannot be read.
+fn payload_of(lifecycle: &Lifecycle, written: &str) -> Option<Result<(String, Vec<u8>)>> {
     let path = Path::new(written);
     if path.parent() != Some(lifecycle.root.path().join(BACKUP).as_path()) {
         return None;
     }
     let name = path.file_name()?.to_str()?.to_owned();
-    let bytes = lifecycle
-        .backup()
-        .ok()?
-        .read(Path::new(&name), PAYLOAD_LIMIT)
-        .ok()?;
-    Some((name, bytes))
+    Some(
+        lifecycle
+            .backup()
+            .and_then(|backup| Ok(backup.read(Path::new(&name), PAYLOAD_LIMIT)?))
+            .map(|bytes| (name, bytes)),
+    )
 }
 
 /// `session.xml`'s backup (SES-EX-2).
@@ -3200,5 +3233,22 @@ mod tests {
         let payloads = rig.payloads();
         assert_eq!(payloads.len(), 1, "{payloads:?}");
         assert_eq!(std::fs::read(&payloads[0]).expect("payload"), b"b\nc\n");
+    }
+
+    /// MAC-LAUNCH-1: a launch whose session did not load cleanly keeps the `launching` marker,
+    /// so the next launch asks: here a payload the session names is missing.
+    #[gpui::test]
+    async fn a_restore_error_keeps_the_launch_marker(cx: &mut TestAppContext) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        last_session_with_a_payload(&rig);
+        for payload in rig.payloads() {
+            std::fs::remove_file(payload).expect("gone");
+        }
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert!(
+            rig.settings.path().join(LAUNCHING).exists(),
+            "the marker stays for the next launch"
+        );
     }
 }
