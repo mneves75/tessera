@@ -37,10 +37,10 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   (`project::git_store::NoRepositories`, set in `confine_folders`; vendored `project`, portability
   ledger; 07-panels, FAW-GIT-1), so no `Repository` is made and no `git` process starts, and a
   repository's configured filter or textconv driver never runs (`a_repository_runs_no_filter_driver`).
-  `git.disable_git` alone only hides status and diffs. `GIT_NO_LAZY_FETCH=1` stays set before
-  anything else, and in the environment printed for `--printenv`, for any `git` a later Zed path
-  might start. Adding a folder starts Zed's worktree scan and file watcher: reads only (the scan
-  reads `.git` files to find repositories, and runs nothing).
+  `git.disable_git` alone only hides status and diffs. The `GIT_NO_LAZY_FETCH=1` backstop that
+  covered a `git` on an enclosing repository is gone with that path (2026-11-20). Adding a
+  folder starts Zed's worktree scan and file watcher: reads only (the scan reads `.git` files to
+  find repositories, and runs nothing).
 - **Side effects the user starts (Wave C1, 2026-11-19).** Run › Run... starts a program, or opens
   a document or URL, only when the user presses Run in its dialog or chooses a saved Run command
   from the Run menu or its key; nothing runs at launch, while typing in the dialog, on Save..., or
