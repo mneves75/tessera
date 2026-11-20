@@ -76,11 +76,12 @@ actions!(
 /// `FINDREPLACE_MAXLENGTH` (`NppConstants.h:295`): Find what holds at most this many UTF-16 units.
 const MAX_LENGTH: usize = 16383;
 
-/// `fillFindWhatThreshold` and `inSelectionAutocheckThreshold` (SRCH-CFG-1 defaults; M7 reads
-/// them from `config.xml`).
+/// `fillFindWhatThreshold` and `inSelectionAutocheckThreshold` (SRCH-CFG-1 defaults; `config.xml`'s
+/// values are not applied).
 const FILL_THRESHOLD: usize = 1024;
 const IN_SELECTION_THRESHOLD: usize = 1024;
-/// `replaceStopsWithoutFindingNext`, off by default (SRCH-CFG-1); M7 reads it from `config.xml`.
+/// `replaceStopsWithoutFindingNext`, off by default (SRCH-CFG-1); `config.xml`'s value is not
+/// applied.
 const REPLACE_STOPS: bool = false;
 
 /// The dialog's state for the session.
@@ -335,7 +336,8 @@ fn set_status(state: &Entity<FindDialog>, line: Option<Line>, cx: &mut App) {
     });
 }
 
-/// `NSBeep`: `FSNotFound`'s `MessageBeep` (`muteSounds` is M7's; off by default). Silent in tests.
+/// `NSBeep`: `FSNotFound`'s `MessageBeep` (`config.xml`'s `muteSounds`, off by default, is not
+/// applied). Silent in tests.
 fn beep() {
     #[cfg(not(test))]
     {

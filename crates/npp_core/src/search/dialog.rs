@@ -33,7 +33,7 @@ impl Default for History {
     }
 }
 
-/// The dialog's tabs (`DIALOG_TYPE`): Find in Projects stays disabled until M6.
+/// The dialog's tabs (`DIALOG_TYPE`): Find in Projects stays disabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]

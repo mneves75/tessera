@@ -117,7 +117,7 @@ impl IncrementalBar {
             field,
             focus: cx.focus_handle(),
             // `_isIncrementalMatchCase`, `_isIncrementalHighlightAll`, `_isIncrementalCount`
-            // start off (`Parameters.h`); M7 reads them from `config.xml`.
+            // start off (`Parameters.h`); `config.xml`'s values are not applied.
             model: IncrementalSearch::new(false, false, false),
             editor: None,
             shown: false,

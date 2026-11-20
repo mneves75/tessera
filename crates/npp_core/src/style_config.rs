@@ -16,8 +16,8 @@ const COLORSTYLE_FOREGROUND: i32 = 1;
 const COLORSTYLE_BACKGROUND: i32 = 2;
 const FONTSTYLE_NONE: i32 = 0;
 
-/// `ScintillaViewParams::_selectedTextForegroundSingleColor` (`Parameters.h:943`) until
-/// `config.xml` is read (M7).
+/// `ScintillaViewParams::_selectedTextForegroundSingleColor` (`Parameters.h:943`); `config.xml`'s
+/// value is not applied.
 const SELECTED_TEXT_FOREGROUND_SINGLE_COLOR: bool = false;
 
 /// A colour well.

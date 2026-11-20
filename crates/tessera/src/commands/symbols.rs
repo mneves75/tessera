@@ -45,7 +45,7 @@ pub(crate) fn run(
 }
 
 /// Whether End of Line is shown. Off at launch, as Notepad++'s default `_eolShow`; the choice
-/// lasts the session (M7 keeps it in `config.xml`).
+/// lasts the session and is not written to `config.xml`.
 pub(crate) fn end_of_line_shown(cx: &App) -> bool {
     cx.try_global::<EolMarks>().is_some_and(|marks| marks.shown)
 }

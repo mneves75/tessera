@@ -23,7 +23,7 @@ use crate::find::{self, Engine, Selections};
 
 /// Each layer's colour: the `bgColor` of "Find Mark Style" (31) and "Mark Style 1" to "5" (25 to
 /// 21) in `stylers.model.xml:2003-2011`, drawn with alpha 100 of 255
-/// (`ScintillaEditView.cpp:454-463`). M4 reads the user's stylers.
+/// (`ScintillaEditView.cpp:454-463`); the user's `stylers.xml` does not change them.
 const COLOURS: [u32; LAYERS] = [
     0xFF000064, 0x00FFFF64, 0xFF800064, 0xFFFF0064, 0x8000FF64, 0x00800064,
 ];
@@ -480,7 +480,7 @@ pub(crate) fn jump(
 /// Style all occurrences of token (`IDM_SEARCH_MARKALLEXT1`…`5`, `NppCommands.cpp:1721-1745`):
 /// the selected text, a caret's word selected first (`getSelectedTextToWChar(true)`), marked in
 /// `style` everywhere with `_markAllCaseSensitive` off and `_markAllWordOnly` on
-/// (`Parameters.h:775-776`; M7 reads them from `config.xml`).
+/// (`Parameters.h:775-776`; `config.xml`'s `MarkAll` values are not applied).
 pub(crate) fn mark_token(editor: &Entity<Editor>, style: usize, window: &mut Window, cx: &mut App) {
     with_marks(
         editor,

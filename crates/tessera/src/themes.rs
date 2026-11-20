@@ -84,7 +84,7 @@ impl Notices {
 /// dark are the user's `themes/DarkModeDefault.xml` when there is one (STYLE-APPEAR-1). A file
 /// that cannot be read or does not parse leaves the shipped styles: upstream says so in a message
 /// box and keeps none of it (`:1539-1557`); Tessera logs it, and keeps a file the settings door
-/// refuses for the first window's notice. The `themes` folder is made too, ahead of M7. The files
+/// refuses for the first window's notice. The `themes` folder is made too. The files
 /// read come back too, for the Style Configurator's save: the dark one is the shipped theme when
 /// the user has none.
 pub fn load(root: &Root, notices: &mut Notices) -> (Defaults, Files) {

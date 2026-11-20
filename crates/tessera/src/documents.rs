@@ -38,7 +38,7 @@ use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// `defaultCodepage()` until M7 reads it from config.xml: 1252, never this Mac's locale
+/// `defaultCodepage()`: 1252, never this Mac's locale
 /// (ENC-SYS-1, `Parameters.h:1706-1715`).
 const DEFAULT_CODE_PAGE: u32 = 1252;
 

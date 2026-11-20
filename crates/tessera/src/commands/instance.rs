@@ -3,7 +3,7 @@
 //! `docOpenInNewInstance`, `Notepad_plus.cpp:5121-5175`; docs/spec/03-editing.md, VIEW-INST-1).
 //! A saved, clean document opens in a second Tessera process with Notepad++'s arguments
 //! (`npp_core::command_line::new_instance`). Move keeps the document here: no instance can yet
-//! confirm that it opened the file (the CLI socket is M9's), and closing first could lose it.
+//! confirm that it opened the file, and closing first could lose it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

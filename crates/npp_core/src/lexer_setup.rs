@@ -111,7 +111,7 @@ const SCE_ESCSEQ_IDENTIFIER: u8 = 171;
 const SCE_ESCSEQ_UNKNOWN: u8 = 172;
 
 /// `ScintillaViewParams::_ccUniEolShow` and `NppGUI::_backSlashIsEscapeCharacterForSql` at
-/// Notepad++'s defaults (`Parameters.h:786`, `:1001`) until `config.xml` is read (M7).
+/// Notepad++'s defaults (`Parameters.h:786`, `:1001`); `config.xml`'s values are not applied.
 const CC_UNI_EOL_SHOW: bool = true;
 const SQL_BACKSLASH_ESCAPES: bool = true;
 

@@ -13,8 +13,8 @@ const GREY: [u8; 3] = [0x80, 0x80, 0x80];
 const LITE_GREY: [u8; 3] = [0xC0, 0xC0, 0xC0];
 
 /// `ScintillaViewParams::_currentLineHiliteMode` is `LINEHILITE_HILITE` and
-/// `_selectedTextForegroundSingleColor` is false (`Parameters.h:917`, `:943`) until `config.xml`
-/// is read (M7).
+/// `_selectedTextForegroundSingleColor` is false (`Parameters.h:917`, `:943`); `config.xml`'s
+/// values are not applied.
 const CURRENT_LINE_HILITE: bool = true;
 const SELECTED_TEXT_FOREGROUND_SINGLE_COLOR: bool = false;
 
