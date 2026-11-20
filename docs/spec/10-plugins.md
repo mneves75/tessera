@@ -31,7 +31,9 @@ which Tessera performs, making the folder when missing). Tests: `folder::tests::
 
 A plugin starts only when installed and enabled. Enabling (Plugins Admin) copies the plugin's whole
 folder into a private store, `<data>/plugins/<name>` in Tessera's data folder (0700, this user's;
-a link or special file in the folder is refused; at most 10,000 entries and 512 MiB), then records
+a link or special file in the folder is refused; at most 10,000 entries and 512 MiB; the copy and
+its hash run off the UI thread, a Disable meanwhile drops them and a second Enable is refused,
+tests `enable_hashes_off_the_ui_thread`, `a_disable_during_enable_wins`), then records
 in `plugins/Config/tessera-enabled.json` (folder name → `{tree, interpreter}`, written through
 the settings door Tessera opens on the plugins folder at start-up, `safe_save::settings::Root`: a
 new file renamed over the old, by descriptor, so a folder moved in at the path later gets nothing;

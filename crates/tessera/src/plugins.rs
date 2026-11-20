@@ -214,6 +214,9 @@ pub(crate) struct Plugins {
     /// The login shell's `PATH` once read; `None` until then (ADR 0012).
     login_path: Option<Option<String>>,
     enabled: Enabled,
+    /// The folders whose Enable is approving a copy off the UI thread ([`enable`]), each with
+    /// its attempt's number, so only that attempt may finish it.
+    enabling: HashMap<String, u64>,
     slots: Vec<Slot>,
     events: mpsc::UnboundedSender<Event>,
     window_seen: bool,
@@ -343,6 +346,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         prompt_max: plugin_rpc::HOLD_MAX,
         login_path: None,
         enabled: Enabled::default(),
+        enabling: HashMap::new(),
         slots: Vec::new(),
         events,
         window_seen: false,
@@ -1411,10 +1415,12 @@ pub(crate) fn run_menu(
     crate::commands::done()
 }
 
-/// Enables `folder`: copies its folder into the private store, records the copy's tree hash
-/// and interpreter, saves the record and starts the copy.
-pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
-    cx.update_global::<Plugins, _>(|plugins, _| {
+/// Enables `folder`: copies its folder into the private store and hashes the copy's tree and
+/// interpreter off the UI thread (bounded by `folder::TREE_MAX` and `TREE_ENTRIES_MAX`), then
+/// saves the record and starts the copy. A Disable while the copy is approved wins: the approval
+/// is dropped. A second Enable meanwhile is refused.
+pub(crate) fn enable(folder: &str, cx: &mut App) -> gpui::Task<anyhow::Result<()>> {
+    let found = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.rescan();
         let installed = plugins
             .slots
@@ -1422,14 +1428,48 @@ pub(crate) fn enable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
             .find(|slot| slot.folder == folder)
             .and_then(|slot| slot.installed.clone().ok())
             .with_context(|| format!("{folder} is not a valid plugin"))?;
+        if plugins.enabling.contains_key(folder) {
+            anyhow::bail!("{folder} is already being enabled");
+        }
+        let attempt = next_run();
+        plugins.enabling.insert(folder.to_owned(), attempt);
+        anyhow::Ok((installed, plugins.store.clone(), attempt))
+    });
+    let (installed, store, attempt) = match found {
+        Ok(found) => found,
+        Err(e) => return gpui::Task::ready(Err(e)),
+    };
+    let copy = store.join(folder);
+    let approving = cx.background_spawn(async move {
         let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
-        let approval = folder::approve(&installed, &plugins.store, &roots)?;
-        plugins.enabled.enable(folder, approval);
-        plugins.save_record()?;
-        anyhow::Ok(())
-    })?;
-    start(folder, cx);
-    Ok(())
+        folder::approve(&installed, &store, &roots)
+    });
+    let folder = folder.to_owned();
+    cx.spawn(async move |cx| {
+        let approval = approving.await;
+        cx.update(|cx| {
+            let started = cx.update_global::<Plugins, _>(|plugins, _| {
+                if plugins.enabling.get(&folder) != Some(&attempt) {
+                    // Disabled meanwhile: the copy just made is not the user's choice any more.
+                    if approval.is_ok() && !plugins.enabling.contains_key(&folder) {
+                        let _store = folder::store_lock();
+                        if let Err(e) = std::fs::remove_dir_all(&copy) {
+                            log::warn!("plugins: {}: {e}", copy.display());
+                        }
+                    }
+                    return Ok(false);
+                }
+                plugins.enabling.remove(&folder);
+                plugins.enabled.enable(&folder, approval?);
+                plugins.save_record()?;
+                anyhow::Ok(true)
+            })?;
+            if started {
+                start(&folder, cx);
+            }
+            Ok(())
+        })
+    })
 }
 
 /// Disables `folder`: the record forgets it, its process is told to shut down and stopped
@@ -1440,6 +1480,7 @@ pub(crate) fn disable(folder: &str, cx: &mut App) -> anyhow::Result<()> {
         .map(|plugins| plugins.store.join(folder));
     let plugin = cx.update_global::<Plugins, _>(|plugins, _| {
         plugins.enabled.disable(folder);
+        plugins.enabling.remove(folder);
         plugins.forget(folder);
         plugins.save_record()?;
         let slot = plugins.slot(folder);
@@ -1591,12 +1632,17 @@ impl Render for Admin {
                 )
                 .disabled(!valid)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let result = if on {
-                        disable(&folder, cx)
-                    } else {
-                        enable(&folder, cx)
-                    };
-                    this.act(result, cx);
+                    if on {
+                        let result = disable(&folder, cx);
+                        this.act(result, cx);
+                        return;
+                    }
+                    let enabling = enable(&folder, cx);
+                    cx.spawn(async move |this, cx| {
+                        let result = enabling.await;
+                        this.update(cx, |this, cx| this.act(result, cx)).ok();
+                    })
+                    .detach();
                 }))
             };
             let remove_button = {

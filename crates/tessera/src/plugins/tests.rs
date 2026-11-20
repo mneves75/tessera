@@ -133,7 +133,7 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
     );
 
     // Loads, and its submenu appears from getFuncsArray (PLUG-MENU-1).
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the plugin to start", |cx| live(cx).is_some());
     let menu = live(cx).expect("live");
     assert_eq!(menu.name, "Upper");
@@ -268,7 +268,7 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
     );
 
     // Unloads: Disable ends the process and removes the submenu.
-    cx.update(|_, cx| enable("upper", cx)).expect("restarted");
+    enable_now(cx, "upper").expect("restarted");
     until(cx, "the restart", |cx| live(cx).is_some());
     let restarted = upper(cx).expect("running");
     cx.update(|_, cx| disable("upper", cx)).expect("disabled");
@@ -277,8 +277,7 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
     });
 
     // Reloads: Enable starts it again and its command works.
-    cx.update(|_, cx| enable("upper", cx))
-        .expect("enabled again");
+    enable_now(cx, "upper").expect("enabled again");
     until(cx, "the reload", |cx| live(cx).is_some());
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
@@ -359,7 +358,7 @@ async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
         crate::tests::one_document("doc.txt", b"hello world\r\nline two\r\n", cx).await;
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     for folder in folders {
-        visual.update(|_, cx| enable(folder, cx)).expect("enabled");
+        enable_now(&mut visual, folder).expect("enabled");
         until(&mut visual, "the plugin to start", |cx| {
             running(cx, folder).is_some()
         });
@@ -374,6 +373,24 @@ async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
         buffer,
         cx: visual,
     }
+}
+
+/// Enables `folder` and waits for the approval off the UI thread to finish.
+fn enable_now(cx: &mut VisualTestContext, folder: &str) -> anyhow::Result<()> {
+    let task = cx.update(|_, cx| enable(folder, cx));
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(task.await).ok();
+        })
+        .detach()
+    });
+    let mut got = None;
+    until(cx, "Enable", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("done")
 }
 
 fn running(cx: &mut VisualTestContext, folder: &str) -> Option<Arc<Plugin>> {
@@ -506,7 +523,7 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
 
     // A restart is a new instance: what the user allowed the old one is gone.
     cx.update(|_, cx| disable("upper", cx)).expect("disabled");
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the restart", |cx| running(cx, "upper").is_some());
     assert_eq!(
         call(cx, "upper", "getText", json!({})),
@@ -753,7 +770,7 @@ async fn plugin_keys_leave_with_the_plugin(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(plugin_keys(cx), 0, "unbound at disable");
 
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the restart", |cx| running(cx, "upper").is_some());
     assert_eq!(plugin_keys(cx), 1);
     running(cx, "upper").expect("running").kill("test");
@@ -791,7 +808,7 @@ async fn a_recreated_slot_is_a_new_run(cx: &mut TestAppContext) {
         "the slot is gone"
     );
     std::fs::rename(&away, root.join("upper")).expect("moved back");
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the new run", |cx| running(cx, "upper").is_some());
     let read = call(cx, "upper", "getText", json!({}));
     assert!(read["error"].is_string(), "the new run read it: {read}");
@@ -829,7 +846,7 @@ async fn approval_binds_the_code(cx: &mut TestAppContext) {
     let root = booted.root.clone();
     install_script(&root, "script", "Good");
     let cx = &mut booted.cx;
-    cx.update(|_, cx| enable("script", cx)).expect("enabled");
+    enable_now(cx, "script").expect("enabled");
     until(cx, "the script to start", |cx| {
         running(cx, "script").is_some()
     });
@@ -1566,4 +1583,62 @@ async fn the_enable_record_goes_through_the_door_opened_at_start_up(cx: &mut Tes
     let record = std::fs::read_to_string(moved.join("Config").join(folder::RECORD))
         .expect("the record in the folder Tessera opened");
     assert!(!record.contains("\"upper\""), "{record}");
+}
+
+/// Item 8 (hashing): Enable copies and hashes the plugin's folder off the UI thread. The call
+/// returns before the copy is approved, and the plugin is enabled and started once it is.
+#[gpui::test]
+async fn enable_hashes_off_the_ui_thread(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let (pending, listed) = cx.update(|_, cx| {
+        let pending = enable("upper", cx);
+        (pending, cx.global::<Plugins>().enabled.lists("upper"))
+    });
+    assert!(!listed, "Enable approved the copy on the UI thread");
+    until(cx, "the plugin to start", |cx| {
+        running(cx, "upper").is_some()
+    });
+    assert!(cx.update(|_, cx| cx.global::<Plugins>().enabled.lists("upper")));
+    drop(pending);
+}
+
+/// A Disable while Enable approves the copy wins: nothing is enabled or started; a second
+/// Enable meanwhile is refused.
+#[gpui::test]
+async fn a_disable_during_enable_wins(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let (pending, again) = cx.update(|_, cx| (enable("upper", cx), enable("upper", cx)));
+    let again = futures::executor::block_on(again);
+    assert!(
+        again
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("already")),
+        "{again:?}"
+    );
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(pending.await).ok();
+        })
+        .detach()
+    });
+    let mut got = None;
+    until(cx, "Enable to finish", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("done").expect("no error");
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| cx.global::<Plugins>().enabled.lists("upper")));
+    assert!(running(cx, "upper").is_none());
+    let store = cx.update(|_, cx| cx.global::<Plugins>().store.clone());
+    assert!(
+        !store.join("upper").exists(),
+        "the dropped approval's copy is deleted"
+    );
 }
