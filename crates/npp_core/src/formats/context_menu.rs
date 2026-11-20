@@ -1,8 +1,9 @@
-//! The editor's context menu from `contextMenu.xml` (EDIT-CTX-1, docs/spec/06-commands.md):
+//! The editor's context menu from `contextMenu.xml` (EDIT-CTX-1) and the tab's from
+//! `tabContextMenu.xml` (VIEW-TABCM-1), docs/spec/06-commands.md:
 //! `NppParameters::getContextMenuFromXmlTree` (`Parameters.cpp:3107-3184` at v8.9.9) reads the
-//! items, `Notepad_plus::init` names the unnamed ones from the main menu
-//! (`Notepad_plus.cpp:735-745`), and `ContextMenu::create` (`ContextMenu.cpp:36-92`) lays them
-//! out.
+//! items under the root it is given, `Notepad_plus::init` names the unnamed ones from the main
+//! menu (`Notepad_plus.cpp:735-761`), and `ContextMenu::create` (`ContextMenu.cpp:36-92`) lays
+//! them out.
 
 use super::FormatError;
 use super::xml::{Limits, Tree};
@@ -12,6 +13,177 @@ use crate::menu::{MAIN_MENU, MenuEntry};
 /// into the settings folder when there is none and no `contextMenu.model.xml`
 /// (`Parameters.cpp:1733-1746`).
 pub const DEFAULT_XML: &str = include_str!("context_menu/default.xml");
+
+/// `getContextMenuFromXmlTree`'s two roots under `<NotepadPlus>` (`Parameters.cpp:3110`).
+pub const EDITOR_ROOT: &str = "ScintillaContextMenu";
+pub const TAB_ROOT: &str = "TabContextMenu";
+
+/// `IDM_PINTAB` (`menuCmdID.h:332`), which the menu bar does not hold.
+pub const IDM_PINTAB: u32 = 44048;
+
+/// Notepad++'s tab menu when `tabContextMenu.xml` gives no item
+/// (`NppNotification.cpp:1104-1151`): each command's name (empty: a separator), its label and
+/// its folder.
+const DEFAULT_TAB: &[(&str, &str, &str)] = &[
+    ("IDM_FILE_CLOSE", "Close", ""),
+    (
+        "IDM_FILE_CLOSEALL_BUT_CURRENT",
+        "Close All BUT This",
+        "Close Multiple Tabs",
+    ),
+    (
+        "IDM_FILE_CLOSEALL_BUT_PINNED",
+        "Close All BUT Pinned",
+        "Close Multiple Tabs",
+    ),
+    (
+        "IDM_FILE_CLOSEALL_TOLEFT",
+        "Close All to the Left",
+        "Close Multiple Tabs",
+    ),
+    (
+        "IDM_FILE_CLOSEALL_TORIGHT",
+        "Close All to the Right",
+        "Close Multiple Tabs",
+    ),
+    (
+        "IDM_FILE_CLOSEALL_UNCHANGED",
+        "Close All Unchanged",
+        "Close Multiple Tabs",
+    ),
+    ("IDM_PINTAB", "Pin Tab", ""),
+    ("IDM_FILE_SAVE", "Save", ""),
+    ("IDM_FILE_SAVEAS", "Save As...", ""),
+    (
+        "IDM_FILE_OPEN_FOLDER",
+        "Open Containing Folder in Explorer",
+        "Open into",
+    ),
+    (
+        "IDM_FILE_OPEN_CMD",
+        "Open Containing Folder in cmd",
+        "Open into",
+    ),
+    (
+        "IDM_FILE_OPEN_POWERSHELL",
+        "Open Containing Folder in PowerShell",
+        "Open into",
+    ),
+    (
+        "IDM_FILE_CONTAININGFOLDERASWORKSPACE",
+        "Open Containing Folder as Workspace",
+        "Open into",
+    ),
+    ("", "", "Open into"),
+    (
+        "IDM_FILE_OPEN_DEFAULT_VIEWER",
+        "Open in Default Viewer",
+        "Open into",
+    ),
+    ("IDM_FILE_RENAME", "Rename", ""),
+    ("IDM_FILE_DELETE", "Move to Recycle Bin", ""),
+    ("IDM_FILE_RELOAD", "Reload", ""),
+    ("IDM_FILE_PRINT", "Print", ""),
+    ("", "", ""),
+    ("IDM_EDIT_TOGGLEREADONLY", "Read-Only in Notepad++", ""),
+    (
+        "IDM_EDIT_TOGGLESYSTEMREADONLY",
+        "Read-Only Attribute in Windows",
+        "",
+    ),
+    ("", "", ""),
+    (
+        "IDM_EDIT_FULLPATHTOCLIP",
+        "Copy Full File Path",
+        "Copy to Clipboard",
+    ),
+    (
+        "IDM_EDIT_FILENAMETOCLIP",
+        "Copy Filename",
+        "Copy to Clipboard",
+    ),
+    (
+        "IDM_EDIT_CURRENTDIRTOCLIP",
+        "Copy Current Dir. Path",
+        "Copy to Clipboard",
+    ),
+    ("IDM_VIEW_GOTO_START", "Move to Start", "Move Document"),
+    ("IDM_VIEW_GOTO_END", "Move to End", "Move Document"),
+    ("", "", "Move Document"),
+    (
+        "IDM_VIEW_GOTO_ANOTHER_VIEW",
+        "Move to Other View",
+        "Move Document",
+    ),
+    (
+        "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
+        "Clone to Other View",
+        "Move Document",
+    ),
+    (
+        "IDM_VIEW_GOTO_NEW_INSTANCE",
+        "Move to New Instance",
+        "Move Document",
+    ),
+    (
+        "IDM_VIEW_LOAD_IN_NEW_INSTANCE",
+        "Open in New Instance",
+        "Move Document",
+    ),
+    (
+        "IDM_VIEW_TAB_COLOUR_1",
+        "Apply Color 1",
+        "Apply Color to Tab",
+    ),
+    (
+        "IDM_VIEW_TAB_COLOUR_2",
+        "Apply Color 2",
+        "Apply Color to Tab",
+    ),
+    (
+        "IDM_VIEW_TAB_COLOUR_3",
+        "Apply Color 3",
+        "Apply Color to Tab",
+    ),
+    (
+        "IDM_VIEW_TAB_COLOUR_4",
+        "Apply Color 4",
+        "Apply Color to Tab",
+    ),
+    (
+        "IDM_VIEW_TAB_COLOUR_5",
+        "Apply Color 5",
+        "Apply Color to Tab",
+    ),
+    (
+        "IDM_VIEW_TAB_COLOUR_NONE",
+        "Remove Color",
+        "Apply Color to Tab",
+    ),
+];
+
+/// Notepad++'s built-in tab menu, as items; each command's value is the menu bar's.
+pub fn default_tab_items() -> Vec<Item> {
+    let commands = crate::menu::commands();
+    DEFAULT_TAB
+        .iter()
+        .map(|(command, name, folder)| {
+            let id = match *command {
+                "" => 0,
+                "IDM_PINTAB" => IDM_PINTAB,
+                command => commands
+                    .iter()
+                    .find(|(_, _, id)| id.name == command)
+                    .map_or(0, |(_, _, id)| id.value),
+            };
+            Item {
+                id,
+                name: (*name).to_owned(),
+                folder: (*folder).to_owned(),
+            }
+        })
+        .collect()
+}
 
 /// One `<Item>` as `MenuItemUnit` keeps it: the command (`0` a separator), the `ItemNameAs`
 /// (empty: named from the main menu) and the `FolderName`.
@@ -42,14 +214,15 @@ const LIMITS: Limits = Limits {
     nodes: 100_000,
 };
 
-/// `getContextMenuFromXmlTree(…, isEditCM = true)`: the items of
-/// `<NotepadPlus><ScintillaContextMenu>`, in file order. An `id` of 0 or more is taken as it is;
+/// `getContextMenuFromXmlTree`: the items of `<NotepadPlus><root>` ([`EDITOR_ROOT`] or
+/// [`TAB_ROOT`]), in file order. An `id` of 0 or more is taken as it is;
 /// otherwise `MenuEntryName` and `MenuItemName` find the command in the main menu
 /// ([`command_by_names`]); plugin items find nothing (Tessera has no Plugins menu).
 /// `translate(id, default)` is `getLocalizedStrFromID` for a `TranslateID`. A file without
-/// `<NotepadPlus>` has no menu (`None`), one without `<ScintillaContextMenu>` an empty one.
+/// `<NotepadPlus>` has no menu (`None`), one without `root` an empty one.
 pub fn parse(
     bytes: &[u8],
+    root_name: &str,
     translate: impl Fn(&str, &str) -> String,
 ) -> Result<Option<Vec<Item>>, FormatError> {
     let tree = Tree::parse_with(bytes, LIMITS)?;
@@ -57,7 +230,7 @@ pub fn parse(
         return Ok(None);
     };
     let mut items = Vec::new();
-    let Some(menu) = tree.first_child_named(root, "ScintillaContextMenu") else {
+    let Some(menu) = tree.first_child_named(root, root_name) else {
         return Ok(Some(items));
     };
     for node in tree.children_named(menu, "Item") {
@@ -173,7 +346,7 @@ mod tests {
 
     #[test]
     fn the_default_file_gives_notepad_plus_plus_menu() {
-        let items = parse(DEFAULT_XML.as_bytes(), english)
+        let items = parse(DEFAULT_XML.as_bytes(), EDITOR_ROOT, english)
             .expect("parses")
             .expect("a menu");
         // 7 Edit items, a separator, 16 style items, a separator, 3 plugin items (skipped), a
@@ -236,7 +409,7 @@ mod tests {
                 default.to_owned()
             }
         };
-        let items = parse(xml.as_bytes(), translate)
+        let items = parse(xml.as_bytes(), EDITOR_ROOT, translate)
             .expect("parses")
             .expect("a menu");
         assert_eq!(items[4].id, 43001, "Search > Find..., case ignored");
@@ -270,11 +443,49 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(parse(b"<Other/>", translate).expect("parses"), None);
         assert_eq!(
-            parse(b"<NotepadPlus/>", translate).expect("parses"),
+            parse(b"<Other/>", EDITOR_ROOT, translate).expect("parses"),
+            None
+        );
+        assert_eq!(
+            parse(b"<NotepadPlus/>", EDITOR_ROOT, translate).expect("parses"),
             Some(Vec::new())
         );
-        assert!(parse(b"<NotepadPlus>", translate).is_err());
+        assert!(parse(b"<NotepadPlus>", EDITOR_ROOT, translate).is_err());
+    }
+
+    /// Every command of the built-in tab menu is one the menu bar holds, but Pin Tab
+    /// (`NppNotification.cpp:1110-1150`); a `TabContextMenu` root reads like the editor's.
+    #[test]
+    fn the_tab_menu_has_notepad_plus_pluss_items() {
+        let items = default_tab_items();
+        assert_eq!(items.len(), 39);
+        let named = |name: &str| {
+            items
+                .iter()
+                .find(|item| item.name == name)
+                .map(|item| item.id)
+        };
+        assert_eq!(named("Close"), Some(41003));
+        assert_eq!(named("Pin Tab"), Some(IDM_PINTAB));
+        assert_eq!(named("Remove Color"), Some(44110));
+        assert_eq!(
+            items.iter().filter(|item| item.id == 0).count(),
+            4,
+            "separators only"
+        );
+        let xml =
+            br#"<NotepadPlus><TabContextMenu><Item id="41003"/></TabContextMenu></NotepadPlus>"#;
+        let translate = |_: &str, default: &str| default.to_owned();
+        assert_eq!(
+            parse(xml, TAB_ROOT, translate)
+                .expect("parses")
+                .map(|i| i.len()),
+            Some(1)
+        );
+        assert_eq!(
+            parse(xml, EDITOR_ROOT, translate).expect("parses"),
+            Some(Vec::new())
+        );
     }
 }

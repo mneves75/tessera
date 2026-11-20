@@ -1,8 +1,8 @@
 diff --git a/src/pane.rs b/src/pane.rs
-index 509a8e8..d67ac6c 100644
+index 509a8e8..dbad1fa 100644
 --- a/src/pane.rs
 +++ b/src/pane.rs
-@@ -520,6 +520,14 @@ pub struct TagStackEntry {
+@@ -520,6 +520,22 @@ pub struct TagStackEntry {
      pub target: NavigationEntry,
  }
  
@@ -14,10 +14,18 @@ index 509a8e8..d67ac6c 100644
 +
 +impl gpui::Global for TabTint {}
 +
++/// Tessera: the menu a right click on the tab at an index of a pane opens; unset, the tab menu is
++/// upstream's.
++pub struct TabMenu(
++    pub Rc<dyn Fn(Entity<Pane>, usize, &mut Window, &mut App) -> Entity<ContextMenu>>,
++);
++
++impl gpui::Global for TabMenu {}
++
  #[derive(Clone)]
  pub struct DraggedTab {
      pub pane: Entity<Pane>,
-@@ -2939,7 +2947,11 @@ impl Pane {
+@@ -2939,7 +2955,11 @@ impl Pane {
          let has_file_icon = icon.is_some();
  
          let capability = item.capability(cx);
@@ -29,7 +37,7 @@ index 509a8e8..d67ac6c 100644
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
-@@ -3053,6 +3065,11 @@ impl Pane {
+@@ -3053,6 +3073,11 @@ impl Pane {
                      end_slot_tooltip_text = "Close Tab";
                      match show_close_button {
                          ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
@@ -41,3 +49,15 @@ index 509a8e8..d67ac6c 100644
                          ShowCloseButton::Hover => {
                              IconButton::new("close tab", IconName::Close).visible_on_hover("")
                          }
+@@ -3138,6 +3163,11 @@ impl Pane {
+         right_click_menu(ix)
+             .trigger(|_, _, _| tab)
+             .menu(move |window, cx| {
++                if let Some(build) = cx.try_global::<TabMenu>().map(|menu| menu.0.clone())
++                    && let Some(pane) = pane.upgrade()
++                {
++                    return build(pane, ix, window, cx);
++                }
+                 let pane = pane.clone();
+                 let menu_context = menu_context.clone();
+                 let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);

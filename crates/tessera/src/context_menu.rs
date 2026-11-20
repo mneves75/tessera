@@ -6,6 +6,11 @@
 //! As in Notepad++, the file is read once at start-up (`Parameters.cpp:1730-1754`); a missing one
 //! is written first with Notepad++'s built-in content, and Settings > Edit Popup ContextMenu
 //! opens it and says a restart applies it (`NppCommands.cpp:3521-3533`).
+//!
+//! The tab's menu (VIEW-TABCM-1) is `tabContextMenu.xml`'s, read once at start-up and never
+//! written (`Parameters.cpp:1757-1769`), or Notepad++'s built-in one when the file gives no item
+//! (`NppNotification.cpp:1104-1151`). A right click on a tab makes it the active one first
+//! (`TabBar.cpp:894`), so its commands act on that tab's document.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +25,9 @@ use crate::menus::{Coverage, NppCommand};
 
 /// The file's name in the settings folder (`CONTEXTMENUXML_FILENAME`, `Parameters.cpp:651`).
 pub const CONTEXT_MENU: &str = "contextMenu.xml";
+
+/// The tab menu's file in the settings folder (`Parameters.cpp:1760-1761`).
+pub const TAB_CONTEXT_MENU: &str = "tabContextMenu.xml";
 
 /// The laid-out menu; `None` when the file could not be read or parsed, which leaves the editor
 /// with no context menu (`_pXmlContextMenuDoc` null, `Parameters.cpp:1748-1754`).
@@ -52,8 +60,14 @@ pub fn init(cx: &mut App) {
         }
         None => Some(context_menu::DEFAULT_XML.as_bytes().to_vec()),
     };
-    let nodes = bytes.and_then(|bytes| load(&bytes, cx));
+    let nodes = bytes.and_then(|bytes| load(&bytes, context_menu::EDITOR_ROOT, cx));
     cx.set_global(EditorMenu(nodes));
+    let tab = cx
+        .global::<crate::themes::Themes>()
+        .root
+        .as_ref()
+        .and_then(|root| root.read(Path::new(TAB_CONTEXT_MENU), MAX_FILE_BYTES).ok());
+    set_tab_menu(tab.as_deref(), cx);
     cx.observe_new(|editor: &mut Editor, _, _: &mut Context<Editor>| {
         if editor.mode().is_full() {
             editor.set_custom_context_menu(build);
@@ -62,8 +76,35 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The menu `bytes` lay out, with the loaded translation's folder and command names.
-fn load(bytes: &[u8], cx: &App) -> Option<Vec<Node>> {
+/// Gives every tab the menu `bytes` (a `tabContextMenu.xml`) lay out, or Notepad++'s built-in
+/// one when they give no item: no file, one that does not parse, or no `<TabContextMenu>` item
+/// (`hasCustomTabContextMenu`, `Parameters.h:1632`).
+fn set_tab_menu(bytes: Option<&[u8]>, cx: &mut App) {
+    let nodes = bytes
+        .and_then(|bytes| load(bytes, context_menu::TAB_ROOT, cx))
+        .filter(|nodes| !nodes.is_empty())
+        .unwrap_or_else(|| {
+            context_menu::layout(&context_menu::default_tab_items(), |_| String::new())
+        });
+    let nodes = std::rc::Rc::new(nodes);
+    cx.set_global(workspace::TabMenu(std::rc::Rc::new(
+        move |pane, ix, window, cx| {
+            let focus = pane.update(cx, |pane, cx| {
+                // Not focused: the menu takes the focus, and gives it back to the editor when it closes.
+                pane.activate_item(ix, true, false, window, cx);
+                pane.items().nth(ix).map(|item| item.item_focus_handle(cx))
+            });
+            let nodes = nodes.clone();
+            ContextMenu::build(window, cx, move |menu, _, _| match &focus {
+                Some(focus) => add(menu.context(focus.clone()), &nodes),
+                None => add(menu, &nodes),
+            })
+        },
+    )));
+}
+
+/// The menu `bytes` lay out from `root`, with the loaded translation's folder and command names.
+fn load(bytes: &[u8], root: &str, cx: &App) -> Option<Vec<Node>> {
     let translation = cx
         .try_global::<crate::localization::Localization>()
         .and_then(crate::localization::Localization::translation);
@@ -72,7 +113,7 @@ fn load(bytes: &[u8], cx: &App) -> Option<Vec<Node>> {
             .and_then(|lang| lang.misc(id))
             .map_or_else(|| default.to_owned(), str::to_owned)
     };
-    let items = context_menu::parse(bytes, translate).ok().flatten()?;
+    let items = context_menu::parse(bytes, root, translate).ok().flatten()?;
     // `Notepad_plus.cpp:735-745`: an unnamed item takes the (translated) menu bar's name.
     Some(context_menu::layout(&items, |id| {
         translation
@@ -184,7 +225,7 @@ mod tests {
             <Item MenuEntryName="Edit" MenuItemName="UPPERCASE"/>
             </ScintillaContextMenu></NotepadPlus>"#;
         cx.update(|cx| {
-            let nodes = load(xml, cx);
+            let nodes = load(xml, context_menu::EDITOR_ROOT, cx);
             cx.set_global(EditorMenu(nodes))
         });
         menu(
@@ -217,6 +258,86 @@ mod tests {
             cx.update(|_, cx| crate::commands::recorded_steps(cx)),
             [Step::Command(command("IDM_EDIT_UPPERCASE").value)]
         );
+    }
+
+    /// VIEW-TABCM-1: a right click on a tab makes it the active one and opens Notepad++'s tab
+    /// menu, built in when there is no `tabContextMenu.xml` and the file's when it has items;
+    /// a chosen command acts on that tab's document.
+    #[gpui::test]
+    async fn tab_menu_follows_tab_context_menu_xml(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.txt", "ab\n");
+        let (window, workspace, _editor) = window_with(path.clone(), cx).await;
+        let second = path.with_file_name("b.txt");
+        std::fs::write(&second, "cd\n").expect("write");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(second, Default::default(), window, cx)
+            })
+            .await
+            .expect("opens");
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        // A right click on the first tab, then the first item of the menu the pane opened.
+        let opened: std::rc::Rc<std::cell::RefCell<Option<Entity<ContextMenu>>>> =
+            Default::default();
+        let keep = |cx: &mut VisualTestContext| {
+            let opened = opened.clone();
+            cx.update(|_, cx| {
+                let build = cx.global::<workspace::TabMenu>().0.clone();
+                cx.set_global(workspace::TabMenu(std::rc::Rc::new(
+                    move |pane, ix, window, cx| {
+                        let menu = build(pane, ix, window, cx);
+                        *opened.borrow_mut() = Some(menu.clone());
+                        menu
+                    },
+                )));
+            });
+        };
+        let choose_first = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let tab = cx.debug_bounds("TAB-0").expect("the first tab is drawn");
+            let at = tab.center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let menu = opened
+                .borrow_mut()
+                .take()
+                .expect("the pane opened Tessera's menu");
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_first(&Default::default(), window, cx);
+                menu.confirm(&Default::default(), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let names = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |pane, cx| {
+                pane.items()
+                    .map(|item| {
+                        let text = item.tab_content_text(0, cx).to_string();
+                        text.rsplit('/').next().unwrap_or_default().to_owned()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(names(cx), ["a.txt", "b.txt"]);
+        // Built in: the first item is Close, and it closes the tab clicked, not the active one.
+        cx.update(|_, cx| set_tab_menu(None, cx));
+        keep(cx);
+        choose_first(cx);
+        assert_eq!(names(cx), ["b.txt"]);
+        let xml = br#"<NotepadPlus><TabContextMenu>
+            <Item MenuEntryName="Edit" MenuItemName="Duplicate Current Line"/>
+            </TabContextMenu></NotepadPlus>"#;
+        cx.update(|_, cx| set_tab_menu(Some(xml), cx));
+        keep(cx);
+        choose_first(cx);
+        let text = workspace.update(cx, |workspace, cx| {
+            let editor = workspace.active_item_as::<Editor>(cx).expect("editor");
+            editor.read(cx).text(cx)
+        });
+        assert_eq!(text, "cd\ncd\n");
     }
 
     /// EDIT-CTX-1: every editor's context menu is the file's, never Zed's own: with a file that
