@@ -3157,7 +3157,11 @@ mod tests {
         };
         let x = rig.paths[0].to_string_lossy().into_owned();
         unasked(load(cx), cx).expect("loaded");
-        assert_eq!(names(cx), [x.clone()], "off: left out, unasked");
+        assert_eq!(
+            names(cx),
+            std::slice::from_ref(&x),
+            "off: left out, unasked"
+        );
 
         cx.update(|cx| {
             cx.global_mut::<crate::preferences::Preferences>().change(

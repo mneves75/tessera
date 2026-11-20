@@ -460,8 +460,7 @@ pub(crate) fn open_panel(
 ) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
     let (answer, answered) = futures::channel::oneshot::channel();
     cx.spawn(async move |workspace, cx| {
-        let Ok(folder) = workspace.read_with(cx, |workspace, cx| starting_folder(workspace, cx))
-        else {
+        let Ok(folder) = workspace.read_with(cx, starting_folder) else {
             answer.send(Ok(None)).ok();
             return;
         };

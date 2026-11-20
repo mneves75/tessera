@@ -749,12 +749,11 @@ impl FilesDoor {
     }
 }
 
-/// Puts back everything this app's door moved to the test Trash ([`test_trash`]) when dropped,
-/// so a test leaves nothing there even when it fails or panics.
-
 /// The end of the refusal the load door gives a file it opens otherwise.
 const NOT_A_DOCUMENT: &str = "opened otherwise, not as a document";
 
+/// Puts back everything this app's door moved to the test Trash ([`test_trash`]) when dropped,
+/// so a test leaves nothing there even when it fails or panics.
 #[cfg(test)]
 pub(crate) struct TrashRestorer(Door);
 

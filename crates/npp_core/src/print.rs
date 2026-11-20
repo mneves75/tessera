@@ -392,7 +392,7 @@ mod tests {
         assert!(off.breaks.is_empty());
         // The symbol is no piece: each piece's bytes are the document's at its source.
         assert_eq!(off.pieces, [(0..1, 0), (4..7, 2)]);
-        assert_eq!(off.symbols, [1..4]);
+        assert_eq!(off.symbols, vec![1..4]);
     }
 
     /// `printOption` (EditView.cxx:2114-2126, 2736-2753).

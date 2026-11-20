@@ -983,7 +983,7 @@ mod tests {
             .map(|(range, _)| range.clone())
             .collect();
         // "return" is UTF-16 units 4..10, after "1  " and the symbol.
-        assert_eq!(bold, [4..10], "{:?}", job.paints);
+        assert_eq!(bold, vec![4..10], "{:?}", job.paints);
     }
 
     /// `printOption` 0 prints the screen's colours: a C++ keyword in its style (INSTRUCTION WORD, bold blue), the rest in the
