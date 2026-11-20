@@ -394,7 +394,7 @@ field changes in Tessera.
 | ScintillaPrimaryView | `bookMarkMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `folderMarkStyle` | one of `box` `circle` `arrow` `simple` `none`, else `box` | `box` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1) |
 | ScintillaPrimaryView | `lineWrapMethod` | one of `default` `aligned` `indent`, else `aligned` | `aligned` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `currentLineIndicator` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `currentLineFrameWidth` | clamped 1–6 | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |

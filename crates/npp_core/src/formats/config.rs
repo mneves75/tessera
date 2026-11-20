@@ -1753,6 +1753,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "ScintillaPrimaryView",
+        Some("isChangeHistoryEnabled"),
+        "applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1)",
+    ),
+    (
         "Backup",
         Some("isSnapshotMode"),
         "applied: snapshots and periodic backup (VIEW-SNAP-1); starts `no` (CFG-DEV-6)",

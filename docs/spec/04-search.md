@@ -805,13 +805,24 @@ the document was opened, whether saved since or not (`SC_MARKNUM_HISTORY_MODIFIE
   there is none, the last changed line in the document.
 - The caret goes to the start of that line (`SCI_GOTOLINE`). With no changed line, Notepad++ beeps
   (`:9447-9452`) and Tessera does nothing.
-- **Clear Change History** (`clearChangesHistory`, `:9349-9376`) drops every marker, keeping the
-  caret.
+- **Clear Change History** (`clearChangesHistory`, `:9349-9376`) empties the undo buffer
+  (`SCI_EMPTYUNDOBUFFER`, `:9369`), so nothing before it can be undone, and restarts the markers by
+  turning change history off and on (`:9370-9371`), keeping the caret (`:9372`).
+- The margin draws a modified line in "Change History modified" (orange, `FF8000`) and a line
+  saved since in "Change History saved" (green, `00A000`) (stylers.model.xml:1994-1997; set up at
+  `ScintillaEditView.cpp:3274-3343`). `config.xml`'s `isChangeHistoryEnabled` picks margin (1),
+  indicator (2), both (3) or none (0).
 
 Tessera: `npp_core::change_history` ports the line search. The markers come from the buffer's own
 edits (`edits_since`) since its origin, the text when an editor first showed it or when Clear
 Change History last ran. Every line an edit touches is changed, and a deletion marks the line it
-left. Deviations: Clear does not empty Zed's undo history, as `SCI_EMPTYUNDOBUFFER` does. An edit
-undone back to the origin's text leaves no marker, where Scintilla keeps "reverted to origin".
-Reload from Disk keeps the origin, so the reloaded difference shows as changes. No margin draws
-the markers yet. Tests: `change_history_visits_changed_lines`, npp_core's `change_history` tests.
+left. A changed line is modified while an edit since the last save touches it, and saved
+otherwise. The margin is Zed's gutter highlights in the two colours, drawn at 1 and 3. Clear
+forgets every undo and redo transaction of the document (the same way Encoding › Convert to
+empties undo), as `SCI_EMPTYUNDOBUFFER` does, and keeps the text and the caret. Deviations: an edit
+undone back to the origin's text leaves no marker, where Scintilla keeps "reverted to origin" and
+"reverted to modified" (blue and yellow-green); the colours are the model's, not the user's
+`stylers.xml`; the indicator (2 and 3's underline) is not drawn. Reload from Disk keeps the
+origin, so the reloaded difference shows as changes. Tests: `change_history_visits_changed_lines`,
+`change_history_margin_marks_modified_and_saved_lines`, `clear_change_history_empties_undo`,
+npp_core's `change_history` tests.

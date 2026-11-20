@@ -2345,7 +2345,7 @@ fn apply_marker(
 
 /// Empties undo and redo (`SCI_EMPTYUNDOBUFFER`); the text and dirty state stay
 /// (`forgetting_every_transaction_empties_undo`).
-fn forget_history(buffer: &Entity<Buffer>, cx: &mut App) {
+pub(crate) fn forget_history(buffer: &Entity<Buffer>, cx: &mut App) {
     buffer.update(cx, |buffer, _| {
         while let Some(id) = buffer
             .peek_undo_stack()
