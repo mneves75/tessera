@@ -1490,6 +1490,10 @@ lexer's styles:
   Notepad++ 8.9.9; Tessera keeps it the same way.
 - Deviation: the indent guide highlight between a multi-line pair (`:661-674`) is Zed's own active
   indent guide.
+- Deviation: from a close tag, Notepad++ ends the open tag's lit name at the close tag name's byte
+  length (`:264`), which falls inside a character when case folding matched a name of another
+  byte length (`K`, U+212A, folds to `k`). Tessera ends it where `<name` matched, so every lit
+  offset is a character boundary (`offsets_fall_on_characters_beyond_ascii`).
 
 Tests: `npp_core::xml_tags::tests` (`a_long_tag_without_a_match_ends_at_once` for the search
 bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.

@@ -342,7 +342,10 @@ impl<D: Styled> Matcher<'_, D> {
                     if closes == 0 && remaining == 0 {
                         tags.open_start = next_open.start;
                         tags.open_end = next_open.end + 1;
-                        tags.name_end = next_open.start + name.len() as isize + 1;
+                        // Where `<name` matched: folded, its bytes may outnumber or fall short
+                        // of the close tag's, which `:264` adds instead.
+                        tags.name_end =
+                            next_open.start + self.matches_at(&open, next_open.start, len)?;
                         return Some(tags);
                     }
                     remaining += closes;
