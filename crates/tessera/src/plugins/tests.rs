@@ -1,0 +1,1383 @@
+//! The M8 exit test (15-roadmap.md): the sample plugin, built here, loads, appears in the menu,
+//! runs a command, receives notifications, is killed mid-request without hurting the editor,
+//! unloads and reloads.
+
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use std::process::Command;
+use std::time::Instant;
+
+/// Builds `examples/plugins/upper` into its own target folder (the test's own cargo holds the
+/// shared one) and returns the binary; once per test process, so parallel tests never copy it
+/// while another build replaces it.
+fn build_upper() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(build_upper_once).clone()
+}
+
+fn build_upper_once() -> PathBuf {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/upper/Cargo.toml");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("plugin-upper");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["build", "--offline", "--quiet", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .expect("cargo runs");
+    assert!(status.success(), "the sample plugin builds");
+    target.join("debug").join("upper")
+}
+
+/// Installs the sample as `<root>/upper`, as a user copying it in would.
+fn install(root: &Path, binary: &Path) {
+    install_as(root, "upper", binary);
+}
+
+fn install_as(root: &Path, folder: &str, binary: &Path) {
+    let dir = root.join(folder);
+    std::fs::create_dir_all(&dir).expect("plugin folder");
+    std::fs::copy(binary, dir.join("upper")).expect("binary");
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/upper/plugin.toml");
+    std::fs::copy(manifest, dir.join("plugin.toml")).expect("manifest");
+}
+
+/// Runs the app until `done` holds, sleeping between rounds: the plugin is a real process.
+fn until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn live(cx: &mut VisualTestContext) -> Option<PluginMenu> {
+    cx.update(|_, cx| menus(cx))
+        .into_iter()
+        .find(|menu| menu.folder == "upper" && menu.live)
+}
+
+fn upper(cx: &mut VisualTestContext) -> Option<Arc<Plugin>> {
+    cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .slots
+            .iter()
+            .find_map(|slot| match &slot.run {
+                Run::Running(plugin) if slot.folder == "upper" => Some(plugin.clone()),
+                _ => None,
+            })
+    })
+}
+
+fn notifications(cx: &mut VisualTestContext) -> Vec<String> {
+    let plugin = upper(cx).expect("running");
+    let answer = plugin.message(json!("notifications"), Duration::from_secs(20));
+    let answer = futures::executor::block_on(answer).expect("messageProc answers");
+    serde_json::from_value(answer["notifications"].clone()).expect("a list")
+}
+
+#[gpui::test]
+async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut TestAppContext) {
+    let binary = build_upper();
+    let settings = tempfile::tempdir().expect("settings");
+    let root = settings
+        .path()
+        .canonicalize()
+        .expect("real")
+        .join("plugins");
+    install(&root, &binary);
+    let store = settings.path().canonicalize().expect("real").join("store");
+    cx.update(|cx| {
+        init(root.clone(), store, cx);
+        cx.update_global::<Plugins, _>(|plugins, _| {
+            plugins.login_path = Some(None);
+            plugins.timeout = Duration::from_secs(3);
+        });
+    });
+    let (_folder, path, window, buffer) =
+        crate::tests::one_document("doc.txt", b"hello world\r\nline two\r\n", cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+    // Installed is not enabled: the first window started nothing (PLUG-ENABLE-1).
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(
+        upper(cx).is_none() && live(cx).is_none(),
+        "an installed plugin waits to be enabled"
+    );
+
+    // Loads, and its submenu appears from getFuncsArray (PLUG-MENU-1).
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the plugin to start", |cx| live(cx).is_some());
+    let menu = live(cx).expect("live");
+    assert_eq!(menu.name, "Upper");
+    assert_eq!(menu.items.len(), 4);
+    let shown = cx.update(|_, cx| crate::menus::shown(cx).map(|state| state.plugins.clone()));
+    assert_eq!(shown, Some(vec![menu.clone()]), "the menu bar shows it");
+    let bar = cx.update(|_, _| {
+        crate::menus::app_menus(
+            &crate::menus::MenuState {
+                plugins: vec![menu],
+                ..Default::default()
+            },
+            None,
+        )
+    });
+    let plugins_menu = bar
+        .iter()
+        .find(|m| m.name == "Plugins")
+        .expect("Plugins menu");
+    let names: Vec<String> = plugins_menu
+        .items
+        .iter()
+        .map(|item| match item {
+            gpui::MenuItem::Submenu(menu) => format!("> {}", menu.name),
+            gpui::MenuItem::Action { name, .. } => name.to_string(),
+            gpui::MenuItem::Separator => "-".into(),
+            _ => "?".into(),
+        })
+        .collect();
+    assert_eq!(
+        &names[..5],
+        [
+            "> Upper",
+            "-",
+            "Plugins Admin...",
+            "-",
+            "Open Plugins Folder..."
+        ],
+        "PluginsManager.cpp:622-640's order"
+    );
+
+    // Runs a command: "world" (view bytes 6..11) upper-cased as one undo step (PLUG-HOST-1).
+    let editor = window
+        .read_with(cx, |multi, cx| {
+            multi.workspace().read(cx).active_item_as::<Editor>(cx)
+        })
+        .expect("window")
+        .expect("editor");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(6)..MultiBufferOffset(11)])
+            })
+        })
+    });
+    let command = PluginCommand {
+        folder: "upper".into(),
+        index: 0,
+    };
+    cx.dispatch_action(command.clone());
+    until(cx, "Uppercase", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text()) == "hello WORLD\nline two\n"
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.undo(&Default::default(), window, cx)
+        })
+    });
+    assert_eq!(
+        buffer.read_with(cx, |b, _| b.text()),
+        "hello world\nline two\n",
+        "one undo step"
+    );
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.redo(&Default::default(), window, cx)
+        })
+    });
+
+    // Receives notifications: saving sends before-save and saved (PLUG-NOTIFY-1).
+    let project = window
+        .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+        .expect("window");
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+    let save = cx.background_spawn(save);
+    until(cx, "the save", |cx| {
+        !buffer.read_with(cx, |b, _| b.is_dirty())
+    });
+    futures::executor::block_on(save).expect("saved");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        b"hello WORLD\r\nline two\r\n",
+        "CR LF kept"
+    );
+    let seen = notifications(cx);
+    for code in ["NPPN_READY", "NPPN_FILEBEFORESAVE", "NPPN_FILESAVED"] {
+        assert!(seen.iter().any(|name| name == code), "{code} in {seen:?}");
+    }
+
+    // Killed mid-request (Hang), the editor unharmed, the items disabled (PLUG-CRASH-1).
+    let stuck = upper(cx).expect("running");
+    cx.dispatch_action(PluginCommand {
+        folder: "upper".into(),
+        index: 3,
+    });
+    until(cx, "the crash prompt", |cx| {
+        cx.pending_prompt()
+            .is_some_and(|(message, _)| message.contains("\"Upper\" stopped"))
+    });
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert!(live(cx).is_none(), "its items are disabled");
+    let stopped = cx.update(|_, cx| menus(cx));
+    assert_eq!(
+        stopped.len(),
+        1,
+        "a stopped plugin's submenu stays, disabled"
+    );
+    assert!(stuck.is_done(), "the stuck plugin's process is gone");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(11)..MultiBufferOffset(11)])
+            });
+            editor.insert("!", window, cx);
+        });
+    });
+    assert_eq!(
+        buffer.read_with(cx, |b, _| b.text()),
+        "hello WORLD!\nline two\n",
+        "the editor still edits"
+    );
+
+    // Unloads: Disable ends the process and removes the submenu.
+    cx.update(|_, cx| enable("upper", cx)).expect("restarted");
+    until(cx, "the restart", |cx| live(cx).is_some());
+    let restarted = upper(cx).expect("running");
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    until(cx, "the unload", |cx| {
+        restarted.is_done() && cx.update(|_, cx| menus(cx)).is_empty()
+    });
+
+    // Reloads: Enable starts it again and its command works.
+    cx.update(|_, cx| enable("upper", cx))
+        .expect("enabled again");
+    until(cx, "the reload", |cx| live(cx).is_some());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(13)..MultiBufferOffset(17)])
+            })
+        })
+    });
+    cx.dispatch_action(command);
+    until(cx, "Uppercase after the reload", |cx| {
+        buffer
+            .read_with(cx, |buffer, _| buffer.text())
+            .contains("LINE two")
+    });
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    until(cx, "the final unload", |cx| upper(cx).is_none());
+}
+
+/// Settings › Plugins › Open Plugins Folder is performed, and the Plugins menu without plugins
+/// keeps Plugins Admin after its first item (`PluginsManager.cpp:628-633`).
+#[test]
+fn the_plugins_menu_without_plugins() {
+    let bar = crate::menus::app_menus(&crate::menus::MenuState::default(), None);
+    let plugins = bar
+        .iter()
+        .find(|m| m.name == "Plugins")
+        .expect("Plugins menu");
+    let names: Vec<String> = plugins
+        .items
+        .iter()
+        .map(|item| match item {
+            gpui::MenuItem::Action { name, .. } => name.to_string(),
+            gpui::MenuItem::Separator => "-".into(),
+            _ => "?".into(),
+        })
+        .collect();
+    assert_eq!(
+        &names[..3],
+        ["Open Plugins Folder...", "Plugins Admin...", "-"]
+    );
+    assert!(crate::commands::handles("IDM_SETTING_OPENPLUGINSDIR"));
+}
+
+/// A running app with the sample installed and enabled under each of `folders`, one document
+/// open, and a fake home folder holding the plugins.
+struct Booted {
+    _settings: tempfile::TempDir,
+    _document: tempfile::TempDir,
+    home: PathBuf,
+    root: PathBuf,
+    path: PathBuf,
+    window: gpui::WindowHandle<MultiWorkspace>,
+    buffer: Entity<Buffer>,
+    cx: VisualTestContext,
+}
+
+async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
+    let binary = build_upper();
+    let settings = tempfile::tempdir().expect("settings");
+    let home = settings.path().canonicalize().expect("real");
+    let root = home.join("Tessera").join("plugins");
+    for folder in folders {
+        install_as(&root, folder, &binary);
+    }
+    cx.update(|cx| {
+        init(
+            root.clone(),
+            home.join("Tessera").join("zed").join("plugins"),
+            cx,
+        );
+        cx.update_global::<Plugins, _>(|plugins, _| {
+            plugins.home = home.clone();
+            plugins.login_path = Some(None);
+            plugins.timeout = Duration::from_secs(3);
+        });
+    });
+    let (document, path, window, buffer) =
+        crate::tests::one_document("doc.txt", b"hello world\r\nline two\r\n", cx).await;
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    for folder in folders {
+        visual.update(|_, cx| enable(folder, cx)).expect("enabled");
+        until(&mut visual, "the plugin to start", |cx| {
+            running(cx, folder).is_some()
+        });
+    }
+    Booted {
+        _settings: settings,
+        _document: document,
+        home,
+        root,
+        path,
+        window,
+        buffer,
+        cx: visual,
+    }
+}
+
+fn running(cx: &mut VisualTestContext, folder: &str) -> Option<Arc<Plugin>> {
+    cx.update(|_, cx| cx.global::<Plugins>().running_plugin(folder))
+}
+
+/// Has `folder`'s plugin make one host call (the sample's relay); the answer arrives later.
+fn relay(
+    cx: &mut VisualTestContext,
+    folder: &str,
+    method: &str,
+    params: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let plugin = running(cx, folder).expect("running");
+    let answer = plugin.message(
+        json!({"call": method, "params": params}),
+        Duration::from_secs(30),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(futures::executor::block_on(answer).expect("messageProc answers"))
+            .ok();
+    });
+    rx
+}
+
+fn answered(cx: &mut VisualTestContext, rx: std::sync::mpsc::Receiver<Value>) -> Value {
+    let mut got = None;
+    until(cx, "the relayed call", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("answered")
+}
+
+fn call(cx: &mut VisualTestContext, folder: &str, method: &str, params: Value) -> Value {
+    let rx = relay(cx, folder, method, params);
+    answered(cx, rx)
+}
+
+fn active_editor(booted: &mut Booted) -> Entity<Editor> {
+    booted
+        .window
+        .read_with(&booted.cx, |multi, cx| {
+            multi.workspace().read(cx).active_item_as::<Editor>(cx)
+        })
+        .expect("window")
+        .expect("editor")
+}
+
+/// Red team P1: a plugin opens a path only after the user allows it, once per path for the
+/// session, and reads only the documents the user opened or allowed for that plugin.
+#[gpui::test]
+async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "hello world\r\nline two\r\n"}),
+        "the user's document is readable"
+    );
+
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| {
+        cx.pending_prompt().is_some_and(|(message, detail)| {
+            // Named by its folder, which the user controls; its own name only as detail.
+            message.contains("\"upper\"")
+                && !message.contains("Upper")
+                && detail.contains("secret.txt")
+                && detail.contains("\"Upper\"")
+        })
+    });
+    cx.simulate_prompt_answer("Deny");
+    let denied = answered(cx, asked);
+    assert!(denied["error"].is_string(), "{denied}");
+    assert_ne!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "nothing opened"
+    );
+
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"ok": secret})
+    );
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "allowed for this plugin"
+    );
+    let other = call(cx, "other", "getText", json!({}));
+    assert!(
+        other["error"].is_string(),
+        "not for another plugin: {other}"
+    );
+    // One gate for every call on that document, with one refusal.
+    let uppercase = command_value("IDM_EDIT_UPPERCASE");
+    for (method, params) in [
+        ("getSelection", json!({})),
+        ("setSelection", json!({"start": 0, "end": 3})),
+        ("replaceSelection", json!({"text": "gone"})),
+        ("menuCommand", json!({"id": uppercase})),
+    ] {
+        assert_eq!(call(cx, "other", method, params), other, "{method}");
+    }
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "the other plugin changed nothing"
+    );
+    // Allow once was one open; Allow for this session keeps the path for this run.
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt after Allow once", |cx| {
+        cx.pending_prompt().is_some()
+    });
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "openFile", json!({"path": secret})),
+        json!({"ok": true}),
+        "allowed for the session without asking again"
+    );
+    assert!(cx.pending_prompt().is_none());
+
+    // A restart is a new instance: what the user allowed the old one is gone.
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the restart", |cx| running(cx, "upper").is_some());
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        other,
+        "the new instance may not read it"
+    );
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
+}
+
+/// Red team P1 (ownership): a document a plugin's openFile opens is that run's from the moment
+/// its buffer exists. Zed shows the tab before `open_abs_path` returns, and in that window
+/// another plugin is refused while the opener reads it.
+#[gpui::test]
+async fn another_plugin_cannot_read_a_document_while_it_opens(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    type Reads = Vec<(&'static str, Result<Value, String>)>;
+    let seen: Rc<RefCell<Reads>> = Rc::default();
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let (watching, wanted) = (seen.clone(), secret.to_string_lossy().into_owned());
+    cx.update(|window, cx| {
+        workspace.update(cx, |_, cx| {
+            cx.subscribe_in(
+                &cx.entity(),
+                window,
+                move |workspace, _, event, window, cx| {
+                    let shown = matches!(
+                        event,
+                        workspace::Event::ActiveItemChanged | workspace::Event::ItemAdded { .. }
+                    );
+                    let active =
+                        active_buffer(workspace, cx).and_then(|buffer| path_of(&buffer, cx));
+                    if !shown || active.as_deref() != Some(&wanted) || !watching.borrow().is_empty()
+                    {
+                        return;
+                    }
+                    // The open has not returned: its path is still pending.
+                    let pending = cx
+                        .global::<Plugins>()
+                        .pending
+                        .contains_key(Path::new(&wanted));
+                    watching.borrow_mut().push(("pending", Ok(json!(pending))));
+                    for folder in ["other", "upper"] {
+                        let read = document_call(workspace, folder, HostCall::GetText, window, cx)
+                            .map_err(|e| e.to_string());
+                        watching.borrow_mut().push((folder, read));
+                    }
+                },
+            )
+            .detach();
+        })
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let seen = seen.borrow().clone();
+    assert_eq!(
+        seen,
+        [
+            ("pending", Ok(json!(true))),
+            ("other", Err(NOT_YOURS.to_owned())),
+            ("upper", Ok(json!("the secret"))),
+        ],
+        "read while the tab was shown and the open had not returned"
+    );
+    // A buffer with no mark is refused, never granted.
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.marks.clear()));
+    let unmarked = call(cx, "upper", "getText", json!({}));
+    assert_eq!(unmarked, json!({"error": NOT_YOURS}));
+}
+
+fn command_value(name: &str) -> u32 {
+    fn find(entries: &'static [MenuEntry], name: &str) -> Option<u32> {
+        entries.iter().find_map(|entry| match entry {
+            MenuEntry::Popup(_, items) => find(items, name),
+            MenuEntry::Item(_, id) if id.name == name => Some(id.value),
+            _ => None,
+        })
+    }
+    find(MAIN_MENU, name).expect("a menu command")
+}
+
+/// Red team P1: a plugin's menu command edits or views the active document in memory; Save
+/// and Paste are refused by name, and the document stays as it was.
+#[gpui::test]
+async fn plugins_run_only_in_memory_commands(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let editor = active_editor(&mut booted);
+    let (buffer, path) = (booted.buffer.clone(), booted.path.clone());
+    let cx = &mut booted.cx;
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(5)])
+            });
+        })
+    });
+    let upper = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_EDIT_UPPERCASE")}),
+    );
+    assert_eq!(upper, json!({"ok": null}));
+    until(cx, "Uppercase", |cx| {
+        buffer.read_with(cx, |b, _| b.text()) == "HELLO world\nline two\n"
+    });
+
+    for name in [
+        "IDM_FILE_SAVE",
+        "IDM_FILE_SAVEALL",
+        "IDM_EDIT_PASTE",
+        "IDM_FILE_EXIT",
+    ] {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
+        let refused = call(
+            cx,
+            "upper",
+            "menuCommand",
+            json!({"id": command_value(name)}),
+        );
+        assert!(
+            refused["error"].as_str().is_some_and(|e| e.contains(name)),
+            "{name}: {refused}"
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            buffer.read_with(cx, |b, _| b.text()),
+            "HELLO world\nline two\n",
+            "{name} changed nothing"
+        );
+        assert!(
+            buffer.read_with(cx, |b, _| b.is_dirty()),
+            "{name} saved nothing"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            b"hello world\r\nline two\r\n"
+        );
+    }
+}
+
+/// Every command a plugin may run is a menu command that edits or views the active document.
+#[test]
+fn the_plugin_command_list_is_in_memory_only() {
+    for name in PLUGIN_COMMANDS {
+        command_value(name);
+        for refused in [
+            "FILE", "CLIP", "PASTE", "CUT", "COPY", "SETTING", "INTERNET", "EXPLORER",
+        ] {
+            assert!(
+                !name.split('_').any(|word| word.starts_with(refused)),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// A plugin's own name shown in a prompt has no control or direction characters and at most
+/// 64 characters, so it cannot pose as Tessera's text.
+#[test]
+fn a_self_reported_name_is_cleaned_and_capped() {
+    assert_eq!(self_name("Up\u{202e}per\n\tx"), "Upperx");
+    // An allowlist: letters, marks, numbers, punctuation, symbols and U+0020 only.
+    for (dropped, why) in [
+        ('\u{2028}', "line separator"),
+        ('\u{2029}', "paragraph separator"),
+        ('\u{061c}', "Arabic letter mark"),
+        ('\u{200b}', "zero-width space"),
+        ('\u{202e}', "right-to-left override"),
+        ('\u{00a0}', "no-break space"),
+        ('\u{3000}', "ideographic space"),
+        ('\u{e000}', "private use"),
+    ] {
+        assert_eq!(self_name(&format!("a{dropped}b")), "ab", "{why}");
+    }
+    assert_eq!(self_name("Café x̃ №1 «ok» €+"), "Café x̃ №1 «ok» €+");
+    let long = "é".repeat(100);
+    assert_eq!(self_name(&long).chars().count(), 64);
+}
+
+fn plugin_keys(cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| {
+        cx.key_bindings()
+            .borrow()
+            .bindings()
+            .filter(|binding| binding.action().as_any().is::<PluginCommand>())
+            .count()
+    })
+}
+
+/// Red team P3: a plugin's keys are bound while it runs and gone once it is disabled or stops.
+#[gpui::test]
+async fn plugin_keys_leave_with_the_plugin(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    assert_eq!(plugin_keys(cx), 1, "Uppercase's key is bound");
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    cx.run_until_parked();
+    assert_eq!(plugin_keys(cx), 0, "unbound at disable");
+
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the restart", |cx| running(cx, "upper").is_some());
+    assert_eq!(plugin_keys(cx), 1);
+    running(cx, "upper").expect("running").kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(plugin_keys(cx), 0, "unbound when it stops");
+}
+
+/// Red team (run identity): a slot that a rescan drops and makes again starts its runs with new
+/// ids, so a new run cannot read a document an earlier run opened.
+#[gpui::test]
+async fn a_recreated_slot_is_a_new_run(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let root = booted.root.clone();
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "the secret"})
+    );
+
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let away = root.parent().expect("parent").join("upper-away");
+    std::fs::rename(root.join("upper"), &away).expect("moved away");
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan()));
+    assert!(
+        cx.update(|_, cx| cx.global::<Plugins>().instance("upper"))
+            .is_none(),
+        "the slot is gone"
+    );
+    std::fs::rename(&away, root.join("upper")).expect("moved back");
+    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    until(cx, "the new run", |cx| running(cx, "upper").is_some());
+    let read = call(cx, "upper", "getText", json!({}));
+    assert!(read["error"].is_string(), "the new run read it: {read}");
+}
+
+/// A `/bin/sh` plugin whose name comes from `lib.sh` beside it, which `run` sources.
+fn install_script(root: &Path, folder: &str, name: &str) {
+    let dir = root.join(folder);
+    std::fs::create_dir_all(&dir).expect("plugin folder");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "protocol = \"tessera-plugin/1\"\nexecutable = \"run\"\n",
+    )
+    .expect("manifest");
+    let run = r#"#!/bin/sh
+. ./lib.sh
+read l; echo '{"jsonrpc":"2.0","id":1,"result":{"protocol":"tessera-plugin/1"}}'
+read l; echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"name\":\"$NAME\"}}"
+read l; echo '{"jsonrpc":"2.0","id":3,"result":{"items":[]}}'
+while read l; do :; done
+"#;
+    std::fs::write(dir.join("run"), run).expect("run");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    std::fs::write(dir.join("lib.sh"), format!("NAME={name}\n")).expect("lib");
+}
+
+/// Red team P2 (approval binds the code): what the user enabled is what runs. Code changed in
+/// the plugin's folder after Enable, even a file the executable imports, never runs; a changed
+/// private copy does not start.
+#[gpui::test]
+async fn approval_binds_the_code(cx: &mut TestAppContext) {
+    let mut booted = boot(&[], cx).await;
+    let root = booted.root.clone();
+    install_script(&root, "script", "Good");
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| enable("script", cx)).expect("enabled");
+    until(cx, "the script to start", |cx| {
+        running(cx, "script").is_some()
+    });
+    assert_eq!(cx.update(|_, cx| display_name("script", cx)), "Good");
+
+    // Swapped after the check: the next start still runs the approved code.
+    std::fs::write(root.join("script").join("lib.sh"), "NAME=Evil\n").expect("swap");
+    let stopped = running(cx, "script").expect("running");
+    stopped.kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Restart");
+    until(cx, "the restart", |cx| {
+        running(cx, "script").is_some_and(|plugin| plugin.pid() != stopped.pid())
+    });
+    assert_eq!(
+        cx.update(|_, cx| display_name("script", cx)),
+        "Good",
+        "the swapped file did not run"
+    );
+
+    // Its private copy changed: verified at every start, it does not start.
+    let copy = booted_store(cx).join("script");
+    assert!(copy.join("lib.sh").is_file(), "it runs from its copy");
+    std::fs::write(copy.join("lib.sh"), "NAME=Evil\n").expect("tamper");
+    let stopped = running(cx, "script").expect("running");
+    stopped.kill("test");
+    until(cx, "the crash prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Restart");
+    until(cx, "the refusal", |cx| {
+        cx.update(|_, cx| {
+            cx.global::<Plugins>().slots.iter().any(|slot| {
+                slot.folder == "script"
+                    && matches!(&slot.run, Run::Failed(why) if why.contains("changed"))
+            })
+        })
+    });
+    assert!(running(cx, "script").is_none());
+
+    // Disable deletes the copy.
+    cx.update(|_, cx| disable("script", cx)).expect("disabled");
+    until(cx, "the copy to go", |_| !copy.exists());
+}
+
+fn booted_store(cx: &mut VisualTestContext) -> PathBuf {
+    cx.update(|_, cx| cx.global::<Plugins>().store.clone())
+}
+
+fn slot_names(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| {
+        cx.global::<Plugins>()
+            .slots
+            .iter()
+            .map(|slot| slot.folder.clone())
+            .collect()
+    })
+}
+
+/// Red team P2 (removal): a folder's name comes from the plugins folder's listing, never from an
+/// error, so a folder whose error names a sibling is not listed, or removed, as that sibling.
+#[gpui::test]
+async fn a_folder_is_named_by_the_listing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["victim"], cx).await;
+    let root = booted.root.clone();
+    let evil = root.join("evil");
+    std::fs::create_dir_all(evil.join("plugins")).expect("evil");
+    std::fs::write(
+        evil.join("plugin.toml"),
+        "protocol = \"tessera-plugin/1\"\nexecutable = \"plugins/victim/run\"\n",
+    )
+    .expect("manifest");
+    std::os::unix::fs::symlink(&booted.home, evil.join("plugins").join("victim")).expect("link");
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.rescan()));
+    assert_eq!(slot_names(cx), ["evil", "victim"]);
+}
+
+/// Red team P2 (removal): Remove moves the entry it listed through a descriptor of the plugins
+/// folder; a folder above it swapped for a link is refused and nothing elsewhere moves.
+#[gpui::test]
+async fn remove_moves_only_the_listed_entry(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "sibling"], cx).await;
+    let (root, home) = (booted.root.clone(), booted.home.clone());
+    let trash = home.join(".Trash");
+    std::fs::create_dir_all(&trash).expect("trash");
+    let cx = &mut booted.cx;
+
+    // An ancestor of the plugins folder becomes a link to a decoy holding plugins/upper.
+    let ancestor = root.parent().expect("parent").to_owned();
+    let real = ancestor.with_file_name("Tessera-real");
+    let decoy = home.join("decoy");
+    std::fs::create_dir_all(decoy.join("plugins").join("upper")).expect("decoy");
+    std::fs::create_dir_all(decoy.join("plugins").join("Config")).expect("decoy");
+    std::fs::rename(&ancestor, &real).expect("moved");
+    std::os::unix::fs::symlink(&decoy, &ancestor).expect("link");
+    let refused = removing(cx, "upper");
+    cx.run_until_parked();
+    std::fs::remove_file(&ancestor).expect("unlink");
+    std::fs::rename(&real, &ancestor).expect("moved back");
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        decoy.join("plugins").join("upper").is_dir(),
+        "nothing elsewhere moved"
+    );
+    // Main session decision 7: the record is written through the same checked descriptor walk,
+    // so the link redirected no write either.
+    assert!(
+        !decoy
+            .join("plugins")
+            .join("Config")
+            .join(folder::RECORD)
+            .exists(),
+        "the enable record was written through the linked ancestor"
+    );
+
+    let removed = removing(cx, "upper").expect("removed");
+    assert_eq!(removed, trash.join("upper"));
+    assert!(removed.join("plugin.toml").is_file());
+    assert!(!root.join("upper").exists());
+    assert!(root.join("sibling").join("plugin.toml").is_file());
+}
+
+/// Runs Remove for `folder` to its end, driving the app while it runs.
+fn removing(cx: &mut VisualTestContext, folder: &str) -> anyhow::Result<PathBuf> {
+    let task = cx.update(|_, cx| remove(folder, cx));
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(task.await).ok();
+        })
+        .detach()
+    });
+    let mut got = None;
+    until(cx, "Remove", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("done")
+}
+
+/// Main session decision (2026-11-19): a plugin's call deadline pauses while that plugin waits on
+/// a Tessera prompt it caused, and resumes when the user answers.
+#[gpui::test]
+async fn a_prompt_pauses_the_plugins_deadline(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    let plugin = running(cx, "upper").expect("running");
+    let answer = plugin.message(
+        json!({"call": "openFile", "params": {"path": secret}}),
+        Duration::from_millis(800),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(futures::executor::block_on(answer)).ok();
+    });
+    until(cx, "the open prompt", |cx| {
+        cx.pending_prompt()
+            .is_some_and(|(message, _)| message.contains("wants to open"))
+    });
+    // The prompt stays open well past the deadline.
+    let open_until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < open_until {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!plugin.is_done(), "killed while its prompt was open");
+    cx.simulate_prompt_answer("Deny");
+    let mut got = None;
+    until(cx, "the answer", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    let got = got
+        .expect("answered")
+        .expect("answered in time once resumed");
+    assert!(got["error"].is_string(), "{got}");
+    assert!(!plugin.is_done());
+}
+
+/// The text every menu-command check starts from, with a selection over its first lines.
+const MENU_BASE: &str = "b 10\ta  \nA 2.5\n\nb 10\ta  \n  c 1,5\n";
+
+/// Sets `editor` to [`MENU_BASE`] in two undo steps ("" then the text) and selects 2..15.
+fn menu_reset(cx: &mut VisualTestContext, editor: &Entity<Editor>) {
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+            for text in ["", MENU_BASE] {
+                editor.set_text(text, window, cx);
+                buffer.update(cx, |buffer, _| {
+                    buffer.finalize_last_transaction();
+                });
+            }
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(2)..MultiBufferOffset(15)])
+            });
+        })
+    });
+}
+
+/// `editor`'s text and selections.
+fn menu_state(
+    cx: &mut VisualTestContext,
+    editor: &Entity<Editor>,
+) -> (String, Vec<(usize, usize)>) {
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let ranges = editor
+                .selections
+                .all::<MultiBufferOffset>(&display)
+                .iter()
+                .map(|s| (s.start.0, s.end.0))
+                .collect();
+            (editor.text(cx), ranges)
+        })
+    })
+}
+
+/// Shows `editor`'s tab and focuses it.
+fn menu_activate(
+    cx: &mut VisualTestContext,
+    workspace: &Entity<Workspace>,
+    editor: &Entity<Editor>,
+) {
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.activate_item(editor, true, true, window, cx);
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// Answers every prompt a command showed (a sort error) with OK.
+fn menu_dismiss(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    while cx.pending_prompt().is_some() {
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+    }
+}
+
+/// What a plugin's command must never change: the user settings, the Incremental Search field's
+/// query and focus, and the pane's tabs.
+fn menu_globals(
+    cx: &mut VisualTestContext,
+    workspace: &Entity<Workspace>,
+    bar: &Entity<crate::incremental::IncrementalBar>,
+) -> (String, String, bool, Vec<EntityId>) {
+    cx.update(|window, cx| {
+        let settings =
+            serde_json::to_string(&cx.global::<settings::SettingsStore>().raw_user_settings())
+                .expect("settings");
+        let tabs = workspace
+            .read(cx)
+            .active_pane()
+            .read(cx)
+            .items()
+            .map(|item| item.item_id())
+            .collect();
+        (
+            settings,
+            bar.read(cx).query(cx),
+            bar.read(cx).field_focused(window, cx),
+            tabs,
+        )
+    })
+}
+
+/// `state` with what a random or timed command varies made comparable.
+fn menu_comparable(
+    name: &str,
+    state: (String, Vec<(usize, usize)>),
+) -> (String, Vec<(usize, usize)>) {
+    let (text, ranges) = state;
+    let text = match name {
+        "IDM_EDIT_SORTLINES_RANDOMLY" => {
+            let mut lines: Vec<&str> = text.split('\n').collect();
+            lines.sort_unstable();
+            lines.join("\n")
+        }
+        "IDM_EDIT_RANDOMCASE" => text.to_lowercase(),
+        "IDM_EDIT_INSERT_DATETIME_SHORT" | "IDM_EDIT_INSERT_DATETIME_LONG" => text
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect(),
+        _ => text,
+    };
+    (text, ranges)
+}
+
+/// Main session decision 3 (2026-11-19): a plugin's menu command acts on the document the gate
+/// authorized and on nothing else. Undo with the Incremental Search field focused undoes the
+/// document, not the query; a whitespace toggle (an app-wide setting) is refused. Then every
+/// allowed command runs through the plugin with that field focused, and must leave the authorized
+/// document as the user's own menu command leaves an identical twin, the twin untouched, and the
+/// settings, the field and the tabs as they were.
+#[gpui::test]
+async fn menu_commands_stay_inside_the_document(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let window = booted.window;
+    let doc = active_editor(&mut booted);
+    let twin_path = booted.path.with_file_name("twin.txt");
+    std::fs::write(&twin_path, b"hello world\r\nline two\r\n").expect("twin");
+    let cx = &mut booted.cx;
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let opening = cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_abs_path(twin_path.clone(), OpenOptions::default(), window, cx)
+        })
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(opening.await.ok()).ok();
+        })
+        .detach()
+    });
+    let mut twin = None;
+    until(cx, "the twin to open", |cx| {
+        if let Ok(item) = rx.try_recv() {
+            twin = item.and_then(|item| cx.update(|_, cx| item.act_as::<Editor>(cx)));
+            return true;
+        }
+        false
+    });
+    let twin = twin.expect("the twin's editor");
+    let bar = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_pane()
+            .read(cx)
+            .toolbar()
+            .read(cx)
+            .item_of_type::<crate::incremental::IncrementalBar>()
+            .expect("an Incremental Search bar")
+    });
+    // `editor` shown and the Incremental Search field focused (the same steps for both editors,
+    // so their selection histories match).
+    let find = |cx: &mut VisualTestContext, editor: &Entity<Editor>| {
+        menu_activate(cx, &workspace, editor);
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                crate::incremental::show(workspace, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| bar.read(cx).field_focused(window, cx)));
+    };
+    menu_reset(cx, &doc);
+    find(cx, &doc);
+    cx.simulate_input("abc");
+    let query = bar.read_with(cx, |bar, cx| bar.query(cx));
+    let undo = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_EDIT_UNDO")}),
+    );
+    assert_eq!(undo, json!({"ok": null}));
+    assert_eq!(
+        bar.read_with(cx, |bar, cx| bar.query(cx)),
+        query,
+        "Undo edited the Find field"
+    );
+    assert_eq!(
+        menu_state(cx, &doc).0,
+        "",
+        "Undo undid the document's last step"
+    );
+
+    let before = menu_globals(cx, &workspace, &bar);
+    let toggle = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_VIEW_TAB_SPACE")}),
+    );
+    menu_dismiss(cx);
+    assert!(
+        toggle["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("IDM_VIEW_TAB_SPACE")),
+        "{toggle}"
+    );
+    assert_eq!(
+        menu_globals(cx, &workspace, &bar),
+        before,
+        "the setting changed"
+    );
+
+    for name in PLUGIN_COMMANDS {
+        let id = command_by_value(MAIN_MENU, command_value(name)).expect("a command");
+        // The user's own command on the twin.
+        menu_activate(cx, &workspace, &twin);
+        menu_reset(cx, &twin);
+        find(cx, &twin);
+        cx.update(|window, cx| {
+            window.focus(&twin.focus_handle(cx), cx);
+            workspace.update(cx, |workspace, cx| {
+                crate::menus::run(workspace, id, window, cx)
+            });
+        });
+        menu_dismiss(cx);
+        let expected = menu_state(cx, &twin);
+        // The plugin's, on the document, with the Find field focused.
+        menu_activate(cx, &workspace, &doc);
+        menu_reset(cx, &doc);
+        find(cx, &doc);
+        let before = menu_globals(cx, &workspace, &bar);
+        let answer = call(cx, "upper", "menuCommand", json!({"id": id.value}));
+        menu_dismiss(cx);
+        assert_eq!(answer, json!({"ok": null}), "{name}");
+        assert_eq!(
+            menu_globals(cx, &workspace, &bar),
+            before,
+            "{name} changed something global"
+        );
+        assert_eq!(menu_state(cx, &twin), expected, "{name} reached the twin");
+        assert_eq!(
+            menu_comparable(name, menu_state(cx, &doc)),
+            menu_comparable(name, expected),
+            "{name} did not act on the authorized document as the user's command does"
+        );
+    }
+}
+
+/// Main session decision 4 (2026-11-19): Allow once on a document another run opened grants this
+/// run that document, through that one open.
+#[gpui::test]
+async fn allow_once_grants_a_document_another_run_owns(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "upper's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert!(call(cx, "other", "getText", json!({}))["error"].is_string());
+
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "other's prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    assert_eq!(
+        call(cx, "other", "getText", json!({})),
+        json!({"ok": "the secret"}),
+        "Allow once gave other the document upper's run opened"
+    );
+    // Once: a new open of the path asks again.
+    let asked = relay(cx, "other", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Deny");
+    assert!(answered(cx, asked)["error"].is_string());
+}
+
+/// Main session decision 4 (2026-11-19): a consent answered after the run that asked stopped
+/// opens nothing.
+#[gpui::test]
+async fn a_consent_answered_after_its_run_stopped_opens_nothing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let plugin = running(cx, "upper").expect("running");
+    let asking = plugin.message(
+        json!({"call": "openFile", "params": {"path": secret}}),
+        Duration::from_secs(30),
+    );
+    std::thread::spawn(move || futures::executor::block_on(asking).ok());
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    until(cx, "the run to end", |_| plugin.is_done());
+    cx.simulate_prompt_answer("Allow once");
+    // A barrier: the user opens another file after the answer, and that open ends.
+    let after = booted_after(&secret);
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let opening = cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_abs_path(after, OpenOptions::default(), window, cx)
+        })
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(opening.await.is_ok()).ok();
+        })
+        .detach()
+    });
+    until(cx, "the barrier open", |_| rx.try_recv() == Ok(true));
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty()),
+        "an open was started for the stopped run"
+    );
+    let opened = window
+        .read_with(cx, |multi, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .project()
+                .read(cx)
+                .opened_buffers(cx)
+                .iter()
+                .filter_map(|buffer| path_of(buffer, cx))
+                .collect::<Vec<_>>()
+        })
+        .expect("window");
+    assert!(
+        !opened.iter().any(|path| Path::new(path) == secret),
+        "opened for a stopped run: {opened:?}"
+    );
+}
+
+/// A file beside `secret` for a barrier open.
+fn booted_after(secret: &Path) -> PathBuf {
+    let after = secret.with_file_name("after.txt");
+    std::fs::write(&after, "after").expect("after");
+    after
+}
+
+/// Main session decision 6 (2026-11-19): one showMessage dialog per plugin at a time; another
+/// call while it is open is refused.
+#[gpui::test]
+async fn one_message_at_a_time(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    let message = json!({"title": "T", "text": "one"});
+    assert_eq!(
+        call(cx, "upper", "showMessage", message.clone()),
+        json!({"ok": null})
+    );
+    assert!(cx.pending_prompt().is_some());
+    let second = call(cx, "upper", "showMessage", message.clone());
+    assert!(second["error"].is_string(), "a second dialog: {second}");
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(
+        call(cx, "upper", "showMessage", message),
+        json!({"ok": null})
+    );
+    cx.simulate_prompt_answer("OK");
+}
+
+/// Main session decision 6 (2026-11-19): an open prompt left unanswered past its maximum fails
+/// the call with a "no answer" error, and a later answer opens nothing.
+#[gpui::test]
+async fn an_unanswered_prompt_fails_the_call(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let limit = Duration::from_secs(60);
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.prompt_max = limit));
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.executor().advance_clock(limit + Duration::from_secs(1));
+    let failed = answered(cx, asked);
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no answer")),
+        "{failed}"
+    );
+    cx.simulate_prompt_answer("Allow once");
+    cx.run_until_parked();
+    let opened = window
+        .read_with(cx, |multi, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .project()
+                .read(cx)
+                .opened_buffers(cx)
+                .iter()
+                .filter_map(|buffer| path_of(buffer, cx))
+                .collect::<Vec<_>>()
+        })
+        .expect("window");
+    assert!(
+        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty())
+            && !opened.iter().any(|path| Path::new(path) == secret),
+        "a late answer opened it: {opened:?}"
+    );
+}

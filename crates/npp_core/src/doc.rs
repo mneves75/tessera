@@ -125,6 +125,57 @@ impl Applied {
             .collect();
         Applied { edits, exceptions }
     }
+
+    /// `SCI_REPLACESEL` of `range` (LF text) with `text` as a plugin sends it, whose breaks keep
+    /// their own bytes (Scintilla inserts text as given, `Editor.cxx` `ClearSelection` then
+    /// `InsertString`): each becomes a `\n` and, when it differs from the EOL mode `mode`, an
+    /// exception (PLUG-HOST-1).
+    pub fn replacing(
+        range: std::ops::Range<usize>,
+        text: &str,
+        exceptions: &[(usize, Eol)],
+        mode: Eol,
+    ) -> Self {
+        let mut lf = String::with_capacity(text.len());
+        let mut inserted = Vec::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((_, c)) = chars.next() {
+            let eol = match c {
+                '\r' if chars.next_if(|&(_, next)| next == '\n').is_some() => Some(Eol::Windows),
+                '\r' => Some(Eol::Mac),
+                '\n' => Some(Eol::Unix),
+                _ => None,
+            };
+            match eol {
+                Some(eol) => {
+                    if eol != mode {
+                        inserted.push((range.start + lf.len(), eol));
+                    }
+                    lf.push('\n');
+                }
+                None => lf.push(c),
+            }
+        }
+        let mut applied = Applied::of_edits(vec![(range, lf)], exceptions);
+        applied.exceptions.extend(inserted);
+        applied.exceptions.sort_by_key(|&(at, _)| at);
+        applied
+    }
+}
+
+/// The LF-text offset that `to_view` maps to view offset `view`, for LF text of `len` bytes; none
+/// when `view` falls inside a two-byte break or past the end.
+pub fn lf_offset(to_view: impl Fn(usize) -> usize, len: usize, view: usize) -> Option<usize> {
+    let (mut low, mut high) = (0, len);
+    while low < high {
+        let mid = (low + high) / 2;
+        if to_view(mid) < view {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    (to_view(low) == view).then_some(low)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -705,6 +756,32 @@ pub fn next_untitled_number(used: &[usize]) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    /// PLUG-HOST-1: a replacement's breaks keep their bytes; one like the mode needs no exception.
+    #[test]
+    fn replacing_keeps_inserted_breaks_and_moves_old_exceptions() {
+        // LF text "ab\ncd\nef" in a CR LF document whose second break is a lone LF (offset 5).
+        let applied = Applied::replacing(0..1, "X\nY\r\nZ\r", &[(5, Eol::Unix)], Eol::Windows);
+        assert_eq!(applied.edits, vec![(0..1, "X\nY\nZ\n".to_string())]);
+        // Inserted: an LF at 1 and a CR at 5; the old exception moves from 5 to 5 + 6 - 1 = 10.
+        assert_eq!(
+            applied.exceptions,
+            vec![(1, Eol::Unix), (5, Eol::Mac), (10, Eol::Unix)]
+        );
+    }
+
+    #[test]
+    fn lf_offset_inverts_the_view_and_refuses_inside_a_break() {
+        // LF "a\nb" viewed as "a\r\nb": 0→0, 1→1, 2→3, 3→4.
+        let to_view = |at: usize| if at >= 2 { at + 1 } else { at };
+        assert_eq!(lf_offset(to_view, 3, 0), Some(0));
+        assert_eq!(lf_offset(to_view, 3, 1), Some(1));
+        assert_eq!(lf_offset(to_view, 3, 2), None);
+        assert_eq!(lf_offset(to_view, 3, 3), Some(2));
+        assert_eq!(lf_offset(to_view, 3, 4), Some(3));
+        assert_eq!(lf_offset(to_view, 3, 5), None);
+    }
+
     /// Insertions before a break move it, one at the break's own offset too (text inserted at a
     /// line's end goes before its break); a replaced break is gone.
     #[test]

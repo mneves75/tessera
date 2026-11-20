@@ -25,6 +25,7 @@ mod marks;
 mod menus;
 mod panels;
 mod playback;
+mod plugins;
 mod preferences;
 mod preferences_dialog;
 mod quit_event;
@@ -110,6 +111,10 @@ fn main() -> anyhow::Result<()> {
         }
     };
     paths::set_custom_data_dir(&data_dir.to_string_lossy());
+    // Notepad++'s settings tree's `plugins` folder holds the plugins (PLUG-DIR-1); under a
+    // throwaway `TESSERA_DATA_DIR` that tree is its `npp` folder (01-architecture.md, Settings
+    // location).
+    let plugins_root = settings_dir.join("plugins");
 
     // Notepad++'s options (`-multiInst`, `-nosession`, `-n`, `-c`, `-l`) are read, never opened
     // as files (VIEW-INST-1).
@@ -209,6 +214,7 @@ fn main() -> anyhow::Result<()> {
         close_windows(cx);
 
         commands::init(cx);
+        plugins::init(plugins_root, paths::data_dir().join("plugins"), cx);
         cx.observe_new(|workspace: &mut Workspace, window, cx| {
             let Some(window) = window else { return };
             menus::register(workspace);

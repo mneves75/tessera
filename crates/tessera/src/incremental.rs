@@ -365,6 +365,19 @@ impl Render for IncrementalBar {
 }
 
 #[cfg(test)]
+impl IncrementalBar {
+    /// The field's text.
+    pub(crate) fn query(&self, cx: &App) -> String {
+        self.field.read(cx).text(cx)
+    }
+
+    /// Whether the field has focus.
+    pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::ops::Range;
 

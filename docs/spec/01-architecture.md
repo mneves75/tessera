@@ -10,11 +10,13 @@ crates/tessera   the app: our own main on Zed's workspace, editor, project and s
   ├─ main.rs       Zed bootstrap, Tessera's default settings, window-close and quit guards
   ├─ menus.rs      Notepad++'s menu bar, IDM command → Zed action or Tessera handler
   ├─ fs.rs         TesseraFs: Zed's Fs with save and write routed to safe_save
-  └─ ai_panel.rs   the AI panel on pi_rpc
+  ├─ ai_panel.rs   the AI panel on pi_rpc
+  └─ plugins.rs    the plugin host, Plugins menu and Plugins Admin on plugin_rpc (10-plugins)
 crates/npp_core  Notepad++ behavior as data and pure functions (menu table, later formats,
                  text operations, search semantics); no Zed, no GPUI
 crates/safe_save the save writer of ENC-SAVE-1 (atomic, bound to the file that was read)
 crates/pi_rpc    pi's RPC mode: one child process, JSONL, tools off
+crates/plugin_rpc tessera-plugin/1: plugin folder, enable record, sandboxed child over JSON-RPC
 ```
 
 One build system: Cargo through rustup with Zed's toolchain pin; `build.sh` assembles the `.app`.

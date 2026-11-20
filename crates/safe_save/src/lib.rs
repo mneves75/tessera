@@ -1794,3 +1794,62 @@ fn keep_permissions(
     // SAFETY: `fchmod` on an open descriptor.
     check(unsafe { libc::fchmod(staged, mode) }).map_err(failure)
 }
+
+/// Moves the folder `name` of `folder` into the Trash (Plugins Admin's Remove, red team P2).
+/// `folder` is a descriptor the caller opened with no link anywhere in its path
+/// (`O_NOFOLLOW_ANY`) and may have written through first; `shown` is its path, for messages.
+/// `trash` is opened with no link anywhere in its path, `name` must be an entry of `folder`'s
+/// own listing and a real folder, and the move is one `renameatx_np(RENAME_EXCL)` from that
+/// descriptor, so nothing already in the Trash is replaced: a taken name gets " 2", " 3" and so
+/// on, as Finder does. Returns where it went.
+pub fn trash_entry(
+    folder: std::os::fd::BorrowedFd<'_>,
+    shown: &Path,
+    name: &str,
+    trash: &Path,
+) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    let error = std::io::Error::from_raw_os_error;
+    let open = |path: &Path, flags: c_int| -> std::io::Result<Fd> {
+        Fd::open(
+            &sys::c_path(path).map_err(error)?,
+            flags | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
+        )
+        .map_err(error)
+    };
+    let from = folder.as_raw_fd();
+    let listed = sys::names(from).map_err(error)?;
+    if !listed
+        .iter()
+        .any(|entry| entry.as_slice() == name.as_bytes())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{name:?} is not in {}", shown.display()),
+        ));
+    }
+    let name_c = sys::c_bytes(name.as_bytes()).map_err(error)?;
+    let info = sys::lstat_at(from, &name_c).map_err(error)?;
+    if info.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        return Err(std::io::Error::other(format!(
+            "{} is not a folder",
+            shown.join(name).display()
+        )));
+    }
+    // The Trash folder refuses a reading open without Full Disk Access; a search open is enough.
+    let into = open(trash, libc::O_SEARCH)?;
+    for n in 1..=100 {
+        let target = if n == 1 {
+            name.to_owned()
+        } else {
+            format!("{name} {n}")
+        };
+        let target_c = sys::c_bytes(target.as_bytes()).map_err(error)?;
+        match sys::renameatx(from, &name_c, into.raw(), &target_c, libc::RENAME_EXCL) {
+            0 => return Ok(trash.join(target)),
+            libc::EEXIST => continue,
+            code => return Err(error(code)),
+        }
+    }
+    Err(error(libc::EEXIST))
+}

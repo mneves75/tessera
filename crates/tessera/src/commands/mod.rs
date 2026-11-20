@@ -137,6 +137,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         path_completion::REACHES_OUT,
         path_completion::run,
     ),
+    (
+        crate::plugins::STAYS_IN,
+        crate::plugins::REACHES_OUT,
+        crate::plugins::run_menu,
+    ),
     (print::STAYS_IN, print::REACHES_OUT, print::run),
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
