@@ -485,6 +485,32 @@ so the views always share their zoom, and Synchronize Across Views off does not 
 Tests: `vertical_sync_keeps_the_line_offset`, `horizontal_sync_keeps_the_column_offset`,
 `sync_needs_two_views`, `zoom_sync_flips_and_is_kept`.
 
+## Monitoring (VIEW-MON-1)
+
+View › Monitoring (tail -f) (`IDM_VIEW_MONITORING`, `NppCommands.cpp:2908-2945`):
+
+- On a monitored document it stops the monitoring.
+- Otherwise the file must exist (`The file should exist to be monitored.`) and the document be
+  saved (`The document is dirty. Please save the modification before monitoring it.`), each
+  refusal titled `Monitoring problem` (`:2916-2944`).
+- Monitoring checks the item and sets the user read-only flag
+  (`monitoringStartOrStopAndUpdateUI`, `Notepad_plus.cpp:9218-9231`). A thread watches the file
+  (`monitorFileOnChange`, `NppIO.cpp:66-158`): a write reloads the document at most every 250 ms
+  and puts each view of it at its end (`NPPM_INTERNAL_RELOADSCROLLTOEND`,
+  `NppBigSwitch.cpp:2505-2510`; `DOC_NEEDRELOAD`, `Notepad_plus.cpp:6882-6903`). The external
+  change check skips a monitored document (`Buffer.cpp:432-436`).
+- A deleted or renamed file stops the monitoring (`NppIO.cpp:129-133`), and so does closing the
+  document (`NppIO.cpp:912-916`).
+
+Tessera (`commands/monitoring.rs`): the read-only flag is Zed's `Capability::Read`, the one Edit ›
+Read-Only sets. Every 250 ms Tessera compares the file's modification time and size, as
+`CReadFileChanges` does on its timeout, and a change reloads through File › Reload's path
+(`Editor::reload`, the document door's bound read); nothing is written. Deviations: no folder
+notification is used, so a change shows within 250 ms rather than at once; Edit › Read-Only stays
+enabled while monitoring (Notepad++ disables it, `Notepad_plus.cpp:2776`); the tab shows no
+monitoring icon. Tests: `monitoring_reloads_read_only_to_end`, `a_dirty_document_is_not_monitored`,
+`a_deleted_file_stops_the_monitoring`.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in

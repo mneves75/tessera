@@ -14,6 +14,7 @@ mod help;
 mod instance;
 mod language;
 mod macros;
+mod monitoring;
 mod path_completion;
 mod print;
 // Run has no menu entry yet: the Run dialog and saved commands (ticket 4) call it.
@@ -114,6 +115,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (instance::COMMANDS, instance::run),
     (language::COMMANDS, language::run),
     (macros::COMMANDS, macros::run),
+    (monitoring::COMMANDS, monitoring::run),
     (path_completion::COMMANDS, path_completion::run),
     (print::COMMANDS, print::run),
     (search::COMMANDS, search::run),
@@ -128,6 +130,7 @@ const MODULES: &[(&[&str], Run)] = &[
 pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command};
+pub(crate) use monitoring::monitored;
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use sync::checks as sync_checks;
 pub(crate) use view::always_on_top;

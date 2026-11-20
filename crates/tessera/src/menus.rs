@@ -86,6 +86,8 @@ pub struct MenuState {
     pub two_views: bool,
     /// Synchronize Across Views, Vertical and Horizontal Scrolling's checks (VIEW-SYNC-1).
     pub sync: [bool; 3],
+    /// The active document is monitored (VIEW-MON-1, Notepad_plus.cpp:2810).
+    pub monitoring: bool,
     /// The Language menu's item for the active document, checked (LANG-MENU-3).
     pub language: Option<u32>,
     /// The user-defined languages' names in load order, listed before "User-Defined", the
@@ -132,6 +134,10 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         symbols: [false; 3],
         two_views: workspace.panes().len() >= 2,
         sync: [false; 3],
+        monitoring: workspace
+            .active_item_as::<Editor>(cx)
+            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+            .is_some_and(|buffer| crate::commands::monitored(buffer.entity_id(), cx)),
         language: None,
         udls: Vec::new(),
         localization: "",
@@ -488,6 +494,7 @@ fn menu_items(
                     "IDM_VIEW_ZOOM_SYNC" => (state.sync[0], !state.two_views),
                     "IDM_VIEW_SYNSCROLLV" => (state.sync[1], !state.two_views),
                     "IDM_VIEW_SYNSCROLLH" => (state.sync[2], !state.two_views),
+                    "IDM_VIEW_MONITORING" => (state.monitoring, false),
                     _ => (state.language == Some(id.value), false),
                 };
                 items.push(MenuItem::Action {

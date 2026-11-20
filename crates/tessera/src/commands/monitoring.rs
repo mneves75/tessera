@@ -1,0 +1,285 @@
+//! View › Monitoring (tail -f) (VIEW-MON-1 in docs/spec/03-editing.md; `IDM_VIEW_MONITORING`,
+//! NppCommands.cpp:2908-2945).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use editor::Editor;
+use gpui::{App, Context, Entity, EntityId, Global, PromptLevel, Window};
+use language::{Buffer, Capability};
+use workspace::{Item as _, Workspace};
+
+/// The `IDM_*` names this module performs.
+pub(crate) const COMMANDS: &[&str] = &["IDM_VIEW_MONITORING"];
+
+/// `monitorFileOnChange`'s wait (NppIO.cpp:98, 250 ms), which is also its refresh limit
+/// (`:127`).
+const PERIOD: Duration = Duration::from_millis(250);
+
+/// The monitored documents (`Buffer::_isMonitoringOn`, Buffer.h:395-408).
+#[derive(Default)]
+struct Monitoring(HashSet<EntityId>);
+
+impl Global for Monitoring {}
+
+pub(crate) fn run(
+    _name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return super::done();
+    };
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return super::done();
+    };
+    if monitored(buffer.entity_id(), cx) {
+        stop(&buffer, cx);
+        return super::done();
+    }
+    let path = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx))
+        .filter(|path| path.exists());
+    // NppCommands.cpp:2916-2944: the file must exist, and the document must be saved.
+    let refusal = match &path {
+        None => Some("The file should exist to be monitored."),
+        Some(_) if buffer.read(cx).has_unsaved_edits() => {
+            Some("The document is dirty. Please save the modification before monitoring it.")
+        }
+        Some(_) => None,
+    };
+    if let Some(message) = refusal {
+        let answer = window.prompt(PromptLevel::Warning, message, None, &["OK"], cx);
+        return cx.spawn(async move |_, _| {
+            answer.await.ok();
+            Ok(())
+        });
+    }
+    let Some(path) = path else {
+        return super::done();
+    };
+    start(buffer, path, workspace, window, cx);
+    super::done()
+}
+
+/// Whether `buffer` is monitored.
+pub(crate) fn monitored(buffer: EntityId, cx: &App) -> bool {
+    cx.try_global::<Monitoring>()
+        .is_some_and(|monitoring| monitoring.0.contains(&buffer))
+}
+
+/// `monitoringStartOrStopAndUpdateUI(buf, true)` and `createMonitoringThread`
+/// (Notepad_plus.cpp:9218-9239): the document becomes read-only and its file is watched. A change
+/// of its time or size reloads it through File › Reload's path (`Editor::reload`, the document
+/// door's bound read; nothing is written) and puts every view of it at its end
+/// (`SCI_DOCUMENTEND`, Notepad_plus.cpp:6882-6903). A file that is gone stops the monitoring
+/// (NppIO.cpp:129-133), and so does closing the document's last tab (NppIO.cpp:912-916).
+fn start(
+    buffer: Entity<Buffer>,
+    path: PathBuf,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let id = buffer.entity_id();
+    cx.default_global::<Monitoring>().0.insert(id);
+    buffer.update(cx, |buffer, cx| {
+        if buffer.capability() == Capability::ReadWrite {
+            buffer.set_capability(Capability::Read, cx);
+        }
+    });
+    crate::menus::refresh(cx);
+    let project = workspace.project().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let mut seen = stamp(&path);
+        loop {
+            cx.background_executor().timer(PERIOD).await;
+            if !cx.update(|_, cx| monitored(id, cx)).unwrap_or(false) {
+                return;
+            }
+            let editors = workspace
+                .read_with(cx, |workspace, cx| editors_of(workspace, &buffer, cx))
+                .unwrap_or_default();
+            let now = stamp(&path);
+            if editors.is_empty() || now.is_none() {
+                cx.update(|_, cx| stop(&buffer, cx)).ok();
+                return;
+            }
+            if now == seen {
+                continue;
+            }
+            seen = now;
+            let reloading = editors[0].update_in(cx, |editor, window, cx| {
+                editor.reload(project.clone(), window, cx)
+            });
+            let Ok(reloading) = reloading else { return };
+            if let Err(error) = reloading.await {
+                log::error!("monitoring {}: {error:#}", path.display());
+                continue;
+            }
+            for editor in editors {
+                editor
+                    .update_in(cx, |editor, window, cx| {
+                        editor.move_to_end(&editor::actions::MoveToEnd, window, cx)
+                    })
+                    .ok();
+            }
+        }
+    })
+    .detach();
+}
+
+/// `monitoringStartOrStopAndUpdateUI(buf, false)`: not monitored, and no longer read-only.
+fn stop(buffer: &Entity<Buffer>, cx: &mut App) {
+    cx.default_global::<Monitoring>()
+        .0
+        .remove(&buffer.entity_id());
+    buffer.update(cx, |buffer, cx| {
+        if buffer.capability() == Capability::Read {
+            buffer.set_capability(Capability::ReadWrite, cx);
+        }
+    });
+    crate::menus::refresh(cx);
+}
+
+/// The file's modification time and size, what `CReadFileChanges` compares (ReadFileChanges.cpp).
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+fn editors_of(workspace: &Workspace, buffer: &Entity<Buffer>, cx: &App) -> Vec<Entity<Editor>> {
+    workspace
+        .items_of_type::<Editor>(cx)
+        .filter(|editor| editor.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(buffer))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::time::Duration;
+
+    use editor::{Editor, ToOffset as _};
+    use gpui::{Entity, TestAppContext, WindowHandle};
+    use language::{Buffer, Capability};
+    use workspace::MultiWorkspace;
+
+    fn run(cx: &mut TestAppContext, window: WindowHandle<MultiWorkspace>) {
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::commands::run("IDM_VIEW_MONITORING", workspace, window, cx)
+                        .expect("performed")
+                        .detach();
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..500 {
+            // The poll's timer runs on the test executor's clock.
+            cx.executor().advance_clock(super::PERIOD);
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition never held");
+    }
+
+    fn capability(cx: &mut TestAppContext, buffer: &Entity<Buffer>) -> Capability {
+        buffer.read_with(cx, |buffer, _| buffer.capability())
+    }
+
+    fn caret_at_end(cx: &mut TestAppContext, window: WindowHandle<MultiWorkspace>) -> bool {
+        window
+            .read_with(cx, |multi, cx| {
+                let editor = multi
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+                    .expect("an editor");
+                let editor = editor.read(cx);
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let head = editor
+                    .selections
+                    .newest_anchor()
+                    .head()
+                    .to_offset(&snapshot);
+                head.0 == snapshot.len().0
+            })
+            .expect("window")
+    }
+
+    /// NppCommands.cpp:2908-2945 and `monitorFileOnChange` (NppIO.cpp:66-158): monitoring makes
+    /// the document read-only; a change on disk reloads it and goes to its end
+    /// (Notepad_plus.cpp:6882-6903); turning it off clears the read-only flag. Nothing is written.
+    #[gpui::test]
+    async fn monitoring_reloads_read_only_to_end(cx: &mut TestAppContext) {
+        let (_folder, path, window, buffer) =
+            crate::tests::one_document("log.txt", b"one\n", cx).await;
+        run(cx, window);
+        assert_eq!(capability(cx, &buffer), Capability::Read);
+        assert!(cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open")
+            .write_all(b"two\nthree\n")
+            .expect("append");
+        until(cx, |cx| {
+            buffer.read_with(cx, |buffer, _| buffer.text()) == "one\ntwo\nthree\n"
+        });
+        until(cx, |cx| caret_at_end(cx, window));
+        assert_eq!(capability(cx, &buffer), Capability::Read);
+        assert_eq!(std::fs::read(&path).expect("read"), b"one\ntwo\nthree\n");
+        run(cx, window);
+        assert_eq!(capability(cx, &buffer), Capability::ReadWrite);
+        assert!(!cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
+    }
+
+    /// NppCommands.cpp:2920-2926: a dirty document is refused with Notepad++'s message.
+    #[gpui::test]
+    async fn a_dirty_document_is_not_monitored(cx: &mut TestAppContext) {
+        let (_folder, _path, window, buffer) =
+            crate::tests::one_document("log.txt", b"one\n", cx).await;
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+        run(cx, window);
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let (message, _) = cx.pending_prompt().expect("a message");
+        assert_eq!(
+            message,
+            "The document is dirty. Please save the modification before monitoring it."
+        );
+        cx.simulate_prompt_answer("OK");
+        assert!(!cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.capability()),
+            Capability::ReadWrite
+        );
+    }
+
+    /// `monitorFileOnChange` (NppIO.cpp:129-133): a deleted file stops the monitoring
+    /// (`NPPM_INTERNAL_STOPMONITORING`, NppBigSwitch.cpp:2512-2517), and its read-only flag goes.
+    #[gpui::test]
+    async fn a_deleted_file_stops_the_monitoring(cx: &mut TestAppContext) {
+        let (_folder, path, window, buffer) =
+            crate::tests::one_document("log.txt", b"one\n", cx).await;
+        run(cx, window);
+        assert!(cx.read(|cx| super::monitored(buffer.entity_id(), cx)));
+        std::fs::remove_file(&path).expect("delete");
+        until(cx, |cx| {
+            !cx.read(|cx| super::monitored(buffer.entity_id(), cx))
+        });
+        assert_eq!(capability(cx, &buffer), Capability::ReadWrite);
+    }
+}
