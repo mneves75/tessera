@@ -235,7 +235,8 @@ pub(crate) struct Plugins {
     /// made for one is that run's from its first moment, so the window while Zed shows its tab
     /// is closed to other plugins (red team P1, ownership).
     /// Each with the file the user allowed: a buffer of another file is not the run's.
-    pending: HashMap<PathBuf, (Instance, NodeIdentity)>,
+    /// And the [`Plugins::ended`] stamp the request saw when it came in.
+    pending: HashMap<PathBuf, (Instance, NodeIdentity, u64)>,
     /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
     /// Each with the file allowed. A save or reload of the document ends it ([`end_claims`]).
@@ -248,6 +249,12 @@ pub(crate) struct Plugins {
     /// of each at a time per run (main session decision 6, 2026-11-19).
     prompting: HashSet<Instance>,
     messages: HashSet<Instance>,
+    /// Per path, the stamp of the save or reload that last ended its claims ([`end_claims`]). An
+    /// `openFile` request keeps its path's stamp from when it came in; a mark, grant or session
+    /// approval it would give after the stamp moved is refused (final review 3).
+    ended: HashMap<PathBuf, u64>,
+    /// The last stamp [`end_claims`] gave.
+    stamp: u64,
 }
 
 /// Whose a buffer is ([`Plugins::marks`]).
@@ -334,6 +341,11 @@ impl Plugins {
         self.granted.retain(|(allowed, _), _| allowed != folder);
     }
 
+    /// The stamp of the save or reload that last ended `path`'s claims; 0 before any.
+    fn ended_at(&self, path: &Path) -> u64 {
+        self.ended.get(path).copied().unwrap_or(0)
+    }
+
     fn running_plugin(&self, folder: &str) -> Option<Arc<Plugin>> {
         self.slots.iter().find_map(|slot| match &slot.run {
             Run::Running(plugin) if slot.folder == folder => Some(plugin.clone()),
@@ -372,6 +384,8 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         made: HashMap::new(),
         prompting: HashSet::new(),
         messages: HashSet::new(),
+        ended: HashMap::new(),
+        stamp: 0,
     };
     plugins.rescan();
     cx.set_global(plugins);
@@ -481,16 +495,19 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
             return None;
         }
         let path = PathBuf::from(path);
-        plugins.pending.get(&path).cloned().or_else(|| {
-            let real = std::fs::canonicalize(&path).ok()?;
-            plugins.pending.get(&real).cloned()
-        })
+        let found = |path: PathBuf| {
+            let (run, allowed, stamp) = plugins.pending.get(&path).cloned()?;
+            Some((run, allowed, stamp == plugins.ended_at(&path)))
+        };
+        found(path.clone()).or_else(|| found(std::fs::canonicalize(&path).ok()?))
     });
     let id = buffer.entity_id();
-    let maker = opener.as_ref().map(|(run, _)| run.clone());
+    let maker = opener.as_ref().map(|(run, ..)| run.clone());
     let owner = match opener {
         None => Some(Owner::User),
-        Some((run, allowed)) if file_identity(buffer, cx) == Some(allowed) => {
+        // A save or reload of the path since the request came in ended what it would claim.
+        Some((_, _, false)) => Some(Owner::Ended),
+        Some((run, allowed, true)) if file_identity(buffer, cx) == Some(allowed) => {
             Some(Owner::Run(run, allowed))
         }
         // Another file than the one allowed, opened at the allowed path: no one's, so no plugin
@@ -611,6 +628,10 @@ fn end_claims(buffer: &Entity<Buffer>, before: Option<String>, cx: &mut App) {
         paths.push(path);
     }
     cx.update_global::<Plugins, _>(|plugins, _| {
+        plugins.stamp += 1;
+        for path in &paths {
+            plugins.ended.insert(path.clone(), plugins.stamp);
+        }
         for approved in plugins.approved.values_mut() {
             approved.retain(|path, _| !paths.contains(path));
         }
@@ -1170,9 +1191,9 @@ fn open_file(
         plugin.respond(id, Err(NOT_ALLOWED.into()));
         return;
     };
-    let Some(instance) = cx
+    let Some((instance, stamp)) = cx
         .try_global::<Plugins>()
-        .and_then(|plugins| plugins.instance(folder))
+        .and_then(|plugins| Some((plugins.instance(folder)?, plugins.ended_at(&path))))
     else {
         plugin.respond(id, Err("the plugin is not installed".into()));
         return;
@@ -1296,6 +1317,14 @@ fn open_file(
                 path.display()
             )
         };
+        // A save or reload of the document since this request came in ended every claim on it,
+        // this request's too (final review 3).
+        let ended = || {
+            format!(
+                "{} was saved or reloaded while the plugin was opening it; open it again",
+                path.display()
+            )
+        };
         // Held until Zed's open completes, so the allowed file cannot be freed and its inode
         // reused meanwhile; a FIFO or device swapped in after the `lstat` is refused here,
         // before Zed opens the path (final review 2, ADR 0020 residual risks).
@@ -1304,16 +1333,19 @@ fn open_file(
             return;
         };
         let opening = workspace.update_in(cx, |workspace, window, cx| {
-            cx.update_global::<Plugins, _>(|plugins, _| {
-                if keep {
-                    let paths = plugins.approved.entry(instance.clone()).or_default();
-                    paths.insert(path.clone(), expected);
+            let fresh = cx.update_global::<Plugins, _>(|plugins, _| {
+                if plugins.ended_at(&path) != stamp {
+                    return false;
                 }
                 // Before the open: the buffer it makes is this run's from its first moment.
                 plugins
                     .pending
-                    .insert(path.clone(), (instance.clone(), expected));
+                    .insert(path.clone(), (instance.clone(), expected, stamp));
+                true
             });
+            if !fresh {
+                return None;
+            }
             let options = OpenOptions {
                 visible: Some(OpenVisible::None),
                 ..Default::default()
@@ -1322,13 +1354,25 @@ fn open_file(
             if let Some(hook) = cx.try_global::<BeforeOpen>() {
                 (hook.0)();
             }
-            workspace.open_abs_path(path.clone(), options, window, cx)
+            Some(workspace.open_abs_path(path.clone(), options, window, cx))
         });
         let opened = match opening {
-            Ok(open) => open.await.map_err(|e| format!("{e:#}")),
+            Ok(Some(open)) => open.await.map_err(|e| format!("{e:#}")),
+            Ok(None) => {
+                plugin.respond(id, Err(ended()));
+                return;
+            }
             Err(e) => Err(format!("{e:#}")),
         };
         drop(held);
+        #[cfg(test)]
+        if let Ok(Some(gate)) = cx.update(|_, cx| {
+            cx.has_global::<Gates>()
+                .then(|| cx.update_global::<Gates, _>(|gates, _| gates.landing.take()))
+                .flatten()
+        }) {
+            gate.await.ok();
+        }
         let answer = workspace
             .update_in(cx, |workspace, window, cx| {
                 // The buffer the allowed open reached is this run's, whoever opened it first.
@@ -1341,21 +1385,33 @@ fn open_file(
                 let same = buffer
                     .as_ref()
                     .is_some_and(|buffer| file_identity(buffer, cx) == Some(expected));
-                let made = cx.update_global::<Plugins, _>(|plugins, _| {
+                let (made, fresh) = cx.update_global::<Plugins, _>(|plugins, _| {
                     if plugins
                         .pending
                         .get(&path)
-                        .is_some_and(|(run, _)| *run == instance)
+                        .is_some_and(|(run, ..)| *run == instance)
                     {
                         plugins.pending.remove(&path);
                     }
+                    let fresh = plugins.ended_at(&path) == stamp;
                     if let Some(buffer) = buffer.as_ref().filter(|_| same) {
-                        let granted = plugins.granted.entry(instance.clone()).or_default();
-                        granted.insert(buffer.entity_id(), expected);
+                        if fresh {
+                            let granted = plugins.granted.entry(instance.clone()).or_default();
+                            granted.insert(buffer.entity_id(), expected);
+                            if keep {
+                                let paths = plugins.approved.entry(instance.clone()).or_default();
+                                paths.insert(path.clone(), expected);
+                            }
+                        } else if let Some(mark) = plugins.marks.get_mut(&buffer.entity_id())
+                            && matches!(mark, Owner::Run(run, _) if *run == instance)
+                        {
+                            *mark = Owner::Ended;
+                        }
                     }
-                    buffer.as_ref().is_some_and(|buffer| {
+                    let made = buffer.as_ref().is_some_and(|buffer| {
                         plugins.made.remove(&buffer.entity_id()) == Some(instance.clone())
-                    })
+                    });
+                    (made, fresh)
                 });
                 // Another file: the tab this request made is closed, unsaved and unread by any
                 // plugin (it has no mark); a document the user already had open stays.
@@ -1377,7 +1433,8 @@ fn open_file(
                     }
                 }
                 match opened {
-                    Ok(_) if same => Ok(json!(true)),
+                    Ok(_) if same && fresh => Ok(json!(true)),
+                    Ok(_) if same => Err(ended()),
                     Ok(_) => Err(changed()),
                     Err(e) => Err(e),
                 }
@@ -1394,6 +1451,18 @@ pub(crate) struct BeforeOpen(pub Box<dyn Fn()>);
 
 #[cfg(test)]
 impl Global for BeforeOpen {}
+
+/// Tests: holds an `openFile` at a point of its open until the test sends on the gate. Each gate
+/// is taken by the first request that reaches it.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Gates {
+    /// After Zed's open returns, before the open's answer is decided.
+    pub landing: Option<futures::channel::oneshot::Receiver<()>>,
+}
+
+#[cfg(test)]
+impl Global for Gates {}
 
 /// The most characters of a plugin's name, folder or message title [`shown_text`] keeps.
 const NAME_MAX: usize = 64;

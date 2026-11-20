@@ -800,6 +800,127 @@ async fn a_save_ends_the_session_approval(cx: &mut TestAppContext) {
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
 }
 
+/// Writes `text` into the file at `path` in place (the same inode) and reloads `buffer` from it.
+fn reload_in_place(
+    window: gpui::WindowHandle<MultiWorkspace>,
+    buffer: &Entity<Buffer>,
+    path: &Path,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
+    use std::io::Write as _;
+    let before = std::fs::metadata(path).expect("file");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .expect("open in place");
+    file.write_all(text.as_bytes()).expect("write");
+    drop(file);
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let after = std::fs::metadata(path).expect("file");
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    }
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let _reloading = workspace.update(cx, |workspace, cx| {
+        workspace.project().update(cx, |project, cx| {
+            project.reload_buffers([buffer.clone()].into_iter().collect(), false, cx)
+        })
+    });
+    until(cx, "the reload", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.text() == text)
+    });
+}
+
+/// Whether no run holds a grant or a session approval.
+fn nothing_granted(cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| {
+        let plugins = cx.global::<Plugins>();
+        plugins.granted.values().all(|granted| granted.is_empty())
+            && plugins.approved.values().all(|paths| paths.is_empty())
+    })
+}
+
+/// Final review 3, plugins (T2): a reload that lands while an `openFile` is in flight, after
+/// Zed's open and before its answer, ends what that request would grant. The open is refused and
+/// the reloaded document stays out of the plugin's reach.
+#[gpui::test]
+async fn a_reload_while_an_open_lands_grants_nothing(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow for this session");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    // Approved for the session: the second open asks nothing, and is held after Zed's open.
+    let (release, gate) = futures::channel::oneshot::channel();
+    cx.update(|_, cx| {
+        cx.set_global(Gates {
+            landing: Some(gate),
+        })
+    });
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open to reach its answer", |cx| {
+        cx.update(|_, cx| cx.global::<Gates>().landing.is_none())
+    });
+    reload_in_place(window, &buffer, &secret, "changed in place", cx);
+    release.send(()).expect("the open waits");
+    let refused = answered(cx, asked);
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    assert_eq!(
+        refused,
+        json!({"error": format!(
+            "{} was saved or reloaded while the plugin was opening it; open it again",
+            secret.display()
+        )}),
+        "{refused}"
+    );
+    assert!(nothing_granted(cx), "the reload ended every claim");
+}
+
+/// Final review 3, plugins (T2): a reload while the request's prompt is open ends the request
+/// too: "Allow for this session" answered after it grants nothing and keeps no approval.
+#[gpui::test]
+async fn a_reload_during_the_prompt_voids_the_session_approval(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let buffer = workspace
+        .read_with(cx, active_buffer)
+        .expect("the opened document");
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the prompt again", |cx| cx.pending_prompt().is_some());
+    reload_in_place(window, &buffer, &secret, "changed in place", cx);
+    cx.simulate_prompt_answer("Allow for this session");
+    let refused = answered(cx, asked);
+    let read = call(cx, "upper", "getText", json!({}));
+    assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
+    assert!(refused["error"].is_string(), "{refused}");
+    assert!(nothing_granted(cx), "no grant or approval after the reload");
+}
+
 /// Final review, finding 6 (rule of 2026-11-20, ADR 0020): the user's Save As to another path
 /// ends the plugin's claim on the document, like any save.
 #[gpui::test]
