@@ -148,10 +148,7 @@ pub fn apply(cx: &mut App) {
     current_line_frame(&config, cx);
     multiple_selection(&config, cx);
     crate::themes::choose(&config, cx);
-    crate::highlight::set_global_override(
-        npp_core::lexer_setup::GlobalOverride::from_config(&config),
-        cx,
-    );
+    crate::highlight::set_lexer_params(npp_core::lexer_setup::Params::from_config(&config), cx);
     // `paddingLeft`, `paddingRight` (`Parameters.cpp:7340-7341`, `Notepad_plus.cpp:444-448`).
     let pixels = |attr| {
         gpui::px(

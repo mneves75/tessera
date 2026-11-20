@@ -2101,6 +2101,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "MISC",
+        Some("backSlashIsEscapeCharacterForSql"),
+        "applied: the SQL lexer's `sql.backslash.escapes`, every open document restyled (LEX-SQL-1, `highlight::tests::the_sql_backslash_option_restyles_open_documents`)",
+    ),
+    (
         "ScintillaPrimaryView",
         Some("disableSelectedTextDragDrop"),
         "applied: Zed's selection drag is off (EDIT-SEL-1, `preferences::tests::drag_and_drop_follows_config`)",

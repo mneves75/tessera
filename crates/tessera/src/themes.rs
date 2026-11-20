@@ -494,14 +494,14 @@ fn zed_theme(
     appearance: theme::Appearance,
     stylers: &Stylers,
     langs: &Langs,
-    over: lexer_setup::GlobalOverride,
+    params: lexer_setup::Params,
 ) -> theme::Theme {
     let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
         LangType::Text,
         langs,
         stylers,
         None,
-        over,
+        params,
     ));
     let global = global_colours(stylers);
     let mut theme = base.clone();
@@ -540,7 +540,7 @@ fn hsla([r, g, b]: [u8; 3]) -> Hsla {
 fn buffer_font(
     stylers: &Stylers,
     langs: &Langs,
-    over: lexer_setup::GlobalOverride,
+    params: lexer_setup::Params,
     cx: &App,
 ) -> (String, f32) {
     let view = ViewStyles::from_calls(&lexer_setup::define_doc_type(
@@ -548,7 +548,7 @@ fn buffer_font(
         langs,
         stylers,
         None,
-        over,
+        params,
     ));
     let default = view.style(STYLE_DEFAULT);
     let face = match default.font.as_deref() {
@@ -585,7 +585,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
             theme::Appearance::Light,
             &defaults.light,
             &defaults.langs,
-            defaults.global_override,
+            defaults.params,
         ),
         zed_theme(
             DARK,
@@ -593,7 +593,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
             theme::Appearance::Dark,
             &defaults.dark,
             &defaults.langs,
-            defaults.global_override,
+            defaults.params,
         ),
     ]);
     let stylers = if dark {
@@ -601,7 +601,7 @@ pub fn apply(defaults: &Defaults, dark: bool, cx: &mut App) {
     } else {
         &defaults.light
     };
-    let (face, size) = buffer_font(stylers, &defaults.langs, defaults.global_override, cx);
+    let (face, size) = buffer_font(stylers, &defaults.langs, defaults.params, cx);
     // STYLE-APPEAR-1: Zed's own chrome follows the same choice.
     let mode = match cx
         .try_global::<Themes>()

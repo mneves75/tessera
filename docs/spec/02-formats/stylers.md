@@ -86,9 +86,13 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
     `setObjCLexer`, which sends it anyway (`:1437–1470`).
   - ASP's keywords are VB's list (`setEmbeddedAspLexer`, `:1081–1094`); `json5` uses `json`'s styles
     and lists (`setJsonLexer`, `:1045–1064`).
-  - `sql.backslash.escapes` and the `SCI_STYLESETVISIBLE` value use Notepad++'s defaults
-    (`_backSlashIsEscapeCharacterForSql` and `_ccUniEolShow`, both true) until `config.xml` is read
-    (M7).
+  - LEX-SQL-1: `sql.backslash.escapes` is `config.xml`'s `MISC` `backSlashIsEscapeCharacterForSql`
+    (`setSqlLexer`, `ScintillaEditView.h:775-779`; `Parameters.cpp:7012`, on by default,
+    `Parameters.h:786`), carried in `lexer_setup::Params` with the global override; a change
+    restyles every open document, as `NPPM_INTERNAL_SQLBACKSLASHESCAPE` re-lexes the SQL buffers
+    (`NppBigSwitch.cpp:4464-4500`). Tests `the_sql_lexer_takes_the_backslash_option`,
+    `highlight::tests::the_sql_backslash_option_restyles_open_documents`. The
+    `SCI_STYLESETVISIBLE` value uses Notepad++'s default (`_ccUniEolShow`, true).
   - Indicators, the fold margin, the isCJK code page, tab settings and indentation guides are not
     part of it.
 

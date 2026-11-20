@@ -111,10 +111,8 @@ const SCE_ERR_ESCSEQ_UNKNOWN: u8 = 24;
 const SCE_ESCSEQ_IDENTIFIER: u8 = 171;
 const SCE_ESCSEQ_UNKNOWN: u8 = 172;
 
-/// `ScintillaViewParams::_ccUniEolShow` and `NppGUI::_backSlashIsEscapeCharacterForSql` at
-/// Notepad++'s defaults (`Parameters.h:786`, `:1001`); `config.xml`'s values are not applied.
+/// `ScintillaViewParams::_ccUniEolShow` at Notepad++'s default (`Parameters.h:1001`).
 const CC_UNI_EOL_SHOW: bool = true;
-const SQL_BACKSLASH_ESCAPES: bool = true;
 
 const FOLD: [(&str, &str); 3] = [("fold", "1"), ("fold.compact", "0"), ("fold.comment", "1")];
 const FOLD_CPP: [(&str, &str); 5] = [
@@ -124,6 +122,34 @@ const FOLD_CPP: [(&str, &str); 5] = [
     ("fold.cpp.comment.explicit", "0"),
     ("fold.preprocessor", "1"),
 ];
+
+/// The `config.xml` values `defineDocType` reads besides the styles: the global override and
+/// `MISC`'s `backSlashIsEscapeCharacterForSql` (`Parameters.cpp:7012`, `Parameters.h:786`; on by
+/// default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Params {
+    pub over: GlobalOverride,
+    pub sql_backslash_escapes: bool,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            over: GlobalOverride::default(),
+            sql_backslash_escapes: true,
+        }
+    }
+}
+
+impl Params {
+    pub fn from_config(config: &crate::formats::config::Config) -> Params {
+        Params {
+            over: GlobalOverride::from_config(config),
+            sql_backslash_escapes: config.value("MISC", Some("backSlashIsEscapeCharacterForSql"))
+                != Some("no"),
+        }
+    }
+}
 
 /// `GlobalOverride` (`Parameters.h:355-366`): which of the *Global override* widget's parts
 /// `setStyle` lays over every style, from `config.xml`'s `globalOverride` (`Parameters.cpp:
@@ -214,20 +240,20 @@ impl GlobalOverride {
     }
 }
 
-/// The calls `defineDocType(lang)` makes with `langs` and `stylers` loaded and `over` set.
+/// The calls `defineDocType(lang)` makes with `langs` and `stylers` loaded and `params` set.
 /// `user` is the buffer's user-defined language, for [`LangType::User`] only.
 pub fn define_doc_type(
     lang: LangType,
     langs: &Langs,
     stylers: &Stylers,
     user: Option<&UserLang>,
-    over: GlobalOverride,
+    params: Params,
 ) -> Vec<Call> {
     let mut setup = Setup {
         langs,
         stylers,
         user,
-        over,
+        params,
         calls: Vec::new(),
     };
     setup.define_doc_type(lang);
@@ -241,7 +267,7 @@ struct Setup<'a> {
     langs: &'a Langs,
     stylers: &'a Stylers,
     user: Option<&'a UserLang>,
-    over: GlobalOverride,
+    params: Params,
     calls: Vec<Call>,
 }
 
@@ -255,7 +281,7 @@ impl Setup<'_> {
             .iter()
             .find(|widget| widget.name == "Global override")
         {
-            Some(global) => self.over.apply(style, global),
+            Some(global) => self.params.over.apply(style, global),
             None => style,
         };
         self.calls.push(Call::Style(style));
@@ -294,7 +320,12 @@ impl Setup<'_> {
             L::Ascii => self.nfo(),
             L::Sql => {
                 self.lexer(L::Sql, lists(2) | 1 << 4, None);
-                let value = if SQL_BACKSLASH_ESCAPES { "1" } else { "0" };
+                // `setSqlLexer` (`ScintillaEditView.h:775-779`).
+                let value = if self.params.sql_backslash_escapes {
+                    "1"
+                } else {
+                    "0"
+                };
                 self.property("sql.backslash.escapes", value);
             }
             L::Mssql => self.lexer(L::Mssql, lists(6), None),

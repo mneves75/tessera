@@ -190,7 +190,7 @@ impl Session {
             light,
             dark,
             udls: current.udls.clone(),
-            global_override: current.global_override,
+            params: current.params,
         }
     }
 
@@ -921,7 +921,7 @@ mod tests {
                     config
                         .value("globalOverride", Some("fg"))
                         .map(str::to_owned),
-                    highlight::current(cx).0.global_override.fg,
+                    highlight::current(cx).0.params.over.fg,
                 )
             })
         };

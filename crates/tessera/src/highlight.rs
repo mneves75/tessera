@@ -23,7 +23,7 @@ use npp_core::{
         stylers::{Stylers, StylersFile},
     },
     lang_menu,
-    lexer_setup::{self, Call, GlobalOverride},
+    lexer_setup::{self, Call, Params},
     udl::{self, UserLang},
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
@@ -54,8 +54,9 @@ pub struct Defaults {
     pub dark: Stylers,
     /// The user-defined languages, in load order (UDL-LOC-1).
     pub udls: Vec<UserLang>,
-    /// `config.xml`'s `globalOverride` flags, which `setStyle` applies (STYLE-OVR-1).
-    pub global_override: GlobalOverride,
+    /// `config.xml`'s values `defineDocType` reads: the `globalOverride` flags, which `setStyle`
+    /// applies (STYLE-OVR-1), and the SQL backslash option (LEX-SQL-1).
+    pub params: Params,
 }
 
 impl Defaults {
@@ -72,7 +73,7 @@ impl Defaults {
             light: stylers(STYLERS),
             dark: stylers(DARK),
             udls: crate::udls::shipped(),
-            global_override: GlobalOverride::default(),
+            params: Params::default(),
         }
     }
 }
@@ -93,9 +94,9 @@ impl Lexed {
         langs: &Langs,
         stylers: &Stylers,
         user: Option<&UserLang>,
-        over: GlobalOverride,
+        params: Params,
     ) -> Result<Lexed, lexilla::Error> {
-        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user, over);
+        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user, params);
         let view = ViewStyles::from_calls(&calls);
         let mut document = None;
         for call in &calls {
@@ -595,7 +596,7 @@ pub(crate) fn set_udls(udls: Vec<UserLang>, renamed: Option<(&str, &str)>, cx: &
         light: current.light.clone(),
         dark: current.dark.clone(),
         udls,
-        global_override: current.global_override,
+        params: current.params,
     };
     set_styles(defaults, cx);
     let changes = cx.global::<Highlighter>().changes.clone();
@@ -844,16 +845,17 @@ pub(crate) fn refresh_selection_text(editor: &Entity<Editor>, cx: &mut App) {
     });
 }
 
-/// STYLE-OVR-1: `config.xml`'s `globalOverride` flags, every view restyled when they change.
-pub(crate) fn set_global_override(over: GlobalOverride, cx: &mut App) {
+/// STYLE-OVR-1 and LEX-SQL-1: `config.xml`'s `globalOverride` flags and SQL backslash option,
+/// every view restyled when they change.
+pub(crate) fn set_lexer_params(params: Params, cx: &mut App) {
     let Some(highlighter) = cx.try_global::<Highlighter>() else {
         return;
     };
-    if highlighter.defaults.global_override == over {
+    if highlighter.defaults.params == params {
         return;
     }
     let mut defaults = Defaults::clone(&highlighter.defaults);
-    defaults.global_override = over;
+    defaults.params = params;
     set_styles(defaults, cx);
 }
 
@@ -1157,7 +1159,7 @@ impl Highlighter {
                 &self.defaults.langs,
                 stylers,
                 user,
-                self.defaults.global_override,
+                self.defaults.params,
             )?;
             self.mirrors.insert(
                 id,
@@ -1325,7 +1327,7 @@ pub(crate) mod tests {
             &defaults.langs,
             &defaults.light,
             None,
-            GlobalOverride::default(),
+            Params::default(),
         )
         .expect("a lexer");
         lexed
@@ -1469,7 +1471,7 @@ pub(crate) mod tests {
             &defaults.langs,
             &defaults.light,
             None,
-            GlobalOverride::default(),
+            Params::default(),
         )
         .expect("a lexer");
         let built = started.elapsed();
@@ -1706,7 +1708,7 @@ pub(crate) mod tests {
                 &defaults.langs,
                 &defaults.light,
                 Some(udl),
-                GlobalOverride::default(),
+                Params::default(),
             )
             .expect("LexUser");
             let runs = lexed.runs(0..text.len()).expect("runs");
@@ -2390,7 +2392,7 @@ pub(crate) mod tests {
                 &defaults.langs,
                 stylers,
                 None,
-                GlobalOverride::default(),
+                Params::default(),
             )
             .expect("lexer");
             let mut ids: Vec<u8> = lexed
@@ -2540,5 +2542,36 @@ pub(crate) mod tests {
         assert_eq!(keyword(cx), global);
         set("no", cx);
         assert_eq!(keyword(cx), own);
+    }
+
+    /// LEX-SQL-1: with `MISC`'s `backSlashIsEscapeCharacterForSql` on (the default) `\'` stays
+    /// inside an SQL string; off, it ends the string, and the open documents restyle at once
+    /// (`setSqlLexer`, `ScintillaEditView.h:775-779`; `NPPM_INTERNAL_SQLBACKSLASHESCAPE`,
+    /// `NppBigSwitch.cpp:4464-4500`).
+    #[gpui::test]
+    async fn the_sql_backslash_option_restyles_open_documents(cx: &mut TestAppContext) {
+        use npp_core::brace::Styled as _;
+        let (_folder, path) = file("a.sql", "select 'a\\'b' from t;\n");
+        let (_, _, editor) = window_with(path, cx).await;
+        cx.run_until_parked();
+        let buffer = buffer_of(&editor, cx);
+        // The `b` after the escaped quote.
+        let style_of_b = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                with_mirror(&buffer, [], cx, |lexed, []| lexed.style(11)).expect("a current mirror")
+            })
+        };
+        let string = style_of_b(cx);
+        let opening = cx.update(|cx| {
+            with_mirror(&buffer, [], cx, |lexed, []| lexed.style(8)).expect("a current mirror")
+        });
+        assert_eq!(string, opening, "inside the string");
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("MISC", Some("backSlashIsEscapeCharacterForSql"), "no"));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+        assert_ne!(style_of_b(cx), opening, "past the string's end");
     }
 }

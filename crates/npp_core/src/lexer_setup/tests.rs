@@ -414,7 +414,11 @@ fn the_setup_overrides_all_but_the_line_numbers() {
         fg: true,
         ..GlobalOverride::default()
     };
-    let calls = define_doc_type(LangType::Cpp, &Langs::default(), &stylers, None, fg);
+    let params = Params {
+        over: fg,
+        ..Params::default()
+    };
+    let calls = define_doc_type(LangType::Cpp, &Langs::default(), &stylers, None, params);
     let global = Colour::from_attribute("FFFF80");
     let styles: Vec<&Style> = calls
         .iter()
@@ -431,4 +435,28 @@ fn the_setup_overrides_all_but_the_line_numbers() {
             assert_eq!(style.fg, global, "style {} {}", style.id, style.name);
         }
     }
+}
+
+/// `setSqlLexer` (`ScintillaEditView.h:775-779`): `sql.backslash.escapes` follows `MISC`'s
+/// `backSlashIsEscapeCharacterForSql`, on by default (`Parameters.h:786`).
+#[test]
+fn the_sql_lexer_takes_the_backslash_option() {
+    let escapes = |config: &crate::formats::config::Config| {
+        define_doc_type(
+            LangType::Sql,
+            &Langs::default(),
+            &Stylers::default(),
+            None,
+            Params::from_config(config),
+        )
+        .into_iter()
+        .find_map(|call| match call {
+            Call::Property { key, value } if key == "sql.backslash.escapes" => Some(value),
+            _ => None,
+        })
+    };
+    let mut config = crate::formats::config::Config::default();
+    assert_eq!(escapes(&config).as_deref(), Some("1"));
+    assert!(config.set("MISC", Some("backSlashIsEscapeCharacterForSql"), "no"));
+    assert_eq!(escapes(&config).as_deref(), Some("0"));
 }
