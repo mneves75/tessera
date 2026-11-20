@@ -43,7 +43,9 @@ onto the other view moves it, with Ctrl (Tessera: ⌥) it clones (`NppNotificati
 5. Focus goes to the destination view. A pinned buffer stays pinned and goes to the start of the
    tab bar, after the pinned tabs already there (`Notepad_plus.cpp:5244-5249`; `tabToStart` stops
    at a pinned tab, `TabBar.cpp:486-502`, `:1892`). Tessera inserts it at the other pane's pinned
-   count and raises that count (test `a_pinned_document_arrives_pinned_in_the_other_view`).
+   count and raises that count (test `a_pinned_document_arrives_pinned_in_the_other_view`), also
+   in the view a Move or Clone makes when the other is hidden, where it is the only, pinned, tab
+   (test `a_pinned_document_arrives_pinned_in_a_new_view`).
 
 A clone shares text and undo with its original: one buffer, two views.
 
