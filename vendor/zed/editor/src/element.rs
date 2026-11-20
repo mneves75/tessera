@@ -351,6 +351,12 @@ struct RenderBlocksOutput {
     resized_blocks: Option<HashMap<CustomBlockId, u32>>,
 }
 
+/// Tessera: paints a wrap symbol for each display row that wraps onto the next, given the row's
+/// bounds across the text area.
+pub struct WrapIndicator(pub Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>);
+
+impl gpui::Global for WrapIndicator {}
+
 pub struct EditorElement {
     editor: Entity<Editor>,
     style: EditorStyle,
@@ -6047,6 +6053,20 @@ impl EditorElement {
 
         for line_element in &mut layout.line_elements {
             line_element.paint(window, cx);
+        }
+
+        if let Some(indicator) = cx.try_global::<WrapIndicator>().map(|hook| hook.0.clone()) {
+            let (map, start) = (&layout.position_map, layout.visible_display_row_range.start);
+            let rows = map.snapshot.row_infos(start).skip(1);
+            for (ix, next) in rows.take(map.line_layouts.len()).enumerate() {
+                if next.wrapped_buffer_row.is_some() {
+                    let row = (start.0 + ix as u32) as f64 - map.scroll_position.y;
+                    let origin = point(map.text_hitbox.origin.x, layout.content_origin.y);
+                    let y = map.line_height * row as f32;
+                    let row_size = size(map.text_hitbox.size.width, map.line_height);
+                    indicator(Bounds::new(origin + point(px(0.), y), row_size), window, cx);
+                }
+            }
         }
     }
 

@@ -1,0 +1,304 @@
+//! View › Show Symbol › Show Non-Printing Characters, Show Control Characters & Unicode EOL and
+//! Show Wrap Symbol (06-commands, VIEW-NPC-1 and VIEW-WRAPSYM-1): characters drawn as Scintilla
+//! draws them under Notepad++'s representations (`npp_core::symbols::drawn`), through the
+//! vendored `editor`'s representations hook, and Scintilla's wrap marker at the end of each
+//! wrapped row, through its `WrapIndicator` hook.
+
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use editor::display_map::Representation;
+use gpui::{App, Bounds, Context, Pixels, TextAlign, TextRun, Window, point, px};
+use npp_core::symbols::{Drawn, drawn};
+use theme::ActiveTheme as _;
+use workspace::Workspace;
+
+/// The `IDM_*` names this module performs that act only on the editor and its open documents
+/// (ADR 0021; `tessera-cli run` performs them). They change view state, so plugins may not run
+/// them (`plugins::PLUGIN_COMMANDS`).
+pub(crate) const STAYS_IN: &[&str] = &[
+    "IDM_VIEW_NPC",
+    "IDM_VIEW_NPC_CCUNIEOL",
+    "IDM_VIEW_WRAP_SYMBOL",
+];
+
+pub(crate) const REACHES_OUT: &[&str] = &[];
+
+/// `_npcShow`, `_ccUniEolShow` and the wrap visual flag, at Notepad++'s defaults
+/// (`Parameters.h:931-936`; `SC_WRAPVISUALFLAG_NONE`). The editor's hooks have no app context,
+/// so the state is the process's; the choice lasts the session.
+static NPC: AtomicBool = AtomicBool::new(false);
+static CC_UNI_EOL: AtomicBool = AtomicBool::new(true);
+static WRAP_SYMBOL: AtomicBool = AtomicBool::new(false);
+
+/// Installs both hooks.
+pub(crate) fn init(cx: &mut App) {
+    editor::display_map::set_representations(represent);
+    cx.set_global(editor::WrapIndicator(Rc::new(paint_wrap_symbol)));
+}
+
+fn represent(c: char) -> Option<Representation> {
+    Some(
+        match drawn(
+            c,
+            NPC.load(Ordering::Relaxed),
+            CC_UNI_EOL.load(Ordering::Relaxed),
+        ) {
+            Drawn::Glyph => Representation::Glyph,
+            Drawn::Hidden => Representation::Hidden,
+            Drawn::Label(label) => Representation::Text(label),
+        },
+    )
+}
+
+/// Show Non-Printing Characters' check.
+pub(crate) fn npc_shown() -> bool {
+    NPC.load(Ordering::Relaxed)
+}
+
+/// Show Control Characters & Unicode EOL's check.
+pub(crate) fn cc_uni_eol_shown() -> bool {
+    CC_UNI_EOL.load(Ordering::Relaxed)
+}
+
+/// Show Wrap Symbol's check.
+pub(crate) fn wrap_symbol_shown() -> bool {
+    WRAP_SYMBOL.load(Ordering::Relaxed)
+}
+
+/// Sets both character checks (Show All Characters, `NppCommands.cpp:2666-2685`) and redraws.
+pub(crate) fn show_characters(npc: bool, cc_uni_eol: bool, cx: &mut App) {
+    NPC.store(npc, Ordering::Relaxed);
+    CC_UNI_EOL.store(cc_uni_eol, Ordering::Relaxed);
+    cx.refresh_windows();
+}
+
+/// `ScintillaEditView::showWrapSymbol` (`ScintillaEditView.h:500-503`): `SC_WRAPVISUALFLAG_END`
+/// at `SC_WRAPVISUALFLAGLOC_DEFAULT`, Scintilla's bent arrow near the right border of each row
+/// that wraps, in the theme's invisibles colour.
+fn paint_wrap_symbol(row: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if !wrap_symbol_shown() {
+        return;
+    }
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let text = "\u{21B5}";
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(),
+        color: cx.theme().colors().editor_invisible,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), font_size, &[run], None);
+    let origin = point(row.right() - line.width - px(2.), row.top());
+    line.paint(origin, row.size.height, TextAlign::Left, None, window, cx)
+        .ok();
+}
+
+/// `NppCommands.cpp:2606-2625`, `:2628-2663`, `:2747-2752`: each item's check flips, every view
+/// redraws, and All Characters' check follows (`allChecked`).
+pub(crate) fn run(
+    name: &str,
+    _: &mut Workspace,
+    _: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    match name {
+        "IDM_VIEW_NPC" => show_characters(!npc_shown(), cc_uni_eol_shown(), cx),
+        "IDM_VIEW_NPC_CCUNIEOL" => show_characters(npc_shown(), !cc_uni_eol_shown(), cx),
+        "IDM_VIEW_WRAP_SYMBOL" => {
+            WRAP_SYMBOL.store(!wrap_symbol_shown(), Ordering::Relaxed);
+            cx.refresh_windows();
+        }
+        _ => {}
+    }
+    crate::menus::refresh(cx);
+    super::done()
+}
+
+/// Tests that change these process-wide checks hold this lock, and start from the defaults.
+#[cfg(test)]
+pub(crate) fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    NPC.store(false, Ordering::Relaxed);
+    CC_UNI_EOL.store(true, Ordering::Relaxed);
+    WRAP_SYMBOL.store(false, Ordering::Relaxed);
+    guard
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use editor::Editor;
+    use editor::display_map::ChunkReplacement;
+    use editor::display_map::DisplayRow;
+    use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+    use language::LanguageAwareStyling;
+    use workspace::MultiWorkspace;
+
+    use super::*;
+
+    fn perform(name: &str, window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        window
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    crate::commands::run(name, workspace, window, cx)
+                        .expect("performed")
+                        .detach();
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    fn editor(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> Entity<Editor> {
+        window
+            .read_with(cx, |multi, cx| {
+                multi.workspace().read(cx).active_item_as::<Editor>(cx)
+            })
+            .expect("window")
+            .expect("an editor")
+    }
+
+    /// The text each replaced character is drawn as, in order, as the editor paints its rows.
+    fn replaced(
+        window: WindowHandle<MultiWorkspace>,
+        editor: &Entity<Editor>,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let style = editor.style(cx).clone();
+                    let snapshot = editor.snapshot(window, cx);
+                    let rows = DisplayRow(0)..DisplayRow(snapshot.max_point().row().0 + 1);
+                    let styling = LanguageAwareStyling {
+                        tree_sitter: false,
+                        diagnostics: false,
+                    };
+                    snapshot
+                        .highlighted_chunks(rows, styling, &style)
+                        .filter_map(|chunk| match chunk.replacement {
+                            Some(ChunkReplacement::Str(text)) => Some(text.to_string()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+            })
+            .expect("window")
+    }
+
+    /// VIEW-NPC-1 (ScintillaEditView.cpp:3395-3473, Parameters.h:931-936): at Notepad++'s
+    /// defaults a control character and a Unicode line end show their names and a no-break space
+    /// its own glyph (Zed would draw it as a figure space); Show Non-Printing Characters names the
+    /// no-break space; Control Characters & Unicode EOL off hides the controls; the menu checks
+    /// follow, and All Characters turns both on. The commands are view state: performed by
+    /// `tessera-cli run`, never by a plugin.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
+    #[gpui::test]
+    async fn non_printing_characters_are_drawn_as_notepad_plus_plus_draws_them(
+        cx: &mut TestAppContext,
+    ) {
+        let _lock = exclusive();
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("npc.txt", "a\u{1}b\u{a0}c\u{2028}d".as_bytes(), cx).await;
+        let editor = editor(window, cx);
+        let checks = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.read(|cx| crate::menus::shown(cx).map(|state| state.symbols[2..].to_vec()))
+        };
+        assert_eq!(replaced(window, &editor, cx), ["SOH", "LS"]);
+        perform("IDM_VIEW_NPC", window, cx);
+        assert_eq!(replaced(window, &editor, cx), ["SOH", "NBSP", "LS"]);
+        assert_eq!(checks(cx), Some(vec![false, true, true, false]));
+        perform("IDM_VIEW_NPC_CCUNIEOL", window, cx);
+        assert_eq!(
+            replaced(window, &editor, cx),
+            ["\u{200b}", "NBSP", "\u{200b}"]
+        );
+        assert_eq!(checks(cx), Some(vec![false, true, false, false]));
+        perform("IDM_VIEW_ALL_CHARACTERS", window, cx);
+        assert_eq!(replaced(window, &editor, cx), ["SOH", "NBSP", "LS"]);
+        assert_eq!(checks(cx), Some(vec![true, true, true, false]));
+
+        for name in STAYS_IN {
+            assert_eq!(
+                crate::commands::reach(name),
+                Some(crate::menus::Reach::Editor),
+                "{name}"
+            );
+            assert!(!crate::plugins::PLUGIN_COMMANDS.contains(name), "{name}");
+        }
+    }
+
+    /// VIEW-WRAPSYM-1 (NppCommands.cpp:2747-2752, ScintillaEditView.h:500-503): with word wrap
+    /// on, the editor asks for the wrap symbol at the end of each row that continues on the next,
+    /// across the text area, and not at a line's last row; Show Wrap Symbol's check flips.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
+    #[gpui::test]
+    async fn the_wrap_symbol_is_drawn_at_each_wrapped_row(cx: &mut TestAppContext) {
+        let _lock = exclusive();
+        let long = "word ".repeat(80);
+        let text = format!("{long}\nshort");
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("wrap.txt", text.as_bytes(), cx).await;
+        let editor = editor(window, cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        perform("IDM_VIEW_WRAP_SYMBOL", window, cx);
+        assert!(wrap_symbol_shown());
+
+        thread_local!(static SEEN: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) });
+        cx.update(|cx| {
+            cx.set_global(editor::WrapIndicator(Rc::new(|row, window, cx| {
+                SEEN.with(|seen| seen.borrow_mut().push(row));
+                paint_wrap_symbol(row, window, cx);
+            })))
+        });
+        let draw = |cx: &mut TestAppContext| {
+            SEEN.with(|seen| seen.borrow_mut().clear());
+            window
+                .update(cx, |_, window, _| window.refresh())
+                .expect("window");
+            cx.run_until_parked();
+            VisualTestContext::from_window(window.into(), cx)
+                .update(|window, cx| window.draw(cx).clear(cx));
+            SEEN.with(|seen| seen.borrow().clone())
+        };
+        draw(cx);
+        let rows = draw(cx);
+        let wrapped = window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor
+                        .snapshot(window, cx)
+                        .row_infos(DisplayRow(0))
+                        .filter(|row| row.wrapped_buffer_row.is_some())
+                        .count()
+                })
+            })
+            .expect("window");
+        assert!(wrapped > 1, "the long line wraps: {wrapped}");
+        assert_eq!(rows.len(), wrapped, "{rows:?}");
+        assert!(
+            rows.windows(2)
+                .all(|pair| pair[0].top() < pair[1].top() && pair[0].right() == pair[1].right())
+        );
+
+        perform("IDM_VIEW_WRAP_SYMBOL", window, cx);
+        assert!(!wrap_symbol_shown());
+    }
+}

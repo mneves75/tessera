@@ -32,12 +32,11 @@ pub(crate) fn run(
         // NppCommands.cpp:2587-2603: the item's check flips and every view shows or hides EOL.
         "IDM_VIEW_EOL" => show_end_of_line(!end_of_line_shown(cx), cx),
         // NppCommands.cpp:2666-2685: every symbol takes the opposite of All Characters' check.
-        // Tessera draws no non-printing or Unicode EOL characters (those rows stay missing), so
-        // All Characters is Space and Tab with End of Line.
         "IDM_VIEW_ALL_CHARACTERS" => {
             let all = all_characters_shown(cx);
             super::view::show_space_and_tab(!all, cx);
             show_end_of_line(!all, cx);
+            super::representations::show_characters(!all, !all, cx);
         }
         _ => {}
     }
@@ -51,10 +50,13 @@ pub(crate) fn end_of_line_shown(cx: &App) -> bool {
     cx.try_global::<EolMarks>().is_some_and(|marks| marks.shown)
 }
 
-/// All Characters' check: every symbol Tessera can show is shown (NppCommands.cpp:2579-2582,
-/// 2598-2601).
+/// All Characters' check: every symbol is shown (`allChecked`, NppCommands.cpp:2579-2582,
+/// 2598-2601, 2618, 2640).
 pub(crate) fn all_characters_shown(cx: &App) -> bool {
-    super::view::space_and_tab_shown(cx) && end_of_line_shown(cx)
+    super::view::space_and_tab_shown(cx)
+        && end_of_line_shown(cx)
+        && super::representations::npc_shown()
+        && super::representations::cc_uni_eol_shown()
 }
 
 /// Shows or hides the marks in every editor.
@@ -302,8 +304,13 @@ mod tests {
     /// Show All Characters sets every symbol to the opposite of its own check
     /// (NppCommands.cpp:2666-2685), and each single toggle recomputes that check (2579-2582,
     /// 2598-2601); the menu shows all three.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
     #[gpui::test]
     async fn all_characters_sets_both_and_follows_them(cx: &mut TestAppContext) {
+        let _lock = crate::commands::representations_exclusive();
         let (_folder, _path, window, _) = crate::tests::one_document("a.txt", b"a\r\nb", cx).await;
         let first = editor(window, cx);
         let checks = |cx: &mut TestAppContext| {
@@ -324,10 +331,10 @@ mod tests {
         perform("IDM_VIEW_ALL_CHARACTERS", window, cx);
         assert_eq!(checks(cx), [true, true, true]);
         assert_eq!(shown(&first, cx), "aCRLF\nb");
-        assert_eq!(menu(cx), Some([true, true, true]));
+        assert_eq!(menu(cx), Some([true, true, true, true, true, false]));
         perform("IDM_VIEW_EOL", window, cx);
         assert_eq!(checks(cx), [true, false, false]);
-        assert_eq!(menu(cx), Some([true, false, false]));
+        assert_eq!(menu(cx), Some([true, false, false, true, true, false]));
         perform("IDM_VIEW_ALL_CHARACTERS", window, cx);
         assert_eq!(checks(cx), [true, true, true]);
         perform("IDM_VIEW_ALL_CHARACTERS", window, cx);

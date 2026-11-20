@@ -32,8 +32,31 @@
 // https://github.com/bits/UTF-8-Unicode-Test-Documents/blob/master/UTF-8_sequence_separated/utf8_sequence_0-0x10ffff_assigned_including-unprintable-asis.txt
 use unicode_segmentation::GraphemeCursor;
 
+/// Tessera: how a character is drawn when the representations hook answers for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Representation {
+    Glyph,
+    Hidden,
+    Text(&'static str),
+}
+
+static REPRESENTATIONS: std::sync::OnceLock<fn(char) -> Option<Representation>> =
+    std::sync::OnceLock::new();
+
+/// Tessera: answers for the characters it names before Zed's own choice; set once.
+pub fn set_representations(hook: fn(char) -> Option<Representation>) {
+    REPRESENTATIONS.set(hook).ok();
+}
+
+fn represent(c: char) -> Option<Representation> {
+    REPRESENTATIONS.get().and_then(|hook| hook(c))
+}
+
 #[ztracing::instrument(skip_all)]
 pub fn is_invisible(c: char) -> bool {
+    if let Some(drawn) = represent(c) {
+        return drawn != Representation::Glyph;
+    }
     if c <= '\u{1f}' {
         c != '\t' && c != '\n' && c != '\r'
     } else if c >= '\u{7f}' {
@@ -48,7 +71,13 @@ pub fn is_invisible(c: char) -> bool {
 // ASCII control characters have fancy unicode glyphs, everything else
 // is replaced by a space - unless it is used in combining characters in
 // which case we need to leave it in the string.
-pub fn replacement(c: char) -> Option<char> {
+pub fn replacement(c: char) -> Option<&'static str> {
+    match represent(c) {
+        Some(Representation::Text(text)) => return Some(text),
+        Some(Representation::Hidden) => return Some("\u{200b}"),
+        Some(Representation::Glyph) => return None,
+        None => {}
+    }
     if c <= '\x1f' {
         C0_SYMBOLS.get(c as usize).copied()
     } else if c == '\x7f' {
@@ -122,15 +151,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
     cursor.is_boundary(text, 0) == Ok(true)
 }
 
-const FIXED_WIDTH_SPACE: char = '\u{2007}';
+const FIXED_WIDTH_SPACE: &str = "\u{2007}";
 
 // IDEOGRAPHIC SPACE is common alongside Chinese and other wide character sets.
 // We don't highlight this for now (as it already shows up wide in the editor),
 // but could if we tracked state in the classifier.
 const IDEOGRAPHIC_SPACE: char = '\u{3000}';
 
-const C0_SYMBOLS: &[char] = &[
-    '␀', '␁', '␂', '␃', '␄', '␅', '␆', '␇', '␈', '␉', '␊', '␋', '␌', '␍', '␎', '␏', '␐', '␑', '␒',
-    '␓', '␔', '␕', '␖', '␗', '␘', '␙', '␚', '␛', '␜', '␝', '␞', '␟',
+const C0_SYMBOLS: &[&str] = &[
+    "␀", "␁", "␂", "␃", "␄", "␅", "␆", "␇", "␈", "␉", "␊", "␋", "␌", "␍", "␎", "␏", "␐", "␑", "␒",
+    "␓", "␔", "␕", "␖", "␗", "␘", "␙", "␚", "␛", "␜", "␝", "␞", "␟",
 ];
-const DEL: char = '␡';
+const DEL: &str = "␡";

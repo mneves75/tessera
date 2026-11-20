@@ -90,7 +90,7 @@ pub use fold_map::{
 };
 pub use inlay_map::{InlayOffset, InlayPoint};
 use invisibles::is_standalone_grapheme;
-pub use invisibles::{is_invisible, replacement};
+pub use invisibles::{Representation, is_invisible, replacement, set_representations};
 pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
 use collections::{HashMap, HashSet, IndexSet};

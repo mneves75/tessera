@@ -19,6 +19,7 @@ mod macros;
 mod monitoring;
 mod path_completion;
 mod print;
+mod representations;
 mod run;
 mod search;
 mod settings;
@@ -142,6 +143,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         crate::plugins::run_menu,
     ),
     (print::STAYS_IN, print::REACHES_OUT, print::run),
+    (
+        representations::STAYS_IN,
+        representations::REACHES_OUT,
+        representations::run,
+    ),
     (run::STAYS_IN, run::REACHES_OUT, run::run),
     (search::STAYS_IN, search::REACHES_OUT, search::run),
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
@@ -161,6 +167,9 @@ pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command, macro_saved, play_saved_macro};
 pub(crate) use monitoring::monitored;
+#[cfg(test)]
+pub(crate) use representations::exclusive as representations_exclusive;
+pub(crate) use representations::{cc_uni_eol_shown, npc_shown, wrap_symbol_shown};
 pub(crate) use run::run_saved_command;
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
 pub(crate) use sync::checks as sync_checks;
@@ -173,6 +182,7 @@ pub(crate) fn init(cx: &mut gpui::App) {
     sync::init(cx);
     macros::init(cx);
     tab_colours::init(cx);
+    representations::init(cx);
 }
 
 /// Whether View › Show Symbol › Show Space and Tab is on.
