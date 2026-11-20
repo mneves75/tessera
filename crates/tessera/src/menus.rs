@@ -117,6 +117,9 @@ pub struct MenuState {
     pub recent_in_submenu: bool,
     /// The Language menu's compact form and excluded languages (`langsExcluded`).
     pub language_shape: lang_menu::Shape,
+    /// Nothing is selected in the active editor and `lineCopyCutWithoutSelection` is off, so
+    /// Cut and Copy are greyed (`checkClipboard`, `Notepad_plus.cpp:2710-2731`; EDIT-LINECOPY-1).
+    pub nothing_to_cut: bool,
 }
 
 impl MenuState {
@@ -129,6 +132,7 @@ impl MenuState {
             "IDM_MACRO_PLAYBACKRECORDEDMACRO" => self.recording || !self.has_macro,
             // `Notepad_plus.cpp:2843-2845`.
             "IDM_MACRO_SAVECURRENTMACRO" => !self.has_macro || self.recording || self.macro_saved,
+            "IDM_EDIT_CUT" | "IDM_EDIT_COPY" => self.nothing_to_cut,
             "IDM_MACRO_RUNMULTIMACRODLG" => {
                 !((self.has_macro && !self.recording) || !self.macros.is_empty())
             }
@@ -175,7 +179,28 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         recent: Vec::new(),
         recent_in_submenu: false,
         language_shape: language_shape(cx),
+        nothing_to_cut: !line_copy_cut(cx)
+            && workspace
+                .active_item_as::<Editor>(cx)
+                .is_some_and(|editor| nothing_selected(editor.read(cx), cx)),
     }
+}
+
+/// Every selection of `editor` is empty, as `edit_keys`'s Cut and Copy guard reads it.
+fn nothing_selected(editor: &Editor, cx: &App) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let selections = &editor.selections;
+    !selections.line_mode()
+        && selections
+            .disjoint_anchors()
+            .iter()
+            .chain(selections.pending_anchor())
+            .all(|selection| selection.start.cmp(&selection.end, &snapshot).is_eq())
+}
+
+/// `ScintillaPrimaryView lineCopyCutWithoutSelection` (EDIT-LINECOPY-1), on by default.
+fn line_copy_cut(cx: &App) -> bool {
+    crate::preferences::view_field("lineCopyCutWithoutSelection", cx) != "no"
 }
 
 /// The state the menu bar was last built from.
@@ -316,6 +341,28 @@ pub fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Cont
     .detach();
     cx.observe_window_activation(window, |_, _, cx| refresh(cx))
         .detach();
+}
+
+/// A selection that empties or fills changes Cut and Copy's grey while
+/// `lineCopyCutWithoutSelection` is off (`checkClipboard`, called on `SCN_UPDATEUI`,
+/// `NppNotification.cpp`).
+pub fn watch_selections(cx: &mut App) {
+    cx.observe_new(
+        |editor: &mut Editor, window, cx: &mut gpui::Context<Editor>| {
+            if !editor.mode().is_full() || window.is_none() {
+                return;
+            }
+            cx.subscribe(&cx.entity(), |_, _, event: &editor::EditorEvent, cx| {
+                if matches!(event, editor::EditorEvent::SelectionsChanged { .. })
+                    && !line_copy_cut(cx)
+                {
+                    refresh(cx);
+                }
+            })
+            .detach();
+        },
+    )
+    .detach();
 }
 
 /// A Notepad++ command Tessera does not perform yet. Nothing handles it, and that is what shows its
@@ -1713,6 +1760,75 @@ mod tests {
     /// Begin/End Select (ScintillaEditView.cpp:3025-3039): the first press stores the caret, the
     /// second selects to it; in column mode as a rectangle Sort Lines reads back, across a tab. While
     /// started, its item is checked and the sibling disabled (NppCommands.cpp:929-932).
+    /// EDIT-LINECOPY-1: with `lineCopyCutWithoutSelection` off, Cut and Copy are greyed while
+    /// nothing is selected and the menu bar follows the selection (`checkClipboard`,
+    /// `Notepad_plus.cpp:2710-2731`); on, they stay enabled.
+    #[gpui::test]
+    async fn cut_and_copy_grey_without_a_selection_when_config_says(cx: &mut gpui::TestAppContext) {
+        use editor::MultiBufferOffset;
+        use gpui::BorrowAppContext as _;
+        let (window, workspace, editor) = window_with_an_editor(cx).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let select = |range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)])
+                });
+            });
+            cx.run_until_parked();
+        };
+        let greyed = |cx: &mut gpui::VisualTestContext| {
+            let state = workspace.read_with(cx, menu_state);
+            let edit = app_menus(&state, None)
+                .into_iter()
+                .find(|menu| menu.name.as_ref() == "Edit")
+                .expect("an Edit menu");
+            let disabled = |wanted: &str| {
+                edit.items.iter().find_map(|item| match item {
+                    MenuItem::Action { name, disabled, .. }
+                        if name.as_ref().starts_with(wanted) =>
+                    {
+                        Some(*disabled)
+                    }
+                    _ => None,
+                })
+            };
+            (disabled("Cut"), disabled("Copy"))
+        };
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("ab\ncd\n", window, cx)
+        });
+        select(1..1, cx);
+        assert_eq!(greyed(cx), (Some(false), Some(false)), "on by default");
+        cx.update(|_, cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change(
+                    "ScintillaPrimaryView",
+                    Some("lineCopyCutWithoutSelection"),
+                    "no"
+                ));
+            })
+        });
+        select(1..1, cx);
+        assert_eq!(
+            greyed(cx),
+            (Some(true), Some(true)),
+            "off, nothing selected"
+        );
+        assert_eq!(
+            cx.update(|_, cx| shown(cx).map(|shown| shown.nothing_to_cut)),
+            Some(true)
+        );
+        select(0..2, cx);
+        assert_eq!(greyed(cx), (Some(false), Some(false)), "off, a selection");
+        assert_eq!(
+            cx.update(|_, cx| shown(cx).map(|shown| shown.nothing_to_cut)),
+            Some(false),
+            "the menu bar follows the selection"
+        );
+    }
+
     #[gpui::test]
     async fn begin_end_select_selects_a_stream_or_a_rectangle(cx: &mut gpui::TestAppContext) {
         use editor::MultiBufferOffset;

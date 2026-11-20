@@ -1311,9 +1311,12 @@ lineCopyCutWithoutSelection` is `yes`, its default (`Parameters.h:964`); with `n
 (`NppCommands.cpp:495-529`). Preferences' Editing 1 page writes the field (`preference.rc:145`).
 Tessera: Zed's Cut and Copy already take the line; a listener that runs before them stops them
 when the field is `no` and every selection is empty (`edit_keys::guard`, test
-`cut_without_a_selection_follows_config_xml`). Deviation: Notepad++ also greys Cut and Copy out
-in the menu then (`checkClipboard`, `Notepad_plus.cpp:2711-2735`); Tessera's menu does not
-follow the selection.
+`cut_without_a_selection_follows_config_xml`). The menu bar greys Cut and Copy then
+(`checkClipboard`, `Notepad_plus.cpp:2710-2731`): `MenuState::nothing_to_cut`, rebuilt when an
+editor's selection changes while the field is off (`menus::watch_selections`; test
+`cut_and_copy_grey_without_a_selection_when_config_says`). Deviations: Copy stays greyed while
+the Find window's field could copy (`allowCopyAction`, `:2722-2727`); the rest of
+`checkClipboard` (Paste, Delete, the case items, Redact) does not follow the selection.
 
 ## Backspace in indentation (EDIT-BKSP-1)
 

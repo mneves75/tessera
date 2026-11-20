@@ -199,6 +199,7 @@ pub(crate) fn init(cx: &mut gpui::App) {
     tab_colours::init(cx);
     crate::incremental::init(cx);
     column::init(cx);
+    crate::menus::watch_selections(cx);
     representations::init(cx);
 }
 
