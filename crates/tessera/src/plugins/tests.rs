@@ -517,7 +517,8 @@ async fn another_plugin_cannot_read_a_document_while_it_opens(cx: &mut TestAppCo
     std::fs::write(&secret, "the secret").expect("secret");
     let window = booted.window;
     let cx = &mut booted.cx;
-    let seen: Rc<RefCell<Vec<(&str, Result<Value, String>)>>> = Rc::default();
+    type Reads = Vec<(&'static str, Result<Value, String>)>;
+    let seen: Rc<RefCell<Reads>> = Rc::default();
     let workspace = window
         .read_with(cx, |multi, _| multi.workspace().clone())
         .expect("window");
@@ -1300,4 +1301,70 @@ fn booted_after(secret: &Path) -> PathBuf {
     let after = secret.with_file_name("after.txt");
     std::fs::write(&after, "after").expect("after");
     after
+}
+
+/// Main session decision 6 (2026-11-19): one showMessage dialog per plugin at a time; another
+/// call while it is open is refused.
+#[gpui::test]
+async fn one_message_at_a_time(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    let message = json!({"title": "T", "text": "one"});
+    assert_eq!(
+        call(cx, "upper", "showMessage", message.clone()),
+        json!({"ok": null})
+    );
+    assert!(cx.pending_prompt().is_some());
+    let second = call(cx, "upper", "showMessage", message.clone());
+    assert!(second["error"].is_string(), "a second dialog: {second}");
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(
+        call(cx, "upper", "showMessage", message),
+        json!({"ok": null})
+    );
+    cx.simulate_prompt_answer("OK");
+}
+
+/// Main session decision 6 (2026-11-19): an open prompt left unanswered past its maximum fails
+/// the call with a "no answer" error, and a later answer opens nothing.
+#[gpui::test]
+async fn an_unanswered_prompt_fails_the_call(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let limit = Duration::from_secs(60);
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.prompt_max = limit));
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.executor().advance_clock(limit + Duration::from_secs(1));
+    let failed = answered(cx, asked);
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no answer")),
+        "{failed}"
+    );
+    cx.simulate_prompt_answer("Allow once");
+    cx.run_until_parked();
+    let opened = window
+        .read_with(cx, |multi, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .project()
+                .read(cx)
+                .opened_buffers(cx)
+                .iter()
+                .filter_map(|buffer| path_of(buffer, cx))
+                .collect::<Vec<_>>()
+        })
+        .expect("window");
+    assert!(
+        cx.update(|_, cx| cx.global::<Plugins>().pending.is_empty())
+            && !opened.iter().any(|path| Path::new(path) == secret),
+        "a late answer opened it: {opened:?}"
+    );
 }

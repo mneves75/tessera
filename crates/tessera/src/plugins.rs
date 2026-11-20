@@ -198,6 +198,8 @@ pub(crate) struct Plugins {
     home: PathBuf,
     sandbox: PathBuf,
     timeout: Duration,
+    /// How long a plugin's prompt may wait for the user before its call fails ([`plugin_rpc::HOLD_MAX`]).
+    prompt_max: Duration,
     /// The login shell's `PATH` once read; `None` until then (ADR 0012).
     login_path: Option<Option<String>>,
     enabled: Enabled,
@@ -218,6 +220,10 @@ pub(crate) struct Plugins {
     /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
     granted: HashMap<Instance, HashSet<EntityId>>,
+    /// The runs with an `openFile` prompt open, and those with a `showMessage` dialog open: one
+    /// of each at a time per run (main session decision 6, 2026-11-19).
+    prompting: HashSet<Instance>,
+    messages: HashSet<Instance>,
 }
 
 /// Whose a buffer is ([`Plugins::marks`]).
@@ -310,6 +316,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         home: paths::home_dir().clone(),
         sandbox: PathBuf::from(plugin_rpc::SANDBOX_EXEC),
         timeout: REQUEST_TIMEOUT,
+        prompt_max: plugin_rpc::HOLD_MAX,
         login_path: None,
         enabled: Enabled::default(),
         slots: Vec::new(),
@@ -320,6 +327,8 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         marks: HashMap::new(),
         pending: HashMap::new(),
         granted: HashMap::new(),
+        prompting: HashSet::new(),
+        messages: HashSet::new(),
     };
     plugins.rescan();
     cx.set_global(plugins);
@@ -543,6 +552,7 @@ fn start(folder: &str, cx: &mut App) {
         home: plugins.home.clone(),
         path: None,
         sandbox: plugins.sandbox.clone(),
+        hold_max: plugins.prompt_max,
     };
     let timeout = plugins.timeout;
     let (enabled, store) = (plugins.enabled.clone(), plugins.store.clone());
@@ -862,10 +872,30 @@ fn host_call(
             } else {
                 title
             };
-            // Answered at once: a message left open must not run out the plugin's deadline.
-            let shown = window.prompt(PromptLevel::Info, &title, Some(&text), &["OK"], cx);
-            cx.spawn(async move |_, _| shown.await.ok()).detach();
-            Ok(Value::Null)
+            // One dialog per run at a time (main session decision 6, 2026-11-19); answered at
+            // once, so a message left open does not run out the plugin's deadline.
+            match cx.try_global::<Plugins>().and_then(|p| p.instance(folder)) {
+                None => Err("the plugin is not installed".to_owned()),
+                Some(run) if cx.global::<Plugins>().messages.contains(&run) => {
+                    Err("a message from this plugin is already open".to_owned())
+                }
+                Some(run) => {
+                    cx.update_global::<Plugins, _>(|plugins, _| {
+                        plugins.messages.insert(run.clone())
+                    });
+                    let shown = window.prompt(PromptLevel::Info, &title, Some(&text), &["OK"], cx);
+                    cx.spawn(async move |_, cx| {
+                        shown.await.ok();
+                        cx.update(|cx| {
+                            cx.update_global::<Plugins, _>(|plugins, _| {
+                                plugins.messages.remove(&run)
+                            })
+                        });
+                    })
+                    .detach();
+                    Ok(Value::Null)
+                }
+            }
         }
         HostCall::MenuCommand { id: value } => match command_by_value(MAIN_MENU, value) {
             Some(command) if !PLUGIN_COMMANDS.contains(&command.name) => Err(format!(
@@ -907,20 +937,27 @@ fn plugin_command(
         return Err(NOT_YOURS.to_owned());
     }
     let next = |replace_newest| zed::SelectNext { replace_newest };
-    let done = editor.update(cx, |editor, cx| match command.name {
-        "IDM_EDIT_UNDO" => Some(Ok(editor.undo(&zed::Undo, window, cx))),
-        "IDM_EDIT_REDO" => Some(Ok(editor.redo(&zed::Redo, window, cx))),
-        "IDM_EDIT_DELETE" => Some(Ok(editor.delete(&zed::Delete, window, cx))),
-        "IDM_EDIT_SELECTALL" => Some(Ok(editor.select_all(&zed::SelectAll, window, cx))),
-        "IDM_EDIT_MULTISELECTALL" => {
-            Some(editor.select_all_matches(&zed::SelectAllMatches, window, cx))
+    let done = editor.update(cx, |editor, cx| {
+        match command.name {
+            "IDM_EDIT_UNDO" => editor.undo(&zed::Undo, window, cx),
+            "IDM_EDIT_REDO" => editor.redo(&zed::Redo, window, cx),
+            "IDM_EDIT_DELETE" => editor.delete(&zed::Delete, window, cx),
+            "IDM_EDIT_SELECTALL" => editor.select_all(&zed::SelectAll, window, cx),
+            "IDM_EDIT_MULTISELECTUNDO" => {
+                editor.undo_selection(&zed::UndoSelection, window, cx);
+            }
+            "IDM_EDIT_MULTISELECTALL" => {
+                return Some(editor.select_all_matches(&zed::SelectAllMatches, window, cx));
+            }
+            "IDM_EDIT_MULTISELECTNEXT" => {
+                return Some(editor.select_next(&next(false), window, cx));
+            }
+            "IDM_EDIT_MULTISELECTSSKIP" => {
+                return Some(editor.select_next(&next(true), window, cx));
+            }
+            _ => return None,
         }
-        "IDM_EDIT_MULTISELECTNEXT" => Some(editor.select_next(&next(false), window, cx)),
-        "IDM_EDIT_MULTISELECTSSKIP" => Some(editor.select_next(&next(true), window, cx)),
-        "IDM_EDIT_MULTISELECTUNDO" => {
-            Some(Ok(editor.undo_selection(&zed::UndoSelection, window, cx)))
-        }
-        _ => None,
+        Some(Ok(()))
     });
     match done {
         Some(done) => done.map(|()| Value::Null).map_err(|e| format!("{e:#}")),
@@ -969,10 +1006,16 @@ fn open_file(
             .get(&instance)
             .is_some_and(|paths| paths.contains(&path))
     });
-    // The plugin waits on this prompt: its deadlines pause until the user answers (main
-    // session, 2026-11-19).
+    if !allowed && cx.global::<Plugins>().prompting.contains(&instance) {
+        plugin.respond(id, Err("this plugin already has a prompt open".into()));
+        return;
+    }
+    // The plugin waits on this prompt: once it is shown, the deadline of the request the plugin
+    // is serving pauses until the user answers, for at most `prompt_max`; then the call fails
+    // with no answer and a later answer does nothing (main session decision 6, 2026-11-19).
+    let prompt_max = cx.global::<Plugins>().prompt_max;
     let asked = (!allowed).then(|| {
-        let hold = plugin.hold();
+        cx.update_global::<Plugins, _>(|plugins, _| plugins.prompting.insert(instance.clone()));
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("The plugin \"{folder}\" wants to open a file"),
@@ -984,15 +1027,31 @@ fn open_file(
             &["Allow once", "Allow for this session", "Deny"],
             cx,
         );
-        (hold, answer)
+        let hold = plugin.hold();
+        let limit = cx.background_executor().timer(prompt_max);
+        (hold, answer, limit)
     });
     cx.spawn_in(window, async move |workspace, cx| {
         // Allow once is this open only; Allow for this session keeps the path for this run.
         let keep = match asked {
             None => false,
-            Some((hold, asked)) => {
-                let answer = asked.await;
+            Some((hold, asked, limit)) => {
+                let answer = smol::future::or(async { Some(asked.await) }, async {
+                    limit.await;
+                    None
+                })
+                .await;
                 drop(hold);
+                cx.update(|_, cx| {
+                    cx.update_global::<Plugins, _>(|plugins, _| plugins.prompting.remove(&instance))
+                })
+                .ok();
+                let Some(answer) = answer else {
+                    let refusal =
+                        format!("no answer: the user did not answer within {prompt_max:?}");
+                    plugin.respond(id, Err(refusal));
+                    return;
+                };
                 match answer {
                     Ok(0) => false,
                     Ok(1) => true,

@@ -2,7 +2,7 @@
 //! queued to a writer thread, read on a reader thread, deadlines kept by a watchdog thread that
 //! kills a plugin that does not answer in time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -83,7 +83,12 @@ pub struct Config {
     pub path: Option<String>,
     /// `SANDBOX_EXEC`, or another path in tests that check the refusal.
     pub sandbox: PathBuf,
+    /// The longest a [`Hold`] pauses a deadline ([`HOLD_MAX`] outside tests).
+    pub hold_max: Duration,
 }
+
+/// The longest a prompt holds a plugin's deadline (main session decision 6, 2026-11-19).
+pub const HOLD_MAX: Duration = Duration::from_secs(10 * 60);
 
 /// How the process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,8 +115,9 @@ struct Shared {
     killed: Mutex<Option<String>>,
     calls: AtomicUsize,
     done: AtomicBool,
-    /// Open [`Hold`]s and since when the first was taken: while any is open no deadline runs.
-    held: Mutex<(usize, Option<Instant>)>,
+    /// The open [`Hold`], if any: since when, and the requests it pauses.
+    held: Mutex<Option<(Instant, HashSet<u64>)>>,
+    hold_max: Duration,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -243,7 +249,8 @@ impl Plugin {
             killed: Mutex::new(None),
             calls: AtomicUsize::new(0),
             done: AtomicBool::new(false),
-            held: Mutex::new((0, None)),
+            held: Mutex::new(None),
+            hold_max: config.hold_max,
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             thread::Builder::new()
@@ -367,16 +374,21 @@ impl Plugin {
         respond(&self.shared, id, answer);
     }
 
-    /// Pauses this plugin's deadlines until the returned [`Hold`] is dropped: for a Tessera prompt
-    /// the plugin caused and waits on (main session, 2026-11-19). Each pending deadline then moves
-    /// later by the time the prompt was open.
-    pub fn hold(&self) -> Hold {
+    /// Pauses the deadlines of the requests pending now, the one the plugin is serving while it
+    /// waits on a Tessera prompt it caused, until the returned [`Hold`] is dropped or
+    /// [`Config::hold_max`] passes; a request sent later keeps its own deadline. Each paused
+    /// deadline then moves later by the time held, at most `hold_max` (main session decision 6,
+    /// 2026-11-19). One hold at a time: `None` while another is open.
+    pub fn hold(&self) -> Option<Hold> {
         let mut held = lock(&self.shared.held);
-        held.0 += 1;
-        held.1.get_or_insert_with(Instant::now);
-        Hold {
-            shared: Arc::clone(&self.shared),
+        if held.is_some() {
+            return None;
         }
+        let paused = lock(&self.shared.pending).keys().copied().collect();
+        *held = Some((Instant::now(), paused));
+        Some(Hold {
+            shared: Arc::clone(&self.shared),
+        })
     }
 
     /// Kills the process now; pending requests fail with `why`.
@@ -399,7 +411,7 @@ impl Plugin {
     }
 }
 
-/// A paused deadline ([`Plugin::hold`]); dropping the last one resumes them.
+/// Paused deadlines ([`Plugin::hold`]); dropping it resumes them.
 pub struct Hold {
     shared: Arc<Shared>,
 }
@@ -407,14 +419,12 @@ pub struct Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         let mut held = lock(&self.shared.held);
-        held.0 = held.0.saturating_sub(1);
-        if held.0 > 0 {
-            return;
-        }
-        if let Some(since) = held.1.take() {
-            let paused = since.elapsed();
-            for (deadline, _, _) in lock(&self.shared.pending).values_mut() {
-                *deadline += paused;
+        if let Some((since, paused)) = held.take() {
+            let shift = since.elapsed().min(self.shared.hold_max);
+            for (id, (deadline, _, _)) in lock(&self.shared.pending).iter_mut() {
+                if paused.contains(id) {
+                    *deadline += shift;
+                }
             }
         }
     }
@@ -496,14 +506,17 @@ fn watch(shared: &Shared) {
         let now = Instant::now();
         let late = {
             let held = lock(&shared.held);
-            (held.0 == 0)
-                .then(|| {
-                    lock(&shared.pending)
-                        .values()
-                        .find(|(deadline, _, _)| *deadline <= now)
-                        .map(|(_, method, _)| method.clone())
-                })
-                .flatten()
+            // A held request's deadline is later by the time held so far, at most `hold_max`.
+            let shift = |id: &u64| match &*held {
+                Some((since, paused)) if paused.contains(id) => {
+                    since.elapsed().min(shared.hold_max)
+                }
+                _ => Duration::ZERO,
+            };
+            lock(&shared.pending)
+                .iter()
+                .find(|(id, (deadline, _, _))| *deadline + shift(id) <= now)
+                .map(|(_, (_, method, _))| method.clone())
         };
         if let Some(method) = late {
             shared.kill(format!("it did not answer {method} in time"));
@@ -576,10 +589,14 @@ fn handle(record: &[u8], shared: &Shared, on_call: &mut impl FnMut(Value, HostCa
             // A notification from the plugin: none is defined.
             return;
         }
-        // Every call counts until its reply, error or not, is written (red team P2).
+        // Every call counts until its reply, error or not, is written (red team P2). With the cap
+        // reached even a refusal would be one reply too many, so the plugin is stopped (main
+        // session decision 6, 2026-11-19).
         if shared.calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
-            let refusal = format!("more than {MAX_CALLS} calls are unanswered");
-            shared.queue(Out::Reply(id, Err((-32000, refusal)))).ok();
+            shared.calls.fetch_sub(1, Ordering::SeqCst);
+            shared.kill(format!(
+                "it made another call with {MAX_CALLS} calls unanswered"
+            ));
             return;
         }
         match HostCall::parse(method, value.get("params").unwrap_or(&Value::Null)) {

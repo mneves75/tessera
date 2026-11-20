@@ -33,6 +33,7 @@ fn rig(script: &str) -> Rig {
         home: home.clone(),
         path: None,
         sandbox: PathBuf::from(SANDBOX_EXEC),
+        hold_max: HOLD_MAX,
     };
     Rig {
         _tmp: tmp,
@@ -209,19 +210,18 @@ while read l; do :; done
     assert!(rig.home.join("written").exists());
 }
 
-/// Red team P2 (resources): a plugin that never reads its input while making calls that fail
-/// is stopped once Tessera's queue to it is full, instead of the queue growing without limit.
+/// Red team P2 (resources): a plugin that never reads its input is stopped once Tessera's queue
+/// to it is full, instead of the queue growing without limit. (Calls it makes are bounded by
+/// the cap of 64 unanswered, `a_call_past_the_cap_stops_the_plugin`; notifications fill the
+/// queue here.)
 #[test]
 fn a_plugin_that_does_not_read_is_stopped() {
-    let rig = rig(r#"#!/bin/sh
-i=0
-while [ $i -lt 20000 ]; do
-  echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"nope\"}"
-  i=$((i+1))
-done
-sleep 60
-"#);
-    let (_plugin, _, exits) = start(&rig.config);
+    let rig = rig("#!/bin/sh\nsleep 60\n");
+    let (plugin, _, exits) = start(&rig.config);
+    let mut sent = 0;
+    while sent < 100_000 && plugin.notify(&Notification::Ready).is_ok() {
+        sent += 1;
+    }
     let exit = exits
         .recv_timeout(LONG)
         .expect("stopped before its sleep ends");
@@ -313,8 +313,9 @@ fn a_plugin_inherits_only_its_three_pipes() {
 fn a_hold_pauses_the_deadline() {
     let rig = rig("#!/bin/sh\nread l\nsleep 60\n");
     let (plugin, _, exits) = start(&rig.config);
-    let hold = plugin.hold();
     let answer = plugin.run_command(0, Duration::from_millis(300));
+    let hold = plugin.hold().expect("the only hold");
+    assert!(plugin.hold().is_none(), "one hold at a time");
     thread::sleep(Duration::from_millis(900));
     assert!(!plugin.is_done(), "killed while held");
     let released = Instant::now();
@@ -356,4 +357,74 @@ fn reads_outside_the_allowlist_are_denied() {
         .expect("control");
     let out = String::from_utf8_lossy(&control.stdout);
     assert!(out.contains("t=yes f=yes u=yes v=yes s=yes"), "{out}");
+}
+
+/// Main session decision 6 (2026-11-19): a hold covers only the requests pending when it began;
+/// a request sent while it is open keeps its own deadline.
+#[test]
+fn a_hold_covers_only_the_requests_pending_when_it_began() {
+    let rig = rig("#!/bin/sh\nread l\nsleep 60\n");
+    let (plugin, _, exits) = start(&rig.config);
+    let first = plugin.run_command(0, LONG);
+    thread::sleep(Duration::from_millis(100));
+    let hold = plugin.hold();
+    let later = plugin.message(json!("later"), Duration::from_millis(300));
+    let exit = exits.recv_timeout(Duration::from_secs(5));
+    assert!(
+        matches!(exit, Ok(Exit::Killed(ref why)) if why.contains("messageProc")),
+        "{exit:?}"
+    );
+    assert!(matches!(block_on(later), Err(Error::Killed(_))));
+    assert!(block_on(first).is_err());
+    drop(hold);
+}
+
+/// Main session decision 6 (2026-11-19): a hold has its own maximum; past it the deadline runs
+/// again from where it paused.
+#[test]
+fn a_hold_ends_at_its_maximum() {
+    let mut rig = rig("#!/bin/sh\nread l\nsleep 60\n");
+    rig.config.hold_max = Duration::from_millis(300);
+    let (plugin, _, exits) = start(&rig.config);
+    let answer = plugin.run_command(0, Duration::from_millis(400));
+    thread::sleep(Duration::from_millis(50));
+    let hold = plugin.hold();
+    let started = Instant::now();
+    let exit = exits.recv_timeout(Duration::from_secs(5));
+    assert!(
+        matches!(exit, Ok(Exit::Killed(_))),
+        "held past its maximum: {exit:?}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(300),
+        "the hold paused nothing"
+    );
+    assert!(block_on(answer).is_err());
+    drop(hold);
+}
+
+/// Main session decision 6 (2026-11-19): a refusal of a call over the cap would itself be one
+/// more unanswered reply, so a plugin that makes a 65th call with 64 unanswered is stopped
+/// instead of having refusals queued past the cap.
+#[test]
+fn a_call_past_the_cap_stops_the_plugin() {
+    let rig = rig(r#"#!/bin/sh
+i=0
+while [ $i -lt 200 ]; do
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"getText\"}"
+  i=$((i+1))
+done
+sleep 60
+"#);
+    let (_plugin, calls, exits) = start(&rig.config);
+    let exit = exits.recv_timeout(LONG);
+    assert!(
+        matches!(exit, Ok(Exit::Killed(ref why)) if why.contains("64")),
+        "{exit:?}"
+    );
+    assert_eq!(
+        calls.try_iter().count(),
+        MAX_CALLS,
+        "the host saw only the first 64"
+    );
 }

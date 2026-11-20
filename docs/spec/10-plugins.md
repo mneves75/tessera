@@ -96,12 +96,17 @@ name's control characters become spaces and it is cut to 63 bytes. Tests:
 
 Every request has a deadline (5 s); past it the plugin's process group is killed and every pending
 request fails. Notepad++ has none: a hung DLL hangs the editor. While the plugin waits on a
-Tessera prompt it caused (openFile's), its deadlines pause; when the user answers they resume,
-each moved later by the time the prompt was open. A plugin has at most 64 host calls unanswered,
-a refused one included, until its reply is written; at most 256 records wait for its stdin, and a
-plugin that lets them pile up is stopped. Tests: `a_stuck_plugin_is_killed_at_its_deadline`,
-`a_hold_pauses_the_deadline`, `a_prompt_pauses_the_plugins_deadline`,
-`a_plugin_that_does_not_read_is_stopped`.
+Tessera prompt it caused (openFile's), the deadlines of the requests pending when the prompt was
+shown pause; when the user answers they resume, each moved later by the time the prompt was
+open. A request sent meanwhile keeps its own deadline. One such prompt per run at a time; after
+10 minutes unanswered the call fails with a "no answer" error and a later answer opens nothing.
+A plugin has at most 64 host calls unanswered, a refused one included, until its reply is
+written; a call made with 64 unanswered stops the plugin, since its refusal would be the 65th.
+At most 256 records wait for its stdin, and a plugin that lets them pile up is stopped. Tests:
+`a_stuck_plugin_is_killed_at_its_deadline`, `a_hold_pauses_the_deadline`,
+`a_hold_covers_only_the_requests_pending_when_it_began`, `a_hold_ends_at_its_maximum`,
+`a_prompt_pauses_the_plugins_deadline`, `an_unanswered_prompt_fails_the_call`,
+`a_call_past_the_cap_stops_the_plugin`, `a_plugin_that_does_not_read_is_stopped`.
 
 ## PLUG-NOTIFY-1 — Notifications
 
@@ -135,7 +140,7 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 | `replaceSelection` | `{text}` | `SCI_REPLACESEL`: one undo step through `Documents::apply_view_edits`, refused for a read-only document; the text's breaks keep their bytes; caret after it |
 | `openFile` | `{path}` (absolute) | `NPPM_DOOPEN` (`Notepad_plus_msgs.h:592`), after the user allows it |
 | `menuCommand` | `{id}` | `NPPM_MENUCOMMAND` (`Notepad_plus_msgs.h:386`), through the command funnel, allowlisted commands only |
-| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once |
+| `showMessage` | `{title?, text}` | the plugin's own `::MessageBox`; answered at once; one open per run, another refused meanwhile (`one_message_at_a_time`) |
 
 A plugin is untrusted (ADR 0020): every call is gated so it gets no more than its sandbox allows
 unless the user approves that one action. ADR 0020's authority table is normative; in short:

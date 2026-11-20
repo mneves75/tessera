@@ -55,11 +55,15 @@ menu command, show a message). [10-plugins.md](../spec/10-plugins.md) is the pro
 - What the plugin can ask of Tessera is the authority table below; nothing in it gives a plugin
   more than its sandbox allows unless the user approves that one action.
 - Every record is capped (4 MiB) and every request has a deadline; a plugin past it is killed and
-  its menu items are disabled until the user restarts it. The deadlines pause while the plugin
-  waits on a Tessera prompt it caused (openFile's) and resume, moved later by that time, when the
-  user answers (main session, 2026-11-19).
+  its menu items are disabled until the user restarts it. While the plugin waits on a Tessera
+  prompt it caused (openFile's), the deadlines of the requests it was serving when the prompt was
+  shown pause, and resume, moved later by that time, when the user answers; a request sent while
+  the prompt is open keeps its own deadline. One such prompt per run at a time, held at most 10
+  minutes: then the call fails with a "no answer" error and a later answer does nothing (main
+  session, 2026-11-19).
 - A plugin has at most 64 host calls unanswered, and a call counts until its reply, error or
-  not, is written to its stdin. At most 256 records wait for its stdin; a plugin that lets the
+  not, is written to its stdin. A refusal would be one reply more, so a call made with 64
+  unanswered stops the plugin. At most 256 records wait for its stdin; a plugin that lets the
   queue fill is not reading and is stopped, and the user is told once. Replies are serialized on
   the writer thread, not Tessera's UI thread.
 - Forking is not limited per plugin: `RLIMIT_NPROC` counts every process of the user, so a
@@ -84,7 +88,7 @@ plugin. A run is one start, with an id never reused.
 | `setSelection`, `replaceSelection` | change the selection or the text in memory, one undo step | one of its documents; saving stays the user's action |
 | `openFile` | open any file Tessera can, and read it | a prompt naming the plugin by its folder and the resolved path: Allow once (this run gets the document that open reaches, even one another run opened), Allow for this session (the path, this run), or Deny; an answer that comes after the asking run stopped opens nothing |
 | `menuCommand` | run a menu command | only an allowlist of commands that edit, select in or fold the active document in memory, on one of its documents, run on that editor entity and never on whatever has focus; saves, renames, Trash, reload, clipboard, other programs and URLs, settings and any app-wide or view toggle (whitespace, end of line, wrap, zoom), tab moves, Plugins Admin, closes and quit are refused by name |
-| `showMessage` | show a prompt | answered at once; named by the plugin |
+| `showMessage` | show a prompt | answered at once; named by the plugin; one dialog per run at a time, another call refused while it is open |
 | keys (`getFuncsArray`) | bind a shortcut to its own item | must have Cmd, Ctrl or Alt, never another command's key; unbound when it stops or is disabled |
 
 ### Residual risks
