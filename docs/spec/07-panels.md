@@ -218,3 +218,19 @@ on it, as opening a folder from Finder already did: reads only, no process, noth
   workspace when the panel hides (`checkIfNeedSave`, pp:224-254); hiding keeps the tree.
 - Add Folder is refused, and Add Files from Directory stops, where the tree would pass
   PRJ-FMT-5's 256 levels.
+
+## Panel state at launch (PANEL-KEEP-1)
+
+Every other panel reopens as Folder as Workspace does (FAW-CONFIG-2): one open at the last exit
+(its DockingManager `PluginDlg`, by command: Function List 44084, Document List 44070, Clipboard
+History 42052, Character Panel 42051, Projects 1-3 44081-44083, Document Map 44080, with
+`isVisible="yes"`) opens again in the front window after the session
+(`src/Notepad_plus.cpp:897-933`; `src/Notepad_plus_Window.cpp:311-318`). Under `-nosession` it
+reopens only when Preferences' "Panel state and -nosession" keeps it: `multiInst`
+`clipboardHistory`, `documentList`, `characterPanel`, `documentMap`, `fuctionList` for their
+panels and `projectPanels` for the three Projects (`src/Parameters.cpp:6948-6961`;
+`npp_core::formats::session::panel_reopens`). At quit, whether each is open in the front window
+is recorded in its `PluginDlg` and written with config.xml; under `-nosession` DockingManager
+stays as read (`src/Notepad_plus.cpp:1061-1150`, `src/Parameters.cpp:8295-8298`). Departure: a
+Zed dock shows one panel at a time, so of two panels kept in one dock the later opens in front.
+Tests `panels_open_at_the_last_exit_reopen_at_launch`, `panels_reopen_under_nosession_only_when_kept`.

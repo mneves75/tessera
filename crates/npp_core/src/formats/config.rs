@@ -2200,6 +2200,36 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "multiInst",
+        Some("clipboardHistory"),
+        "applied: under `-nosession`, Clipboard History reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("documentList"),
+        "applied: under `-nosession`, the Document List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("characterPanel"),
+        "applied: under `-nosession`, the Character Panel reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("projectPanels"),
+        "applied: under `-nosession`, Projects 1-3 reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("documentMap"),
+        "applied: under `-nosession`, the Document Map reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
+        Some("fuctionList"),
+        "applied: under `-nosession`, the Function List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "multiInst",
         Some("folderAsWorkspace"),
         "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
     ),

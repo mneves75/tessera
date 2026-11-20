@@ -306,6 +306,12 @@ const PANEL_ID: i32 = 44085;
 /// "Panel state and -nosession" keeps Folder as Workspace's (`multiInst` `folderAsWorkspace`,
 /// `_fileBrowserKeepState`, :904-923). A window whose panel is launched already keeps it.
 pub(crate) fn reopen_at_launch(cx: &mut App) {
+    reopen_folder_panel(cx);
+    // The other panels (PANEL-KEEP-1).
+    super::reopen_at_launch(cx);
+}
+
+fn reopen_folder_panel(cx: &mut App) {
     let Some(config) = cx
         .try_global::<crate::preferences::Preferences>()
         .map(|preferences| &preferences.config)
@@ -480,6 +486,8 @@ pub(crate) fn browser(workspace: &Workspace, cx: &App) -> Option<FileBrowser> {
 /// launched the panel leaves both as they were. `-nosession` keeps the roots' write, as in
 /// Notepad++, and leaves `DockingManager` as read (Parameters.cpp:7636-7650, 8295-8298).
 pub(crate) fn before_quit(cx: &mut App) {
+    // The other panels (PANEL-KEEP-1).
+    super::before_quit(cx);
     let state = cx
         .windows()
         .into_iter()
