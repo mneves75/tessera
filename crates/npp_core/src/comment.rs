@@ -585,6 +585,85 @@ impl Doc {
     }
 }
 
+/// `extractSymbol(first, second, list)` (`Notepad_plus.cpp:5497-5527`): the word after the first
+/// `first second` pair in a UDL's encoded Comments list (`SCE_USER_KWLIST_COMMENTS`), up to a
+/// space, at most 127 bytes. `00` is the line symbol, `03` and `04` the stream symbols
+/// (`:5560-5566`).
+pub fn extract_symbol(first: u8, second: u8, list: &str) -> String {
+    let bytes = list.as_bytes();
+    let mut extracted = Vec::new();
+    let mut found = false;
+    let mut i = 0;
+    while i < bytes.len() && extracted.len() < 127 {
+        if found {
+            if bytes[i] == b' ' {
+                break;
+            }
+            extracted.push(bytes[i]);
+        } else if bytes[i] == first && bytes.get(i + 1) == Some(&second) {
+            found = true;
+            i += 1;
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&extracted).into_owned()
+}
+
+/// `edits`, each at offsets of the text the previous ones left (as [`Outcome::edits`]), as
+/// ranges of `text` before any of them, ascending and disjoint. Notepad++'s edits run forwards
+/// (each after the previous one's new text) or backwards (each before the previous one's
+/// range); any other order becomes the one edit between the first and last changed bytes.
+pub fn disjoint(text: &str, edits: &[Edit]) -> Vec<(Range<usize>, String)> {
+    let forwards = edits
+        .windows(2)
+        .all(|pair| pair[1].range.start >= pair[0].range.start + pair[0].text.len());
+    if forwards {
+        let mut delta = 0isize;
+        return edits
+            .iter()
+            .map(|edit| {
+                let start = (edit.range.start as isize - delta) as usize;
+                let range = start..start + edit.range.len();
+                delta += edit.text.len() as isize - edit.range.len() as isize;
+                (range, edit.text.clone())
+            })
+            .collect();
+    }
+    let backwards = edits
+        .windows(2)
+        .all(|pair| pair[1].range.end <= pair[0].range.start);
+    if backwards {
+        return edits
+            .iter()
+            .rev()
+            .map(|edit| (edit.range.clone(), edit.text.clone()))
+            .collect();
+    }
+    let after = apply(text, edits);
+    let (old, new) = (text.as_bytes(), after.as_bytes());
+    let mut prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    while !text.is_char_boundary(prefix) || !after.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let mut suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !text.is_char_boundary(old.len() - suffix) || !after.is_char_boundary(new.len() - suffix)
+    {
+        suffix -= 1;
+    }
+    if prefix == old.len() && prefix == new.len() {
+        return Vec::new();
+    }
+    vec![(
+        prefix..old.len() - suffix,
+        after[prefix..new.len() - suffix].to_string(),
+    )]
+}
+
 /// `_strnicmp(a, b, n) == 0` on C strings.
 fn strnicmp(a: &[u8], b: &[u8], n: i64) -> bool {
     for i in 0..n.max(0) as usize {

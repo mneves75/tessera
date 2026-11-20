@@ -555,8 +555,18 @@ Multi-Selection Editor" dialog (`ScintillaComponent/columnEditor.rc`, `columnEdi
 Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/commands/column.rs`.
 
 - Text to Insert, or Number to Insert with Initial number, Increase by, Repeat, Format (Dec, Hex
-  with a-f or A-F, Oct, Bin) and Leading (None, Zeros, Spaces). The fields start as
-  `ColumnEditorParam`'s defaults (`Parameters.h:1203-1215`).
+  with a-f or A-F, Oct, Bin) and Leading (None, Zeros, Spaces).
+- **EDIT-COLED-2.** The fields open as `config.xml`'s `<ColumnEditor>` keeps them
+  (`columnEditor.cpp:70-108`), else as `ColumnEditorParam`'s defaults (`Parameters.h:1201-1214`):
+  Number to Insert (`_mainChoice = activeNumeric`, `NppConstants.h:164-165`), empty fields,
+  decimal, no leading. A number field reopens as `setNumericFields` writes it (677-745): decimal
+  unsigned, another base in its digits. However the dialog closes, its fields are kept, as
+  Notepad++ stores each change as it is typed (451-540): an empty number field as none (`-1`), one
+  that does not parse not at all. They reach the file with the exit write
+  (`NppBigSwitch.cpp:2973`). The section is read by `feedColumnEditorParameters` and written by
+  `writeColumnEditorSettings` (`Parameters.cpp:3855-3925`, `5554-5644`; chapter 02, config.md).
+  Tests `the_fields_are_kept_in_config_xml`, `column_editor_reads_and_writes_its_fields`,
+  `field_text_follows_set_numeric_fields`.
 - A number field that does not parse keeps the dialog open with Notepad++'s balloon text
   (`Entered string "9":` and the base's digits, `sendValidationErrorMessage`,
   `columnEditor.cpp:793-821`) shown under the fields, and nothing is written (276-299).
@@ -570,8 +580,6 @@ Tessera's first modal dialog (CMD-DIALOG-1). App half in `crates/tessera/src/com
   `column_of`, `find_column`, `caret_insertions`).
 - The edit goes through the registry's `apply_view_edits` as one undoable step, and every break
   keeps its own ending (`Applied::of_edits`), as Notepad++'s `SCI_BEGINUNDOACTION` group does.
-- Deviation: the fields are not kept between openings or in `config.xml` (Notepad++ keeps them,
-  `Parameters.cpp` `ColumnEditor` node), until the settings door exists.
 - Tests: `columns_count_as_scintilla`, `caret_mode_inserts_down_to_the_last_line`,
   `inserts_and_messages_follow_the_dialog`, `applied_moves_exceptions_past_insertions`,
   `numbers_go_down_from_the_caret_as_one_undo`, `text_replaces_every_selection`,
@@ -680,6 +688,72 @@ Notepad++ sets. The fixtures are in `crates/npp_core/src/comment/tests.rs`.
   on the inner side of each symbol goes too. It repeats until none is left, so nested comments
   unwrap. Symbols are matched without regard to case, and only at a word start
   (`SCFIND_WORDSTART`), so a `*/` right after `)` is not found.
+
+- **In Tessera** (`crates/tessera/src/commands/comment.rs`): the symbols are the document
+  language's, langs.xml's first `<Language>` of that id (`Buffer::getCommentLineSymbol`), or a
+  UDL's `00`, `03` and `04` Comments words (`extractSymbol`, `Notepad_plus.cpp:5497-5527`,
+  `:5553-5567`). BaanC and Fortran 77 take their quirks from the language id. A read-only
+  document is left alone, selection included (`:5533`). The edits run on the Notepad++ view (CR
+  LF and CR breaks as their bytes) and reach the buffer as one undoable edit through
+  `Documents::apply_view_edits`; `comment::disjoint` turns Scintilla's ordered edits into ranges
+  of the text before them. The selection Notepad++ sets replaces every selection.
+
+## Binary content (EDIT-BIN-1)
+
+Edit > Paste Special > Copy, Cut and Paste Binary Content (`NppCommands.cpp:555-633`, `:665-707`).
+
+- **Copy and Cut** take `SCI_GETSELTEXT`, the selections' view bytes in document order (NUL and
+  each break's real bytes included). Notepad++ puts them on the clipboard as `CF_TEXT` with their
+  length in its registered `CF_NPPTEXTLEN` format. Tessera writes them as
+  `public.utf8-plain-text` and the length, eight bytes little-endian, as the private type
+  `org.tessera.binary-length`. Nothing is selected: nothing happens. Cut then clears every
+  selection (`SCI_REPLACESEL ""`).
+- **Paste** with the length inserts that many bytes, never more than the text holds (`safeLen`).
+  Without it, it inserts the text up to its first NUL, as `SCI_REPLACESEL` reads a C string. Every
+  selection is cleared and the bytes go at the main one, the caret after them, as one undoable
+  edit through `Documents::apply_view_edits`. Bytes that are not UTF-8 are replaced by U+FFFD
+  (ADR 0006: the document is UTF-8).
+- Deviation: Scintilla joins a rectangular selection's rows with EOLs; Zed has no rectangular
+  selection, so its multiple selections are concatenated as stream selections are.
+
+## Read-Only Attribute in Windows (EDIT-RO-2)
+
+Edit > Read-Only Attribute in Windows (`NppCommands.cpp:2301-2326`) toggles the file's
+`FILE_ATTRIBUTE_READONLY` (`toggleReadOnlyFlagFromFileAttributes`, `Common.cpp:1708-1748`) and
+then `buf->setFileReadOnly`. macOS's equivalent is the owner write bit (windows-mapping.md).
+
+- The bit is flipped through the document door (`crate::fs::toggle_owner_write`) by
+  `safe_save::toggle_owner_write_bound`: the path resolves as a save resolves it, the folder, the
+  name and the entry (opened without following a link) must be the document's bound ones, and the
+  mode is read and changed on that descriptor (`fstat`, `fchmod`). A set bit is cleared, a clear
+  one set; the other bits stay.
+- The buffer's read-only state follows: a cleared bit makes it read-only, a set bit makes it
+  editable. Zed keeps one read-only flag where Notepad++ keeps the file's and Edit > Read-Only's
+  apart, so making the file writable also ends Edit > Read-Only (deviation).
+- A refusal (another file at the name, no binding) or a failure shows Notepad++'s title
+  "Changing file read-only attribute failed" with the reason; the mode is untouched. Windows' UAC
+  retry has no macOS counterpart.
+- Only a document read from an existing file has the command; an untitled one does nothing
+  (`Notepad_plus.cpp:2788-2795` greys it).
+
+## Date Time (customized) (EDIT-DATE-1)
+
+Edit > Insert > Date Time (customized) (`NppCommands.cpp:205-220`) replaces the selection with
+config.xml's `insertDateTime customizedFormat` (default `yyyy-MM-dd HH:mm:ss`,
+`Parameters.cpp:6895-6899`) formatted at the local time by `getDateTimeStrFrom`
+(`MISC/Common/Common.cpp:1635-1673`), ported as `npp_core::date_time::format`.
+
+- Every `t` becomes `\x01` first (`escapeTimeFormat`, `:1591-1603`), quoted or not.
+- The time pass (`GetTimeFormatEx`) reads `h`, `hh`, `H`, `HH`, `m`, `mm`, `s`, `ss`; the date
+  pass (`GetDateFormatEx`) reads its output: `d`, `dd`, `ddd`, `dddd`, `M`…`MMMM`, `y`, `yy`,
+  `yyyy` (three or five `y` as four) and `g`/`gg`.
+- Then `\x01\x01` is the AM/PM string and a lone `\x01` its first letter (`unescapeTimeFormat`,
+  `:1606-1632`).
+- Each pass copies single-quoted text without its quotes (`''` is one quote), so the date pass
+  reads text quoted for the time pass. This follows the Windows API's documented rules; it was not
+  checked on Windows.
+- The names (months, days, AM/PM, era) are `NSDateFormatter`'s in the user's region format, the
+  locale Windows' `LOCALE_NAME_USER_DEFAULT` stands for.
 
 ## Auto-completion and call tips (EDIT-AC-1, M4)
 

@@ -80,10 +80,14 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
 2. **Unknowns kept.** Notepad++ deletes `<GUIConfigs>` and writes it anew (`:7660-7666`), losing
    what it does not know. Tessera writes, after the known entries, each known entry's unknown
    attributes and children, then the unknown entries (another name, no name, comments,
-   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (`FileBrowser`,
-   `ColumnEditor`, a repeated section), the root's attributes and top-level comments stay where
-   they were. Missing sections are added in the order `FindHistory`, `History`, `ProjectPanels`,
-   `GUIConfigs`.
+   `DockingManager`) in file order. Other elements of `<NotepadPlus>` (`FileBrowser`, a repeated
+   section), the root's attributes and top-level comments stay where they were. Missing sections
+   are added in the order `FindHistory`, `History`, `ProjectPanels`, `GUIConfigs`.
+3. **`<ColumnEditor>`** (EDIT-COLED-2) is read as `feedColumnEditorParameters` reads it
+   (`:3855-3925`): with no `<text>` nothing after it is read, a number below 0 is none. It is
+   written as `writeColumnEditorSettings` writes it (`:5554-5644`), where it was, with its unknown
+   attributes and children kept. A file without one gets one, last, only once the Column Editor
+   has been used; Notepad++ writes it at every exit.
 
 ## Deviations
 
@@ -223,12 +227,12 @@ field changes in Tessera.
 | Print | `lineNumber` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `formFeedPageBreak` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `printOption` | 0–3, else kept | `3` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `headerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `headerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `headerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `footerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `footerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
-| Print | `footerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
+| Print | `headerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
+| Print | `headerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
+| Print | `headerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
+| Print | `footerLeft` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
+| Print | `footerMiddle` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
+| Print | `footerRight` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | applied: the printed page's header and footer (FILE-PRINT-2) |
 | Print | `headerFontName` | string, absent `` | "" | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `headerFontStyle` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `headerFontSize` | int, absent 0 | `0` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
@@ -279,7 +283,7 @@ field changes in Tessera.
 | openSaveDir | `defaultDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
 | openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
 | titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet |
-| insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet |
+| insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1) |
 | insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet |
 | wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
 | wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |

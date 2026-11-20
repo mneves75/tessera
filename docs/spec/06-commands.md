@@ -319,6 +319,33 @@ selection, so a column selection is several ranges where Notepad++ counts one; l
 separated by line breaks, not Notepad++'s CR. Tests `summary_counts_the_documents_real_bytes`,
 `npp_core::summary::tests`.
 
+## The editor's context menu (EDIT-CTX-1)
+
+- At start-up `contextMenu.xml` is read from the settings folder through the settings door
+  (`Parameters.cpp:1733-1754`). When it is missing, Notepad++'s built-in content
+  (`CONTEXTMENU_XML_CONTENT`, kept byte for byte with its CR LF breaks in
+  `crates/npp_core/src/formats/context_menu/default.xml`) is written first, as
+  `generateXmlFromScratch` does. A file that cannot be read or parsed leaves the editor with no
+  context menu (`_pXmlContextMenuDoc` null); Zed's own menu is never shown. Tests
+  `the_editor_menu_is_the_file_s_never_zed_s`, `npp_core::formats::context_menu::tests`.
+- Items are read as `getContextMenuFromXmlTree` reads them (`Parameters.cpp:3107`): by `id`, or by
+  `MenuEntryName` and `MenuItemName` matched against the English menu bar, with `FolderName`
+  submenus and `ItemNameAs` names; `TranslateID` names come from the loaded translation's
+  `<MiscStrings>`. An unnamed item takes the menu bar's label, translated when a translation is
+  loaded (`Notepad_plus.cpp:735-745`). Each item carries the menu bar's `NppCommand`, so it goes
+  through the command funnel (CMD-FUNNEL-1) and macro recording captures it (MACRO-REC-1). A
+  command the menu bar shows disabled is disabled here too (`ContextMenu.cpp:92-104`). Test
+  `a_context_menu_command_is_recorded`.
+- A right click outside the selections puts the caret where it clicked first, as Scintilla's right
+  button does. Test `a_click_outside_the_selection_moves_the_caret`.
+- Settings > Edit Popup ContextMenu (`NppCommands.cpp:3521-3533`) shows Notepad++'s notice
+  (`ContextMenuXmlEditWarning`, translated when the translation has it, L10N-MSG-1), then opens
+  the settings folder's `contextMenu.xml` in the editor. As in Notepad++, the edited file applies
+  at the next start. Test `edit_popup_context_menu_opens_the_file`.
+- **macOS adaptation.** Notepad++ copies a `contextMenu.xml` from its install folder when one is
+  there (`Parameters.cpp:1738-1743`); Tessera ships none, so the built-in content is always the
+  default.
+
 ## Path Completion (EDIT-PATHC-1)
 
 Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
@@ -328,15 +355,21 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
   (`getRawPath`, 556-574). Notepad++ looks for a drive letter and colon at the input's start or
   after whitespace, `'`, `"` or `(` (551-554); Tessera looks for the last `/` in that position,
   so `a/b` and `http://` start no path.
+- **macOS adaptation.** `~/` in that position starts a path too. `~` is read as the home folder
+  (`$HOME`) for the listing and the path's kind, and the entries keep `~/` as typed. Test
+  `a_tilde_path_lists_the_home_folder`.
 - A path naming a file, with or without a trailing separator, shows nothing (583-586). A folder
   lists itself (587-592); otherwise the folder up to the last separator is listed (595-603).
 - Each entry is the folder with one trailing `/`, the name, and a `/` after a folder; `.` and `..`
   are skipped and at most 2000 entries are read (634-668). A folder that cannot be read shows
   nothing (666-667). Choosing an entry replaces the typed path (674).
+- The menu lists every entry and opens on the first one that starts with the typed path, ignoring
+  case (`SCI_AUTOCSETIGNORECASE`, `SCI_AUTOCSETCASEINSENSITIVEBEHAVIOUR`, 671-674). When no entry
+  starts with it, no menu opens, as Scintilla's auto-hide box cancels itself
+  (`AutoComplete::Select`). It never matches fuzzily. Test `the_menu_opens_on_the_first_prefix_match`.
 - It reads one directory listing and the kind of the typed path; nothing reaches the network.
-- Departures: Zed's completion menu filters fuzzily on the name typed after the listed folder,
-  where Scintilla's box selects the first entry with the typed prefix, ignoring case (671-673);
-  entries are sorted without case, since APFS lists them in no order. A listing over 2000 entries
+- Departures: entries are sorted without case, since APFS lists them in no order. Characters typed
+  after the menu opens filter it as Zed's menu does, where Scintilla moves the selection. A listing over 2000 entries
   takes the first 2000 the system returns. The menu replaces the editor's completion provider with
   one that shows the listing once and then defers to Zed's project provider.
 - Tests `path_completion_lists_the_folder_and_replaces_the_path`,
@@ -354,10 +387,19 @@ File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::fileP
 - Line numbers print while the line-number margin shows (325-328, 507-508); Tessera follows Zed's
   `gutter.line_numbers` and starts each line with its document line number, right-aligned to the
   widest one printed, then two spaces (`npp_core::print::printed_text`).
-- Notepad++'s header and footer come from config.xml's `<GUIConfig name="Print">`
-  (`Parameters.cpp:6714-6743`) and are empty by default, so nothing is printed there. Tessera does
-  not read that element until M7, so it prints neither; `$(CURRENT_PRINTING_PAGE)` and the date
-  variables (264-371) wait with it.
+- **FILE-PRINT-2.** The header and footer come from config.xml's `<GUIConfig name="Print">`
+  (`headerLeft` … `footerRight`, `Parameters.cpp:6714-6743`) and are empty by default, so nothing
+  is printed there. A part that is not empty has its first `$(SHORT_DATE)`, `$(LONG_DATE)` and
+  `$(TIME)` replaced once each (`replaceStr`, `Printer.cpp:24-30`, 260-320), then the Run dialog's
+  variables expanded into 255 units (`expandNppEnvironmentStrs`); on each page its first
+  `$(CURRENT_PRINTING_PAGE)` is the page number (352-356). The dates are the user's region
+  format's short and full date and short time (`GetDateFormat`/`GetTimeFormat`, 254-258, read
+  through `NSDateFormatter` as for Insert Date Time). Parts are drawn in the page's margins as
+  `doPrint` draws them (344-470): left parts 5 points in from the left margin, right parts 5
+  points in from the right one, middle parts centered, black. Tests
+  `the_header_and_footer_come_from_config_xml`, `npp_core::print::tests`.
+- Departures: the parts print in AppKit's default 12-point font, not `headerFontName`,
+  `headerFontStyle` and their sizes, and the margins are the print panel's, not config.xml's.
 - macOS prints through AppKit's `NSPrintOperation`, which GPUI does not wrap, on an off-screen
   `NSTextView` in the editor's buffer font and size, black text, fitted to the paper's width. The
   panel is a sheet on the window. The job is titled with the file name, "Untitled" for an

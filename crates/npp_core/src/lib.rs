@@ -11,6 +11,7 @@ pub mod clipboard_history;
 pub mod codepage;
 pub mod column_editor;
 pub mod comment;
+pub mod date_time;
 pub mod doc;
 pub mod doc_list;
 pub mod file_browser;

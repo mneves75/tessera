@@ -88,6 +88,7 @@ pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_EDIT_CLEARREADONLYFORALLDOCS",
     "IDM_EDIT_INSERT_DATETIME_SHORT",
     "IDM_EDIT_INSERT_DATETIME_LONG",
+    "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED",
     "IDM_EDIT_AUTOCOMPLETE",
     "IDM_EDIT_FUNCCALLTIP",
     "IDM_EDIT_FUNCCALLTIP_PREVIOUS",
@@ -220,14 +221,16 @@ fn perform(
             let (change, failed) = sort(name, &doc, 0);
             if let Some(line) = failed {
                 // NppCommands.cpp:1044-1055: the line, one-based in the document; the text stays.
-                let detail = format!("Unable to perform numeric sorting due to line {line}.");
-                let answer = window.prompt(
-                    gpui::PromptLevel::Info,
-                    "Sorting Error",
-                    Some(&detail),
-                    &["OK"],
+                let (title, detail) = crate::localization::message(
                     cx,
+                    "SortingError",
+                    "Sorting Error",
+                    "Unable to perform numeric sorting due to line $INT_REPLACE$.",
+                    i64::try_from(line).unwrap_or(i64::MAX),
+                    None,
                 );
+                let answer =
+                    window.prompt(gpui::PromptLevel::Info, &title, Some(&detail), &["OK"], cx);
                 *answered = Some(cx.background_executor().spawn(async move {
                     answer.await.ok();
                     Ok(())
@@ -266,13 +269,22 @@ fn perform(
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
         "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
         "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
+        "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED" => {
+            // NppCommands.cpp:205-220: config.xml's customizedFormat, in the region's names.
+            let format = cx
+                .try_global::<crate::preferences::Preferences>()
+                .and_then(|p| p.config.value("insertDateTime", Some("customizedFormat")))
+                .unwrap_or("yyyy-MM-dd HH:mm:ss")
+                .to_string();
+            replace_selection(&doc, custom_date_time(&format))
+        }
         "IDM_EDIT_PASTE_AS_HTML" => {
             pasteboard_text("public.html").and_then(|text| replace_selection(&doc, text))
         }
         "IDM_EDIT_PASTE_AS_RTF" => {
             pasteboard_text("public.rtf").and_then(|text| replace_selection(&doc, text))
         }
-        "IDM_EDIT_SEARCHONINTERNET" => return search_on_internet(&doc, cx),
+        "IDM_EDIT_SEARCHONINTERNET" => return search_on_internet(&doc, workspace, cx),
         "IDM_EDIT_OPENSELECTEDFILEFOLDERINEXPLORER" => {
             return reveal_selected_path(&doc, path.as_deref(), window, cx);
         }
@@ -558,26 +570,181 @@ fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
                 }
                 None => msg_send![class!(NSDate), date],
             };
-            let format = |date_style: usize, time_style: usize| -> String {
-                let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
-                let _: () = msg_send![&*formatter, setDateStyle: date_style];
-                let _: () = msg_send![&*formatter, setTimeStyle: time_style];
-                if let Some(id) = locale.and_then(ns_string) {
-                    let locale: Retained<AnyObject> =
-                        msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
-                    let _: () = msg_send![&*formatter, setLocale: &*locale];
-                }
-                if fixed.is_some() {
-                    let utc: Retained<AnyObject> =
-                        msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
-                    let _: () = msg_send![&*formatter, setTimeZone: &*utc];
-                }
-                let text: Retained<AnyObject> = msg_send![&*formatter, stringFromDate: &*date];
-                rust_string(&text)
+            let format = |date_style, time_style| {
+                styled_date(&date, date_style, time_style, locale, fixed.is_some())
             };
             let time = format(0, SHORT);
             let day = format(if long { LONG } else { SHORT }, 0);
             format!("{time} {day}")
+        }
+    })
+}
+
+/// `date` in `NSDateFormatter`'s date and time styles (0 none, 1 short, 3 full), in `locale`
+/// (the current one without), in UTC with `utc`.
+///
+/// # Safety
+///
+/// Main thread, inside an autorelease pool; `date` is an `NSDate`.
+unsafe fn styled_date(
+    date: &AnyObject,
+    date_style: usize,
+    time_style: usize,
+    locale: Option<&str>,
+    utc: bool,
+) -> String {
+    // SAFETY: Foundation calls with the argument types their selectors declare.
+    unsafe {
+        let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+        let _: () = msg_send![&*formatter, setDateStyle: date_style];
+        let _: () = msg_send![&*formatter, setTimeStyle: time_style];
+        if let Some(id) = locale.and_then(ns_string) {
+            let locale: Retained<AnyObject> =
+                msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+            let _: () = msg_send![&*formatter, setLocale: &*locale];
+        }
+        if utc {
+            let utc: Retained<AnyObject> =
+                msg_send![class!(NSTimeZone), timeZoneForSecondsFromGMT: 0isize];
+            let _: () = msg_send![&*formatter, setTimeZone: &*utc];
+        }
+        let text: Retained<AnyObject> = msg_send![&*formatter, stringFromDate: date];
+        rust_string(&text)
+    }
+}
+
+/// What the print header and footer's `$(SHORT_DATE)`, `$(LONG_DATE)` and `$(TIME)` stand for
+/// now, in the user's region format (`Printer.cpp:254-258`, FILE-PRINT-2): the short and full
+/// date styles and the short time style, as for Insert Date Time.
+pub(super) fn print_moment() -> npp_core::print::Moment {
+    let region = region_format_locale();
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let date: Retained<AnyObject> = msg_send![class!(NSDate), date];
+            let format = |date_style, time_style| {
+                styled_date(&date, date_style, time_style, region.as_deref(), false)
+            };
+            npp_core::print::Moment {
+                short_date: format(1, 0),
+                long_date: format(3, 0),
+                time: format(0, 1),
+            }
+        }
+    })
+}
+
+/// `getDateTimeStrFrom` (EDIT-DATE-1) at the local time now, with the month, day, AM/PM and era
+/// names of the user's region format ([`region_format_locale`]), as Windows' `GetDateFormatEx`
+/// takes them from `LOCALE_NAME_USER_DEFAULT`.
+fn custom_date_time(format: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as libc::time_t);
+    // SAFETY: localtime_r fills the zeroed tm from a valid time_t.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    let moment = npp_core::date_time::Moment {
+        year: tm.tm_year + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
+        weekday: tm.tm_wday as u32,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        second: tm.tm_sec as u32,
+    };
+    npp_core::date_time::format(
+        format,
+        &moment,
+        &locale_names(region_format_locale().as_deref()),
+    )
+}
+
+/// `NSDateFormatter`'s symbols in `locale` (the current one without), English where one is
+/// missing.
+fn locale_names(locale: Option<&str>) -> npp_core::date_time::Names {
+    let fallback = npp_core::date_time::Names {
+        months: [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ]
+        .map(String::from),
+        short_months: [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ]
+        .map(String::from),
+        days: [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ]
+        .map(String::from),
+        short_days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(String::from),
+        am: "AM".into(),
+        pm: "PM".into(),
+        era: "A.D.".into(),
+    };
+    autoreleasepool(|_| {
+        // SAFETY: Foundation calls with the argument types their selectors declare.
+        unsafe {
+            let formatter: Retained<AnyObject> = msg_send![class!(NSDateFormatter), new];
+            if let Some(id) = locale.and_then(ns_string) {
+                let locale: Retained<AnyObject> =
+                    msg_send![class!(NSLocale), localeWithLocaleIdentifier: &*id];
+                let _: () = msg_send![&*formatter, setLocale: &*locale];
+            }
+            let list = |array: Option<Retained<AnyObject>>| -> Vec<String> {
+                let Some(array) = array else {
+                    return Vec::new();
+                };
+                let count: usize = msg_send![&*array, count];
+                (0..count)
+                    .map(|i| {
+                        let item: Retained<AnyObject> = msg_send![&*array, objectAtIndex: i];
+                        rust_string(&item)
+                    })
+                    .collect()
+            };
+            let one = |text: Option<Retained<AnyObject>>, or: &str| {
+                text.map(|text| rust_string(&text))
+                    .unwrap_or_else(|| or.to_string())
+            };
+            let mut names = fallback.clone();
+            if let Ok(months) = list(msg_send![&*formatter, monthSymbols]).try_into() {
+                names.months = months;
+            }
+            if let Ok(months) = list(msg_send![&*formatter, shortMonthSymbols]).try_into() {
+                names.short_months = months;
+            }
+            if let Ok(days) = list(msg_send![&*formatter, weekdaySymbols]).try_into() {
+                names.days = days;
+            }
+            if let Ok(days) = list(msg_send![&*formatter, shortWeekdaySymbols]).try_into() {
+                names.short_days = days;
+            }
+            names.am = one(msg_send![&*formatter, AMSymbol], "AM");
+            names.pm = one(msg_send![&*formatter, PMSymbol], "PM");
+            if let Some(era) = list(msg_send![&*formatter, eraSymbols]).get(1) {
+                names.era = era.clone();
+            }
+            names
         }
     })
 }
@@ -737,14 +904,34 @@ pub(super) fn run_values(
     values
 }
 
-/// IDM_EDIT_SEARCHONINTERNET (NppCommands.cpp:845): the current word in Notepad++'s default
-/// engine (Google, Parameters.h:878), on the user's click. One selection only.
-fn search_on_internet(doc: &Doc, cx: &mut Context<Workspace>) {
+/// IDM_EDIT_SEARCHONINTERNET (NppCommands.cpp:845-885): config.xml's search engine
+/// (`npp_core::preferences::search_engine_url`) with the Run variables filled in, the current word
+/// URL-encoded, opened on the user's click. One selection only.
+fn search_on_internet(doc: &Doc, workspace: &Workspace, cx: &mut Context<Workspace>) {
     if doc.sels.len() != 1 {
         return;
     }
-    let word = urlencoding::encode(current_word(doc));
-    cx.open_url(&format!("https://www.google.com/search?q={word}"));
+    let (choice, custom) = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| {
+            let value = |attr| {
+                preferences
+                    .config
+                    .value("searchEngine", Some(attr))
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            (value("searchEngineChoice"), value("searchEngineCustom"))
+        })
+        .unwrap_or_default();
+    let url = npp_core::preferences::search_engine_url(&choice, &custom);
+    let values = run_values(workspace, cx);
+    let word = urlencoding::encode(current_word(doc)).into_owned();
+    let url = npp_core::run::expand_vars(&url, usize::MAX, |var| match var {
+        npp_core::run::Var::CurrentWord => word.clone(),
+        var => values.get(var),
+    });
+    cx.open_url(&url);
 }
 
 /// `NPPM_GETFILENAMEATCURSOR` (NppBigSwitch.cpp:1150): the current word; when it holds no slash,
@@ -3789,6 +3976,52 @@ pub(super) mod tests {
         );
     }
 
+    /// Change Search Engine... opens Preferences at Search Engine (NppCommands.cpp:888-893); a
+    /// pick there is written to config.xml and Search on Internet uses it, and a custom URL typed
+    /// into the box takes its variables.
+    #[gpui::test]
+    async fn change_search_engine_picks_the_engine_search_uses(cx: &mut gpui::TestAppContext) {
+        use crate::preferences_dialog::PreferencesDialog;
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        send("IDM_EDIT_CHANGESEARCHENGINE", &workspace, cx);
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<PreferencesDialog>(cx)
+            })
+            .expect("Preferences opens");
+        let page = npp_core::preferences::PAGES
+            .iter()
+            .find(|page| page.key == "SearchEngine")
+            .expect("the page");
+        let control = |id: u32| page.controls.iter().find(|c| c.id == id).expect("control");
+        dialog.update(cx, |dialog, cx| dialog.click(control(6279), 0, cx));
+        set_marked(&editor, "hello woˇrld", cx);
+        send("IDM_EDIT_SEARCHONINTERNET", &workspace, cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://stackoverflow.com/search?q=world")
+        );
+        dialog.update(cx, |dialog, cx| {
+            dialog.click(control(6276), 0, cx);
+            dialog.type_text(control(6277), "https://example.org/?q=$(CURRENT_WORD)", cx);
+        });
+        send("IDM_EDIT_SEARCHONINTERNET", &workspace, cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.org/?q=world")
+        );
+        let config = cx.update(|_, cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .clone()
+        });
+        assert_eq!(
+            config.value("searchEngine", Some("searchEngineChoice")),
+            Some("0")
+        );
+    }
+
     /// Open Containing Folder in Finder takes the file name at the caret, relative to the
     /// document's folder when needed, and says so when it does not exist (NppCommands.cpp:761).
     #[gpui::test]
@@ -3874,6 +4107,32 @@ pub(super) mod tests {
             assert!(after.contains(':') && !after.contains('x'), "{after}");
             assert_eq!(undo(&editor, cx), "axb");
         }
+    }
+
+    /// Date Time (customized) inserts config.xml's customizedFormat through
+    /// `getDateTimeStrFrom` (NppCommands.cpp:205-220), replacing the selection, one Undo.
+    #[gpui::test]
+    async fn insert_date_time_customized_uses_the_config_format(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "insertDateTime",
+                Some("customizedFormat"),
+                "[yyyy]",
+            )
+        });
+        set_marked(&editor, "a«xˇ»b", cx);
+        send("IDM_EDIT_INSERT_DATETIME_CUSTOMIZED", &workspace, cx);
+        // SAFETY: localtime_r fills the zeroed tm from a valid time_t.
+        let year = unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&now, &mut tm);
+            tm.tm_year + 1900
+        };
+        assert_eq!(marked(&editor, cx), format!("a[{year}]ˇb"));
+        assert_eq!(undo(&editor, cx), "axb");
     }
 
     /// Paste HTML/RTF Content inserts the clipboard's raw markup (NppCommands.cpp:895), read
@@ -4174,6 +4433,26 @@ pub(super) mod tests {
         assert_eq!(message, "Sorting Error");
         assert_eq!(detail, "Unable to perform numeric sorting due to line 4.");
         assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "x\n2\n1\n-");
+    }
+
+    /// L10N-MSG-1: with a translation loaded, the prompt is its `<SortingError>`, the line filled
+    /// in (`localization.cpp:1493-1523`).
+    #[gpui::test]
+    async fn a_failed_numeric_sort_speaks_the_translation(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            assert!(crate::localization::switch("Français", cx).expect("switch"));
+        });
+        set_marked(&editor, "x\n«2\n1\n-ˇ»", cx);
+        send("IDM_EDIT_SORTLINES_DECIMALDOT_ASCENDING", &workspace, cx);
+        cx.run_until_parked();
+        let (message, detail) = cx.pending_prompt().expect("a prompt");
+        assert_eq!(message, "Erreur de tri");
+        assert_eq!(
+            detail,
+            "Impossible d’effectuer le tri numérique à cause de la ligne 4."
+        );
     }
 
     /// Sort Lines in Locale Order (SortLocale.cpp:28-317), each "after" written from that code.

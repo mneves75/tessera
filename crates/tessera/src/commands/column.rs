@@ -15,7 +15,8 @@ use gpui::{
 };
 use language::language_settings::LanguageSettings;
 use npp_core::column_editor::{
-    Base, Insert, Leading, caret_insertions, column_of, invalid_field_message, parse_field,
+    Base, Insert, Leading, Params, caret_insertions, column_of, field_text, invalid_field_message,
+    parse_field,
 };
 use npp_core::doc::Applied;
 use ui::{h_flex, prelude::*};
@@ -45,8 +46,9 @@ pub(crate) fn run(
     super::done()
 }
 
-/// The dialog. Its fields start as Notepad++'s `ColumnEditorParam` defaults
-/// (`Parameters.h:1203-1215`): text mode, empty fields, decimal, no leading.
+/// The dialog. Its fields start as `config.xml`'s `<ColumnEditor>` keeps them, else as
+/// Notepad++'s `ColumnEditorParam` defaults (`columnEditor.cpp:70-108`, EDIT-COLED-2); however it
+/// closes, they are kept there for the next time and the exit write (`NppBigSwitch.cpp:2973`).
 pub(crate) struct ColumnEditor {
     target: Entity<Editor>,
     numbers: bool,
@@ -61,17 +63,56 @@ pub(crate) struct ColumnEditor {
 
 impl ColumnEditor {
     fn new(target: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let params = cx
+            .try_global::<crate::preferences::Preferences>()
+            .and_then(|preferences| preferences.config.column_editor.clone())
+            .unwrap_or_default();
+        let number = |value| field_text(params.base, value);
         Self {
             target,
-            numbers: false,
-            text: dialog::field("", window, cx),
-            initial: dialog::field("", window, cx),
-            increase: dialog::field("", window, cx),
-            repeat: dialog::field("", window, cx),
-            base: Base::Decimal,
-            leading: Leading::None,
+            numbers: !params.text_mode,
+            text: dialog::field(&params.text, window, cx),
+            initial: dialog::field(&number(params.initial), window, cx),
+            increase: dialog::field(&number(params.increase), window, cx),
+            repeat: dialog::field(&number(params.repeat), window, cx),
+            base: params.base,
+            leading: params.leading,
             invalid: None,
         }
+    }
+
+    /// The fields as `ColumnEditorParam` holds them: Notepad++ stores each change as it is typed
+    /// (`columnEditor.cpp:451-540`), an empty number field as none and one that does not parse
+    /// not at all.
+    fn remember(&self, cx: &mut App) {
+        if !cx.has_global::<crate::preferences::Preferences>() {
+            return;
+        }
+        let previous = cx
+            .global::<crate::preferences::Preferences>()
+            .config
+            .column_editor
+            .clone()
+            .unwrap_or_default();
+        let number = |field: &Entity<Editor>, before: Option<i32>| {
+            let text = dialog::text(field, cx);
+            if text.is_empty() {
+                None
+            } else {
+                parse_field(self.base, &text).or(before)
+            }
+        };
+        let params = Params {
+            text_mode: !self.numbers,
+            text: dialog::text(&self.text, cx),
+            initial: number(&self.initial, previous.initial),
+            increase: number(&self.increase, previous.increase),
+            repeat: number(&self.repeat, previous.repeat),
+            base: self.base,
+            leading: self.leading,
+        };
+        cx.global_mut::<crate::preferences::Preferences>()
+            .set_column_editor(params);
     }
 
     fn fields(&self, cx: &App) -> Vec<FocusHandle> {
@@ -229,7 +270,16 @@ fn write(
 
 impl EventEmitter<DismissEvent> for ColumnEditor {}
 
-impl ModalView for ColumnEditor {}
+impl ModalView for ColumnEditor {
+    fn on_before_dismiss(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> workspace::DismissDecision {
+        self.remember(cx);
+        workspace::DismissDecision::Dismiss(true)
+    }
+}
 
 impl Focusable for ColumnEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -420,6 +470,7 @@ mod tests {
         set_marked(&editor, "aˇb\nc«dˇ»e\n", cx);
         send("IDM_EDIT_COLUMNMODE", &workspace, cx);
         let dialog = dialog_of(&workspace, cx);
+        dialog.update(cx, |dialog, _| dialog.numbers = false);
         fill(
             &dialog.read_with(cx, |dialog, _| dialog.text.clone()),
             "XY",
@@ -457,5 +508,63 @@ mod tests {
         );
         assert_eq!(dialog_of(&workspace, cx), dialog, "still open");
         assert_eq!(editor.update(cx, |editor, cx| editor.text(cx)), "ab\n");
+    }
+
+    /// EDIT-COLED-2: the dialog opens on `config.xml`'s `<ColumnEditor>`, else on Number to
+    /// Insert with empty fields; however it closes, its fields are kept there for the next time
+    /// and the exit write (`columnEditor.cpp:70-108`, `451-540`, `Parameters.cpp:5554-5644`).
+    #[gpui::test]
+    async fn the_fields_are_kept_in_config_xml(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&editor, "ˇab\n", cx);
+        send("IDM_EDIT_COLUMNMODE", &workspace, cx);
+        let dialog = dialog_of(&workspace, cx);
+        assert!(
+            dialog.read_with(cx, |dialog, _| dialog.numbers),
+            "Number to Insert"
+        );
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.base = Base::HexUppercase;
+            dialog.leading = Leading::Spaces;
+            let (initial, repeat) = (dialog.initial.clone(), dialog.repeat.clone());
+            initial.update(cx, |field, cx| field.set_text("1A", window, cx));
+            repeat.update(cx, |field, cx| field.set_text("zz", window, cx));
+            dialog.cancel(&menu::Cancel, window, cx);
+        });
+        cx.run_until_parked();
+        let written = cx.update(|_, cx| {
+            String::from_utf8(
+                cx.global::<crate::preferences::Preferences>()
+                    .config
+                    .to_bytes(),
+            )
+            .expect("utf-8")
+        });
+        assert!(
+            written.contains(
+                r#"<number initial="26" increase="-1" repeat="-1" formatChoice="hexuc" leadingChoice="spaces" />"#
+            ),
+            "{written}"
+        );
+        send("IDM_EDIT_COLUMNMODE", &workspace, cx);
+        let dialog = dialog_of(&workspace, cx);
+        let shown = dialog.read_with(cx, |dialog, cx| {
+            (
+                dialog::text(&dialog.initial, cx),
+                dialog::text(&dialog.repeat, cx),
+                dialog.base,
+                dialog.leading,
+            )
+        });
+        assert_eq!(
+            shown,
+            (
+                "1A".to_owned(),
+                String::new(),
+                Base::HexUppercase,
+                Leading::Spaces
+            )
+        );
     }
 }

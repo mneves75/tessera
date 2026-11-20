@@ -320,3 +320,47 @@ fn edits_are_in_scintilla_order() {
         .collect();
     assert_eq!(edits, [(0..0, "<!-- "), (7..7, " -->")]);
 }
+
+#[test]
+fn udl_symbols_are_extracted_as_notepad_plus_plus_does() {
+    // A UDL Comments list as userDefineLang.xml stores it (`00` line, `03`/`04` stream).
+    let list = "00// 01 02 03/* 04*/";
+    assert_eq!(extract_symbol(b'0', b'0', list), "//");
+    assert_eq!(extract_symbol(b'0', b'3', list), "/*");
+    assert_eq!(extract_symbol(b'0', b'4', list), "*/");
+    assert_eq!(extract_symbol(b'0', b'1', list), "");
+    assert_eq!(extract_symbol(b'0', b'5', list), "");
+    assert_eq!(
+        extract_symbol(b'0', b'0', &format!("00{}", "x".repeat(200))).len(),
+        127
+    );
+}
+
+#[test]
+fn edits_become_disjoint_ranges_of_the_original_text() {
+    let edit = |range: Range<usize>, text: &str| Edit {
+        range,
+        text: text.to_string(),
+    };
+    // Forwards: the end symbol lands after the inserted start.
+    let text = "ab";
+    let edits = [edit(0..0, "<!-- "), edit(7..7, " -->")];
+    let ranges = disjoint(text, &edits);
+    assert_eq!(ranges, [(0..0, "<!-- ".into()), (2..2, " -->".into())]);
+    // Backwards: the end symbol goes first.
+    let text = "/* ab */";
+    let edits = [edit(5..8, ""), edit(0..3, "")];
+    assert_eq!(
+        disjoint(text, &edits),
+        [(0..3, String::new()), (5..8, String::new())]
+    );
+    // Any other order is one edit with the same result.
+    let text = "abcdef";
+    let edits = [edit(4..5, "X"), edit(1..2, "Y"), edit(5..6, "Z")];
+    let ranges = disjoint(text, &edits);
+    let mut rebuilt = text.to_string();
+    for (range, new) in ranges.iter().rev() {
+        rebuilt.replace_range(range.clone(), new);
+    }
+    assert_eq!(rebuilt, apply(text, &edits));
+}

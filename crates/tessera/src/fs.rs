@@ -379,6 +379,15 @@ impl Door {
         Ok(id)
     }
 
+    /// Flips the owner write bit of `buffer`'s document's file, under the save lock, on the very
+    /// file the document is bound to (`safe_save::toggle_owner_write_bound`); returns whether the
+    /// file is now read-only.
+    fn toggle_owner_write(&self, buffer: EntityId, path: &Path) -> Result<bool, Refused> {
+        let _one_at_a_time = self.lock();
+        let bound = (self.documents.binding_of(buffer)).unwrap_or(FileBinding::Unknown);
+        safe_save::toggle_owner_write_bound(path, &bound).map_err(Refused::Writer)
+    }
+
     /// Where a file this door trashed was, if `id` is one of them.
     fn trashed_from(&self, id: TrashId) -> Option<PathBuf> {
         self.trashed
@@ -499,6 +508,27 @@ pub fn trash(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<TrashId>> {
         }
         Ok(trashed)
     })
+}
+
+/// Edit › Read-Only Attribute in Windows (EDIT-RO-2): flips the owner write bit of `buffer`'s
+/// document's file through the door ([`Door::toggle_owner_write`]); resolves to whether the file
+/// is now read-only.
+pub fn toggle_owner_write(buffer: &Entity<Buffer>, cx: &mut App) -> Task<Result<bool>> {
+    let door = match file_door(cx) {
+        Ok(door) => door,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let id = buffer.entity_id();
+    let Some(path) = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.abs_path(cx))
+    else {
+        return Task::ready(Err(anyhow::anyhow!("an untitled document has no file")));
+    };
+    let toggling = smol::unblock(move || door.toggle_owner_write(id, &path));
+    cx.spawn(async move |_| toggling.await.map_err(for_prompt))
 }
 
 /// The door Search › Replace in Files writes the files no document shows through (SRCH-FIF-1),

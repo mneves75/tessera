@@ -84,6 +84,13 @@ impl Preferences {
         known
     }
 
+    /// The Column Editor's fields, kept in `<ColumnEditor>` (EDIT-COLED-2). From then on the file
+    /// may be written.
+    pub fn set_column_editor(&mut self, params: npp_core::column_editor::Params) {
+        self.config.column_editor = Some(params);
+        self.writable = true;
+    }
+
     /// Writes `config.xml` through `root`, as Notepad++'s exit write does (`saveConfig_xml`,
     /// `Parameters.cpp:1973`). Returns false, writing nothing, while the file on disk is one
     /// Tessera could not read and no preference has changed.

@@ -4,8 +4,10 @@
 use gpui::{Context, Window};
 use workspace::Workspace;
 
+mod binary;
 mod case_fold;
 mod column;
+mod comment;
 mod edit;
 mod file;
 mod hash;
@@ -106,7 +108,9 @@ type Run = fn(&str, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Don
 /// the network); and its runner. A command a module performs is in exactly one of the two lists, so
 /// `tessera-cli run` derives its allowlist from them.
 const MODULES: &[(&[&str], &[&str], Run)] = &[
+    (binary::STAYS_IN, binary::REACHES_OUT, binary::run),
     (column::STAYS_IN, column::REACHES_OUT, column::run),
+    (comment::STAYS_IN, comment::REACHES_OUT, comment::run),
     (edit::STAYS_IN, edit::REACHES_OUT, edit::run),
     (file::STAYS_IN, file::REACHES_OUT, file::run),
     (hash::STAYS_IN, hash::REACHES_OUT, hash::run),
@@ -146,6 +150,12 @@ pub(crate) fn space_and_tab_shown(cx: &gpui::App) -> bool {
 /// Whether a macro is being recorded (Start and Stop grey each other out).
 pub(crate) fn recording(cx: &gpui::App) -> bool {
     macros::recording(cx)
+}
+
+/// The current macro's steps.
+#[cfg(test)]
+pub(crate) fn recorded_steps(cx: &gpui::App) -> Vec<npp_core::macros::Step> {
+    macros::recorded(cx)
 }
 
 /// Whether the current macro has steps (Playback is greyed without).

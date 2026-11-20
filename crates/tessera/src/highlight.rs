@@ -233,6 +233,51 @@ pub(crate) fn document_language(buffer: EntityId, cx: &App) -> Option<(LangType,
     doc_lang(&cx.global::<Highlighter>().documents, buffer)
 }
 
+/// The comment symbols of `buffer`'s document language (EDIT-CMT-1): langs.xml's `commentLine`,
+/// `commentStart` and `commentEnd` for a built-in language (`Buffer::getCommentLineSymbol`, the
+/// first `<Language>` of that id), or the `00`, `03` and `04` words of a UDL's Comments list
+/// (`Notepad_plus.cpp:5553-5567`). None for a buffer that is no document or names a UDL that is
+/// not loaded, where Notepad++ returns.
+pub(crate) fn comment_symbols(
+    buffer: EntityId,
+    cx: &App,
+) -> Option<(String, String, String, npp_core::comment::Quirk)> {
+    use npp_core::comment::{Quirk, extract_symbol};
+    let highlighter = cx.try_global::<Highlighter>()?;
+    let (lang, name) = doc_lang(&highlighter.documents, buffer)?;
+    if lang == LangType::User {
+        let list = &udl::find(&highlighter.defaults.udls, &name)?.lists[0];
+        return Some((
+            extract_symbol(b'0', b'0', list),
+            extract_symbol(b'0', b'3', list),
+            extract_symbol(b'0', b'4', list),
+            Quirk::None,
+        ));
+    }
+    let quirk = match lang {
+        LangType::Baanc => Quirk::BaanC,
+        LangType::Fortran77 => Quirk::Fortran77,
+        _ => Quirk::None,
+    };
+    Some(
+        match highlighter
+            .defaults
+            .langs
+            .languages
+            .iter()
+            .find(|language| language.lang == lang)
+        {
+            Some(language) => (
+                language.comment_line.clone(),
+                language.comment_start.clone(),
+                language.comment_end.clone(),
+                quirk,
+            ),
+            None => (String::new(), String::new(), String::new(), quirk),
+        },
+    )
+}
+
 /// A buffer's mirror: the language and styles it was set up with, and the text it last took.
 struct Mirror {
     lang: DocLang,

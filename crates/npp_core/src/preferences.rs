@@ -15,6 +15,9 @@ pub enum Kind {
     Radio { value: &'static str },
     /// A number, stepped within `min..=max`.
     Number { min: i64, max: i64 },
+    /// A text box: the field takes what is typed, at most `max` characters (the `WM_GETTEXT`
+    /// buffer less its NUL).
+    Text { max: usize },
 }
 
 /// A control Tessera performs: it changes one `config.xml` field.
@@ -99,6 +102,7 @@ const fn page(title: &'static str, key: &'static str, controls: &'static [Contro
 const NDDS: &str = "NewDocDefaultSettings";
 const AC: &str = "auto-completion";
 const SPV: &str = "ScintillaPrimaryView";
+const SE: &str = "searchEngine";
 
 /// The pages, in Notepad++'s order.
 pub const PAGES: &[Page] = &[
@@ -232,7 +236,33 @@ pub const PAGES: &[Page] = &[
     page("Delimiter", "Delimiter", &[]),
     page("Performance", "Performance", &[]),
     page("Cloud & Link", "Cloud", &[]),
-    page("Search Engine", "SearchEngine", &[]),
+    // `preference.rc:603-609`, `SearchEngineSubDlg::run_dlgProc` (`preferenceDlg.cpp:7131-7232`):
+    // the choice is `SearchEngineChoice` (`Parameters.h:877`); the text box sets the custom URL
+    // on each change (`EN_CHANGE`, `:7183-7189`) into a `MAX_PATH` buffer.
+    page(
+        "Search Engine",
+        "SearchEngine",
+        &[
+            radio(6272, "DuckDuckGo", SE, Some("searchEngineChoice"), "1"),
+            radio(6273, "Google", SE, Some("searchEngineChoice"), "2"),
+            radio(6275, "Yahoo!", SE, Some("searchEngineChoice"), "4"),
+            radio(6279, "Stack Overflow", SE, Some("searchEngineChoice"), "5"),
+            radio(
+                6276,
+                "Set your search engine here:",
+                SE,
+                Some("searchEngineChoice"),
+                "0",
+            ),
+            Control {
+                id: 6277,
+                label: "",
+                entry: SE,
+                attr: Some("searchEngineCustom"),
+                kind: Kind::Text { max: 259 },
+            },
+        ],
+    ),
     page("MISC.", "MISC", &[]),
 ];
 
@@ -316,7 +346,47 @@ pub fn is_set(control: &Control, value: &str) -> bool {
         // Any value but `off` is checked: a blink rate of 250 is on, as `autoCAction` 2 is.
         Kind::Check { off, .. } => value != off,
         Kind::Radio { value: v } => value == v,
-        Kind::Number { .. } => false,
+        Kind::Number { .. } | Kind::Text { .. } => false,
+    }
+}
+
+/// The raw value typed text gives a text box's field: at most `max` characters.
+pub fn typed(control: &Control, text: &str) -> String {
+    match control.kind {
+        Kind::Text { max } => text.chars().take(max).collect(),
+        _ => text.to_owned(),
+    }
+}
+
+/// `IDM_EDIT_SEARCHONINTERNET`'s URL (`NppCommands.cpp:845-885`) for config.xml's
+/// `searchEngineChoice` and `searchEngineCustom`, with `$(CURRENT_WORD)` and the other Run
+/// variables still in it. A custom URL loses its white space and must start with `http://` or
+/// `https://`, else Google's is used; Bing, retired, is DuckDuckGo.
+pub fn search_engine_url(choice: &str, custom: &str) -> String {
+    const GOOGLE: &str = "https://www.google.com/search?q=$(CURRENT_WORD)";
+    match choice.trim().parse::<i32>().unwrap_or(2) {
+        0 => {
+            let url: String = custom.chars().filter(|c| !c.is_whitespace()).collect();
+            if url.starts_with("http://") || url.starts_with("https://") {
+                url
+            } else {
+                GOOGLE.to_owned()
+            }
+        }
+        1 | 3 => "https://duckduckgo.com/?q=$(CURRENT_WORD)".to_owned(),
+        4 => "https://search.yahoo.com/search?q=$(CURRENT_WORD)".to_owned(),
+        5 => "https://stackoverflow.com/search?q=$(CURRENT_WORD)".to_owned(),
+        _ => GOOGLE.to_owned(),
+    }
+}
+
+/// `SearchEngineSubDlg`'s `WM_INITDIALOG` (`preferenceDlg.cpp:7138-7149`): a custom choice with
+/// no URL becomes Google, and Bing becomes DuckDuckGo; None when the choice stays.
+pub fn search_engine_on_open(choice: &str, custom: &str) -> Option<&'static str> {
+    match choice.trim() {
+        "0" if custom.is_empty() => Some("2"),
+        "3" => Some("1"),
+        _ => None,
     }
 }
 
@@ -329,6 +399,7 @@ pub fn clicked(control: &Control, value: &str, step: i64) -> String {
             let now: i64 = value.parse().unwrap_or(min);
             (now + step).clamp(min, max).to_string()
         }
+        Kind::Text { .. } => value.to_owned(),
     }
 }
 
@@ -484,5 +555,45 @@ mod tests {
         assert!(is_set(enable, "2"), "word completion is enabled");
         assert_eq!(clicked(enable, "2", 0), "0");
         assert_eq!(clicked(enable, "0", 0), "3");
+    }
+
+    #[test]
+    fn search_engine_urls() {
+        let word = "$(CURRENT_WORD)";
+        assert_eq!(
+            search_engine_url("2", ""),
+            format!("https://www.google.com/search?q={word}")
+        );
+        assert_eq!(
+            search_engine_url("1", ""),
+            format!("https://duckduckgo.com/?q={word}")
+        );
+        assert_eq!(search_engine_url("3", ""), search_engine_url("1", ""));
+        assert_eq!(
+            search_engine_url("4", ""),
+            format!("https://search.yahoo.com/search?q={word}")
+        );
+        assert_eq!(
+            search_engine_url("5", ""),
+            format!("https://stackoverflow.com/search?q={word}")
+        );
+        assert_eq!(
+            search_engine_url("0", " https://ex ample.org/?s=$(CURRENT_WORD) "),
+            "https://example.org/?s=$(CURRENT_WORD)"
+        );
+        assert_eq!(
+            search_engine_url("0", "ftp://x"),
+            search_engine_url("2", "")
+        );
+        assert_eq!(search_engine_url("0", ""), search_engine_url("2", ""));
+        assert_eq!(search_engine_on_open("0", ""), Some("2"));
+        assert_eq!(search_engine_on_open("0", "https://x"), None);
+        assert_eq!(search_engine_on_open("3", ""), Some("1"));
+        let custom = PAGES
+            .iter()
+            .flat_map(|p| p.controls)
+            .find(|c| c.id == 6277)
+            .expect("the URL box");
+        assert_eq!(typed(custom, &"x".repeat(300)).len(), 259);
     }
 }
