@@ -509,3 +509,62 @@ async fn config_auto_completion_drives_typing(cx: &mut TestAppContext) {
     let listed = editor.read_with(cx, |editor, _| words(editor));
     assert!(listed.is_empty(), "autoCAction 0 lists nothing: {listed:?}");
 }
+
+/// The editor's text with `|` at the caret.
+fn with_caret(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.update(cx, |editor, cx| {
+        let mut text = editor.text(cx);
+        text.insert(caret(editor, cx), '|');
+        text
+    })
+}
+
+/// Auto-insert (EDIT-PAIR-1): Notepad++ ships every pair off, so typing a bracket or a quote
+/// inserts only it, and Zed's own closing is off. With `parentheses` on, `(` closes and `)`
+/// steps over (`insertMatchedChars`, `AutoCompletion.cpp:891-901`, `:994-1031`); with
+/// `htmlXmlTag` on, `>` closes an HTML tag (`:984-992`).
+#[gpui::test]
+async fn auto_insert_follows_config_xml(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "", cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input("(\"'[{");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(\"'[{|", "every pair off");
+    editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("", window, cx);
+    });
+    cx.update(|_, cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-insert", Some("parentheses"), "yes"));
+    });
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(|)");
+    cx.simulate_input("a)");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)|");
+    cx.simulate_input("[");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)[|", "brackets stay off");
+    let playing = cx.update(|_, cx| super::PlayingMacro::start(cx));
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)[(|", "not while a macro plays");
+    drop(playing);
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)[((|)");
+}
+
+#[gpui::test]
+async fn auto_insert_closes_an_html_tag(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.html", "<div", cx).await;
+    cx.update(|cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-insert", Some("htmlXmlTag"), "yes"));
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input(">");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "<div>|</div>");
+}

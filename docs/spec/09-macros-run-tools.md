@@ -284,8 +284,9 @@ Playback (`IDM_MACRO_PLAYBACKRECORDEDMACRO`, 1476-1481) and Run a Macro Multiple
     refused (`open_and_close_all_refuse_the_macro`).
   - approx, with a fixture beside Notepad++'s expected result:
     - `SCI_REPLACESEL` plays as typed input, as Notepad++ follows a text step with `SCN_CHARADDED`
-      (`shortcut.cpp:1092-1106`). The difference: Zed's bracket rule wraps a selection in the pair,
-      so "(" over "x" gives "(x)" where Scintilla gives "(" (`typed_text_matches_replacesel`).
+      (`shortcut.cpp:1092-1106`). Zed's bracket wrapping is off (EDIT-PAIR-1), so "(" over "x"
+      gives "(" as in Scintilla, and auto-insert waits while a macro plays
+      (`typed_text_matches_replacesel`, `auto_insert_follows_config_xml`).
 - **Tessera refuses some of its own recordings.** A recording holding a `none` message
   is refused whole. Tab, Backtab, the arrow and page keys and the wrap forms of Home and End
   now play through the pure model, so every editor key Tessera records plays on an unwrapped,

@@ -107,6 +107,7 @@ const fn page(title: &'static str, key: &'static str, controls: &'static [Contro
 
 const NDDS: &str = "NewDocDefaultSettings";
 const AC: &str = "auto-completion";
+const AI: &str = "auto-insert";
 const SPV: &str = "ScintillaPrimaryView";
 const SE: &str = "searchEngine";
 
@@ -283,6 +284,20 @@ pub const PAGES: &[Page] = &[
                 "Ignore numbers",
                 AC,
                 Some("autoCIgnoreNumbers"),
+                "yes",
+                "no",
+            ),
+            // Auto-Insert (`preference.rc:503-509`, EDIT-PAIR-1).
+            check(6852, " (", AI, Some("parentheses"), "yes", "no"),
+            check(6853, " [", AI, Some("brackets"), "yes", "no"),
+            check(6854, " {", AI, Some("curlyBrackets"), "yes", "no"),
+            check(6855, " \"", AI, Some("doubleQuotes"), "yes", "no"),
+            check(6856, " '", AI, Some("quotes"), "yes", "no"),
+            check(
+                6857,
+                " html/xml close tag",
+                AI,
+                Some("htmlXmlTag"),
                 "yes",
                 "no",
             ),
@@ -525,7 +540,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("AutoCompletion", 6872 | 6815) => {
             "Not performed: the brief list and the parameter hints while typing are not wired (EDIT-AC-1)."
         }
-        ("AutoCompletion", 6857) => config::effect("auto-insert", None),
         ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
         ("MultiInstance", 6175) => config::effect("insertDateTime", Some("reverseDefaultOrder")),
         ("MultiInstance", 6182..=6190) => {

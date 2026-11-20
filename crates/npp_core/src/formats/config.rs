@@ -2015,7 +2015,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("auto-completion", "kept, no effect yet"),
     (
         "auto-insert",
-        "kept, no effect yet: Zed's own bracket and quote closing stays",
+        "applied: typing closes each pair that is `yes`, and `UserDefinePair`, as `insertMatchedChars` does; Zed's own closing is off (EDIT-PAIR-1, test `auto_insert_follows_config_xml`)",
     ),
     ("sessionExt", "kept, no effect yet"),
     ("workspaceExt", "kept, no effect yet"),

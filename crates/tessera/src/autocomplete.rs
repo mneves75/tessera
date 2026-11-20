@@ -18,6 +18,7 @@ use gpui::{
 use language::{Buffer, CodeLabel};
 use npp_core::{
     api::{self, Api, CallTip, Source, WordSettings},
+    auto_insert,
     formats::langs::LangType,
 };
 use project::{Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource};
@@ -225,6 +226,8 @@ struct State {
     loaded: Option<CallTip>,
     shown: Option<Shown>,
     editor: Option<WeakEntity<Editor>>,
+    /// The openings auto-insert closed (`InsertedMatchedChars`); Notepad++ keeps one per view.
+    inserted: auto_insert::Inserted,
 }
 
 /// Every full editor's state, by editor.
@@ -244,11 +247,23 @@ fn state(editor: EntityId, cx: &mut App) -> Rc<RefCell<State>> {
 /// Every full editor over one buffer completes from its language's file and shows call tips;
 /// a key that Scintilla's call tip does not survive closes it (`ScintillaBase.cxx:186-201`).
 pub fn init(cx: &mut App) {
-    cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
+    cx.observe_new(|editor: &mut Editor, window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() || editor.buffer().read(cx).as_singleton().is_none() {
             return;
         }
         editor.set_completion_provider(Some(Rc::new(Provider)));
+        if let Some(window) = window {
+            // Auto-insert runs before the call tip, as `SCN_CHARADDED` orders them
+            // (`NppNotification.cpp:216-219`).
+            cx.subscribe_in(&cx.entity(), window, |editor, _, event, window, cx| {
+                if let EditorEvent::InputHandled { text, .. } = event
+                    && let Some(ch) = text.chars().last()
+                {
+                    auto_insert(editor, ch, window, cx);
+                }
+            })
+            .detach();
+        }
         let weak = cx.entity().downgrade();
         state(cx.entity_id(), cx).borrow_mut().editor = Some(weak);
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
@@ -390,6 +405,123 @@ fn caret(editor: &Editor, cx: &App) -> usize {
 
 fn singleton(editor: &Editor, cx: &App) -> Option<gpui::Entity<Buffer>> {
     editor.buffer().read(cx).as_singleton()
+}
+
+/// Macro playbacks running; auto-insert waits for them, as `SCN_CHARADDED` skips it while
+/// recording or playing back (`NppNotification.cpp:206`). A playback holds its token, so one
+/// whose task is dropped ends with it.
+#[derive(Default)]
+struct Playing(Vec<std::rc::Weak<()>>);
+
+impl Global for Playing {}
+
+/// Held while a macro plays back: auto-insert is off until it drops.
+pub(crate) struct PlayingMacro(#[allow(dead_code)] Rc<()>);
+
+impl PlayingMacro {
+    pub(crate) fn start(cx: &mut App) -> Self {
+        let token = Rc::new(());
+        let playing = &mut cx.default_global::<Playing>().0;
+        playing.retain(|weak| weak.strong_count() > 0);
+        playing.push(Rc::downgrade(&token));
+        PlayingMacro(token)
+    }
+}
+
+fn macro_playing(cx: &App) -> bool {
+    cx.try_global::<Playing>()
+        .is_some_and(|playing| playing.0.iter().any(|weak| weak.strong_count() > 0))
+}
+
+/// `MatchedPairConf` from `config.xml`'s `auto-insert` (`Parameters.cpp:6802-6820`, EDIT-PAIR-1).
+pub(crate) fn matched_pairs(cx: &App) -> auto_insert::Pairs {
+    let Some(config) = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| &preferences.config)
+    else {
+        return auto_insert::Pairs::default();
+    };
+    let on = |attr| config.value("auto-insert", Some(attr)) == Some("yes");
+    auto_insert::Pairs {
+        parentheses: on("parentheses"),
+        brackets: on("brackets"),
+        curly_brackets: on("curlyBrackets"),
+        quotes: on("quotes"),
+        double_quotes: on("doubleQuotes"),
+        html_xml_tag: on("htmlXmlTag"),
+        user: config.matched_pairs.clone(),
+    }
+}
+
+/// A Zed buffer as `insertMatchedChars` reads it.
+struct Snapshot<'a>(&'a text::BufferSnapshot);
+
+impl auto_insert::Doc for Snapshot<'_> {
+    fn doc_len(&self) -> usize {
+        self.0.len()
+    }
+    fn byte_at(&self, pos: usize) -> u8 {
+        if pos >= self.0.len() {
+            return 0;
+        }
+        self.0
+            .bytes_in_range(pos..pos + 1)
+            .next()
+            .and_then(|chunk| chunk.first().copied())
+            .unwrap_or(0)
+    }
+    fn line_of(&self, pos: usize) -> usize {
+        self.0.offset_to_point(pos.min(self.0.len())).row as usize
+    }
+    fn line_end(&self, line: usize) -> usize {
+        let row = u32::try_from(line)
+            .unwrap_or(u32::MAX)
+            .min(self.0.max_point().row);
+        self.0
+            .point_to_offset(text::Point::new(row, self.0.line_len(row)))
+    }
+}
+
+/// `insertMatchedChars` after a typed character (`NppNotification.cpp:212-218`): with a pair on,
+/// one caret, and no macro recording or playing. `allowAutoCompletion` (large-file mode, T4)
+/// gates it in Notepad++ too, and is not read yet.
+fn auto_insert(editor: &mut Editor, ch: char, window: &mut Window, cx: &mut Context<Editor>) {
+    let pairs = matched_pairs(cx);
+    if !pairs.any()
+        || crate::commands::recording(cx)
+        || macro_playing(cx)
+        || editor.selections.count() > 1
+    {
+        return;
+    }
+    let Some(buffer) = singleton(editor, cx) else {
+        return;
+    };
+    let tag = match crate::highlight::document_language(buffer.entity_id(), cx) {
+        Some((LangType::Html, _)) => Some(auto_insert::TagLang::Html),
+        Some((LangType::Xml, _)) => Some(auto_insert::TagLang::Xml),
+        _ => None,
+    };
+    let at = caret(editor, cx);
+    let snapshot = buffer.read(cx).snapshot();
+    let state = state(cx.entity_id(), cx);
+    let edit = auto_insert::char_added(
+        &mut state.borrow_mut().inserted,
+        ch,
+        at,
+        &Snapshot(&snapshot),
+        &pairs,
+        tag,
+    );
+    let (edit, caret_at) = match edit {
+        None => return,
+        Some(auto_insert::Edit::Insert { at, text }) => ((at..at, text), at),
+        Some(auto_insert::Edit::StepOver { at }) => ((at..at + 1, String::new()), at),
+    };
+    buffer.update(cx, |buffer, cx| buffer.edit([edit], None, cx));
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([MultiBufferOffset(caret_at)..MultiBufferOffset(caret_at)])
+    });
 }
 
 /// `AutoCompletion::update(ch)` (`AutoCompletion.cpp:1047-1062`) for its call tip, with

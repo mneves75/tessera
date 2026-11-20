@@ -77,6 +77,9 @@ const TESSERA_SETTINGS: &str = r#"{
   "show_edit_predictions": false,
   "edit_predictions": { "provider": "none" },
   "completions": { "words": "disabled" },
+  "use_autoclose": false,
+  "use_auto_surround": false,
+  "jsx_tag_auto_close": { "enabled": false },
   "git": { "disable_git": true },
   "load_direnv": "disabled",
   "prettier": { "allowed": false },
@@ -579,6 +582,20 @@ mod tests {
             serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
         let session = content.session.expect("session");
         assert_eq!(session.restore_unsaved_buffers, Some(false));
+    }
+
+    /// Zed closes brackets, quotes and JSX tags as they are typed, and wraps a selection in them;
+    /// Notepad++ does neither unless `auto-insert` asks (EDIT-PAIR-1, every pair off by default,
+    /// `Parameters.h:654-661`), and Tessera performs that itself (`autocomplete::auto_insert`).
+    #[test]
+    fn zed_closes_no_bracket_quote_or_tag() {
+        let content: SettingsContent =
+            serde_json::from_str(TESSERA_SETTINGS).expect("Zed accepts Tessera's settings");
+        let defaults = content.project.all_languages.defaults;
+        assert_eq!(defaults.use_autoclose, Some(false));
+        assert_eq!(defaults.use_auto_surround, Some(false));
+        let jsx = serde_json::to_value(&defaults.jsx_tag_auto_close).expect("serializable");
+        assert_eq!(jsx["enabled"], serde_json::Value::Bool(false));
     }
 
     /// Whitespace is hidden until View > Show Symbol > Show Space and Tab, as in Notepad++

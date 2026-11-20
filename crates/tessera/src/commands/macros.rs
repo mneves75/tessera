@@ -1647,11 +1647,10 @@ mod tests {
         );
     }
 
-    /// The approx row SCI_REPLACESEL: Scintilla replaces the selection with the text, so "(" over
-    /// "x" in "axc" gives "a(c". Tessera plays it as typed input, as Notepad++ follows a text step
-    /// with SCN_CHARADDED so its own auto-completion reacts (`shortcut.cpp:1092-1106`). The
-    /// difference: Zed's bracket rule wraps a selection in the pair, giving "a(x)c". Plain text
-    /// over a selection is the same in both.
+    /// SCI_REPLACESEL: Scintilla replaces the selection with the text, so "(" over "x" in "axc"
+    /// gives "a(c". Tessera plays it as typed input, as Notepad++ follows a text step with
+    /// SCN_CHARADDED so its own auto-completion reacts (`shortcut.cpp:1092-1106`). Zed's bracket
+    /// wrapping is off (`use_auto_surround`, EDIT-PAIR-1), so a bracket gives the same.
     #[gpui::test]
     async fn typed_text_matches_replacesel(cx: &mut TestAppContext) {
         let (window, _workspace, editor) = window("abc", cx).await;
@@ -1665,12 +1664,11 @@ mod tests {
         );
         select(&editor, 1, 2, cx);
         play(vec![typed("(")], cx);
-        let (notepad, tessera) = ("a(c", editor.read_with(cx, |e, cx| e.text(cx)));
         assert_eq!(
-            tessera, "a(x)c",
-            "Zed wraps the selection in the bracket pair"
+            editor.read_with(cx, |e, cx| e.text(cx)),
+            "a(c",
+            "a bracket replaces the selection"
         );
-        assert_ne!(tessera, notepad);
     }
 
     /// A macro holding a step Tessera cannot play is refused whole, before any step runs

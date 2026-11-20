@@ -97,6 +97,7 @@ pub(crate) async fn play_runs(
     workspace: WeakEntity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
+    let _playing = cx.update(|_, cx| crate::autocomplete::PlayingMacro::start(cx))?;
     let mut undo = UndoSteps {
         open: Vec::new(),
         cx: cx.clone(),

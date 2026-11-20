@@ -1168,3 +1168,37 @@ and `sql.xml`.
     defaults, also after Function Completion. The list
     has no function and keyword icons. Clicking the tip's arrows does not cycle it
     (`SCN_CALLTIPCLICK`); the commands do.
+
+## Auto-insert (EDIT-PAIR-1)
+
+`AutoCompletion::insertMatchedChars` (`ScintillaComponent/AutoCompletion.cpp:856-1041`), run on
+`SCN_CHARADDED` (`NppNotification.cpp:202-221`) with `config.xml`'s `auto-insert`
+(`Parameters.cpp:6802-6820`). Notepad++ ships every pair off (`Parameters.h:654-661`).
+
+1. Nothing runs unless a pair is on or a `UserDefinePair` exists (`hasAnyPairsPair`,
+   `Parameters.h:651`), with one caret only, and never while a macro records or plays
+   (`NppNotification.cpp:206`, `:216-218`).
+2. A `UserDefinePair` whose opening is typed before a blank or the document's end inserts its
+   closing (`:878-887`), checked before the six.
+3. `(`, `[`, `{` insert their closing before a blank, the end, or a closing bracket, and are
+   remembered with their position (`:891-931`).
+4. `"` and `'` step over a remembered quote of their kind (only spaces between, same line), else
+   insert a second one between blanks, inside an empty bracket pair, after an opening bracket
+   before a blank, or after a blank before a closing bracket (`:933-982`).
+5. `)`, `]`, `}` step over a remembered opening's closing on its line with only spaces between
+   (`InsertedMatchedChars::search`, `:805-854`; `:994-1031`).
+6. `>` in HTML or XML inserts `</name>` for the tag it ends, unless the tag is a closing tag,
+   `<?`, a comment, self-closing, longer than 254 bytes, or in HTML a void element compared by
+   prefix and ignoring case (`getCloseTag`, `:694-766`).
+7. A line break forgets every remembered opening; any other character forgets the ones not on its
+   line or after it (`removeInvalidElements`, `:768-794`).
+
+Tessera: the rules are `npp_core::auto_insert`, run from `autocomplete::auto_insert` on
+Zed's `InputHandled`, before the call tip. Zed's own `use_autoclose`, `use_auto_surround` and
+`jsx_tag_auto_close` are off (`TESSERA_SETTINGS`). Deviations: the record is kept per editor, not
+per view, and the check that the caret is not inside an HTML script block (`:696-703`,
+`SCE_HJ_START`) is not made, since Tessera's highlighter keeps no Scintilla styles. Large-file
+mode's `allowAutoCompletion` gate is T4's and not read yet. The Preferences dialog's six
+Auto-Insert checks write the fields (PREF-CTRL-1). Tests: `npp_core::auto_insert` unit tests,
+`auto_insert_follows_config_xml`, `auto_insert_closes_an_html_tag`,
+`zed_closes_no_bracket_quote_or_tag`.
