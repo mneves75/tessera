@@ -46,6 +46,9 @@ pub struct AiPanel {
     workspace: WeakEntity<Workspace>,
     instruction: Entity<Editor>,
     answer: String,
+    /// The running request's answer passed [`ANSWER_MAX`]: it was dropped, and its later deltas
+    /// are too.
+    answer_dropped: bool,
     status: Option<String>,
     running: bool,
     asked_once: bool,
@@ -90,6 +93,7 @@ impl AiPanel {
             workspace,
             instruction,
             answer: String::new(),
+            answer_dropped: false,
             status: None,
             running: false,
             asked_once: false,
@@ -248,6 +252,7 @@ impl AiPanel {
         match client.prompt(prompt) {
             Ok(()) => {
                 self.answer.clear();
+                self.answer_dropped = false;
                 self.request_agent = self.client_agent;
                 self.target = (!self.client_agent).then_some(target);
                 self.running = true;
@@ -289,6 +294,19 @@ impl AiPanel {
     fn on_event(&mut self, event: pi_rpc::Event, cx: &mut Context<Self>) {
         use pi_rpc::Event;
         match event {
+            Event::TextDelta(_) if self.answer_dropped => {}
+            Event::TextDelta(text) if self.answer.len() + text.len() > ANSWER_MAX => {
+                // Never a truncated answer: none of it is kept, and the request stops.
+                self.stop();
+                self.answer = String::new();
+                self.answer_dropped = true;
+                self.target = None;
+                self.status = Some(format!(
+                    "pi's answer passed {} MiB, the most Tessera takes; the request was \
+                     stopped and its answer dropped.",
+                    ANSWER_MAX >> 20
+                ));
+            }
             Event::TextDelta(text) => self.answer.push_str(&text),
             Event::ToolCall {
                 id,
@@ -493,6 +511,12 @@ fn pi_config(dirs: &[PathBuf], agent: Option<Option<PathBuf>>) -> Result<pi_rpc:
 
 /// How long the first request waits for the login shell before pi starts without its `PATH`.
 pub(crate) const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(10);
+
+/// The most bytes one answer may hold, all its deltas together (Codex review 4, P2): pi's record
+/// cap, which holds the largest document a request can carry (pi echoes the whole prompt in one
+/// `agent_end` record), so an answer that replaces any such document fits. Zed's own open cap
+/// (6 GiB, `worktree.rs:1722`) bounds nothing a request can send.
+const ANSWER_MAX: usize = pi_rpc::MAX_RECORD;
 
 /// The login shell's `PATH`, for finding pi and the runtime it starts with (`node` or `bun`).
 /// Opened from Finder, Tessera has launchd's bare `PATH`, without the folders version managers
@@ -758,6 +782,32 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Codex review 4, P2 (T4): one answer holds at most `ANSWER_MAX` bytes, however many deltas
+    /// bring them. The delta that would pass it stops the request: the panel says so, keeps no
+    /// part of the answer (so no truncated text can replace the document or be copied), and
+    /// takes no later delta of that request.
+    #[gpui::test]
+    async fn an_answer_past_its_cap_is_stopped_and_dropped(cx: &mut gpui::TestAppContext) {
+        let (_folder, _, window, _) = crate::tests::one_document("doc.txt", b"text\n", cx).await;
+        let panel = window
+            .update(cx, |multi, window, cx| {
+                let workspace = multi.workspace().downgrade();
+                cx.new(|cx| AiPanel::new(workspace, window, cx))
+            })
+            .expect("window");
+        let half = "a".repeat(ANSWER_MAX / 2 + 1);
+        panel.update(cx, |panel, cx| {
+            panel.running = true;
+            panel.on_event(pi_rpc::Event::TextDelta(half.clone()), cx);
+            assert_eq!(panel.answer.len(), half.len(), "under the cap it is kept");
+            panel.on_event(pi_rpc::Event::TextDelta(half.clone()), cx);
+            panel.on_event(pi_rpc::Event::TextDelta("more".into()), cx);
+            assert!(panel.answer.is_empty(), "{} bytes kept", panel.answer.len());
+            let status = panel.status.clone().unwrap_or_default();
+            assert!(status.contains("MiB"), "the panel says why: {status:?}");
+        });
     }
 
     /// Final review 3 (standards): at most `pi_rpc::QUEUE_MAX` of pi's events wait for the panel.

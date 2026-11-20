@@ -44,7 +44,10 @@ mode, where Tessera grants tools, to Tessera's extension alone). The provider an
 A request is sent only on an explicit user action. Its text is the user's instruction plus the
 context the user chose (the selection, or the document when nothing is selected), with the file
 name and language. Answers stream into the AI panel; applying one to the document is a separate,
-undoable action.
+undoable action. One answer holds at most `pi_rpc::MAX_RECORD` bytes (64 MiB), all its deltas
+together: the largest document a request can carry, since pi echoes the whole prompt in one
+record. The delta that would pass it stops the request, drops the whole answer (never a truncated
+one) and the panel says why (Codex review 4, P2).
 
 Dialog requests from extensions (`extension_ui_request` with `select`, `confirm`, `input`,
 `editor`) are answered with a cancellation; fire-and-forget requests (`notify`, `setStatus`, …)
