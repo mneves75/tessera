@@ -656,7 +656,8 @@ mod tests {
 
     /// Performed commands `run` must refuse, by what they reach (ADR 0021): the disk (save,
     /// reload, trash, open, a file under the caret, a directory listing), the clipboard (every
-    /// cut, copy and paste), a printer, a URL, another program, or recorded commands.
+    /// cut, copy and paste), a printer, a URL, another program, or recorded commands. Exit writes
+    /// the session, the snapshots and config.xml with no one asked (final review, finding 7).
     const MUST_REFUSE: &[&str] = &[
         "IDM_EDIT_AUTOCOMPLETE_PATH",
         "IDM_EDIT_COPY",
@@ -674,6 +675,7 @@ mod tests {
         "IDM_EDIT_SEARCHONINTERNET",
         "IDM_FILE_CONTAININGFOLDERASWORKSPACE",
         "IDM_FILE_DELETE",
+        "IDM_FILE_EXIT",
         "IDM_FILE_OPEN",
         "IDM_FILE_OPEN_CMD",
         "IDM_FILE_OPEN_DEFAULT_VIEWER",
@@ -736,6 +738,25 @@ mod tests {
             .map(|id| id.name)
             .collect();
         assert!(unclassified.is_empty(), "unclassified: {unclassified:?}");
+    }
+
+    /// Final review, finding 7: Quit from the CLI is refused by name, so the session, the
+    /// snapshots and config.xml are not written and the app keeps running.
+    #[gpui::test]
+    async fn run_refuses_quit(cx: &mut TestAppContext) {
+        let (_folder, _path, _window, _buffer) =
+            crate::tests::one_document("a.txt", b"a\n", cx).await;
+        let r = reply(
+            Request::Run {
+                command: "IDM_FILE_EXIT".into(),
+            },
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let error = r.error.expect("refused");
+        assert!(error.contains("IDM_FILE_EXIT"), "{error}");
+        assert!(!cx.update(|cx| cx.windows().is_empty()), "still running");
     }
 
     /// Paste from the CLI is refused by name and leaves the document as it was: the clipboard
