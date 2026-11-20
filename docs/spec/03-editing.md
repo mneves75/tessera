@@ -306,14 +306,20 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
   - Snapshots and `session.xml` (`crate::lifecycle`) use the door too. `write_private` and
-    `seed_private` set the staged file to `0600` and give it an empty ACL on its descriptor
-    right after its exclusive create, before its first byte,
-    (`acl_init(0)`, `acl_set_fd_np`), and `open_private_dir` does the same at `0700`: no umask,
-    earlier mode or inherited ACL entry lets anyone else read a payload, `backup/` or
-    `session.xml` and its backup, all written private
-    (`snapshots_and_the_session_drop_inherited_acls`). `open_private_dir(rel)`
-    makes the folder at `0700` when missing, opens it once without following, sets it to `0700`
-    through that descriptor, and returns a door of its own over it: the snapshot code opens
+    `seed_private` stage the file in a private staging folder of their own in the destination's
+    folder (`.tessera-<uuid>.tmp`, `mkdirat` `0700`, then `0700` and an empty ACL on its
+    descriptor before anything is created in it, `acl_init(0)`, `acl_set_fd_np`), set the staged
+    file to `0600` with an empty ACL before its first byte, and rename it out into place; the
+    staging folder is then removed. An ACL the folder above passes down therefore never reaches
+    the staged file, and no other user can open it at any point, not even in the moment between
+    its create and the ACL being cleared (final review 3, T3). `open_private_dir` makes a
+    missing folder the same way: made in a staging folder, set to `0700` with an empty ACL there,
+    renamed in with `RENAME_EXCL`. No umask, earlier mode or inherited ACL entry lets anyone else
+    read a payload, `backup/` or `session.xml` and its backup, all written private
+    (`snapshots_and_the_session_drop_inherited_acls`,
+    `private_folders_and_files_drop_inherited_acls`). `open_private_dir(rel)` then opens the
+    folder once without following, sets it to `0700` with an empty ACL through that descriptor,
+    and returns a door of its own over it: the snapshot code opens
     `backup` once a run and does every payload write, removal and listing through that held
     descriptor, so a folder put at `backup` mid-run receives nothing
     (`a_backup_folder_swapped_mid_run_receives_nothing`).

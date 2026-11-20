@@ -348,19 +348,17 @@ impl Root {
 
     /// The folder `rel`, made when missing, as a door of its own for only its owner
     /// (MAC-REST-1): opened once without following, then `0700` with an empty ACL set on that
-    /// descriptor, whatever the umask, an earlier run or an inheritable ACL above gave it. Every
-    /// operation of the returned door is relative to that descriptor, so a folder put at `rel`
-    /// later receives nothing. A link there is refused and its target keeps its mode.
+    /// descriptor, whatever the umask, an earlier run or an inheritable ACL above gave it. A
+    /// missing one is made in a [`Room`], made private there and renamed in, so no other user can
+    /// reach it at any point. Every operation of the returned door is relative to that
+    /// descriptor, so a folder put at `rel` later receives nothing. A link there is refused and its
+    /// target keeps its mode.
     pub fn open_private_dir(&self, rel: &Path) -> Result<Root> {
         let path = self.path.join(rel);
         let refused = |code| Error::code(&path, code);
         let (folder, name) = self.folder_of(rel)?;
-        // SAFETY: `folder` is the descriptor `folder_of` opened, owned until the end of this
-        // function, and `name` is a NUL-terminated `CString` that outlives the call; `mkdirat`
-        // only reads it.
-        match sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o700) }) {
-            Ok(()) | Err(libc::EEXIST) => {}
-            Err(code) => return Err(refused(code)),
+        if matches!(sys::lstat_at(folder.raw(), &name), Err(libc::ENOENT)) {
+            make_private_dir(&folder, &name, rel).map_err(refused)?;
         }
         let opened = match Fd::open_at(folder.raw(), &name, FOLDER, 0) {
             Err(libc::ENOTDIR) => return Err(Error::NotAFile(path)),
@@ -464,6 +462,29 @@ fn plain(rel: &Path) -> Result<CString> {
     sys::c_path(rel).map_err(|_| Error::Name(rel.to_owned()))
 }
 
+/// Makes the folder `name` in `folder` for only its owner: made in a [`Room`], set to `0700` with
+/// an empty ACL there, then renamed in without replacing anything. An entry that appeared at the
+/// name meanwhile is kept, and the caller opens and checks what is there.
+fn make_private_dir(folder: &Fd, name: &CStr, rel: &Path) -> std::result::Result<(), c_int> {
+    let room = Room::new(folder)?;
+    // SAFETY: `room.fd` is open for the call and `name` is a NUL-terminated string that outlives
+    // it; `mkdirat` only reads it.
+    sys::check(unsafe { libc::mkdirat(room.fd.raw(), name.as_ptr(), 0o700) })?;
+    at(Step::Created, rel);
+    let made = Fd::open_at(room.fd.raw(), name, FOLDER, 0)
+        .and_then(|made| sys::make_private(made.raw(), 0o700))
+        .and_then(|()| {
+            match sys::renameatx(room.fd.raw(), name, folder.raw(), name, libc::RENAME_EXCL) {
+                0 | libc::EEXIST => Ok(()),
+                code => Err(code),
+            }
+        });
+    // SAFETY: as for `mkdirat` above. Whatever was not renamed out goes, so the room is empty;
+    // with `AT_REMOVEDIR` only an empty folder is removed.
+    unsafe { libc::unlinkat(room.fd.raw(), name.as_ptr(), libc::AT_REMOVEDIR) };
+    made
+}
+
 /// `mkdirat`, with the mode `create_dir_all` gives (`0777` less the umask).
 fn make_dir(folder: &Fd, name: &CStr) -> std::result::Result<(), c_int> {
     // SAFETY: `folder` is an open descriptor borrowed for the call, and `name` is a
@@ -500,19 +521,62 @@ enum Mode {
     Private,
 }
 
+/// A private staging folder of the door's own in a settings folder (MAC-REST-1, T3): made
+/// `0700`, opened without following, and set to `0700` with an empty ACL on its descriptor before
+/// anything is created in it. Whatever ACL the folder above passes down, no other user can reach
+/// what is staged inside it from its first moment, and the folder is on the same volume, so the
+/// rename out of it is atomic. Its name ends in `.tmp`, so a leftover is never listed. Removed
+/// when dropped (it must be empty by then).
+struct Room<'f> {
+    folder: &'f Fd,
+    name: CString,
+    fd: Fd,
+}
+
+impl<'f> Room<'f> {
+    fn new(folder: &'f Fd) -> std::result::Result<Room<'f>, c_int> {
+        let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())?;
+        // SAFETY: `folder` is an open descriptor borrowed for the call, and `name` is a
+        // NUL-terminated `CString` that outlives it; `mkdirat` only reads it.
+        sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o700) })?;
+        let fd = match Fd::open_at(folder.raw(), &name, FOLDER, 0) {
+            Ok(fd) => fd,
+            Err(code) => {
+                // SAFETY: as for `mkdirat` above; with `AT_REMOVEDIR` only an empty folder goes.
+                unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), libc::AT_REMOVEDIR) };
+                return Err(code);
+            }
+        };
+        let room = Room { folder, name, fd };
+        sys::make_private(room.fd.raw(), 0o700)?;
+        Ok(room)
+    }
+}
+
+impl Drop for Room<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `self.folder` is open for `self`'s lifetime and `self.name` is a NUL-terminated
+        // string `self` owns; with `AT_REMOVEDIR` only an empty folder is removed.
+        unsafe { libc::unlinkat(self.folder.raw(), self.name.as_ptr(), libc::AT_REMOVEDIR) };
+    }
+}
+
 /// A new file of the door's own in a settings folder, holding the bytes, removed unless renamed.
-/// Its name ends in `.tmp`, so a leftover from a crash is never listed as a theme or a UDL.
+/// Its name ends in `.tmp`, so a leftover from a crash is never listed as a theme or a UDL. A
+/// private one is staged in a [`Room`] and renamed out of it into `folder`.
 struct Staged<'f> {
     folder: &'f Fd,
     name: CString,
     fd: Fd,
     renamed: bool,
+    /// Dropped after the staged file is removed (fields drop after `Drop::drop`).
+    room: Option<Room<'f>>,
 }
 
 impl<'f> Staged<'f> {
-    /// A new staged file holding `bytes`. A `private` one is set to `0600` with an empty ACL
-    /// right after its exclusive create, before its first byte, so an ACL it inherited never
-    /// lets anyone read what goes in.
+    /// A new staged file holding `bytes`. A `private` one is created in a [`Room`], so no other
+    /// user can open it at any point, and is set to `0600` with an empty ACL before its first
+    /// byte.
     fn new(
         folder: &'f Fd,
         bytes: &[u8],
@@ -523,19 +587,27 @@ impl<'f> Staged<'f> {
         let refused = |code| Error::code(path, code);
         let name = sys::c_bytes(format!(".tessera-{}.tmp", sys::random_uuid()).as_bytes())
             .map_err(refused)?;
+        let room = match private {
+            true => Some(Room::new(folder).map_err(refused)?),
+            false => None,
+        };
         let fd = Fd::open_at(
-            folder.raw(),
+            room.as_ref().map_or(folder.raw(), |room| room.fd.raw()),
             &name,
             libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC,
             // Owner-only while it holds the bytes; the caller gives it its mode before the rename.
             0o600,
         )
         .map_err(refused)?;
+        if private {
+            at(Step::Created, rel);
+        }
         let staged = Staged {
             folder,
             name,
             fd,
             renamed: false,
+            room,
         };
         if private {
             sys::make_private(staged.fd.raw(), 0o600).map_err(refused)?;
@@ -561,31 +633,33 @@ impl<'f> Staged<'f> {
         sys::check(unsafe { libc::fchmod(self.fd.raw(), mode) })
     }
 
-    /// `renameatx_np` of the staged file to `name` in the same folder, with `flags`. The staged
-    /// name must still be this very file just before, and `name` must be it just after: an entry
-    /// another program swapped in for the staged file is [`REPLACED`], never reported written.
+    /// The folder the staged file is in: its room, or the destination folder.
+    fn source(&self) -> c_int {
+        self.room
+            .as_ref()
+            .map_or(self.folder.raw(), |room| room.fd.raw())
+    }
+
+    /// `renameatx_np` of the staged file to `name` in the destination folder, with `flags`. The
+    /// staged name must still be this very file just before, and `name` must be it just after:
+    /// an entry another program swapped in for the staged file is [`REPLACED`], never reported
+    /// written.
     fn rename(mut self, name: &CStr, flags: libc::c_uint) -> std::result::Result<(), c_int> {
         let ours = NodeIdentity::of(&sys::fstat(self.fd.raw())?);
-        let is_ours = |entry: &CStr| {
-            sys::lstat_at(self.folder.raw(), entry).is_ok_and(|info| {
+        let is_ours = |folder: c_int, entry: &CStr| {
+            sys::lstat_at(folder, entry).is_ok_and(|info| {
                 info.st_mode & libc::S_IFMT == libc::S_IFREG && NodeIdentity::of(&info) == ours
             })
         };
-        if !is_ours(&self.name) {
+        if !is_ours(self.source(), &self.name) {
             return Err(REPLACED);
         }
-        let code = sys::renameatx(
-            self.folder.raw(),
-            &self.name,
-            self.folder.raw(),
-            name,
-            flags,
-        );
+        let code = sys::renameatx(self.source(), &self.name, self.folder.raw(), name, flags);
         if code != 0 {
             return Err(code);
         }
         self.renamed = true;
-        if !is_ours(name) {
+        if !is_ours(self.folder.raw(), name) {
             return Err(REPLACED);
         }
         // SAFETY: `self.folder` is the folder's descriptor, open for `self`'s lifetime; `fsync`
@@ -598,9 +672,10 @@ impl<'f> Staged<'f> {
 impl Drop for Staged<'_> {
     fn drop(&mut self) {
         if !self.renamed {
-            // SAFETY: `self.folder` is open for `self`'s lifetime and `self.name` is a
-            // NUL-terminated string `self` owns; `unlinkat` only reads it.
-            unsafe { libc::unlinkat(self.folder.raw(), self.name.as_ptr(), 0) };
+            // SAFETY: the staged file's folder (its room or `self.folder`) is open for `self`'s
+            // lifetime and `self.name` is a NUL-terminated string `self` owns; `unlinkat` only
+            // reads it.
+            unsafe { libc::unlinkat(self.source(), self.name.as_ptr(), 0) };
         }
     }
 }
@@ -656,6 +731,9 @@ fn bounded(file: std::fs::File, limit: usize, path: &Path) -> Result<Vec<u8>> {
 pub(crate) enum Step {
     /// Before the operation opens its folder or file.
     Open,
+    /// A private write's staged file, or a private folder, was just created; before anything
+    /// else is done to it.
+    Created,
     /// A write's or seed's staged file is created, empty; before its bytes are written.
     Staged,
     /// The folder or file is open; before what was opened is checked.
