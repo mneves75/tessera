@@ -944,3 +944,252 @@ async fn a_prompt_pauses_the_plugins_deadline(cx: &mut TestAppContext) {
     assert!(got["error"].is_string(), "{got}");
     assert!(!plugin.is_done());
 }
+
+/// The text every menu-command check starts from, with a selection over its first lines.
+const MENU_BASE: &str = "b 10\ta  \nA 2.5\n\nb 10\ta  \n  c 1,5\n";
+
+/// Sets `editor` to [`MENU_BASE`] in two undo steps ("" then the text) and selects 2..15.
+fn menu_reset(cx: &mut VisualTestContext, editor: &Entity<Editor>) {
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+            for text in ["", MENU_BASE] {
+                editor.set_text(text, window, cx);
+                buffer.update(cx, |buffer, _| {
+                    buffer.finalize_last_transaction();
+                });
+            }
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(2)..MultiBufferOffset(15)])
+            });
+        })
+    });
+}
+
+/// `editor`'s text and selections.
+fn menu_state(
+    cx: &mut VisualTestContext,
+    editor: &Entity<Editor>,
+) -> (String, Vec<(usize, usize)>) {
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let ranges = editor
+                .selections
+                .all::<MultiBufferOffset>(&display)
+                .iter()
+                .map(|s| (s.start.0, s.end.0))
+                .collect();
+            (editor.text(cx), ranges)
+        })
+    })
+}
+
+/// Shows `editor`'s tab and focuses it.
+fn menu_activate(
+    cx: &mut VisualTestContext,
+    workspace: &Entity<Workspace>,
+    editor: &Entity<Editor>,
+) {
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.activate_item(editor, true, true, window, cx);
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// Answers every prompt a command showed (a sort error) with OK.
+fn menu_dismiss(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    while cx.pending_prompt().is_some() {
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+    }
+}
+
+/// What a plugin's command must never change: the user settings, the Find field's query and
+/// focus, and the pane's tabs.
+fn menu_globals(
+    cx: &mut VisualTestContext,
+    workspace: &Entity<Workspace>,
+    bar: &Entity<search::BufferSearchBar>,
+) -> (String, String, bool, Vec<EntityId>) {
+    cx.update(|_, cx| {
+        let settings =
+            serde_json::to_string(&cx.global::<settings::SettingsStore>().raw_user_settings())
+                .expect("settings");
+        let tabs = workspace
+            .read(cx)
+            .active_pane()
+            .read(cx)
+            .items()
+            .map(|item| item.item_id())
+            .collect();
+        (
+            settings,
+            bar.read(cx).query(cx),
+            bar.read(cx).query_editor_focused(),
+            tabs,
+        )
+    })
+}
+
+/// `state` with what a random or timed command varies made comparable.
+fn menu_comparable(
+    name: &str,
+    state: (String, Vec<(usize, usize)>),
+) -> (String, Vec<(usize, usize)>) {
+    let (text, ranges) = state;
+    let text = match name {
+        "IDM_EDIT_SORTLINES_RANDOMLY" => {
+            let mut lines: Vec<&str> = text.split('\n').collect();
+            lines.sort_unstable();
+            lines.join("\n")
+        }
+        "IDM_EDIT_RANDOMCASE" => text.to_lowercase(),
+        "IDM_EDIT_INSERT_DATETIME_SHORT" | "IDM_EDIT_INSERT_DATETIME_LONG" => text
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect(),
+        _ => text,
+    };
+    (text, ranges)
+}
+
+/// Main session decision 3 (2026-11-19): a plugin's menu command acts on the document the gate
+/// authorized and on nothing else. Undo with the Find field focused undoes the document, not the
+/// query; a whitespace toggle (an app-wide setting) is refused. Then every allowed command runs
+/// through the plugin with the Find field focused, and must leave the authorized document as the
+/// user's own menu command leaves an identical twin, the twin untouched, and the settings, the
+/// Find field and the tabs as they were.
+#[gpui::test]
+async fn menu_commands_stay_inside_the_document(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        search::init(cx);
+        crate::add_search_bars(cx);
+    });
+    let mut booted = boot(&["upper"], cx).await;
+    let window = booted.window;
+    let doc = active_editor(&mut booted);
+    let twin_path = booted.path.with_file_name("twin.txt");
+    std::fs::write(&twin_path, b"hello world\r\nline two\r\n").expect("twin");
+    let cx = &mut booted.cx;
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let opening = cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_abs_path(twin_path.clone(), OpenOptions::default(), window, cx)
+        })
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(opening.await.ok()).ok();
+        })
+        .detach()
+    });
+    let mut twin = None;
+    until(cx, "the twin to open", |cx| {
+        if let Ok(item) = rx.try_recv() {
+            twin = item.and_then(|item| cx.update(|_, cx| item.act_as::<Editor>(cx)));
+            return true;
+        }
+        false
+    });
+    let twin = twin.expect("the twin's editor");
+    let bar = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_pane()
+            .read(cx)
+            .toolbar()
+            .read(cx)
+            .item_of_type::<search::BufferSearchBar>()
+            .expect("a search bar")
+    });
+    // `editor` shown and the Find field focused (the same steps for both editors, so their
+    // selection histories match).
+    let find = |cx: &mut VisualTestContext, editor: &Entity<Editor>| {
+        menu_activate(cx, &workspace, editor);
+        cx.dispatch_action(zed_actions::buffer_search::Deploy::find());
+        cx.run_until_parked();
+        assert!(bar.read_with(cx, |bar, _| bar.query_editor_focused()));
+    };
+    menu_reset(cx, &doc);
+    find(cx, &doc);
+    cx.simulate_input("abc");
+    let query = bar.read_with(cx, |bar, cx| bar.query(cx));
+    let undo = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_EDIT_UNDO")}),
+    );
+    assert_eq!(undo, json!({"ok": null}));
+    assert_eq!(
+        bar.read_with(cx, |bar, cx| bar.query(cx)),
+        query,
+        "Undo edited the Find field"
+    );
+    assert_eq!(
+        menu_state(cx, &doc).0,
+        "",
+        "Undo undid the document's last step"
+    );
+
+    let before = menu_globals(cx, &workspace, &bar);
+    let toggle = call(
+        cx,
+        "upper",
+        "menuCommand",
+        json!({"id": command_value("IDM_VIEW_TAB_SPACE")}),
+    );
+    menu_dismiss(cx);
+    assert!(
+        toggle["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("IDM_VIEW_TAB_SPACE")),
+        "{toggle}"
+    );
+    assert_eq!(
+        menu_globals(cx, &workspace, &bar),
+        before,
+        "the setting changed"
+    );
+
+    for name in PLUGIN_COMMANDS {
+        let id = command_by_value(MAIN_MENU, command_value(name)).expect("a command");
+        // The user's own command on the twin.
+        menu_activate(cx, &workspace, &twin);
+        menu_reset(cx, &twin);
+        find(cx, &twin);
+        cx.update(|window, cx| {
+            window.focus(&twin.focus_handle(cx), cx);
+            workspace.update(cx, |workspace, cx| {
+                crate::menus::run(workspace, id, window, cx)
+            });
+        });
+        menu_dismiss(cx);
+        let expected = menu_state(cx, &twin);
+        // The plugin's, on the document, with the Find field focused.
+        menu_activate(cx, &workspace, &doc);
+        menu_reset(cx, &doc);
+        find(cx, &doc);
+        let before = menu_globals(cx, &workspace, &bar);
+        let answer = call(cx, "upper", "menuCommand", json!({"id": id.value}));
+        menu_dismiss(cx);
+        assert_eq!(answer, json!({"ok": null}), "{name}");
+        assert_eq!(
+            menu_globals(cx, &workspace, &bar),
+            before,
+            "{name} changed something global"
+        );
+        assert_eq!(menu_state(cx, &twin), expected, "{name} reached the twin");
+        assert_eq!(
+            menu_comparable(name, menu_state(cx, &doc)),
+            menu_comparable(name, expected),
+            "{name} did not act on the authorized document as the user's command does"
+        );
+    }
+}

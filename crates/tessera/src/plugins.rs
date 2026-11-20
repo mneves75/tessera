@@ -30,10 +30,12 @@ use crate::dialog;
 /// The menu commands this module performs.
 pub(crate) const COMMANDS: &[&str] = &["IDM_SETTING_OPENPLUGINSDIR"];
 
-/// The menu commands a plugin may run (`NPPM_MENUCOMMAND`): each edits or views the active
-/// document in memory, where the user can undo it and saving stays the user's. Nothing that
-/// writes to disk, touches the clipboard, starts another program or opens a URL, changes
-/// settings, closes or quits (red team P1).
+/// The menu commands a plugin may run (`NPPM_MENUCOMMAND`): each edits, selects in or folds the
+/// one document the gate authorized, in memory, where the user can undo it and saving stays the
+/// user's ([`plugin_command`]). Nothing that writes to disk, touches the clipboard, starts
+/// another program or opens a URL, changes settings or any app-wide or view state (Show
+/// Whitespace, Show End of Line, wrap, zoom), moves tabs, closes or quits (red team P1; main
+/// session decision 3, 2026-11-19).
 pub(crate) const PLUGIN_COMMANDS: &[&str] = &[
     "IDM_EDIT_UNDO",
     "IDM_EDIT_REDO",
@@ -101,15 +103,6 @@ pub(crate) const PLUGIN_COMMANDS: &[&str] = &[
     "IDM_FORMAT_TODOS",
     "IDM_FORMAT_TOUNIX",
     "IDM_FORMAT_TOMAC",
-    "IDM_VIEW_WRAP",
-    "IDM_VIEW_ZOOMIN",
-    "IDM_VIEW_ZOOMOUT",
-    "IDM_VIEW_ZOOMRESTORE",
-    "IDM_VIEW_EOL",
-    "IDM_VIEW_ALL_CHARACTERS",
-    "IDM_VIEW_TAB_SPACE",
-    "IDM_VIEW_GOTO_START",
-    "IDM_VIEW_GOTO_END",
     "IDM_VIEW_UNFOLD_1",
     "IDM_VIEW_UNFOLD_2",
     "IDM_VIEW_UNFOLD_3",
@@ -857,25 +850,67 @@ fn host_call(
         }
         HostCall::MenuCommand { id: value } => match command_by_value(MAIN_MENU, value) {
             Some(command) if !PLUGIN_COMMANDS.contains(&command.name) => Err(format!(
-                "{} is refused: a plugin may run only commands that edit or view the active \
-                 document in memory",
+                "{} is refused: a plugin may run only commands that edit the active document \
+                 in memory",
                 command.name
             )),
-            Some(_)
-                if active_buffer(workspace, cx)
-                    .is_some_and(|buffer| !may_read(folder, &buffer, cx)) =>
-            {
-                Err(NOT_YOURS.to_owned())
-            }
-            Some(command) => {
-                crate::menus::run(workspace, command, window, cx);
-                Ok(Value::Null)
-            }
+            Some(command) => plugin_command(workspace, folder, command, window, cx),
             None => Err(format!("{value} is not a menu command")),
         },
         call => document_call(workspace, folder, call, window, cx).map_err(|e| format!("{e:#}")),
     };
     plugin.respond(id, answer);
+}
+
+/// `NPPM_MENUCOMMAND` for an allowed command, on the active document's editor once the gate
+/// passes it, and on nothing else (main session decision 3, 2026-11-19): a command Zed performs
+/// is called on that editor entity, never dispatched to whatever has focus (the Find field, say);
+/// one Tessera performs works on the active editor, the one just checked, in the same update.
+/// Not recorded into a macro the user is recording.
+fn plugin_command(
+    workspace: &mut Workspace,
+    folder: &str,
+    command: CommandId,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<Value, String> {
+    use editor::actions as zed;
+    let editor = workspace
+        .active_item_as::<Editor>(cx)
+        .ok_or("no document is active")?;
+    let buffer = editor
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .ok_or("the active editor is not one document")?;
+    if !may_read(folder, &buffer, cx) {
+        return Err(NOT_YOURS.to_owned());
+    }
+    let next = |replace_newest| zed::SelectNext { replace_newest };
+    let done = editor.update(cx, |editor, cx| match command.name {
+        "IDM_EDIT_UNDO" => Some(Ok(editor.undo(&zed::Undo, window, cx))),
+        "IDM_EDIT_REDO" => Some(Ok(editor.redo(&zed::Redo, window, cx))),
+        "IDM_EDIT_DELETE" => Some(Ok(editor.delete(&zed::Delete, window, cx))),
+        "IDM_EDIT_SELECTALL" => Some(Ok(editor.select_all(&zed::SelectAll, window, cx))),
+        "IDM_EDIT_MULTISELECTALL" => {
+            Some(editor.select_all_matches(&zed::SelectAllMatches, window, cx))
+        }
+        "IDM_EDIT_MULTISELECTNEXT" => Some(editor.select_next(&next(false), window, cx)),
+        "IDM_EDIT_MULTISELECTSSKIP" => Some(editor.select_next(&next(true), window, cx)),
+        "IDM_EDIT_MULTISELECTUNDO" => {
+            Some(Ok(editor.undo_selection(&zed::UndoSelection, window, cx)))
+        }
+        _ => None,
+    });
+    match done {
+        Some(done) => done.map(|()| Value::Null).map_err(|e| format!("{e:#}")),
+        None if crate::menus::performs_own(command) => {
+            crate::menus::perform_own(workspace, command, window, cx).detach_and_log_err(cx);
+            Ok(Value::Null)
+        }
+        None => Err(format!("{} is not performed for plugins", command.name)),
+    }
 }
 
 /// `NPPM_DOOPEN`, after the user allows this plugin that path: once, or for this run of the

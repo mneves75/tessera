@@ -146,14 +146,18 @@ unless the user approves that one action. ADR 0020's authority table is normativ
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
   to 64 allowed characters, only as detail): *Allow once* (this open), *Allow for this session*
   (this path, this run) or *Deny*.
-- `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit or view the active document in
-  memory; anything else is refused with an error naming the command.
+- `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
+  document in memory, and runs them on that document's editor: a command Zed performs is called
+  on the editor entity the gate checked, never dispatched to the focused element (Undo with the
+  Find field focused undoes the document), and no app-wide or view setting (Show Whitespace,
+  Show End of Line, wrap, zoom) or tab order is reachable. It is not recorded into a macro.
+  Anything else is refused with an error naming the command.
 
 There is no call that writes a file: a plugin changes a document, which reaches disk through
 `safe_save` when the user saves. Tests: `host_calls_are_answered_and_unknown_ones_refused`,
 `opening_and_reading_a_file_needs_the_user`, `plugins_run_only_in_memory_commands`,
 `the_plugin_command_list_is_in_memory_only`, `a_recreated_slot_is_a_new_run`,
-`another_plugin_cannot_read_a_document_while_it_opens`,
+`another_plugin_cannot_read_a_document_while_it_opens`, `menu_commands_stay_inside_the_document`,
 `replacing_keeps_inserted_breaks_and_moves_old_exceptions`,
 `lf_offset_inverts_the_view_and_refuses_inside_a_break`, the exit test.
 
