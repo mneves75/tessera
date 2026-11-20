@@ -104,7 +104,8 @@ pub fn message(
             .unwrap_or("Error")
             .to_owned();
     }
-    let tidy = |part: &str| crate::menus::rename_app(&part.replace("\r\n", "\n").replace('\r', "\n"));
+    let tidy =
+        |part: &str| crate::menus::rename_app(&part.replace("\r\n", "\n").replace('\r', "\n"));
     (tidy(&title), tidy(&text))
 }
 
@@ -123,43 +124,203 @@ enum Source {
 const PROMPTS: &[(&str, &str, Source)] = {
     use Source::{MessageBox as M, Own};
     &[
-        ("chars_in_range.rs", "Find Characters in Range: a bad range", M(&["FindCharRangeValueError"])),
-        ("commands/column.rs", "Column Editor: the insert refused", Own("Tessera's refusal (a read-only document); Notepad++ inserts without asking")),
-        ("commands/edit.rs", "Sort numerically: a line that is not a number", M(&["SortingError"])),
-        ("commands/edit.rs", "Sort in locale order: several selections", M(&["SortLocaleMultiple"])),
+        (
+            "chars_in_range.rs",
+            "Find Characters in Range: a bad range",
+            M(&["FindCharRangeValueError"]),
+        ),
+        (
+            "commands/column.rs",
+            "Column Editor: the insert refused",
+            Own("Tessera's refusal (a read-only document); Notepad++ inserts without asking"),
+        ),
+        (
+            "commands/edit.rs",
+            "Sort numerically: a line that is not a number",
+            M(&["SortingError"]),
+        ),
+        (
+            "commands/edit.rs",
+            "Sort in locale order: several selections",
+            M(&["SortLocaleMultiple"]),
+        ),
         ("commands/edit.rs", "Column Mode Tip", M(&["ColumnModeTip"])),
-        ("commands/edit.rs", "Open selected path: none there", M(&["FilePathNotFoundWarning"])),
-        ("commands/file.rs", "Reload from Disk with changes", M(&["DocReloadWarning"])),
-        ("commands/file.rs", "Save a Copy As onto an open document", M(&["FileAlreadyOpenedInNpp"])),
-        ("commands/file.rs", "Move to Recycle Bin: the question", M(&["DoDeleteOrNot"])),
-        ("commands/file.rs", "Move to Recycle Bin: the failure", M(&["DeleteFileFailed"])),
-        ("commands/file.rs", "Read-only attribute: the failure", M(&["NoAdminRight2ChangeReadOnlyFileAttribute"])),
-        ("commands/file.rs", "Rename: the failure", Own("fileRename shows no message when the move fails (NppIO.cpp:2097-2268); Tessera names the system's reason")),
-        ("commands/file.rs", "Load Session: the failure", M(&["SessionFileInvalidError"])),
-        ("commands/file.rs", "Rename an untitled tab: refused", M(&["RenameTabTemporaryNameIsEmpty", "RenameTabTemporaryNameAlreadyInUse"])),
-        ("commands/help.rs", "Command Line Arguments", Own("a dialog in Notepad++ (Notepad_plus.rc:1436-1444)")),
-        ("commands/help.rs", "Debug Info", Own("a dialog in Notepad++ (Notepad_plus.rc:1425-1434)")),
-        ("commands/macros.rs", "Playback refused", Own("Tessera's refusal of a step it cannot play")),
-        ("commands/run.rs", "View Current File in: no browser", M(&["ViewInBrowser"])),
-        ("commands/settings.rs", "Edit Popup ContextMenu", M(&["ContextMenuXmlEditWarning"])),
-        ("commands/view.rs", "Summary", Own("a plain message box titled by MiscStrings `summary` (NppCommands.cpp:2901)")),
-        ("configurator.rs", "Style Configurator: the save failure", Own("Tessera's settings door refusal; Notepad++ shows none")),
-        ("documents.rs", "Encoding change: save first, lose undo", M(&["SaveCurrentModifWarning", "LoseUndoAbilityWarning"])),
-        ("documents.rs", "Save As onto an open document", M(&["FileAlreadyOpenedInNpp"])),
-        ("documents.rs", "Save of a read-only document", M(&["ReadOnlyFileCannotBeSaved"])),
-        ("documents.rs", "Save that loses characters", Own("Tessera's question for text the code page cannot hold (ADR 0006); Notepad++ saves without asking")),
-        ("find_window.rs", "Regex backward search refused", M(&["FindRegexBackwardDisabled"])),
-        ("find_window.rs", "Replace in Files: confirm", Own("MiscStrings `replace-in-files-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5647-5655)")),
-        ("find_window.rs", "Replace All in all opened documents: confirm", Own("MiscStrings `replace-in-open-docs-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5680-5681)")),
-        ("main.rs", "About", Own("the About dialog in Notepad++ (IDD_ABOUTBOX)")),
-        ("menus.rs", "Quit: a save refused", Own("the refused save's own reason (K1-K10); Notepad++'s FileLockedWarning names another cause")),
-        ("panels/folder_workspace.rs", "Folder as Workspace: a sub-folder is a root", M(&["FolderAsWorspaceSubfolderExists"])),
-        ("panels/project.rs", "Remove from project", M(&["ProjectPanelRemoveFileFromProject", "ProjectPanelRemoveFolderFromProject"])),
-        ("panels/project.rs", "Open Workspace with edits", M(&["ProjectPanelOpenDoSaveDirtyWsOrNot"])),
-        ("panels/project.rs", "Open Workspace: not a workspace", M(&["ProjectPanelOpenFailed"])),
-        ("panels/project.rs", "Save Workspace: the failure", M(&["ProjectPanelSaveError"])),
-        ("themes.rs", "Settings files refused at start-up", Own("Tessera's notice (CFG-DEV-3); Notepad++ says nothing")),
-        ("themes.rs", "Import Style Themes: files refused", Own("Tessera's refusal; Notepad++ copies without checking")),
+        (
+            "commands/edit.rs",
+            "Open selected path: none there",
+            M(&["FilePathNotFoundWarning"]),
+        ),
+        (
+            "commands/file.rs",
+            "Reload from Disk with changes",
+            M(&["DocReloadWarning"]),
+        ),
+        (
+            "commands/file.rs",
+            "Save a Copy As onto an open document",
+            M(&["FileAlreadyOpenedInNpp"]),
+        ),
+        (
+            "commands/file.rs",
+            "Move to Recycle Bin: the question",
+            M(&["DoDeleteOrNot"]),
+        ),
+        (
+            "commands/file.rs",
+            "Move to Recycle Bin: the failure",
+            M(&["DeleteFileFailed"]),
+        ),
+        (
+            "commands/file.rs",
+            "Read-only attribute: the failure",
+            M(&["NoAdminRight2ChangeReadOnlyFileAttribute"]),
+        ),
+        (
+            "commands/file.rs",
+            "Rename: the failure",
+            Own(
+                "fileRename shows no message when the move fails (NppIO.cpp:2097-2268); Tessera names the system's reason",
+            ),
+        ),
+        (
+            "commands/file.rs",
+            "Load Session: the failure",
+            M(&["SessionFileInvalidError"]),
+        ),
+        (
+            "commands/file.rs",
+            "Rename an untitled tab: refused",
+            M(&[
+                "RenameTabTemporaryNameIsEmpty",
+                "RenameTabTemporaryNameAlreadyInUse",
+            ]),
+        ),
+        (
+            "commands/help.rs",
+            "Command Line Arguments",
+            Own("a dialog in Notepad++ (Notepad_plus.rc:1436-1444)"),
+        ),
+        (
+            "commands/help.rs",
+            "Debug Info",
+            Own("a dialog in Notepad++ (Notepad_plus.rc:1425-1434)"),
+        ),
+        (
+            "commands/macros.rs",
+            "Playback refused",
+            Own("Tessera's refusal of a step it cannot play"),
+        ),
+        (
+            "commands/run.rs",
+            "View Current File in: no browser",
+            M(&["ViewInBrowser"]),
+        ),
+        (
+            "commands/settings.rs",
+            "Edit Popup ContextMenu",
+            M(&["ContextMenuXmlEditWarning"]),
+        ),
+        (
+            "commands/view.rs",
+            "Summary",
+            Own("a plain message box titled by MiscStrings `summary` (NppCommands.cpp:2901)"),
+        ),
+        (
+            "configurator.rs",
+            "Style Configurator: the save failure",
+            Own("Tessera's settings door refusal; Notepad++ shows none"),
+        ),
+        (
+            "documents.rs",
+            "Encoding change: save first, lose undo",
+            M(&["SaveCurrentModifWarning", "LoseUndoAbilityWarning"]),
+        ),
+        (
+            "documents.rs",
+            "Save As onto an open document",
+            M(&["FileAlreadyOpenedInNpp"]),
+        ),
+        (
+            "documents.rs",
+            "Save of a read-only document",
+            M(&["ReadOnlyFileCannotBeSaved"]),
+        ),
+        (
+            "documents.rs",
+            "Save that loses characters",
+            Own(
+                "Tessera's question for text the code page cannot hold (ADR 0006); Notepad++ saves without asking",
+            ),
+        ),
+        (
+            "find_window.rs",
+            "Regex backward search refused",
+            M(&["FindRegexBackwardDisabled"]),
+        ),
+        (
+            "find_window.rs",
+            "Replace in Files: confirm",
+            Own(
+                "MiscStrings `replace-in-files-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5647-5655)",
+            ),
+        ),
+        (
+            "find_window.rs",
+            "Replace All in all opened documents: confirm",
+            Own(
+                "MiscStrings `replace-in-open-docs-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5680-5681)",
+            ),
+        ),
+        (
+            "main.rs",
+            "About",
+            Own("the About dialog in Notepad++ (IDD_ABOUTBOX)"),
+        ),
+        (
+            "menus.rs",
+            "Quit: a save refused",
+            Own(
+                "the refused save's own reason (K1-K10); Notepad++'s FileLockedWarning names another cause",
+            ),
+        ),
+        (
+            "panels/folder_workspace.rs",
+            "Folder as Workspace: a sub-folder is a root",
+            M(&["FolderAsWorspaceSubfolderExists"]),
+        ),
+        (
+            "panels/project.rs",
+            "Remove from project",
+            M(&[
+                "ProjectPanelRemoveFileFromProject",
+                "ProjectPanelRemoveFolderFromProject",
+            ]),
+        ),
+        (
+            "panels/project.rs",
+            "Open Workspace with edits",
+            M(&["ProjectPanelOpenDoSaveDirtyWsOrNot"]),
+        ),
+        (
+            "panels/project.rs",
+            "Open Workspace: not a workspace",
+            M(&["ProjectPanelOpenFailed"]),
+        ),
+        (
+            "panels/project.rs",
+            "Save Workspace: the failure",
+            M(&["ProjectPanelSaveError"]),
+        ),
+        (
+            "themes.rs",
+            "Settings files refused at start-up",
+            Own("Tessera's notice (CFG-DEV-3); Notepad++ says nothing"),
+        ),
+        (
+            "themes.rs",
+            "Import Style Themes: files refused",
+            Own("Tessera's refusal; Notepad++ copies without checking"),
+        ),
     ]
 };
 
@@ -347,7 +508,10 @@ mod message_tests {
                 match source {
                     Source::MessageBox(keys) => {
                         for key in *keys {
-                            assert!(english.message(key).is_some(), "{key} ({what}) in english.xml");
+                            assert!(
+                                english.message(key).is_some(),
+                                "{key} ({what}) in english.xml"
+                            );
                             assert!(text.contains(&format!("\"{key}\"")), "{name} passes {key}");
                         }
                     }

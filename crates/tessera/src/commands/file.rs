@@ -456,13 +456,7 @@ impl TabRename {
         if let Some((key, text)) = refusal {
             let (title, text) =
                 crate::localization::message(cx, key, "Rename failed", text, 0, None);
-            let answer = window.prompt(
-                PromptLevel::Critical,
-                &title,
-                Some(&text),
-                &["OK"],
-                cx,
-            );
+            let answer = window.prompt(PromptLevel::Critical, &title, Some(&text), &["OK"], cx);
             cx.background_spawn(answer).detach();
             return;
         }

@@ -251,13 +251,8 @@ fn perform(
                         0,
                         None,
                     );
-                    let answer = window.prompt(
-                        gpui::PromptLevel::Warning,
-                        &title,
-                        Some(&text),
-                        &["OK"],
-                        cx,
-                    );
+                    let answer =
+                        window.prompt(gpui::PromptLevel::Warning, &title, Some(&text), &["OK"], cx);
                     *answered = Some(cx.background_executor().spawn(async move {
                         answer.await.ok();
                         Ok(())

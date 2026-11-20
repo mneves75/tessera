@@ -93,13 +93,7 @@ pub(crate) fn view_in_browser(
                 0,
                 None,
             );
-            let answer = window.prompt(
-                gpui::PromptLevel::Info,
-                &title,
-                Some(&text),
-                &["OK"],
-                cx,
-            );
+            let answer = window.prompt(gpui::PromptLevel::Info, &title, Some(&text), &["OK"], cx);
             cx.background_executor().spawn(answer).detach();
         }
     }

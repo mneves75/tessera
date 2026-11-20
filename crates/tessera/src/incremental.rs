@@ -328,13 +328,15 @@ impl Render for IncrementalBar {
             // Previous (`FindReplaceDlg.cpp:6552-6563`); every other command goes on to the
             // funnel. A menu click while the field has the focus comes here too (a deviation:
             // Notepad++'s menu commands always go to the main window).
-            .on_action(cx.listener(|bar, action: &crate::menus::NppCommand, window, cx| {
-                match action.id.name {
-                    "IDM_SEARCH_FINDNEXT" => bar.handle(Event::Next, window, cx),
-                    "IDM_SEARCH_FINDPREV" => bar.handle(Event::Previous, window, cx),
-                    _ => cx.propagate(),
-                }
-            }))
+            .on_action(
+                cx.listener(|bar, action: &crate::menus::NppCommand, window, cx| {
+                    match action.id.name {
+                        "IDM_SEARCH_FINDNEXT" => bar.handle(Event::Next, window, cx),
+                        "IDM_SEARCH_FINDPREV" => bar.handle(Event::Previous, window, cx),
+                        _ => cx.propagate(),
+                    }
+                }),
+            )
             .on_action(cx.listener(|bar, _: &Next, window, cx| bar.handle(Event::Next, window, cx)))
             .on_action(
                 cx.listener(|bar, _: &Previous, window, cx| {
@@ -636,7 +638,11 @@ mod tests {
         press(window, "f3", cx);
         assert_eq!(selection(&editor, cx), 9..12);
         press(window, "shift-f3", cx);
-        assert_eq!(selection(&editor, cx), 4..7, "Shift+F3 is the bar's Previous");
+        assert_eq!(
+            selection(&editor, cx),
+            4..7,
+            "Shift+F3 is the bar's Previous"
+        );
         assert!(
             cx.update(|cx| crate::find_window::dialog(cx)).is_none(),
             "the Find dialog was not involved"

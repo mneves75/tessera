@@ -150,13 +150,7 @@ pub(crate) fn add_folder(
                 0,
                 Some(&folder.display().to_string()),
             );
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                &title,
-                Some(&detail),
-                &["OK"],
-                cx,
-            );
+            let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["OK"], cx);
             cx.background_spawn(answer).detach();
         }
     }

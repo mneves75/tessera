@@ -562,13 +562,7 @@ impl<const N: usize> ProjectPanel<N> {
             Some(&name),
         );
         let detail = format!("{text}\n\n{error}");
-        drop(window.prompt(
-            PromptLevel::Critical,
-            &title,
-            Some(&detail),
-            &["OK"],
-            cx,
-        ));
+        drop(window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx));
     }
 
     fn prompt_files(
