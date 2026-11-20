@@ -295,7 +295,8 @@ fn a_linked_config_folder_is_refused() {
 fn a_plugin_inherits_only_its_three_pipes() {
     let file = tempfile::tempfile().expect("tmp");
     let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
-    // SAFETY: fcntl on a descriptor this test owns.
+    // SAFETY: `fd` is `file`'s, open until `file` drops at the end of the test; `F_SETFD` takes
+    // the flags as a plain int.
     unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
     // A redirection from the descriptor, so the check needs no read of /dev/fd.
     let rig = rig(&reporter(&[("i", &format!(": <&{fd}")), ("o", ": >&2")]));

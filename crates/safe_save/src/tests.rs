@@ -1232,8 +1232,8 @@ fn k7_3_a_link_swapped_in_at_the_staging_name_is_not_followed() {
 /// is asked about the change, not told the file is read-only.
 #[test]
 fn k7_4_a_read_only_file_renamed_over_the_path_is_a_change_not_a_read_only_file() {
-    // SAFETY: `geteuid` has no preconditions.
     assert_ne!(
+        // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
         unsafe { libc::geteuid() },
         0,
         "root passes every permission check"
@@ -1253,8 +1253,8 @@ fn k7_4_a_read_only_file_renamed_over_the_path_is_a_change_not_a_read_only_file(
 /// resolution, leading to the bound file itself (moved away, now read-only), is a change.
 #[test]
 fn k7_4_a_link_put_at_the_name_after_resolution_is_a_change_not_the_file_it_leads_to() {
-    // SAFETY: `geteuid` has no preconditions.
     assert_ne!(
+        // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
         unsafe { libc::geteuid() },
         0,
         "root passes every permission check"
@@ -1845,8 +1845,8 @@ fn enc_save_1_4_keeps_the_hidden_and_no_dump_flags() {
 /// folder would let the swap replace it: nothing is staged and the bytes stay.
 #[test]
 fn k7_9_saving_over_a_read_only_file_is_refused() {
-    // SAFETY: `geteuid` has no preconditions.
     assert_ne!(
+        // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
         unsafe { libc::geteuid() },
         0,
         "root passes every permission check"
@@ -2005,8 +2005,8 @@ fn enc_save_1_5_a_new_file_gets_the_mode_a_plain_open_would_give() {
 /// ENC-SAVE-1 step 6: a read-only file in a read-only folder fails and keeps the original.
 #[test]
 fn enc_save_1_6_a_failed_save_keeps_the_original() {
-    // SAFETY: `geteuid` has no preconditions.
     assert_ne!(
+        // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
         unsafe { libc::geteuid() },
         0,
         "root passes every permission check"

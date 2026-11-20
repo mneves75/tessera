@@ -199,18 +199,20 @@ impl Root {
         std::mem::forget(listing);
         let mut names = Vec::new();
         loop {
-            // SAFETY: `stream` is a valid open directory stream.
+            // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
             let entry = unsafe { libc::readdir(stream) };
             if entry.is_null() {
                 break;
             }
-            // SAFETY: `readdir` returned a valid entry whose `d_name` is NUL-terminated.
+            // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next
+            // `readdir`; `d_name` is NUL-terminated, and the name is used before that call.
             let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
             if name != c"." && name != c".." {
                 names.push(name.to_owned());
             }
         }
-        // SAFETY: `stream` is valid and closed exactly once.
+        // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
+        // closes the descriptor it took over from `listing`.
         unsafe { libc::closedir(stream) };
         let mut found = Listing::default();
         for name in names {
@@ -342,7 +344,8 @@ impl Root {
         let opened = Fd::open_at(self.fd.raw(), &plain(rel)?, FOLDER, 0)
             .map_err(|code| Error::code(&path, code))?;
         at(Step::Check, rel);
-        // SAFETY: `fchmod` on an open descriptor.
+        // SAFETY: `opened` is the folder descriptor opened above, owned until it drops at the
+        // end of this function; `fchmod` takes no pointer.
         sys::check(unsafe { libc::fchmod(opened.raw(), 0o700) })
             .map_err(|code| Error::code(&path, code))
     }
@@ -362,7 +365,8 @@ impl Root {
             Ok(_) => {}
         }
         at(Step::Rename, rel);
-        // SAFETY: `name` is a valid NUL-terminated string in the open folder; without
+        // SAFETY: `folder` is open and owned for the call and `name` is a NUL-terminated string
+        // that outlives it; without
         // `AT_REMOVEDIR` a folder raced in is refused (EPERM), never removed.
         match sys::check(unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), 0) }) {
             Ok(()) => Ok(true),
@@ -390,7 +394,8 @@ impl Root {
         if code != 0 {
             return Err(refused(code));
         }
-        // SAFETY: `fsync` on an open descriptor; the rename is durable.
+        // SAFETY: `to_folder` is the destination folder's descriptor, open and owned until it
+        // drops at the end of this function; `fsync` takes no pointer. It makes the rename durable.
         unsafe { libc::fsync(to_folder.raw()) };
         Ok(())
     }
@@ -440,7 +445,8 @@ fn plain(rel: &Path) -> Result<CString> {
 
 /// `mkdirat`, with the mode `create_dir_all` gives (`0777` less the umask).
 fn make_dir(folder: &Fd, name: &CStr) -> std::result::Result<(), c_int> {
-    // SAFETY: `name` is a valid NUL-terminated string.
+    // SAFETY: `folder` is an open descriptor borrowed for the call, and `name` is a
+    // NUL-terminated string that outlives it; `mkdirat` only reads it.
     sys::check(unsafe { libc::mkdirat(folder.raw(), name.as_ptr(), 0o777) })
 }
 
@@ -456,7 +462,8 @@ fn create_mode(folder: &Fd) -> std::result::Result<libc::mode_t, c_int> {
         0o666,
     )?;
     let mode = sys::fstat(probe.raw()).map(|info| info.st_mode & 0o777);
-    // SAFETY: `name` is a valid NUL-terminated string in the open folder.
+    // SAFETY: `folder` is an open descriptor borrowed for the call, and `name` is a
+    // NUL-terminated string that outlives it; `unlinkat` only reads it.
     unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), 0) };
     mode
 }
@@ -505,7 +512,8 @@ impl<'f> Staged<'f> {
         // A `File` over the staged descriptor, never closed by it: the `Fd` owns it.
         let file = {
             use std::os::fd::FromRawFd as _;
-            // SAFETY: the descriptor is open, and the `File` is never dropped.
+            // SAFETY: `staged.fd` stays open and owned by `staged` while `file` lives, since both
+            // live to the end of this function; `ManuallyDrop` keeps the `File` from closing it.
             std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(staged.fd.raw()) })
         };
         (&*file).write_all(bytes).map_err(failed)?;
@@ -515,7 +523,8 @@ impl<'f> Staged<'f> {
 
     /// `fchmod` of the staged file to `mode`.
     fn chmod(&self, mode: libc::mode_t) -> std::result::Result<(), c_int> {
-        // SAFETY: `fchmod` on an open descriptor.
+        // SAFETY: `self.fd` is the staged file's descriptor, open and owned by `self`;
+        // `fchmod` takes no pointer.
         sys::check(unsafe { libc::fchmod(self.fd.raw(), mode) })
     }
 
@@ -546,7 +555,8 @@ impl<'f> Staged<'f> {
         if !is_ours(name) {
             return Err(REPLACED);
         }
-        // SAFETY: `fsync` on an open descriptor; the folder's entry is now durable too.
+        // SAFETY: `self.folder` is the folder's descriptor, open for `self`'s lifetime; `fsync`
+        // takes no pointer. It makes the folder's entry durable too.
         unsafe { libc::fsync(self.folder.raw()) };
         Ok(())
     }
@@ -555,7 +565,8 @@ impl<'f> Staged<'f> {
 impl Drop for Staged<'_> {
     fn drop(&mut self) {
         if !self.renamed {
-            // SAFETY: `name` is a valid NUL-terminated string in the open folder.
+            // SAFETY: `self.folder` is open for `self`'s lifetime and `self.name` is a
+            // NUL-terminated string `self` owns; `unlinkat` only reads it.
             unsafe { libc::unlinkat(self.folder.raw(), self.name.as_ptr(), 0) };
         }
     }

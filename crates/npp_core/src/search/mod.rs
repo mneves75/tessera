@@ -923,10 +923,8 @@ mod tests {
 
     /// Sets `text[at..at + with.len()]` to the ASCII `with` (same length), as the live text
     /// changes under an equal-length replacement.
-    fn overwrite(text: &mut str, at: usize, with: &str) {
-        assert!(with.is_ascii() && text.is_char_boundary(at));
-        // SAFETY: ASCII bytes over ASCII bytes keep the string valid UTF-8.
-        unsafe { text.as_bytes_mut()[at..at + with.len()].copy_from_slice(with.as_bytes()) }
+    fn overwrite(text: &mut String, at: usize, with: &str) {
+        text.replace_range(at..at + with.len(), with);
     }
 
     #[test]

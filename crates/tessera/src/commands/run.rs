@@ -718,6 +718,10 @@ impl Host for System {
         use objc2::rc::{Retained, autoreleasepool};
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send};
+        // SAFETY: `text` is NUL-terminated and outlives `stringWithUTF8String:`, which copies it;
+        // each message goes to a live, retained object with the argument and return types its
+        // selector declares, a nil result is `None`, and `UTF8String` is checked for null and
+        // copied before the pool, which owns it, drains.
         autoreleasepool(|_| unsafe {
             let id: Retained<AnyObject> = {
                 let text = std::ffi::CString::new(bundle_id).ok()?;

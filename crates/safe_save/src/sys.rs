@@ -191,18 +191,20 @@ pub(crate) fn names_in(directory: c_int) -> Result<Vec<std::ffi::OsString>, c_in
     std::mem::forget(listing);
     let mut names = Vec::new();
     loop {
-        // SAFETY: `stream` is a valid open directory stream.
+        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
             break;
         }
-        // SAFETY: `readdir` returned a valid entry whose `d_name` is NUL-terminated.
+        // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next `readdir`;
+        // `d_name` is NUL-terminated, and the name is used before that call.
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
         if name != c"." && name != c".." {
             names.push(std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string());
         }
     }
-    // SAFETY: `stream` is valid and closed exactly once.
+    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
+    // closes the descriptor it took over from `listing`.
     unsafe { libc::closedir(stream) };
     Ok(names)
 }
@@ -227,19 +229,21 @@ pub(crate) fn is_empty_directory(directory: c_int) -> bool {
     std::mem::forget(listing);
     let mut empty = true;
     loop {
-        // SAFETY: `stream` is a valid open directory stream.
+        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
             break;
         }
-        // SAFETY: `readdir` returned a valid entry whose `d_name` is NUL-terminated.
+        // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next `readdir`;
+        // `d_name` is NUL-terminated, and the name is used before that call.
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
         if name != c"." && name != c".." {
             empty = false;
             break;
         }
     }
-    // SAFETY: `stream` is valid and closed exactly once.
+    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
+    // closes the descriptor it took over from `listing`.
     unsafe { libc::closedir(stream) };
     empty
 }
@@ -404,18 +408,20 @@ pub(crate) fn names(directory: c_int) -> Result<Vec<Vec<u8>>, c_int> {
     std::mem::forget(listing);
     let mut names = Vec::new();
     loop {
-        // SAFETY: `stream` is a valid open directory stream.
+        // SAFETY: `stream` is the non-null stream `fdopendir` returned above, not yet closed.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
             break;
         }
-        // SAFETY: `readdir` returned a valid entry whose `d_name` is NUL-terminated.
+        // SAFETY: `entry` is non-null: `stream`'s current entry, valid until the next `readdir`;
+        // `d_name` is NUL-terminated, and the name is used before that call.
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
         if name != c"." && name != c".." {
             names.push(name.to_bytes().to_vec());
         }
     }
-    // SAFETY: `stream` is valid and closed exactly once.
+    // SAFETY: `stream` is the open stream from `fdopendir`, closed once here; that also
+    // closes the descriptor it took over from `listing`.
     unsafe { libc::closedir(stream) };
     Ok(names)
 }

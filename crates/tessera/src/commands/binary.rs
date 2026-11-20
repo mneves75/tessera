@@ -161,7 +161,9 @@ fn ns_string(text: &str) -> Option<Retained<AnyObject>> {
 
 /// The pasteboard the commands use: the general one, or the tests' own.
 ///
-/// SAFETY: call inside an autorelease pool.
+/// # Safety
+///
+/// Call it inside an autorelease pool, on the thread that owns that pool.
 unsafe fn pasteboard() -> Option<Retained<AnyObject>> {
     #[cfg(test)]
     let name = TEST_PASTEBOARD.with(|name| name.borrow().clone());
@@ -304,6 +306,9 @@ mod tests {
         let (_folder, path) = file("a.txt", "x\n");
         let (window, workspace, editor) = window_with(path, cx).await;
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        // SAFETY: inside the pool `pasteboard` requires; each message is sent to a live, retained
+        // NSPasteboard, NSData or NSString with the argument and return types its selector
+        // declares, and `ns_data` copies the five bytes of a static slice.
         autoreleasepool(|_| unsafe {
             let pasteboard = pasteboard().expect("pasteboard");
             let _: isize = msg_send![&*pasteboard, clearContents];

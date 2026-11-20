@@ -532,7 +532,7 @@ fn store_dir(store: &Path) -> Result<(), FolderError> {
     }
     real_dir(store)?;
     let meta = fs::symlink_metadata(store).map_err(io_error(store))?;
-    // SAFETY: getuid(2) has no preconditions.
+    // SAFETY: `getuid` takes no arguments, touches no memory and cannot fail.
     let me = unsafe { libc::getuid() };
     if meta.uid() != me {
         return Err(tree_error(store, "the plugin store is not this user's"));

@@ -240,7 +240,8 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
 
 fn mkfifo(at: &Path) -> std::io::Result<()> {
     let c = crate::sys::c_path(at).map_err(std::io::Error::from_raw_os_error)?;
-    // SAFETY: `c` is a valid NUL-terminated path.
+    // SAFETY: `c` is a NUL-terminated path owned by this function, alive for the call;
+    // `mkfifo` only reads it.
     if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
         return Err(std::io::Error::last_os_error());
     }

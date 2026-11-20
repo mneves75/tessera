@@ -77,6 +77,26 @@ Window (Zed MultiWorkspace)
   pi's pipes) runs on GPUI's background executor or on its own threads and reports back through
   channels; a result for a closed document is dropped.
 
+## Unsafe code
+
+Every `unsafe` block in `crates/` (the vendored C/C++ of `lexilla`, `npp_regex` and `uchardet`
+aside) carries a `// SAFETY:` comment, and the workspace denies
+`clippy::undocumented_unsafe_blocks`. Miri cannot run these blocks: each is a system call
+or an Objective-C message (`openat`, `renameatx_np`, `fchmod`, ACLs, `posix_spawn`, `kill`,
+sockets, `umask`, AppKit and Foundation), which Miri does not interpret on macOS. The real
+calls run under the tests instead:
+
+| Area | Unsafe code | Tests that run it |
+| --- | --- | --- |
+| Save writer | `safe_save/src/lib.rs`, `sys.rs`: descriptors, stage, swap, ACLs, flags, creation date, volume capacity | `safe_save` `tests.rs` (`k2_*`, `k7_*`, `k9_*`, `k10_*`, `enc_save_1_*`) |
+| Bound walks | `safe_save/src/within.rs`: `mkdirat`, `symlinkat`, `renameat`, `unlinkat`, listings | `within.rs` `walks_never_follow_links_and_stay_in_their_roots`, `safe_save` tests |
+| Settings door | `safe_save/src/settings.rs`, `settings_checker.rs` | `settings_checker.rs` tests |
+| Plugin processes | `plugin_rpc/src/spawn.rs`, `client.rs`: `posix_spawn`, `waitpid`, `kill` | `plugin_rpc` `client/tests.rs` (`a_plugin_inherits_only_its_three_pipes`) |
+| pi | `pi_rpc/src/lib.rs`: extension folder by descriptor, `kill` | `pi_rpc` tests, `tests/isolation.rs` |
+| CLI socket | `tessera_cli/src/lib.rs`: `confstr`, `getpeereid`, `fstatat`, `unlinkat`, `umask` | `tessera_cli` tests (`a_request_round_trips_over_a_0600_socket`, `a_socket_folder_others_can_enter_or_a_linked_one_is_refused`, `a_folder_swapped_in_after_the_check_keeps_its_entry`) |
+| AppKit and Foundation | `tessera/src`: pasteboard, dates and locale, print view, Spotlight, quit event, `localtime_r` | `tessera` tests (`commands/binary.rs`, `commands/edit.rs`, `panels/clipboard_history.rs` `a_write_raises_the_change_count`) |
+| Test-only | `npp_core/tests/stall_memory.rs` (a counting `GlobalAlloc` over `System`) | itself |
+
 ## Commands
 
 - One command path: menus (and later shortcuts, macros and plugins) name commands by Notepad++'s

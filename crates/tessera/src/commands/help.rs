@@ -111,6 +111,9 @@ fn os_version() -> String {
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
+    // SAFETY: each message goes to a live, retained object with the return type its selector
+    // declares; `UTF8String` is checked for null and copied before the pool, which owns it,
+    // drains.
     autoreleasepool(|_| unsafe {
         let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
         let version: Retained<AnyObject> = msg_send![&*info, operatingSystemVersionString];

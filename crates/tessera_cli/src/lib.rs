@@ -286,56 +286,51 @@ pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
 /// that descriptor, one that is not this user's or is open to others, so no other user can swap
 /// the entries in it. A link at the folder's own name fails the open.
 fn open_folder(folder: &Path) -> io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::{FromRawFd as _, OwnedFd};
-    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let refuse = |why: &str| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("the socket folder {} {why}", folder.display()),
         )
     };
-    let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    // SAFETY: `name` is a NUL-terminated path.
-    let fd = unsafe {
-        libc::open(
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
+    // `open(2)` with `O_RDONLY | O_CLOEXEC` and these flags, as std opens every file.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(folder);
+    let dir = match opened {
+        Ok(dir) => dir,
+        Err(error) => {
+            return Err(match error.raw_os_error() {
+                Some(libc::ELOOP) => refuse("is a link"),
+                Some(libc::ENOTDIR) => refuse("is not a folder"),
+                _ => error,
+            });
+        }
     };
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        return Err(match error.raw_os_error() {
-            Some(libc::ELOOP) => refuse("is a link"),
-            Some(libc::ENOTDIR) => refuse("is not a folder"),
-            _ => error,
-        });
-    }
-    // SAFETY: `fd` was just opened and is owned by nothing else.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: the descriptor is open and `stat` is a valid out-pointer.
-    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+    // `fstat(2)` on the descriptor just opened.
+    let stat = dir.metadata()?;
+    if !stat.is_dir() {
         return Err(refuse("is not a folder"));
     }
-    // SAFETY: geteuid has no preconditions.
-    if stat.st_uid != unsafe { libc::geteuid() } {
+    // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
+    if stat.uid() != unsafe { libc::geteuid() } {
         return Err(refuse("belongs to another user"));
     }
-    let mode = stat.st_mode & 0o777;
+    let mode = stat.mode() & 0o777;
     if mode != 0o700 {
         return Err(refuse(&format!("has mode {mode:o}, not 0700")));
     }
-    Ok(fd)
+    Ok(dir.into())
 }
 
 /// The entry `name` in the folder `dir`, not following a link (`fstatat`,
 /// `AT_SYMLINK_NOFOLLOW`); `None` when there is none.
 fn entry(dir: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> io::Result<Option<libc::stat>> {
-    // SAFETY: the descriptor is open, `name` is NUL-terminated and `stat` a valid out-pointer.
+    // SAFETY: `libc::stat` is integers and arrays of integers, for which all zeroes is a value.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is an open descriptor borrowed for the call, `name` is NUL-terminated and
+    // outlives it, and `stat` is a live, writable `libc::stat` that `fstatat` fills.
     let result = unsafe {
         libc::fstatat(
             dir.as_raw_fd(),

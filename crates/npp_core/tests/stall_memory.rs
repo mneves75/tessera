@@ -16,17 +16,30 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: every call is forwarded to `System` unchanged; the counters only observe sizes.
 unsafe impl GlobalAlloc for Counting {
+    /// # Safety
+    ///
+    /// `GlobalAlloc::alloc`'s: `layout` has a non-zero size.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let now = CURRENT.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         PEAK.fetch_max(now, Ordering::Relaxed);
+        // SAFETY: the caller's `layout` passes on unchanged, with the non-zero size it promised.
         unsafe { System.alloc(layout) }
     }
 
+    /// # Safety
+    ///
+    /// `GlobalAlloc::dealloc`'s: `ptr` came from this allocator with `layout`.
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: every block of this allocator is `System`'s, so `ptr` came from `System` with
+        // `layout`, as the caller promised.
         unsafe { System.dealloc(ptr, layout) }
     }
 
+    /// # Safety
+    ///
+    /// `GlobalAlloc::realloc`'s: `ptr` came from this allocator with `layout`, and `new_size`
+    /// is non-zero and does not overflow `isize` once rounded to `layout.align()`.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if new_size > layout.size() {
             let now = CURRENT.fetch_add(new_size - layout.size(), Ordering::Relaxed) + new_size
@@ -35,6 +48,8 @@ unsafe impl GlobalAlloc for Counting {
         } else {
             CURRENT.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
         }
+        // SAFETY: `ptr` is a `System` block with `layout`, and `new_size` is the caller's, which
+        // meets `realloc`'s bounds.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }

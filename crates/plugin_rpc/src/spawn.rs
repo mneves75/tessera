@@ -6,7 +6,7 @@
 use std::ffi::{CString, OsStr, OsString, c_char, c_int};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
@@ -95,20 +95,11 @@ fn c_string(text: &OsStr) -> io::Result<CString> {
     CString::new(text.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
 }
 
-/// A pipe whose two ends are close-on-exec in Tessera: (read, write).
+/// A pipe whose two ends are close-on-exec in Tessera: (read, write). On macOS `std::io::pipe`
+/// is `pipe(2)` and then `FD_CLOEXEC` on each end.
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut ends = [0 as c_int; 2];
-    // SAFETY: `ends` has room for the two descriptors pipe(2) writes.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: both descriptors were just opened and are owned here.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    for end in [&read, &write] {
-        // SAFETY: fcntl on a descriptor this function owns.
-        unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-    }
-    Ok((read, write))
+    let (read, write) = io::pipe()?;
+    Ok((read.into(), write.into()))
 }
 
 /// Maps posix_spawn's style (0 or an errno) to `io::Result`.

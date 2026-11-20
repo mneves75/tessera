@@ -123,13 +123,15 @@ mod system {
     }
 
     fn defaults() -> Retained<AnyObject> {
-        // SAFETY: Foundation's shared defaults object.
+        // SAFETY: `+[NSUserDefaults standardUserDefaults]` takes no argument and returns a
+        // non-nil object, retained here.
         unsafe { msg_send![objc2::class!(NSUserDefaults), standardUserDefaults] }
     }
 
     fn index() -> Option<Retained<AnyObject>> {
         let class = AnyClass::get(c"CSSearchableIndex")?;
-        // SAFETY: Core Spotlight's shared index.
+        // SAFETY: `class` is `CSSearchableIndex`, looked up above; `defaultSearchableIndex`
+        // takes no argument and its result, nil or not, is retained here.
         unsafe { msg_send![class, defaultSearchableIndex] }
     }
 

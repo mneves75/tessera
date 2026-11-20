@@ -116,7 +116,9 @@ fn written_once(before: &Stamp, after: &Stamp) -> bool {
 /// The general pasteboard's `changeCount`, which every write raises, whoever writes.
 #[cfg(not(test))]
 fn pasteboard_stamp(_cx: &App) -> Stamp {
-    // SAFETY: plain AppKit class methods on the main thread, where actions are dispatched.
+    // SAFETY: `+[NSPasteboard generalPasteboard]` takes no argument and returns the shared
+    // pasteboard, which lives as long as the app; this runs on the main thread, where actions
+    // are dispatched.
     let pasteboard: *mut objc2::runtime::AnyObject =
         unsafe { objc2::msg_send![objc2::class!(NSPasteboard), generalPasteboard] };
     pasteboard::change_count(pasteboard)

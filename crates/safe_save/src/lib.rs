@@ -17,7 +17,7 @@ mod tests;
 pub mod within;
 
 use std::ffi::{CStr, CString, OsStr, OsString, c_int};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -619,12 +619,14 @@ fn read_in(
     }
     // O_NONBLOCK also applies to every later read; a regular file reads blocking, so a file the
     // system has to bring back first (an evicted iCloud file) is read whole.
-    // SAFETY: `fcntl` with F_GETFL/F_SETFL on an open descriptor takes and returns plain ints.
+    // SAFETY: `file` is the descriptor opened above, owned by it until it drops at the end of
+    // this function; `F_GETFL` takes no third argument and returns the flags as an int.
     let flags = unsafe { libc::fcntl(file.raw(), libc::F_GETFL) };
-    // SAFETY: as above.
-    if flags < 0
-        || unsafe { libc::fcntl(file.raw(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } != 0
-    {
+    if flags < 0 {
+        return Err(failure(errno()));
+    }
+    // SAFETY: the same open, owned descriptor; `F_SETFL` takes the new flags as a plain int.
+    if unsafe { libc::fcntl(file.raw(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } != 0 {
         return Err(failure(errno()));
     }
 
@@ -836,7 +838,8 @@ fn write_into(
     write_all(staged.raw(), bytes, path)?;
     match seams.at(Step::Syncing) {
         Err(code) => return Err(failure(code)),
-        // SAFETY: `fsync` on an open descriptor.
+        // SAFETY: `staged` is the staged file's descriptor, open and owned until it drops at
+        // the end of this function; `fsync` takes no pointer.
         Ok(()) => check(unsafe { libc::fsync(staged.raw()) }).map_err(failure)?,
     }
     // A volume that numbers files by their first cluster (FAT) gives the file its identity only
@@ -848,7 +851,8 @@ fn write_into(
     if let Some((original, info)) = &original {
         copy_metadata(original.raw(), info, staged.raw(), path, seams)?;
     } else if let Some(previous) = previous {
-        // SAFETY: `fchmod` on an open descriptor.
+        // SAFETY: `staged` is open and owned until it drops at the end of this function;
+        // `fchmod` takes no pointer.
         check(unsafe { libc::fchmod(staged.raw(), previous.mode & 0o700) }).map_err(failure)?;
     }
 
@@ -876,7 +880,9 @@ fn write_into(
         if !unchanged {
             return Err(changed());
         }
-        // SAFETY: both names are NUL-terminated.
+        // SAFETY: the stage's and the folder's descriptors stay open while this closure runs,
+        // both borrowed from values that outlive it; `doc` is static and `name` outlives the
+        // call, both NUL-terminated, and `renameat` only reads them.
         check(unsafe { libc::renameat(stage_fd, doc.as_ptr(), folder.fd.raw(), name.as_ptr()) })
             .map_err(failure)
     };
@@ -953,7 +959,7 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
     let volume = sys::fstat(folder.raw())
         .map(|info| NodeIdentity::of(&info).dev)
         .map_err(|_| NO_TRASH)?;
-    // SAFETY: `geteuid` has no preconditions.
+    // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
     let uid = unsafe { libc::geteuid() };
     let owned = |fd: Fd, path: PathBuf| {
         let info = sys::fstat(fd.raw()).ok()?;
@@ -993,7 +999,8 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
         return Ok(trash);
     }
     let mount = sys::fstatfs(folder.raw()).map_err(|_| NO_TRASH)?;
-    // SAFETY: `f_mntonname` is a NUL-terminated string the kernel filled.
+    // SAFETY: `mount` is the `statfs` `fstatfs` filled, alive for this borrow, and the kernel
+    // NUL-terminates `f_mntonname` within its `MAXPATHLEN` bytes.
     let mount = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
     let trashes = Path::new(std::ffi::OsStr::from_bytes(mount.to_bytes())).join(".Trashes");
     let trashes_fd = Fd::open(
@@ -1005,7 +1012,8 @@ fn open_trash(folder: &Fd, seams: &Seams<'_>) -> Result<OpenedTrash, &'static st
     let flags = libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let fd = match Fd::open_at(trashes_fd.raw(), &name, flags, 0) {
         Err(libc::ENOENT) => {
-            // SAFETY: the name is NUL-terminated.
+            // SAFETY: `trashes_fd` is open and owned until it drops at the end of this function,
+            // and `name` is a NUL-terminated string that outlives the call.
             check(unsafe { libc::mkdirat(trashes_fd.raw(), name.as_ptr(), 0o700) })
                 .map_err(|_| NO_TRASH)?;
             Fd::open_at(trashes_fd.raw(), &name, flags, 0)
@@ -1257,7 +1265,8 @@ pub fn toggle_owner_write_bound(path: &Path, binding: &FileBinding) -> Result<bo
     } else {
         mode | libc::S_IWUSR
     };
-    // SAFETY: `file` is an open descriptor.
+    // SAFETY: `file` is the descriptor opened above, owned until it drops at the end of this
+    // function; `fchmod` takes no pointer.
     check(unsafe { libc::fchmod(file.raw(), mode) }).map_err(failure)?;
     Ok(read_only)
 }
@@ -1567,19 +1576,9 @@ fn open_folder(path: &Path, following: bool, seams: &mut Seams<'_>) -> Result<Op
     })
 }
 
-/// `realpath(3)`, with its errno.
+/// `realpath(3)`, with its errno: `std::fs::canonicalize` calls it, with a NULL buffer.
 fn real(path: &Path) -> Result<PathBuf, c_int> {
-    let path = sys::c_path(path)?;
-    // SAFETY: `path` is NUL-terminated; a NULL buffer asks `realpath` to allocate the result.
-    let resolved = unsafe { libc::realpath(path.as_ptr(), std::ptr::null_mut()) };
-    if resolved.is_null() {
-        return Err(errno());
-    }
-    // SAFETY: `realpath` returned a NUL-terminated string it allocated.
-    let bytes = unsafe { CStr::from_ptr(resolved) }.to_bytes().to_vec();
-    // SAFETY: the string was allocated by `realpath` with `malloc` and is freed once.
-    unsafe { libc::free(resolved.cast()) };
-    Ok(PathBuf::from(OsString::from_vec(bytes)))
+    std::fs::canonicalize(path).map_err(|error| error.raw_os_error().unwrap_or(libc::EINVAL))
 }
 
 /// The identity of the entry `name` in `directory`, never followed; `None` when it cannot be read.
@@ -1610,7 +1609,8 @@ impl Drop for Stage<'_> {
         if let Some(removable) = self.removable
             && identity_at(self.fd.raw(), c"doc") == Some(removable)
         {
-            // SAFETY: the name is NUL-terminated.
+            // SAFETY: `self.fd` is the stage's descriptor, open for `self`'s lifetime, and
+            // `c"doc"` is a static NUL-terminated string.
             unsafe { libc::unlinkat(self.fd.raw(), c"doc".as_ptr(), 0) };
         }
         remove_staging_directory(&self.fd, self.folder, &self.name);
@@ -1624,7 +1624,8 @@ fn remove_staging_directory(stage: &Fd, folder: &Fd, name: &CStr) {
         .ok()
         .map(|info| NodeIdentity::of(&info));
     if own.is_some() && identity_at(folder.raw(), name) == own {
-        // SAFETY: the name is NUL-terminated.
+        // SAFETY: `folder` is an open descriptor borrowed for the call, and `name` is a
+        // NUL-terminated string that outlives it.
         unsafe { libc::unlinkat(folder.raw(), name.as_ptr(), libc::AT_REMOVEDIR) };
     }
 }
@@ -1644,7 +1645,8 @@ fn make_staging_directory<'f>(
 ) -> Result<Stage<'f>, SaveError> {
     let path = document.parent().unwrap_or(Path::new("")).join(name);
     let c_name = sys::c_bytes(name.as_bytes()).map_err(|code| write_failed(&path, code))?;
-    // SAFETY: the name is NUL-terminated.
+    // SAFETY: `folder` is an open descriptor borrowed for the call, and `c_name` is a
+    // NUL-terminated string owned by this function.
     if let Err(code) = check(unsafe { libc::mkdirat(folder.raw(), c_name.as_ptr(), 0o700) }) {
         if code == libc::EEXIST {
             return Err(write_failed_because(&path, "the name is already taken"));
@@ -1665,7 +1667,7 @@ fn make_staging_directory<'f>(
     )
     .map_err(|_| replaced())?;
     let info = sys::fstat(fd.raw()).map_err(|_| replaced())?;
-    // SAFETY: `geteuid` has no preconditions.
+    // SAFETY: `geteuid` takes no arguments, touches no memory and cannot fail.
     let owner = seams
         .staging_owner
         .unwrap_or_else(|| unsafe { libc::geteuid() });
@@ -1684,7 +1686,8 @@ fn make_staging_directory<'f>(
     };
     clear_inherited_acl(stage.fd.raw(), &path, &sys::set_acl_fd)?;
     // `mkdirat` masks the mode with the umask; the directory must be exactly 0700.
-    // SAFETY: `fchmod` on an open descriptor.
+    // SAFETY: `stage.fd` is the stage folder's descriptor, owned by `stage`, which this
+    // function holds; `fchmod` takes no pointer.
     check(unsafe { libc::fchmod(stage.fd.raw(), 0o700) })
         .map_err(|code| write_failed(&path, code))?;
     Ok(stage)
@@ -1710,7 +1713,8 @@ fn create_staged_file(
         Ok(info) => Ok((staged, NodeIdentity::of(&info))),
         Err(code) => {
             drop(staged);
-            // SAFETY: the name is NUL-terminated.
+            // SAFETY: `stage` is an open descriptor borrowed for the call, and `c"doc"` is a
+            // static NUL-terminated string.
             unsafe { libc::unlinkat(stage.raw(), c"doc".as_ptr(), 0) };
             Err(failure(code))
         }
@@ -1775,7 +1779,8 @@ fn copy_metadata(
     seams: &mut Seams<'_>,
 ) -> Result<(), SaveError> {
     let failure = |code| write_failed(path, code);
-    // SAFETY: both descriptors are open; a NULL state is allowed.
+    // SAFETY: `original` and `staged` are descriptors the caller holds open for this call; a
+    // NULL `copyfile_state_t` is allowed and nothing else is a pointer.
     let copied =
         unsafe { libc::fcopyfile(original, staged, std::ptr::null_mut(), libc::COPYFILE_XATTR) };
     if copied != 0 {
@@ -1787,7 +1792,8 @@ fn copy_metadata(
     keep_permissions(&FilePermissions::of(info), staged, path, seams)?;
     let flags = info.st_flags & (libc::UF_NODUMP | libc::UF_HIDDEN);
     if flags != 0 {
-        // SAFETY: `fchflags` on an open descriptor.
+        // SAFETY: `staged` is a descriptor the caller holds open for this call; `fchflags` takes
+        // no pointer.
         check(unsafe { libc::fchflags(staged, flags) }).map_err(failure)?;
     }
     let mut list = libc::attrlist {
@@ -1837,7 +1843,8 @@ fn keep_permissions(
     if staged_info.st_gid != permissions.gid {
         let result = match seams.at(Step::Group) {
             Err(code) => Err(code),
-            // SAFETY: `fchown` on an open descriptor; `uid_t::MAX` (-1) leaves the owner alone.
+            // SAFETY: `staged` is a descriptor the caller holds open for this call; `fchown` takes
+            // no pointer, and `uid_t::MAX` (-1) leaves the owner alone.
             Ok(()) => check(unsafe { libc::fchown(staged, uid_t::MAX, permissions.gid) }),
         };
         if let Err(code) = result {
@@ -1847,7 +1854,8 @@ fn keep_permissions(
             mode &= 0o700;
         }
     }
-    // SAFETY: `fchmod` on an open descriptor.
+    // SAFETY: `staged` is a descriptor the caller holds open for this call; `fchmod` takes no
+    // pointer.
     check(unsafe { libc::fchmod(staged, mode) }).map_err(failure)
 }
 
