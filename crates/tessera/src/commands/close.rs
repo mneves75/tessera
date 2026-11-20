@@ -288,7 +288,11 @@ mod tests {
             let active = active_editor(cx, &workspace);
             active.read_with(cx, |editor, cx| editor.text(cx))
         };
-        assert_eq!(asked(cx), "yb", "the main view's document is asked about first");
+        assert_eq!(
+            asked(cx),
+            "yb",
+            "the main view's document is asked about first"
+        );
         answer(cx, "No");
         assert_eq!(asked(cx), "xc", "then the sub view's");
         answer(cx, "Cancel");
@@ -317,14 +321,14 @@ mod tests {
         let a = active_editor(cx, &workspace);
         type_text(cx, window, &a, "x");
         funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
-        assert_eq!(
-            views(cx, &workspace).0,
-            strings(&[&["a.txt"], &["a.txt"]])
-        );
+        assert_eq!(views(cx, &workspace).0, strings(&[&["a.txt"], &["a.txt"]]));
         funnel(cx, window, &workspace, "IDM_FILE_CLOSEALL");
         answer(cx, "No");
         assert!(!cx.has_pending_prompt(), "one question for one document");
         let (left, _) = views(cx, &workspace);
-        assert!(!left.iter().flatten().any(|title| title == "a.txt"), "{left:?}");
+        assert!(
+            !left.iter().flatten().any(|title| title == "a.txt"),
+            "{left:?}"
+        );
     }
 }

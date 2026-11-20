@@ -1071,14 +1071,22 @@ mod tests {
             views(cx, &workspace),
             (strings(&[&["b.txt"], &["a.txt", "c.txt"]]), 1)
         );
-        assert_eq!(pinned(cx), [1, 1], "a.txt stays pinned, b.txt keeps its pin");
+        assert_eq!(
+            pinned(cx),
+            [1, 1],
+            "a.txt stays pinned, b.txt keeps its pin"
+        );
         funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
         funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
         assert_eq!(
             views(cx, &workspace),
             (strings(&[&["b.txt"], &["a.txt", "b.txt", "c.txt"]]), 1)
         );
-        assert_eq!(pinned(cx), [1, 2], "the clone of a pinned document is pinned");
+        assert_eq!(
+            pinned(cx),
+            [1, 2],
+            "the clone of a pinned document is pinned"
+        );
     }
 
     /// Moving a view's only tab while the other view is hidden does nothing

@@ -15,8 +15,8 @@ use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{
-    NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace,
-    pane, pane::CloseActiveItem,
+    NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace, pane,
+    pane::CloseActiveItem,
 };
 
 actions!(
