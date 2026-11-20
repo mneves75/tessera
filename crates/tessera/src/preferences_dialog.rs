@@ -14,6 +14,12 @@ use workspace::{ModalView, Workspace};
 use crate::localization::{self, Localization};
 use crate::preferences::Preferences;
 
+/// The page after Notepad++'s: the settings Notepad++ does not have (MAC-PREF-1).
+pub const TESSERA_PAGE: usize = PAGES.len();
+
+/// Its title in the page list.
+const TESSERA_TITLE: &str = "Tessera";
+
 pub struct PreferencesDialog {
     focus: FocusHandle,
     page: usize,
@@ -98,8 +104,17 @@ impl PreferencesDialog {
         cx.notify();
     }
 
+    /// Notepad++'s pages, then Tessera's own ([`TESSERA_PAGE`]).
     pub fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.page = page.min(PAGES.len() - 1);
+        self.page = page.min(TESSERA_PAGE);
+        cx.notify();
+    }
+
+    /// The Tessera page's "Index recent files in Spotlight" (MAC-SPOT-1): a `UserDefaults`
+    /// setting, never written to a Notepad++ file (MAC-PREF-1).
+    pub fn toggle_spotlight(&mut self, cx: &mut Context<Self>) {
+        let on = !crate::spotlight::enabled(cx);
+        crate::spotlight::set_enabled(on, cx);
         cx.notify();
     }
 
@@ -144,31 +159,29 @@ impl ModalView for PreferencesDialog {}
 
 impl Render for PreferencesDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == TESSERA_PAGE {
+            let controls = v_flex().gap_1().child(
+                Checkbox::new(
+                    "spotlight",
+                    ToggleState::from(crate::spotlight::enabled(cx)),
+                )
+                .label(crate::spotlight::LABEL)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_spotlight(cx))),
+            );
+            return self.frame(TESSERA_TITLE.to_owned(), controls, Vec::new(), cx);
+        }
         let page = &PAGES[self.page];
         let localization = cx.global::<Localization>();
         let strings = localization.strings();
-        let title = |page: &preferences::Page| {
-            strings
-                .page(page.key)
-                .and_then(|p| p.title.as_deref())
-                .map(npp_core::formats::native_lang::plain)
-                .unwrap_or_else(|| page.title.to_owned())
-        };
         let items = strings
             .page(page.key)
             .map(|p| p.items.clone())
             .unwrap_or_default();
-        let page_title = title(page);
-        let list: Vec<_> = PAGES
-            .iter()
-            .enumerate()
-            .map(|(index, page)| {
-                ListItem::new(("page", index))
-                    .toggle_state(index == self.page)
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(index, cx)))
-                    .child(Label::new(title(page)).size(LabelSize::Small))
-            })
-            .collect();
+        let page_title = strings
+            .page(page.key)
+            .and_then(|p| p.title.as_deref())
+            .map(npp_core::formats::native_lang::plain)
+            .unwrap_or_else(|| page.title.to_owned());
         let mut controls = v_flex().gap_1();
         if page.key == "Global" {
             let current = localization.language();
@@ -241,7 +254,42 @@ impl Render for PreferencesDialog {
                                 .color(Color::Disabled),
                         ),
                 });
+        let disabled = disabled.map(IntoElement::into_any_element).collect();
+        self.frame(page_title, controls, disabled, cx)
+    }
+}
+
+impl PreferencesDialog {
+    /// The page list beside the page: its title, its controls, then its disabled rows.
+    fn frame(
+        &self,
+        page_title: String,
+        controls: gpui::Div,
+        disabled: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let localization = cx.global::<Localization>();
+        let strings = localization.strings();
+        let list: Vec<_> = PAGES
+            .iter()
+            .map(|page| {
+                strings
+                    .page(page.key)
+                    .and_then(|p| p.title.as_deref())
+                    .map(npp_core::formats::native_lang::plain)
+                    .unwrap_or_else(|| page.title.to_owned())
+            })
+            .chain([TESSERA_TITLE.to_owned()])
+            .enumerate()
+            .map(|(index, title)| {
+                ListItem::new(("page", index))
+                    .toggle_state(index == self.page)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(index, cx)))
+                    .child(Label::new(title).size(LabelSize::Small))
+            })
+            .collect();
         h_flex()
+            .id("preferences")
             .key_context("Preferences")
             .track_focus(&self.focus)
             .elevation_3(cx)

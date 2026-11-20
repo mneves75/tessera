@@ -136,7 +136,8 @@ decision: document text never leaves the app's own state through the system inde
 
 ## Deferred
 
-App Intents (MAC-INT-2), Quick Look (MAC-QL-1) and the Spotlight preference (MAC-SPOT-1); chapter 12 gives each reason.
+App Intents (MAC-INT-2) and Quick Look (MAC-QL-1); chapter 12 gives each reason. The Spotlight
+preference (MAC-SPOT-1) shipped with wave C2 on the Preferences dialog's Tessera page.
 
 ## Rejected
 
