@@ -590,7 +590,8 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Scintillas2", 6522 | 6523) => {
             "Not performed: Zed always allows several carets (⌥-click, ⌥-drag)."
         }
-        ("Scintillas2", 6248..=6259) => {
+        ("Scintillas2", 6259) => config::effect("ScintillaPrimaryView", Some("npcNoInputC0")),
+        ("Scintillas2", 6248..=6258) => {
             "Not performed: Zed draws control and invisible characters its own way."
         }
         ("DarkMode", _) => config::effect("DarkMode", None),

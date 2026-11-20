@@ -2198,6 +2198,11 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "ScintillaPrimaryView",
+        Some("npcNoInputC0"),
+        "kept, no effect on macOS: typing never inserts a C0 character, as `yes` asks (`ScintillaEditView.cpp:678-686`): AppKit sends control keys to commands, not text, and GPUI keeps keys with Control away from the text input (`gpui_macos/src/window.rs:2750-2778`), so `no` has nothing to let through; the value is written back as read",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("lineCopyCutWithoutSelection"),
         "applied: `no` makes Cut and Copy with nothing selected do nothing (EDIT-LINECOPY-1, test `cut_without_a_selection_follows_config_xml`)",
     ),
