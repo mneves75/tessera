@@ -722,6 +722,29 @@ pub fn current(cx: &App) -> (Arc<Defaults>, bool) {
     (highlighter.defaults.clone(), highlighter.dark)
 }
 
+/// The appearance's Default Style colours as `0xRRGGBB` (`getCurrentDefaultFgColor` and
+/// `getCurrentDefaultBgColor`, set from the global Default Style, `Notepad_plus.cpp:483-489`);
+/// black on white where a colour is unset, as Notepad++'s start (`Parameters.h:1935-1936`).
+pub(crate) fn default_colours(cx: &App) -> (u32, u32) {
+    let style = cx.try_global::<Highlighter>().and_then(|highlighter| {
+        let stylers = if highlighter.dark {
+            &highlighter.defaults.dark
+        } else {
+            &highlighter.defaults.light
+        };
+        stylers.widget("Default Style").cloned()
+    });
+    let rgb = |colour: Option<npp_core::formats::stylers::Colour>, unset: u32| {
+        colour
+            .and_then(|colour| colour.rgb())
+            .map_or(unset, |[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+    };
+    (
+        rgb(style.as_ref().map(|style| style.fg), 0x00_0000),
+        rgb(style.as_ref().map(|style| style.bg), 0xFF_FFFF),
+    )
+}
+
 pub fn set_styles(defaults: Defaults, cx: &mut App) {
     let dark = cx.global::<Highlighter>().dark;
     crate::themes::apply(&defaults, dark, cx);

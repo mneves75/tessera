@@ -283,6 +283,8 @@ async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
         .read_with(cx, |workspace, cx| workspace.active_modal::<UdlDialog>(cx))
         .expect("the dialog opens");
     dialog.update(cx, |dialog, _| {
+        // Through a Styler already (`startAtTheme` ran), so Foo's styles are its own.
+        dialog.unnamed.unset = false;
         let keywords1 = &mut dialog.unnamed.styles[4];
         // A colour of its own, so its runs differ from the default style and are painted.
         keywords1.fg = 0x00_8000;
@@ -396,4 +398,84 @@ async fn styler_edits_a_style_and_rehighlights(cx: &mut TestAppContext) {
     assert_eq!(keywords1.font_name, "Consolas", "font name is kept");
     assert_eq!(keywords1.font_size, 12, "font size is kept");
     assert_eq!(style_of(&foo, 16).nesting, NESTING_KEYWORD1);
+}
+
+/// UDL-DLG-6: the first Styler on a language never loaded from a file (`_isUnset`) sets every style
+/// to the theme's Default Style colours with a transparent background, and Cancel goes back to
+/// those (`UserDefineDialog.cpp:1837-1844`, `startAtTheme`, `Parameters.cpp:9573-9595`); the
+/// language is then set, so a later Styler keeps its edits. A language created from the unnamed
+/// one copies `_isUnset` (`addUserLangToEnd`, `Parameters.cpp:5108-5115`); one read from a file
+/// is set (`:4402`).
+#[gpui::test]
+async fn first_styler_starts_at_the_theme(cx: &mut TestAppContext) {
+    use npp_core::formats::stylers::Colour;
+    let (_folder, path) = file("notes.txt", "Alpha alpha\n");
+    let (window, workspace, _editor) = window_with(path, cx).await;
+    let mut defaults = crate::highlight::Defaults::shipped();
+    let default = defaults
+        .light
+        .widgets
+        .iter_mut()
+        .find(|style| style.name == "Default Style")
+        .expect("Default Style");
+    default.fg = Colour::from_attribute("112233");
+    default.bg = Colour::from_attribute("445566");
+    cx.update(|cx| {
+        *theme::SystemAppearance::global_mut(cx) =
+            theme::SystemAppearance(theme::Appearance::Light);
+        crate::highlight::set_styles(defaults, cx)
+    });
+    cx.run_until_parked();
+    menu(command("IDM_LANG_USER_DLG"), window, &workspace, cx);
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| workspace.active_modal::<UdlDialog>(cx))
+        .expect("the dialog opens");
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.add("Fresh", false, window, cx)
+    });
+    assert!(dialog.read_with(cx, |dialog, _| dialog.lang().unset));
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.open_styler(4, window, cx)
+    });
+    let lang = dialog.read_with(cx, |dialog, _| dialog.lang().clone());
+    assert!(!lang.unset, "set once a Styler opened");
+    for style in &lang.styles {
+        assert_eq!(
+            (style.fg, style.bg, style.color_style),
+            (0x11_2233, 0x44_5566, 1),
+            "style {} starts at the theme",
+            style.id
+        );
+    }
+    act(window, &dialog, cx, |dialog, _, cx| {
+        dialog.styler_cancel(cx)
+    });
+    let lang = dialog.read_with(cx, |dialog, _| dialog.lang().clone());
+    assert_eq!(style_of(&lang, 4).fg, 0x11_2233, "Cancel keeps the theme");
+
+    // Set now: an edit stays through the next Styler.
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.open_styler(4, window, cx)
+    });
+    let fg = dialog
+        .read_with(cx, |dialog, _| dialog.styler_field(true))
+        .expect("the foreground field");
+    window
+        .update(cx, |_, window, cx| {
+            fg.update(cx, |editor, cx| editor.set_text("0000AB", window, cx))
+        })
+        .expect("window");
+    cx.run_until_parked();
+    act(window, &dialog, cx, |dialog, _, cx| dialog.styler_ok(cx));
+    act(window, &dialog, cx, |dialog, window, cx| {
+        dialog.open_styler(5, window, cx)
+    });
+    let lang = dialog.read_with(cx, |dialog, _| dialog.lang().clone());
+    assert_eq!(style_of(&lang, 4).fg, 0x00_00AB);
+    act(window, &dialog, cx, |dialog, _, cx| dialog.styler_ok(cx));
+    act(window, &dialog, cx, |dialog, _, cx| dialog.close(cx));
+    assert!(
+        on_disk(cx).iter().all(|lang| !lang.unset),
+        "a language read from a file is set"
+    );
 }

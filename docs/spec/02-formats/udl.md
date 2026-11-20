@@ -307,8 +307,15 @@ and `UserDefineDialog.rc` below). Tessera's is `crates/tessera/src/udl_dialog.rs
     handlers `:194-214`, `:341-386`, `:497-513`, `:706-758`): Default, the three folding styles,
     Keywords 1-8, Comment line, Comment, Number, Operators, Delimiters 1-8. All 24 styles are
     covered.
-  - It opens on that style of the shown language. An unset colour becomes black (foreground) or
-    white (background) (`:1880-1884`).
+  - It opens on that style of the shown language. On a language never loaded from a file (the
+    unnamed one, or one created or saved as from it in this run; `_isUnset`, `Parameters.h:1125`,
+    copied by `addUserLangToEnd`, `Parameters.cpp:5108-5115`, cleared on load, `:4402`) the first
+    Styler first sets every style to the theme's Default Style colours with the background
+    Transparent, and the language is set from then on (`:1837-1844`; `startAtTheme`,
+    `Parameters.cpp:9573-9595`); Cancel goes back to those colours. The colours are the current
+    appearance's Default Style (`Notepad_plus.cpp:483-489`), black on white where unset. Tested by
+    `first_styler_starts_at_the_theme`. An unset colour becomes black (foreground) or white
+    (background) (`:1880-1884`).
   - Foreground and background colour, their Transparent boxes (`colorStyle`), Bold, Italic and
     Underline (`fontStyle`) and the nesting boxes edit the style at once and re-highlight open
     documents in that language (`CPN_COLOURPICKED`, `:2005-2097`). Each change reads the font
@@ -332,10 +339,6 @@ and `UserDefineDialog.rc` below). Tessera's is `crates/tessera/src/udl_dialog.rs
   - A colour is typed as six hexadecimal digits `RRGGBB` in place of the colour picker, as in
     the Style Configurator (STYLE-CONF-7). Typing a colour does not change Transparent
     (`ColourPicker.cpp:176-185`).
-  - Not ported: the first Styler on the unnamed language, or on a language created from it and
-    never loaded from a file, does not reset every style to the theme's default colours with a
-    transparent background (`_isUnset`, `startAtTheme`, `:1838-1844`;
-    `Parameters.cpp:9572-9596`). Those styles keep black on white until edited.
 
   Not built: the online help link (`:180-183`).
 
