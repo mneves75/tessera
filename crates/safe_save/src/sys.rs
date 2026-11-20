@@ -309,6 +309,29 @@ pub(crate) fn copy_acl(original: c_int, staged: c_int) -> Result<(), c_int> {
     if result == 0 { Ok(()) } else { Err(code) }
 }
 
+/// `fchmod` of `descriptor` to `mode`, then an empty extended ACL on it, which drops every
+/// entry it inherited or was given (`chmod -N`): only the owner reads it, whatever the umask or
+/// an inheritable ACL above. A volume without ACLs (ENOTSUP) has none to drop.
+pub(crate) fn make_private(descriptor: c_int, mode: libc::mode_t) -> Result<(), c_int> {
+    // SAFETY: `fchmod` on an open descriptor.
+    check(unsafe { libc::fchmod(descriptor, mode) })?;
+    // SAFETY: `acl_init` returns an owned, empty ACL or NULL.
+    let acl = unsafe { acl_init(0) };
+    if acl.is_null() {
+        return Err(errno());
+    }
+    // SAFETY: `acl` is the valid ACL just made, and `descriptor` is open.
+    let result = unsafe { acl_set_fd_np(descriptor, acl, ACL_TYPE_EXTENDED) };
+    let code = errno();
+    // SAFETY: `acl` was allocated by `acl_init` and is freed once.
+    unsafe { acl_free(acl) };
+    match result {
+        0 => Ok(()),
+        _ if code == libc::ENOTSUP => Ok(()),
+        _ => Err(code),
+    }
+}
+
 // MARK: Volume capacity (CoreFoundation, CFURL.h)
 
 #[link(name = "CoreFoundation", kind = "framework")]

@@ -1305,15 +1305,17 @@ fn write_session(root: &Root, session: Session) -> Result<()> {
     match session::before_write(primary.as_deref(), kept.as_deref()) {
         BeforeWrite::Nothing | BeforeWrite::OverwriteCorruptPrimary => {}
         BeforeWrite::BackUpPrimary => {
-            root.write(&backup, primary.as_deref().unwrap_or_default())?
+            root.write_private(&backup, primary.as_deref().unwrap_or_default())?
         }
         BeforeWrite::QuarantinePrimaryAndRestoreBackup => {
             let failed = PathBuf::from(format!("{SESSION}{}", session::FAILED_SUFFIX));
             root.rename(path, &failed)
                 .context("quarantining session.xml")?;
-            root.write(path, kept.as_deref().unwrap_or_default())?;
+            root.write_private(path, kept.as_deref().unwrap_or_default())?;
         }
-        BeforeWrite::RestoreBackup => root.write(path, kept.as_deref().unwrap_or_default())?,
+        BeforeWrite::RestoreBackup => {
+            root.write_private(path, kept.as_deref().unwrap_or_default())?
+        }
     }
     let mut file = session::load(
         root.read(path, SESSION_LIMIT).ok().as_deref(),
@@ -1327,7 +1329,7 @@ fn write_session(root: &Root, session: Session) -> Result<()> {
     );
     file.session = session;
     let bytes = file.to_bytes().context("writing session.xml")?;
-    root.write(path, &bytes)?;
+    root.write_private(path, &bytes)?;
     Ok(())
 }
 
@@ -2855,5 +2857,48 @@ mod tests {
         prefer("RememberLastSession", None, "no", cx);
         unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
         assert_eq!(rig.text_of(&a, cx), None);
+    }
+
+    /// Whether `path`'s own extended ACL, not followed, has an entry (`ls -led`).
+    fn has_acl(path: &Path) -> bool {
+        let listed = std::process::Command::new("/bin/ls")
+            .arg("-led")
+            .arg(path)
+            .output()
+            .expect("ls runs");
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .skip(1)
+            .any(|line| line.trim_start().starts_with("0:"))
+    }
+
+    /// MAC-REST-1: under a settings folder whose inheritable ACL lets everyone read, `backup/`
+    /// is 0700 and every payload, `session.xml` and its backup 0600, each with no ACL entry, so
+    /// nobody else reads a draft or the list of open files.
+    #[gpui::test]
+    async fn snapshots_and_the_session_drop_inherited_acls(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        let settings = rig.settings.path().canonicalize().expect("canonical");
+        let status = std::process::Command::new("/bin/chmod")
+            .arg("+a")
+            .arg("everyone allow read,list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit")
+            .arg(&settings)
+            .status()
+            .expect("chmod runs");
+        assert!(status.success(), "chmod +a");
+        append(&rig.buffer(0, cx), "two\n", cx);
+        snap(cx).await;
+        append(&rig.buffer(0, cx), "three\n", cx);
+        snap(cx).await;
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+        let payloads = rig.payloads();
+        assert_eq!(payloads.len(), 1);
+        let mut private = vec![(rig.backup(), 0o700), (payloads[0].clone(), 0o600)];
+        private.push((rig.session_file().canonicalize().expect("session"), 0o600));
+        for (path, expected) in private {
+            assert_eq!(mode(&path), expected, "{path:?}");
+            assert!(!has_acl(&path), "{path:?} kept an inherited ACL");
+        }
     }
 }

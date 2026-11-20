@@ -245,8 +245,9 @@ impl Root {
         self.write_mode(rel, bytes, false)
     }
 
-    /// [`Root::write`] for a file only its owner may read (a snapshot's payload, MAC-REST-1):
-    /// the new file is `0600` with no ACL entry of the old one's, whatever was there.
+    /// [`Root::write`] for a file only its owner may read (a snapshot's payload, `session.xml`,
+    /// MAC-REST-1): the new file is set to `0600` with an empty ACL on its descriptor, whatever
+    /// was there, the umask or an inheritable ACL above.
     pub fn write_private(&self, rel: &Path, bytes: &[u8]) -> Result<()> {
         self.write_mode(rel, bytes, true)
     }
@@ -258,12 +259,11 @@ impl Root {
         let staged = Staged::new(&folder, bytes, &path, rel)?;
         at(Step::Check, rel);
         match sys::lstat_at(folder.raw(), &name) {
-            Err(libc::ENOENT) if private => Ok(()),
+            Err(libc::ENOENT) if private => staged.make_private(),
             Err(libc::ENOENT) => staged.chmod(create_mode(&folder).map_err(refused)?),
             Err(code) => return Err(refused(code)),
             Ok(info) => match info.st_mode & libc::S_IFMT {
-                // The staged file is already `0600` and has no ACL entry.
-                libc::S_IFREG if private => Ok(()),
+                libc::S_IFREG if private => staged.make_private(),
                 libc::S_IFREG => {
                     // The destination's explicit ACL, from its own descriptor, never followed.
                     let original = Fd::open_at(
@@ -291,7 +291,8 @@ impl Root {
         self.seed_mode(rel, bytes, Mode::Plain)
     }
 
-    /// [`Root::seed`] for a file only its owner may read: it goes in at `0600`.
+    /// [`Root::seed`] for a file only its owner may read: it goes in at `0600` with an empty
+    /// ACL, as [`Root::write_private`] writes.
     pub fn seed_private(&self, rel: &Path, bytes: &[u8]) -> Result<Seeded> {
         self.seed_mode(rel, bytes, Mode::Private)
     }
@@ -306,8 +307,11 @@ impl Root {
         let path = self.path.join(rel);
         let (folder, name) = self.folder_of(rel)?;
         let staged = Staged::new(&folder, bytes, &path, rel)?;
-        // A private file keeps the staged file's `0600`.
-        if kind != Mode::Private {
+        if kind == Mode::Private {
+            staged
+                .make_private()
+                .map_err(|code| Error::code(&path, code))?;
+        } else {
             let mut mode = create_mode(&folder).map_err(|code| Error::code(&path, code))?;
             if kind == Mode::Executable {
                 mode |= (mode & 0o444) >> 2;
@@ -360,8 +364,7 @@ impl Root {
             opened => opened.map_err(refused)?,
         };
         at(Step::Check, rel);
-        // SAFETY: `fchmod` on an open descriptor.
-        sys::check(unsafe { libc::fchmod(opened.raw(), 0o700) }).map_err(refused)?;
+        sys::make_private(opened.raw(), 0o700).map_err(refused)?;
         Ok(Root { path, fd: opened })
     }
 
@@ -529,6 +532,11 @@ impl<'f> Staged<'f> {
         (&*file).write_all(bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         Ok(staged)
+    }
+
+    /// The staged file set to `0600` with an empty ACL, dropping any it inherited.
+    fn make_private(&self) -> std::result::Result<(), c_int> {
+        sys::make_private(self.fd.raw(), 0o600)
     }
 
     /// `fchmod` of the staged file to `mode`.

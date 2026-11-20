@@ -306,7 +306,11 @@ whatever the path names at save time): Save stays bound to the file that was ope
   - `create_dir(rel)` is `mkdirat` in its folder's descriptor, and says whether the folder was
     missing. UDL seeding goes ahead only when it was.
   - Snapshots and `session.xml` (`crate::lifecycle`) use the door too. `write_private` and
-    `seed_private` leave the staged file's `0600` and copy no ACL. `open_private_dir(rel)`
+    `seed_private` set the staged file to `0600` and give it an empty ACL on its descriptor
+    (`acl_init(0)`, `acl_set_fd_np`), and `open_private_dir` does the same at `0700`: no umask,
+    earlier mode or inherited ACL entry lets anyone else read a payload, `backup/` or
+    `session.xml` and its backup, all written private
+    (`snapshots_and_the_session_drop_inherited_acls`). `open_private_dir(rel)`
     makes the folder at `0700` when missing, opens it once without following, sets it to `0700`
     through that descriptor, and returns a door of its own over it: the snapshot code opens
     `backup` once a run and does every payload write, removal and listing through that held
