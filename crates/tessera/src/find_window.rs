@@ -78,13 +78,14 @@ actions!(
 /// `FINDREPLACE_MAXLENGTH` (`NppConstants.h:295`): Find what holds at most this many UTF-16 units.
 const MAX_LENGTH: usize = 16383;
 
-/// `fillFindWhatThreshold` and `inSelectionAutocheckThreshold` (SRCH-CFG-1 defaults; `config.xml`'s
-/// values are not applied).
-const FILL_THRESHOLD: usize = 1024;
-const IN_SELECTION_THRESHOLD: usize = 1024;
-/// `replaceStopsWithoutFindingNext`, off by default (SRCH-CFG-1); `config.xml`'s value is not
-/// applied.
-const REPLACE_STOPS: bool = false;
+/// `<GUIConfig name="Searching">` as `config.xml` holds it now (SRCH-CFG-1): Notepad++ reads
+/// `NppGUI` at each use, so a Preferences change applies to the next search.
+fn searching(cx: &App) -> settings::Searching {
+    match cx.try_global::<Preferences>() {
+        Some(preferences) => settings::Searching::read(&preferences.config),
+        None => settings::Searching::read(&Default::default()),
+    }
+}
 
 /// The dialog's state for the session.
 pub(crate) struct FindDialog {
@@ -109,6 +110,9 @@ pub(crate) struct FindDialog {
     /// `<FindHistory>`'s other attributes as the dialog holds them: the caps, the Find in
     /// Projects boxes, transparency, two-buttons mode (SRCH-CFG-1).
     pub(crate) saved: settings::FindHistory,
+    /// `monospacedFontFindDlg` as read when the dialog was created: the fields take the
+    /// buffer font (`FindReplaceDlg.cpp`'s `_hMonospaceFont`, read once, "Need to restart").
+    monospaced: bool,
     /// The status line, set only while the window is open (`setStatusbarMessage`, `:4433-4484`).
     pub(crate) status: Option<Line>,
     /// The workspace window the dialog acts on.
@@ -160,6 +164,7 @@ fn dialog_or_create(cx: &mut App) -> Entity<FindDialog> {
             hidden_folders: saved.fif_hidden,
         },
         saved,
+        monospaced: settings::Searching::read(&config).monospaced_font,
         status: None,
         owner: None,
         window: None,
@@ -239,15 +244,36 @@ impl FindDialog {
 /// opens the dialog on `tab` (`doDialog`) for `owner`, the workspace window, and fills Find what
 /// from `editor`'s selection (`setSearchTextWithSettings`, `:5718-5733`, SRCH-FILL-1).
 pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window, cx: &mut App) {
-    let fill = editor.as_ref().and_then(|editor| {
-        find::selected_text(editor, FILL_THRESHOLD, owner, cx).filter(|text| !text.is_empty())
-    });
+    let searching = searching(cx);
+    let fill = editor
+        .as_ref()
+        .filter(|_| searching.fill_with_selected)
+        .and_then(|editor| {
+            find::selected_text(
+                editor,
+                searching.fill_threshold,
+                searching.fill_select_caret,
+                owner,
+                cx,
+            )
+            .filter(|text| !text.is_empty())
+        });
     let state = dialog_or_create(cx);
     let handle = owner.window_handle();
     let filter = editor
         .as_ref()
         .filter(|_| state.read(cx).saved.fif_filter_follows_doc)
         .map(|editor| settings::filter_following(document_extensions(editor, cx).as_deref()));
+    let directory = searching
+        .fill_dir_from_active_doc
+        .then(|| {
+            let folder = editor
+                .as_ref()
+                .and_then(|editor| document_folder(editor, cx));
+            let preferences = cx.try_global::<Preferences>()?;
+            settings::working_folder(&preferences.config, folder.as_deref())
+        })
+        .flatten();
     state.update(cx, |state, _| {
         state.dialog.tab = tab;
         state.owner = Some(handle);
@@ -255,11 +281,25 @@ pub(crate) fn open(editor: Option<Entity<Editor>>, tab: Tab, owner: &mut Window,
             state.text = text.clone();
         }
         // `setFindReplaceFolderFilter(NULL, NULL)` (`NppCommands.cpp:1571`, `:1648`).
+        if let Some(directory) = directory {
+            state.directory = directory;
+        }
         if let Some(filter) = filter {
             state.filters = filter;
         }
     });
     cx.defer(move |cx| show(&state, cx));
+}
+
+/// The folder of `editor`'s file when it exists (`setWorkingDir`'s `doesDirectoryExist`,
+/// `Notepad_plus.cpp:7053`, `:7354`); None for an untitled document.
+fn document_folder(editor: &Entity<Editor>, cx: &App) -> Option<String> {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+    let folder = path.parent()?;
+    folder
+        .is_dir()
+        .then(|| folder.to_string_lossy().into_owned())
 }
 
 /// The extensions of `editor`'s document language in `langs.xml` (`getLangExtFromLangType`,
@@ -387,7 +427,7 @@ pub(crate) fn set_and_find(
     options.mode = Mode::Normal;
     options.direction = direction;
     let query = Query::Selected {
-        limit: FILL_THRESHOLD,
+        limit: searching(cx).fill_threshold,
     };
     let scope = state.read(cx).dialog.options.clone();
     let outcome = find::find_next(editor, query, &options, window, cx);
@@ -570,7 +610,19 @@ pub(crate) struct FindWindow {
 
 impl FindWindow {
     fn new(state: Entity<FindDialog>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find_what = cx.new(|cx| Editor::single_line(window, cx));
+        let monospaced = state.read(cx).monospaced;
+        let find_what = cx.new(|cx| {
+            let mut field = Editor::single_line(window, cx);
+            // `setMonospaceFont` (`:1472-1482`): Courier New in Find what alone, which
+            // Tessera draws as Menlo (`themes.rs`'s font mapping).
+            if monospaced {
+                field.set_text_style_refinement(gpui::TextStyleRefinement {
+                    font_family: Some("Menlo".into()),
+                    ..Default::default()
+                });
+            }
+            field
+        });
         let replacement = state.read(cx).replacement.clone();
         let (filters, directory) = {
             let state = state.read(cx);
@@ -674,10 +726,9 @@ impl FindWindow {
             selection = find::selection_size(editor, window, cx);
         });
         let (characters, multiple) = selection.unwrap_or((0, false));
+        let threshold = searching(cx).in_selection_threshold;
         state.update(cx, |state, cx| {
-            state
-                .dialog
-                .activate(characters, multiple, IN_SELECTION_THRESHOLD);
+            state.dialog.activate(characters, multiple, threshold);
             cx.notify();
         });
     }
@@ -712,17 +763,10 @@ impl FindWindow {
             status::add_to_history(&mut state.history, &text);
         });
         let options = state.read(cx).dialog.options.clone();
+        let stops = searching(cx).replace_stops;
         let mut replaced = None;
         on_owner(&state, cx, |editor, window, cx| {
-            replaced = find::replace(
-                editor,
-                &text,
-                &replacement,
-                &options,
-                REPLACE_STOPS,
-                window,
-                cx,
-            );
+            replaced = find::replace(editor, &text, &replacement, &options, stops, window, cx);
         });
         let line = match replaced {
             None => return,
@@ -782,9 +826,8 @@ impl FindWindow {
                 selection = find::selection_size(editor, window, cx);
             });
             if selection.is_some_and(|(characters, _)| characters == 0) {
-                state.update(cx, |state, _| {
-                    state.dialog.selection_emptied(IN_SELECTION_THRESHOLD)
-                });
+                let threshold = searching(cx).in_selection_threshold;
+                state.update(cx, |state, _| state.dialog.selection_emptied(threshold));
             }
         }
         set_status(&state, Some(line), cx);
@@ -913,7 +956,10 @@ impl FindWindow {
                 };
                 set_status(&state, Some(line), cx);
             }
-            Some(FindAll { hits, .. }) if hits > 0 => self.close(window, cx),
+            // `Notepad_plus.cpp:2394-2397`, `:2492-2495`.
+            Some(FindAll { hits, .. }) if hits > 0 && !searching(cx).always_visible => {
+                self.close(window, cx)
+            }
             _ => {}
         }
     }
@@ -1004,7 +1050,9 @@ impl FindWindow {
                     owner
                         .update(cx, |_, window, _| window.activate_window())
                         .log_err();
-                    this.close(window, cx);
+                    if !searching(cx).always_visible {
+                        this.close(window, cx);
+                    }
                 }
                 _ => {}
             })
@@ -1089,15 +1137,20 @@ impl FindWindow {
         if self.state.read(cx).dialog.tab != Tab::Replace {
             return;
         }
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            "Are you sure?",
-            Some("Are you sure you want to replace all occurrences in all open documents?"),
-            &["OK", "Cancel"],
-            cx,
-        );
+        // Asked only with `confirmReplaceInAllOpenDocs` (`:2524`).
+        let answer = searching(cx).confirm_replace_in_open_docs.then(|| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Are you sure?",
+                Some("Are you sure you want to replace all occurrences in all open documents?"),
+                &["OK", "Cancel"],
+                cx,
+            )
+        });
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
+            if let Some(answer) = answer
+                && answer.await != Ok(0)
+            {
                 return;
             }
             this.update(cx, |this, cx| {
@@ -1467,6 +1520,39 @@ impl Render for FindWindow {
         .child(field("Find what:", &self.find_what, cx))
         .when(replace_tab || files_tab, |this| {
             this.child(field("Replace with:", &self.replace_with, cx))
+        })
+        // `IDC_REPLACEANDSTOP` and `IDC_CONFIRMREPLACEOPENDOCS` write the Searching setting
+        // directly (`:2347-2351`, `:2510-2514`); their labels are their tooltips (`:1722-1726`).
+        .when(replace_tab, |this| {
+            let searching = searching(cx);
+            let toggle = |attr: &'static str| {
+                move |toggled: &ToggleState, _: &mut Window, cx: &mut App| {
+                    let on = *toggled == ToggleState::Selected;
+                    cx.global_mut::<Preferences>().change(
+                        "Searching",
+                        Some(attr),
+                        if on { "yes" } else { "no" },
+                    );
+                    cx.refresh_windows();
+                }
+            };
+            this.child(
+                h_flex()
+                    .gap_4()
+                    .child(
+                        Checkbox::new("replace-stops", ToggleState::from(searching.replace_stops))
+                            .label("After replacing, don't move to the following occurrence")
+                            .on_click(toggle("replaceStopsWithoutFindingNext")),
+                    )
+                    .child(
+                        Checkbox::new(
+                            "confirm-replace-open",
+                            ToggleState::from(searching.confirm_replace_in_open_docs),
+                        )
+                        .label("Confirm \"Replace All in All Opened Documents\" action")
+                        .on_click(toggle("confirmReplaceInAllOpenDocs")),
+                    ),
+            )
         })
         .when(files_tab, |this| {
             let walk = self.state.read(cx).walk;
@@ -2341,6 +2427,99 @@ pub(crate) mod tests {
         assert_eq!(alpha(cx), 1.0);
         cx.update(super::before_quit);
         assert_eq!(config_value("FindHistory", "transparencyMode", cx), "0");
+    }
+
+    /// `<GUIConfig name="Searching">` (SRCH-FILL-1, SRCH-CFG-1): the fill options and threshold,
+    /// the directory from the active document, the monospaced Find what, In selection's
+    /// threshold, and Find All keeping the dialog with `findDlgAlwaysVisible`.
+    #[gpui::test]
+    async fn searching_options_apply(cx: &mut TestAppContext) {
+        let (window, editor, folder) = setup(b"bar x bar\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="Searching" fillFindFieldSelectCaret="no"
+            fillFindWhatThreshold="2" inSelectionAutocheckThreshold="3" findDlgAlwaysVisible="yes"
+            monospacedFontFindDlg="yes" fillDirFieldFromActiveDoc="yes" />
+            </GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        select(window, &editor, 1..1, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        let state = state(cx);
+        let text = |cx: &mut TestAppContext| cx.read(|cx| state.read(cx).text.clone());
+        assert_eq!(text(cx), "", "no word is selected at the caret");
+        assert_eq!(selection(&editor, cx), 1..1);
+        let folder = folder.path().canonicalize().expect("canonical");
+        assert_eq!(
+            cx.read(|cx| state.read(cx).directory.clone()),
+            folder.to_string_lossy()
+        );
+        let family = find_window(cx)
+            .update(cx, |find, _, cx| {
+                find.find_what
+                    .update(cx, |field, cx| field.style(cx).text.font().family.clone())
+            })
+            .expect("window");
+        assert_eq!(family.as_ref(), "Menlo");
+
+        // Over the threshold of 2 the selection does not fill; at it, it does.
+        select(window, &editor, 0..3, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(text(cx), "");
+        assert!(
+            cx.read(|cx| state.read(cx).dialog.checked(Check::InSelection)),
+            "3 characters reach inSelectionAutocheckThreshold"
+        );
+        select(window, &editor, 4..5, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(text(cx), "x");
+        assert!(!cx.read(|cx| state.read(cx).dialog.checked(Check::InSelection)));
+
+        type_query("bar", cx);
+        in_find_window(super::FindAllCurrent, cx);
+        assert!(
+            cx.read(|cx| state.read(cx).is_open(cx)),
+            "findDlgAlwaysVisible keeps the dialog after a hit"
+        );
+
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="Searching" fillFindFieldWithSelected="no" />
+            </GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        select(window, &editor, 0..3, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(text(cx), "bar", "Find what keeps its text");
+        select(window, &editor, 4..5, cx);
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        assert_eq!(text(cx), "bar", "no fill at all");
+    }
+
+    /// The Replace tab's boxes (`:2347-2351`, `:2510-2514`): Replace All in All Opened Documents
+    /// asks only with `confirmReplaceInAllOpenDocs`, and Replace stops on the replacement with
+    /// `replaceStopsWithoutFindingNext`.
+    #[gpui::test]
+    async fn replace_boxes_write_and_apply(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a a a\n", cx).await;
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="Searching"
+            confirmReplaceInAllOpenDocs="no" replaceStopsWithoutFindingNext="yes" />
+            </GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        select(window, &editor, 0..1, cx);
+        send(window, command("IDM_SEARCH_REPLACE"), cx);
+        type_query("a", cx);
+        type_replacement("b", cx);
+        in_find_window(super::Replace, cx);
+        assert_eq!(
+            selection(&editor, cx),
+            1..1,
+            "it stops after the replacement, not on the next match"
+        );
+        in_find_window(super::ReplaceInOpened, cx);
+        assert!(!cx.has_pending_prompt(), "not asked");
+        let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "b b b\n");
     }
 
     /// `fifFilterFollowsDoc` (`Notepad_plus.cpp:7222-7255`): opening the dialog sets Filters to

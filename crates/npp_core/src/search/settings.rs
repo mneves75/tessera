@@ -277,22 +277,6 @@ impl Searching {
             fill_dir_from_active_doc: yes(config, SE, "fillDirFieldFromActiveDoc"),
         }
     }
-
-    /// The Replace tab's two boxes, which write the setting directly (`:2347-2351`, `:2510-2514`).
-    pub fn write_replace_boxes(&self, config: &mut Config) {
-        set_bool(
-            config,
-            SE,
-            "confirmReplaceInAllOpenDocs",
-            self.confirm_replace_in_open_docs,
-        );
-        set_bool(
-            config,
-            SE,
-            "replaceStopsWithoutFindingNext",
-            self.replace_stops,
-        );
-    }
 }
 
 /// `FinderConfig` (`Parameters.cpp:6505-6512`, defaults `Parameters.h:742-745`).

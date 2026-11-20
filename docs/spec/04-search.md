@@ -450,7 +450,15 @@ Dark mode draws each status colour through `HLSColour::toRGB4DarkMod` and the re
 
 ## SRCH-CFG-1 — Settings and their defaults
 
-M3a uses these defaults, held in one value type, and tests inject other values. M7 persists them.
+`config.xml` holds them (`npp_core::search::settings`); the Find window reads `<GUIConfig
+name="Searching">` at each use, as Notepad++ reads `NppGUI`, and `monospacedFontFindDlg` once
+when the dialog is created (Courier New in Find what alone, `setMonospaceFont`, `:1472-1482`,
+drawn as Menlo). Preferences > Searching (`preference.rc:432-453`) writes them. With
+`fillDirFieldFromActiveDoc`, opening the dialog sets Directory to the working folder
+(`Notepad_plus.cpp:7217-7220`): the active document's existing folder, the last used folder
+(`openSaveDir` 1) or the user's (`openSaveDir` 2). With `findDlgAlwaysVisible`, Find All and
+Find in Files leave the dialog open after a hit (`Notepad_plus.cpp:2394-2397`, `:2492-2495`).
+Tests: `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`.
 
 `<FindHistory>` (`Parameters.h:1155–1199`; caps `Parameters.cpp:78–81`):
 

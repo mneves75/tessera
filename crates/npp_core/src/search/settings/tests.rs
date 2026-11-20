@@ -176,13 +176,8 @@ fn window_position_restores_only_a_height() {
 }
 
 #[test]
-fn replace_boxes_and_finder_toggles_write_their_fields() {
+fn finder_toggles_write_their_fields() {
     let mut config = Config::default();
-    let mut searching = Searching::read(&config);
-    searching.confirm_replace_in_open_docs = false;
-    searching.replace_stops = true;
-    searching.write_replace_boxes(&mut config);
-    assert_eq!(Searching::read(&config), searching);
     let mut finder = Finder::read(&config);
     finder.wrapped_lines = true;
     finder.purge_before_every_search = true;

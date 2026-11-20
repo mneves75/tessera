@@ -62,9 +62,23 @@ impl Selections {
     /// [`Query::Selected`]'s text, the main range expanded to the word at its caret when empty;
     /// "" when there is none or it is over `limit` characters. Whether it expanded to a word.
     pub(crate) fn take_text(&mut self, engine: &Engine, limit: usize) -> (String, bool) {
+        self.take_text_expanding(engine, limit, true)
+    }
+
+    /// [`Self::take_text`], expanding an empty range to its word only when `expand`
+    /// (`getSelectedTextToWChar(expand)`, `ScintillaEditView.cpp:2861-2872`).
+    fn take_text_expanding(
+        &mut self,
+        engine: &Engine,
+        limit: usize,
+        expand: bool,
+    ) -> (String, bool) {
         let main = self.main();
         let mut expanded = false;
         if main.is_empty() {
+            if !expand {
+                return (String::new(), false);
+            }
             let word = word_at(engine.view.text(), main.start);
             if word.is_empty() {
                 return (String::new(), false);
@@ -578,11 +592,12 @@ pub(crate) fn cancel_call_tip(cx: &mut App) {
 pub(crate) fn selected_text(
     editor: &Entity<Editor>,
     limit: usize,
+    expand: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<String> {
     with_view(editor, window, cx, |engine, mut selections| {
-        let (text, expanded) = selections.take_text(engine, limit);
+        let (text, expanded) = selections.take_text_expanding(engine, limit, expand);
         (expanded.then_some(selections), text)
     })
 }
