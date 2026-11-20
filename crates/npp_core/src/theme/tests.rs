@@ -189,3 +189,61 @@ fn an_import_adds_only_a_new_name() {
     assert_eq!(names, ["Default (stylers.xml)", "Bespin", "bespin", "New"]);
     assert_eq!(list[3].save_path, None);
 }
+
+// VIEW-TABCOL-1: the tab hues come from "Tab color N" (or "Tab color dark mode N" for the dark
+// styles, stylers.model.xml:2019-2028); an inactive tab is filled with the hue as it is
+// (`getIndividualTabColor(.., false)`), which gives the style's colour back.
+#[test]
+fn tab_colours_come_from_the_styles() {
+    let light = fixture("stylers.model.xml");
+    let hues = tab_hues(Some(&light), false);
+    for (hue, expected) in hues.iter().zip([
+        [0xF3, 0xF0, 0xCB],
+        [0xDB, 0xF3, 0xCB],
+        [0xCB, 0xDB, 0xF3],
+        [0xF3, 0xDB, 0xCB],
+        [0xF3, 0xCB, 0xEE],
+    ]) {
+        let got = tab_colour(*hue, false, false);
+        for (g, e) in got.iter().zip(expected) {
+            assert!(g.abs_diff(e) <= 1, "{got:02X?} for {expected:02X?}");
+        }
+    }
+    let dark = fixture("themes/DarkModeDefault.xml");
+    let got = tab_colour(tab_hues(Some(&dark), true)[0], true, false);
+    for (g, e) in got.iter().zip([0x80u8, 0x78, 0x48]) {
+        assert!(g.abs_diff(e) <= 1, "{got:02X?}");
+    }
+}
+
+// Parameters.cpp:9440-9466: the active tab's bar is the hue at lightness 140 (146 dark) with
+// more saturation; with no widgets the hues are Parameters.h:1864-1865's.
+#[test]
+fn a_saturated_tab_colour_and_the_default_hues() {
+    let hues = tab_hues(Some(&stylers("")), false);
+    assert_eq!(
+        hues[0],
+        Hls {
+            hue: 37,
+            lightness: 210,
+            saturation: 150
+        }
+    );
+    let bar = Hls::from_rgb(tab_colour(hues[0], false, true));
+    assert!(bar.lightness.abs_diff(140) <= 1, "{bar:?}");
+    assert!(bar.saturation.abs_diff(180) <= 2, "{bar:?}");
+    assert!(bar.hue.abs_diff(37) <= 2, "{bar:?}");
+    let dark = tab_hues(None, true);
+    assert_eq!(dark[3].hue, 255);
+    let bar = Hls::from_rgb(tab_colour(dark[2], true, true));
+    assert!(bar.lightness.abs_diff(146) <= 1, "{bar:?}");
+    assert!(bar.saturation.abs_diff(160) <= 2, "{bar:?}");
+    // Grey: no saturation, hue undefined.
+    assert_eq!(Hls::from_rgb([0x80; 3]).saturation, 0);
+    assert!(
+        Hls::from_rgb([0x80; 3])
+            .to_rgb()
+            .iter()
+            .all(|c| c.abs_diff(0x80) <= 1)
+    );
+}

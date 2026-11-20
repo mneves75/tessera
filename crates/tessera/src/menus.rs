@@ -1287,10 +1287,6 @@ mod tests {
             ),
             // Plan, Findings 1: the 13 rows left without vendoring a Zed crate.
             (
-                "IDM_VIEW_TAB_COLOUR_",
-                "Tab colours need a tint hook in Zed's tab bar (vendoring `workspace`)",
-            ),
-            (
                 "IDM_VIEW_NPC",
                 "Zed always draws invisibles its own way (vendoring `editor`)",
             ),

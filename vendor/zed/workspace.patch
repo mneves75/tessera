@@ -1,0 +1,31 @@
+diff --git a/src/pane.rs b/src/pane.rs
+index 509a8e8..546fabe 100644
+--- a/src/pane.rs
++++ b/src/pane.rs
+@@ -520,6 +520,14 @@ pub struct TagStackEntry {
+     pub target: NavigationEntry,
+ }
+ 
++/// Tessera: a tab's background and top bar, asked of its item and whether it is active each time
++/// the tab is drawn; unset, tabs draw as upstream.
++pub struct TabTint(
++    pub Box<dyn Fn(&dyn ItemHandle, bool, &App) -> (Option<gpui::Hsla>, Option<gpui::Hsla>)>,
++);
++
++impl gpui::Global for TabTint {}
++
+ #[derive(Clone)]
+ pub struct DraggedTab {
+     pub pane: Entity<Pane>,
+@@ -2939,7 +2947,11 @@ impl Pane {
+         let has_file_icon = icon.is_some();
+ 
+         let capability = item.capability(cx);
++        let (tint, top_bar) = cx
++            .try_global::<TabTint>()
++            .map_or((None, None), |tint| (tint.0)(item, is_active, cx));
+         let tab = Tab::new(ix)
++            .tint(tint, top_bar)
+             .position(if is_first_item {
+                 TabPosition::First
+             } else if is_last_item {

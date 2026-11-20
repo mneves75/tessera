@@ -338,6 +338,29 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   neither (their rows stay missing), so its All Characters is Space and Tab with End of Line.
   Every redraw reads the whole document, which a very large file will feel while marks are shown.
 
+## Tab colours (VIEW-TABCOL-1)
+
+- **View › Tab › Apply Color 1–5** and **Remove Color** (`NppCommands.cpp:1307-1325`) give the
+  active tab of the active view one of five colours, or none; each tab of each view holds its
+  own (`DocTabView::setIndividualTabColour`), so a document's clone in the other view keeps its
+  own colour. The tab bar draws it as `TabBar::drawItem` does (`TabBar.cpp:1535-1600`): an
+  inactive tab is filled with the hue (`getIndividualTabColor(.., false)`), the active tab keeps
+  its background and its top bar takes the saturated hue (lightness 140, saturation +30; dark
+  146 and +100; `Parameters.cpp:9440-9466`). The hues are the `bgColor` of the styles' "Tab color
+  1"–"5" ("Tab color dark mode 1"–"5" for the dark styles, `stylers.model.xml:2019-2028`;
+  `initTabCustomColors`, `Parameters.cpp:9361-9426`), else `Parameters.h:1864-1865`'s, converted
+  with the shell's 0–240 HLS (`npp_core::theme::Hls`). The colour is kept in session.xml's
+  `tabColourId` (03-editing.md).
+- Zed's tab sets its own background, so Tessera vendors `ui` (`Tab::tint`) and `workspace`
+  (`Pane::render_tab` asks the `TabTint` global) with one hook each (portability ledger).
+- They are view state: `tessera-cli run` performs them (ADR 0021) and plugins may not
+  (`plugins::PLUGIN_COMMANDS`).
+- Departures: Notepad++'s top bar uses the unsaturated hue when its view is not focused, and its
+  hovered inactive tab is drawn lighter; Tessera's bar is always saturated and Zed's hover is
+  kept. The Document List's colour (`setItemColor`) is not drawn. Tests
+  `tab_colours_tint_inactive_tabs_and_bar_the_active_one`, `tab_colours_come_from_the_styles`,
+  `a_saturated_tab_colour_and_the_default_hues`, `load_session_restores_view_state`.
+
 ## Summary (VIEW-SUM-1)
 
 View › Summary... (`NppCommands.cpp:2831-2906`) shows an alert titled "Summary". For a document

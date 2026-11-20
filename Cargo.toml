@@ -136,6 +136,8 @@ language = { path = "vendor/zed/language" }
 paths = { path = "vendor/zed/paths" }
 project = { path = "vendor/zed/project" }
 project_panel = { path = "vendor/zed/project_panel" }
+ui = { path = "vendor/zed/ui" }
+workspace = { path = "vendor/zed/workspace" }
 
 [profile.release]
 debug = "limited"

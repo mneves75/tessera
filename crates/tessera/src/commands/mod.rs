@@ -24,6 +24,7 @@ mod search;
 mod settings;
 mod symbols;
 mod sync;
+pub(crate) mod tab_colours;
 mod tools;
 mod view;
 mod window;
@@ -146,6 +147,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (settings::STAYS_IN, settings::REACHES_OUT, settings::run),
     (symbols::STAYS_IN, symbols::REACHES_OUT, symbols::run),
     (sync::STAYS_IN, sync::REACHES_OUT, sync::run),
+    (
+        tab_colours::STAYS_IN,
+        tab_colours::REACHES_OUT,
+        tab_colours::run,
+    ),
     (tools::STAYS_IN, tools::REACHES_OUT, tools::run),
     (view::STAYS_IN, view::REACHES_OUT, view::run),
     (window::STAYS_IN, window::REACHES_OUT, window::run),
@@ -166,6 +172,7 @@ pub(crate) fn init(cx: &mut gpui::App) {
     symbols::init(cx);
     sync::init(cx);
     macros::init(cx);
+    tab_colours::init(cx);
 }
 
 /// Whether View › Show Symbol › Show Space and Tab is on.

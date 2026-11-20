@@ -1,0 +1,53 @@
+diff --git a/src/components/tab.rs b/src/components/tab.rs
+index 6a25ad4..1459329 100644
+--- a/src/components/tab.rs
++++ b/src/components/tab.rs
+@@ -1,6 +1,6 @@
+ use std::cmp::Ordering;
+ 
+-use gpui::{AnyElement, IntoElement, Stateful};
++use gpui::{AnyElement, Hsla, IntoElement, Stateful};
+ use smallvec::SmallVec;
+ 
+ use crate::prelude::*;
+@@ -38,6 +38,7 @@ pub struct Tab {
+     start_slot: Option<AnyElement>,
+     end_slot: Option<AnyElement>,
+     children: SmallVec<[AnyElement; 2]>,
++    tint: (Option<Hsla>, Option<Hsla>),
+ }
+ 
+ impl Tab {
+@@ -53,9 +54,16 @@ impl Tab {
+             start_slot: None,
+             end_slot: None,
+             children: SmallVec::new(),
++            tint: (None, None),
+         }
+     }
+ 
++    /// Tessera: the background in place of the theme's, and a bar along the top edge.
++    pub fn tint(mut self, background: Option<Hsla>, top_bar: Option<Hsla>) -> Self {
++        self.tint = (background, top_bar);
++        self
++    }
++
+     pub fn position(mut self, position: TabPosition) -> Self {
+         self.position = position;
+         self
+@@ -141,9 +149,14 @@ impl RenderOnce for Tab {
+             }
+         };
+ 
++        let (tint, top_bar) = self.tint;
+         self.div
+             .h(Tab::container_height(cx))
+-            .bg(tab_bg)
++            .bg(tint.unwrap_or(tab_bg))
++            .when_some(top_bar, |this, bar| {
++                this.relative()
++                    .child(div().absolute().top_0().left_0().right_0().h(px(3.)).bg(bar))
++            })
+             .border_color(cx.theme().colors().border)
+             .map(|this| match self.position {
+                 TabPosition::First => {
