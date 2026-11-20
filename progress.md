@@ -108,4 +108,4 @@ Integration branch: `feat/integration`. Milestone branches merge into it in orde
 - Plugins are untrusted. The host API is gated by per-path consent and a command allowlist, and runs a private hashed copy.
 - The CLI's `run` is editor-only; agent mode uses `--no-extensions` and only the user's pi `auth.json`.
 - Folder as Workspace moves no file and starts no git process (`GIT_NO_LAZY_FETCH=1`).
-- Left with reasons: View in IE and the updater proxy (Windows only), and RTL/LTR (GPUI text layout).
+- Left with reasons (5 of 480): View in IE, the updater and its proxy (Windows only), and RTL/LTR (GPUI text layout). View in Firefox, Chrome and Edge are performed.
