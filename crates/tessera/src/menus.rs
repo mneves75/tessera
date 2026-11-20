@@ -1228,9 +1228,11 @@ pub fn quit(_: &Quit, cx: &mut App) {
         .unwrap_or_default();
     refused.take();
     cx.spawn(async move |cx| {
-        if cx.update(crate::lifecycle::quit).await {
-            cx.update(|cx| cx.quit());
-        } else if let Some(message) = refused.take() {
+        // The app quits in the turn of quit's last check (VIEW-QUIT-1: no late edit is lost).
+        let quitting = cx.update(|cx| crate::lifecycle::quit_then(|cx| cx.quit(), cx));
+        if !quitting.await
+            && let Some(message) = refused.take()
+        {
             let front = cx.update(|cx| {
                 cx.windows()
                     .into_iter()

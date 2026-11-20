@@ -591,7 +591,11 @@ Tessera since Wave A (`crate::lifecycle::quit`): snapshot mode is off by default
 CFG-DEV-6), so quit asks VIEW-CLOSE-1's questions through Zed's close sequence after collecting
 the session, and writes `session.xml` once they are answered, when *Remember current session* is
 on and `-nosession` was not given. In snapshot mode it snapshots, reads every payload back,
-writes `session.xml` and asks nothing. Deviation: a payload that is missing or does not read
+writes `session.xml` and asks nothing. An edit that lands meanwhile is not lost: once the session
+is written, every document's version is checked again, a changed one is snapshotted again (up to
+three rounds, then quit asks), and the app quits in the same turn as that last check
+(`lifecycle::quit_then`; `an_edit_during_the_quit_is_in_its_payload`,
+`edits_that_keep_landing_during_the_quit_are_asked_about`). Deviation: a payload that is missing or does not read
 back sends quit through the ordinary questions (Notepad++'s `Save file "<name>" ?`), not the
 missing-backup wording. Closing the last window is Quit and runs the same sequence. Tests:
 `quit_in_snapshot_mode_asks_nothing_and_keeps_every_text`,

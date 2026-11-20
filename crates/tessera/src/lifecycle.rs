@@ -111,41 +111,69 @@ pub fn moment(cx: &mut App) -> Task<Result<()>> {
     }
 }
 
+/// How many times quit snapshots again for edits that landed while it wrote, before it asks.
+const QUIT_ROUNDS: usize = 3;
+
 /// VIEW-QUIT-1 (`NppBigSwitch.cpp:2927-3041`); resolves to whether the app may quit.
+pub fn quit(cx: &mut App) -> Task<bool> {
+    quit_then(|_| {}, cx)
+}
+
+/// [`quit`], running `then` (the app's quit) once it may quit, in the same turn as its last
+/// check, so no edit lands in between.
 ///
 /// In snapshot mode every dirty document is snapshotted and its payload read back; when all hold
-/// their text the session is written and nothing is asked (`fileCloseAll(false, true)`). A
-/// payload that is missing or does not read back falls through to the questions below, as
-/// Notepad++ asks about a buffer whose backup it cannot find (`NppIO.cpp:1241`). Otherwise the
-/// session is collected before anything closes, Zed's close sequence asks about each unsaved
-/// document with Notepad++'s wording (ADR 0015), and the session is written once it agreed.
-pub fn quit(cx: &mut App) -> Task<bool> {
+/// their text the session is written and nothing is asked (`fileCloseAll(false, true)`). An edit
+/// that landed meanwhile has no payload of its text yet: every document's version is checked
+/// again after the session is written, and a changed one is snapshotted again, up to
+/// [`QUIT_ROUNDS`] times. A payload that is missing or does not read back, or edits that keep
+/// landing, fall through to the questions below, as Notepad++ asks about a buffer whose backup it
+/// cannot find (`NppIO.cpp:1241`). Otherwise the session is collected before anything closes,
+/// Zed's close sequence asks about each unsaved document with Notepad++'s wording (ADR 0015), and
+/// the session is written once it agreed.
+pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bool> {
     crate::panels::folder_workspace::before_quit(cx);
     let mode = mode(cx);
     let lifecycle = cx
         .try_global::<GlobalLifecycle>()
         .map(|global| global.0.clone());
     cx.spawn(async move |cx| {
+        let mut then = Some(then);
         if mode.snapshot
             && let Some(lifecycle) = &lifecycle
         {
-            while lifecycle.busy.load(Ordering::SeqCst) {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-            }
-            if let Err(error) = cx.update(snapshot).await {
-                log::error!("snapshot at quit: {error:#}");
-            }
-            if cx.update(payloads_hold_every_text).await {
+            for _ in 0..QUIT_ROUNDS {
+                while lifecycle.busy.load(Ordering::SeqCst) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+                if let Err(error) = cx.update(snapshot).await {
+                    log::error!("snapshot at quit: {error:#}");
+                }
+                if !cx.update(payloads_hold_every_text).await {
+                    break;
+                }
+                #[cfg(test)]
+                cx.update(tests::after_readback);
                 let session = cx.update(|cx| current_session(Some(lifecycle), cx));
                 let disk = lifecycle.clone();
-                match cx
+                if let Err(error) = cx
                     .background_spawn(async move { write_session(&disk.root, session) })
                     .await
                 {
-                    Ok(()) => return true,
-                    Err(error) => log::error!("session at quit: {error:#}"),
+                    log::error!("session at quit: {error:#}");
+                    break;
+                }
+                let held = cx.update(|cx| {
+                    let held = payloads_are_current(lifecycle, cx);
+                    if held && let Some(then) = then.take() {
+                        then(cx);
+                    }
+                    held
+                });
+                if held {
+                    return true;
                 }
             }
         }
@@ -170,7 +198,23 @@ pub fn quit(cx: &mut App) -> Task<bool> {
                 log::error!("session at quit: {error:#}");
             }
         }
+        if let Some(then) = then.take() {
+            cx.update(then);
+        }
         true
+    })
+}
+
+/// Whether every dirty document has a payload of its current version, as the session written
+/// names it.
+fn payloads_are_current(lifecycle: &Lifecycle, cx: &App) -> bool {
+    let payloads = lock(&lifecycle.payloads);
+    open_buffers(cx).into_iter().all(|buffer| {
+        let read = buffer.read(cx);
+        !read.has_unsaved_edits()
+            || payloads
+                .get(&buffer.entity_id())
+                .is_some_and(|payload| payload.written.version() == &read.version())
     })
 }
 
@@ -1841,6 +1885,102 @@ mod tests {
         assert_eq!(texts, ["one\nfirst\n", "one\nsecond\n"]);
         assert_eq!(rig.text_of(&path, cx).map(|(_, dirty)| dirty), Some(true));
         assert_eq!(std::fs::read(&path).expect("a"), b"one\n");
+    }
+
+    thread_local! {
+        /// What another program, or the user, does once quit has read every payload back.
+        /// It returns whether to act again at the next readback.
+        static AFTER_READBACK: std::cell::RefCell<Option<Box<dyn FnMut(&mut App) -> bool>>> =
+            std::cell::RefCell::new(None);
+    }
+
+    /// The seam in [`quit`] between the readback and the session's write.
+    pub(super) fn after_readback(cx: &mut App) {
+        if let Some(mut act) = AFTER_READBACK.with(|slot| slot.borrow_mut().take())
+            && act(cx)
+        {
+            AFTER_READBACK.with(|slot| *slot.borrow_mut() = Some(act));
+        }
+    }
+
+    /// VIEW-QUIT-1 in snapshot mode: an edit that lands after quit read the payloads back, while
+    /// the session is written, is not left behind. Quit writes that document's payload again
+    /// before it agrees, so the next launch has the edit.
+    #[gpui::test]
+    async fn an_edit_during_the_quit_is_in_its_payload(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        snapshots_on(cx);
+        let buffer = rig.buffer(0, cx);
+        append(&buffer, "two\n", cx);
+        let late = buffer.clone();
+        AFTER_READBACK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |cx: &mut App| {
+                late.update(cx, |buffer, cx| {
+                    let end = buffer.len();
+                    buffer.edit([(end..end, "late\n")], None, cx);
+                });
+                false
+            }))
+        });
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+        assert!(
+            AFTER_READBACK.with(|slot| slot.borrow().is_none()),
+            "the edit landed"
+        );
+        let session = rig.session();
+        assert_eq!(
+            std::fs::read(&session.main_view.files[0].backup_file_path).expect("payload"),
+            b"one\ntwo\nlate\n"
+        );
+    }
+
+    /// Edits that keep landing while quit writes never let it agree unasked: after
+    /// `QUIT_ROUNDS` snapshots it asks, and Cancel keeps the app.
+    #[gpui::test]
+    async fn edits_that_keep_landing_during_the_quit_are_asked_about(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\n")], cx).await;
+        snapshots_on(cx);
+        let buffer = rig.buffer(0, cx);
+        append(&buffer, "two\n", cx);
+        let late = buffer.clone();
+        let rounds = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = rounds.clone();
+        AFTER_READBACK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |cx: &mut App| {
+                counted.set(counted.get() + 1);
+                late.update(cx, |buffer, cx| {
+                    let end = buffer.len();
+                    buffer.edit([(end..end, "x")], None, cx);
+                });
+                true
+            }))
+        });
+        let quitting = cx.update(quit);
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let into = done.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(quitting.await))
+            .detach();
+        let mut asked = false;
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                asked = true;
+                cx.simulate_prompt_answer("Cancel");
+            }
+            if done.borrow().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(10));
+        }
+        AFTER_READBACK.with(|slot| slot.borrow_mut().take());
+        assert_eq!(rounds.get(), QUIT_ROUNDS);
+        assert!(asked, "the document was asked about");
+        assert_eq!(
+            done.borrow_mut().take(),
+            Some(false),
+            "Cancel keeps the app"
+        );
     }
 
     /// CFG-DEV-6: with the default preferences the timer's moment writes nothing; once the
