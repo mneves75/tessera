@@ -383,7 +383,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
             if let BufferEvent::Saved = event
                 && let Some(path) = path_of(&buffer, cx)
             {
-                broadcast(&Notification::FileSaved(path), cx);
+                broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
             }
         })
         .detach();
@@ -391,7 +391,7 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     .detach();
     // NPPN_SHUTDOWN (`NppBigSwitch.cpp:3009`), then each process is stopped.
     cx.on_app_quit(|cx| {
-        broadcast(&Notification::Shutdown, cx);
+        broadcast(&Notification::Shutdown, None, cx);
         let running: Vec<Arc<Plugin>> = cx
             .try_global::<Plugins>()
             .map(|plugins| {
@@ -468,17 +468,18 @@ fn watch(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>)
             match event {
                 // NPPN_BUFFERACTIVATED (`Notepad_plus.cpp:7060`).
                 workspace::Event::ActiveItemChanged => {
-                    let path = active_buffer(workspace, cx).and_then(|buffer| path_of(&buffer, cx));
-                    broadcast(&Notification::BufferActivated(path), cx);
+                    let buffer = active_buffer(workspace, cx);
+                    let path = buffer.as_ref().and_then(|buffer| path_of(buffer, cx));
+                    broadcast(&Notification::BufferActivated(path), buffer.as_ref(), cx);
                 }
                 // NPPN_FILEOPENED (`NppIO.cpp:506`).
                 workspace::Event::ItemAdded { item } => {
-                    if let Some(path) = item
+                    if let Some(buffer) = item
                         .act_as::<Editor>(cx)
                         .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-                        .and_then(|buffer| path_of(&buffer, cx))
+                        && let Some(path) = path_of(&buffer, cx)
                     {
-                        broadcast(&Notification::FileOpened(path), cx);
+                        broadcast(&Notification::FileOpened(path), Some(&buffer), cx);
                     }
                 }
                 _ => {}
@@ -489,21 +490,33 @@ fn watch(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>)
 }
 
 /// NPPN_FILEBEFORESAVE (`NppIO.cpp:700`), from the save door before it encodes the buffer.
-pub(crate) fn before_save(path: &Path, cx: &App) {
+pub(crate) fn before_save(buffer: &Entity<Buffer>, path: &Path, cx: &App) {
     broadcast(
         &Notification::FileBeforeSave(path.to_string_lossy().into_owned()),
+        Some(buffer),
         cx,
     );
 }
 
-fn broadcast(notification: &Notification, cx: &App) {
+/// Sends `notification` to every running plugin. One about a document (`about`) names it only
+/// to a run that may read it ([`may_read`], security review): another run is told the active
+/// document changed with no path, and is not told of the rest.
+fn broadcast(notification: &Notification, about: Option<&Entity<Buffer>>, cx: &App) {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
     };
     for slot in &plugins.slots {
-        if let Run::Running(plugin) = &slot.run
-            && let Err(e) = plugin.notify(notification)
-        {
+        let Run::Running(plugin) = &slot.run else {
+            continue;
+        };
+        let told = match about {
+            Some(buffer) if !may_read(&slot.folder, buffer, cx) => match notification {
+                Notification::BufferActivated(_) => Notification::BufferActivated(None),
+                _ => continue,
+            },
+            _ => notification.clone(),
+        };
+        if let Err(e) = plugin.notify(&told) {
             log::debug!("plugins: {} not notified: {e}", slot.folder);
         }
     }

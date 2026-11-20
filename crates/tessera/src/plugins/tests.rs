@@ -83,6 +83,17 @@ fn upper(cx: &mut VisualTestContext) -> Option<Arc<Plugin>> {
     })
 }
 
+/// The notifications `folder`'s run received: each name with its `path`.
+fn notified(cx: &mut VisualTestContext, folder: &str) -> Vec<(String, Value)> {
+    let plugin = running(cx, folder).expect("running");
+    let answer = plugin.message(json!("notifications"), Duration::from_secs(20));
+    let answer = futures::executor::block_on(answer).expect("messageProc answers");
+    let names: Vec<String> =
+        serde_json::from_value(answer["notifications"].clone()).expect("a list");
+    let paths: Vec<Value> = serde_json::from_value(answer["paths"].clone()).expect("a list");
+    names.into_iter().zip(paths).collect()
+}
+
 fn notifications(cx: &mut VisualTestContext) -> Vec<String> {
     let plugin = upper(cx).expect("running");
     let answer = plugin.message(json!("notifications"), Duration::from_secs(20));
@@ -1446,5 +1457,60 @@ async fn the_current_path_is_gated_like_the_text(cx: &mut TestAppContext) {
         call(cx, "upper", "getCurrentPath", json!({})),
         json!({"error": NOT_YOURS}),
         "an unmarked document is refused"
+    );
+}
+
+/// Security review of plugins.rs: a notification names a document only to a run that may read
+/// it. Another run is told the active document changed with no path, and is not told another
+/// run's document opened, is about to be saved or was saved.
+#[gpui::test]
+async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    upper_opens(&mut booted.cx, &secret);
+    let editor = active_editor(&mut booted);
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let buffer = editor.read_with(cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().expect("one buffer")
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.insert("!", window, cx));
+    });
+    let project = window
+        .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+        .expect("window");
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+    let save = cx.background_spawn(save);
+    until(cx, "the save", |cx| {
+        !buffer.read_with(cx, |b, _| b.is_dirty())
+    });
+    futures::executor::block_on(save).expect("saved");
+    let shown = json!(secret.to_string_lossy());
+    let upper = notified(cx, "upper");
+    for name in [
+        "NPPN_FILEOPENED",
+        "NPPN_BUFFERACTIVATED",
+        "NPPN_FILEBEFORESAVE",
+        "NPPN_FILESAVED",
+    ] {
+        assert!(
+            upper
+                .iter()
+                .any(|(seen, path)| seen == name && *path == shown),
+            "{name} with the path for the opener: {upper:?}"
+        );
+    }
+    let other = notified(cx, "other");
+    assert!(
+        other.iter().all(|(_, path)| *path != shown),
+        "the other run learned the path: {other:?}"
+    );
+    assert!(
+        other
+            .iter()
+            .any(|(seen, path)| seen == "NPPN_BUFFERACTIVATED" && path.is_null()),
+        "told the active document changed: {other:?}"
     );
 }
