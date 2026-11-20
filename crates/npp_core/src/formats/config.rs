@@ -2227,22 +2227,22 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "largeFileRestriction",
         Some("allowAutoCompletion"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_auto_completion` (VIEW-LARGE-1), which auto-completion (T3's `autocomplete.rs`) calls once track T4 merges",
+        "applied: in a large document, typing neither auto-inserts, opens the list nor shows a call tip unless `yes` (VIEW-LARGE-1, `NppNotification.cpp:213`; `a_large_document_completes_nothing_while_typing`)",
     ),
     (
         "largeFileRestriction",
         Some("allowBraceMatch"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_brace_match` (VIEW-LARGE-1), which brace matching (T1's `matching.rs`) calls once track T4 merges",
+        "applied: in a large document, brace matching lights nothing unless `yes` (VIEW-LARGE-1, `Notepad_plus.cpp:3222`; `a_large_document_lights_no_brace`)",
     ),
     (
         "largeFileRestriction",
         Some("allowSmartHilite"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_smart_hilite` (VIEW-LARGE-1), which smart highlighting (T1's `smart_highlight.rs`) calls once track T4 merges",
+        "applied: in a large document, smart highlighting lights nothing unless `yes` (VIEW-LARGE-1, `NppNotification.cpp:458,477`; `a_large_document_lights_no_occurrence`)",
     ),
     (
         "largeFileRestriction",
         Some("allowClickableLink"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_clickable_link` (VIEW-LARGE-1), which clickable links (T1's `links.rs`) calls once track T4 merges",
+        "applied: in a large document, links are neither underlined nor opened by a double click unless `yes` (VIEW-LARGE-1, `Notepad_plus.cpp:3722`; `a_large_document_has_no_clickable_link`)",
     ),
     (
         "multiInst",

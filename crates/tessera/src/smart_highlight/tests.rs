@@ -142,3 +142,22 @@ async fn another_view_is_lit_on_request(cx: &mut TestAppContext) {
     choose(window, &editor, 8..11, cx);
     assert_eq!(smart(window, &clone, cx), [(0, 0)..(0, 3), (0, 8)..(0, 11)]);
 }
+
+/// VIEW-LARGE-1 (`allowSmartHilite`, `NppNotification.cpp:458,477`): a large document lights no
+/// occurrence until `largeFileRestriction` allows smart highlighting.
+#[gpui::test]
+async fn a_large_document_lights_no_occurrence(cx: &mut TestAppContext) {
+    let (window, _, editor, _folder) = open(b"foo bar foo\n", cx).await;
+    let buffer = editor
+        .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+        .expect("one buffer");
+    let documents = cx
+        .update(|cx| crate::documents::global(cx))
+        .expect("documents");
+    documents.make_large(buffer.entity_id());
+    choose(window, &editor, 0..3, cx);
+    assert!(smart(window, &editor, cx).is_empty(), "large: nothing lit");
+    set("largeFileRestriction", Some("allowSmartHilite"), "yes", cx);
+    choose(window, &editor, 8..11, cx);
+    assert_eq!(smart(window, &editor, cx).len(), 2, "allowed: both lit");
+}

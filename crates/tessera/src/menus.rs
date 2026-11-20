@@ -1852,8 +1852,11 @@ mod tests {
         let chosen = root.join("chosen.txt");
         std::fs::write(&chosen, "x\n").expect("seed");
         cx.update(|cx| {
-            cx.global_mut::<crate::preferences::Preferences>()
-                .change("openSaveDir", Some("value"), "1");
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "openSaveDir",
+                Some("value"),
+                "1",
+            );
         });
         let id = npp_core::menu::commands()
             .into_iter()

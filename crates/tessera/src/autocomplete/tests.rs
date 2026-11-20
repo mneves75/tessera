@@ -633,3 +633,55 @@ async fn list_keys_and_hints_follow_config_xml(cx: &mut TestAppContext) {
         text(cx)
     );
 }
+
+/// VIEW-LARGE-1 (`allowAutoCompletion`, `NppNotification.cpp:213-219`): in a large document
+/// typing neither closes a pair, opens the list nor shows a call tip, until
+/// `largeFileRestriction` allows auto-completion.
+#[gpui::test]
+async fn a_large_document_completes_nothing_while_typing(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "int fopen_count;\n", cx).await;
+    let buffer = editor
+        .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+        .expect("one buffer");
+    let documents = cx
+        .update(|cx| crate::documents::global(cx))
+        .expect("documents");
+    documents.make_large(buffer.entity_id());
+    let set = |attr: &str, raw: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change(
+                if attr == "parentheses" {
+                    "auto-insert"
+                } else {
+                    "largeFileRestriction"
+                },
+                Some(attr),
+                raw
+            ));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+    };
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    set("parentheses", "yes", cx);
+    cx.simulate_input("fop");
+    cx.run_until_parked();
+    assert!(listed_in(&editor, cx).is_empty(), "no list");
+    cx.simulate_input("en(");
+    cx.run_until_parked();
+    assert!(with_caret(&editor, cx).ends_with("fopen(|"), "no closing");
+    let shown = cx.update(|_, cx| state(editor.entity_id(), cx).borrow().shown.is_some());
+    assert!(!shown, "no tip");
+    set("allowAutoCompletion", "yes", cx);
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert!(
+        with_caret(&editor, cx).ends_with("fopen((|)"),
+        "allowed: closed"
+    );
+}
+
+fn listed_in(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
+    editor.read_with(cx, |editor, _| words(editor))
+}
