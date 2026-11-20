@@ -13,6 +13,7 @@ mod edit;
 mod file;
 mod hash;
 mod help;
+mod hide_lines;
 mod instance;
 mod language;
 mod macros;
@@ -124,6 +125,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (file::STAYS_IN, file::REACHES_OUT, file::run),
     (hash::STAYS_IN, hash::REACHES_OUT, hash::run),
     (help::STAYS_IN, help::REACHES_OUT, help::run),
+    (
+        hide_lines::STAYS_IN,
+        hide_lines::REACHES_OUT,
+        hide_lines::run,
+    ),
     (instance::STAYS_IN, instance::REACHES_OUT, instance::run),
     (language::STAYS_IN, language::REACHES_OUT, language::run),
     (macros::STAYS_IN, macros::REACHES_OUT, macros::run),

@@ -822,10 +822,9 @@ mod tests {
         assert_eq!(active(cx), "b");
     }
 
-    /// Guard for Hide Lines: next to hidden lines, Delete and Backspace remove one character, as
-    /// Scintilla does (Editor.cxx:2418). Zed's folds and replace blocks both delete the hidden
-    /// range as a unit (`Z/editor/src/editor.rs:5325`), which is why Tessera does not perform Hide
-    /// Lines; this fails for an implementation built on them.
+    /// VIEW-HIDE-1: next to hidden lines, Delete and Backspace remove one character, as Scintilla
+    /// does (Editor.cxx:2418). Zed deletes a fold as a unit (`Z/editor/src/editor.rs:5325`), so a
+    /// hidden section folds the lines' text alone and leaves the breaks around it outside.
     #[gpui::test]
     async fn an_edit_beside_hidden_lines_removes_one_character(cx: &mut TestAppContext) {
         for (at, backspace, expected) in [

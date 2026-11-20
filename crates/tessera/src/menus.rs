@@ -1288,10 +1288,6 @@ mod tests {
             ("IDM_VIEW_IN_FIREFOX", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_CHROME", "M5 ticket 9 (Run)"),
             ("IDM_VIEW_IN_EDGE", "M5 ticket 9 (Run)"),
-            (
-                "IDM_VIEW_HIDELINES",
-                "M5 ticket 13: needs line hiding independent of folds; Zed folds delete as a unit",
-            ),
             // Plan, Findings 1: the 13 rows left without vendoring a Zed crate.
             ("IDM_EDIT_RTL", "Right-to-left needs GPUI text layout"),
             ("IDM_EDIT_LTR", "Right-to-left needs GPUI text layout"),
