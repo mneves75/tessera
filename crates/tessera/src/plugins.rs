@@ -265,6 +265,9 @@ pub(crate) struct Plugins {
 struct Opening {
     /// The canonical path it opens.
     path: PathBuf,
+    /// The project of the window it opens in: only a buffer that project adds can be its open's
+    /// (Codex review 4, P1).
+    project: EntityId,
     run: Instance,
     /// The file the user allowed: a buffer of another file is not the run's.
     allowed: NodeIdentity,
@@ -476,7 +479,8 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
             &store,
             |_, _, event: &project::buffer_store::BufferStoreEvent, cx| {
                 if let project::buffer_store::BufferStoreEvent::BufferAdded(buffer) = event {
-                    mark(buffer, cx);
+                    let project = cx.entity_id();
+                    mark(buffer, project, cx);
                 }
             },
         )
@@ -551,14 +555,16 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
     .detach();
 }
 
-/// Marks a buffer the moment its project adds it: the run whose `openFile` is opening its path,
-/// or else the user ([`Plugins::marks`]).
-fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
+/// Marks a buffer the moment `project` adds it: the run whose `openFile` is opening its path in
+/// that project, or else the user ([`Plugins::marks`]). A request pending in another window never
+/// claims it: each project builds its own buffer of a file.
+fn mark(buffer: &Entity<Buffer>, project: EntityId, cx: &mut App) {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return;
     };
     let id = buffer.entity_id();
-    // Every request pending at the buffer's path, as given or canonical, oldest first.
+    // Every request pending at the buffer's path, as given or canonical, in its project, oldest
+    // first.
     let mut openers: Vec<(u64, Opening)> = Vec::new();
     if !plugins.pending.borrow().is_empty()
         && let Some(path) = path_of(buffer, cx).map(PathBuf::from)
@@ -568,7 +574,10 @@ fn mark(buffer: &Entity<Buffer>, cx: &mut App) {
             .pending
             .borrow()
             .iter()
-            .filter(|(_, opening)| opening.path == path || Some(&opening.path) == real.as_ref())
+            .filter(|(_, opening)| {
+                opening.project == project
+                    && (opening.path == path || Some(&opening.path) == real.as_ref())
+            })
             .map(|(request, opening)| (*request, opening.clone()))
             .collect();
         openers.sort_by_key(|(request, _)| *request);
@@ -1412,7 +1421,8 @@ fn open_file(
             plugin.respond(id, Err(changed()));
             return;
         };
-        let request = cx.update(|_, cx| {
+        let request = workspace.update(cx, |workspace, cx| {
+            let project = workspace.project().entity_id();
             cx.update_global::<Plugins, _>(|plugins, _| {
                 if plugins.ended_at(&path) != stamp {
                     return None;
@@ -1421,6 +1431,7 @@ fn open_file(
                 plugins.requests += 1;
                 let opening = Opening {
                     path: path.clone(),
+                    project,
                     run: instance.clone(),
                     allowed: expected,
                     stamp,
