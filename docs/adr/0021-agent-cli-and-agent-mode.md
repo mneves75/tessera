@@ -74,7 +74,8 @@ entitlement.
   (read-only; literal text, below). They carry a `tessera_` prefix because pi has a built-in
   `find` tool, and an allowlist naming `find` could enable it.
 - The tools live in a pi extension Tessera ships (`crates/tessera/assets/pi/tessera-tools.js`),
-  loaded with `-e`. Each tool's `execute` forwards the call to Tessera as an
+  written on every start into the 0700 agent folder and loaded from there with `-e` (how, and the
+  residual risk, in ADR 0012). Each tool's `execute` forwards the call to Tessera as an
   `extension_ui_request` of method `input` (P `docs/rpc-extension-ui.md`), the existing RPC
   channel, and returns Tessera's answer. The extension holds no logic: Tessera's `agent::Policy`
   decides every call.

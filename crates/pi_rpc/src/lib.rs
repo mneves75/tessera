@@ -86,8 +86,9 @@ pub struct Config {
 
 #[derive(Clone, Debug)]
 pub struct Agent {
-    /// Tessera's tool extension, loaded with `-e`.
-    pub extension: PathBuf,
+    /// Tessera's tool extension, its source: written on every start to [`extension_path`],
+    /// inside the agent folder, and loaded from there with `-e`.
+    pub extension: &'static str,
     /// pi's agent folder (`PI_CODING_AGENT_DIR`): a Tessera-owned folder, so no user setting,
     /// package or extension list reaches the child.
     pub dir: PathBuf,
@@ -96,13 +97,151 @@ pub struct Agent {
     pub login: Option<PathBuf>,
 }
 
+/// The folder in the agent folder that holds only Tessera's extension, and the extension's name.
+const EXTENSION_FOLDER: &str = "extension";
+const EXTENSION_FILE: &str = "tessera-tools.js";
+
+/// Where agent mode's pi loads Tessera's extension from: inside the agent folder, in a 0700 folder
+/// that holds only it (final review 9).
+pub fn extension_path(agent: &Agent) -> PathBuf {
+    agent.dir.join(EXTENSION_FOLDER).join(EXTENSION_FILE)
+}
+
+type Identity = (u64, u64);
+
+fn identity(meta: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt as _;
+    (meta.dev(), meta.ino())
+}
+
+/// What agent mode's setup made, by identity: the agent folder, the extension's folder and the
+/// extension file. [`AgentFiles::still_there`] checks them again right before pi starts.
+struct AgentFiles {
+    folder: Identity,
+    extension_folder: Identity,
+    extension: Identity,
+}
+
+impl AgentFiles {
+    /// Each path still names the entry setup made, none of them a link: the check right before
+    /// spawn. pi then opens the extension by its path, so a process of the same user that swaps
+    /// it after this check and before pi reads it is not caught (ADR 0012, residual risk).
+    fn still_there(&self, agent: &Agent) -> io::Result<()> {
+        let extension_folder = agent.dir.join(EXTENSION_FOLDER);
+        let extension = extension_folder.join(EXTENSION_FILE);
+        let checks = [
+            (&agent.dir, self.folder, true),
+            (&extension_folder, self.extension_folder, true),
+            (&extension, self.extension, false),
+        ];
+        for (path, made, folder) in checks {
+            let found = std::fs::symlink_metadata(path)?;
+            let kind = if folder {
+                found.file_type().is_dir()
+            } else {
+                found.file_type().is_file()
+            };
+            if !kind || identity(&found) != made {
+                return Err(io::Error::other(format!(
+                    "{} changed after Tessera made it; agent mode does not start",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn c_name(name: &str) -> std::ffi::CString {
+    std::ffi::CString::new(name).expect("a constant name")
+}
+
+/// Writes Tessera's extension into its own 0700 folder in the agent folder `folder` (opened
+/// `O_NOFOLLOW`), by descriptor: the folder made or opened without following a link, the old file
+/// removed and the new one created `O_EXCL | O_NOFOLLOW`, so a link planted at either name is
+/// never followed. The folder must then hold no link at all.
+fn write_extension(
+    folder: &std::fs::File,
+    agent: &Agent,
+) -> io::Result<(Identity, Identity)> {
+    use std::io::Write as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = c_name(EXTENSION_FOLDER);
+    // SAFETY: `folder` is an open descriptor and `dir` a NUL-terminated name, for the call.
+    if unsafe { libc::mkdirat(folder.as_raw_fd(), dir.as_ptr(), 0o700) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EEXIST) {
+            return Err(error);
+        }
+    }
+    // SAFETY: as above; the result is a new descriptor or -1.
+    let fd = unsafe {
+        libc::openat(
+            folder.as_raw_fd(),
+            dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just opened and is owned by nothing else.
+    let extension_folder = unsafe { std::fs::File::from_raw_fd(fd) };
+    extension_folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    let file = c_name(EXTENSION_FILE);
+    // SAFETY: `extension_folder` is open and `file` NUL-terminated, for the call.
+    if unsafe { libc::unlinkat(extension_folder.as_raw_fd(), file.as_ptr(), 0) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOENT) {
+            return Err(error);
+        }
+    }
+    // SAFETY: as above; the result is a new descriptor or -1.
+    let fd = unsafe {
+        libc::openat(
+            extension_folder.as_raw_fd(),
+            file.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just opened and is owned by nothing else.
+    let mut written = unsafe { std::fs::File::from_raw_fd(fd) };
+    written.write_all(agent.extension.as_bytes())?;
+    // The folder holds no link: listed by its path, each entry checked by the descriptor.
+    let listed = agent.dir.join(EXTENSION_FOLDER);
+    if identity(&std::fs::metadata(&listed)?) != identity(&extension_folder.metadata()?) {
+        return Err(io::Error::other(format!(
+            "{} changed while Tessera wrote its extension",
+            listed.display()
+        )));
+    }
+    for entry in std::fs::read_dir(&listed)? {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink() {
+            return Err(io::Error::other(format!(
+                "{} holds a link; agent mode does not start",
+                listed.display()
+            )));
+        }
+    }
+    Ok((
+        identity(&extension_folder.metadata()?),
+        identity(&written.metadata()?),
+    ))
+}
+
 /// Makes agent mode's folder 0700, a folder that already existed included, and points its
 /// `auth.json` at the user's login file: a link, never a copy, so pi keeps one login (it locks and
 /// updates the resolved file, pi `core/auth-storage.js`, #11655). Whatever stood there before, in
 /// Tessera's own folder, goes, unless it is the user's login itself: when the user's pi folder is
 /// Tessera's agent folder, or Tessera's `auth.json` is the user's file (same device and inode),
 /// setup refuses and says why, and the user's file stays as it was.
-fn prepare_agent_dir(agent: &Agent) -> io::Result<()> {
+fn prepare_agent_dir(agent: &Agent) -> io::Result<AgentFiles> {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
     std::fs::DirBuilder::new()
@@ -152,7 +291,12 @@ fn prepare_agent_dir(agent: &Agent) -> io::Result<()> {
     if let Some(login) = &agent.login {
         std::os::unix::fs::symlink(login, &link)?;
     }
-    Ok(())
+    let (extension_folder, extension) = write_extension(&folder, agent)?;
+    Ok(AgentFiles {
+        folder: identity(&folder.metadata()?),
+        extension_folder,
+        extension,
+    })
 }
 
 /// The user's pi login file, `auth.json` in pi's agent folder (pi `config.js` `getAuthPath`,
@@ -327,13 +471,14 @@ impl Client {
         config: Config,
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> Result<Client, Error> {
-        if let Some(agent) = &config.agent {
-            prepare_agent_dir(agent).map_err(Error::Spawn)?;
-        }
+        let made = match &config.agent {
+            Some(agent) => Some(prepare_agent_dir(agent).map_err(Error::Spawn)?),
+            None => None,
+        };
         let mut command = Command::new(&config.program);
         match &config.agent {
             Some(agent) => command
-                .args(agent_flags(&agent.extension))
+                .args(agent_flags(&extension_path(agent)))
                 .env_clear()
                 .envs(child_env(std::env::vars_os(), &config, agent)),
             None => command
@@ -346,6 +491,9 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let (Some(agent), Some(made)) = (&config.agent, &made) {
+            made.still_there(agent).map_err(Error::Spawn)?;
+        }
         let mut child = command.spawn().map_err(|e| match e.kind() {
             // spawn also says NotFound for a missing working folder; that is not "pi not found".
             io::ErrorKind::NotFound if config.cwd.is_dir() => Error::NotFound {
