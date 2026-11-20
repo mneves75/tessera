@@ -705,8 +705,7 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
     let disk = lifecycle.clone();
     let writing = cx.background_spawn(async move {
         let backup = disk.backup();
-        jobs
-            .into_iter()
+        jobs.into_iter()
             .map(|job| {
                 let written = match &backup {
                     Ok(backup) => {
@@ -883,9 +882,7 @@ fn current_session(
                     let user_name = documents.user_name(buffer.entity_id()).unwrap_or_default();
                     entry.lang = npp_core::lang_menu::session_text(lang, &user_name);
                 }
-                let payload = payloads
-                    .get(&buffer.entity_id())
-                    .zip(backup.as_ref());
+                let payload = payloads.get(&buffer.entity_id()).zip(backup.as_ref());
                 if let Some((payload, backup)) = payload {
                     entry.backup_file_path =
                         backup.join(&payload.name).to_string_lossy().into_owned();
