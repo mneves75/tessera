@@ -754,6 +754,51 @@ pub fn next_untitled_number(used: &[usize]) -> usize {
         .expect("a free number")
 }
 
+/// The folder config.xml's `openSaveDir` starts the open and save panels in
+/// (`CustomFileDialog.cpp:988`; `Notepad_plus::setWorkingDir`, `Notepad_plus.cpp:7345-7358`;
+/// `NppParameters::setWorkingDir`, `Parameters.cpp:3184-3196`): `value` 1 is `lastUsedDirPath`,
+/// 2 is `defaultDirPath` with `%NAME%` expanded from `env` (`ExpandEnvironmentStrings`,
+/// `Parameters.cpp:6880`), and 0, or an empty path, is None: the current document's folder.
+pub fn open_save_folder(
+    value: &str,
+    default_dir: &str,
+    last_used: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let folder = match value {
+        "1" => last_used.to_owned(),
+        "2" => expand_environment(default_dir, env),
+        _ => String::new(),
+    };
+    (!folder.is_empty()).then_some(folder)
+}
+
+/// `ExpandEnvironmentStrings`: each `%NAME%` whose variable is set is replaced by its value;
+/// any other `%` stays as written.
+pub fn expand_environment(text: &str, env: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end)
+                if end > 0
+                    && let Some(value) = env(&after[..end]) =>
+            {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `Buffer::normalizeTabName` (`Buffer.cpp:365-400`): the name *useContentAsTabName* gives an
 /// untitled tab from its first line (`NppIO.cpp:2213-2222`). Spaces are trimmed (a line of
 /// spaces only keeps them, as `trim` does), `\\/:*?"<>|`, tab, CR and LF are removed, the
@@ -863,5 +908,24 @@ mod tests {
             content_tab_name(&format!("{} z", "w".repeat(62))),
             "w".repeat(62)
         );
+    }
+
+    /// `openSaveDir` (Parameters.cpp:6871-6886, 3184-3196; Notepad_plus.cpp:7345-7358).
+    #[test]
+    fn open_save_folder_follows_open_save_dir() {
+        let env = |name: &str| (name == "HOME").then(|| "/Users/u".to_owned());
+        assert_eq!(open_save_folder("0", "/d", "/l", env), None);
+        assert_eq!(
+            open_save_folder("1", "/d", "/l", env).as_deref(),
+            Some("/l")
+        );
+        assert_eq!(open_save_folder("1", "/d", "", env), None);
+        assert_eq!(
+            open_save_folder("2", "%HOME%/Docs", "/l", env).as_deref(),
+            Some("/Users/u/Docs")
+        );
+        assert_eq!(open_save_folder("2", "", "/l", env), None);
+        assert_eq!(expand_environment("%NOPE%/a%", env), "%NOPE%/a%");
+        assert_eq!(expand_environment("100%%HOME%", env), "100%/Users/u");
     }
 }

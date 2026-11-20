@@ -344,9 +344,9 @@ field changes in Tessera.
 | DialogFont | `fontName` | string, absent `MS Shell Dlg` | `MS Shell Dlg` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |
 | Caret | `width` | int | `1` | `Parameters.cpp:6436` | `:8060` | applied: 0–3 Zed's `bar` cursor, 4 and 5 `block` (`NppBigSwitch.cpp:1981-2000`); Zed's bar has one width |
 | Caret | `blinkRate` | int | `600` | `Parameters.cpp:6436` | `:8060` | applied: 0 turns Zed's `cursor_blink` off (`SCI_SETCARETPERIOD`, `NppBigSwitch.cpp:2130-2131`); Zed's blink has one period |
-| openSaveDir | `value` | 0–2, else kept | `0` | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
-| openSaveDir | `defaultDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
-| openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
+| openSaveDir | `value` | 0–2, else kept | `0` | `Parameters.cpp:6871` | `:8068` | applied: 0 the active document's folder, 1 the last used folder, 2 `defaultDirPath` (FILE-DIR-1, `Notepad_plus.cpp:7345-7358`; `panels_start_in_the_open_save_dir_folder`) |
+| openSaveDir | `defaultDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | applied: with `value` 2, the panels' folder, `%NAME%` expanded, while it exists (FILE-DIR-1, `Parameters.cpp:3184-3196`; `panels_start_in_the_open_save_dir_folder`) |
+| openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | applied: with `value` 1, the panels' folder, set to the folder each panel returns in (FILE-DIR-1, `CustomFileDialog.cpp:875-881`; `panels_start_in_the_open_save_dir_folder`) |
 | titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet: the window title is Zed's |
 | insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1) |
 | insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet: only the customized format applies (EDIT-DATE-1) |

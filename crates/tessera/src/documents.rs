@@ -3231,11 +3231,8 @@ pub fn register(workspace: &mut Workspace) {
                 let buffer = workspace
                     .active_item_as::<Editor>(cx)
                     .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-                let directory = workspace
-                    .most_recent_active_path(cx)
-                    .and_then(|path| path.parent().map(Path::to_path_buf))
-                    .or_else(std::env::home_dir)
-                    .unwrap_or_default();
+                // `openSaveDir` (FILE-DIR-1).
+                let directory = crate::commands::file::starting_folder(workspace, cx);
                 (
                     buffer,
                     cx.prompt_for_new_path(&directory, suggested_name.as_deref()),
@@ -3244,6 +3241,10 @@ pub fn register(workspace: &mut Workspace) {
                 return;
             };
             let path = chosen.await.ok().and_then(Result::ok).flatten();
+            if let Some(chosen) = &path {
+                cx.update(|_, cx| crate::commands::file::remember_folder(chosen, cx))
+                    .ok();
+            }
             let documents = cx.update(|_, cx| global(cx)).ok().flatten();
             // What the user approved, in this turn: Zed's worktree lookup awaits before the save
             // starts, and a file put there meanwhile is not approved (`Documents::approve`).
@@ -3283,12 +3284,13 @@ pub fn register(workspace: &mut Workspace) {
         answered
     }));
     workspace.set_prompt_for_open_path(Box::new(|_, _, _, cx| {
-        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+        let options = gpui::PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
             prompt: None,
-        });
+        };
+        let chosen = crate::commands::file::open_panel(options, cx);
         let (answer, answered) = futures::channel::oneshot::channel();
         cx.background_spawn(async move {
             answer

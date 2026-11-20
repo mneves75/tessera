@@ -2042,7 +2042,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("Caret", "kept, no effect yet"),
     (
         "openSaveDir",
-        "kept, no effect yet: the open and save panels start where macOS left them",
+        "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
     ),
     ("titleBar", "kept, no effect yet: the window title is Zed's"),
     (
@@ -2137,6 +2137,21 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "MISC",
         Some("sortFunctionList"),
         "applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`)",
+    ),
+    (
+        "openSaveDir",
+        Some("value"),
+        "applied: 0 the active document's folder, 1 the last used folder, 2 `defaultDirPath` (FILE-DIR-1, `Notepad_plus.cpp:7345-7358`; `panels_start_in_the_open_save_dir_folder`)",
+    ),
+    (
+        "openSaveDir",
+        Some("defaultDirPath"),
+        "applied: with `value` 2, the panels' folder, `%NAME%` expanded, while it exists (FILE-DIR-1, `Parameters.cpp:3184-3196`; `panels_start_in_the_open_save_dir_folder`)",
+    ),
+    (
+        "openSaveDir",
+        Some("lastUsedDirPath"),
+        "applied: with `value` 1, the panels' folder, set to the folder each panel returns in (FILE-DIR-1, `CustomFileDialog.cpp:875-881`; `panels_start_in_the_open_save_dir_folder`)",
     ),
     (
         "NewDocDefaultSettings",

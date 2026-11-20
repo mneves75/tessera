@@ -497,6 +497,28 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
 - Tests `path_completion_lists_the_folder_and_replaces_the_path`,
   `npp_core::path_completion::tests`.
 
+## The panels' starting folder (FILE-DIR-1)
+
+config.xml's `openSaveDir` (`Parameters.cpp:6871-6886`; Preferences › Default Directory) picks
+the folder the open and save panels start in (`CustomFileDialog.cpp:988`):
+
+- `value` 0 follows the current document: its folder, or the last active document's
+  (`Notepad_plus::setWorkingDir` on each activation, `Notepad_plus.cpp:6985, 7053, 7345-7358`).
+- 2 is `defaultDirPath`, with `%NAME%` expanded (`ExpandEnvironmentStrings`, `:6880`); a folder
+  that is not there falls back to the current document's (Notepad++ falls back to its own folder,
+  `Parameters.cpp:3184-3196`).
+- 1 is `lastUsedDirPath`, set to the folder of what each panel returned
+  (`CustomFileDialog.cpp:875-881`) and written with config.xml at quit.
+
+Tessera: `commands::file::starting_folder` (pure part `npp_core::doc::open_save_folder`). Every
+save panel goes through `documents::register`'s seam; the open panels of File › Open (Zed's open
+seam) and Load Session go through `commands::file::open_panel`, an application-modal
+NSOpenPanel with `directoryURL` set (GPUI's open panel takes no folder). File › Open's menu path
+(`menus.rs` `open_files`) joins it when its `cx.prompt_for_paths(` becomes
+`crate::commands::file::open_panel(` (menus.rs is another track's). Departure: the panels of Run,
+the hash tools and the Project and Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
+`open_save_folder_follows_open_save_dir`.
+
 ## Session and workspace files opened as files (FILE-OPEN-EXT-1)
 
 `doOpen` looks at a file's extension before it reads it (`NppIO.cpp:332-345`; `isFileSession`
