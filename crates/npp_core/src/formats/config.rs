@@ -1918,7 +1918,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "StatusBar",
-        "kept, no effect yet: Zed's status bar is always shown",
+        "kept, no effect yet: the status bar shows unless a Post-It window hides it (12-macos-integration, View › Post-It)",
     ),
     ("TabBar", "kept, no effect yet: Zed draws the tabs"),
     (
@@ -1929,7 +1929,6 @@ const EFFECTS: &[(&str, &str)] = &[
         "UserDefineDlg",
         "kept, no effect on macOS: the UDL editor is a window, not a docked panel",
     ),
-    ("TabSetting", "kept, no effect yet"),
     (
         "AppPosition",
         "kept, no effect on macOS: Zed restores window bounds itself",
@@ -1940,7 +1939,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "FinderConfig",
-        "kept, no effect yet: the search results panel (M3)",
+        "kept, no effect yet: the search results panel keeps its own defaults",
     ),
     (
         "noUpdate",
@@ -1987,7 +1986,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "langsExcluded",
         "kept, no effect yet: the Language menu shows every language",
     ),
-    ("Print", "kept, no effect yet: printing is not performed"),
+    ("Print", "kept, no effect yet: File > Print uses the macOS print panel's settings (FILE-PRINT-1)"),
     (
         "Backup",
         "kept, no effect yet: Tessera keeps no backup copy on save",
@@ -2010,7 +2009,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "globalOverride",
-        "kept, no effect yet: the Style Configurator writes it (M4)",
+        "kept, no effect yet: the Style Configurator's global override checks are not built (STYLE-CONF-7)",
     ),
     ("auto-completion", "kept, no effect yet"),
     (
@@ -2027,7 +2026,6 @@ const EFFECTS: &[(&str, &str)] = &[
         "DialogFont",
         "kept, no effect on macOS: dialogs use the system font",
     ),
-    ("Caret", "kept, no effect yet"),
     (
         "openSaveDir",
         "kept, no effect yet: the open and save panels start where macOS left them",
@@ -2055,9 +2053,9 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MISC",
-        "kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher)",
+        "kept, no effect yet, or none on macOS (Windows rendering and dialogs)",
     ),
-    ("Searching", "kept, no effect yet: the find bar (M3)"),
+    ("Searching", "kept, no effect yet: the Find window keeps its own defaults"),
     (
         "searchEngine",
         "kept; used only when the user runs Search on Internet, never on its own",
@@ -2076,7 +2074,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "DarkMode",
-        "kept, no effect yet: the theme follows the system appearance (M4)",
+        "kept, no effect yet: the theme follows the system appearance",
     ),
     (
         "ColorPickerCustomColors",
@@ -2085,7 +2083,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("ScintillaPrimaryView", "kept, no effect yet"),
     (
         "FindHistory",
-        "kept, no effect yet: the find bar's history (M3)",
+        "kept, no effect yet: the Find window keeps no history across launches",
     ),
     (
         "History",
@@ -2194,7 +2192,27 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "NewDocDefaultSettings",
         Some("encoding"),
-        "applied: a new document's encoding (`Buffer.cpp:111`); `codepage` is kept, no effect yet",
+        "applied: a new document's encoding (`Buffer.cpp:111`, `crates/tessera/src/preferences.rs` `new_document`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("codepage"),
+        "kept, no effect yet: a new ANSI document takes no code page",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("zoomSync"),
+        "applied: View > Zoom > Synchronize, read and written (`commands::sync::tests::zoom_sync_flips_and_is_kept`)",
+    ),
+    (
+        "MISC",
+        Some("isFolderDroppedOpenFiles"),
+        "applied: a dropped folder opens its files when `yes` (`folder_workspace::tests::a_drop_is_files_folders_or_refused`)",
+    ),
+    (
+        "auto-completion",
+        Some("autoCBrief"),
+        "applied: with `autoCAction` 1, `yes` lists the API's brief form (`preferences::tests::auto_c_brief_lists_the_brief_api`)",
     ),
     (
         "auto-completion",

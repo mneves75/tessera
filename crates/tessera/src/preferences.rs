@@ -527,6 +527,21 @@ mod tests {
         assert_eq!(languages["Rust"].hard_tabs, Some(true));
     }
 
+    /// `auto-completion autoCBrief`: with `autoCAction` 1, `yes` lists the API's brief form and
+    /// `no` the plain one (`AutoCompletion.cpp:1074-1082`).
+    #[gpui::test]
+    fn auto_c_brief_lists_the_brief_api(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Preferences::fresh());
+            let preferences = cx.global_mut::<Preferences>();
+            assert!(preferences.change("auto-completion", Some("autoCAction"), "1"));
+            assert!(matches!(auto_completion(cx).typing, Some(Source::Api)));
+            let preferences = cx.global_mut::<Preferences>();
+            assert!(preferences.change("auto-completion", Some("autoCBrief"), "yes"));
+            assert!(matches!(auto_completion(cx).typing, Some(Source::ApiBrief)));
+        });
+    }
+
     /// The module reaches `config.xml` only through the door: no direct file calls.
     #[test]
     fn config_is_reached_only_through_the_door() {
