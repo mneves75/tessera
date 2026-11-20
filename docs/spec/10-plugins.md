@@ -185,7 +185,12 @@ unless the user approves that one action. ADR 0020's authority table is normativ
 - `openFile` resolves the path and asks first, naming the plugin by its folder (its own name, cut
   to 64 allowed characters, only as detail): *Allow once* (this open; the run gets the document
   it reaches, even one another run opened), *Allow for this session* (this path, this run) or
-  *Deny*. An answer given after the asking run stopped opens nothing.
+  *Deny*. An answer given after the asking run stopped opens nothing. What is allowed is the file
+  the prompt names, by identity (device and inode, read when the prompt is shown, a link at the
+  last name not followed): the open is granted only when the document it reaches is bound to that
+  file. Another file at the path by then is refused, granted to no run, and nothing the user has
+  open is closed (final review 6; `consent_grants_only_the_file_the_user_allowed`). A path allowed
+  for the session keeps the identity it was allowed with.
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the

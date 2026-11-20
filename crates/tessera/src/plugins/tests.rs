@@ -536,6 +536,38 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
     assert!(answered(cx, asked)["error"].is_string());
 }
 
+/// Final review, finding 6: the user allows the file the prompt named, by identity. Another file
+/// swapped in at its path before the open is refused and not granted: the plugin reads nothing
+/// of it.
+#[gpui::test]
+async fn consent_grants_only_the_file_the_user_allowed(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "allowed").expect("secret");
+    let swap_in = |at: &Path, text: &str| {
+        let staged = at.with_extension("incoming");
+        std::fs::write(&staged, text).expect("write");
+        std::fs::rename(&staged, at).expect("swapped in");
+    };
+    let cx = &mut booted.cx;
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    swap_in(&secret, "swapped in");
+    cx.simulate_prompt_answer("Allow once");
+    let refused = answered(cx, asked);
+    assert!(refused["error"].is_string(), "{refused}");
+    assert_ne!(
+        call(cx, "upper", "getText", json!({})),
+        json!({"ok": "swapped in"}),
+        "the swapped-in file is not the plugin's"
+    );
+    let granted = cx.update(|_, cx| {
+        let plugins = cx.global::<Plugins>();
+        plugins.granted.values().all(|granted| granted.is_empty())
+    });
+    assert!(granted, "nothing was granted");
+}
+
 /// Red team P1 (ownership): a document a plugin's openFile opens is that run's from the moment
 /// its buffer exists. Zed shows the tab before `open_abs_path` returns, and in that window
 /// another plugin is refused while the opener reads it.
