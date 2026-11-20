@@ -219,6 +219,12 @@ were parsed, read once, so the file cannot change between check and use
   allowed again only after a validation that reads it.
 - Tessera stores the new HMAC in `config.xml` right after its own write or a validation and
   writes `config.xml` then, where Notepad++ writes it at exit; a trust check waits for that store.
+- **A write never signs content Tessera did not write.** Notepad++ re-hashes after any write
+  (5092-5103), so a Shortcut Mapper change to a file another program edited would make that edit
+  trusted. Tessera checks trust before every write (Shortcut Mapper, Save Current Recorded Macro,
+  the Run dialog's Save...; `user_shortcuts::change`); a file that is not trusted is not written,
+  stays unsigned, and opens with the same "Security Warning" as a blocked macro (deviation). Only
+  Validate, the user's review, signs it. Test `untrusted_file_is_not_signed_by_a_change`.
 
 ## Defaults (SHORT-DEF-1, SHORT-DEF-2)
 

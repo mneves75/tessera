@@ -45,7 +45,8 @@ ADR 0010 (no sandbox, hardened runtime) stay. The Swift build is archived in `ar
   login-shell `PATH` capture (ADR 0019). A saved macro or Run command, a `shortcuts.xml` write
   and Validate read or create one Keychain item; the launch never does. Writing `shortcuts.xml`
   (Shortcut Mapper, Save Current Recorded Macro, the Run dialog's Save...) and Validate also write
-  `config.xml` with the new HMAC, through the settings door.
+  `config.xml` with the new HMAC, through the settings door; a write happens only while the file
+  is trusted, so it never signs another program's edit (SHORT-TRUST-1).
 - **Where state lives.** `~/Library/Application Support/Tessera/` keeps the Notepad++ file tree
   (01-architecture). Zed's own state (its settings file, keymap file, SQLite database, logs) goes in
   `~/Library/Application Support/Tessera/zed/` through `paths::set_custom_data_dir`, called before

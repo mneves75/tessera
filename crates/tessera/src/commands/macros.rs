@@ -775,18 +775,23 @@ fn save_current(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             tab: npp_core::keys::Tab::Macros,
             index: None,
         },
-        Box::new(move |name, keys, _, _, cx| {
-            crate::user_shortcuts::change(cx, |file| {
-                file.macros.push(npp_core::formats::shortcuts::Macro {
-                    name: name.unwrap_or_default(),
-                    key: keys[0],
-                    folder: String::new(),
-                    steps: steps.iter().map(npp_core::macros::to_file).collect(),
-                })
-            })?;
-            cx.default_global::<Recorder>().saved = true;
-            crate::menus::refresh(cx);
-            Ok(())
+        Box::new(move |name, keys, _, window, cx| {
+            crate::user_shortcuts::change(
+                move |file| {
+                    file.macros.push(npp_core::formats::shortcuts::Macro {
+                        name: name.unwrap_or_default(),
+                        key: keys[0],
+                        folder: String::new(),
+                        steps: steps.iter().map(npp_core::macros::to_file).collect(),
+                    })
+                },
+                |_, _, cx| {
+                    cx.default_global::<Recorder>().saved = true;
+                    crate::menus::refresh(cx);
+                },
+                window,
+                cx,
+            )
         }),
     );
 }

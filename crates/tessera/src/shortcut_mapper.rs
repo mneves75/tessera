@@ -173,15 +173,9 @@ pub(crate) struct Edit {
     pub index: Option<usize>,
 }
 
-/// What OK does with the name and keys, once the dialog has closed; an error is shown.
+/// What OK does with the name and keys, once the dialog has closed.
 pub(crate) type OnOk = Box<
-    dyn FnOnce(
-        Option<String>,
-        Vec<KeyCombo>,
-        &mut Workspace,
-        &mut Window,
-        &mut Context<Workspace>,
-    ) -> Result<(), String>,
+    dyn FnOnce(Option<String>, Vec<KeyCombo>, &mut Workspace, &mut Window, &mut Context<Workspace>),
 >;
 
 /// The Shortcut dialog: a name for a macro or Run command, and the key, written as Notepad++
@@ -314,12 +308,7 @@ impl ShortcutDialog {
         // After the dialog has closed: OK may open the Shortcut Mapper again.
         window.defer(cx, move |window, cx| {
             workspace
-                .update(cx, |workspace, cx| {
-                    if let Err(error) = on_ok(name, keys, workspace, window, cx) {
-                        let answer = window.prompt(PromptLevel::Warning, &error, None, &["OK"], cx);
-                        cx.background_executor().spawn(answer).detach();
-                    }
-                })
+                .update(cx, |workspace, cx| on_ok(name, keys, workspace, window, cx))
                 .ok();
         });
     }
@@ -516,12 +505,15 @@ impl ShortcutMapper {
                         tab,
                         index: Some(index),
                     },
-                    Box::new(move |name, keys, workspace, window, cx| {
-                        let changed = crate::user_shortcuts::change(cx, |file| {
-                            mapper::modify(file, tab, index, &keys, name.as_deref())
-                        });
-                        ShortcutMapper::show(tab, Some(index), workspace, window, cx);
-                        changed
+                    Box::new(move |name, keys, _, window, cx| {
+                        crate::user_shortcuts::change(
+                            move |file| mapper::modify(file, tab, index, &keys, name.as_deref()),
+                            move |workspace, window, cx| {
+                                ShortcutMapper::show(tab, Some(index), workspace, window, cx)
+                            },
+                            window,
+                            cx,
+                        )
                     }),
                 )
             });
@@ -536,8 +528,7 @@ impl ShortcutMapper {
         let (tab, Some(index)) = (self.tab, self.selected) else {
             return;
         };
-        let result = crate::user_shortcuts::change(cx, |file| mapper::clear(file, tab, index));
-        self.report(result, window, cx);
+        self.change(move |file| mapper::clear(file, tab, index), window, cx);
     }
 
     /// Delete, after Notepad++'s question (`ShortcutMapper.cpp:1103-1245`).
@@ -560,21 +551,37 @@ impl ShortcutMapper {
                 return anyhow::Ok(());
             }
             this.update_in(cx, |this, window, cx| {
-                let result =
-                    crate::user_shortcuts::change(cx, |file| mapper::delete(file, tab, index));
-                this.selected = this.shown(cx).first().copied();
-                this.report(result, window, cx);
+                this.change(move |file| mapper::delete(file, tab, index), window, cx)
             })
         })
         .detach_and_log_err(cx);
     }
 
-    fn report(&mut self, result: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = result {
-            let answer = window.prompt(PromptLevel::Warning, &error, None, &["OK"], cx);
-            cx.background_executor().spawn(answer).detach();
-        }
-        cx.notify();
+    /// Writes `edit` (`user_shortcuts::change`), then shows the rows it left, the selection on
+    /// the row it had when that row is still there.
+    fn change(
+        &mut self,
+        edit: impl FnOnce(&mut npp_core::formats::shortcuts::Shortcuts) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let _ = self.workspace.update(cx, |_, cx| {
+            crate::user_shortcuts::change(
+                edit,
+                move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let shown = this.shown(cx);
+                        if this.selected.is_none_or(|row| !shown.contains(&row)) {
+                            this.selected = shown.first().copied();
+                        }
+                        cx.notify();
+                    });
+                },
+                window,
+                cx,
+            )
+        });
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {

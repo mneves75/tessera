@@ -172,16 +172,21 @@ impl RunDialog {
                         tab: npp_core::keys::Tab::RunCommands,
                         index: None,
                     },
-                    Box::new(move |name, keys, _, _, cx| {
-                        crate::user_shortcuts::change(cx, |file| {
-                            file.user_commands
-                                .push(npp_core::formats::shortcuts::UserCommand {
-                                    name: name.unwrap_or_default(),
-                                    key: keys[0],
-                                    folder: String::new(),
-                                    command: line,
-                                })
-                        })
+                    Box::new(move |name, keys, _, window, cx| {
+                        crate::user_shortcuts::change(
+                            move |file| {
+                                file.user_commands
+                                    .push(npp_core::formats::shortcuts::UserCommand {
+                                        name: name.unwrap_or_default(),
+                                        key: keys[0],
+                                        folder: String::new(),
+                                        command: line,
+                                    })
+                            },
+                            |_, _, _| {},
+                            window,
+                            cx,
+                        )
                     }),
                 );
             });

@@ -286,4 +286,62 @@ mod tests {
             "the dialog stays open"
         );
     }
+
+    /// A `shortcuts.xml` changed outside Tessera is never signed by a Tessera write: the Shortcut
+    /// Mapper refuses the change and shows Notepad++'s warning, so only Validate, the user's
+    /// review, trusts content Tessera did not write (SHORT-TRUST-1).
+    #[gpui::test]
+    async fn untrusted_file_is_not_signed_by_a_change(cx: &mut gpui::TestAppContext) {
+        use crate::user_shortcuts::Trust;
+        let (window, workspace, _) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            crate::user_shortcuts::set_key(&[3; 32], cx);
+            crate::keymap::load(cx);
+        });
+        let path = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join(crate::user_shortcuts::SHORTCUTS)
+        });
+        let tampered = npp_core::formats::shortcuts::SHIPPED_FILE.replace(
+            "<UserDefinedCommands>",
+            "<UserDefinedCommands>\r\n        <Command name=\"Planted\" Ctrl=\"no\" Alt=\"no\" Shift=\"no\" Key=\"0\">/usr/bin/true</Command>",
+        );
+        std::fs::write(&path, &tampered).expect("write");
+        // The next launch reads it.
+        cx.update(|_, cx| crate::user_shortcuts::init(cx));
+        let trust = |cx: &mut VisualTestContext| {
+            let check = cx.update(|_, cx| crate::user_shortcuts::check(cx));
+            cx.run_until_parked();
+            cx.foreground_executor().block_on(check)
+        };
+        assert_eq!(trust(cx), Trust::Missing);
+
+        send("IDM_SETTING_SHORTCUT_MAPPER", &workspace, cx);
+        mapper(&workspace, cx).update_in(cx, |dialog, window, cx| {
+            dialog.select(row("IDM_FILE_NEW"), cx);
+            dialog.modify(window, cx);
+        });
+        cx.run_until_parked();
+        let shortcut = shortcut_dialog(&workspace, cx);
+        shortcut.update_in(cx, |shortcut, window, cx| {
+            shortcut.set_fields(None, "Ctrl+Alt+Shift+N", window, cx);
+        });
+        cx.run_until_parked();
+        shortcut.update_in(cx, |shortcut, window, cx| {
+            shortcut.confirm(&menu::Confirm, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(trust(cx), Trust::Missing, "not signed");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            tampered,
+            "not written"
+        );
+        assert!(bound_to("alt-cmd-shift-n", cx).is_empty());
+        let (message, _) = cx.pending_prompt().expect("the warning");
+        assert_eq!(message, "Security Warning");
+        cx.simulate_prompt_answer("OK");
+    }
 }

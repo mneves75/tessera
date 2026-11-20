@@ -106,10 +106,40 @@ fn reload(cx: &mut App) {
     crate::menus::refresh(cx);
 }
 
+/// Writes `edit` to `shortcuts.xml` once the file Tessera read is trusted, then runs `then`.
+/// A Tessera write signs the file, so a file another program changed is refused with
+/// Notepad++'s warning and stays unsigned: only Validate, the user's review, signs content
+/// Tessera did not write itself (SHORT-TRUST-1). A write that fails is reported.
+pub(crate) fn change(
+    edit: impl FnOnce(&mut Shortcuts) + 'static,
+    then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let trust = check(cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let trust = trust.await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            if trust != Trust::Trusted {
+                warn(trust, workspace, window, cx);
+                return;
+            }
+            match write(cx, edit) {
+                Ok(()) => then(workspace, window, cx),
+                Err(error) => {
+                    let answer = window.prompt(PromptLevel::Warning, &error, None, &["OK"], cx);
+                    cx.background_executor().spawn(answer).detach();
+                }
+            }
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
 /// Changes the model with `edit` and writes the file when it differs from what was read
 /// (SHORT-WRITE-1), then rebinds the keys, rebuilds the menus and stores the new HMAC. The error
-/// names why nothing was written.
-pub fn change(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<(), String> {
+/// names why nothing was written. Only [`change`] calls it, after the trust check.
+fn write(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<(), String> {
     let path = path(cx).unwrap_or_else(|| PathBuf::from(SHORTCUTS));
     if !cx.try_global::<Door>().is_some_and(|door| door.writable) {
         return Err(format!(
