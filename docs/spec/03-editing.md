@@ -518,14 +518,18 @@ is Tessera's writer (`fs.rs`, `Door::backup`).
   `useCustumDir` and a `dir` that is not empty, the copy goes in `dir` instead, `%NAME%` expanded
   from the environment (`ExpandEnvironmentStrings`). A missing folder is made, owner-only.
 - The copy is document bytes: the file is read bound and written with `safe_save`, under the save
-  lock, and a file open in Tessera is never the target.
+  lock, and a file open in Tessera is never the target. The copy takes the source's mode and
+  group, never the umask's or an older copy's, and no ACL: it is staged owner-only, then given
+  that mode (`safe_save::write_atomically_as`). Tessera's
+  addition: another local user never reads a private file through its copy.
 - A copy that cannot be made asks `FileBackupFailed`; No saves nothing, and Zed then reports the
   save as failed, where Notepad++ says nothing more. Yes saves.
 - Deviation: with no file at the path (a deleted file kept in the editor), there is no previous
   version, so nothing is copied and nothing is asked; Notepad++'s `CopyFileEx` fails and asks.
 
 Tests: `reads_the_three_fields`, `names_and_folders`, `expands_known_names_only` (npp_core);
-`a_save_backs_up_the_file_it_replaces`, `a_failed_backup_asks_before_saving`.
+`a_save_backs_up_the_file_it_replaces`, `a_backup_carries_the_source_permissions`,
+`a_failed_backup_asks_before_saving`.
 
 ## Rename (VIEW-RENAME-1)
 

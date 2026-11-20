@@ -168,7 +168,14 @@ impl Within {
 
     /// Writes `bytes` at the entry through the bound writer, in this folder, against `binding`.
     pub fn write(&self, bytes: &[u8], binding: &FileBinding) -> Result<FileBinding, SaveError> {
-        crate::write_into(&self.path(), &self.0, bytes, binding, &mut Seams::default())
+        crate::write_into(
+            &self.path(),
+            &self.0,
+            bytes,
+            binding,
+            None,
+            &mut Seams::default(),
+        )
     }
 }
 

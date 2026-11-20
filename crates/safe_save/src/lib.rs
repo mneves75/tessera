@@ -546,7 +546,7 @@ impl Folder {
         let folder = self
             .opened(name)
             .map_err(|code| write_failed(&path, code))?;
-        write_into(&path, &folder, bytes, binding, &mut Seams::default())
+        write_into(&path, &folder, bytes, binding, None, &mut Seams::default())
     }
 
     fn in_place(&self) -> bool {
@@ -694,10 +694,39 @@ pub fn write_atomically(
     write_atomically_with(path, bytes, binding, &mut Seams::default())
 }
 
+/// [`write_atomically`] for a file that takes `permissions` (mode and group, by `fchmod` and
+/// `fchown` on the staged file, owner-only where the group cannot be kept) rather than those of
+/// the file it replaces or the umask's, and no ACL: FILE-BACKUP-1's copy carries its source's.
+/// The staged file is owner-only until then, and private in its staging directory throughout.
+pub fn write_atomically_as(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+    permissions: &FilePermissions,
+) -> Result<FileBinding, SaveError> {
+    resolve_and_write(
+        path,
+        bytes,
+        binding,
+        Some(permissions),
+        &mut Seams::default(),
+    )
+}
+
 pub(crate) fn write_atomically_with(
     path: &Path,
     bytes: &[u8],
     binding: &FileBinding,
+    seams: &mut Seams<'_>,
+) -> Result<FileBinding, SaveError> {
+    resolve_and_write(path, bytes, binding, None, seams)
+}
+
+fn resolve_and_write(
+    path: &Path,
+    bytes: &[u8],
+    binding: &FileBinding,
+    like: Option<&FilePermissions>,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     seams
@@ -714,16 +743,18 @@ pub(crate) fn write_atomically_with(
             write_failed(path, code)
         }
     })?;
-    write_into(path, &folder, bytes, binding, seams)
+    write_into(path, &folder, bytes, binding, like, seams)
 }
 
 /// The writer from the opened folder on: `folder` is where `path`'s final name is, opened by
 /// [`open_folder`] or reached by [`within::within`]'s walk, and nothing is looked up by path again.
+/// `like`, when given, is the permissions the written file takes ([`write_atomically_as`]).
 fn write_into(
     path: &Path,
     folder: &OpenedFolder,
     bytes: &[u8],
     binding: &FileBinding,
+    like: Option<&FilePermissions>,
     seams: &mut Seams<'_>,
 ) -> Result<FileBinding, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
@@ -821,7 +852,7 @@ fn write_into(
     // A genuinely new file is created 0666 so the umask applies as a plain create would; the
     // staging directory, not the mode, keeps it private until it is in place. Any other gets its
     // bits by `fchmod` below, which the umask does not narrow.
-    let mode = if original.is_some() || previous.is_some() {
+    let mode = if original.is_some() || previous.is_some() || like.is_some() {
         0o600
     } else {
         0o666
@@ -832,7 +863,9 @@ fn write_into(
     clear_inherited_acl(staged.raw(), path, &sys::set_acl_fd)?;
     // The original's ACL goes on before any byte (hardening K10, N4): on a volume that ignores
     // ownership it is all that keeps another user out of the staged file.
-    if let Some((original, _)) = &original {
+    if let Some((original, _)) = &original
+        && like.is_none()
+    {
         sys::copy_acl(original.raw(), staged.raw()).map_err(failure)?;
     }
     write_all(staged.raw(), bytes, path)?;
@@ -848,7 +881,9 @@ fn write_into(
     let written = NodeIdentity::of(&sys::fstat(staged.raw()).map_err(failure)?);
     stage.removable = Some(written);
     seams.at(Step::Staged).map_err(failure)?;
-    if let Some((original, info)) = &original {
+    if let Some(like) = like {
+        keep_permissions(like, staged.raw(), path, seams)?;
+    } else if let Some((original, info)) = &original {
         copy_metadata(original.raw(), info, staged.raw(), path, seams)?;
     } else if let Some(previous) = previous {
         // SAFETY: `staged` is open and owned until it drops at the end of this function;
