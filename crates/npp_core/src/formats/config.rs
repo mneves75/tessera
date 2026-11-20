@@ -1985,7 +1985,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("NewDocDefaultSettings", "kept, no effect yet"),
     (
         "langsExcluded",
-        "kept, no effect yet: the Language menu shows every language",
+        "applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`)",
     ),
     ("Print", "kept, no effect yet: printing is not performed"),
     (

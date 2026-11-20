@@ -275,20 +275,20 @@ field changes in Tessera.
 | NewDocDefaultSettings | `openAnsiAsUTF8` | see CFG-READ | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
 | NewDocDefaultSettings | `addNewDocumentOnStartup` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
 | NewDocDefaultSettings | `useContentAsTabName` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
-| langsExcluded | `gr0` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr1` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr2` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr3` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr4` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr5` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr6` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr7` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr8` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr9` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr10` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr11` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `gr12` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
-| langsExcluded | `langMenuCompact` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
+| langsExcluded | `gr0` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr1` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr2` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr3` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr4` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr5` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr6` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr7` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr8` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr9` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr10` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr11` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `gr12` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
+| langsExcluded | `langMenuCompact` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6577` | `:7928` | applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`) |
 | Print | `lineNumber` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `formFeedPageBreak` | `yes`/`no`, else kept | `no` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |
 | Print | `printOption` | 0–3, else kept | `3` | `Parameters.cpp:6717` | `:7938` | kept, no effect yet: printing is not performed |

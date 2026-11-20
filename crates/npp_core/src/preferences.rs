@@ -254,7 +254,21 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("File Association", "FileAssoc", &[]),
-    page("Language", "Language", &[]),
+    page(
+        "Language",
+        "Language",
+        &[
+            // `preference.rc:321`, LANG-MENU-5.
+            check(
+                6507,
+                "Make language menu compact",
+                "langsExcluded",
+                Some("langMenuCompact"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc:339-349`: Indent size, Indent using, Auto-indent.
     page(
         "Indentation",
@@ -541,7 +555,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("FileAssoc", _) => {
             "Windows only: macOS sets file associations in the Finder (Get Info > Open with)."
         }
-        ("Language", 6507) => config::effect("langsExcluded", None),
         ("Language", 6335) => "Not performed: the SQL lexer's backslash option is not set.",
         ("Indentation", 6510) => {
             "Not performed: a language's indent comes from langs.xml only (CFG-APPLY-1)."

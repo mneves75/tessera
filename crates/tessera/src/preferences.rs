@@ -143,6 +143,8 @@ pub fn apply(cx: &mut App) {
         });
     });
     crate::recent::apply(cx);
+    // The Language menu follows `langsExcluded` (LANG-MENU-5).
+    crate::menus::refresh(cx);
 }
 
 /// `TabSetting replaceBySpace="yes"` applied, for the editing tests whose cases are written in

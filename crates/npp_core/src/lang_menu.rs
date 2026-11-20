@@ -188,6 +188,43 @@ pub fn from_session_text(text: &str) -> Option<LangType> {
         .map(|(_, _, lang)| *lang)
 }
 
+/// The Language menu's shape from `config.xml`'s `langsExcluded` (`Parameters.cpp:6575-6712`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// `langMenuCompact`: letters as submenus, the menu Notepad++ keeps by default
+    /// (`Notepad_plus.cpp:279-281`).
+    pub compact: bool,
+    /// The excluded languages' commands, removed from the menu (`Notepad_plus.cpp:637-647`).
+    pub excluded: Vec<u32>,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Shape {
+            compact: true,
+            excluded: Vec::new(),
+        }
+    }
+}
+
+impl Shape {
+    /// From `gr0`..`gr12`, each the bits of eight `LangType`s in order (`:6608-6710`), and
+    /// `langMenuCompact`.
+    pub fn new(groups: [u8; 13], compact: bool) -> Shape {
+        let excluded = (0..13 * 8)
+            .filter(|bit| groups[bit / 8] & (1 << (bit % 8)) != 0)
+            .filter_map(|bit| LangType::ALL.get(bit).copied())
+            .filter_map(command_for)
+            .collect();
+        Shape { compact, excluded }
+    }
+
+    /// Whether the menu leaves out the item `value`.
+    pub fn excludes(&self, value: u32) -> bool {
+        self.excluded.contains(&value)
+    }
+}
+
 /// The label the generated menu bar gives `value`.
 fn menu_label(value: u32) -> Option<&'static str> {
     fn find(entries: &'static [crate::menu::MenuEntry], value: u32) -> Option<&'static str> {
