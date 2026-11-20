@@ -11,6 +11,12 @@ pub struct NoMatchingBracketHighlight;
 
 impl gpui::Global for NoMatchingBracketHighlight {}
 
+/// Tessera (03-editing, EDIT-SEL-2): while set, a click with the multi-cursor modifier places one
+/// caret, as Scintilla does with `SCI_SETMULTIPLESELECTION(false)`; a column selection stays.
+pub struct NoMultipleSelection;
+
+impl gpui::Global for NoMultipleSelection {}
+
 impl Editor {
     #[ztracing::instrument(skip_all)]
     pub fn refresh_matching_bracket_highlights(

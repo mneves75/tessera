@@ -810,6 +810,40 @@ pub(crate) fn set_dark(cx: &mut App) {
     }
 }
 
+/// The text layer `selectedTextForegroundSingleColor` paints the selections with. Tessera has no
+/// syntax tree view, so its key is free.
+const SELECTION_TEXT: editor::HighlightKey = editor::HighlightKey::SyntaxTreeView(0);
+
+/// EDIT-SEL-4: with `selectedTextForegroundSingleColor` (`Parameters.cpp:7282`,
+/// `ScintillaEditView.cpp:3213-3218`), selected text, every selection's, is drawn in *Selected
+/// text colour*'s `fgColor` (black where the styles set none) instead of its style's colour.
+pub(crate) fn refresh_selection_text(editor: &Entity<Editor>, cx: &mut App) {
+    let colour = (crate::preferences::view_field("selectedTextForegroundSingleColor", cx) == "yes")
+        .then(|| {
+            widget("Selected text colour", cx)
+                .and_then(|style| style.fg.rgb())
+                .unwrap_or([0, 0, 0])
+        });
+    editor.update(cx, |editor, cx| {
+        let Some([r, g, b]) = colour else {
+            editor.clear_highlights(SELECTION_TEXT, cx);
+            return;
+        };
+        let display = editor.display_snapshot(cx);
+        let ranges = editor
+            .selections
+            .all_anchors(&display)
+            .iter()
+            .map(|selection| selection.start..selection.end)
+            .collect();
+        let style = HighlightStyle {
+            color: Some(gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()),
+            ..Default::default()
+        };
+        editor.highlight_text(SELECTION_TEXT, ranges, style, cx);
+    });
+}
+
 /// STYLE-OVR-1: `config.xml`'s `globalOverride` flags, every view restyled when they change.
 pub(crate) fn set_global_override(over: GlobalOverride, cx: &mut App) {
     let Some(highlighter) = cx.try_global::<Highlighter>() else {

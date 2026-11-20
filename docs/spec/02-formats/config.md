@@ -464,8 +464,8 @@ field changes in Tessera.
 | ScintillaPrimaryView | `currentLineFrameWidth` | clamped 1–6 | `1` | `Parameters.cpp:7151` | `:7484` | applied: the frame's width in pixels with `currentLineIndicator` 2 (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`) |
 | ScintillaPrimaryView | `virtualSpace` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `scrollBeyondLastLine` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `scroll_beyond_last_line` `one_page` or `off` (`preferences::tests::view_fields_map_to_zed`) |
-| ScintillaPrimaryView | `rightClickKeepsSelection` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `selectedTextForegroundSingleColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `rightClickKeepsSelection` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: a right click in the text keeps the selection (EDIT-SEL-3, `preferences::tests::right_click_keeps_the_selection_when_asked`) |
+| ScintillaPrimaryView | `selectedTextForegroundSingleColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: selected text takes *Selected text colour*'s foreground (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`) |
 | ScintillaPrimaryView | `disableAdvancedScrolling` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `wrapSymbolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Wrap Symbol, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `Wrap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `soft_wrap`, `editor_width` or `none` (`Notepad_plus.cpp:394-395`) |
@@ -490,8 +490,8 @@ field changes in Tessera.
 | ScintillaPrimaryView | `paddingRight` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | applied: pixels taken from the wrap width (EDIT-PAD-1; `view::tests::padding_narrows_the_text`) |
 | ScintillaPrimaryView | `distractionFreeDivPart` | clamped 3–9 | `4` | `Parameters.cpp:7151` | `:7484` | applied: Distraction Free pads each side by 1/n of the width, Zed's `centered_layout` (`preferences::tests::view_fields_map_to_zed`) |
 | ScintillaPrimaryView | `lineCopyCutWithoutSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `disableSelectedTextDragDrop` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `multiSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `disableSelectedTextDragDrop` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | applied: Zed's selection drag is off (EDIT-SEL-1, `preferences::tests::drag_and_drop_follows_config`) |
+| ScintillaPrimaryView | `multiSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`) |
 | ScintillaPrimaryView | `columnSel2MultiEdit` | see CFG-READ | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | FindHistory | `nbMaxFindHistoryPath` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the Find window keeps no history across launches |
 | FindHistory | `nbMaxFindHistoryFilter` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the Find window keeps no history across launches |

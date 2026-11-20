@@ -2102,6 +2102,26 @@ const EFFECTS: &[(&str, &str)] = &[
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "ScintillaPrimaryView",
+        Some("disableSelectedTextDragDrop"),
+        "applied: Zed's selection drag is off (EDIT-SEL-1, `preferences::tests::drag_and_drop_follows_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("multiSelection"),
+        "applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("rightClickKeepsSelection"),
+        "applied: a right click in the text keeps the selection (EDIT-SEL-3, `preferences::tests::right_click_keeps_the_selection_when_asked`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("selectedTextForegroundSingleColor"),
+        "applied: selected text takes *Selected text colour*'s foreground (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("eolMode"),
         "applied: the line-end mark in a box or plain, in *EOL custom color* for 2 and 3 (VIEW-EOL-2, `commands::representations::tests::the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`)",
     ),

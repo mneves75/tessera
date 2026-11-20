@@ -141,6 +141,7 @@ fn fallback_styles(cx: &App) -> [HighlightStyle; 2] {
 /// `braceMatch`: `SCI_BRACEHIGHLIGHT` on a matched pair, `SCI_BRACEBADLIGHT` on a lone brace,
 /// nothing without one.
 pub(crate) fn refresh(editor: &Entity<Editor>, cx: &mut App) {
+    crate::highlight::refresh_selection_text(editor, cx);
     let Some((caret, at, opposite, [light, bad])) = find(editor, cx) else {
         return;
     };

@@ -112,7 +112,7 @@ pub use element::{
     CurrentLineFrame, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
 };
 pub use git::blame::{BlameRenderer, GitBlame};
-pub use highlight_matching_bracket::NoMatchingBracketHighlight;
+pub use highlight_matching_bracket::{NoMatchingBracketHighlight, NoMultipleSelection};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
     HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,

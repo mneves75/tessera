@@ -1265,3 +1265,25 @@ lexer's styles:
   indent guide.
 
 Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
+
+## Selection behavior (EDIT-SEL-1 to EDIT-SEL-4)
+
+- EDIT-SEL-1: `disableSelectedTextDragDrop` (`Parameters.cpp:7346`) turns off dragging the
+  selected text (`SCI_SETDRAGDROPENABLED(false)`, `NppBigSwitch.cpp:2765-2766`): Zed's
+  `drag_and_drop_selection.enabled`. Test `preferences::tests::drag_and_drop_follows_config`.
+- EDIT-SEL-2: `multiSelection` (`Parameters.cpp:7347`, `NppBigSwitch.cpp:2122-2123`) off: a click
+  with the multi-cursor modifier places the only caret instead of adding one
+  (`SCI_SETMULTIPLESELECTION(false)`); a column selection stays. The vendored `editor` reads the
+  `NoMultipleSelection` global in `mouse_left_down`, which `preferences::apply` sets. Zed's
+  keyboard commands that add carets are not gated. Test
+  `preferences::tests::multi_selection_off_keeps_one_caret`.
+- EDIT-SEL-3: a right click in the text outside the selection moves the caret there, as
+  Scintilla does; with `rightClickKeepsSelection` (`Parameters.cpp:7279`,
+  `ScintillaEditView.cpp:839-856`) the selection and caret stay where they are. A right click
+  in the margins is unchanged. Test `preferences::tests::right_click_keeps_the_selection_when_asked`.
+- EDIT-SEL-4: `selectedTextForegroundSingleColor` (`Parameters.cpp:7282`,
+  `ScintillaEditView.cpp:3213-3218`, `NppBigSwitch.cpp:2055-2070`) draws every selection's text
+  in *Selected text colour*'s `fgColor` (black where the styles set none), a text layer
+  `highlight::refresh_selection_text` sets on each selection change. Deviation: the Style
+  Configurator does not grey that style's foreground while the option is off
+  (`WordStyleDlg.cpp:214`). Test `preferences::tests::selected_text_takes_one_colour_when_asked`.

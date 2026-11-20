@@ -146,6 +146,7 @@ pub fn apply(cx: &mut App) {
     });
     crate::recent::apply(cx);
     current_line_frame(&config, cx);
+    multiple_selection(&config, cx);
     crate::themes::choose(&config, cx);
     crate::highlight::set_global_override(
         npp_core::lexer_setup::GlobalOverride::from_config(&config),
@@ -381,6 +382,19 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         "4" | "5" => settings::CursorShape::Block,
         _ => settings::CursorShape::Bar,
     });
+    // `disableSelectedTextDragDrop` (`Parameters.cpp:7346`, `NppBigSwitch.cpp:2765-2766`):
+    // `SCI_SETDRAGDROPENABLED(false)` (EDIT-SEL-1).
+    content
+        .editor
+        .drag_and_drop_selection
+        .get_or_insert_default()
+        .enabled = Some(
+        field(
+            config,
+            "ScintillaPrimaryView",
+            Some("disableSelectedTextDragDrop"),
+        ) != "yes",
+    );
     // Tessera paints Notepad++'s smart highlighting itself (EDIT-SMART-1).
     content.editor.selection_highlight = Some(false);
     // `SCI_SETCARETPERIOD` 0 stops the blink (`NppBigSwitch.cpp:2130-2131`).
@@ -399,6 +413,22 @@ pub(crate) fn edge_columns(config: &Config) -> Vec<usize> {
 pub(crate) fn edge_background(config: &Config) -> bool {
     edge_columns(config).len() == 1
         && field(config, "ScintillaPrimaryView", Some("isEdgeBgMode")) == "yes"
+}
+
+/// `multiSelection` (`Parameters.cpp:7347`, `NppBigSwitch.cpp:2122-2123`): off, a click never
+/// adds a caret (EDIT-SEL-2).
+fn multiple_selection(config: &Config, cx: &mut App) {
+    if field(config, "ScintillaPrimaryView", Some("multiSelection")) == "no" {
+        cx.set_global(editor::NoMultipleSelection);
+    } else if cx.has_global::<editor::NoMultipleSelection>() {
+        cx.remove_global::<editor::NoMultipleSelection>();
+    }
+}
+
+/// `rightClickKeepsSelection` (`Parameters.cpp:7279`, `ScintillaEditView.cpp:839-856`): a right
+/// click in the text keeps the selection and caret where they are (EDIT-SEL-3).
+pub(crate) fn right_click_keeps_selection(cx: &App) -> bool {
+    view_field("rightClickKeepsSelection", cx) == "yes"
 }
 
 /// `currentLineIndicator` 2's frame, `currentLineFrameWidth` pixels wide (1 to 6,
@@ -848,5 +878,183 @@ mod tests {
         for call in ["std::fs", "File::", "OpenOptions", "::fs::Fs"] {
             assert!(!code.contains(call), "preferences.rs calls {call}");
         }
+    }
+
+    /// EDIT-SEL-1: `disableSelectedTextDragDrop` turns Zed's selection drag off
+    /// (`SCI_SETDRAGDROPENABLED`, `NppBigSwitch.cpp:2765-2766`); on by default.
+    #[test]
+    fn drag_and_drop_follows_config() {
+        let mut config = Config::default();
+        let enabled = |config: &Config| {
+            mapped(config, &shipped_langs())
+                .editor
+                .drag_and_drop_selection
+                .and_then(|drag| drag.enabled)
+        };
+        assert_eq!(enabled(&config), Some(true));
+        assert!(config.set(
+            "ScintillaPrimaryView",
+            Some("disableSelectedTextDragDrop"),
+            "yes"
+        ));
+        assert_eq!(enabled(&config), Some(false));
+    }
+
+    /// A long first line in a laid-out window, and a point on that line at a part of its width.
+    async fn clickable(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<editor::Editor>,
+        gpui::VisualTestContext,
+        impl Fn(f32) -> gpui::Point<gpui::Pixels>,
+    ) {
+        crate::tests::isolate_zed_folders();
+        let text = format!("{}\nsecond\n", "word ".repeat(80));
+        let (folder, _path, window, _) =
+            crate::tests::one_document("sel.txt", text.as_bytes(), cx).await;
+        let editor = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<editor::Editor>(cx)
+            })
+            .expect("window")
+            .expect("an editor");
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let bounds = editor
+            .read_with(&cx, |editor, _| editor.last_bounds().copied())
+            .expect("the editor is laid out");
+        let at = move |part: f32| {
+            gpui::point(
+                bounds.origin.x + bounds.size.width * part,
+                bounds.origin.y + gpui::px(4.),
+            )
+        };
+        (folder, editor, cx, at)
+    }
+
+    fn set_view(attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| set_view_field(attr, raw, cx));
+        cx.run_until_parked();
+    }
+
+    /// EDIT-SEL-2: with `multiSelection` on (the default) a click with the multi-cursor modifier
+    /// adds a caret; off, it places the only one (`SCI_SETMULTIPLESELECTION`,
+    /// `NppBigSwitch.cpp:2122-2123`).
+    #[gpui::test]
+    async fn multi_selection_off_keeps_one_caret(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, mut cx, at) = clickable(cx).await;
+        let carets = |cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, _| editor.selections.count())
+        };
+        cx.simulate_click(at(0.4), gpui::Modifiers::none());
+        cx.simulate_click(at(0.7), gpui::Modifiers::alt());
+        assert_eq!(carets(&mut cx), 2);
+        set_view("multiSelection", "no", &mut cx);
+        cx.simulate_click(at(0.4), gpui::Modifiers::none());
+        cx.simulate_click(at(0.7), gpui::Modifiers::alt());
+        assert_eq!(carets(&mut cx), 1);
+    }
+
+    /// EDIT-SEL-3: a right click outside the selection moves the caret there, as Scintilla does;
+    /// with `rightClickKeepsSelection` the selection stays (`ScintillaEditView.cpp:839-856`).
+    #[gpui::test]
+    async fn right_click_keeps_the_selection_when_asked(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, mut cx, at) = clickable(cx).await;
+        let select = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges(
+                            [editor::MultiBufferOffset(0)..editor::MultiBufferOffset(4)],
+                        )
+                    })
+                })
+            });
+        };
+        let right_click = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Right,
+                position: at(0.7),
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Right,
+                position: at(0.7),
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+        };
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let display = editor.display_snapshot(cx);
+                let range = editor
+                    .selections
+                    .newest::<editor::MultiBufferOffset>(&display)
+                    .range();
+                range.start.0..range.end.0
+            })
+        };
+        select(&mut cx);
+        right_click(&mut cx);
+        let moved = selected(&mut cx);
+        assert!(moved.is_empty() && moved.start > 4, "{moved:?}");
+        set_view("rightClickKeepsSelection", "yes", &mut cx);
+        select(&mut cx);
+        right_click(&mut cx);
+        assert_eq!(selected(&mut cx), 0..4);
+    }
+
+    /// EDIT-SEL-4: with `selectedTextForegroundSingleColor` every selection's text takes
+    /// *Selected text colour*'s `fgColor` (`ScintillaEditView.cpp:3213-3218`); off, none.
+    #[gpui::test]
+    async fn selected_text_takes_one_colour_when_asked(cx: &mut gpui::TestAppContext) {
+        use editor::ToOffset as _;
+        let (_folder, editor, mut cx, _) = clickable(cx).await;
+        let painted = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            editor::MultiBufferOffset(0)..editor::MultiBufferOffset(4),
+                            editor::MultiBufferOffset(10)..editor::MultiBufferOffset(14),
+                        ])
+                    })
+                })
+            });
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                editor
+                    .text_highlights(editor::HighlightKey::SyntaxTreeView(0), cx)
+                    .map(|(style, ranges)| {
+                        let ranges: Vec<_> = ranges
+                            .iter()
+                            .map(|range| {
+                                let start: editor::MultiBufferOffset =
+                                    range.start.to_offset(&snapshot);
+                                let end: editor::MultiBufferOffset = range.end.to_offset(&snapshot);
+                                start.0..end.0
+                            })
+                            .collect();
+                        (style.color, ranges)
+                    })
+            })
+        };
+        assert_eq!(painted(&mut cx), None);
+        set_view("selectedTextForegroundSingleColor", "yes", &mut cx);
+        let [r, g, b] = cx
+            .read(|cx| crate::highlight::widget("Selected text colour", cx))
+            .and_then(|style| style.fg.rgb())
+            .unwrap_or([0, 0, 0]);
+        let colour: gpui::Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+        assert_eq!(painted(&mut cx), Some((Some(colour), vec![0..4, 10..14])));
     }
 }
