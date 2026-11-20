@@ -562,13 +562,21 @@ menu. Its items come from `<NotepadPlus><TabContextMenu>` in the settings folder
 `<TabContextMenu>` item), the menu is Notepad++'s built-in one (`NppNotification.cpp:1104-1151`),
 laid out by `ContextMenu::create` like the editor's. Every command carries the menu bar's
 `NppCommand`, so it goes through the funnel against the clicked tab's document; one the menu bar
-does not hold, or shows disabled, is disabled, as Pin Tab (`IDM_PINTAB`) is. The vendored
-`Pane::render_tab` asks the `TabMenu` global for the menu (portability ledger). Test:
-`tab_menu_follows_tab_context_menu_xml`.
+does not hold, or shows disabled, is disabled. Pin Tab (`IDM_PINTAB`) is Zed's pin of the tab,
+enabled with `TabBar pinButton` and named Unpin Tab on a pinned tab (`NppNotification.cpp:1217-1242`).
+Each item takes the clicked document's state (`npp_core::formats::context_menu::tab_item_state`,
+`NppNotification.cpp:1178-1212`): Save is greyed on a clean document; Read-Only carries its check
+and is greyed while the document is monitored; System Read-Only is unchecked and greyed for an
+untitled or missing file; Delete, Reload and the Open Containing Folder items are greyed for a
+document not on disk; the two new-instance items for a dirty or untitled one. The vendored
+`Pane::render_tab` asks the `TabMenu` global for the menu (portability ledger). Tests:
+`tab_menu_follows_tab_context_menu_xml`, `a_clicked_tab_menu_item_runs_on_its_tab` (a mouse click
+on Pin Tab, Unpin Tab, a greyed Save and Close), `tab_items_follow_the_document`.
 
 Deviations: the built-in menu's labels stay English (Notepad++ translates them through
-`changeLangTabContextMenu`, `localization.cpp:485-532`); the Save and Read-Only items are not
-checked or greyed per document (`NppNotification.cpp:1177-1200`).
+`changeLangTabContextMenu`, `localization.cpp:485-532`), Unpin Tab's too; Zed keeps one
+read-only flag, so Read-Only is not greyed for a system read-only file and System Read-Only
+carries no check on a file on disk (`:1186-1198`); `isFullReadOnlySavingForbidden` is not read.
 
 ## Path Completion (EDIT-PATHC-1)
 
