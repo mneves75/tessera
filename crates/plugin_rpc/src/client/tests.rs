@@ -443,3 +443,25 @@ fn a_plugin_that_closes_its_output_is_killed() {
     );
     assert!(plugin.is_done());
 }
+
+/// Coordinator review of 1fee6ad: once the leader is reaped its pid, the group's id, may name
+/// another process group, so the repeated group kill is never sent after the reap.
+#[test]
+fn no_group_kill_follows_the_reap() {
+    let rig = rig("#!/bin/sh\nsleep 60\n");
+    let (plugin, _, exits) = start(&rig.config);
+    plugin.kill("test");
+    assert!(matches!(exits.recv_timeout(LONG), Ok(Exit::Killed(_))));
+    assert!(
+        lock(&plugin.shared.child)
+            .try_wait()
+            .is_ok_and(|s| s.is_some()),
+        "the leader is reaped"
+    );
+    // The window: reaped, and no repeat has seen the group empty yet (ESRCH).
+    plugin.shared.group_gone.store(false, Ordering::SeqCst);
+    assert!(
+        !plugin.shared.kill_group_again(),
+        "a group kill was sent after the reap"
+    );
+}

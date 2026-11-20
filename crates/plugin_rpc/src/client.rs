@@ -118,6 +118,9 @@ struct Shared {
     /// The open [`Hold`], if any: since when, and the requests it pauses.
     held: Mutex<Option<(Instant, HashSet<u64>)>>,
     hold_max: Duration,
+    /// No repeat of the group kill is due: the group was empty (a kill(2) failed) or its leader
+    /// was reaped.
+    group_gone: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -180,6 +183,24 @@ impl Shared {
         for (_, (_, _, answer)) in lock(&self.pending).drain() {
             answer.send(Err(Error::Killed(why.clone()))).ok();
         }
+    }
+
+    /// Kills the plugin's group again, once it has been killed, until no member is left. A child
+    /// the plugin was forking as the group was killed can miss that signal (seen: `sleep` left
+    /// running with the group's id and the plugin's output open, so the reader never saw it
+    /// close and the exit never came), so the watchdog repeats the kill each poll. Sent only
+    /// under the child lock while the leader is unreaped ([`Child::kill_group`]), so the id
+    /// still names this group; never takes `killed` while holding `child` (the f75ffca deadlock).
+    /// Returns whether kill(2) was called and succeeded.
+    fn kill_group_again(&self) -> bool {
+        if lock(&self.killed).is_none() || self.group_gone.load(Ordering::SeqCst) {
+            return false;
+        }
+        let sent = lock(&self.child).kill_group();
+        if !sent {
+            self.group_gone.store(true, Ordering::SeqCst);
+        }
+        sent
     }
 }
 
@@ -251,6 +272,7 @@ impl Plugin {
             done: AtomicBool::new(false),
             held: Mutex::new(None),
             hold_max: config.hold_max,
+            group_gone: AtomicBool::new(false),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             thread::Builder::new()
@@ -521,6 +543,7 @@ fn watch(shared: &Shared) {
         if let Some(method) = late {
             shared.kill(format!("it did not answer {method} in time"));
         }
+        let _ = shared.kill_group_again();
         thread::sleep(POLL);
     }
 }

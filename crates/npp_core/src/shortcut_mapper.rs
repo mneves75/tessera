@@ -2,7 +2,7 @@
 //! CMD-MAP-1) over the model of `shortcuts.xml` (`formats::shortcuts::Shortcuts`). The dialog is
 //! the app's; what each tab lists and what Modify, Clear and Delete change is here.
 
-use crate::formats::shortcuts::{CommandKey, ScintillaKey, Shortcuts};
+use crate::formats::shortcuts::{CommandKey, PluginKey, ScintillaKey, Shortcuts};
 use crate::keys::{Entry, Tab, npp_key_string};
 use crate::shortcuts::{DEFAULT_SHORTCUTS, KeyCombo, SCINTILLA_COMMANDS};
 
@@ -13,6 +13,28 @@ pub const NO_KEY: KeyCombo = KeyCombo {
     shift: false,
     key: 0,
 };
+
+/// A running plugin's menu command as the Plugin commands tab lists it (`getPluginCommandList`,
+/// `PluginsManager.cpp:580-603`): `module` is the plugin's folder (Notepad++'s module name),
+/// `internal_id` the item's index in the plugin's menu, separators counted, and `key` the one the
+/// plugin asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginItem {
+    pub module: String,
+    pub internal_id: u32,
+    pub name: String,
+    pub key: KeyCombo,
+}
+
+/// `item`'s key: the file's, else the plugin's own. Notepad++ applies the file's entries in
+/// order, so the last that matches wins (`feedPluginCustomizedCmds`, `Parameters.cpp:4203-4234`).
+pub fn plugin_key(file: &Shortcuts, item: &PluginItem) -> KeyCombo {
+    file.plugin_keys
+        .iter()
+        .rev()
+        .find(|entry| entry.matches(&item.module, item.internal_id))
+        .map_or(item.key, |entry| entry.key)
+}
 
 /// What a tab lets the user do (`ShortcutMapper::fillOutBabyGrid`, `ShortcutMapper.cpp:378-535`):
 /// Main menu and Plugin commands modify and clear; Macros and Run commands also delete, while they
@@ -87,9 +109,9 @@ pub fn plain(label: &str) -> String {
 }
 
 /// The five tabs' rows as `file` holds them: Notepad++'s defaults with the file's changes, then
-/// its macros and Run commands. Tessera loads no Windows plugin, so Plugin commands is empty
-/// (`getPluginCommandList` holds only loaded plugins' commands).
-pub fn rows(file: &Shortcuts) -> [Vec<Entry>; 5] {
+/// its macros, its Run commands, the running plugins' commands (`plugins`; `getPluginCommandList`
+/// holds only loaded plugins' commands, `ShortcutMapper.cpp:470-492`) and the Scintilla commands.
+pub fn rows(file: &Shortcuts, plugins: &[PluginItem]) -> [Vec<Entry>; 5] {
     let main = DEFAULT_SHORTCUTS
         .iter()
         .map(|row| {
@@ -131,7 +153,14 @@ pub fn rows(file: &Shortcuts) -> [Vec<Entry>; 5] {
                 .map_or_else(|| command.keys.to_vec(), |k| k.keys.clone()),
         })
         .collect();
-    [main, macros, run, Vec::new(), scintilla]
+    let plugin = plugins
+        .iter()
+        .map(|item| Entry {
+            name: item.name.clone(),
+            keys: vec![plugin_key(file, item)],
+        })
+        .collect();
+    [main, macros, run, plugin, scintilla]
 }
 
 /// The Main menu row's Category column.
@@ -170,8 +199,17 @@ pub fn filtered(rows: &[Vec<Entry>; 5], tab: Tab, filter: &str) -> Vec<usize> {
 
 /// Modify (`ShortcutMapper.cpp:945-1100`): the row's keys, and for a macro or Run command its name
 /// too. A Main menu change joins the customized rows (`addUserModifiedIndex`), so the file writes
-/// it. `keys` must not be empty; only a Scintilla command keeps more than one.
-pub fn modify(file: &mut Shortcuts, tab: Tab, index: usize, keys: &[KeyCombo], name: Option<&str>) {
+/// it, as does a plugin command's (`addPluginModifiedIndex`, `ShortcutMapper.cpp:1034-1062`),
+/// written with its folder as the module name. `keys` must not be empty; only a Scintilla command
+/// keeps more than one. `plugins` is the Plugin commands tab's list.
+pub fn modify(
+    file: &mut Shortcuts,
+    tab: Tab,
+    index: usize,
+    keys: &[KeyCombo],
+    name: Option<&str>,
+    plugins: &[PluginItem],
+) {
     let Some(&first) = keys.first() else {
         return;
     };
@@ -209,7 +247,27 @@ pub fn modify(file: &mut Shortcuts, tab: Tab, index: usize, keys: &[KeyCombo], n
                 }
             }
         }
-        Tab::PluginCommands => {}
+        Tab::PluginCommands => {
+            let Some(item) = plugins.get(index) else {
+                return;
+            };
+            match file
+                .plugin_keys
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.matches(&item.module, item.internal_id))
+            {
+                Some(changed) => {
+                    changed.module = item.module.clone();
+                    changed.key = first;
+                }
+                None => file.plugin_keys.push(PluginKey {
+                    module: item.module.clone(),
+                    internal_id: item.internal_id,
+                    key: first,
+                }),
+            }
+        }
         Tab::ScintillaCommands => {
             let Some(command) = SCINTILLA_COMMANDS.get(index) else {
                 return;
@@ -232,14 +290,14 @@ pub fn modify(file: &mut Shortcuts, tab: Tab, index: usize, keys: &[KeyCombo], n
 
 /// Clear (`ShortcutMapper.cpp:822-943`): the row loses its key; a Scintilla command is left as it
 /// is (`STATE_SCINTILLA: // Do nothing`).
-pub fn clear(file: &mut Shortcuts, tab: Tab, index: usize) {
+pub fn clear(file: &mut Shortcuts, tab: Tab, index: usize, plugins: &[PluginItem]) {
     let name = match tab {
         Tab::Macros => file.macros.get(index).map(|m| m.name.clone()),
         Tab::RunCommands => file.user_commands.get(index).map(|c| c.name.clone()),
         _ => None,
     };
     if tab != Tab::ScintillaCommands {
-        modify(file, tab, index, &[NO_KEY], name.as_deref());
+        modify(file, tab, index, &[NO_KEY], name.as_deref(), plugins);
     }
 }
 
@@ -260,6 +318,7 @@ pub fn delete(file: &mut Shortcuts, tab: Tab, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::shortcuts::PluginKey;
     use crate::formats::shortcuts::ShortcutsFile;
 
     const fn combo(ctrl: bool, alt: bool, shift: bool, key: u8) -> KeyCombo {
@@ -273,7 +332,7 @@ mod tests {
 
     fn tab_rows(file: &Shortcuts, tab: Tab) -> Vec<Entry> {
         let at = Tab::ALL.iter().position(|t| *t == tab).expect("a tab");
-        rows(file)[at].clone()
+        rows(file, &[])[at].clone()
     }
 
     /// The five tabs list what `ShortcutMapper::fillOutBabyGrid` lists: every `winKeyDefs` row,
@@ -281,7 +340,7 @@ mod tests {
     #[test]
     fn five_tabs_list_their_commands() {
         let file = ShortcutsFile::shipped().shortcuts;
-        let all = rows(&file);
+        let all = rows(&file, &[]);
         assert_eq!(all[0].len(), DEFAULT_SHORTCUTS.len());
         assert_eq!(all[1].len(), file.macros.len());
         assert_eq!(all[2].len(), file.user_commands.len());
@@ -312,7 +371,7 @@ mod tests {
     #[test]
     fn filter_keeps_rows_matching_every_word() {
         let file = ShortcutsFile::shipped().shortcuts;
-        let all = rows(&file);
+        let all = rows(&file, &[]);
         let shown = filtered(&all, Tab::MainMenu, "save ctrl+s");
         assert!(!shown.is_empty());
         for index in &shown {
@@ -338,6 +397,7 @@ mod tests {
             new,
             &[combo(true, true, false, b'N')],
             None,
+            &[],
         );
         assert_eq!(
             file.commands.last(),
@@ -347,7 +407,7 @@ mod tests {
                 key: combo(true, true, false, b'N')
             })
         );
-        clear(&mut file, Tab::MainMenu, new);
+        clear(&mut file, Tab::MainMenu, new, &[]);
         assert_eq!(file.commands.last().expect("kept").key, NO_KEY);
         assert_eq!(tab_rows(&file, Tab::MainMenu)[new].keys, [NO_KEY]);
 
@@ -359,9 +419,10 @@ mod tests {
             0,
             &[combo(true, false, true, b'Q')],
             Some("Renamed"),
+            &[],
         );
         assert_eq!(file.macros[0].name, "Renamed");
-        clear(&mut file, Tab::Macros, 0);
+        clear(&mut file, Tab::Macros, 0, &[]);
         assert_eq!(file.macros[0].key, NO_KEY);
         assert_eq!(file.macros[0].name, "Renamed");
         delete(&mut file, Tab::Macros, 0);
@@ -376,13 +437,80 @@ mod tests {
             combo(true, false, false, b'J'),
             combo(false, true, false, b'J'),
         ];
-        modify(&mut file, Tab::ScintillaCommands, 0, &keys, None);
+        modify(&mut file, Tab::ScintillaCommands, 0, &keys, None, &[]);
         assert_eq!(tab_rows(&file, Tab::ScintillaCommands)[0].keys, keys);
-        clear(&mut file, Tab::ScintillaCommands, 0);
+        clear(&mut file, Tab::ScintillaCommands, 0, &[]);
         assert_eq!(tab_rows(&file, Tab::ScintillaCommands)[0].keys, keys);
         assert_eq!(
             key_text(&tab_rows(&file, Tab::ScintillaCommands)[0]),
             "Ctrl+J / Alt+J"
         );
+    }
+
+    /// SHORT-PLUGIN-1: the Plugin commands tab lists the running plugins' commands with the
+    /// file's key, else the plugin's; a module name matches a folder it starts, case aside, and
+    /// the last matching entry wins (`Parameters.cpp:4203-4234`); Modify and Clear change that
+    /// entry or add one named by the folder (`ShortcutMapper.cpp:900-930`, `:1034-1062`).
+    #[test]
+    fn plugin_commands_take_the_files_keys() {
+        let item = |module: &str, internal_id: u32, name: &str, key| PluginItem {
+            module: module.into(),
+            internal_id,
+            name: name.into(),
+            key,
+        };
+        let plugins = [
+            item("NppExport", 0, "Copy RTF", combo(true, false, true, b'E')),
+            item("NppExport", 2, "Copy HTML", NO_KEY),
+            item("upper", 0, "Uppercase", combo(true, false, true, b'J')),
+        ];
+        let entry = |module: &str, internal_id, key| PluginKey {
+            module: module.into(),
+            internal_id,
+            key,
+        };
+        let mut file = Shortcuts {
+            plugin_keys: vec![
+                entry("nppexport", 2, combo(false, true, false, b'H')),
+                entry("NppExport.dll", 0, combo(true, true, true, b'X')),
+                entry("NPPEXP", 2, combo(false, false, true, b'W')),
+            ],
+            ..Shortcuts::default()
+        };
+        let keys = |file: &Shortcuts| -> Vec<String> {
+            tab_rows_with(file, &plugins).iter().map(key_text).collect()
+        };
+        // "NppExport.dll" is longer than the folder, so it matches nothing here.
+        assert_eq!(keys(&file), ["Ctrl+Shift+E", "Shift+W", "Ctrl+Shift+J"]);
+        assert!(buttons(Tab::PluginCommands, plugins.len()).modify);
+
+        modify(
+            &mut file,
+            Tab::PluginCommands,
+            1,
+            &[combo(true, false, false, b'K')],
+            None,
+            &plugins,
+        );
+        assert_eq!(
+            file.plugin_keys[2],
+            entry("NppExport", 2, combo(true, false, false, b'K'))
+        );
+        assert_eq!(
+            file.plugin_keys[0].key,
+            combo(false, true, false, b'H'),
+            "the earlier one kept"
+        );
+        clear(&mut file, Tab::PluginCommands, 2, &plugins);
+        assert_eq!(file.plugin_keys.last(), Some(&entry("upper", 0, NO_KEY)));
+        assert_eq!(keys(&file), ["Ctrl+Shift+E", "Ctrl+K", ""]);
+    }
+
+    fn tab_rows_with(file: &Shortcuts, plugins: &[PluginItem]) -> Vec<Entry> {
+        let at = Tab::ALL
+            .iter()
+            .position(|t| *t == Tab::PluginCommands)
+            .expect("tab");
+        rows(file, plugins)[at].clone()
     }
 }

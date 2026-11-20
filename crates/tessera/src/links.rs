@@ -1,0 +1,470 @@
+//! Clickable links (03-editing, EDIT-URL-1): Notepad++'s URL indicator and its double click
+//! (`Notepad_plus::addHotSpot`, `Notepad_plus.cpp:3700-3790`; `SCN_DOUBLECLICK`,
+//! `NppNotification.cpp:376-430`) over `npp_core::url`, with config.xml's `URL` and
+//! `uriCustomizedSchemes`. Zed's own finder is off ([`NoUrlFinder`]), so Cmd-click, a force click
+//! and Open URL take no link; only a plain double click opens one, and only a web, file transfer
+//! or mail link opens without a question (CFG-DEV-8).
+
+use std::sync::Arc;
+
+use editor::display_map::{DisplayRow, HighlightKey};
+use editor::hover_links::{DoubleClickHook, NoUrlFinder};
+use editor::{DisplayPoint, Editor, EditorEvent, MultiBufferOffset};
+use gpui::{App, Context, HighlightStyle, PromptLevel, UnderlineStyle, Window, px};
+use npp_core::url::{self, UrlMode};
+use text::{Bias, Point};
+
+/// The underline's layer: above the 256 keys the lexer styles own (`highlight.rs` clears only
+/// those), numbered after `URL_INDIC` (8).
+const URL_KEY: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0x1_0008);
+
+/// The rows marked past the last one shown when the editor has not been laid out yet.
+const UNLAID_ROWS: f64 = 100.;
+
+pub fn init(cx: &mut App) {
+    cx.set_global(NoUrlFinder);
+    cx.set_global(DoubleClickHook(Arc::new(double_click)));
+    cx.observe_new(|editor: &mut Editor, window, cx| {
+        if !editor.mode().is_full() {
+            return;
+        }
+        let Some(window) = window else { return };
+        // `addHotSpot` runs after an edit and a vertical scroll (`NppNotification.cpp:447-452`,
+        // `:596-603`).
+        cx.subscribe_in(&cx.entity(), window, |editor, _, event, window, cx| {
+            if matches!(
+                event,
+                EditorEvent::BufferEdited | EditorEvent::ScrollPositionChanged { .. }
+            ) {
+                mark(editor, window, cx);
+            }
+        })
+        .detach();
+        mark(editor, window, cx);
+    })
+    .detach();
+}
+
+/// config.xml's `URL` and `uriCustomizedSchemes`, or the defaults without preferences.
+fn settings(cx: &App) -> (UrlMode, String) {
+    let config = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| &preferences.config);
+    let mode = UrlMode::from_config(config.and_then(|config| config.value("URL", None)));
+    let schemes = config
+        .and_then(|config| config.value("uriCustomizedSchemes", None))
+        .unwrap_or(npp_core::formats::config::DEFAULT_URI_SCHEMES)
+        .to_owned();
+    (mode, schemes)
+}
+
+/// `addHotSpot` (`Notepad_plus.cpp:3696-3778`): the links of the rows shown, from the start of
+/// the first to the end of the last (`getVisibleStartAndEndPosition`,
+/// `ScintillaEditView.cpp:2798-2810`), underlined unless the mode hides the mark.
+fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
+    editor.clear_highlights(URL_KEY, cx);
+    let (mode, schemes) = settings(cx);
+    if !mode.underlined() {
+        return;
+    }
+    let top = editor.scroll_position(cx).y.max(0.);
+    let rows = editor.visible_line_count().unwrap_or(UNLAID_ROWS);
+    let display = editor.display_snapshot(cx);
+    let last_row = display.max_point().row().0;
+    let row_of = |display_row: f64| {
+        let display_row = (display_row as u32).min(last_row);
+        DisplayPoint::new(DisplayRow(display_row), 0)
+            .to_point(&display)
+            .row
+    };
+    let (first, last) = (row_of(top.floor()), row_of((top + rows).ceil()));
+    let buffer = display.buffer_snapshot();
+    let start = buffer.point_to_offset(Point::new(first, 0));
+    let end = buffer.point_to_offset(buffer.clip_point(Point::new(last, u32::MAX), Bias::Left));
+    let text: String = buffer.text_for_range(start..end).collect();
+    let ranges: Vec<_> = url::find(&text, &schemes)
+        .into_iter()
+        .map(|range| {
+            buffer.anchor_after(start + range.start)..buffer.anchor_before(start + range.end)
+        })
+        .collect();
+    if ranges.is_empty() {
+        return;
+    }
+    let underline = UnderlineStyle {
+        thickness: px(1.),
+        color: None,
+        wavy: false,
+    };
+    editor.highlight_text_key(
+        URL_KEY,
+        ranges,
+        HighlightStyle {
+            underline: Some(underline),
+            ..Default::default()
+        },
+        false,
+        cx,
+    );
+}
+
+/// `SCN_DOUBLECLICK` with no modifier (`NppNotification.cpp:376-430`): on a link, the caret goes
+/// where the click was and the link opens with the system; anywhere else Zed selects the word.
+fn double_click(
+    editor: &mut Editor,
+    offset: MultiBufferOffset,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let (mode, schemes) = settings(cx);
+    if !mode.enabled() || !editor.mode().is_full() {
+        return false;
+    }
+    let buffer = editor.buffer().read(cx).snapshot(cx);
+    let row = buffer.offset_to_point(offset).row;
+    let start = buffer.point_to_offset(Point::new(row, 0));
+    let end = buffer.point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left));
+    let line: String = buffer.text_for_range(start..end).collect();
+    let Some(link) = url::at(&line, offset.0 - start.0, &schemes) else {
+        return false;
+    };
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([offset..offset])
+    });
+    let link = line[link].to_string();
+    // CFG-DEV-8: only the web, file transfer and mail open on the click; a link to a folder, an
+    // application or a program is refused; every other link is asked about, naming it in full.
+    if url::opens_on_click(&link) {
+        cx.open_url(&link);
+    } else if let Some(what) = refused(&link) {
+        let detail = format!("{link}\n\nThe link leads to {what}.");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Tessera does not open this link.",
+            Some(&detail),
+            &["OK"],
+            cx,
+        );
+        cx.background_executor().spawn(answer).detach();
+    } else {
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("Open {link}?"),
+            None,
+            &["Open", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                cx.update(|cx| cx.open_url(&link));
+            }
+        })
+        .detach();
+    }
+    true
+}
+
+/// What a `file://` link leads to when Tessera refuses it: a folder, an application bundle (the
+/// path or a folder above it ends `.app`) or an executable file, after resolving links. A path
+/// that cannot be resolved is not refused here; it is asked about like any other link.
+fn refused(link: &str) -> Option<&'static str> {
+    let rest = link
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file://"))
+        .map(|_| &link[7..])?;
+    // `file:///path` or `file://host/path`; the query and fragment are not part of the path.
+    let path = &rest[rest.find('/')?..];
+    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+    let path = urlencoding::decode(path).ok()?;
+    let real = std::fs::canonicalize(&*path).ok()?;
+    let metadata = std::fs::metadata(&real).ok()?;
+    let bundle = real.ancestors().any(|folder| {
+        folder
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+    });
+    use std::os::unix::fs::PermissionsExt as _;
+    if bundle {
+        Some("an application")
+    } else if metadata.is_dir() {
+        Some("a folder")
+    } else if metadata.permissions().mode() & 0o111 != 0 {
+        Some("a program")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::Editor;
+    use gpui::{
+        BorrowAppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+        VisualTestContext,
+    };
+
+    use super::URL_KEY;
+
+    struct Opened {
+        _folder: tempfile::TempDir,
+        editor: Entity<Editor>,
+        /// A point at the middle of the editor's first row: on the link, whatever the gutter's
+        /// width, since the line is one long link.
+        on_link: Point<Pixels>,
+        cx: VisualTestContext,
+    }
+
+    /// A document whose first line is `link` followed by 300 `a`s, so the line is one long link.
+    async fn link_document(link: &str, url_mode: &str, cx: &mut TestAppContext) -> Opened {
+        line_document(&format!("{link}{}", "a".repeat(300)), url_mode, cx).await
+    }
+
+    /// A document whose first line is `line`, which must be long enough for the editor's middle.
+    async fn line_document(line: &str, url_mode: &str, cx: &mut TestAppContext) -> Opened {
+        crate::tests::isolate_zed_folders();
+        let text = format!("{line}\nplain words here\n");
+        let (folder, _path, window, _buffer) =
+            crate::tests::one_document("links.txt", text.as_bytes(), cx).await;
+        cx.update(|cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change("URL", None, url_mode));
+            })
+        });
+        let editor = window
+            .read_with(cx, |multi, cx| {
+                multi.workspace().read(cx).active_item_as::<Editor>(cx)
+            })
+            .expect("window")
+            .expect("an editor");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        // A scroll marks the rows shown again (`addHotSpot` on SC_UPDATE_V_SCROLL), now with the
+        // mode set above.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let bounds = editor
+            .read_with(&cx, |editor, _| editor.last_bounds().copied())
+            .expect("the editor is laid out");
+        let on_link = gpui::point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + gpui::px(4.),
+        );
+        Opened {
+            _folder: folder,
+            editor,
+            on_link,
+            cx,
+        }
+    }
+
+    fn double_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count,
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    fn selection(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> std::ops::Range<usize> {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let newest = editor
+                .selections
+                .newest::<editor::MultiBufferOffset>(&display);
+            newest.start.0..newest.end.0
+        })
+    }
+
+    fn underlined(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .text_highlights(URL_KEY, cx)
+                .map(|(style, ranges)| {
+                    assert!(style.underline.is_some(), "the mark is an underline");
+                    ranges
+                        .iter()
+                        .map(|range| buffer.text_for_range(range.clone()).collect())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    /// EDIT-URL-1: Notepad++ rejects a port that is not a number (`Notepad_plus.cpp:3657-3661`),
+    /// so no click opens it and it is not underlined; Zed's own finder (Cmd-hover, Cmd-click)
+    /// took it.
+    #[gpui::test]
+    async fn a_link_notepad_plus_plus_rejects_opens_on_no_click(cx: &mut TestAppContext) {
+        let mut opened = link_document("http://host:abc/", "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        cx.simulate_mouse_move(on_link, None, Modifiers::command());
+        cx.run_until_parked();
+        cx.simulate_click(on_link, Modifiers::command());
+        cx.run_until_parked();
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None);
+        assert_eq!(underlined(&opened.editor, cx), Vec::<String>::new());
+    }
+
+    /// `SCN_DOUBLECLICK` with no modifier (`NppNotification.cpp:376-430`): the link opens and the
+    /// caret goes where the click was, with nothing selected; the link is underlined
+    /// (`urlUnderLineFg`, the default, `INDIC_PLAIN`).
+    #[gpui::test]
+    async fn a_double_click_opens_an_accepted_link(cx: &mut TestAppContext) {
+        let mut opened = link_document("http://example.com/", "2", cx).await;
+        let link = format!("http://example.com/{}", "a".repeat(300));
+        let (on_link, editor, cx) = (opened.on_link, opened.editor.clone(), &mut opened.cx);
+        assert_eq!(underlined(&editor, cx), std::slice::from_ref(&link));
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), Some(link.clone()));
+        let caret = selection(&editor, cx);
+        assert!(
+            caret.is_empty() && caret.start > 0 && caret.start <= link.len(),
+            "{caret:?}"
+        );
+    }
+
+    /// Only the double click opens a link: a click or a Cmd-click on it opens nothing.
+    #[gpui::test]
+    async fn a_click_or_cmd_click_opens_no_link(cx: &mut TestAppContext) {
+        let mut opened = link_document("https://example.com/", "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        cx.simulate_click(on_link, Modifiers::none());
+        cx.simulate_mouse_move(on_link, None, Modifiers::command());
+        cx.run_until_parked();
+        cx.simulate_click(on_link, Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+    }
+
+    /// `URL` 0 (`urlDisable`): nothing is marked and a double click selects the word, as on any
+    /// text (`Notepad_plus.cpp:3722-3726`).
+    #[gpui::test]
+    async fn a_disabled_link_is_text(cx: &mut TestAppContext) {
+        let mut opened = link_document("http://example.com/", "0", cx).await;
+        let (on_link, editor, cx) = (opened.on_link, opened.editor.clone(), &mut opened.cx);
+        assert_eq!(underlined(&editor, cx), Vec::<String>::new());
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None);
+        assert!(!selection(&editor, cx).is_empty(), "the word is selected");
+    }
+
+    /// `URL` 1 (`urlNoUnderLineFg`): the mark is hidden (`INDIC_HIDDEN`, `:3703`), and a double
+    /// click still opens the link.
+    #[gpui::test]
+    async fn a_link_without_underline_still_opens(cx: &mut TestAppContext) {
+        let mut opened = link_document("ftp://example.com/", "1", cx).await;
+        let (on_link, editor, cx) = (opened.on_link, opened.editor.clone(), &mut opened.cx);
+        assert_eq!(underlined(&editor, cx), Vec::<String>::new());
+        double_click(cx, on_link);
+        assert_eq!(
+            cx.opened_url(),
+            Some(format!("ftp://example.com/{}", "a".repeat(300)))
+        );
+    }
+
+    /// CFG-DEV-8: folders, bundles and executables are refused after links are resolved; a plain
+    /// file, a missing one and another scheme are not.
+    #[test]
+    fn file_links_to_folders_applications_and_programs_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let app = root.join("Some App.app");
+        std::fs::create_dir_all(app.join("Contents")).expect("bundle");
+        std::fs::write(app.join("Contents/Info.plist"), "").expect("seed");
+        let (text, program) = (root.join("notes.txt"), root.join("tool"));
+        std::fs::write(&text, "").expect("seed");
+        std::fs::write(&program, "").expect("seed");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&program, &link).expect("symlink");
+        let url = |path: &std::path::Path| {
+            format!(
+                "file://{}",
+                urlencoding::encode(&path.to_string_lossy()).replace("%2F", "/")
+            )
+        };
+        assert_eq!(super::refused(&url(&root)), Some("a folder"));
+        assert_eq!(super::refused(&url(&app)), Some("an application"));
+        assert_eq!(
+            super::refused(&url(&app.join("Contents/Info.plist"))),
+            Some("an application")
+        );
+        assert_eq!(super::refused(&url(&program)), Some("a program"));
+        assert_eq!(
+            super::refused(&url(&link)),
+            Some("a program"),
+            "through a link"
+        );
+        assert_eq!(
+            super::refused(&format!("FILE://localhost{}?x#y", program.display())),
+            Some("a program")
+        );
+        assert_eq!(super::refused(&url(&text)), None);
+        assert_eq!(super::refused(&url(&root.join("gone"))), None);
+        assert_eq!(super::refused("svn://example.com/x"), None);
+    }
+
+    /// CFG-DEV-8: a `file://` link to a program is refused with a message and never opened; on
+    /// macOS opening it would launch it. Notepad++ hands every link to `ShellExecute`.
+    #[gpui::test]
+    async fn a_file_link_to_a_program_is_refused(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let deep = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("d".repeat(200))
+            .join("e".repeat(200));
+        std::fs::create_dir_all(&deep).expect("folders");
+        let program = deep.join("run");
+        std::fs::write(&program, "#!/bin/sh\n").expect("seed");
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut opened = line_document(&format!("file://{}", program.display()), "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None, "the program was opened");
+        assert!(cx.has_pending_prompt(), "the refusal is shown");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+    }
+
+    /// CFG-DEV-8: a link of a scheme other than http, https, ftp, ftps, sftp and mailto (here
+    /// `svn://`, from `uriCustomizedSchemes`) opens only after Tessera's question is answered Open.
+    #[gpui::test]
+    async fn a_custom_scheme_link_asks_first(cx: &mut TestAppContext) {
+        let mut opened = link_document("svn://example.com/", "2", cx).await;
+        let link = format!("svn://example.com/{}", "a".repeat(300));
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None, "opened without asking");
+        assert!(cx.has_pending_prompt(), "a question first");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        double_click(cx, on_link);
+        assert!(cx.has_pending_prompt(), "asked again");
+        cx.simulate_prompt_answer("Open");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), Some(link));
+    }
+}

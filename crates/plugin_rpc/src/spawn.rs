@@ -58,6 +58,18 @@ impl Child {
         }
     }
 
+    /// SIGKILL to its whole process group, unless it was already reaped: the group's id is its
+    /// pid, which another process or group may take once it is reaped (the reap is recorded in
+    /// `status`, under the caller's lock on this child). Returns whether kill(2) succeeded;
+    /// `false` also when the group has no member left (ESRCH).
+    pub(crate) fn kill_group(&mut self) -> bool {
+        if self.status.is_some() {
+            return false;
+        }
+        // SAFETY: kill(2) takes plain integers; the group is our unreaped child's.
+        unsafe { libc::kill(-self.pid, libc::SIGKILL) == 0 }
+    }
+
     /// SIGKILL, unless it was already reaped (its pid could be another process's by now).
     pub(crate) fn kill(&mut self) -> io::Result<()> {
         if self.status.is_some() {

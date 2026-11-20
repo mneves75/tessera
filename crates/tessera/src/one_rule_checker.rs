@@ -1681,11 +1681,18 @@ fn run(
         step = next;
     }
     let limit = world.limit;
-    // What a Move to Recycle Bin put in this Mac's Trash goes now, so a run leaves nothing there.
+    // What a Move to Recycle Bin put in the test Trash goes now, so a run leaves nothing there;
+    // an entry in the user's own Trash fails the run.
     for trashed in world.fs.trashed_at() {
         std::fs::remove_file(&trashed)
             .or_else(|_| std::fs::remove_dir_all(&trashed))
             .ok();
+        if crate::fs::in_the_users_trash(&trashed) && outcome.is_ok() {
+            outcome = Err(format!(
+                "moved into the user's own Trash: {}",
+                trashed.display()
+            ));
+        }
     }
     world.tickets.clear();
     world.copies.clear();

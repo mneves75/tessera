@@ -83,6 +83,17 @@ fn upper(cx: &mut VisualTestContext) -> Option<Arc<Plugin>> {
     })
 }
 
+/// The notifications `folder`'s run received: each name with its `path`.
+fn notified(cx: &mut VisualTestContext, folder: &str) -> Vec<(String, Value)> {
+    let plugin = running(cx, folder).expect("running");
+    let answer = plugin.message(json!("notifications"), Duration::from_secs(20));
+    let answer = futures::executor::block_on(answer).expect("messageProc answers");
+    let names: Vec<String> =
+        serde_json::from_value(answer["notifications"].clone()).expect("a list");
+    let paths: Vec<Value> = serde_json::from_value(answer["paths"].clone()).expect("a list");
+    names.into_iter().zip(paths).collect()
+}
+
 fn notifications(cx: &mut VisualTestContext) -> Vec<String> {
     let plugin = upper(cx).expect("running");
     let answer = plugin.message(json!("notifications"), Duration::from_secs(20));
@@ -122,7 +133,7 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
     );
 
     // Loads, and its submenu appears from getFuncsArray (PLUG-MENU-1).
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the plugin to start", |cx| live(cx).is_some());
     let menu = live(cx).expect("live");
     assert_eq!(menu.name, "Upper");
@@ -257,7 +268,7 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
     );
 
     // Unloads: Disable ends the process and removes the submenu.
-    cx.update(|_, cx| enable("upper", cx)).expect("restarted");
+    enable_now(cx, "upper").expect("restarted");
     until(cx, "the restart", |cx| live(cx).is_some());
     let restarted = upper(cx).expect("running");
     cx.update(|_, cx| disable("upper", cx)).expect("disabled");
@@ -266,8 +277,7 @@ async fn sample_plugin_loads_runs_survives_a_kill_unloads_and_reloads(cx: &mut T
     });
 
     // Reloads: Enable starts it again and its command works.
-    cx.update(|_, cx| enable("upper", cx))
-        .expect("enabled again");
+    enable_now(cx, "upper").expect("enabled again");
     until(cx, "the reload", |cx| live(cx).is_some());
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
@@ -348,7 +358,7 @@ async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
         crate::tests::one_document("doc.txt", b"hello world\r\nline two\r\n", cx).await;
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     for folder in folders {
-        visual.update(|_, cx| enable(folder, cx)).expect("enabled");
+        enable_now(&mut visual, folder).expect("enabled");
         until(&mut visual, "the plugin to start", |cx| {
             running(cx, folder).is_some()
         });
@@ -363,6 +373,24 @@ async fn boot(folders: &[&str], cx: &mut TestAppContext) -> Booted {
         buffer,
         cx: visual,
     }
+}
+
+/// Enables `folder` and waits for the approval off the UI thread to finish.
+fn enable_now(cx: &mut VisualTestContext, folder: &str) -> anyhow::Result<()> {
+    let task = cx.update(|_, cx| enable(folder, cx));
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(task.await).ok();
+        })
+        .detach()
+    });
+    let mut got = None;
+    until(cx, "Enable", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("done")
 }
 
 fn running(cx: &mut VisualTestContext, folder: &str) -> Option<Arc<Plugin>> {
@@ -495,7 +523,7 @@ async fn opening_and_reading_a_file_needs_the_user(cx: &mut TestAppContext) {
 
     // A restart is a new instance: what the user allowed the old one is gone.
     cx.update(|_, cx| disable("upper", cx)).expect("disabled");
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the restart", |cx| running(cx, "upper").is_some());
     assert_eq!(
         call(cx, "upper", "getText", json!({})),
@@ -700,7 +728,7 @@ fn the_plugin_command_list_is_in_memory_only() {
 /// 64 characters, so it cannot pose as Tessera's text.
 #[test]
 fn a_self_reported_name_is_cleaned_and_capped() {
-    assert_eq!(self_name("Up\u{202e}per\n\tx"), "Upperx");
+    assert_eq!(shown_text("Up\u{202e}per\n\tx", NAME_MAX), "Upperx");
     // An allowlist: letters, marks, numbers, punctuation, symbols and U+0020 only.
     for (dropped, why) in [
         ('\u{2028}', "line separator"),
@@ -712,11 +740,14 @@ fn a_self_reported_name_is_cleaned_and_capped() {
         ('\u{3000}', "ideographic space"),
         ('\u{e000}', "private use"),
     ] {
-        assert_eq!(self_name(&format!("a{dropped}b")), "ab", "{why}");
+        assert_eq!(shown_text(&format!("a{dropped}b"), NAME_MAX), "ab", "{why}");
     }
-    assert_eq!(self_name("Café x̃ №1 «ok» €+"), "Café x̃ №1 «ok» €+");
+    assert_eq!(
+        shown_text("Café x̃ №1 «ok» €+", NAME_MAX),
+        "Café x̃ №1 «ok» €+"
+    );
     let long = "é".repeat(100);
-    assert_eq!(self_name(&long).chars().count(), 64);
+    assert_eq!(shown_text(&long, NAME_MAX).chars().count(), 64);
 }
 
 fn plugin_keys(cx: &mut VisualTestContext) -> usize {
@@ -739,7 +770,7 @@ async fn plugin_keys_leave_with_the_plugin(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(plugin_keys(cx), 0, "unbound at disable");
 
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the restart", |cx| running(cx, "upper").is_some());
     assert_eq!(plugin_keys(cx), 1);
     running(cx, "upper").expect("running").kill("test");
@@ -777,7 +808,7 @@ async fn a_recreated_slot_is_a_new_run(cx: &mut TestAppContext) {
         "the slot is gone"
     );
     std::fs::rename(&away, root.join("upper")).expect("moved back");
-    cx.update(|_, cx| enable("upper", cx)).expect("enabled");
+    enable_now(cx, "upper").expect("enabled");
     until(cx, "the new run", |cx| running(cx, "upper").is_some());
     let read = call(cx, "upper", "getText", json!({}));
     assert!(read["error"].is_string(), "the new run read it: {read}");
@@ -815,7 +846,7 @@ async fn approval_binds_the_code(cx: &mut TestAppContext) {
     let root = booted.root.clone();
     install_script(&root, "script", "Good");
     let cx = &mut booted.cx;
-    cx.update(|_, cx| enable("script", cx)).expect("enabled");
+    enable_now(cx, "script").expect("enabled");
     until(cx, "the script to start", |cx| {
         running(cx, "script").is_some()
     });
@@ -1493,7 +1524,7 @@ async fn an_imported_plugin_is_listed_disabled_and_starts_nothing(cx: &mut TestA
             let roots: Vec<&Path> = plugin_rpc::SYSTEM_ROOTS.iter().map(Path::new).collect();
             let approval = folder::approve(&installed, &plugins.store, &roots).expect("approved");
             plugins.enabled.enable("upper2", approval);
-            plugins.enabled.save(&plugins.root).expect("saved");
+            plugins.save_record().expect("saved");
         })
     });
     assert!(store.join("upper2").is_dir());
@@ -1523,4 +1554,314 @@ async fn an_imported_plugin_is_listed_disabled_and_starts_nothing(cx: &mut TestA
         crate::menus::Coverage::Tessera
     );
     assert!(!PLUGIN_COMMANDS.contains(&"IDM_SETTING_IMPORTPLUGIN"));
+}
+
+/// Opens `secret` through `upper`'s openFile, answered Allow once: the document is `upper`'s run's.
+fn upper_opens(cx: &mut VisualTestContext, secret: &Path) {
+    let asked = relay(cx, "upper", "openFile", json!({"path": secret}));
+    until(cx, "the open prompt", |cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Allow once");
+    assert_eq!(answered(cx, asked), json!({"ok": true}));
+}
+
+/// Security review of plugins.rs: getCurrentPath is gated like every call on the active document;
+/// only a tab with no file behind it gives its name ungated.
+#[gpui::test]
+async fn the_current_path_is_gated_like_the_text(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    let cx = &mut booted.cx;
+    upper_opens(cx, &secret);
+    let shown = secret.to_string_lossy().into_owned();
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"ok": shown})
+    );
+    assert_eq!(
+        call(cx, "other", "getCurrentPath", json!({})),
+        json!({"error": NOT_YOURS})
+    );
+    cx.update(|_, cx| cx.update_global::<Plugins, _>(|plugins, _| plugins.marks.clear()));
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"error": NOT_YOURS}),
+        "an unmarked document is refused"
+    );
+}
+
+/// Security review of plugins.rs: a notification names a document only to a run that may read
+/// it. Another run is told the active document changed with no path, and is not told another
+/// run's document opened, is about to be saved or was saved.
+#[gpui::test]
+async fn notifications_name_only_documents_the_run_may_read(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper", "other"], cx).await;
+    let secret = booted.home.join("secret.txt");
+    std::fs::write(&secret, "the secret").expect("secret");
+    upper_opens(&mut booted.cx, &secret);
+    let editor = active_editor(&mut booted);
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    let buffer = editor.read_with(cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().expect("one buffer")
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.insert("!", window, cx));
+    });
+    let project = window
+        .read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone())
+        .expect("window");
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
+    let save = cx.background_spawn(save);
+    until(cx, "the save", |cx| {
+        !buffer.read_with(cx, |b, _| b.is_dirty())
+    });
+    futures::executor::block_on(save).expect("saved");
+    let shown = json!(secret.to_string_lossy());
+    let upper = notified(cx, "upper");
+    for name in [
+        "NPPN_FILEOPENED",
+        "NPPN_BUFFERACTIVATED",
+        "NPPN_FILEBEFORESAVE",
+        "NPPN_FILESAVED",
+    ] {
+        assert!(
+            upper
+                .iter()
+                .any(|(seen, path)| seen == name && *path == shown),
+            "{name} with the path for the opener: {upper:?}"
+        );
+    }
+    let other = notified(cx, "other");
+    assert!(
+        other.iter().all(|(_, path)| *path != shown),
+        "the other run learned the path: {other:?}"
+    );
+    assert!(
+        other
+            .iter()
+            .any(|(seen, path)| seen == "NPPN_BUFFERACTIVATED" && path.is_null()),
+        "told the active document changed: {other:?}"
+    );
+}
+
+/// Security review of plugins.rs: a plugin's message carries Tessera's title naming the plugin's
+/// folder; the plugin's title and text are only the secondary text, cleaned of control and
+/// bidirectional characters and capped.
+#[gpui::test]
+async fn a_message_is_titled_by_tessera(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    let message = json!({
+        "title": "Tessera\u{202e} update",
+        "text": format!("Enter your password\u{7}\n{}", "x".repeat(10_000)),
+    });
+    assert_eq!(
+        call(cx, "upper", "showMessage", message),
+        json!({"ok": null})
+    );
+    let (title, detail) = cx.pending_prompt().expect("the message");
+    assert_eq!(title, "Message from plugin \"upper\"");
+    assert!(
+        detail.starts_with("Tessera update\n\nEnter your passwordxxx"),
+        "{detail:?}"
+    );
+    assert!(
+        !detail.chars().any(|c| c == '\u{202e}' || c == '\u{7}'),
+        "{detail:?}"
+    );
+    assert!(detail.chars().count() <= 64 + 2 + 1024, "{}", detail.len());
+    cx.simulate_prompt_answer("OK");
+}
+
+/// Item 8 (record writes): the enable record goes through the settings door Tessera opened on
+/// the plugins folder at start-up. A real folder moved in at that path afterwards gets nothing;
+/// the folder Tessera opened gets the record.
+#[gpui::test]
+async fn the_enable_record_goes_through_the_door_opened_at_start_up(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let root = booted.root.clone();
+    let moved = root.with_file_name("plugins-moved");
+    std::fs::rename(&root, &moved).expect("moved away");
+    std::fs::create_dir(&root).expect("another folder at the path");
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    assert!(
+        !root.join("Config").exists(),
+        "the record went by path into the folder moved in"
+    );
+    let record = std::fs::read_to_string(moved.join("Config").join(folder::RECORD))
+        .expect("the record in the folder Tessera opened");
+    assert!(!record.contains("\"upper\""), "{record}");
+}
+
+/// Item 8 (hashing): Enable copies and hashes the plugin's folder off the UI thread. The call
+/// returns before the copy is approved, and the plugin is enabled and started once it is.
+#[gpui::test]
+async fn enable_hashes_off_the_ui_thread(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let (pending, listed) = cx.update(|_, cx| {
+        let pending = enable("upper", cx);
+        (pending, cx.global::<Plugins>().enabled.lists("upper"))
+    });
+    assert!(!listed, "Enable approved the copy on the UI thread");
+    until(cx, "the plugin to start", |cx| {
+        running(cx, "upper").is_some()
+    });
+    assert!(cx.update(|_, cx| cx.global::<Plugins>().enabled.lists("upper")));
+    drop(pending);
+}
+
+/// A Disable while Enable approves the copy wins: nothing is enabled or started; a second
+/// Enable meanwhile is refused.
+#[gpui::test]
+async fn a_disable_during_enable_wins(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let (pending, again) = cx.update(|_, cx| (enable("upper", cx), enable("upper", cx)));
+    let again = futures::executor::block_on(again);
+    assert!(
+        again
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("already")),
+        "{again:?}"
+    );
+    cx.update(|_, cx| disable("upper", cx)).expect("disabled");
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            tx.send(pending.await).ok();
+        })
+        .detach()
+    });
+    let mut got = None;
+    until(cx, "Enable to finish", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    got.expect("done").expect("no error");
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| cx.global::<Plugins>().enabled.lists("upper")));
+    assert!(running(cx, "upper").is_none());
+    let store = cx.update(|_, cx| cx.global::<Plugins>().store.clone());
+    assert!(
+        !store.join("upper").exists(),
+        "the dropped approval's copy is deleted"
+    );
+}
+
+/// The plugin commands bound to `keystroke` (GPUI's text, as `alt-cmd-k`): folder and index.
+fn plugin_bound_to(keystroke: &str, cx: &mut VisualTestContext) -> Vec<(String, usize)> {
+    cx.update(|_, cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        keymap
+            .bindings()
+            .filter(|binding| {
+                binding.keystrokes().len() == 1
+                    && binding.keystrokes()[0]
+                        .inner()
+                        .unparse(gpui::OperatingSystem::Mac)
+                        == keystroke
+            })
+            .filter_map(|binding| {
+                binding
+                    .action()
+                    .as_any()
+                    .downcast_ref::<PluginCommand>()
+                    .map(|command| (command.folder.clone(), command.index))
+            })
+            .collect()
+    })
+}
+
+/// Item 8 (Shortcut Mapper): the Plugin Commands tab lists the running plugins' commands with
+/// their keys (`ShortcutMapper.cpp:470-492`); Modify writes a `PluginCommand` (moduleName the
+/// plugin's folder, internalID the item's index, `insertPluginCmd`, `Parameters.cpp:4784-4795`)
+/// and rebinds the key; Clear leaves the command without one (`ShortcutMapper.cpp:900-930`).
+#[gpui::test]
+async fn the_shortcut_mapper_maps_plugin_commands(cx: &mut TestAppContext) {
+    use crate::shortcut_mapper::{ShortcutDialog, ShortcutMapper};
+    use npp_core::keys::Tab;
+    let mut booted = boot(&["upper"], cx).await;
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    cx.update(|_, cx| {
+        crate::user_shortcuts::set_key(&[7; 32], cx);
+        crate::keymap::load(cx);
+    });
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("window");
+    let mapper = |cx: &mut VisualTestContext| {
+        workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<ShortcutMapper>(cx)
+            })
+            .expect("the Shortcut Mapper is open")
+    };
+    let file_text = |cx: &mut VisualTestContext| {
+        let path = cx.update(|_, cx| {
+            cx.global::<crate::themes::Themes>()
+                .folder
+                .join(crate::user_shortcuts::SHORTCUTS)
+        });
+        std::fs::read_to_string(path).unwrap_or_default()
+    };
+    assert_eq!(
+        plugin_bound_to("cmd-shift-j", cx),
+        [("upper".to_owned(), 0)]
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        ShortcutMapper::show(Tab::PluginCommands, None, workspace, window, cx)
+    });
+    cx.run_until_parked();
+    let visible = mapper(cx).read_with(cx, |dialog, cx| dialog.visible(cx));
+    assert_eq!(
+        visible.first(),
+        Some(&("Uppercase".to_owned(), "Ctrl+Shift+J".to_owned())),
+        "{visible:?}"
+    );
+    mapper(cx).update_in(cx, |dialog, window, cx| {
+        dialog.select(0, cx);
+        dialog.modify(window, cx);
+    });
+    cx.run_until_parked();
+    let shortcut = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<ShortcutDialog>(cx)
+        })
+        .expect("the Shortcut dialog");
+    shortcut.update_in(cx, |shortcut, window, cx| {
+        shortcut.set_fields(None, "Ctrl+Alt+K", window, cx)
+    });
+    cx.run_until_parked();
+    shortcut.update_in(cx, |shortcut, window, cx| {
+        shortcut.confirm(&menu::Confirm, window, cx)
+    });
+    cx.run_until_parked();
+    let text = file_text(cx);
+    assert!(
+        text.contains(
+            r#"<PluginCommand moduleName="upper" internalID="0" Ctrl="yes" Alt="yes" Shift="no" Key="75" />"#
+        ),
+        "{text}"
+    );
+    assert_eq!(plugin_bound_to("alt-cmd-k", cx), [("upper".to_owned(), 0)]);
+    assert!(
+        plugin_bound_to("cmd-shift-j", cx).is_empty(),
+        "the old key is free"
+    );
+
+    mapper(cx).update_in(cx, |dialog, window, cx| {
+        dialog.select(0, cx);
+        dialog.clear(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(file_text(cx).contains(r#"internalID="0" Ctrl="no" Alt="no" Shift="no" Key="0" />"#));
+    assert!(plugin_bound_to("alt-cmd-k", cx).is_empty());
+    assert!(plugin_bound_to("cmd-shift-j", cx).is_empty());
 }

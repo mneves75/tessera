@@ -43,6 +43,64 @@ pub fn find(text: &str, custom_schemes: &str) -> Vec<Range<usize>> {
     found
 }
 
+/// config.xml's `URL` (`urlMode`, `NppConstants.h:232-240`): whether links are marked, whether the
+/// mark is underlined, and its hover box (`Notepad_plus.cpp:3702-3704`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrlMode {
+    Disabled,
+    NoUnderlineFg,
+    UnderlineFg,
+    NoUnderlineBg,
+    UnderlineBg,
+}
+
+impl UrlMode {
+    /// The mode `value` names; anything but 0-4 is `urlUnderLineFg`, the default the reader
+    /// keeps (`Parameters.h:803`, `Parameters.cpp:6311-6336`).
+    pub fn from_config(value: Option<&str>) -> Self {
+        match value.and_then(|v| v.trim().parse::<i32>().ok()) {
+            Some(0) => UrlMode::Disabled,
+            Some(1) => UrlMode::NoUnderlineFg,
+            Some(3) => UrlMode::NoUnderlineBg,
+            Some(4) => UrlMode::UnderlineBg,
+            _ => UrlMode::UnderlineFg,
+        }
+    }
+
+    /// Links are marked and a double click opens them (`urlAction != urlDisable`).
+    pub fn enabled(self) -> bool {
+        self != UrlMode::Disabled
+    }
+
+    /// The mark is drawn: `INDIC_PLAIN`, not `INDIC_HIDDEN` (`:3703`).
+    pub fn underlined(self) -> bool {
+        matches!(self, UrlMode::UnderlineFg | UrlMode::UnderlineBg)
+    }
+}
+
+/// The link of `text` (one line, Notepad++'s marks never cross one) that holds byte `at`, the end
+/// included, as `SCN_DOUBLECLICK` checks the indicator's range (`NppNotification.cpp:380-387`).
+pub fn at(text: &str, at: usize, custom_schemes: &str) -> Option<Range<usize>> {
+    find(text, custom_schemes)
+        .into_iter()
+        .find(|range| range.start <= at && at <= range.end)
+}
+
+/// The schemes a double click opens without a question (CFG-DEV-8): the web, file transfer and
+/// mail. Notepad++ hands every link to `ShellExecute` (`NppNotification.cpp:426`); on macOS a
+/// `file://` link to a program, or a scheme an application registers, would start it.
+const OPEN_ON_CLICK: [&str; 6] = [
+    "http://", "https://", "ftp://", "ftps://", "sftp://", "mailto:",
+];
+
+/// Whether `link` opens on the click with no question (CFG-DEV-8); scheme case is ignored.
+pub fn opens_on_click(link: &str) -> bool {
+    OPEN_ON_CLICK.iter().any(|scheme| {
+        link.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 fn is_scheme_start_char(c: u16) -> bool {
     u8::try_from(c).is_ok_and(|b| b.is_ascii_alphabetic())
 }
@@ -319,6 +377,66 @@ mod tests {
             .into_iter()
             .map(|r| &text[r])
             .collect()
+    }
+
+    /// `urlMode` 0-4, and the default for anything else (`Parameters.cpp:6311-6336`).
+    #[test]
+    fn url_modes_follow_the_config_value() {
+        use UrlMode::*;
+        let cases = [
+            (Some("0"), Disabled, false, false),
+            (Some("1"), NoUnderlineFg, true, false),
+            (Some("2"), UnderlineFg, true, true),
+            (Some("3"), NoUnderlineBg, true, false),
+            (Some("4"), UnderlineBg, true, true),
+            (Some("9"), UnderlineFg, true, true),
+            (Some("x"), UnderlineFg, true, true),
+            (None, UnderlineFg, true, true),
+        ];
+        for (value, mode, enabled, underlined) in cases {
+            let got = UrlMode::from_config(value);
+            assert_eq!(got, mode, "{value:?}");
+            assert_eq!(
+                (got.enabled(), got.underlined()),
+                (enabled, underlined),
+                "{value:?}"
+            );
+        }
+    }
+
+    /// The double click's range check takes both ends; a rejected link holds nothing.
+    #[test]
+    fn the_link_at_a_byte_includes_its_end() {
+        let line = "go http://a.com/x now";
+        assert_eq!(at(line, 3, DEFAULT_URI_SCHEMES), Some(3..17));
+        assert_eq!(at(line, 17, DEFAULT_URI_SCHEMES), Some(3..17));
+        assert_eq!(at(line, 2, DEFAULT_URI_SCHEMES), None);
+        assert_eq!(at(line, 18, DEFAULT_URI_SCHEMES), None);
+        assert_eq!(at("http://host:abc/x", 5, DEFAULT_URI_SCHEMES), None);
+    }
+
+    #[test]
+    fn only_web_transfer_and_mail_links_open_on_the_click() {
+        for link in [
+            "http://a",
+            "HTTPS://a",
+            "ftp://a",
+            "ftps://a",
+            "sftp://a",
+            "mailto:a@b",
+        ] {
+            assert!(opens_on_click(link), "{link}");
+        }
+        for link in [
+            "file:///bin/sh",
+            "svn://a",
+            "steam://run/1",
+            "smb://a",
+            "http:",
+            "",
+        ] {
+            assert!(!opens_on_click(link), "{link}");
+        }
     }
 
     #[test]

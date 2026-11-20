@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -91,7 +91,7 @@ fn open_no_follow(path: &Path) -> Result<File, FolderError> {
 }
 
 /// Opens the plugins folder `root` with no link anywhere in its path (`O_NOFOLLOW_ANY`): the
-/// checked descriptor the enable record is written through and Remove moves from.
+/// checked descriptor Remove moves a plugin's folder from.
 pub fn open_root(root: &Path) -> Result<File, FolderError> {
     let dir = OpenOptions::new()
         .read(true)
@@ -615,7 +615,7 @@ pub struct Enabled(BTreeMap<String, Approval>);
 
 impl Enabled {
     fn path(root: &Path) -> PathBuf {
-        root.join("Config").join(RECORD)
+        root.join(Self::relative())
     }
 
     /// The record in `root`; none when it is missing. A damaged record enables nothing.
@@ -638,78 +638,15 @@ impl Enabled {
         }
     }
 
-    /// Writes the record into `root` opened with no link anywhere in its path ([`open_root`]):
-    /// a new file renamed over the old one, so a reader sees one or the other.
-    pub fn save(&self, root: &Path) -> Result<(), FolderError> {
-        let dir = open_root(root)?;
-        self.save_at(&dir, root)
+    /// Where the record lives in the plugins folder; Tessera writes it there through its
+    /// settings door (`safe_save::settings::Root`, PLUG-ENABLE-1).
+    pub fn relative() -> PathBuf {
+        Path::new("Config").join(RECORD)
     }
 
-    /// Writes the record through `root`, a descriptor of the plugins folder from [`open_root`]
-    /// (`shown` is its path, for messages): `Config` is made or opened from it without following
-    /// a link, and the new file is written and renamed inside that descriptor, so no path is
-    /// walked again (main session decision 7, 2026-11-19).
-    pub fn save_at(&self, root: &File, shown: &Path) -> Result<(), FolderError> {
-        use std::ffi::CString;
-        use std::os::fd::{AsRawFd as _, FromRawFd as _};
-        let path = Self::path(shown);
-        let failed = |source: io::Error| FolderError::Io {
-            path: path.clone(),
-            source,
-        };
-        let c = |name: &str| CString::new(name).map_err(|e| failed(io::Error::other(e)));
-        let json = serde_json::to_vec_pretty(&self.0).map_err(|e| failed(io::Error::other(e)))?;
-        let (config, staged, record) = (
-            c("Config")?,
-            c(&format!(".{RECORD}.{}", std::process::id()))?,
-            c(RECORD)?,
-        );
-        let check = |code: libc::c_int| {
-            if code < 0 {
-                Err(failed(io::Error::last_os_error()))
-            } else {
-                Ok(code)
-            }
-        };
-        // SAFETY: plain syscalls on descriptors this function owns or borrows, with
-        // NUL-terminated names that live across each call.
-        unsafe {
-            if libc::mkdirat(root.as_raw_fd(), config.as_ptr(), 0o700) != 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(failed(error));
-                }
-            }
-            let dir = check(libc::openat(
-                root.as_raw_fd(),
-                config.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            ))?;
-            let dir = File::from_raw_fd(dir);
-            let out = check(libc::openat(
-                dir.as_raw_fd(),
-                staged.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600 as libc::c_uint,
-            ))?;
-            let mut out = File::from_raw_fd(out);
-            let written = out
-                .write_all(&json)
-                .and_then(|()| out.sync_all())
-                .map_err(failed)
-                .and_then(|()| {
-                    check(libc::renameat(
-                        dir.as_raw_fd(),
-                        staged.as_ptr(),
-                        dir.as_raw_fd(),
-                        record.as_ptr(),
-                    ))
-                });
-            if written.is_err() {
-                libc::unlinkat(dir.as_raw_fd(), staged.as_ptr(), 0);
-            }
-            written.map(drop)
-        }
+    /// The record's bytes as written.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(&self.0).expect("a map of strings to plain records serializes")
     }
 
     /// At every start, under the store lock and right before the spawn: `folder`'s private copy
@@ -930,7 +867,8 @@ mod tests {
             "the store is private"
         );
         enabled.enable("p", approval);
-        enabled.save(root).expect("save");
+        fs::create_dir_all(root.join("Config")).expect("Config");
+        fs::write(root.join(Enabled::relative()), enabled.to_bytes()).expect("save");
         let reloaded = Enabled::load(root);
         let copy = reloaded.verify("p", &store).expect("verified");
         assert_eq!(copy.dir, store.join("p"));
