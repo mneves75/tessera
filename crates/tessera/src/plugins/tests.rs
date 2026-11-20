@@ -594,13 +594,12 @@ async fn a_save_ends_the_grant_and_the_plugin_asks_again(cx: &mut TestAppContext
     let buffer = workspace
         .read_with(cx, active_buffer)
         .expect("the opened document");
-    let saving = workspace.update_in(cx, |workspace, window, cx| {
+    let _saving = workspace.update_in(cx, |workspace, window, cx| {
         workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
     });
     until(cx, "the save", |cx| {
         buffer.read_with(cx, |buffer, _| !buffer.is_dirty())
     });
-    drop(saving);
     assert_eq!(
         std::fs::read_to_string(&secret).expect("saved"),
         "still allowed"
@@ -645,12 +644,11 @@ async fn a_reload_onto_another_file_ends_the_grant(cx: &mut TestAppContext) {
     let staged = secret.with_extension("incoming");
     std::fs::write(&staged, "swapped in").expect("write");
     std::fs::rename(&staged, &secret).expect("swapped in");
-    let reloading = workspace.update(cx, |workspace, cx| {
+    let _reloading = workspace.update(cx, |workspace, cx| {
         workspace.project().update(cx, |project, cx| {
             project.reload_buffers([buffer.clone()].into_iter().collect(), false, cx)
         })
     });
-    drop(reloading);
     until(cx, "the reload", |cx| {
         buffer.read_with(cx, |buffer, _| buffer.text() == "swapped in")
     });
@@ -678,7 +676,7 @@ async fn save_as_elsewhere_takes_the_document_from_the_plugin(cx: &mut TestAppCo
     let buffer = workspace
         .read_with(cx, active_buffer)
         .expect("the opened document");
-    let saving = workspace.update_in(cx, |workspace, window, cx| {
+    let _saving = workspace.update_in(cx, |workspace, window, cx| {
         workspace.save_active_item(workspace::SaveIntent::SaveAs, window, cx)
     });
     cx.run_until_parked();
@@ -687,7 +685,6 @@ async fn save_as_elsewhere_takes_the_document_from_the_plugin(cx: &mut TestAppCo
     until(cx, "the Save As", |cx| {
         cx.update(|_, cx| path_of(&buffer, cx)) == Some(chosen.to_string_lossy().into_owned())
     });
-    drop(saving);
     assert_eq!(std::fs::read_to_string(&chosen).expect("saved"), "allowed");
     let read = call(cx, "upper", "getText", json!({}));
     assert_eq!(read, json!({"error": NOT_YOURS}), "{read}");
