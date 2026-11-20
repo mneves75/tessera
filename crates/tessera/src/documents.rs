@@ -459,6 +459,8 @@ struct Document {
     tab_name: Option<String>,
     /// The missing file a session placeholder stands for (`newPlaceholderDocument`).
     placeholder: Option<PathBuf>,
+    /// `tab_name` is the first line's (*useContentAsTabName*), not File › Rename's.
+    content_named: bool,
     /// The mode, code page and EOL mode; `exceptions` is left empty here.
     format: Option<Format>,
     /// The breaks that differ from the EOL mode, each anchored to its `\n`, so edits elsewhere move
@@ -1737,6 +1739,7 @@ impl Documents {
                 untitled: None,
                 tab_name: None,
                 placeholder: None,
+                content_named: false,
                 format,
                 exceptions,
                 read_only,
@@ -1870,6 +1873,7 @@ impl Documents {
                 untitled: None,
                 tab_name: None,
                 placeholder: None,
+                content_named: false,
                 format: Some(Format {
                     mode,
                     code_page: defaults.code_page,
@@ -1929,7 +1933,43 @@ impl Documents {
             && document.path.is_none()
         {
             document.tab_name = Some(name.to_owned());
+            document.content_named = false;
         }
+    }
+
+    /// *useContentAsTabName* (`NppNotification.cpp:55-64`; `useFirstLineAsTabName`,
+    /// `NppIO.cpp:2213-2262`): an untitled document no File › Rename named takes `name`, its
+    /// first line's ([`npp_core::doc::content_tab_name`]), unless it is empty, is the name it
+    /// has, or another tab has it (`findBufferByName`, without case). Returns the name its tabs
+    /// show while it is named from its content.
+    pub(crate) fn name_from_content(&self, buffer: EntityId, name: &str) -> Option<String> {
+        let mut state = self.lock();
+        let shown = |document: &Document| {
+            document
+                .tab_name
+                .clone()
+                .or_else(|| document.untitled.map(|number| format!("new {number}")))
+        };
+        let document = state.documents.get(&buffer)?;
+        let named_by_user = document.tab_name.is_some() && !document.content_named;
+        if document.path.is_some() || document.placeholder.is_some() || named_by_user {
+            return None;
+        }
+        let current = shown(document);
+        let taken = state.documents.iter().any(|(id, other)| {
+            *id != buffer
+                && other.path.is_none()
+                && shown(other).is_some_and(|other| other.to_lowercase() == name.to_lowercase())
+        });
+        let document = state.documents.get_mut(&buffer)?;
+        if !name.is_empty() && current.as_deref() != Some(name) && !taken {
+            document.tab_name = Some(name.to_owned());
+            document.content_named = true;
+        }
+        document
+            .content_named
+            .then(|| document.tab_name.clone())
+            .flatten()
     }
 
     /// A restored untitled tab (VIEW-LAUNCH-1) takes its session name: "new N" keeps its number
@@ -2872,6 +2912,49 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
             editor
                 .buffer()
                 .update(cx, |multi_buffer, cx| multi_buffer.set_title(name, cx));
+        })
+        .detach();
+    })
+    .detach();
+    // *useContentAsTabName*: an edit of an untitled document's first line names its tabs.
+    let named = documents.clone();
+    cx.observe_new(move |editor: &mut Editor, _, cx: &mut Context<Editor>| {
+        if !editor.mode().is_full() {
+            return;
+        }
+        let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+            return;
+        };
+        let documents = named.clone();
+        cx.subscribe(&buffer, move |editor, buffer, event: &BufferEvent, cx| {
+            if !matches!(event, BufferEvent::Edited { .. }) {
+                return;
+            }
+            let wanted =
+                cx.try_global::<crate::preferences::Preferences>()
+                    .and_then(|preferences| {
+                        preferences
+                            .config
+                            .value("NewDocDefaultSettings", Some("useContentAsTabName"))
+                    })
+                    == Some("yes");
+            if !wanted || buffer.read(cx).file().is_some() {
+                return;
+            }
+            let first: String = {
+                let read = buffer.read(cx);
+                let end = text::Point::new(0, read.line_len(0));
+                read.text_for_range(text::Point::zero()..end).collect()
+            };
+            let name = npp_core::doc::content_tab_name(&first);
+            let Some(name) = documents.name_from_content(buffer.entity_id(), &name) else {
+                return;
+            };
+            editor.buffer().update(cx, |multi_buffer, cx| {
+                if multi_buffer.title(cx) != name {
+                    multi_buffer.set_title(name, cx);
+                }
+            });
         })
         .detach();
     })

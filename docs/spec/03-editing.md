@@ -493,6 +493,15 @@ File › Rename (`IDM_FILE_RENAME`, `NppCommands.cpp:395`; `Notepad_plus::fileRe
   `The specified name cannot be empty, or it cannot contain only space(s) or TAB(s).`, and a name
   another tab shows, in either view, with `The specified name is already in use on another tab.`,
   both titled `Rename failed`.
+- **VIEW-RENAME-2.** *useContentAsTabName* (`NewDocDefaultSettings useContentAsTabName`;
+  `NppNotification.cpp:55-64`, `useFirstLineAsTabName`, `NppIO.cpp:2213-2262`): an edit of an
+  untitled document names its tabs from its first line, normalized as `Buffer::normalizeTabName`
+  does (`Buffer.cpp:365-400`: spaces trimmed, `\\/:*?"<>|`, tab, CR and LF removed, cut to 63
+  UTF-16 units; `npp_core::doc::content_tab_name`). An empty name, the name it has, or a name
+  another untitled tab shows (without case, `findBufferByName`) leaves the tab as it is; a tab
+  File › Rename named keeps its name. Deviation: Notepad++ runs it on edits of line 0 only;
+  Tessera on every edit, with the same result. Tests
+  `an_untitled_tab_takes_its_first_line_as_its_name`, `content_tab_names_are_normalized`.
 
 Tessera: the move goes through the door (`crate::fs::rename`, `Door::rename`), under the save lock,
 with `safe_save::rename_bound`. The new name's folder is opened by descriptor in the turn the save
@@ -709,6 +718,11 @@ missing-backup wording. Closing the last window is Quit and runs the same sequen
   `missing_session_files_become_placeholders_when_kept`.
 - Then restore language, encoding, user read-only, pinned, RTL, tab colour, bookmarks, folds and
   per-view position; a buffer loaded from a payload is dirty.
+- **VIEW-LAUNCH-3.** A new document at launch (`Notepad_plus_Window.cpp:349-352`): with
+  `NewDocDefaultSettings addNewDocumentOnStartup` and `RememberLastSession` both `yes`, a new
+  untitled document (`IDM_FILE_NEW`) opens in front once the session has loaded, also when there
+  was none to restore. `lifecycle::restore_at_launch`; test
+  `a_new_document_opens_after_the_session_when_asked`.
 - In snapshot mode the launch check (VIEW-EXT-1) compares the stored original timestamp with the
   disk: a file changed since the snapshot asks the dirty-buffer reload question, default No, so the
   restored edits stay in the editor and the disk file is untouched until the user saves.

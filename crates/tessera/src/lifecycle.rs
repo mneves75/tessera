@@ -401,7 +401,43 @@ fn payloads_hold_every_text(
 /// at launch), it asks first; "Don't Reopen Documents" makes the whole run `-nosession`
 /// ([`Lifecycle::skip_sessions`]), so `session.xml` and `backup/` stay as they are for a later
 /// launch. The marker stays then, and that launch asks again.
+///
+/// CFG-APPLY-1 (`Notepad_plus_Window.cpp:349-352`): with `addNewDocumentOnStartup` and
+/// `RememberLastSession` both `yes` in config.xml, a new document opens after the session, in
+/// front, whether the session was restored or not.
 pub fn restore_at_launch(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
+    let config = |entry: &str, attr: Option<&str>, cx: &App| {
+        cx.try_global::<crate::preferences::Preferences>()
+            .and_then(|preferences| preferences.config.value(entry, attr))
+            == Some("yes")
+    };
+    let add_new = config("NewDocDefaultSettings", Some("addNewDocumentOnStartup"), cx)
+        && config("RememberLastSession", None, cx);
+    let restoring = restore_documents(keep_active, shift, cx);
+    let window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<MultiWorkspace>());
+    cx.spawn(async move |cx| {
+        restoring.await;
+        let Some(window) = window.filter(|_| add_new) else {
+            return;
+        };
+        // `IDM_FILE_NEW`.
+        let creating = window.update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                Editor::new_in_workspace(workspace, window, cx)
+            })
+        });
+        if let Ok(creating) = creating
+            && let Err(error) = creating.await
+        {
+            log::error!("the new document at launch: {error:#}");
+        }
+    })
+}
+
+fn restore_documents(keep_active: bool, shift: bool, cx: &mut App) -> Task<()> {
     let mode = mode(cx);
     let Some(lifecycle) = cx
         .try_global::<GlobalLifecycle>()
@@ -3031,6 +3067,44 @@ mod tests {
             .map(|f| f.file_name.as_str())
             .collect();
         assert_eq!(sub, [b.to_str().expect("UTF-8")]);
+    }
+
+    /// `addNewDocumentOnStartup` (Notepad_plus_Window.cpp:349-352): with `RememberLastSession`
+    /// on, a new untitled document opens in front after the session's files; off, none does.
+    #[gpui::test]
+    async fn a_new_document_opens_after_the_session_when_asked(cx: &mut TestAppContext) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        let untitled = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                open_buffers(cx)
+                    .iter()
+                    .filter(|buffer| buffer.read(cx).file().is_none())
+                    .count()
+            })
+        };
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert_eq!(untitled(cx), 0, "off: no new document");
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "NewDocDefaultSettings",
+                Some("addNewDocumentOnStartup"),
+                "yes",
+            )
+        });
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert_eq!(untitled(cx), 1, "a new document");
+        let front = cx.update(|cx| {
+            let (panes, active) = views(cx).remove(0);
+            let (editors, index) = &panes[active];
+            editors[*index]
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .is_some_and(|buffer| buffer.read(cx).file().is_none())
+        });
+        assert!(front, "the new document is in front");
+        drop(rig);
     }
 
     /// KeepSessionAbsentFileEntries (Parameters.cpp:6227; NppIO.cpp:2550-2554, Buffer.cpp:1861-1905):

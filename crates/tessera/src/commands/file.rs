@@ -1817,3 +1817,62 @@ mod toolbar_buttons_conf {
         assert!(naming.is_empty(), "{naming:?}");
     }
 }
+
+#[cfg(test)]
+mod content_tab_name {
+    use editor::Editor;
+    use gpui::{Entity, VisualTestContext};
+    use workspace::NewFile;
+
+    use crate::commands::edit::tests::{editor_window, set_marked};
+
+    fn title(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| editor.read(cx).buffer().read(cx).title(cx).to_string())
+    }
+
+    /// *useContentAsTabName* (NppNotification.cpp:55-64; NppIO.cpp:2213-2262): off, an untitled
+    /// tab keeps "new N"; on, an edit of its first line names it, unless another tab has the
+    /// name; File > Rename's name stays.
+    #[gpui::test]
+    async fn an_untitled_tab_takes_its_first_line_as_its_name(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, first) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        set_marked(&first, "ˇmy notes", cx);
+        assert_eq!(title(&first, cx), "new 1", "off");
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "NewDocDefaultSettings",
+                Some("useContentAsTabName"),
+                "yes",
+            )
+        });
+        set_marked(&first, "ˇ  My: Notes?\nmore", cx);
+        assert_eq!(title(&first, cx), "My Notes");
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                Editor::new_file(workspace, &NewFile, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let second = cx
+            .update(|_, cx| workspace.read(cx).active_item_as::<Editor>(cx))
+            .expect("a second untitled editor");
+        set_marked(&second, "ˇmy notes", cx);
+        assert_eq!(title(&second, cx), "new 2", "the name is another tab's");
+        set_marked(&second, "ˇother", cx);
+        assert_eq!(title(&second, cx), "other");
+        let buffer = cx.update(|_, cx| second.read(cx).buffer().read(cx).as_singleton());
+        let buffer = buffer.expect("one buffer");
+        cx.update(|_, cx| {
+            crate::documents::global(cx)
+                .expect("documents")
+                .rename_tab(buffer.entity_id(), "kept")
+        });
+        set_marked(&second, "ˇchanged", cx);
+        assert_ne!(
+            title(&second, cx),
+            "changed",
+            "a renamed tab keeps its name"
+        );
+    }
+}

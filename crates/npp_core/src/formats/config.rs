@@ -1984,7 +1984,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "NewDocDefaultSettings",
-        "kept, no effect yet: `addNewDocumentOnStartup` and `useContentAsTabName`",
+        "applied: each attribute's row says how (CFG-APPLY-1)",
     ),
     (
         "langsExcluded",
@@ -2137,6 +2137,16 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "MISC",
         Some("sortFunctionList"),
         "applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("addNewDocumentOnStartup"),
+        "applied: with `RememberLastSession`, a new document opens in front after the session at launch (CFG-APPLY-1, `Notepad_plus_Window.cpp:349-352`; `a_new_document_opens_after_the_session_when_asked`)",
+    ),
+    (
+        "NewDocDefaultSettings",
+        Some("useContentAsTabName"),
+        "applied: an untitled tab File > Rename did not name takes its first line as its name (CFG-APPLY-1, `NppIO.cpp:2213-2262`; `an_untitled_tab_takes_its_first_line_as_its_name`)",
     ),
     (
         "NewDocDefaultSettings",
