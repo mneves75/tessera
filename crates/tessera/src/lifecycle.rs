@@ -89,8 +89,9 @@ struct Lifecycle {
     session_stale: AtomicBool,
     /// Payloads no document holds any more, removed once a published `session.xml` no longer
     /// names them: a crash before then restores from the session on disk, whose payloads are
-    /// all still there.
-    retired: Mutex<Vec<String>>,
+    /// all still there. One replaced by a payload in a new format (`Retired::Replaced`) stays
+    /// while the corruption backup names it too.
+    retired: Mutex<Vec<Retired>>,
     /// Quit is checking and writing the session: no snapshot but quit's own registers a payload,
     /// so the session it commits names exactly the payloads it read back.
     quitting: AtomicBool,
@@ -130,6 +131,26 @@ impl Lifecycle {
 struct GlobalLifecycle(Arc<Lifecycle>);
 
 impl Global for GlobalLifecycle {}
+
+/// A payload that left the session.
+#[derive(Clone, Debug, PartialEq)]
+enum Retired {
+    /// Its document is clean again: nothing unsaved to recover, and a draft restored over the
+    /// saved file from the corruption backup would be stale, so it goes once the primary no
+    /// longer names it, as Notepad++ deletes it (`Buffer.cpp:1413-1425`).
+    Clean(String),
+    /// Its document still has unsaved work, now in a payload of a new format: the corruption
+    /// backup (SES-EX-2) restores this one, so it stays while either session file names it.
+    Replaced(String),
+}
+
+impl Retired {
+    fn name(&self) -> &str {
+        match self {
+            Retired::Clean(name) | Retired::Replaced(name) => name,
+        }
+    }
+}
 
 /// Holds [`Lifecycle::busy`] for one snapshot; dropping it, when the snapshot ends or its task
 /// is dropped unfinished, lets the next one in.
@@ -283,7 +304,16 @@ pub fn quit_then(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Task<bo
                 let session = cx.update(|cx| current_session(Some((lifecycle, &frozen)), cx));
                 let disk = lifecycle.clone();
                 if let Err(error) = cx
-                    .background_spawn(async move { write_session(&disk.root, session) })
+                    .background_spawn(async move {
+                        write_session(&disk.root, session)?;
+                        // Payloads this session no longer names go now; quit is the last
+                        // publication of the run.
+                        let retired = std::mem::take(&mut *lock(&disk.retired));
+                        if let Err(error) = remove_payloads(&disk, retired) {
+                            log::error!("payloads at quit: {error:#}");
+                        }
+                        anyhow::Ok(())
+                    })
                     .await
                 {
                     log::error!("session at quit: {error:#}");
@@ -593,9 +623,11 @@ struct Job {
     format: doc::Format,
 }
 
-/// Removes retired payloads through the run's `backup/` door; one that cannot be removed is
-/// kept for the next publication.
-fn remove_payloads(lifecycle: &Lifecycle, retired: Vec<String>) -> Result<()> {
+/// Removes retired payloads through the run's `backup/` door, once a published session no
+/// longer names them: `session.xml` for a clean document's, and also its corruption backup
+/// (SES-EX-2) for a replaced one's, so a launch that falls back to the backup finds the draft
+/// it names. One still named, or that cannot be removed, is kept for a later publication.
+fn remove_payloads(lifecycle: &Lifecycle, retired: Vec<Retired>) -> Result<()> {
     let backup = match lifecycle.backup() {
         Ok(backup) => backup,
         Err(error) => {
@@ -603,8 +635,22 @@ fn remove_payloads(lifecycle: &Lifecycle, retired: Vec<String>) -> Result<()> {
             return Err(error);
         }
     };
+    let primary = named_payloads(lifecycle, &[PathBuf::from(SESSION)]);
+    let either = named_payloads(lifecycle, &[PathBuf::from(SESSION), session_backup()]);
     let mut first = None;
-    for name in retired {
+    for retired in retired {
+        let named = match &retired {
+            Retired::Clean(_) => &primary,
+            Retired::Replaced(_) => &either,
+        };
+        if named
+            .as_ref()
+            .is_none_or(|named| named.contains(retired.name()))
+        {
+            lock(&lifecycle.retired).push(retired);
+            continue;
+        }
+        let name = retired.name().to_owned();
         match backup.remove(Path::new(&name)) {
             // Removed, or gone already.
             Ok(_) => {}
@@ -612,7 +658,7 @@ fn remove_payloads(lifecycle: &Lifecycle, retired: Vec<String>) -> Result<()> {
                 first.get_or_insert_with(|| {
                     anyhow::Error::new(error).context(format!("deleting payload {name}"))
                 });
-                lock(&lifecycle.retired).push(name);
+                lock(&lifecycle.retired).push(retired);
             }
         }
     }
@@ -661,7 +707,7 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
             // Its entry leaves the map now, so the session written below never names it.
             if let Some((name, ..)) = known {
                 lock(&lifecycle.payloads).remove(&id);
-                lock(&lifecycle.retired).push(name);
+                lock(&lifecycle.retired).push(Retired::Clean(name));
                 deleted = true;
             }
             continue;
@@ -726,7 +772,7 @@ fn take_snapshot(for_quit: bool, cx: &mut App) -> Task<Result<()>> {
                 Ok(name) => {
                     changed |= job.existing.is_none();
                     if let Some(replaced) = job.replaces {
-                        lock(&lifecycle.retired).push(replaced);
+                        lock(&lifecycle.retired).push(Retired::Replaced(replaced));
                     }
                     lock(&lifecycle.payloads).insert(
                         job.buffer,
@@ -1043,6 +1089,9 @@ async fn open_session(
     let mut drafted: HashMap<PathBuf, (String, Vec<u8>, i32, Option<PayloadFormat>)> =
         HashMap::new();
     let mut recovered: HashMap<PathBuf, usize> = HashMap::new();
+    // The untitled document each payload made: a second entry naming the same payload is that
+    // document in the other view (a clone), never a second document.
+    let mut untitled: HashMap<String, Entity<Editor>> = HashMap::new();
     let entries = session
         .main_view
         .files
@@ -1102,7 +1151,14 @@ async fn open_session(
             None => (None, false),
         };
         let payload = payload.filter(|_| takes);
-        let editor = if exists && draft.is_none() {
+        let made = match &payload {
+            Some((name, _)) if !exists => untitled.get(name).cloned(),
+            _ => None,
+        };
+        let payload = if made.is_some() { None } else { payload };
+        let editor = if let Some(editor) = made {
+            editor
+        } else if exists && draft.is_none() {
             let opening = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(file.clone(), Default::default(), window, cx)
             })?;
@@ -1145,6 +1201,9 @@ async fn open_session(
                         .update(cx, |multi_buffer, cx| multi_buffer.set_title(name, cx))
                 });
             })?;
+            if let Some((name, _)) = &payload {
+                untitled.insert(name.clone(), editor.clone());
+            }
             editor
         } else {
             continue;
@@ -1554,6 +1613,31 @@ fn payload_of(lifecycle: &Lifecycle, written: &str) -> Option<Result<(String, Ve
             .and_then(|backup| Ok(backup.read(Path::new(&name), PAYLOAD_LIMIT)?))
             .map(|bytes| (name, bytes)),
     )
+}
+
+/// The payloads of `backup/` that the session files `files` name. A session file that is there
+/// but cannot be read or parsed could name any of them: None, every payload is kept.
+fn named_payloads(lifecycle: &Lifecycle, files: &[PathBuf]) -> Option<HashSet<String>> {
+    let folder = lifecycle.root.path().join(BACKUP);
+    let mut named = HashSet::new();
+    for path in files {
+        let bytes = match lifecycle.root.read(path, SESSION_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(error) if error.is_not_found() => continue,
+            Err(_) => return None,
+        };
+        let file = SessionFile::parse(&bytes).ok()?;
+        let views = [&file.session.main_view, &file.session.sub_view];
+        for entry in views.into_iter().flat_map(|view| &view.files) {
+            let path = Path::new(&entry.backup_file_path);
+            if path.parent() == Some(folder.as_path())
+                && let Some(name) = path.file_name().and_then(|name| name.to_str())
+            {
+                named.insert(name.to_owned());
+            }
+        }
+    }
+    Some(named)
 }
 
 /// `session.xml`'s backup (SES-EX-2).
@@ -3461,6 +3545,15 @@ mod tests {
         let after = rig.session().main_view.files[0].backup_file_path.clone();
         assert_ne!(after, before);
         assert_eq!(std::fs::read(&after).expect("new payload"), b"one\ntwo\n");
+        // The corruption backup is the session before, which names the old payload: it stays
+        // until a publication leaves neither session file naming it.
+        assert!(
+            Path::new(&before).exists(),
+            "the backup session's payload stays"
+        );
+        append(&a, "three\n", cx);
+        cx.update(|cx| crate::documents::convert_eol(&a, doc::Eol::Windows, cx));
+        snap(cx).await;
         assert!(!Path::new(&before).exists(), "the old payload went");
     }
 
@@ -3531,6 +3624,91 @@ mod tests {
                 true
             )]
         );
+    }
+
+    /// SES-EX-2: the corruption fallback's payloads stay. After a format change retires a
+    /// payload, `session.xml.inCaseOfCorruption.bak` (the session before) still names it, so it
+    /// is removed only once neither session file does; a launch whose primary is corrupt then
+    /// restores the draft from the backup.
+    #[gpui::test]
+    async fn a_retired_payload_the_backup_session_names_stays(cx: &mut TestAppContext) {
+        let rig = rig(&[("a.txt", b"one\r\n")], cx).await;
+        snapshots_on(cx);
+        let a = rig.buffer(0, cx);
+        append(&a, "two\n", cx);
+        snap(cx).await;
+        let first = rig.session().main_view.files[0].backup_file_path.clone();
+        cx.update(|cx| crate::documents::convert_eol(&a, doc::Eol::Unix, cx));
+        snap(cx).await;
+        let backup_session = rig
+            .settings
+            .path()
+            .join(format!("session.xml{}", session::BACKUP_SUFFIX));
+        let kept = SessionFile::parse(&std::fs::read(&backup_session).expect("backup session"))
+            .expect("parses")
+            .session;
+        assert_eq!(kept.main_view.files[0].backup_file_path, first);
+        assert!(
+            Path::new(&first).exists(),
+            "the backup session's payload stays"
+        );
+
+        std::fs::write(rig.session_file(), b"<NotepadPlus><Session").expect("corrupt");
+        rig.relaunch(cx).await;
+        assert_eq!(
+            rig.text_of(&rig.paths[0], cx),
+            Some(("one\ntwo\n".into(), true))
+        );
+    }
+
+    /// An untitled document shown in both views is one document after a restore, as Notepad++
+    /// clones it (`loadBufferIntoView`, NppIO.cpp:2681-2700): its two entries name one payload.
+    #[gpui::test]
+    async fn a_cloned_untitled_draft_restores_as_one_document(cx: &mut TestAppContext) {
+        use npp_core::formats::session::{FileEntry, Session, SessionFile};
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        std::fs::create_dir(rig.backup()).expect("backup");
+        let payload = rig.backup().join("new 1@2026-11-20_101010");
+        std::fs::write(&payload, b"draft\n").expect("payload");
+        let entry = || {
+            let mut entry = FileEntry::new("new 1");
+            entry.backup_file_path = payload.to_string_lossy().into_owned();
+            entry
+        };
+        let mut session = Session::default();
+        session.main_view.files = vec![entry()];
+        session.sub_view.files = vec![entry()];
+        std::fs::write(
+            rig.session_file(),
+            SessionFile::from(session).to_bytes().expect("bytes"),
+        )
+        .expect("session");
+
+        unasked(cx.update(|cx| restore_at_launch(false, false, cx)), cx);
+        assert_eq!(
+            untitled_documents(cx),
+            [("new 1".to_owned(), "draft\n".to_owned(), true)]
+        );
+        let shown = cx.update(|cx| {
+            views(cx)
+                .into_iter()
+                .flat_map(|(panes, _)| panes)
+                .filter(|(editors, _)| {
+                    editors.iter().any(|editor| {
+                        editor
+                            .read(cx)
+                            .buffer()
+                            .read(cx)
+                            .as_singleton()
+                            .is_some_and(|buffer| {
+                                buffer.read(cx).file().is_none() && !buffer.read(cx).is_empty()
+                            })
+                    })
+                })
+                .count()
+        });
+        assert_eq!(shown, 2, "shown in both views");
     }
 
     /// MAC-LAUNCH-1: a `session.xml` that is there but cannot be read is not "no session": the

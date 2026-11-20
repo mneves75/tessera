@@ -280,7 +280,14 @@ code page the payload was written for, not the document's now: a format change a
 new payload and the session, and restore gives the format back. A payload that left the session
 (its document clean again, or replaced by one in a new format) is removed only after a session
 that no longer names it is published, so a crash at any point restores from a session whose
-payloads are all there and in the formats it records. A publication that fails is retried at
+payloads are all there and in the formats it records. A replaced payload also stays while the
+corruption backup (SES-EX-2) names it, so a launch that falls back to the backup restores that
+draft; a clean document's goes as soon as `session.xml` no longer names it, as Notepad++ deletes
+it (`Buffer.cpp:1413-1425`), since the backup's draft would be stale over the saved file
+(`a_retired_payload_the_backup_session_names_stays`). Quit removes the payloads its session no
+longer names. An untitled document in both views is one document after a restore: its entries
+name one payload, and the second is its clone (`a_cloned_untitled_draft_restores_as_one_document`).
+A crash leaves the payloads retired since the last publication in `backup/`, as Notepad++ can. A publication that fails is retried at
 the next moment, though no document changed (`a_format_change_keeps_the_named_payload_until_published`,
 `a_failed_publication_is_retried`, `a_session_entry_names_its_payloads_code_page`). A snapshot
 dropped unfinished, the timer stopped under it, frees the next one, and the timer runs each
