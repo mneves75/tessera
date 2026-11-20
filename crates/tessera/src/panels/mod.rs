@@ -1,7 +1,5 @@
 //! Notepad++'s docked panels (docs/spec/07-panels.md), each a Zed dock `Panel`.
 
-use std::path::PathBuf;
-
 use gpui::{Context, Window};
 use workspace::{Workspace, dock::Panel};
 
@@ -56,13 +54,6 @@ pub(crate) fn is_shown<T: Panel>(workspace: &Workspace, cx: &gpui::App) -> bool 
                 .visible_panel()
                 .is_some_and(|visible| visible.panel_id() == panel.entity_id())
     })
-}
-
-/// The folder that holds Notepad++'s file tree (01-architecture, "Settings location"): the parent
-/// of Zed's data folder, `~/Library/Application Support/Tessera/` (or the parent of
-/// `TESSERA_DATA_DIR`).
-pub(crate) fn settings_root() -> Option<PathBuf> {
-    paths::data_dir().parent().map(PathBuf::from)
 }
 
 /// The menu command named `name`, for the panels' tests.
