@@ -197,7 +197,7 @@ pub(crate) fn before_quit(cx: &mut App) {
         .and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok())
         .or(state.read(cx).frame);
     let state = state.read(cx);
-    let mut position = state.position.clone();
+    let mut position = state.position;
     if let Some(frame) = frame {
         position.left = frame.origin.x.as_f32() as i32;
         position.top = frame.origin.y.as_f32() as i32;

@@ -417,16 +417,16 @@ impl Stall {
     /// Takes `text[from..start]` (about to be replaced) out of the hashes.
     fn remove(&mut self, text: Parts<'_>, from: usize, start: usize) {
         let gone = Self::sum(self.bases, text, self.low, from..start);
-        for k in 0..2 {
-            self.hash[k] = Self::fold(self.hash[k] + Self::P - gone[k]);
+        for (hash, gone) in self.hash.iter_mut().zip(gone) {
+            *hash = Self::fold(*hash + Self::P - gone);
         }
     }
 
     /// Puts the replacement `text[from..next]` into the hashes.
     fn add(&mut self, text: Parts<'_>, from: usize, next: usize) {
         let added = Self::sum(self.bases, text, self.low, from..next);
-        for k in 0..2 {
-            self.hash[k] = Self::fold(self.hash[k] + added[k]);
+        for (hash, added) in self.hash.iter_mut().zip(added) {
+            *hash = Self::fold(*hash + added);
         }
     }
 }
