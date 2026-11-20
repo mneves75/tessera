@@ -314,6 +314,22 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            check(
+                6906,
+                "Search Result window: show only one entry per found line if possible",
+                "FinderConfig",
+                Some("showOnlyOneEntryPerFoundLine"),
+                "yes",
+                "no",
+            ),
+            check(
+                6917,
+                "Find in Files: Prefer on‑disk file content over open buffers",
+                "FinderConfig",
+                Some("FiF_ignoreunsavedChangesInOpenedFiles"),
+                "yes",
+                "no",
+            ),
         ],
     ),
     page("Backup", "Backup", &[]),
@@ -575,7 +591,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Print", _) => {
             "Not performed: macOS's print panel sets these; the header and footer apply (FILE-PRINT-2)."
         }
-        ("Searching", 6906 | 6917) => config::effect("FinderConfig", None),
         ("Searching", _) => {
             "Not performed: the Find window keeps Notepad++'s default here (chapter 04)."
         }
