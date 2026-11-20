@@ -146,8 +146,22 @@ pub(crate) fn refresh(editor: &Entity<Editor>, cx: &mut App) {
         return;
     };
     refresh_tags(editor, caret, cx);
+    // `allowBraceMach` (VIEW-LARGE-1, `Notepad_plus.cpp:3222`); tag matching above is not gated.
+    let allowed = editor
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .is_none_or(|buffer| {
+            crate::documents::large_file::allows(
+                buffer.entity_id(),
+                crate::documents::Documents::allow_brace_match,
+                cx,
+            )
+        });
     let one = |at: usize| at..at + 1;
     let (ranges, style): (Vec<Range<usize>>, _) = match (at, opposite) {
+        _ if !allowed => (Vec::new(), light),
         (Some(at), Some(opposite)) => (vec![one(at), one(opposite)], light),
         (Some(at), None) => (vec![one(at)], bad),
         _ => (Vec::new(), light),

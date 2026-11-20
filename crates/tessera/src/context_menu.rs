@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use editor::{Editor, MultiBufferOffset};
-use gpui::{App, Context, Entity, Focusable as _, Window};
+use gpui::{App, Context, Entity, FocusHandle, Focusable as _, Window};
 use npp_core::formats::MAX_FILE_BYTES;
 use npp_core::formats::context_menu::{self, Node};
 use safe_save::settings::Root;
@@ -94,13 +94,109 @@ fn set_tab_menu(bytes: Option<&[u8]>, cx: &mut App) {
                 pane.activate_item(ix, true, false, window, cx);
                 pane.items().nth(ix).map(|item| item.item_focus_handle(cx))
             });
+            let document = tab_document(&pane, ix, cx);
             let nodes = nodes.clone();
             ContextMenu::build(window, cx, move |menu, _, _| match &focus {
-                Some(focus) => add(menu.context(focus.clone()), &nodes),
+                Some(focus) => add_tab(menu.context(focus.clone()), &nodes, &document, focus),
                 None => add(menu, &nodes),
             })
         },
     )));
+}
+
+/// What the tab menu's states read of the document of the tab at `ix`
+/// (`NppNotification.cpp:1178-1244`).
+fn tab_document(pane: &Entity<workspace::Pane>, ix: usize, cx: &App) -> context_menu::TabDocument {
+    let pane = pane.read(cx);
+    let Some(item) = pane.items().nth(ix) else {
+        return context_menu::TabDocument::default();
+    };
+    let buffer = item
+        .act_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+    let file = buffer
+        .as_ref()
+        .and_then(|buffer| buffer.read(cx).file().cloned());
+    context_menu::TabDocument {
+        dirty: item.is_dirty(cx),
+        read_only: buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.read(cx).capability() != language::Capability::ReadWrite),
+        exists: file
+            .as_ref()
+            .is_some_and(|file| matches!(file.disk_state(), language::DiskState::Present { .. })),
+        untitled: file.is_none(),
+        monitored: buffer
+            .as_ref()
+            .is_some_and(|buffer| crate::commands::monitored(buffer.entity_id(), cx)),
+        pinned: ix < pane.pinned_count(),
+        pin_button: crate::commands::tab_colours::look(cx).pin_button,
+    }
+}
+
+/// The tab menu's `nodes`, each command greyed, checked or renamed for `document`
+/// (`NppNotification.cpp:1178-1244`); a chosen one runs on the tab's item, which has `focus`.
+fn add_tab(
+    mut menu: ContextMenu,
+    nodes: &[Node],
+    document: &context_menu::TabDocument,
+    focus: &FocusHandle,
+) -> ContextMenu {
+    for node in nodes {
+        menu = match node {
+            Node::Separator => menu.separator(),
+            Node::Command { id, name } => {
+                let (name_id, action, missing): (&str, Box<dyn gpui::Action>, bool) =
+                    if *id == context_menu::IDM_PINTAB {
+                        ("IDM_PINTAB", Box::new(workspace::pane::TogglePinTab), false)
+                    } else {
+                        match command(*id) {
+                            Some(command) => (
+                                command.name,
+                                Box::new(NppCommand { id: command }),
+                                crate::menus::coverage(command) == Coverage::Missing,
+                            ),
+                            None => (
+                                "",
+                                Box::new(NppCommand {
+                                    id: npp_core::menu::CommandId {
+                                        name: "",
+                                        value: *id,
+                                    },
+                                }),
+                                true,
+                            ),
+                        }
+                    };
+                let state = context_menu::tab_item_state(name_id, document);
+                let label = state
+                    .label
+                    .map_or_else(|| name.clone(), |label| label.to_owned());
+                let focus = focus.clone();
+                let run = action.boxed_clone();
+                let mut entry = ui::ContextMenuEntry::new(label)
+                    .action(action)
+                    .disabled(missing || state.disabled)
+                    .handler(move |window, cx| {
+                        window.focus(&focus, cx);
+                        window.dispatch_action(run.boxed_clone(), cx);
+                    });
+                if let Some(checked) = state.checked {
+                    entry = entry.toggleable(ui::IconPosition::Start, checked);
+                }
+                menu.item(entry)
+            }
+            Node::Folder { name, nodes } => {
+                let nodes = nodes.clone();
+                let document = *document;
+                let focus = focus.clone();
+                menu.submenu(name.clone(), move |menu, _, _| {
+                    add_tab(menu, &nodes, &document, &focus)
+                })
+            }
+        };
+    }
+    menu
 }
 
 /// The menu `bytes` lay out from `root`, with the loaded translation's folder and command names.
@@ -338,6 +434,66 @@ mod tests {
             editor.read(cx).text(cx)
         });
         assert_eq!(text, "cd\ncd\n");
+    }
+
+    /// VIEW-TABCM-1: an item clicked with the mouse runs on the tab's document: Pin Tab pins
+    /// the tab, which then offers Unpin Tab (`NppNotification.cpp:1217-1242`); Save is greyed
+    /// on a clean document, so a click on it does nothing (`:1178-1179`).
+    #[gpui::test]
+    async fn a_clicked_tab_menu_item_runs_on_its_tab(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.txt", "ab\n");
+        let (window, workspace, _editor) = window_with(path.clone(), cx).await;
+        let second = path.with_file_name("b.txt");
+        std::fs::write(&second, "cd\n").expect("write");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(second, Default::default(), window, cx)
+            })
+            .await
+            .expect("opens");
+        cx.update(|_, cx| set_tab_menu(None, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let open_menu = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let at = cx.debug_bounds("TAB-0").expect("the first tab").center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+            draw(cx);
+        };
+        let click = |item: &'static str, cx: &mut VisualTestContext| {
+            let at = cx
+                .debug_bounds(item)
+                .unwrap_or_else(|| panic!("{item} is in the menu"))
+                .center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.simulate_click(at, gpui::Modifiers::none());
+            draw(cx);
+        };
+        let pinned = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.pinned_count());
+
+        open_menu(cx);
+        click("MENU_ITEM-Pin Tab", cx);
+        assert_eq!(pinned(cx), 1, "Pin Tab pins the tab clicked");
+        open_menu(cx);
+        assert!(cx.debug_bounds("MENU_ITEM-Pin Tab").is_none());
+        click("MENU_ITEM-Unpin Tab", cx);
+        assert_eq!(pinned(cx), 0, "Unpin Tab unpins it");
+
+        let names = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.items().count());
+        open_menu(cx);
+        click("MENU_ITEM-Save", cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Save").is_some(),
+            "a greyed item keeps the menu open"
+        );
+        click("MENU_ITEM-Close", cx);
+        assert_eq!(names(cx), 1, "Close closes the tab clicked");
     }
 
     /// EDIT-CTX-1: every editor's context menu is the file's, never Zed's own: with a file that

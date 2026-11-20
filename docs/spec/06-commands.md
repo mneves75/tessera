@@ -416,6 +416,70 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   off takes no custom colour; the wrap mark is ↵,
   where Scintilla draws its own bent arrow.
 
+## The tab bar's settings (VIEW-TABBAR-1)
+
+config.xml's `TabBar` (`Parameters.cpp:6115-6167`; Preferences › Tab Bar) and `DarkMode
+darkTabUseTheme` (`:7090`), read by `npp_core::tab_bar::Look` and applied by
+`commands::tab_colours` through two hooks in the vendored `workspace` pane (`TabBarLook`,
+`TabTint`) and one in the vendored `ui` tab (`LargeTabs`); every change applies at once.
+
+- `dragAndDrop`: off, a tab cannot be dragged (`TabBar.cpp:883-888`).
+- `drawTopBar`: the active tab has a bar along its top, *Active tab focused indicator* while its
+  view has the focus and *Active tab unfocused indicator* otherwise (`TabBar.cpp:1545-1572`,
+  `Notepad_plus.cpp:6705-6716`), or its tab colour's hue; off, none, coloured or not.
+- `drawInactiveTab`: inactive tabs take *Inactive tabs*' background; off, the active tab's
+  (`TabBar.cpp:1575-1590`). A tab colour fills an inactive tab either way.
+- `darkTabUseTheme`: in dark mode the inactive tabs take *Inactive tabs*' background only when it
+  is on; off, dark mode's colour, which is Zed's dark theme's (`TabBar.cpp:1459-1464`).
+  `lightTabUseTheme` is read only in dark mode (`NppDarkMode::useTabTheme`, `NppDarkMode.cpp:663-666`),
+  so it changes nothing in Notepad++ or here.
+- `reduce`: off, tabs and their bar are taller in Notepad++'s proportion, 25 to 22
+  (`g_TabHeightLarge`, `Notepad_plus.cpp:466`).
+- `pinButton`: every tab has a pin button that pins or unpins it, next to its close button,
+  and a pinned tab can still be closed (`TabBar.cpp:1632-1700`); off, no tab has one.
+  `showOnlyPinnedButton`: an unpinned tab has none (`:1679-1683`, `:849-866`).
+- `doubleClick2Close`: a double click on a tab closes it, as its close button does
+  (`TCN_TABDELETE`, `TabBar.cpp:1215-1229`).
+- `quitOnEmpty`: closing the last document of the window sends File › Exit, Tessera's quit
+  sequence (`NppIO.cpp:957-964`; VIEW-QUIT-1), after the new document takes its place.
+- `tabCompactLabelLen`: a file name longer than it shows its first characters and `...`
+  (`_compactFileName`, `Buffer.cpp:294-305`, `PathCompactPathExW` on a bare name).
+- Departures: Notepad++ also draws the tab's text in *Active tab text* and *Inactive tabs*' colour,
+  and `reduce` changes the tab font too; Tessera keeps Zed's text colours and font. Shift+wheel
+  moving a tab (`TabBar.cpp:726-760`) has no Zed counterpart. Tests
+  `the_tab_bar_follows_config_xml`, `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`,
+  `closing_the_last_document_quits_when_config_says`, `npp_core::tab_bar` tests.
+
+
+Not performed: `vertical` (`TCS_VERTICAL`, `TabBar.cpp:58`, labels turned by `lfEscapement = 900`
+at `:407`), since GPUI draws no turned text and the pane would need its tab bar beside the item;
+`multiLine` (`TCS_MULTILINE`, `:64`), since `ui::TabBar` is one tab high with a sideways-scrolling
+row and the pane's pinned row, drop target and scroll to the active tab assume it. Both are kept
+in config.xml as read.
+## The window title (VIEW-TITLE-1)
+
+`Notepad_plus::setTitle` (`Notepad_plus.cpp:4360-4394`): `*` while the active document is
+unsaved, its file name when config.xml's `titleBar short` is yes (`Parameters.cpp:6890`;
+Preferences › MISC. › Show only filename in title bar) and its full path otherwise, then
+` - Tessera` in place of Notepad++'s window class. An untitled document shows its name. The
+vendored workspace asks `title::title` through its `WindowTitle` hook (portability ledger), and
+again when a document turns dirty or clean. Departures: the `[Administrator]` mark and the
+command line's `-titleAdd` have no Tessera counterpart. Test `the_title_follows_title_bar_short`.
+
+## Peeking at a tab's document (VIEW-PEEK-1)
+
+With config.xml's `MISC docPeekOnTab` (`Parameters.cpp:7002`; Preferences › MISC. › Peek on
+tab), hovering a tab whose document neither view shows opens a peek at it in place of the tab's
+tooltip (`TCN_MOUSEHOVERING`, `NppNotification.cpp:684-716`; `DocumentPeeker::doDialog`,
+`documentSnapshot.cpp:46-95`): its lines from the one its view last showed at the top, in the
+buffer's font, with no caret or margin; hovering the active tab shows the tooltip. The vendored
+pane asks the `TabPeek` hook (portability ledger), set by `commands::tab_colours::peek`.
+Departures: the peek shows 20 lines of up to 100 characters in plain text, where Notepad++'s is a
+read-only Scintilla view with the document's styles, folds and wrapping, sized to the view.
+`docPeekOnMap` is not performed: the Document Map is the active editor's own minimap (DM-1), so
+it cannot show another document without a change to the vendored editor. Test
+`a_hovered_tab_peeks_at_its_document`.
+
 ## Tab colours (VIEW-TABCOL-1)
 
 - **View › Tab › Apply Color 1–5** and **Remove Color** (`NppCommands.cpp:1307-1325`) give the
@@ -434,9 +498,8 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   (`Pane::render_tab` asks the `TabTint` global) with one hook each (portability ledger).
 - They are view state: `tessera-cli run` performs them (ADR 0021) and plugins may not
   (`plugins::PLUGIN_COMMANDS`).
-- Departures: Notepad++'s top bar uses the unsaturated hue when its view is not focused, and its
-  hovered inactive tab is drawn lighter; Tessera's bar is always saturated and Zed's hover is
-  kept. The Document List's colour (`setItemColor`) is not drawn. Tests
+- Departures: Notepad++'s hovered inactive tab is drawn lighter; Zed's hover is kept. The top
+  bar takes the unsaturated hue while its view is not focused, as in Notepad++. The Document List's colour (`setItemColor`) is not drawn. Tests
   `tab_colours_tint_inactive_tabs_and_bar_the_active_one`, `tab_colours_come_from_the_styles`,
   `a_saturated_tab_colour_and_the_default_hues`, `load_session_restores_view_state`.
 
@@ -505,13 +568,21 @@ menu. Its items come from `<NotepadPlus><TabContextMenu>` in the settings folder
 `<TabContextMenu>` item), the menu is Notepad++'s built-in one (`NppNotification.cpp:1104-1151`),
 laid out by `ContextMenu::create` like the editor's. Every command carries the menu bar's
 `NppCommand`, so it goes through the funnel against the clicked tab's document; one the menu bar
-does not hold, or shows disabled, is disabled, as Pin Tab (`IDM_PINTAB`) is. The vendored
-`Pane::render_tab` asks the `TabMenu` global for the menu (portability ledger). Test:
-`tab_menu_follows_tab_context_menu_xml`.
+does not hold, or shows disabled, is disabled. Pin Tab (`IDM_PINTAB`) is Zed's pin of the tab,
+enabled with `TabBar pinButton` and named Unpin Tab on a pinned tab (`NppNotification.cpp:1217-1242`).
+Each item takes the clicked document's state (`npp_core::formats::context_menu::tab_item_state`,
+`NppNotification.cpp:1178-1212`): Save is greyed on a clean document; Read-Only carries its check
+and is greyed while the document is monitored; System Read-Only is unchecked and greyed for an
+untitled or missing file; Delete, Reload and the Open Containing Folder items are greyed for a
+document not on disk; the two new-instance items for a dirty or untitled one. The vendored
+`Pane::render_tab` asks the `TabMenu` global for the menu (portability ledger). Tests:
+`tab_menu_follows_tab_context_menu_xml`, `a_clicked_tab_menu_item_runs_on_its_tab` (a mouse click
+on Pin Tab, Unpin Tab, a greyed Save and Close), `tab_items_follow_the_document`.
 
 Deviations: the built-in menu's labels stay English (Notepad++ translates them through
-`changeLangTabContextMenu`, `localization.cpp:485-532`); the Save and Read-Only items are not
-checked or greyed per document (`NppNotification.cpp:1177-1200`).
+`changeLangTabContextMenu`, `localization.cpp:485-532`), Unpin Tab's too; Zed keeps one
+read-only flag, so Read-Only is not greyed for a system read-only file and System Read-Only
+carries no check on a file on disk (`:1186-1198`); `isFullReadOnlySavingForbidden` is not read.
 
 ## Path Completion (EDIT-PATHC-1)
 
@@ -557,12 +628,11 @@ the folder the open and save panels start in (`CustomFileDialog.cpp:988`):
 
 Tessera: `commands::file::starting_folder` (pure part `npp_core::doc::open_save_folder`). Every
 save panel goes through `documents::register`'s seam; the open panels of File › Open (Zed's open
-seam) and Load Session go through `commands::file::open_panel`, an application-modal
-NSOpenPanel with `directoryURL` set (GPUI's open panel takes no folder). File › Open's menu path
-(`menus.rs` `open_files`) joins it when its `cx.prompt_for_paths(` becomes
-`crate::commands::file::open_panel(` (menus.rs is another track's). Departure: the panels of Run,
-the hash tools and the Project and Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
-`open_save_folder_follows_open_save_dir`.
+seam), its menu path (`menus.rs` `open_files`) and Load Session go through
+`commands::file::open_panel`, an application-modal NSOpenPanel with `directoryURL` set (GPUI's
+open panel takes no folder). Departure: the panels of Run, the hash tools and the Project and
+Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
+`open_save_folder_follows_open_save_dir`, `file_open_remembers_its_folder`.
 
 ## Session and workspace files opened as files (FILE-OPEN-EXT-1)
 

@@ -20,6 +20,12 @@ pub(crate) fn restriction(cx: &App) -> Restriction {
         })
 }
 
+/// Whether `gate` (one of the `Documents::allow_*` below) is open for `buffer`'s document; open
+/// when the buffer is no document's, or without documents.
+pub(crate) fn allows(buffer: EntityId, gate: fn(&Documents, EntityId) -> bool, cx: &App) -> bool {
+    global(cx).is_none_or(|documents| gate(&documents, buffer))
+}
+
 /// The 2 GB question's files, asked about one at a time.
 #[derive(Default)]
 pub(super) struct Huge {
@@ -131,10 +137,6 @@ impl Documents {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "T1 and T3 call it once T4 merges")
-    )]
     fn gate(&self, buffer: EntityId, open: impl Fn(&Restriction, bool) -> bool) -> bool {
         let state = self.lock();
         let large = state
@@ -144,38 +146,22 @@ impl Documents {
         open(&state.restriction, large)
     }
 
-    /// `Buffer::allowBraceMach`, for T1's brace matching (`tessera/src/matching.rs`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "T1 and T3 call it once T4 merges")
-    )]
+    /// `Buffer::allowBraceMach`, read by brace matching (`tessera/src/matching.rs`).
     pub(crate) fn allow_brace_match(&self, buffer: EntityId) -> bool {
         self.gate(buffer, Restriction::allow_brace_match)
     }
 
-    /// `Buffer::allowAutoCompletion`, for T3's `tessera/src/autocomplete.rs`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "T1 and T3 call it once T4 merges")
-    )]
+    /// `Buffer::allowAutoCompletion`, read by auto-insert and typing completion (`autocomplete.rs`).
     pub(crate) fn allow_auto_completion(&self, buffer: EntityId) -> bool {
         self.gate(buffer, Restriction::allow_auto_completion)
     }
 
-    /// `Buffer::allowSmartHilite`, for T1's `tessera/src/smart_highlight.rs`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "T1 and T3 call it once T4 merges")
-    )]
+    /// `Buffer::allowSmartHilite`, read by `tessera/src/smart_highlight.rs`.
     pub(crate) fn allow_smart_hilite(&self, buffer: EntityId) -> bool {
         self.gate(buffer, Restriction::allow_smart_hilite)
     }
 
-    /// `Buffer::allowClickableLink`, for T1's `tessera/src/links.rs`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "T1 and T3 call it once T4 merges")
-    )]
+    /// `Buffer::allowClickableLink`, read by `tessera/src/links.rs`.
     pub(crate) fn allow_clickable_link(&self, buffer: EntityId) -> bool {
         self.gate(buffer, Restriction::allow_clickable_link)
     }

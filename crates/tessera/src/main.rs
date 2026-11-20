@@ -45,6 +45,7 @@ mod shortcut_mapper;
 mod smart_highlight;
 mod spotlight;
 mod themes;
+mod title;
 mod udl_dialog;
 mod udls;
 mod user_shortcuts;
@@ -406,6 +407,11 @@ fn never_empty(cx: &mut gpui::App) {
                 });
             } else {
                 Editor::new_file(workspace, &NewFile, window, cx);
+            }
+            // `TabBar quitOnEmpty`: the user closed the last document, so File > Exit, through
+            // Tessera's quit sequence (`NppIO.cpp:957-964`; VIEW-TABBAR-1).
+            if crate::commands::tab_colours::look(cx).quit_on_empty {
+                window.dispatch_action(Box::new(crate::menus::Quit), cx);
             }
         })
         .detach();
@@ -858,6 +864,48 @@ mod tests {
         assert_eq!(after.len(), 1, "one tab");
         assert!(after[0].1, "untitled");
         assert_eq!(welcome_pages.get(), 0, "no welcome page");
+    }
+
+    /// `TabBar quitOnEmpty` (`NppIO.cpp:957-964`; VIEW-TABBAR-1): closing the window's last
+    /// document sends File > Exit, which runs Tessera's quit sequence; with it off, nothing quits.
+    #[gpui::test]
+    async fn closing_the_last_document_quits_when_config_says(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let file = folder.path().join("a.txt");
+        std::fs::write(&file, "text\n").expect("write");
+        let (window, _) = launch(vec![file], cx).await;
+        let quits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = quits.clone();
+        cx.update(|cx| {
+            cx.on_action(move |_: &crate::menus::Quit, _| count.set(count.get() + 1));
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        close_active_tab(cx);
+        cx.run_until_parked();
+        assert_eq!(quits.get(), 0, "off: no quit");
+        cx.update(|_, cx| {
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| assert!(preferences.change("TabBar", Some("quitOnEmpty"), "yes")),
+            )
+        });
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let other = folder.path().join("b.txt");
+        std::fs::write(&other, "b\n").expect("write");
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(other, Default::default(), window, cx)
+            })
+            .await
+            .expect("opens");
+        close_active_tab(cx);
+        cx.run_until_parked();
+        assert_eq!(quits.get(), 0, "another document is still open");
+        close_active_tab(cx);
+        cx.run_until_parked();
+        assert_eq!(quits.get(), 1, "the last one closed: File > Exit");
     }
 
     /// The only tab of a view cannot be closed when it is a clean untitled document

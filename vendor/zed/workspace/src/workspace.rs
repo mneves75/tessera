@@ -6930,6 +6930,14 @@ impl Workspace {
             title = render_window_title_format(default_template, separator, &context);
         }
 
+        // Tessera: Notepad++'s title (`Notepad_plus::setTitle`) in place of the template's.
+        if let Some(own) = cx
+            .try_global::<WindowTitle>()
+            .and_then(|hook| (hook.0)(self, cx))
+        {
+            title = own;
+        }
+
         if project.is_via_collab() {
             title.push_str(" ↙");
         } else if project.is_shared() {
@@ -7043,6 +7051,10 @@ impl Workspace {
     fn update_window_edited(&mut self, window: &mut Window, cx: &mut App) {
         if !self.owns_window_chrome() {
             return;
+        }
+        // Tessera: its title names whether the active document is dirty.
+        if cx.has_global::<WindowTitle>() {
+            self.apply_window_title(window, cx);
         }
         let is_edited = self.is_window_edited(cx);
         if is_edited != self.window_edited {
@@ -21014,3 +21026,9 @@ mod tests {
         }
     }
 }
+
+/// Tessera: the window's title from its workspace, in place of `window_title_format`'s; unset,
+/// or `None`, the title is upstream's.
+pub struct WindowTitle(pub Box<dyn Fn(&Workspace, &App) -> Option<String>>);
+
+impl gpui::Global for WindowTitle {}

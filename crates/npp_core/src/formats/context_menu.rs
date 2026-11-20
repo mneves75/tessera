@@ -21,6 +21,77 @@ pub const TAB_ROOT: &str = "TabContextMenu";
 /// `IDM_PINTAB` (`menuCmdID.h:332`), which the menu bar does not hold.
 pub const IDM_PINTAB: u32 = 44048;
 
+/// What the tab menu's states read of the tab's document (`NppNotification.cpp:1178-1244`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabDocument {
+    /// Unsaved (`isDirty`); Save follows the menu bar's, which is this (`Notepad_plus.cpp:2769`).
+    pub dirty: bool,
+    /// Edit › Read-Only is set (`getUserReadOnly`).
+    pub read_only: bool,
+    /// The file is on disk (`doesFileExist`).
+    pub exists: bool,
+    /// Never saved (`isUntitled`).
+    pub untitled: bool,
+    /// Monitoring is on (`isMonitoringOn`).
+    pub monitored: bool,
+    /// The tab is pinned, and `TabBar pinButton` is on (`TAB_PINBUTTON`).
+    pub pinned: bool,
+    pub pin_button: bool,
+}
+
+/// How the tab menu shows one command for a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemState {
+    pub disabled: bool,
+    /// Some: the item carries a check, set or not.
+    pub checked: Option<bool>,
+    /// A label in place of the item's own.
+    pub label: Option<&'static str>,
+}
+
+/// The tab menu's state for the command `name` over `document` (`NppNotification.cpp:1178-1244`).
+/// Edit › Read-Only is not greyed for a system read-only file: Zed keeps one read-only flag, so
+/// that is not known apart; the system item carries no check for the same reason.
+pub fn tab_item_state(name: &str, document: &TabDocument) -> ItemState {
+    let disabled = |disabled| ItemState {
+        disabled,
+        ..ItemState::default()
+    };
+    match name {
+        "IDM_FILE_SAVE" => disabled(!document.dirty),
+        // `:1182-1188`.
+        "IDM_EDIT_TOGGLEREADONLY" => ItemState {
+            disabled: document.monitored,
+            checked: Some(document.read_only),
+            label: None,
+        },
+        // `:1189-1198`: untitled or gone, unchecked and greyed.
+        "IDM_EDIT_TOGGLESYSTEMREADONLY" if document.untitled || !document.exists => ItemState {
+            disabled: true,
+            checked: Some(false),
+            label: None,
+        },
+        // `:1200-1206`.
+        "IDM_FILE_DELETE"
+        | "IDM_FILE_RELOAD"
+        | "IDM_FILE_OPEN_FOLDER"
+        | "IDM_FILE_OPEN_CMD"
+        | "IDM_FILE_OPEN_POWERSHELL"
+        | "IDM_FILE_CONTAININGFOLDERASWORKSPACE" => disabled(!document.exists),
+        // `:1211-1212`.
+        "IDM_VIEW_GOTO_NEW_INSTANCE" | "IDM_VIEW_LOAD_IN_NEW_INSTANCE" => {
+            disabled(document.dirty || document.untitled)
+        }
+        // `:1217-1242`.
+        "IDM_PINTAB" => ItemState {
+            disabled: !document.pin_button,
+            checked: None,
+            label: (document.pin_button && document.pinned).then_some("Unpin Tab"),
+        },
+        _ => ItemState::default(),
+    }
+}
+
 /// Notepad++'s tab menu when `tabContextMenu.xml` gives no item
 /// (`NppNotification.cpp:1104-1151`): each command's name (empty: a separator), its label and
 /// its folder.
@@ -338,6 +409,73 @@ pub fn layout(items: &[Item], name_of: impl Fn(u32) -> String) -> Vec<Node> {
 
 #[cfg(test)]
 mod tests {
+
+    /// VIEW-TABCM-1: Save greys on a clean document, Read-Only carries its check, the file
+    /// items grey for a document not on disk, and Pin Tab follows `pinButton` and the pin
+    /// (`NppNotification.cpp:1178-1244`).
+    #[test]
+    fn tab_items_follow_the_document() {
+        let on_disk = TabDocument {
+            exists: true,
+            pin_button: true,
+            ..TabDocument::default()
+        };
+        assert!(tab_item_state("IDM_FILE_SAVE", &on_disk).disabled);
+        let dirty = TabDocument {
+            dirty: true,
+            ..on_disk
+        };
+        assert!(!tab_item_state("IDM_FILE_SAVE", &dirty).disabled);
+        let read_only = TabDocument {
+            read_only: true,
+            ..on_disk
+        };
+        assert_eq!(
+            tab_item_state("IDM_EDIT_TOGGLEREADONLY", &read_only).checked,
+            Some(true)
+        );
+        assert_eq!(
+            tab_item_state("IDM_EDIT_TOGGLEREADONLY", &on_disk).checked,
+            Some(false)
+        );
+        let monitored = TabDocument {
+            monitored: true,
+            ..on_disk
+        };
+        assert!(tab_item_state("IDM_EDIT_TOGGLEREADONLY", &monitored).disabled);
+        let untitled = TabDocument {
+            untitled: true,
+            pin_button: true,
+            ..TabDocument::default()
+        };
+        for name in ["IDM_FILE_DELETE", "IDM_FILE_RELOAD", "IDM_FILE_OPEN_FOLDER"] {
+            assert!(tab_item_state(name, &untitled).disabled, "{name}");
+            assert!(!tab_item_state(name, &on_disk).disabled, "{name}");
+        }
+        assert_eq!(
+            tab_item_state("IDM_EDIT_TOGGLESYSTEMREADONLY", &untitled),
+            ItemState {
+                disabled: true,
+                checked: Some(false),
+                label: None
+            }
+        );
+        assert_eq!(tab_item_state("IDM_PINTAB", &on_disk).label, None);
+        let pinned = TabDocument {
+            pinned: true,
+            ..on_disk
+        };
+        assert_eq!(
+            tab_item_state("IDM_PINTAB", &pinned).label,
+            Some("Unpin Tab")
+        );
+        let no_button = TabDocument {
+            pin_button: false,
+            ..pinned
+        };
+        assert!(tab_item_state("IDM_PINTAB", &no_button).disabled);
+        assert_eq!(tab_item_state("IDM_PINTAB", &no_button).label, None);
+    }
     use super::*;
 
     fn english(_: &str, default: &str) -> String {

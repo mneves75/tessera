@@ -142,6 +142,59 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // VIEW-TABBAR-1 (`preferenceDlg.cpp:1397-1428`, `:1659-1760`); Lock is drag and
+            // drop's inverse.
+            check(6107, "Reduce", "TabBar", Some("reduce"), "yes", "no"),
+            check(6108, "Lock", "TabBar", Some("dragAndDrop"), "no", "yes"),
+            check(
+                6109,
+                "Change inactive tab color",
+                "TabBar",
+                Some("drawInactiveTab"),
+                "yes",
+                "no",
+            ),
+            check(
+                6110,
+                "Draw a colored bar",
+                "TabBar",
+                Some("drawTopBar"),
+                "yes",
+                "no",
+            ),
+            check(
+                6113,
+                "Double click to close",
+                "TabBar",
+                Some("doubleClick2Close"),
+                "yes",
+                "no",
+            ),
+            check(
+                6115,
+                "Enable pin tab",
+                "TabBar",
+                Some("pinButton"),
+                "yes",
+                "no",
+            ),
+            check(
+                6135,
+                "Show only pinned button",
+                "TabBar",
+                Some("showOnlyPinnedButton"),
+                "yes",
+                "no",
+            ),
+            check(
+                6121,
+                "Exit on close the last tab",
+                "TabBar",
+                Some("quitOnEmpty"),
+                "yes",
+                "no",
+            ),
+            number(6137, "", "TabBar", Some("tabCompactLabelLen"), 0, 257),
         ],
     ),
     // `preference.rc:125-133`: Caret Settings, Width (`IDC_WIDTH_COMBO` items 0–3, Block, Block
@@ -177,7 +230,29 @@ pub const PAGES: &[Page] = &[
             ),
         ],
     ),
-    page("Editing 2", "Scintillas2", &[]),
+    // `preference.rc:157-158` (EDIT-SEL-2, EDIT-COLSEL-1).
+    page(
+        "Editing 2",
+        "Scintillas2",
+        &[
+            check(
+                6522,
+                "Enable Multi-Editing (Ctrl+Mouse click/selection)",
+                "ScintillaPrimaryView",
+                Some("multiSelection"),
+                "yes",
+                "no",
+            ),
+            check(
+                6523,
+                "Enable Column Selection to Multi-Editing",
+                "ScintillaPrimaryView",
+                Some("columnSel2MultiEdit"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     page("Dark Mode", "DarkMode", &[]),
     // `preference.rc:237`: Line Number, Display.
     page(
@@ -584,6 +659,24 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // `preference.rc:646` (VIEW-PEEK-1).
+            check(
+                6345,
+                "Peek on tab",
+                "MISC",
+                Some("docPeekOnTab"),
+                "yes",
+                "no",
+            ),
+            // `preference.rc:661` (VIEW-TITLE-1).
+            check(
+                6331,
+                "Show only filename in title bar",
+                "titleBar",
+                Some("short"),
+                "yes",
+                "no",
+            ),
             // `preference.rc:662`.
             check(
                 6361,
@@ -669,6 +762,8 @@ fn reason(key: &str, id: u32) -> &'static str {
     match (key, id) {
         ("Global", 6122 | 6132) => config::effect("MenuBar", None),
         ("Toolbar", _) => config::effect("ToolBar", None),
+        ("Tabbar", 6119) => config::effect("TabBar", Some("multiLine")),
+        ("Tabbar", 6120) => config::effect("TabBar", Some("vertical")),
         ("Tabbar", _) => config::effect("TabBar", None),
         ("Scintillas", 6228..=6230) => {
             "Not performed: Zed's soft wrap has no indent for wrapped lines."
@@ -681,9 +776,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
         ("Scintillas", 6225 | 6652..=6654) => {
             "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
-        }
-        ("Scintillas2", 6522 | 6523) => {
-            "Not performed: Zed always allows several carets (⌥-click, ⌥-drag)."
         }
         ("Scintillas2", 6259) => config::effect("ScintillaPrimaryView", Some("npcNoInputC0")),
         ("Scintillas2", 6248..=6258) => {
@@ -749,12 +841,9 @@ fn reason(key: &str, id: u32) -> &'static str {
             "Retired: Notepad++ shows Bing as DuckDuckGo (preferenceDlg.cpp:7138-7149)."
         }
         ("MISC", AUTO_UPDATER | 6313 | 6325) => config::effect("noUpdate", None),
-        ("MISC", 6331) => config::effect("titleBar", None),
         ("MISC", 6334) => config::effect("DetectEncoding", None),
         ("MISC", 6114 | 6117) => config::effect("TaskList", None),
-        ("MISC", 6345 | 6346) => {
-            "Not performed: Zed's tab bar has no peek, and there is no document map."
-        }
+        ("MISC", 6346) => config::effect("MISC", Some("docPeekOnMap")),
         ("MISC", 6366) => {
             "Not performed: Folder as Workspace follows Zed's project panel for links."
         }

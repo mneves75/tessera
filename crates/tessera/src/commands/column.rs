@@ -24,6 +24,96 @@ use workspace::{ModalView, Workspace};
 
 use crate::dialog;
 
+/// `ScintillaPrimaryView columnSel2MultiEdit` (`ScintillaEditView.cpp:797-822`; EDIT-COLSEL-1).
+/// On, its default, an arrow, Home or End key in a column selection makes a caret of each of
+/// its lines, as Zed's selections already do. Off, the key leaves Scintilla's rectangle as one
+/// caret (`Editor::HorizontalMove`, `Editor.cxx:3815-3832`; `CursorUpOrDown`, `:3420-3431`):
+/// Left, Up and Home from the rectangle's start, Right, Down and End from its end; Left and
+/// Right stop there, the others then move. A column selection here is several selections that
+/// all keep a column goal, as Zed's column selections do.
+pub(crate) fn init(cx: &mut App) {
+    cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
+        if !editor.mode().is_full() {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let on = |end: bool, then: bool| {
+            let weak = weak.clone();
+            move |window: &mut Window, cx: &mut App| {
+                if let Some(editor) = weak.upgrade()
+                    && to_one_caret(&editor, end, window, cx)
+                    && !then
+                {
+                    return;
+                }
+                cx.propagate();
+            }
+        };
+        let left = on(false, false);
+        let right = on(true, false);
+        let up = on(false, true);
+        let down = on(true, true);
+        let home = on(false, true);
+        let end = on(true, true);
+        editor
+            .register_action(move |_: &editor::actions::MoveLeft, window, cx| left(window, cx))
+            .detach();
+        editor
+            .register_action(move |_: &editor::actions::MoveRight, window, cx| right(window, cx))
+            .detach();
+        editor
+            .register_action(move |_: &zed_actions::editor::MoveUp, window, cx| up(window, cx))
+            .detach();
+        editor
+            .register_action(move |_: &zed_actions::editor::MoveDown, window, cx| down(window, cx))
+            .detach();
+        editor
+            .register_action(
+                move |_: &editor::actions::MoveToBeginningOfLine, window, cx| home(window, cx),
+            )
+            .detach();
+        editor
+            .register_action(move |_: &editor::actions::MoveToEndOfLine, window, cx| {
+                end(window, cx)
+            })
+            .detach();
+    })
+    .detach();
+}
+
+/// With `columnSel2MultiEdit` off and a column selection in `editor`, leaves one caret at the
+/// selection's start, or its end with `end`; true when it did.
+fn to_one_caret(editor: &Entity<Editor>, end: bool, window: &mut Window, cx: &mut App) -> bool {
+    let multi_edit = crate::preferences::view_field("columnSel2MultiEdit", cx) != "no"
+        && crate::preferences::view_field("multiSelection", cx) != "no";
+    if multi_edit {
+        return false;
+    }
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let all = editor.selections.all::<MultiBufferOffset>(&snapshot);
+        let column = all.len() > 1
+            && all
+                .iter()
+                .all(|s| matches!(s.goal, language::SelectionGoal::HorizontalRange { .. }));
+        if !column {
+            return false;
+        }
+        let at = if end {
+            all.iter().map(|s| s.end).max()
+        } else {
+            all.iter().map(|s| s.start).min()
+        };
+        let Some(at) = at else {
+            return false;
+        };
+        editor.change_selections(Default::default(), window, cx, |s| {
+            s.select_ranges([at..at]);
+        });
+        true
+    })
+}
+
 /// The `IDM_*` names this module performs that act only on the editor and its open documents
 /// (ADR 0021; `tessera-cli run` performs them).
 pub(crate) const STAYS_IN: &[&str] = &["IDM_EDIT_COLUMNMODE"];
@@ -566,5 +656,68 @@ mod tests {
                 Leading::Spaces
             )
         );
+    }
+
+    /// EDIT-COLSEL-1: on, Down moves every line's caret of a column selection; off, Left leaves
+    /// one caret at the rectangle's start and Down one caret below its end
+    /// (`ScintillaEditView.cpp:797-822`, `Editor.cxx:3815-3832`, `:3420-3431`).
+    #[gpui::test]
+    async fn a_column_selection_becomes_carets_as_config_says(cx: &mut gpui::TestAppContext) {
+        use gpui::BorrowAppContext as _;
+        let (window, _workspace, editor) = editor_window(cx).await;
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let column = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_text("abcd\nefgh\nijkl\nmnop\n", window, cx);
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    s.select_ranges([
+                        MultiBufferOffset(1)..MultiBufferOffset(3),
+                        MultiBufferOffset(6)..MultiBufferOffset(8),
+                    ]);
+                    s.move_with(&mut |_, s| {
+                        s.goal = language::SelectionGoal::HorizontalRange {
+                            start: 1.0,
+                            end: 3.0,
+                        }
+                    });
+                });
+            });
+        };
+        let carets = |cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                editor
+                    .selections
+                    .all::<MultiBufferOffset>(&snapshot)
+                    .iter()
+                    .map(|s| (s.start.0, s.end.0))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        column(cx);
+        press("down", cx);
+        assert_eq!(carets(cx).len(), 2, "on: a caret on each line");
+        cx.update(|_, cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change(
+                    "ScintillaPrimaryView",
+                    Some("columnSel2MultiEdit"),
+                    "no"
+                ));
+            })
+        });
+        column(cx);
+        press("left", cx);
+        assert_eq!(carets(cx), vec![(1, 1)], "off: Left at the start");
+        column(cx);
+        press("down", cx);
+        assert_eq!(carets(cx), vec![(13, 13)], "off: Down from the end");
     }
 }

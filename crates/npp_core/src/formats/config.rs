@@ -1920,7 +1920,7 @@ const EFFECTS: &[(&str, &str)] = &[
         "StatusBar",
         "applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`)",
     ),
-    ("TabBar", "kept, no effect yet: Zed draws the tabs"),
+    ("TabBar", "per field (VIEW-TABBAR-1)"),
     (
         "ScintillaViewsSplitter",
         "applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`)",
@@ -2042,7 +2042,10 @@ const EFFECTS: &[(&str, &str)] = &[
         "openSaveDir",
         "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
     ),
-    ("titleBar", "kept, no effect yet: the window title is Zed's"),
+    (
+        "titleBar",
+        "applied: `short` shows the active document's file name in the window title, else its full path, after `*` while unsaved (VIEW-TITLE-1, `Notepad_plus.cpp:4360-4394`; `the_title_follows_title_bar_short`)",
+    ),
     (
         "insertDateTime",
         "applied: the customized format (EDIT-DATE-1) and the short and long order (EDIT-DATE-2)",
@@ -2069,7 +2072,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "Searching",
-        "applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` is the incremental bar's (SRCH-INC-1)",
+        "applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` puts the incremental bar above the document, else below, and the bar's ˄/˅ button flips it (SRCH-INC-1, `Notepad_plus.cpp:807`; `incremental::tests::the_bar_follows_config_xml`)",
     ),
     (
         "searchEngine",
@@ -2132,17 +2135,17 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "FindHistory",
         Some("incrementalMatchCase"),
-        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+        "applied: the incremental bar's box starts from it each time the bar shows and a click on the box writes it (SRCH-INC-1, `FindReplaceDlg.cpp:6507-6509`, `:6566-6579`; `incremental::tests::the_bar_follows_config_xml`, `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`)",
     ),
     (
         "FindHistory",
         Some("incrementalHighlightAll"),
-        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+        "applied: the incremental bar's box starts from it each time the bar shows and a click on the box writes it (SRCH-INC-1, `FindReplaceDlg.cpp:6507-6509`, `:6566-6579`; `incremental::tests::the_bar_follows_config_xml`, `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`)",
     ),
     (
         "FindHistory",
         Some("incrementalCount"),
-        "persisted: `find_window::incremental` reads it and `set_incremental` writes it as the bar's box changes (`find_window::tests::find_history_is_read_at_creation_and_written_at_quit`); the incremental bar applies it (SRCH-INC-1)",
+        "applied: the incremental bar's box starts from it each time the bar shows and a click on the box writes it (SRCH-INC-1, `FindReplaceDlg.cpp:6507-6509`, `:6566-6579`; `incremental::tests::the_bar_follows_config_xml`, `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`)",
     ),
     (
         "MISC",
@@ -2171,8 +2174,13 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "MISC",
+        Some("docPeekOnTab"),
+        "applied: hovering a tab whose document no view shows peeks at it (VIEW-PEEK-1, `NppNotification.cpp:684-716`; `a_hovered_tab_peeks_at_its_document`)",
+    ),
+    (
+        "MISC",
         Some("docPeekOnMap"),
-        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:685-760`); Zed's map draws only the active editor and its tabs have no hover hook",
+        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:718-760`); the map is the active editor's own minimap of its own buffer (DM-1), which only the vendored editor could point at another document",
     ),
     (
         "MISC",
@@ -2227,22 +2235,22 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "largeFileRestriction",
         Some("allowAutoCompletion"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_auto_completion` (VIEW-LARGE-1), which auto-completion (T3's `autocomplete.rs`) calls once track T4 merges",
+        "applied: in a large document, typing neither auto-inserts, opens the list nor shows a call tip unless `yes` (VIEW-LARGE-1, `NppNotification.cpp:213`; `a_large_document_completes_nothing_while_typing`)",
     ),
     (
         "largeFileRestriction",
         Some("allowBraceMatch"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_brace_match` (VIEW-LARGE-1), which brace matching (T1's `matching.rs`) calls once track T4 merges",
+        "applied: in a large document, brace matching lights nothing unless `yes` (VIEW-LARGE-1, `Notepad_plus.cpp:3222`; `a_large_document_lights_no_brace`)",
     ),
     (
         "largeFileRestriction",
         Some("allowSmartHilite"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_smart_hilite` (VIEW-LARGE-1), which smart highlighting (T1's `smart_highlight.rs`) calls once track T4 merges",
+        "applied: in a large document, smart highlighting lights nothing unless `yes` (VIEW-LARGE-1, `NppNotification.cpp:458,477`; `a_large_document_lights_no_occurrence`)",
     ),
     (
         "largeFileRestriction",
         Some("allowClickableLink"),
-        "kept, no effect yet: read into the large-file gate `Documents::allow_clickable_link` (VIEW-LARGE-1), which clickable links (T1's `links.rs`) calls once track T4 merges",
+        "applied: in a large document, links are neither underlined nor opened by a double click unless `yes` (VIEW-LARGE-1, `Notepad_plus.cpp:3722`; `a_large_document_has_no_clickable_link`)",
     ),
     (
         "multiInst",
@@ -2273,6 +2281,71 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "multiInst",
         Some("fuctionList"),
         "applied: under `-nosession`, the Function List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
+    ),
+    (
+        "TabBar",
+        Some("dragAndDrop"),
+        "applied: `no` stops a tab being dragged (VIEW-TABBAR-1, `TabBar.cpp:883-888`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("drawTopBar"),
+        "applied: the active tab's top bar, the focused or unfocused indicator (VIEW-TABBAR-1, `TabBar.cpp:1545-1572`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`)",
+    ),
+    (
+        "TabBar",
+        Some("drawInactiveTab"),
+        "applied: inactive tabs take *Inactive tabs*' background, else the active tab's (VIEW-TABBAR-1, `TabBar.cpp:1575-1590`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`)",
+    ),
+    (
+        "TabBar",
+        Some("reduce"),
+        "applied: `no` draws taller tabs, 25 to 22 (VIEW-TABBAR-1, `Notepad_plus.cpp:466`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("pinButton"),
+        "applied: every tab has a pin button beside its close button (VIEW-TABBAR-1, `TabBar.cpp:1632-1700`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("showOnlyPinnedButton"),
+        "applied: only pinned tabs have a pin button (VIEW-TABBAR-1, `TabBar.cpp:1679-1683`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("doubleClick2Close"),
+        "applied: a double click on a tab closes it (VIEW-TABBAR-1, `TabBar.cpp:1215-1229`; `the_tab_bar_follows_config_xml`)",
+    ),
+    (
+        "TabBar",
+        Some("quitOnEmpty"),
+        "applied: closing the last document sends File > Exit through the quit sequence (VIEW-TABBAR-1, `NppIO.cpp:957-964`; `closing_the_last_document_quits_when_config_says`)",
+    ),
+    (
+        "TabBar",
+        Some("tabCompactLabelLen"),
+        "applied: a longer file name shows its first characters and `...` (VIEW-TABBAR-1, `Buffer.cpp:294-305`; `the_tab_bar_follows_config_xml`, `a_long_name_is_compacted`)",
+    ),
+    (
+        "TabBar",
+        Some("vertical"),
+        "kept, no effect yet: Notepad++ stands the tab strip beside the document with its labels turned 90 degrees (`TCS_VERTICAL`, `TabBar.cpp:58`, `lfEscapement = 900` at `:407`); GPUI draws no turned text, and the vendored pane would have to lay its tab bar beside the item, a change to `Pane::render` beyond the tab bar (VIEW-TABBAR-1)",
+    ),
+    (
+        "TabBar",
+        Some("multiLine"),
+        "kept, no effect yet: `TCS_MULTILINE` (`TabBar.cpp:64`) wraps the tabs into rows; Zed's `ui::TabBar` is one tab high with a row that scrolls sideways (`tab_bar.rs:100`, `:133`), and the pane's pinned row, end drop target and scroll to the active tab assume that one row (`Pane::render_tab_bar`), so wrapping changes the ui component and the pane's scrolling and drop logic (VIEW-TABBAR-1)",
+    ),
+    (
+        "DarkMode",
+        Some("darkTabUseTheme"),
+        "applied: in dark mode inactive tabs take *Inactive tabs*' background only when `yes` (VIEW-TABBAR-1, `TabBar.cpp:1459-1464`; `tab_tints_follow_draw_top_bar_and_draw_inactive_tab`)",
+    ),
+    (
+        "DarkMode",
+        Some("lightTabUseTheme"),
+        "kept: Notepad++ reads it only in dark mode (`NppDarkMode::useTabTheme`, `NppDarkMode.cpp:663-666`), so it changes nothing there either (VIEW-TABBAR-1)",
     ),
     (
         "TabBar",
@@ -2313,6 +2386,11 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "ScintillaPrimaryView",
         Some("multiSelection"),
         "applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("columnSel2MultiEdit"),
+        "applied: off, an arrow, Home or End key leaves a column selection as one caret; on, a caret on each of its lines (EDIT-COLSEL-1, `ScintillaEditView.cpp:797-822`; `commands::column::tests::a_column_selection_becomes_carets_as_config_says`)",
     ),
     (
         "ScintillaPrimaryView",

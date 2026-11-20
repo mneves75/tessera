@@ -216,3 +216,41 @@ async fn a_caret_after_a_wide_character_finds_no_brace(cx: &mut TestAppContext) 
         (None, None)
     );
 }
+
+/// VIEW-LARGE-1 (`allowBraceMach`, `Notepad_plus.cpp:3222`): a large document lights no brace
+/// until `largeFileRestriction` allows brace matching. Tag matching is not gated: Notepad++
+/// calls `tagMatch` after `braceMatch` without asking (`NppNotification.cpp:469-475`).
+#[gpui::test]
+async fn a_large_document_lights_no_brace(cx: &mut TestAppContext) {
+    let (_folder, window, editor) = editing("a.html", "<p>(x)</p>\n", cx).await;
+    let buffer = editor
+        .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+        .expect("one buffer");
+    let documents = cx
+        .update(|cx| crate::documents::global(cx))
+        .expect("documents");
+    documents.make_large(buffer.entity_id());
+    let set = |entry: &str, attr: Option<&str>, raw: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change(entry, attr, raw));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+    };
+    set("TagsMatchHighLight", None, "yes", cx);
+    caret(window, &editor, 4, cx);
+    assert!(
+        lit(&editor, cx).is_none_or(|(_, ranges)| ranges.is_empty()),
+        "no brace in a large document"
+    );
+    let [tag, _] = cx.update(|cx| super::tag_colours(cx));
+    caret(window, &editor, 1, cx);
+    assert!(
+        !painted(window, &editor, tag, cx).is_empty(),
+        "tags still match"
+    );
+    set("largeFileRestriction", Some("allowBraceMatch"), "yes", cx);
+    caret(window, &editor, 4, cx);
+    assert_eq!(lit(&editor, cx).expect("a pair").1, [3..4, 5..6]);
+}

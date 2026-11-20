@@ -86,7 +86,15 @@ pub(crate) fn refresh(editor: &Entity<Editor>, window: &mut Window, cx: &mut App
             other.update(cx, |other, cx| other.clear_background_highlights(KEY, cx));
         }
     }
-    let word = if settings.enabled {
+    // `allowSmartHilite` (VIEW-LARGE-1, `NppNotification.cpp:458,477`).
+    let allowed = own.is_none_or(|buffer| {
+        crate::documents::large_file::allows(
+            buffer,
+            crate::documents::Documents::allow_smart_hilite,
+            cx,
+        )
+    });
+    let word = if settings.enabled && allowed {
         selected_word(editor, whole_word, window, cx)
     } else {
         None

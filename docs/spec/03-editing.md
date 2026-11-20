@@ -498,10 +498,14 @@ whatever the path names at save time): Save stays bound to the file that was ope
 - The gates `allowBraceMatch`, `allowAutoCompletion`, `allowSmartHilite` and `allowClickableLink`
   (`Buffer.cpp:796-819`) are `Documents::allow_brace_match`, `allow_auto_completion`,
   `allow_smart_hilite` and `allow_clickable_link`: open for a document that is not large, when
-  allowed, or with the restriction off. Their callers belong to other features: brace matching
-  (`NppNotification.cpp:469`, T1's `matching.rs`), auto-completion (`:601`, `:666`, T3's
-  `autocomplete.rs`), smart highlighting (`:448`, `:458`, T1's `smart_highlight.rs`) and clickable
-  links (`:213`, `:477`, T1's `links.rs`).
+  allowed, or with the restriction off. Their callers: brace matching (`Notepad_plus.cpp:3222`,
+  `matching::refresh`), auto-insert and typing completion (`NppNotification.cpp:213`,
+  `autocomplete.rs`: `auto_insert`, `char_added`, `is_completion_trigger`; the Auto-Completion
+  commands are not gated, as in Notepad++), smart highlighting (`:458`, `:477`,
+  `smart_highlight::refresh`) and clickable links (`Notepad_plus.cpp:3722`, `links.rs`: the
+  underline and the double click). Tests `a_large_document_lights_no_brace`,
+  `a_large_document_completes_nothing_while_typing`, `a_large_document_lights_no_occurrence`,
+  `a_large_document_has_no_clickable_link`.
 - A file whose load buffer passes `INT_MAX` (`size + min(1 MiB, size / 6)`,
   `Buffer.cpp:2044-2084`) asks `WantToOpenHugeFile` first, unless `suppress2GBWarning`. Tessera's
   load door refuses the read before any byte is read and asks; Yes opens the file again. The
@@ -1024,9 +1028,7 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   `.prefPane` and `.jar`, matched in any case on the resolved path. A path that cannot be resolved is asked about. The check reads the
   file's metadata on the UI thread when the link is double clicked.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
-  not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the
-  large-file restriction (`allowClickableLink`, `Buffer.cpp:815-819`) is not applied, since
-  Tessera has none; the UNC network-path warning (`:399-424`) has no macOS counterpart.
+  not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the UNC network-path warning (`:399-424`) has no macOS counterpart.
 - Tests: `a_link_notepad_plus_plus_rejects_opens_on_no_click`, `a_double_click_opens_an_accepted_link`,
   `a_click_or_cmd_click_opens_no_link`, `a_disabled_link_is_text`,
   `a_link_without_underline_still_opens`, `a_file_link_to_a_program_is_refused`,
@@ -1320,9 +1322,12 @@ lineCopyCutWithoutSelection` is `yes`, its default (`Parameters.h:964`); with `n
 (`NppCommands.cpp:495-529`). Preferences' Editing 1 page writes the field (`preference.rc:145`).
 Tessera: Zed's Cut and Copy already take the line; a listener that runs before them stops them
 when the field is `no` and every selection is empty (`edit_keys::guard`, test
-`cut_without_a_selection_follows_config_xml`). Deviation: Notepad++ also greys Cut and Copy out
-in the menu then (`checkClipboard`, `Notepad_plus.cpp:2711-2735`); Tessera's menu does not
-follow the selection.
+`cut_without_a_selection_follows_config_xml`). The menu bar greys Cut and Copy then
+(`checkClipboard`, `Notepad_plus.cpp:2710-2731`): `MenuState::nothing_to_cut`, rebuilt when an
+editor's selection changes while the field is off (`menus::watch_selections`; test
+`cut_and_copy_grey_without_a_selection_when_config_says`). Deviations: Copy stays greyed while
+the Find window's field could copy (`allowCopyAction`, `:2722-2727`); the rest of
+`checkClipboard` (Paste, Delete, the case items, Redact) does not follow the selection.
 
 ## Backspace in indentation (EDIT-BKSP-1)
 
@@ -1364,8 +1369,8 @@ Tessera: the rules are `npp_core::auto_insert`, run from `autocomplete::auto_ins
 Zed's `InputHandled`, before the call tip. Zed's own `use_autoclose`, `use_auto_surround` and
 `jsx_tag_auto_close` are off (`TESSERA_SETTINGS`). Deviations: the record is kept per editor, not
 per view, and the check that the caret is not inside an HTML script block (`:696-703`,
-`SCE_HJ_START`) is not made, since Tessera's highlighter keeps no Scintilla styles. Large-file
-mode's `allowAutoCompletion` gate is T4's and not read yet. The Preferences dialog's six
+`SCE_HJ_START`) is not made, since Tessera's highlighter keeps no Scintilla styles. In a large
+document nothing is inserted unless `largeFileRestriction allowAutoCompletion` (VIEW-LARGE-1). The Preferences dialog's six
 Auto-Insert checks write the fields (PREF-CTRL-1). Tests: `npp_core::auto_insert` unit tests,
 `auto_insert_follows_config_xml`, `auto_insert_closes_an_html_tag`,
 `zed_closes_no_bracket_quote_or_tag`.
@@ -1406,9 +1411,8 @@ lights occurrences. Tests: `smart_highlight::tests` in both crates.
 
 Tessera deviations. Notepad++ searches only the lines on screen and again after each scroll
 (`highlightViewWithWord`, `:29-97`); Tessera searches the whole document once, which paints the
-same matches on screen. The large-file gate `largeFileRestriction allowSmartHilite`
-(`Buffer.cpp:808-813`) is not applied yet: it belongs at the top of
-`smart_highlight::refresh`, once large-file mode exists (T4).
+same matches on screen. In a large document `smart_highlight::refresh` paints nothing unless
+`largeFileRestriction allowSmartHilite` (`Buffer.cpp:808-813`; VIEW-LARGE-1).
 
 ## Brace matching (EDIT-BRACE-1)
 
@@ -1436,9 +1440,9 @@ Tessera deviations. A document whose style mirror lags its text (between an edit
 repaint) is matched with every brace counting, as past the end-styled mark. Notepad++ also lights
 the indent guide at the pair's column (`SCI_SETHIGHLIGHTGUIDE`) and greys the two commands when
 there is no match (`:3247-3249`); Tessera does neither (Zed draws its own active indent guide;
-the menu's enabled state is the menu table's). The large-file gate
-`largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`) is not applied yet: it belongs at
-the top of `matching::refresh`, once large-file mode exists (T4).
+the menu's enabled state is the menu table's). In a large document `matching::refresh` lights
+no brace unless `largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`; VIEW-LARGE-1); tag
+matching is not gated, as `NppNotification.cpp:469-475` calls `tagMatch` without asking.
 
 ## Margins, current line, edge, scrolling and padding (EDIT-LINE-1, EDIT-EDGE-1, EDIT-PAD-1)
 
@@ -1553,3 +1557,19 @@ bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
   positions (`text::Selection<Anchor>`, start and end only) that cannot lie past a line's end, so
   the option would need a new caret type through the `text` crate and every editor path, not one
   contained vendored hook. Column selections stop at each line's end for the same reason.
+
+## EDIT-COLSEL-1 — Column selection to multi-editing
+
+`ScintillaPrimaryView columnSel2MultiEdit` (`Parameters.cpp:7348`; Preferences › Editing 2 ›
+Enable Column Selection to Multi-Editing, `preference.rc:158`). On, its default, Left, Right,
+Up, Down, Home and End in a column selection make a caret of each of its lines
+(`ScintillaEditView.cpp:797-822`), which Zed's column selection already is. Off, the key leaves
+Scintilla's rectangle as one caret: Left, Up and Home from the rectangle's start, Right, Down and
+End from its end; Left and Right stop there, and the others then move
+(`Editor::HorizontalMove`, `scintilla/src/Editor.cxx:3815-3832`; `CursorUpOrDown`, `:3420-3431`).
+The listener is `commands::column::init`. A column selection is several selections that all keep
+a column goal. Departures: Return and Backspace in a column selection with the field off do what
+Zed's carets do, where Scintilla's rectangle has its own rules; Escape with the field on keeps
+Zed's behaviour; Preferences does not grey the box while Multi-Editing is off, though the saved
+value is `no` then (`Parameters.cpp:7618-7619`). Test
+`commands::column::tests::a_column_selection_becomes_carets_as_config_says`.

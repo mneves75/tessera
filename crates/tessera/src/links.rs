@@ -64,7 +64,7 @@ fn settings(cx: &App) -> (UrlMode, String) {
 fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     editor.clear_highlights(URL_KEY, cx);
     let (mode, schemes) = settings(cx);
-    if !mode.underlined() {
+    if !mode.underlined() || !clickable(editor, cx) {
         return;
     }
     let top = editor.scroll_position(cx).y.max(0.);
@@ -106,6 +106,22 @@ fn mark(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
         false,
         cx,
     );
+}
+
+/// `allowClickableLink` (VIEW-LARGE-1, `Notepad_plus.cpp:3722`): a large document gets no
+/// underline, and a double click, which looks for it (`NppNotification.cpp:381-383`), no link.
+fn clickable(editor: &Editor, cx: &App) -> bool {
+    editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .is_none_or(|buffer| {
+            crate::documents::large_file::allows(
+                buffer.entity_id(),
+                crate::documents::Documents::allow_clickable_link,
+                cx,
+            )
+        })
 }
 
 /// `SCN_DOUBLECLICK` with no modifier (`NppNotification.cpp:376-430`): on a link, the caret goes
@@ -241,7 +257,7 @@ fn link_parts(link: &str) -> Option<(String, Option<String>)> {
 /// (EDIT-WORD-1) leaves such a double click to the link (`NppNotification.cpp:376-430`).
 pub(crate) fn link_at(editor: &Editor, offset: MultiBufferOffset, cx: &App) -> Option<String> {
     let (mode, schemes) = settings(cx);
-    if !mode.enabled() || !editor.mode().is_full() {
+    if !mode.enabled() || !editor.mode().is_full() || !clickable(editor, cx) {
         return None;
     }
     let buffer = editor.buffer().read(cx).snapshot(cx);
@@ -454,6 +470,50 @@ mod tests {
             caret.is_empty() && caret.start > 0 && caret.start <= link.len(),
             "{caret:?}"
         );
+    }
+
+    /// VIEW-LARGE-1 (`allowClickableLink`, `Notepad_plus.cpp:3722`): in a large document the
+    /// link is neither underlined nor opened by a double click, which looks for the underline
+    /// (`NppNotification.cpp:381-383`), until `largeFileRestriction` allows clickable links.
+    #[gpui::test]
+    async fn a_large_document_has_no_clickable_link(cx: &mut TestAppContext) {
+        let mut opened = link_document("http://example.com/", "2", cx).await;
+        let (on_link, editor, cx) = (opened.on_link, opened.editor.clone(), &mut opened.cx);
+        let buffer = editor
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .expect("one buffer");
+        let documents = cx
+            .update(|_, cx| crate::documents::global(cx))
+            .expect("documents");
+        documents.make_large(buffer.entity_id());
+        let rescroll = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scroll_position(gpui::point(0., 0.5), window, cx);
+                    editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        rescroll(cx);
+        assert_eq!(
+            underlined(&editor, cx),
+            Vec::<String>::new(),
+            "no underline"
+        );
+        double_click(cx, on_link);
+        assert_eq!(cx.opened_url(), None, "no link opens");
+        cx.update(|_, cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change(
+                    "largeFileRestriction",
+                    Some("allowClickableLink"),
+                    "yes"
+                ));
+            })
+        });
+        rescroll(cx);
+        assert_eq!(underlined(&editor, cx).len(), 1, "allowed: underlined");
     }
 
     /// Only the double click opens a link: a click or a Cmd-click on it opens nothing.

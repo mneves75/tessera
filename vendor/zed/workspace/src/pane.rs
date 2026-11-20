@@ -520,13 +520,42 @@ pub struct TagStackEntry {
     pub target: NavigationEntry,
 }
 
-/// Tessera: a tab's background and top bar, asked of its item and whether it is active each time
-/// the tab is drawn; unset, tabs draw as upstream.
+/// Tessera: a tab's background and top bar, asked of its item, whether it is active and whether
+/// its pane has the focus each time the tab is drawn; unset, tabs draw as upstream.
 pub struct TabTint(
-    pub Box<dyn Fn(&dyn ItemHandle, bool, &App) -> (Option<gpui::Hsla>, Option<gpui::Hsla>)>,
+    pub Box<dyn Fn(&dyn ItemHandle, bool, bool, &App) -> (Option<gpui::Hsla>, Option<gpui::Hsla>)>,
 );
 
 impl gpui::Global for TabTint {}
+
+/// Tessera: how the tab bar behaves, from Notepad++'s `TabBar` settings; unset, as upstream.
+pub struct TabBarLook {
+    /// A tab can be dragged (`dragAndDrop`).
+    pub drag_and_drop: bool,
+    /// Every tab has a pin button (`pinButton`); without it a pinned tab shows its close button.
+    pub pin_button: bool,
+    /// Only a pinned tab has its pin button (`showOnlyPinnedButton`).
+    pub show_only_pinned_button: bool,
+    /// A double click on a tab closes it (`doubleClick2Close`).
+    pub double_click_to_close: bool,
+    /// The label a tab shows in place of its title (`tabCompactLabelLen`), from the title.
+    pub label: Option<Rc<dyn Fn(&str) -> Option<SharedString>>>,
+}
+
+impl gpui::Global for TabBarLook {}
+
+/// Tessera: the view a hovered tab shows in place of its tooltip, from its item; `None`, the
+/// tooltip is upstream's.
+pub struct TabPeek(
+    pub Rc<dyn Fn(&dyn ItemHandle, &mut Window, &mut App) -> Option<gpui::AnyView>>,
+);
+
+impl gpui::Global for TabPeek {}
+
+/// Tessera: set, each pane draws its toolbar below its active item instead of above it.
+pub struct ToolbarAtBottom;
+
+impl gpui::Global for ToolbarAtBottom {}
 
 /// Tessera: the menu a right click on the tab at an index of a pane opens; unset, the tab menu is
 /// upstream's.
@@ -2900,18 +2929,32 @@ impl Pane {
             .map(|id| id == item.item_id())
             .unwrap_or(false);
 
-        let label = item.tab_content(
-            TabContentParams {
-                detail: Some(detail),
-                selected: is_active,
-                preview: is_preview,
-                deemphasized: !self.has_focus(window, cx),
-                max_title_len: None,
-                truncate_title_middle: false,
-            },
-            window,
-            cx,
-        );
+        let look = cx.try_global::<TabBarLook>();
+        let pins = look.map(|look| (look.pin_button, look.show_only_pinned_button));
+        let (drag_and_drop, double_click_to_close) = look.map_or((true, false), |look| {
+            (look.drag_and_drop, look.double_click_to_close)
+        });
+        let compact = look
+            .and_then(|look| look.label.clone())
+            .and_then(|label| label(&item.tab_content_text(detail, cx)));
+        let label = match compact {
+            // Tessera: the compact label, coloured as an editor's title is.
+            Some(text) => Label::new(text)
+                .color(if is_active { Color::Default } else { Color::Muted })
+                .into_any_element(),
+            None => item.tab_content(
+                TabContentParams {
+                    detail: Some(detail),
+                    selected: is_active,
+                    preview: is_preview,
+                    deemphasized: !self.has_focus(window, cx),
+                    max_title_len: None,
+                    truncate_title_middle: false,
+                },
+                window,
+                cx,
+            ),
+        };
 
         let icon = self.tab_icon_element(item, is_active, window, cx);
 
@@ -2955,9 +2998,10 @@ impl Pane {
         let has_file_icon = icon.is_some();
 
         let capability = item.capability(cx);
+        let focused = self.has_focus(window, cx);
         let (tint, top_bar) = cx
             .try_global::<TabTint>()
-            .map_or((None, None), |tint| (tint.0)(item, is_active, cx));
+            .map_or((None, None), |tint| (tint.0)(item, is_active, focused, cx));
         let tab = Tab::new(ix)
             .tint(tint, top_bar)
             .position(if is_first_item {
@@ -2975,6 +3019,12 @@ impl Pane {
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
+                    if event.click_count() > 1 && double_click_to_close {
+                        // Tessera: the close button's close (`TCN_TABDELETE`).
+                        pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
+                            .detach_and_log_err(cx);
+                        return;
+                    }
                     if event.click_count() > 1 {
                         pane.unpreview_item_if_preview(item_id);
                         let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
@@ -3004,16 +3054,18 @@ impl Pane {
                     cx.stop_propagation();
                 }),
             )
-            .on_drag(
-                DraggedTab {
-                    item: item.boxed_clone(),
-                    pane: cx.entity(),
-                    detail,
-                    is_active,
-                    ix,
-                },
-                |tab, _, _, cx| cx.new(|_| tab.clone()),
-            )
+            .when(drag_and_drop, |tab| {
+                tab.on_drag(
+                    DraggedTab {
+                        item: item.boxed_clone(),
+                        pane: cx.entity(),
+                        detail,
+                        is_active,
+                        ix,
+                    },
+                    |tab, _, _, cx| cx.new(|_| tab.clone()),
+                )
+            })
             .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                 let mut styled_tab = tab
                     .bg(cx.theme().colors().drop_target_background)
@@ -3052,6 +3104,65 @@ impl Pane {
             }))
             .start_slot::<Indicator>(indicator)
             .map(|this| {
+                if let Some((pin_button, only_pinned)) = pins {
+                    // Tessera: Notepad++'s pin and close buttons, side by side
+                    // (TabBar.cpp:1605-1700); without a pin button a pinned tab can be closed.
+                    let pin = (pin_button && (is_pinned || !only_pinned)).then(|| {
+                        h_flex()
+                            .debug_selector(move || format!("TAB-PIN-{ix}"))
+                            .child(
+                                IconButton::new("pin tab", IconName::Pin)
+                                    .shape(IconButtonShape::Square)
+                                    .icon_color(if is_pinned {
+                                        Color::Default
+                                    } else {
+                                        Color::Muted
+                                    })
+                                    .size(ButtonSize::None)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(Tooltip::text(if is_pinned {
+                                        "Unpin Tab"
+                                    } else {
+                                        "Pin Tab"
+                                    }))
+                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                        if is_pinned {
+                                            pane.unpin_tab_at(ix, window, cx);
+                                        } else {
+                                            pane.pin_tab_at(ix, window, cx);
+                                        }
+                                    })),
+                            )
+                    });
+                    let close = match show_close_button {
+                        ShowCloseButton::Always => {
+                            Some(IconButton::new("close tab", IconName::Close))
+                        }
+                        ShowCloseButton::Hover if is_active => {
+                            Some(IconButton::new("close tab", IconName::Close))
+                        }
+                        ShowCloseButton::Hover => {
+                            Some(IconButton::new("close tab", IconName::Close).visible_on_hover(""))
+                        }
+                        ShowCloseButton::Hidden => None,
+                    }
+                    .map(|button| {
+                        button
+                            .shape(IconButtonShape::Square)
+                            .icon_color(Color::Muted)
+                            .size(ButtonSize::None)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Close Tab"))
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
+                                    .detach_and_log_err(cx);
+                            }))
+                    });
+                    if pin.is_none() && close.is_none() {
+                        return this;
+                    }
+                    return this.end_slot(h_flex().gap_0p5().children(pin).children(close));
+                }
                 let end_slot_action: &'static dyn Action;
                 let end_slot_tooltip_text: &'static str;
                 let end_slot = if is_pinned {
@@ -3121,7 +3232,26 @@ impl Pane {
                         None
                     })
                     .child(label)
-                    .map(|this| match tab_tooltip_content {
+                    .map(|this| match cx.try_global::<TabPeek>().map(|peek| peek.0.clone()) {
+                        // Tessera: the peek, else the tooltip upstream would show.
+                        Some(peek) => {
+                            let peeked = item.boxed_clone();
+                            this.tooltip(move |window, cx| {
+                                if let Some(view) = peek(&*peeked, window, cx) {
+                                    return view;
+                                }
+                                match &tab_tooltip_content {
+                                    Some(TabTooltipContent::Custom(element_fn)) => {
+                                        element_fn(window, cx)
+                                    }
+                                    Some(TabTooltipContent::Text(text)) => {
+                                        Tooltip::simple(text.clone(), cx)
+                                    }
+                                    None => Tooltip::simple("", cx),
+                                }
+                            })
+                        }
+                        None => this.map(|this| match tab_tooltip_content {
                         Some(TabTooltipContent::Text(text)) => {
                             if capability.editable() {
                                 this.tooltip(Tooltip::text(text))
@@ -3136,6 +3266,7 @@ impl Pane {
                             this.tooltip(move |window, cx| element_fn(window, cx))
                         }
                         None => this,
+                    }),
                     })
                     .when(capability == Capability::Read && has_file_icon, |this| {
                         this.child(read_only_toggle(true))
@@ -4677,8 +4808,14 @@ impl Render for Pane {
                                 .v_flex()
                                 .size_full()
                                 .overflow_hidden()
-                                .child(self.toolbar.clone())
-                                .child(item.to_any_view())
+                                // Tessera: the toolbar below the item with ToolbarAtBottom.
+                                .map(|div| {
+                                    if cx.has_global::<ToolbarAtBottom>() {
+                                        div.child(item.to_any_view()).child(self.toolbar.clone())
+                                    } else {
+                                        div.child(self.toolbar.clone()).child(item.to_any_view())
+                                    }
+                                })
                         } else {
                             let placeholder = div
                                 .id("pane_placeholder")

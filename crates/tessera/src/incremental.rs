@@ -1,6 +1,6 @@
 //! The incremental search bar (SRCH-INC-1, M3 ticket 10): `FindIncrementDlg`
-//! (`FindReplaceDlg.cpp:6432-6765`) as a toolbar item of each pane, at the top of the pane (an
-//! exception: Notepad++'s bar sits at the bottom unless `incrementalSearchBarAtTop`). The rules
+//! (`FindReplaceDlg.cpp:6432-6765`) as a toolbar item of each pane, below the document unless
+//! config.xml's `incrementalSearchBarAtTop` puts it above (`Notepad_plus.cpp:807`). The rules
 //! are `npp_core::search::incremental`'s; this is the field, its three check boxes, the status,
 //! the red field when nothing is found and the highlight (`SCE_UNIVERSAL_FOUND_STYLE_INC`).
 
@@ -29,6 +29,9 @@ actions!(
         Previous,
         /// Escape (`IDCANCEL`, `:6535-6540`).
         Close,
+        /// The ˄/˅ button (`IDC_GOUPDOWN_TOGGLE_BUTTON`, `:6525-6532`): the bar moves to the
+        /// other end and the field is written.
+        ToggleEnd,
     ]
 );
 
@@ -39,6 +42,50 @@ const HIGHLIGHT: HighlightKey = HighlightKey::HighlightsTreeView(LAYERS);
 /// the other indicators are drawn with (`ScintillaEditView.cpp:454-463`).
 fn colour() -> Hsla {
     gpui::rgba(0x0080FF64).into()
+}
+
+/// `Searching incrementalSearchBarAtTop` (`Notepad_plus.cpp:807`, `:2772`): the bar is in the
+/// top rebar when yes and the bottom one otherwise. The panes' toolbars hold only the bar, so the
+/// vendored pane's `ToolbarAtBottom` moves them all; it follows the field as it changes.
+pub(crate) fn init(cx: &mut App) {
+    place(cx);
+    cx.observe_global::<crate::preferences::Preferences>(place)
+        .detach();
+}
+
+fn at_top(cx: &App) -> bool {
+    cx.try_global::<crate::preferences::Preferences>()
+        .is_some_and(|preferences| {
+            preferences
+                .config
+                .value("Searching", Some("incrementalSearchBarAtTop"))
+                == Some("yes")
+        })
+}
+
+fn place(cx: &mut App) {
+    let bottom = !at_top(cx);
+    if bottom == cx.has_global::<workspace::ToolbarAtBottom>() {
+        return;
+    }
+    if bottom {
+        cx.set_global(workspace::ToolbarAtBottom);
+    } else {
+        cx.remove_global::<workspace::ToolbarAtBottom>();
+    }
+    cx.refresh_windows();
+}
+
+fn toggle_end(cx: &mut App) {
+    let value = if at_top(cx) { "no" } else { "yes" };
+    if cx.has_global::<crate::preferences::Preferences>() {
+        gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+            cx,
+            |preferences, _| {
+                preferences.change("Searching", Some("incrementalSearchBarAtTop"), value);
+            },
+        );
+    }
 }
 
 /// Puts a bar in every pane of `workspace`, the panes made later included.
@@ -85,6 +132,12 @@ pub(crate) fn show(workspace: &Workspace, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// The boxes as `<FindHistory>` holds them (`WM_INITDIALOG`, `FindReplaceDlg.cpp:6507-6509`).
+fn saved_boxes(cx: &App) -> IncrementalSearch {
+    let boxes = crate::find_window::incremental(cx);
+    IncrementalSearch::new(boxes.match_case, boxes.highlight_all, boxes.count)
+}
+
 pub(crate) struct IncrementalBar {
     field: Entity<Editor>,
     focus: FocusHandle,
@@ -116,9 +169,7 @@ impl IncrementalBar {
         IncrementalBar {
             field,
             focus: cx.focus_handle(),
-            // `_isIncrementalMatchCase`, `_isIncrementalHighlightAll`, `_isIncrementalCount`
-            // start off (`Parameters.h`); `config.xml`'s values are not applied.
-            model: IncrementalSearch::new(false, false, false),
+            model: saved_boxes(cx),
             editor: None,
             shown: false,
             status: None,
@@ -148,6 +199,18 @@ impl IncrementalBar {
                 .text_for_range(range)
                 .collect::<String>()
         });
+        // Notepad++'s one bar keeps its boxes; each pane's bar here takes them from
+        // `<FindHistory>`, which every bar writes on a click.
+        let saved = saved_boxes(cx);
+        if (saved.match_case, saved.highlight_all, saved.count)
+            != (
+                self.model.match_case,
+                self.model.highlight_all,
+                self.model.count,
+            )
+        {
+            self.model = saved;
+        }
         self.shown = true;
         cx.emit(ToolbarItemEvent::ChangeLocation(
             ToolbarItemLocation::Secondary,
@@ -235,21 +298,40 @@ impl IncrementalBar {
         on: bool,
         event: fn(bool) -> Event,
         cx: &mut Context<Self>,
-    ) -> Checkbox {
+    ) -> impl IntoElement {
         let bar = cx.entity().downgrade();
-        Checkbox::new(id, ToggleState::from(on))
+        let check = Checkbox::new(id, ToggleState::from(on))
             .label(label)
             .on_click(move |toggled, window, cx| {
                 let on = *toggled == ToggleState::Selected;
-                bar.update(cx, |bar, cx| bar.handle(event(on), window, cx))
-                    .ok();
-            })
+                bar.update(cx, |bar, cx| {
+                    bar.handle(event(on), window, cx);
+                    // A click writes the boxes to `<FindHistory>` at once (`:6566-6579`).
+                    let model = &bar.model;
+                    crate::find_window::set_incremental(
+                        npp_core::search::settings::Incremental {
+                            match_case: model.match_case,
+                            highlight_all: model.highlight_all,
+                            count: model.count,
+                        },
+                        cx,
+                    );
+                })
+                .ok();
+            });
+        div().debug_selector(move || id.to_owned()).child(check)
     }
 
-    fn button(&self, id: &'static str, label: &'static str, action: Box<dyn Action>) -> Button {
-        Button::new(id, label).on_click(move |_, window, cx| {
+    fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Box<dyn Action>,
+    ) -> impl IntoElement {
+        let button = Button::new(id, label).on_click(move |_, window, cx| {
             window.dispatch_action(action.boxed_clone(), cx);
-        })
+        });
+        div().debug_selector(move || id.to_owned()).child(button)
     }
 
     /// The status text, with the user's digit grouping (`commafyInt`).
@@ -344,7 +426,13 @@ impl Render for IncrementalBar {
                 }),
             )
             .on_action(cx.listener(|bar, _: &Close, window, cx| bar.close(window, cx)))
+            .on_action(|_: &ToggleEnd, _, cx| toggle_end(cx))
             .child(self.button("incremental-close", "X", Box::new(Close)))
+            .child(self.button(
+                "incremental-end",
+                if at_top(cx) { "˅" } else { "˄" },
+                Box::new(ToggleEnd),
+            ))
             .child(Label::new("Find:"))
             .child(
                 div()
@@ -491,6 +579,13 @@ mod tests {
         let (window, workspace, editor, _folder) = open(b"foo food fool\n", cx).await;
         cx.update(|cx| {
             crate::keymap::load(cx);
+            // config.xml's Count is on by default; this test reads the status without it.
+            gpui::BorrowAppContext::update_global::<crate::preferences::Preferences, _>(
+                cx,
+                |preferences, _| {
+                    preferences.change("FindHistory", Some("incrementalCount"), "no");
+                },
+            );
         });
         let bar = bar(&workspace, cx);
         assert!(!shown(&bar, cx));
@@ -660,5 +755,71 @@ mod tests {
             cx.update(|cx| crate::find_window::dialog(cx)).is_none(),
             "the Find dialog was not involved"
         );
+    }
+
+    /// The boxes start as `<FindHistory>` holds them (`FindReplaceDlg.cpp:6507-6509`) and a
+    /// click on one writes it back (`:6566-6579`); the bar sits below the document unless
+    /// `incrementalSearchBarAtTop` (`Notepad_plus.cpp:807`), and its ˄/˅ button flips that.
+    #[gpui::test]
+    async fn the_bar_follows_config_xml(cx: &mut TestAppContext) {
+        use gpui::BorrowAppContext as _;
+        let (window, workspace, _editor, _folder) = open(b"foo Foo\n", cx).await;
+        cx.update(|cx| {
+            cx.update_global::<crate::preferences::Preferences, _>(|preferences, _| {
+                assert!(preferences.change("FindHistory", Some("incrementalMatchCase"), "yes"));
+                assert!(preferences.change("FindHistory", Some("incrementalCount"), "no"));
+            })
+        });
+        send(window, command("IDM_SEARCH_FINDINCREMENT"), cx);
+        let bar = bar(&workspace, cx);
+        let boxes = |cx: &mut TestAppContext| {
+            cx.read(|cx| {
+                let model = &bar.read(cx).model;
+                (model.match_case, model.highlight_all, model.count)
+            })
+        };
+        assert_eq!(boxes(cx), (true, false, false));
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let field = cx.debug_bounds("incremental-field").expect("the field");
+        let height = cx.update(|window, _| window.viewport_size().height);
+        assert!(
+            field.origin.y > height / 2.,
+            "below the document: {field:?}"
+        );
+
+        let click = |at: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let highlight_all = cx
+            .debug_bounds("incremental-highlight-all")
+            .expect("the box")
+            .center();
+        click(highlight_all, cx);
+        let saved = cx.update(|_, cx| crate::find_window::incremental(cx));
+        assert_eq!(
+            (saved.match_case, saved.highlight_all, saved.count),
+            (true, true, false)
+        );
+
+        let end = cx
+            .debug_bounds("incremental-end")
+            .expect("the button")
+            .center();
+        click(end, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let field = cx.debug_bounds("incremental-field").expect("the field");
+        assert!(
+            field.origin.y < height / 2.,
+            "above the document: {field:?}"
+        );
+        let value = cx.update(|_, cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value("Searching", Some("incrementalSearchBarAtTop"))
+                .map(str::to_owned)
+        });
+        assert_eq!(value.as_deref(), Some("yes"));
     }
 }

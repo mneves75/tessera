@@ -50,6 +50,7 @@ pub mod split;
 pub mod style_config;
 pub mod summary;
 pub mod symbols;
+pub mod tab_bar;
 pub mod theme;
 pub mod udl;
 pub mod url;

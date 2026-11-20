@@ -495,9 +495,18 @@ impl auto_insert::Doc for Snapshot<'_> {
     }
 }
 
+/// `allowAutoCompletion` (VIEW-LARGE-1, `NppNotification.cpp:213`): a large document gets
+/// neither auto-insert nor `AutoCompletion::update` while typing, until config.xml allows it.
+fn allowed(buffer: EntityId, cx: &App) -> bool {
+    crate::documents::large_file::allows(
+        buffer,
+        crate::documents::Documents::allow_auto_completion,
+        cx,
+    )
+}
+
 /// `insertMatchedChars` after a typed character (`NppNotification.cpp:212-218`): with a pair on,
-/// one caret, and no macro recording or playing. `allowAutoCompletion` (large-file mode, T4)
-/// gates it in Notepad++ too, and is not read yet.
+/// one caret, no macro recording or playing, and [`allowed`].
 fn auto_insert(editor: &mut Editor, ch: char, window: &mut Window, cx: &mut Context<Editor>) {
     let pairs = matched_pairs(cx);
     if !pairs.any()
@@ -510,6 +519,9 @@ fn auto_insert(editor: &mut Editor, ch: char, window: &mut Window, cx: &mut Cont
     let Some(buffer) = singleton(editor, cx) else {
         return;
     };
+    if !allowed(buffer.entity_id(), cx) {
+        return;
+    }
     let tag = match crate::highlight::document_language(buffer.entity_id(), cx) {
         Some((LangType::Html, _)) => Some(auto_insert::TagLang::Html),
         Some((LangType::Xml, _)) => Some(auto_insert::TagLang::Xml),
@@ -544,6 +556,9 @@ fn char_added(editor: &mut Editor, ch: char, cx: &mut Context<Editor>) {
     let Some(buffer) = singleton(editor, cx) else {
         return;
     };
+    if !allowed(buffer.entity_id(), cx) {
+        return;
+    }
     let (_, Some(api)) = buffer_api(buffer.entity_id(), cx) else {
         return;
     };
@@ -891,6 +906,9 @@ impl CompletionProvider for Provider {
         let (Some(ch), None) = (chars.next(), chars.next()) else {
             return false;
         };
+        if !allowed(buffer.entity_id(), cx) {
+            return false;
+        }
         let (_, api) = buffer_api(buffer.entity_id(), cx);
         if let Some(api) = api {
             let state = state(cx.entity_id(), cx);
