@@ -1,7 +1,7 @@
 diff --git a/src/pane.rs b/src/pane.rs
 --- a/src/pane.rs
 +++ b/src/pane.rs
-@@ -519,6 +519,38 @@
+@@ -519,6 +519,46 @@
      pub origin: NavigationEntry,
      pub target: NavigationEntry,
  }
@@ -30,6 +30,14 @@ diff --git a/src/pane.rs b/src/pane.rs
 +
 +impl gpui::Global for TabBarLook {}
 +
++/// Tessera: the view a hovered tab shows in place of its tooltip, from its item; `None`, the
++/// tooltip is upstream's.
++pub struct TabPeek(
++    pub Rc<dyn Fn(&dyn ItemHandle, &mut Window, &mut App) -> Option<gpui::AnyView>>,
++);
++
++impl gpui::Global for TabPeek {}
++
 +/// Tessera: the menu a right click on the tab at an index of a pane opens; unset, the tab menu is
 +/// upstream's.
 +pub struct TabMenu(
@@ -40,7 +48,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
  #[derive(Clone)]
  pub struct DraggedTab {
-@@ -2884,18 +2916,32 @@
+@@ -2884,18 +2924,32 @@
              .map(|id| id == item.item_id())
              .unwrap_or(false);
  
@@ -85,7 +93,7 @@ diff --git a/src/pane.rs b/src/pane.rs
  
          let icon = self.tab_icon_element(item, is_active, window, cx);
  
-@@ -2939,7 +2985,12 @@
+@@ -2939,7 +2993,12 @@
          let has_file_icon = icon.is_some();
  
          let capability = item.capability(cx);
@@ -98,7 +106,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .position(if is_first_item {
                  TabPosition::First
              } else if is_last_item {
-@@ -2955,6 +3006,12 @@
+@@ -2955,6 +3014,12 @@
              .on_click(cx.listener({
                  let item_handle = item.boxed_clone();
                  move |pane: &mut Self, event: &ClickEvent, window, cx| {
@@ -111,7 +119,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                      if event.click_count() > 1 {
                          pane.unpreview_item_if_preview(item_id);
                          let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
-@@ -2984,16 +3041,18 @@
+@@ -2984,16 +3049,18 @@
                      cx.stop_propagation();
                  }),
              )
@@ -140,7 +148,7 @@ diff --git a/src/pane.rs b/src/pane.rs
              .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                  let mut styled_tab = tab
                      .bg(cx.theme().colors().drop_target_background)
-@@ -3032,6 +3091,65 @@
+@@ -3032,6 +3099,65 @@
              }))
              .start_slot::<Indicator>(indicator)
              .map(|this| {
@@ -206,7 +214,7 @@ diff --git a/src/pane.rs b/src/pane.rs
                  let end_slot_action: &'static dyn Action;
                  let end_slot_tooltip_text: &'static str;
                  let end_slot = if is_pinned {
-@@ -3053,6 +3171,11 @@
+@@ -3053,6 +3179,11 @@
                      end_slot_tooltip_text = "Close Tab";
                      match show_close_button {
                          ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
@@ -218,7 +226,43 @@ diff --git a/src/pane.rs b/src/pane.rs
                          ShowCloseButton::Hover => {
                              IconButton::new("close tab", IconName::Close).visible_on_hover("")
                          }
-@@ -3138,6 +3261,11 @@
+@@ -3096,7 +3227,26 @@
+                         None
+                     })
+                     .child(label)
+-                    .map(|this| match tab_tooltip_content {
++                    .map(|this| match cx.try_global::<TabPeek>().map(|peek| peek.0.clone()) {
++                        // Tessera: the peek, else the tooltip upstream would show.
++                        Some(peek) => {
++                            let peeked = item.boxed_clone();
++                            this.tooltip(move |window, cx| {
++                                if let Some(view) = peek(&*peeked, window, cx) {
++                                    return view;
++                                }
++                                match &tab_tooltip_content {
++                                    Some(TabTooltipContent::Custom(element_fn)) => {
++                                        element_fn(window, cx)
++                                    }
++                                    Some(TabTooltipContent::Text(text)) => {
++                                        Tooltip::simple(text.clone(), cx)
++                                    }
++                                    None => Tooltip::simple("", cx),
++                                }
++                            })
++                        }
++                        None => this.map(|this| match tab_tooltip_content {
+                         Some(TabTooltipContent::Text(text)) => {
+                             if capability.editable() {
+                                 this.tooltip(Tooltip::text(text))
+@@ -3111,6 +3261,7 @@
+                             this.tooltip(move |window, cx| element_fn(window, cx))
+                         }
+                         None => this,
++                    }),
+                     })
+                     .when(capability == Capability::Read && has_file_icon, |this| {
+                         this.child(read_only_toggle(true))
+@@ -3138,6 +3289,11 @@
          right_click_menu(ix)
              .trigger(|_, _, _| tab)
              .menu(move |window, cx| {

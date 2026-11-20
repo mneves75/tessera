@@ -637,6 +637,15 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // `preference.rc:646` (VIEW-PEEK-1).
+            check(
+                6345,
+                "Peek on tab",
+                "MISC",
+                Some("docPeekOnTab"),
+                "yes",
+                "no",
+            ),
             // `preference.rc:661` (VIEW-TITLE-1).
             check(
                 6331,
@@ -811,12 +820,9 @@ fn reason(key: &str, id: u32) -> &'static str {
             "Retired: Notepad++ shows Bing as DuckDuckGo (preferenceDlg.cpp:7138-7149)."
         }
         ("MISC", AUTO_UPDATER | 6313 | 6325) => config::effect("noUpdate", None),
-        ("MISC", 6331) => config::effect("titleBar", None),
         ("MISC", 6334) => config::effect("DetectEncoding", None),
         ("MISC", 6114 | 6117) => config::effect("TaskList", None),
-        ("MISC", 6345 | 6346) => {
-            "Not performed: Zed's tab bar has no peek, and there is no document map."
-        }
+        ("MISC", 6346) => config::effect("MISC", Some("docPeekOnMap")),
         ("MISC", 6366) => {
             "Not performed: Folder as Workspace follows Zed's project panel for links."
         }

@@ -40,6 +40,7 @@ pub(crate) fn init(cx: &mut App) {
         tint(item.item_id(), active, focused, cx)
     })));
     crate::title::init(cx);
+    cx.set_global(workspace::TabPeek(std::rc::Rc::new(peek)));
     apply_look(cx);
     cx.observe_global::<crate::preferences::Preferences>(apply_look)
         .detach();
@@ -84,6 +85,92 @@ fn apply_look(cx: &mut App) {
     }
     cx.set_global(Applied(look));
     cx.refresh_windows();
+}
+
+/// How many lines and characters of a line the peek shows.
+const PEEK_LINES: u32 = 20;
+const PEEK_COLUMNS: usize = 100;
+
+/// `MISC docPeekOnTab` (`NppNotification.cpp:684-716`, `DocumentPeeker::doDialog`,
+/// `documentSnapshot.cpp:46-95`): a hovered tab whose document no view shows peeks at it, from
+/// the line its view last showed at the top, in the buffer's font, with no caret or margin.
+fn peek(
+    item: &dyn workspace::ItemHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<gpui::AnyView> {
+    let on = cx
+        .try_global::<crate::preferences::Preferences>()
+        .is_some_and(|preferences| {
+            preferences.config.value("MISC", Some("docPeekOnTab")) == Some("yes")
+        });
+    if !on {
+        return None;
+    }
+    let editor = item.act_as::<editor::Editor>(cx)?;
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    // `pBuf != currentBufMain && pBuf != currentBufSub`: a document a view shows is not peeked.
+    let shown = window
+        .root::<workspace::MultiWorkspace>()
+        .flatten()
+        .is_some_and(|multi| {
+            multi
+                .read(cx)
+                .workspace()
+                .read(cx)
+                .panes()
+                .iter()
+                .any(|pane| {
+                    pane.read(cx)
+                        .active_item()
+                        .and_then(|item| item.act_as::<editor::Editor>(cx))
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                        .is_some_and(|other| other == buffer)
+                })
+        });
+    if shown {
+        return None;
+    }
+    let top = editor.update(cx, |editor, cx| editor.scroll_position(cx).y.max(0.)) as u32;
+    let snapshot = buffer.read(cx).snapshot();
+    let last = snapshot.max_point().row;
+    let lines: Vec<gpui::SharedString> = (top.min(last)..=(top + PEEK_LINES - 1).min(last))
+        .map(|row| {
+            let start = snapshot.point_to_offset(text::Point::new(row, 0));
+            let end = snapshot.point_to_offset(text::Point::new(row, snapshot.line_len(row)));
+            let line: String = snapshot.text_for_range(start..end).collect();
+            line.chars().take(PEEK_COLUMNS).collect::<String>().into()
+        })
+        .collect();
+    Some(gpui::AppContext::new(cx, |_| Peek(lines)).into())
+}
+
+/// The peek's lines.
+struct Peek(Vec<gpui::SharedString>);
+
+impl gpui::Render for Peek {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        use settings::Settings as _;
+        let settings = theme_settings::ThemeSettings::get_global(cx);
+        let colours = cx.theme().colors();
+        gpui::div()
+            .debug_selector(|| "TAB-PEEK".to_owned())
+            .p_1()
+            .bg(colours.editor_background)
+            .text_color(colours.editor_foreground)
+            .border_1()
+            .border_color(colours.border)
+            .font(settings.buffer_font.clone())
+            .text_size(settings.buffer_font_size(cx) * 0.8)
+            .children(self.0.iter().map(|line| {
+                gpui::div().whitespace_nowrap().child(if line.is_empty() {
+                    gpui::SharedString::from(" ")
+                } else {
+                    line.clone()
+                })
+            }))
+    }
 }
 
 /// The look last given to the panes.
@@ -327,6 +414,36 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
+    }
+
+    /// `docPeekOnTab` (`NppNotification.cpp:684-716`): hovering a tab whose document no view
+    /// shows peeks at it in place of the tooltip; off, or on the active tab, the tooltip is the
+    /// path as before.
+    #[gpui::test]
+    async fn a_hovered_tab_peeks_at_its_document(cx: &mut TestAppContext) {
+        let (window, _workspace) =
+            window_with_files(cx, &[("a.txt", "alpha\n"), ("b.txt", "beta\n")]).await;
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let peeked = |tab: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(
+                gpui::point(gpui::px(1.), gpui::px(1.)),
+                None,
+                gpui::Modifiers::none(),
+            );
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let at = cx.debug_bounds(tab).expect("the tab").center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("TAB-PEEK").is_some()
+        };
+        assert!(!peeked("TAB-0", cx), "off");
+        prefer("MISC", "docPeekOnTab", "yes", cx);
+        assert!(peeked("TAB-0", cx), "the inactive tab peeks");
+        assert!(!peeked("TAB-1", cx), "the active one does not");
     }
 
     /// VIEW-TABBAR-1, the tints: `drawTopBar` gives the active tab Notepad++'s indicator, the

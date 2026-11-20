@@ -544,6 +544,14 @@ pub struct TabBarLook {
 
 impl gpui::Global for TabBarLook {}
 
+/// Tessera: the view a hovered tab shows in place of its tooltip, from its item; `None`, the
+/// tooltip is upstream's.
+pub struct TabPeek(
+    pub Rc<dyn Fn(&dyn ItemHandle, &mut Window, &mut App) -> Option<gpui::AnyView>>,
+);
+
+impl gpui::Global for TabPeek {}
+
 /// Tessera: the menu a right click on the tab at an index of a pane opens; unset, the tab menu is
 /// upstream's.
 pub struct TabMenu(
@@ -3219,7 +3227,26 @@ impl Pane {
                         None
                     })
                     .child(label)
-                    .map(|this| match tab_tooltip_content {
+                    .map(|this| match cx.try_global::<TabPeek>().map(|peek| peek.0.clone()) {
+                        // Tessera: the peek, else the tooltip upstream would show.
+                        Some(peek) => {
+                            let peeked = item.boxed_clone();
+                            this.tooltip(move |window, cx| {
+                                if let Some(view) = peek(&*peeked, window, cx) {
+                                    return view;
+                                }
+                                match &tab_tooltip_content {
+                                    Some(TabTooltipContent::Custom(element_fn)) => {
+                                        element_fn(window, cx)
+                                    }
+                                    Some(TabTooltipContent::Text(text)) => {
+                                        Tooltip::simple(text.clone(), cx)
+                                    }
+                                    None => Tooltip::simple("", cx),
+                                }
+                            })
+                        }
+                        None => this.map(|this| match tab_tooltip_content {
                         Some(TabTooltipContent::Text(text)) => {
                             if capability.editable() {
                                 this.tooltip(Tooltip::text(text))
@@ -3234,6 +3261,7 @@ impl Pane {
                             this.tooltip(move |window, cx| element_fn(window, cx))
                         }
                         None => this,
+                    }),
                     })
                     .when(capability == Capability::Read && has_file_icon, |this| {
                         this.child(read_only_toggle(true))

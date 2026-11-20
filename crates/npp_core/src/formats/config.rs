@@ -2177,8 +2177,13 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "MISC",
+        Some("docPeekOnTab"),
+        "applied: hovering a tab whose document no view shows peeks at it (VIEW-PEEK-1, `NppNotification.cpp:684-716`; `a_hovered_tab_peeks_at_its_document`)",
+    ),
+    (
+        "MISC",
         Some("docPeekOnMap"),
-        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:685-760`); Zed's map draws only the active editor and its tabs have no hover hook",
+        "kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:718-760`); the map is the active editor's own minimap of its own buffer (DM-1), which only the vendored editor could point at another document",
     ),
     (
         "MISC",

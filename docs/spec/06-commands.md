@@ -460,6 +460,20 @@ vendored workspace asks `title::title` through its `WindowTitle` hook (portabili
 again when a document turns dirty or clean. Departures: the `[Administrator]` mark and the
 command line's `-titleAdd` have no Tessera counterpart. Test `the_title_follows_title_bar_short`.
 
+## Peeking at a tab's document (VIEW-PEEK-1)
+
+With config.xml's `MISC docPeekOnTab` (`Parameters.cpp:7002`; Preferences › MISC. › Peek on
+tab), hovering a tab whose document neither view shows opens a peek at it in place of the tab's
+tooltip (`TCN_MOUSEHOVERING`, `NppNotification.cpp:684-716`; `DocumentPeeker::doDialog`,
+`documentSnapshot.cpp:46-95`): its lines from the one its view last showed at the top, in the
+buffer's font, with no caret or margin; hovering the active tab shows the tooltip. The vendored
+pane asks the `TabPeek` hook (portability ledger), set by `commands::tab_colours::peek`.
+Departures: the peek shows 20 lines of up to 100 characters in plain text, where Notepad++'s is a
+read-only Scintilla view with the document's styles, folds and wrapping, sized to the view.
+`docPeekOnMap` is not performed: the Document Map is the active editor's own minimap (DM-1), so
+it cannot show another document without a change to the vendored editor. Test
+`a_hovered_tab_peeks_at_its_document`.
+
 ## Tab colours (VIEW-TABCOL-1)
 
 - **View › Tab › Apply Color 1–5** and **Remove Color** (`NppCommands.cpp:1307-1325`) give the
