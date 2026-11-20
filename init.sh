@@ -75,7 +75,8 @@ check() {
 # generated from Notepad++'s sources, read from the reference clone.
 # generated_table <tools script> <message>
 generated_table() {
-	local npp="$repo/.scratch/upstream/npp"
+	# The same clone the tests use: the main checkout's, shared by every worktree (above).
+	local npp="${TESSERA_NPP_ORACLE:-$repo/.scratch/upstream/npp}"
 	if [[ "$(git -C "$npp" describe --tags 2>/dev/null)" != "v8.9.9" ]]; then
 		print "needs the Notepad++ reference clone at v8.9.9 in .scratch/upstream/npp"
 		return 1
