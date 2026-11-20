@@ -7285,6 +7285,7 @@ version = "0.4.0"
 dependencies = [
  "libc",
  "log",
+ "safe_save",
  "serde",
  "serde_json",
  "tempfile",

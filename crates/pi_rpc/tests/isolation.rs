@@ -119,7 +119,8 @@ fn an_extension_in_the_inherited_agent_folder_never_loads_but_its_login_is_kept(
             extra_args: vec!["-e".into(), probe_js.display().to_string()],
             agent: Some(Agent {
                 extension,
-                dir: dir.path().join("tessera-agent"),
+                // By its real path: agent mode refuses a link on it, and `/var` is one.
+                dir: dir.path().canonicalize().expect("real").join("tessera-agent"),
                 login: pi_rpc::user_login(),
             }),
         },
