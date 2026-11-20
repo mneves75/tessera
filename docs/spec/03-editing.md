@@ -408,7 +408,10 @@ File › Rename (`IDM_FILE_RENAME`, `NppCommands.cpp:395`; `Notepad_plus::fileRe
   both titled `Rename failed`.
 
 Tessera: the move goes through the door (`crate::fs::rename`, `Door::rename`), under the save lock,
-with `safe_save::rename_bound`. That opens both folders by descriptor and checks that the entry is
+with `safe_save::rename_bound`. The new name's folder is opened by descriptor in the turn the save
+panel returns (`safe_save::RenameTarget`), and the file moves into that folder only: a folder or a
+link put at its path since refuses the rename (`its folder was replaced on disk after it was
+chosen`). The old name's folder is opened by descriptor too, and the entry checked to be
 the very file the document is bound to. It renames with `renameatx_np` `RENAME_EXCL`, then checks
 the entry that arrived. The document is rebound to the file at its new name before the lock is let
 go, as its own Save rebinds it. A load, Save As or reload in flight on the file, or any claim on the
@@ -420,7 +423,8 @@ Deviation: Notepad++'s save panel asks before replacing a file, and `MoveFileEx`
 `Rename failed` and the reason `“<path>” already exists.`. Notepad++'s elevated retry
 (`#UAC-MOVEFILE#`) has no macOS counterpart. Tests: `rename_moves_a_saved_file_and_the_document_follows`,
 `rename_onto_an_existing_name_is_refused`, `rename_moves_the_same_file_in_another_window`,
-`rename_names_an_untitled_tab`, and safe_save's `rename_bound_*`.
+`rename_names_an_untitled_tab`, `rename_moves_only_into_the_folder_its_panel_picked`, and
+safe_save's `rename_bound_*`.
 
 ## Load and Save Session (VIEW-SESSION-1)
 

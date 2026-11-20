@@ -2889,7 +2889,7 @@ fn rename_bound_moves_the_bound_file_and_binds_its_new_name() {
     fs::create_dir(folder.path().join("sub")).expect("mkdir");
     let to = folder.path().join("sub/b.txt");
     let inode = fs::metadata(&path).expect("stat").ino();
-    let moved = rename_bound(&path, &binding, &to).expect("renamed");
+    let moved = rename_bound(&path, &binding, &target(&to)).expect("renamed");
     assert!(!path.exists());
     assert_eq!(read(&to), "alpha\n");
     assert_eq!(fs::metadata(&to).expect("stat").ino(), inode);
@@ -2906,13 +2906,48 @@ fn rename_bound_refuses_a_name_that_exists() {
     let other = write(folder.path(), "b.txt", "beta\n");
     let binding = load(&path);
     assert_eq!(
-        rename_bound(&path, &binding, &other),
+        rename_bound(&path, &binding, &target(&other)),
         Err(SaveError::NameTaken {
             path: other.clone()
         })
     );
     assert_eq!(read(&path), "alpha\n");
     assert_eq!(read(&other), "beta\n");
+}
+
+fn target(to: &Path) -> RenameTarget {
+    RenameTarget::open(to).expect("the picked folder")
+}
+
+/// Final review, finding 2: the file moves only into the folder picked when the panel returned.
+/// A folder or a link to one put at its path since is never entered: refused, nothing moved.
+#[test]
+fn rename_bound_never_enters_a_folder_swapped_in_after_the_pick() {
+    let folder = temp();
+    let path = write(folder.path(), "a.txt", "alpha\n");
+    let binding = load(&path);
+    let (sub, picked, elsewhere) = (
+        folder.path().join("sub"),
+        folder.path().join("picked"),
+        folder.path().join("elsewhere"),
+    );
+    fs::create_dir(&sub).expect("mkdir");
+    fs::create_dir(&elsewhere).expect("mkdir");
+    let to = sub.join("b.txt");
+    let chosen = target(&to);
+    rename(&sub, &picked);
+    fs::create_dir(&sub).expect("their folder");
+    let replaced = Err(SaveError::WriteFailed {
+        path: to.clone(),
+        reason: FOLDER_REPLACED.to_owned(),
+    });
+    assert_eq!(rename_bound(&path, &binding, &chosen), replaced);
+    fs::remove_dir(&sub).expect("rmdir");
+    std::os::unix::fs::symlink(&elsewhere, &sub).expect("their link");
+    assert_eq!(rename_bound(&path, &binding, &chosen), replaced);
+    assert_eq!(read(&path), "alpha\n");
+    assert!(!elsewhere.join("b.txt").exists());
+    assert!(!picked.join("b.txt").exists());
 }
 
 /// A file put at the name since the binding is not the document's: refused, nothing moved.
@@ -2924,7 +2959,7 @@ fn rename_bound_refuses_a_file_replaced_since_its_read() {
     let theirs = write(folder.path(), "theirs.txt", "theirs\n");
     rename(&theirs, &path);
     let to = folder.path().join("b.txt");
-    assert_eq!(rename_bound(&path, &binding, &to), Err(changed(&path)));
+    assert_eq!(rename_bound(&path, &binding, &target(&to)), Err(changed(&path)));
     assert_eq!(read(&path), "theirs\n");
     assert!(!to.exists());
 }

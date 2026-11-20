@@ -925,6 +925,7 @@ fn write_into(
 
 /// A folder resolved once and opened: its descriptor (search only, so a folder that can be searched
 /// but not listed still works), its identity and real path, and the final name in it.
+#[derive(Debug)]
 struct OpenedFolder {
     fd: Fd,
     identity: NodeIdentity,
@@ -1059,11 +1060,42 @@ fn rename_exclusive(
     if code == 0 { Ok(()) } else { Err(code) }
 }
 
+/// Why a rename is refused when its folder's path names another folder than the one picked.
+const FOLDER_REPLACED: &str = "its folder was replaced on disk after it was chosen";
+
+/// The folder File › Rename's panel picked and the new name in it, opened by descriptor in the
+/// turn the panel returns: [`rename_bound`] moves the file into this folder and no other.
+#[derive(Debug)]
+pub struct RenameTarget {
+    folder: OpenedFolder,
+    path: PathBuf,
+}
+
+impl RenameTarget {
+    /// Opens the folder `to` names (its links followed now, once, and never again) and keeps
+    /// `to`'s last name; a link at that name is not followed.
+    pub fn open(to: &Path) -> Result<RenameTarget, SaveError> {
+        let folder = open_folder(to, false, &mut Seams::default())
+            .map_err(|code| write_failed(to, code))?;
+        Ok(RenameTarget {
+            folder,
+            path: to.to_path_buf(),
+        })
+    }
+
+    /// The path the panel returned, for messages and claims.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// Renames the file `path` names to `to`, only if it is the file `binding` records, and only
 /// while `to` is free (File › Rename, `NppIO.cpp:2097-2133`; K1 for a move). Returns the binding
 /// of the file at its new name.
 ///
-/// Both folders are opened by descriptor and nothing is looked up by path after the checks. The
+/// Both folders are held by descriptor: `to`'s since its panel returned ([`RenameTarget::open`]),
+/// so the file moves into the folder the user picked, never one put at its path since, and the
+/// path naming another folder (or a link) by then refuses the move (`WriteFailed` for `to`). The
 /// entry at the name, a link not followed, must be the bound file in the bound folder (a link is
 /// refused: renaming it would leave its target where it is). It is renamed with `RENAME_EXCL`,
 /// so a name that exists is never replaced (`NameTaken`), and the entry that arrived is checked
@@ -1073,7 +1105,7 @@ fn rename_exclusive(
 pub fn rename_bound(
     path: &Path,
     binding: &FileBinding,
-    to: &Path,
+    target: &RenameTarget,
 ) -> Result<FileBinding, SaveError> {
     let changed = || SaveError::FileChangedOnDisk {
         path: path.to_path_buf(),
@@ -1103,7 +1135,17 @@ pub fn rename_bound(
         }
         Ok(_) => {}
     }
-    let target = open_folder(to, false, seams).map_err(|code| write_failed(to, code))?;
+    let to = target.path.as_path();
+    // The picked folder must still be at its path: a folder or a link put there since is not
+    // entered, and the move is refused before anything changes.
+    match open_folder(to, false, seams) {
+        Ok(found) if found.identity == target.folder.identity => {}
+        Ok(_) | Err(libc::ENOENT | libc::ELOOP | libc::ENOTDIR) => {
+            return Err(write_failed_because(to, FOLDER_REPLACED));
+        }
+        Err(code) => return Err(write_failed(to, code)),
+    }
+    let target = &target.folder;
     let target_name =
         sys::c_bytes(target.name.as_bytes()).map_err(|code| write_failed(to, code))?;
     match rename_exclusive(folder.fd.raw(), &name, target.fd.raw(), &target_name, None) {
@@ -1121,7 +1163,7 @@ pub fn rename_bound(
         Some(moved) if moved == *bound_file => Ok(FileBinding::File {
             folder: target.identity,
             file: moved,
-            name: target.name,
+            name: target.name.clone(),
             permissions: permissions.clone(),
         }),
         None => Err(changed()),
