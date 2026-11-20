@@ -693,7 +693,7 @@ fn play_steps(
     let mut first = Some(first);
     let mut runs = 0usize;
     let mut eof: Option<npp_core::macros::UntilEof> = None;
-    let played = cx.spawn_in(window, async move |weak, cx| {
+    cx.spawn_in(window, async move |weak, cx| {
         let workspace = weak.clone();
         let played = crate::playback::play_runs(
             |cx| {
@@ -727,8 +727,7 @@ fn play_steps(
         #[cfg(test)]
         cx.update(|_, cx| cx.default_global::<Recorder>().playing -= 1)?;
         played
-    });
-    played
+    })
 }
 
 /// A saved macro (`ID_MACRO + index`, `NppCommands.cpp:4380-4386`), once `shortcuts.xml` is
