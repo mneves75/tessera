@@ -20,7 +20,7 @@ mod macros;
 mod monitoring;
 mod path_completion;
 mod print;
-mod representations;
+pub(crate) mod representations;
 mod run;
 mod search;
 mod settings;

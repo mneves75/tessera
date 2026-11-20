@@ -88,10 +88,11 @@ pub use crease_map::*;
 pub use fold_map::{
     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
 };
-pub use inlay_map::{InlayOffset, InlayPoint};
+pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
 use invisibles::is_standalone_grapheme;
 pub use invisibles::{
-    Representation, is_invisible, replacement, set_drawn_alone, set_representations,
+    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
+    set_representation_colours, set_representations,
 };
 pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
@@ -1464,10 +1465,11 @@ impl<'a> HighlightedChunk<'a> {
                 }
                 let (invisible_text, suffix) = text.split_at(ch_end);
                 text = suffix;
+                let custom = invisibles::representation_colour(ch);
                 let invisible_highlight = HighlightStyle {
-                    background_color: Some(editor_style.status.hint_background),
+                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
                     underline: Some(UnderlineStyle {
-                        color: Some(editor_style.status.hint),
+                        color: Some(custom.unwrap_or(editor_style.status.hint)),
                         thickness: px(1.),
                         wavy: false,
                     }),

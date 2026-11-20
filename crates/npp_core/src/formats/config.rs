@@ -2101,6 +2101,26 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "ScintillaPrimaryView",
+        Some("eolMode"),
+        "applied: the line-end mark in a box or plain, in *EOL custom color* for 2 and 3 (VIEW-EOL-2, `commands::representations::tests::the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcMode"),
+        "applied: a shown non-printing character draws itself, its abbreviation or its code point (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcCustomColor"),
+        "applied: shown non-printing characters take *Non-printing characters custom color* (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcIncludeCcUniEOL"),
+        "applied: controls and Unicode line ends take `npcMode` and the custom colour too (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`)",
+    ),
+    (
         "DarkMode",
         Some("enable"),
         "applied: the dark styles and Zed's dark mode when `yes`, the light when `no` (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",

@@ -373,6 +373,7 @@ pub fn init(
         for buffer in buffers {
             repaint(buffer, cx);
         }
+        crate::commands::representations::restyle(cx);
     })
     .detach();
     // After `documents::init`'s subscription, so the buffer is a document by then.
@@ -834,6 +835,7 @@ pub fn set_styles(defaults: Defaults, cx: &mut App) {
     for buffer in buffers {
         repaint(buffer, cx);
     }
+    crate::commands::representations::restyle(cx);
 }
 
 /// Adds the language item to a workspace's status bar.

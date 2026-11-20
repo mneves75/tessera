@@ -1,8 +1,64 @@
+diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
+index 39b941f..60899e0 100644
+--- a/src/display_map/inlay_map.rs
++++ b/src/display_map/inlay_map.rs
+@@ -29,6 +29,16 @@ use ui::{ActiveTheme, IntoElement as _, ParentElement as _, Styled as _, div};
+ 
+ use super::{Highlights, custom_highlights::CustomHighlightsChunks, fold_map::ChunkRendererId};
+ 
++/// Tessera: how a REPL-result inlay (Tessera's line-end marks) is drawn: in a rounded box or as
++/// plain text, in `colour` (the box's, or the text's when plain) instead of the theme's.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct EolMarkLook {
++    pub blob: bool,
++    pub colour: Option<gpui::Hsla>,
++}
++
++impl gpui::Global for EolMarkLook {}
++
+ /// Decides where the [`Inlay`]s should be displayed.
+ ///
+ /// See the [`display_map` module documentation](crate::display_map) for more information.
+@@ -351,20 +361,25 @@ impl<'a> Iterator for InlayChunks<'a> {
+                             id: ChunkRendererId::Inlay(inlay.id),
+                             render: Arc::new(move |cx| {
+                                 let colors = cx.theme().colors();
++                                // Tessera: the box and colour `EolMarkLook` asks for.
++                                let look = cx.try_global::<EolMarkLook>().copied();
++                                let blob = look.is_none_or(|look| look.blob);
++                                let colour = look.and_then(|look| look.colour);
++                                let label = div().px_1().text_xs().child(text.trim().to_string());
++                                let label = if blob {
++                                    label
++                                        .rounded_sm()
++                                        .bg(colour.unwrap_or(colors.surface_background))
++                                        .text_color(colors.text_muted)
++                                } else {
++                                    label.text_color(colour.unwrap_or(colors.text_muted))
++                                };
+                                 div()
+                                     .flex()
+                                     .flex_row()
+                                     .items_center()
+                                     .child(div().w_4())
+-                                    .child(
+-                                        div()
+-                                            .px_1()
+-                                            .rounded_sm()
+-                                            .bg(colors.surface_background)
+-                                            .text_color(colors.text_muted)
+-                                            .text_xs()
+-                                            .child(text.trim().to_string()),
+-                                    )
++                                    .child(label)
+                                     .into_any_element()
+                             }),
+                             constrain_width: false,
 diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
-index 23fe79b..e97380b 100644
+index 23fe79b..e9d4760 100644
 --- a/src/display_map/invisibles.rs
 +++ b/src/display_map/invisibles.rs
-@@ -32,8 +32,53 @@
+@@ -32,8 +32,66 @@
  // https://github.com/bits/UTF-8-Unicode-Test-Documents/blob/master/UTF-8_sequence_separated/utf8_sequence_0-0x10ffff_assigned_including-unprintable-asis.txt
  use unicode_segmentation::GraphemeCursor;
  
@@ -32,6 +88,19 @@ index 23fe79b..e97380b 100644
 +    represent(c).is_some()
 +}
 +
++static COLOURS: std::sync::OnceLock<fn(char) -> Option<gpui::Hsla>> = std::sync::OnceLock::new();
++
++/// Tessera: the colour a represented character's box takes instead of the theme's, when the hook
++/// gives one (Scintilla's `SC_REPRESENTATION_COLOUR`); set once.
++pub fn set_representation_colours(hook: fn(char) -> Option<gpui::Hsla>) {
++    COLOURS.set(hook).ok();
++}
++
++/// Tessera: the colour the hook gives `c`'s box, if any.
++pub fn representation_colour(c: char) -> Option<gpui::Hsla> {
++    COLOURS.get().and_then(|hook| hook(c))
++}
++
 +static DRAWN_ALONE: std::sync::OnceLock<fn(&str, usize) -> bool> = std::sync::OnceLock::new();
 +
 +/// Tessera: decides, from the text around it, whether the character at a byte offset is drawn as
@@ -56,7 +125,7 @@ index 23fe79b..e97380b 100644
      if c <= '\u{1f}' {
          c != '\t' && c != '\n' && c != '\r'
      } else if c >= '\u{7f}' {
-@@ -48,7 +93,13 @@ pub fn is_invisible(c: char) -> bool {
+@@ -48,7 +106,13 @@ pub fn is_invisible(c: char) -> bool {
  // ASCII control characters have fancy unicode glyphs, everything else
  // is replaced by a space - unless it is used in combining characters in
  // which case we need to leave it in the string.
@@ -71,7 +140,7 @@ index 23fe79b..e97380b 100644
      if c <= '\x1f' {
          C0_SYMBOLS.get(c as usize).copied()
      } else if c == '\x7f' {
-@@ -122,15 +173,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
+@@ -122,15 +186,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
      cursor.is_boundary(text, 0) == Ok(true)
  }
  
@@ -140,21 +209,25 @@ index b7501ac..e2a4351 100644
          Some(width)
      }
 diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c..038cc20 100644
+index f4e652c..e990c61 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
-@@ -90,7 +90,9 @@ pub use fold_map::{
+@@ -88,9 +88,12 @@ pub use crease_map::*;
+ pub use fold_map::{
+     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
  };
- pub use inlay_map::{InlayOffset, InlayPoint};
+-pub use inlay_map::{InlayOffset, InlayPoint};
++pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
  use invisibles::is_standalone_grapheme;
 -pub use invisibles::{is_invisible, replacement};
 +pub use invisibles::{
-+    Representation, is_invisible, replacement, set_drawn_alone, set_representations,
++    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
++    set_representation_colours, set_representations,
 +};
  pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
  
  use collections::{HashMap, HashSet, IndexSet};
-@@ -1443,7 +1445,9 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1443,7 +1446,9 @@ impl<'a> HighlightedChunk<'a> {
                      continue;
                  }
                  let ch_end = offset + ch.len_utf8();
@@ -165,6 +238,20 @@ index f4e652c..038cc20 100644
                      continue;
                  }
                  if offset > 0 {
+@@ -1460,10 +1465,11 @@ impl<'a> HighlightedChunk<'a> {
+                 }
+                 let (invisible_text, suffix) = text.split_at(ch_end);
+                 text = suffix;
++                let custom = invisibles::representation_colour(ch);
+                 let invisible_highlight = HighlightStyle {
+-                    background_color: Some(editor_style.status.hint_background),
++                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
+                     underline: Some(UnderlineStyle {
+-                        color: Some(editor_style.status.hint),
++                        color: Some(custom.unwrap_or(editor_style.status.hint)),
+                         thickness: px(1.),
+                         wavy: false,
+                     }),
 diff --git a/src/editor.rs b/src/editor.rs
 index 1be08b3..75fe21c 100644
 --- a/src/editor.rs

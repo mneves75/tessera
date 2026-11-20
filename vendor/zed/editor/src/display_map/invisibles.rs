@@ -58,6 +58,19 @@ pub fn is_represented(c: char) -> bool {
     represent(c).is_some()
 }
 
+static COLOURS: std::sync::OnceLock<fn(char) -> Option<gpui::Hsla>> = std::sync::OnceLock::new();
+
+/// Tessera: the colour a represented character's box takes instead of the theme's, when the hook
+/// gives one (Scintilla's `SC_REPRESENTATION_COLOUR`); set once.
+pub fn set_representation_colours(hook: fn(char) -> Option<gpui::Hsla>) {
+    COLOURS.set(hook).ok();
+}
+
+/// Tessera: the colour the hook gives `c`'s box, if any.
+pub fn representation_colour(c: char) -> Option<gpui::Hsla> {
+    COLOURS.get().and_then(|hook| hook(c))
+}
+
 static DRAWN_ALONE: std::sync::OnceLock<fn(&str, usize) -> bool> = std::sync::OnceLock::new();
 
 /// Tessera: decides, from the text around it, whether the character at a byte offset is drawn as
