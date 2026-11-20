@@ -1983,6 +1983,80 @@ mod tests {
         );
     }
 
+    /// The open document of `path`.
+    fn buffer_at(path: &Path, cx: &mut TestAppContext) -> Entity<Buffer> {
+        cx.update(|cx| {
+            open_buffers(cx).into_iter().find(|buffer| {
+                buffer
+                    .read(cx)
+                    .file()
+                    .and_then(|file| file.as_local())
+                    .is_some_and(|file| file.abs_path(cx) == path)
+            })
+        })
+        .expect("a document of that file")
+    }
+
+    /// SES-EX-2 on disk, through the real launch, snapshot and quit: a corrupt `session.xml`
+    /// beside a readable backup restores the backup's session at launch; the quit's write
+    /// quarantines the corrupt file as `.fail2Load`, puts the backup back first and keeps its
+    /// unknown XML (SES-WRITE-2); the next launch restores the edit from its payload. With the
+    /// primary gone after a quarantine (an interrupted recovery), the backup is still restored.
+    #[gpui::test]
+    async fn a_corrupt_session_recovers_from_its_backup_through_quit_and_launch(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = rig.seed("a.txt", b"one\n");
+        let corrupt: &[u8] = b"<NotepadPlus><Session>";
+        let backup = rig
+            .settings
+            .path()
+            .join(format!("session.xml{}", session::BACKUP_SUFFIX));
+        let good = format!(
+            "<NotepadPlus><Session activeView=\"0\"><mainView activeIndex=\"0\"><File filename=\"{}\" /></mainView><subView activeIndex=\"0\" /></Session><Future keep=\"1\" /></NotepadPlus>",
+            a.display()
+        );
+        std::fs::write(rig.session_file(), corrupt).expect("corrupt");
+        std::fs::write(&backup, &good).expect("backup");
+
+        unasked(cx.update(|cx| restore_at_launch(false, cx)), cx);
+        assert_eq!(rig.text_of(&a, cx), Some(("one\n".into(), false)));
+        append(&buffer_at(&a, cx), "two\n", cx);
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+        let failed = rig
+            .settings
+            .path()
+            .join(format!("session.xml{}", session::FAILED_SUFFIX));
+        assert_eq!(std::fs::read(&failed).expect("quarantined"), corrupt);
+        let written = std::fs::read_to_string(rig.session_file()).expect("session.xml");
+        assert!(written.contains("<Future keep=\"1\""), "{written}");
+        let session = rig.session();
+        let entry = session
+            .main_view
+            .files
+            .iter()
+            .find(|entry| entry.file_name == a.to_string_lossy())
+            .expect("a.txt's entry");
+        assert_eq!(
+            std::fs::read(&entry.backup_file_path).expect("payload"),
+            b"one\ntwo\n"
+        );
+
+        rig.relaunch(cx).await;
+        assert_eq!(rig.text_of(&a, cx), Some(("one\ntwo\n".into(), true)));
+
+        // Interrupted after the quarantine: no primary, the backup alone.
+        std::fs::remove_file(rig.session_file()).expect("primary gone");
+        std::fs::write(&backup, &good).expect("backup");
+        rig.relaunch(cx).await;
+        assert_eq!(rig.text_of(&a, cx), Some(("one\n".into(), false)));
+        assert!(unasked(cx.update(quit), cx));
+        let restored = std::fs::read_to_string(rig.session_file()).expect("session.xml again");
+        assert!(restored.contains("<Future keep=\"1\""), "{restored}");
+    }
+
     /// CFG-DEV-6: with the default preferences the timer's moment writes nothing; once the
     /// config turns snapshots on, it writes the payload (`Notepad_plus.cpp:8986-8999`).
     #[gpui::test]

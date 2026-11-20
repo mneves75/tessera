@@ -5568,19 +5568,21 @@ mod tests {
         kept(&buffer, &paths[0], cx);
     }
 
-    /// The window's close button asks the same way (`NppBigSwitch.cpp:2965`), and Cancel, or
-    /// Save with the Save As panel cancelled, keeps the window and the edit.
+    /// The close button, through the native window-close hook (`main::close_windows`), as the
+    /// platform calls it. On the last window it is Quit (VIEW-WIN-1).
+    fn press_close_button(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_close();
+        visual.run_until_parked();
+    }
+
+    /// The last window's close button asks the same way (`NppBigSwitch.cpp:2965`), and Cancel,
+    /// or Save with the Save As panel cancelled, keeps the window and the edit.
     #[gpui::test]
     async fn window_close_asks_about_a_read_only_edit(cx: &mut TestAppContext) {
         let (_folder, paths, window, _workspace, buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
-        let close = |cx: &mut TestAppContext| {
-            window
-                .update(cx, |multi, window, cx| {
-                    multi.close_window(&workspace::CloseWindow, window, cx)
-                })
-                .expect("window");
-        };
+        let close = |cx: &mut TestAppContext| press_close_button(window, cx);
         close(cx);
         answer(cx, "unsaved edits", "Cancel");
         assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
@@ -5739,19 +5741,26 @@ mod tests {
         });
     }
 
-    /// A window close answered Don't Save goes through, so the window count the close test checks
-    /// would change had the close not stopped.
+    /// A window's close button answered Don't Save goes through, so the window count the close
+    /// test checks would change had the close not stopped. With another window open, the native
+    /// hook closes only this one (VIEW-WIN-1).
     #[gpui::test]
     async fn window_close_with_dont_save_closes(cx: &mut TestAppContext) {
         let (_folder, paths, window, _workspace, _buffer) =
             edited_then_read_only(&["a.txt"], cx).await;
-        window
-            .update(cx, |multi, window, cx| {
-                multi.close_window(&workspace::CloseWindow, window, cx)
-            })
-            .expect("window");
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        cx.update(|cx| crate::open_in_new_window(Vec::new(), app_state, cx))
+            .await
+            .expect("another window");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        press_close_button(window, cx);
         answer(cx, "unsaved edits", "Don't Save");
-        run_until(cx, |cx| cx.update(|cx| cx.windows().is_empty()));
+        run_until(cx, |cx| cx.update(|cx| cx.windows().len() == 1));
+        assert!(
+            window.update(cx, |_, _, _| ()).is_err(),
+            "this window closed"
+        );
         assert_eq!(std::fs::read(&paths[0]).expect("read"), b"a\n");
     }
 

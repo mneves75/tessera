@@ -136,7 +136,8 @@ as the last readable session; recovery must not consume its only readable copy.
 This deliberately extends fallback to an absent primary with a readable backup. Normal session
 files and their schema are unchanged. The fixture injects a failure between quarantining a corrupt
 primary and restoring a good backup, constructs a fresh reader, and checks both recovery and the
-next rewrite's unknown XML.
+next rewrite's unknown XML. Tests: `npp_core` `ses_ex_2_interrupted_recovery` (the pure functions) and, on disk through
+the real launch, snapshot and quit, `lifecycle::tests::a_corrupt_session_recovers_from_its_backup_through_quit_and_launch`.
 
 ## SES-EX-3 — Every dirty document is snapshotted, not only the active one
 
