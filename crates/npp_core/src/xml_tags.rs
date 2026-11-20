@@ -57,8 +57,8 @@ pub fn tag_match(
             ("<%", "%>")
         };
         // `+ 1` for a caret between `<` and `?` (`:610`).
-        let start_found = m.find_text(begin.as_bytes(), caret + 1, 0);
-        let end_found = m.find_text(end.as_bytes(), caret + 1, 0);
+        let start_found = m.find_text(&m.needle(begin.as_bytes()), caret + 1, 0);
+        let end_found = m.find_text(&m.needle(end.as_bytes()), caret + 1, 0);
         if start_found.success && (!end_found.success || end_found.start <= start_found.end) {
             return Lit::default();
         }
@@ -117,6 +117,29 @@ fn in_string_or_comment(style: u8) -> bool {
     )
 }
 
+/// A search text, with its case folding when the search ignores case: Scintilla folds it once
+/// per search (`Document.cxx:2428-2431`), not at every position it tries.
+struct Needle {
+    bytes: Vec<u8>,
+    folded: Vec<char>,
+}
+
+/// Scintilla's fold of `bytes` as one character's lower case (`Document.cxx:2453-2466`), read as
+/// `String::from_utf8_lossy` would, without allocating.
+fn fold(bytes: &[u8], mut each: impl FnMut(char) -> bool) -> bool {
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if !c.to_lowercase().all(&mut each) {
+                return false;
+            }
+        }
+        if !chunk.invalid().is_empty() && !each(char::REPLACEMENT_CHARACTER) {
+            return false;
+        }
+    }
+    true
+}
+
 struct Matcher<'a, D> {
     doc: &'a D,
     match_case: bool,
@@ -145,10 +168,27 @@ impl<D: Styled> Matcher<'_, D> {
         }
     }
 
-    /// The length of `text` matched at `at`, case folded unless `match_case` (Scintilla folds
-    /// ASCII by `MakeLowerCase` and other characters by their lower case, `Document.cxx:2428-2485`).
-    fn matches_at(&self, text: &[u8], at: isize, limit: isize) -> Option<isize> {
+    /// `text` as a search text for this matcher.
+    fn needle(&self, text: &[u8]) -> Needle {
+        let mut folded = Vec::new();
+        if !self.match_case {
+            fold(text, |c| {
+                folded.push(c);
+                true
+            });
+        }
+        Needle {
+            bytes: text.to_vec(),
+            folded,
+        }
+    }
+
+    /// The length of `needle` matched at `at`, case folded unless `match_case` (Scintilla folds
+    /// ASCII by `MakeLowerCase` and other characters by their lower case, `Document.cxx:2428-2485`),
+    /// stopping at the first character that differs.
+    fn matches_at(&self, needle: &Needle, at: isize, limit: isize) -> Option<isize> {
         if self.match_case {
+            let text = &needle.bytes;
             let end = at + text.len() as isize;
             return (end <= limit
                 && text
@@ -157,13 +197,10 @@ impl<D: Styled> Matcher<'_, D> {
                     .all(|(i, &c)| self.char_at(at + i as isize) == c))
             .then_some(text.len() as isize);
         }
-        let wanted: Vec<char> = String::from_utf8_lossy(text)
-            .chars()
-            .flat_map(char::to_lowercase)
-            .collect();
-        let mut seen = Vec::new();
+        let wanted = &needle.folded;
+        let mut seen = 0;
         let mut position = at;
-        while seen.len() < wanted.len() {
+        while seen < wanted.len() {
             let lead = self.char_at(position);
             let width = match lead {
                 0x00..=0x7F => 1,
@@ -175,24 +212,27 @@ impl<D: Styled> Matcher<'_, D> {
             if position + width > limit {
                 return None;
             }
-            let bytes: Vec<u8> = (0..width).map(|i| self.char_at(position + i)).collect();
-            seen.extend(
-                String::from_utf8_lossy(&bytes)
-                    .chars()
-                    .flat_map(char::to_lowercase),
-            );
-            if !wanted.starts_with(&seen[..seen.len().min(wanted.len())]) {
+            let mut bytes = [0; 4];
+            for (i, byte) in bytes[..width as usize].iter_mut().enumerate() {
+                *byte = self.char_at(position + i as isize);
+            }
+            let same = fold(&bytes[..width as usize], |c| {
+                let same = wanted.get(seen) == Some(&c);
+                seen += 1;
+                same
+            });
+            if !same {
                 return None;
             }
             position += width;
         }
-        (seen == wanted).then_some(position - at)
+        Some(position - at)
     }
 
     /// `findText` over `SCI_FINDTEXTFULL` (`:565-590`, `Document::FindText`, `Document.cxx:
     /// 2352-2427`): the first match within `start..end` when `start <= end`, else the last
     /// match within `end..start`; the range is clamped to the document.
-    fn find_text(&self, text: &[u8], start: isize, end: isize) -> Found {
+    fn find_text(&self, needle: &Needle, start: isize, end: isize) -> Found {
         let clamp = |at: isize| at.clamp(0, self.len());
         let (start, end) = (clamp(start), clamp(end));
         let limit = start.max(end);
@@ -204,13 +244,13 @@ impl<D: Styled> Matcher<'_, D> {
         };
         if start <= end {
             for at in low..limit {
-                if let Some(length) = self.matches_at(text, at, limit) {
+                if let Some(length) = self.matches_at(needle, at, limit) {
                     return found(at, length);
                 }
             }
         } else {
             for at in (low..limit).rev() {
-                if let Some(length) = self.matches_at(text, at, limit) {
+                if let Some(length) = self.matches_at(needle, at, limit) {
                     return found(at, length);
                 }
             }
@@ -234,13 +274,15 @@ impl<D: Styled> Matcher<'_, D> {
 
     /// `getXmlMatchedTagsPos` (`:137-388`).
     fn matched_tags_pos(&self, caret: isize) -> Option<TagsPos> {
+        let open_angle = self.needle(b"<");
+        let close_angle = self.needle(b">");
         let mut tags = TagsPos::default();
         let mut search_start = caret;
         let mut open_found;
         let mut style;
         // Back to the `<` before the caret, past any inside a string or comment (`:147-152`).
         loop {
-            open_found = self.find_text(b"<", search_start, 0);
+            open_found = self.find_text(&open_angle, search_start, 0);
             style = self.style_at(open_found.start);
             search_start = open_found.start - 1;
             if !(open_found.success && in_string_or_comment(style) && search_start > 0) {
@@ -253,7 +295,7 @@ impl<D: Styled> Matcher<'_, D> {
         // No `>` between it and the caret, but in a string or comment (`:157-164`).
         let mut search_start = open_found.start;
         loop {
-            let close_found = self.find_text(b">", search_start, caret);
+            let close_found = self.find_text(&close_angle, search_start, caret);
             let style = self.style_at(close_found.start);
             search_start = close_found.end;
             if !close_found.success {
@@ -267,7 +309,7 @@ impl<D: Styled> Matcher<'_, D> {
         if self.char_at(open_found.start + 1) == b'/' {
             // The caret in a close tag (`:175-277`).
             tags.close_start = open_found.start;
-            let end_close = self.find_text(b">", caret, len);
+            let end_close = self.find_text(&close_angle, caret, len);
             if end_close.success {
                 tags.close_end = end_close.end;
             }
@@ -275,17 +317,18 @@ impl<D: Styled> Matcher<'_, D> {
             if name.is_empty() {
                 return None;
             }
+            let (open, close) = self.tag_needles(&name);
             let mut current_end = tags.close_start;
             let mut remaining: isize = 1;
             loop {
-                let next_open = self.find_open_tag(&name, current_end, 0);
+                let next_open = self.find_open_tag(&open, current_end, 0);
                 if next_open.success {
                     remaining -= 1;
                     let mut current_start = next_open.end;
                     let mut closes = 0;
                     let forward = current_start < current_end;
                     loop {
-                        let between = self.find_close_tag(&name, current_start, current_end);
+                        let between = self.find_close_tag(&close, current_start, current_end);
                         if !between.success {
                             break;
                         }
@@ -299,7 +342,10 @@ impl<D: Styled> Matcher<'_, D> {
                     if closes == 0 && remaining == 0 {
                         tags.open_start = next_open.start;
                         tags.open_end = next_open.end + 1;
-                        tags.name_end = next_open.start + name.len() as isize + 1;
+                        // Where `<name` matched: folded, its bytes may outnumber or fall short
+                        // of the close tag's, which `:264` adds instead.
+                        tags.name_end =
+                            next_open.start + self.matches_at(&open, next_open.start, len)?;
                         return Some(tags);
                     }
                     remaining += closes;
@@ -316,6 +362,7 @@ impl<D: Styled> Matcher<'_, D> {
         if name.is_empty() {
             return None;
         }
+        let (open, close) = self.tag_needles(&name);
         tags.name_end = open_found.start + name.len() as isize + 1;
         let close_angle = self.find_close_angle(position, len);
         if close_angle == -1 {
@@ -330,13 +377,13 @@ impl<D: Styled> Matcher<'_, D> {
         let mut current_start = tags.open_end;
         let mut remaining: isize = 1;
         loop {
-            let next_close = self.find_close_tag(&name, current_start, len);
+            let next_close = self.find_close_tag(&close, current_start, len);
             if next_close.success {
                 remaining -= 1;
                 let current_end = next_close.start;
                 let mut opens = 0;
                 loop {
-                    let between = self.find_open_tag(&name, current_start, current_end);
+                    let between = self.find_open_tag(&open, current_start, current_end);
                     if !between.success {
                         break;
                     }
@@ -357,17 +404,23 @@ impl<D: Styled> Matcher<'_, D> {
         }
     }
 
+    /// The search texts `findOpenTag` and `findCloseTag` build from `name`, `<name` and
+    /// `</name` (`:392`, `:499`), built once for every search of that tag.
+    fn tag_needles(&self, name: &[u8]) -> (Needle, Needle) {
+        let open = [b"<".as_slice(), name].concat();
+        let close = [b"</".as_slice(), name].concat();
+        (self.needle(&open), self.needle(&close))
+    }
+
     /// `findOpenTag` (`:390-452`): `<name` followed by `>`, or by whitespace and a `>` not after
     /// `/`, outside CDATA, strings and comments. `start` is the last match's, found or not.
-    fn find_open_tag(&self, name: &[u8], start: isize, end: isize) -> Found {
-        let mut search = b"<".to_vec();
-        search.extend_from_slice(name);
+    fn find_open_tag(&self, search: &Needle, start: isize, end: isize) -> Found {
         let mut tag = Found::default();
         let mut search_start = start;
         let forward = start < end;
         let mut result;
         loop {
-            result = self.find_text(&search, search_start, end);
+            result = self.find_text(search, search_start, end);
             if result.success {
                 let next = self.char_at(result.end);
                 let style = self.style_at(result.start);
@@ -402,8 +455,9 @@ impl<D: Styled> Matcher<'_, D> {
     /// between the two positions; -1 when none.
     fn find_close_angle(&self, start: isize, end: isize) -> isize {
         let (mut start, end) = (start.min(end), start.max(end));
+        let close_angle = self.needle(b">");
         loop {
-            let angle = self.find_text(b">", start, end);
+            let angle = self.find_text(&close_angle, start, end);
             if !angle.success {
                 return -1;
             }
@@ -416,14 +470,12 @@ impl<D: Styled> Matcher<'_, D> {
 
     /// `findCloseTag` (`:497-563`): `</name` followed by whitespace and then `>`, outside CDATA,
     /// strings and comments; `end` is the `>`'s position.
-    fn find_close_tag(&self, name: &[u8], start: isize, end: isize) -> Found {
-        let mut search = b"</".to_vec();
-        search.extend_from_slice(name);
+    fn find_close_tag(&self, search: &Needle, start: isize, end: isize) -> Found {
         let mut tag = Found::default();
         let mut search_start = start;
         let forward = start < end;
         loop {
-            let result = self.find_text(&search, search_start, end);
+            let result = self.find_text(search, search_start, end);
             if !result.success {
                 return tag;
             }

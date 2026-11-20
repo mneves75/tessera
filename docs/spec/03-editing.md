@@ -43,7 +43,9 @@ onto the other view moves it, with Ctrl (Tessera: ⌥) it clones (`NppNotificati
 5. Focus goes to the destination view. A pinned buffer stays pinned and goes to the start of the
    tab bar, after the pinned tabs already there (`Notepad_plus.cpp:5244-5249`; `tabToStart` stops
    at a pinned tab, `TabBar.cpp:486-502`, `:1892`). Tessera inserts it at the other pane's pinned
-   count and raises that count (test `a_pinned_document_arrives_pinned_in_the_other_view`).
+   count and raises that count (test `a_pinned_document_arrives_pinned_in_the_other_view`), also
+   in the view a Move or Clone makes when the other is hidden, where it is the only, pinned, tab
+   (test `a_pinned_document_arrives_pinned_in_a_new_view`).
 
 A clone shares text and undo with its original: one buffer, two views.
 
@@ -1485,6 +1487,10 @@ lexer's styles:
   skipped and a CDATA `<` is no tag (`getXmlMatchedTagsPos`, `:137-388`). In an open tag the
   search runs forward for its close tag, counting nested tags of the same name; in a close tag,
   back for its open tag. A self-closed tag lights alone.
+- Every search is `SCI_FINDTEXTFULL` (`findText`, `:564-590`), Scintilla's `Document::FindText`
+  (`Document.cxx:2352-2485`): the search text (`<name`, `</name`, `<`, `>`) is folded once per
+  search and each position is compared until its first differing character, so a long tag with no
+  match costs one pass over the document, not one fold of the name per position.
 - Indicator 27 (*Tags match highlighting*, default `8000FF`) covers the close tag, `<name` and the
   open tag's `>` (or `/>`); with `TagAttrHighLight`, indicator 26 (*Tags attribute*, default
   yellow) covers each `key`, `key=value` or quoted value (`getAttributesPos`, `:29-133`). Both are
@@ -1495,8 +1501,13 @@ lexer's styles:
   Notepad++ 8.9.9; Tessera keeps it the same way.
 - Deviation: the indent guide highlight between a multi-line pair (`:661-674`) is Zed's own active
   indent guide.
+- Deviation: from a close tag, Notepad++ ends the open tag's lit name at the close tag name's byte
+  length (`:264`), which falls inside a character when case folding matched a name of another
+  byte length (`K`, U+212A, folds to `k`). Tessera ends it where `<name` matched, so every lit
+  offset is a character boundary (`offsets_fall_on_characters_beyond_ascii`).
 
-Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
+Tests: `npp_core::xml_tags::tests` (`a_long_tag_without_a_match_ends_at_once` for the search
+bound), `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
 
 ## Selection behavior (EDIT-SEL-1 to EDIT-SEL-4)
 

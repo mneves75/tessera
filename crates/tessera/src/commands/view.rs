@@ -133,19 +133,33 @@ fn to_other_view(
     if clone && !item.can_split(cx) {
         return super::done();
     }
+    // A pinned document arrives as the other view's last pinned tab (`Notepad_plus.cpp:5244-5249`),
+    // also in a view this command makes (`:5222-5226`).
+    let pinned = source
+        .read(cx)
+        .index_for_item(item.as_ref())
+        .is_some_and(|index| index < source.read(cx).pinned_count());
     let Some(destination) = workspace
         .panes()
         .iter()
         .find(|pane| **pane != source)
         .cloned()
     else {
+        let pin = move |pane: &gpui::Entity<Pane>, cx: &mut App| {
+            if pinned {
+                pane.update(cx, |pane, _| pane.set_pinned_count(1));
+            }
+        };
         if clone {
             let split =
                 workspace.split_and_clone(source, crate::menus::split_direction(cx), window, cx);
             let split = cx
                 .spawn(async move |_, cx| {
-                    split.await;
+                    let made = split.await;
                     cx.update(|cx| {
+                        if let Some(pane) = made {
+                            pin(&pane, cx);
+                        }
                         cx.default_global::<PendingSplits>().0.remove(&id);
                     });
                 })
@@ -160,7 +174,15 @@ fn to_other_view(
         }
         // A view's only tab stays when the other view is hidden (`Notepad_plus.cpp:5182-5189`).
         if source.read(cx).items_len() > 1 {
-            workspace.split_and_move(source, crate::menus::split_direction(cx), window, cx);
+            workspace.split_and_move(
+                source.clone(),
+                crate::menus::split_direction(cx),
+                window,
+                cx,
+            );
+            if let Some(made) = workspace.panes().iter().find(|pane| **pane != source) {
+                pin(made, cx);
+            }
         }
         return super::done();
     };
@@ -187,11 +209,6 @@ fn to_other_view(
         }
         return super::done();
     }
-    // A pinned document arrives as the other view's last pinned tab (`Notepad_plus.cpp:5244-5249`).
-    let pinned = source
-        .read(cx)
-        .index_for_item(item.as_ref())
-        .is_some_and(|index| index < source.read(cx).pinned_count());
     let arrive = move |pane: &workspace::Pane| {
         if pinned {
             pane.pinned_count()
@@ -1284,6 +1301,31 @@ mod tests {
             [1, 2],
             "the clone of a pinned document is pinned"
         );
+    }
+
+    /// The same when the other view is hidden: the view Move or Clone makes shows the pinned
+    /// document pinned (`Notepad_plus.cpp:5222-5226`, then `:5244-5249`; Codex review 5).
+    #[gpui::test]
+    async fn a_pinned_document_arrives_pinned_in_a_new_view(cx: &mut TestAppContext) {
+        for (command, kept) in [
+            ("IDM_VIEW_GOTO_ANOTHER_VIEW", 2),
+            ("IDM_VIEW_CLONE_TO_ANOTHER_VIEW", 3),
+        ] {
+            let (window, workspace) =
+                window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]).await;
+            let main = workspace.read_with(cx, |workspace, _| workspace.panes()[0].clone());
+            main.update(cx, |pane, _| pane.set_pinned_count(3));
+            funnel(cx, window, &workspace, command);
+            let pinned = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .panes()
+                    .iter()
+                    .map(|pane| pane.read(cx).pinned_count())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(views(cx, &workspace).0.len(), 2, "{command}");
+            assert_eq!(pinned, [kept, 1], "{command}: c.txt arrives pinned");
+        }
     }
 
     /// Two clones sent before the first has made the sub view run one after the other, as

@@ -1075,7 +1075,7 @@ pub(super) mod tests {
 
     /// A folder outside Tessera's data and temporary folders, where Zed's raw writes are refused
     /// (ADR 0018): a command that reached `Fs` instead of the document door fails here.
-    fn user_folder() -> (tempfile::TempDir, std::path::PathBuf) {
+    pub(in crate::commands) fn user_folder() -> (tempfile::TempDir, std::path::PathBuf) {
         let folder = tempfile::tempdir_in(std::env::current_dir().expect("cwd")).expect("folder");
         let root = folder.path().canonicalize().expect("canonical");
         (folder, root)
@@ -1083,7 +1083,10 @@ pub(super) mod tests {
 
     /// Runs the executor until `done` or about four seconds, letting the door's blocking threads
     /// finish; whether `done` held.
-    fn reached(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) -> bool {
+    pub(in crate::commands) fn reached(
+        cx: &mut TestAppContext,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) -> bool {
         for _ in 0..400 {
             cx.run_until_parked();
             if done(cx) {

@@ -202,3 +202,70 @@ fn case_folds_beyond_ascii() {
         [4..9, 0..3, 3..4]
     );
 }
+
+/// Runs `tag_match` on `doc` at `caret` in HTML on a thread; its tags, or None when it takes
+/// longer than `budget`.
+fn tags_within(doc: Doc, caret: usize, budget: std::time::Duration) -> Option<Vec<Range<usize>>> {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(tags(&doc, caret));
+    });
+    received.recv_timeout(budget).ok()
+}
+
+/// Scintilla folds the search text once and stops at a position's first mismatch
+/// (`Document.cxx:2428-2485`, reached through `SCI_FINDTEXTFULL`,
+/// `xmlMatchedTagsHighlighter.cpp:576`): a 1 MiB document of one long tag and a long body with
+/// no match ends at once, in an open tag and in a close tag (Codex review 5).
+#[test]
+fn a_long_tag_without_a_match_ends_at_once() {
+    let half = 512 * 1024;
+    let name = "a".repeat(half);
+    let body = "b".repeat(half);
+    let budget = std::time::Duration::from_secs(1);
+    let open = Doc::plain(&format!("<{name}>{body}"));
+    assert_eq!(
+        tags_within(open, 1, budget),
+        Some(Vec::new()),
+        "an open tag with no close"
+    );
+    let close = Doc::plain(&format!("{body}</{name}>"));
+    assert_eq!(
+        tags_within(close, half + 2, budget),
+        Some(Vec::new()),
+        "a close tag with no open"
+    );
+}
+
+/// Every offset tag matching returns is a character boundary, also when case folding matches an
+/// open tag whose name has another byte length than the close tag's: `K` (U+212A, three bytes)
+/// folds to `k`, and `İ` (two bytes) to `i̇` (three). The open tag's name ends where its match
+/// ends, not at the close tag name's length (`:264`; Codex review 5).
+#[test]
+fn offsets_fall_on_characters_beyond_ascii() {
+    let lit = |text: &str, caret: usize| {
+        let lit = tag_match(&Doc::plain(text), caret, LangType::Html, false, true);
+        for range in lit.tags.iter().chain(&lit.attributes) {
+            assert!(
+                text.is_char_boundary(range.start) && text.is_char_boundary(range.end),
+                "{range:?} in {text:?}"
+            );
+        }
+        (lit.tags, lit.attributes)
+    };
+    assert_eq!(lit("<\u{212A}>x</k>", 8), (vec![6..10, 0..4, 4..5], vec![]));
+    assert_eq!(
+        lit("<\u{212A} é=\"ü\">x</k>", 16),
+        (
+            vec![14..18, 0..4, 12..13],
+            std::slice::from_ref(&(5..12)).to_vec()
+        )
+    );
+    assert_eq!(
+        lit("<i\u{307} ü=ö>x</\u{130}>", 13),
+        (
+            vec![12..17, 0..4, 10..11],
+            std::slice::from_ref(&(5..10)).to_vec()
+        )
+    );
+}
