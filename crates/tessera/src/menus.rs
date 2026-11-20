@@ -15,8 +15,8 @@ use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{
-    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent,
-    SplitDirection, Workspace, pane, pane::CloseActiveItem,
+    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace,
+    pane, pane::CloseActiveItem,
 };
 
 actions!(
@@ -325,16 +325,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_VIEW_ZOOMRESTORE" => plain(Box::new(zed_actions::ResetBufferFontSize {
             persist: false,
         })),
-        "IDM_VIEW_GOTO_ANOTHER_VIEW" => plain(Box::new(workspace::MoveItemToPaneInDirection {
-            direction: SplitDirection::Right,
-            focus: true,
-            clone: false,
-        })),
-        "IDM_VIEW_CLONE_TO_ANOTHER_VIEW" => plain(Box::new(workspace::MoveItemToPaneInDirection {
-            direction: SplitDirection::Right,
-            focus: true,
-            clone: true,
-        })),
         "IDM_ABOUT" => plain(Box::new(About)),
         // The command wave's ZED rows (docs/specs/command-wave/map.md): each cites its
         // NppCommands.cpp line there, with what still differs.
@@ -515,8 +505,6 @@ const ZED_STAYS_IN: &[&str] = &[
     "IDM_VIEW_ZOOMIN",
     "IDM_VIEW_ZOOMOUT",
     "IDM_VIEW_ZOOMRESTORE",
-    "IDM_VIEW_GOTO_ANOTHER_VIEW",
-    "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
     "IDM_ABOUT",
     "IDM_FILE_CLOSEALL_BUT_CURRENT",
     "IDM_FILE_CLOSEALL_BUT_PINNED",

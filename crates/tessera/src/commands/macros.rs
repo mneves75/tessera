@@ -462,7 +462,7 @@ pub(crate) fn playable(steps: &[Step]) -> Result<Vec<crate::playback::Step>, Str
 
 /// Zed-performed recordable commands whose action has done its effect when it returns: editor
 /// actions on the active view and pane actions, each handler read at the pinned tag (for example
-/// `pane.rs` `activate_item`, `workspace.rs:6075-6124` without a clone, `editor/src/selection.rs`
+/// `pane.rs` `activate_item`, `editor/src/selection.rs`
 /// `find_next_match`, `editor/src/items.rs:924-936`).
 const IMMEDIATE: &[&str] = &[
     "IDM_EDIT_UNDO",
@@ -491,7 +491,6 @@ const IMMEDIATE: &[&str] = &[
     "IDM_VIEW_FOLD_6",
     "IDM_VIEW_FOLD_7",
     "IDM_VIEW_FOLD_8",
-    "IDM_VIEW_GOTO_ANOTHER_VIEW",
     "IDM_VIEW_TAB1",
     "IDM_VIEW_TAB2",
     "IDM_VIEW_TAB3",
@@ -531,7 +530,6 @@ fn command_step(id: CommandId) -> Result<crate::playback::Step, String> {
         "IDM_FILE_CLOSE" => Play::close(),
         "IDM_FILE_NEW" => Play::new_document(),
         "IDM_FILE_SAVEALL" => Play::Command(Box::new(crate::menus::saving_all)),
-        "IDM_VIEW_CLONE_TO_ANOTHER_VIEW" => Play::Command(Box::new(clone_to_other_view)),
         name if let Some((_, reason)) = DETACHED.iter().find(|(n, _)| *n == name) => {
             return Err(format!("{name} {reason}"));
         }
@@ -553,42 +551,6 @@ fn command_step(id: CommandId) -> Result<crate::playback::Step, String> {
             return Err(format!("{name}: playback does not know when it is done"));
         }
         name => return Err(format!("{name}: Tessera does not perform it yet")),
-    })
-}
-
-/// View › Clone to Other View, as Zed's `MoveItemToPaneInDirection` with `clone` does
-/// (`workspace/src/workspace.rs:6075-6124`), done once the clone is in the other view: Zed's own
-/// handler adds it in a detached task (12597-12620).
-fn clone_to_other_view(
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> super::Done {
-    let source = workspace.active_pane().clone();
-    let Some(item) = source.read(cx).active_item() else {
-        return super::done();
-    };
-    if !item.can_split(cx) {
-        return super::done();
-    }
-    let Some(destination) = workspace.find_pane_in_direction(workspace::SplitDirection::Right, cx)
-    else {
-        let split = workspace.split_and_clone(source, workspace::SplitDirection::Right, window, cx);
-        return cx.spawn(async move |_, _| {
-            split.await;
-            Ok(())
-        });
-    };
-    let clone = item.clone_on_split(workspace.database_id(), window, cx);
-    let destination = destination.downgrade();
-    cx.spawn_in(window, async move |_, cx| {
-        let Some(clone) = clone.await else {
-            return Ok(());
-        };
-        destination.update_in(cx, |pane, window, cx| {
-            let at = pane.items_len();
-            pane.add_item(clone, true, true, Some(at), window, cx)
-        })
     })
 }
 
@@ -2143,7 +2105,7 @@ mod tests {
         let second = workspace
             .read_with(cx, |w, cx| w.active_item_as::<Editor>(cx))
             .expect("the new editor");
-        // Move to Other View, through `workspace::move_item` (`workspace.rs:6075-6120`).
+        // Move to Other View, through `workspace::move_active_item` (`workspace.rs:12565`).
         perform("IDM_VIEW_GOTO_ANOTHER_VIEW", cx);
         cx.run_until_parked();
         assert_eq!(workspace.read_with(cx, |w, _| w.panes().len()), 2);
@@ -3057,7 +3019,7 @@ mod tests {
     }
 
     /// Clone to Other View, Next Tab, then text (Codex m5i): the clone is made in a task
-    /// (`workspace/src/workspace.rs:12597-12620`), and playback waits for it, so Next Tab runs in
+    /// (`commands::view::to_other_view`), and playback waits for it, so Next Tab runs in
     /// the other view, whose one tab is the clone, and the text goes to the cloned document.
     #[gpui::test]
     async fn clone_then_next_tab_then_text_stays_in_the_clone(cx: &mut TestAppContext) {

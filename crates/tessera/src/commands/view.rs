@@ -7,7 +7,7 @@ use editor::display_map::Crease;
 use editor::{Editor, FoldPlaceholder, MultiBufferOffset, ToPoint as _};
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, BorrowAppContext as _, Context, Global, Window, WindowId};
+use gpui::{App, BorrowAppContext as _, Context, Focusable as _, Global, Window, WindowId};
 use language::Point;
 use language::language_settings::AllLanguageSettings;
 use settings::{Settings as _, SettingsStore, ShowWhitespaceSetting};
@@ -34,6 +34,8 @@ pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_VIEW_FUNC_LIST",
     "IDM_VIEW_DOCLIST",
     "IDM_VIEW_DOC_MAP",
+    "IDM_VIEW_GOTO_ANOTHER_VIEW",
+    "IDM_VIEW_CLONE_TO_ANOTHER_VIEW",
 ];
 
 /// The commands here whose handler reaches past the editor: a browser, and the file's dates on disk (Summary), a folder's listing (Folder as Workspace) and the `.workspace` files (Project Panels) (ADR 0021; `tessera-cli
@@ -62,6 +64,8 @@ pub(crate) fn run(
     // Each panel command shows its panel when hidden and hides it when shown.
     match name {
         "IDM_VIEW_SUMMARY" => return summary(workspace, window, cx),
+        "IDM_VIEW_GOTO_ANOTHER_VIEW" => return to_other_view(false, workspace, window, cx),
+        "IDM_VIEW_CLONE_TO_ANOTHER_VIEW" => return to_other_view(true, workspace, window, cx),
         // NppCommands.cpp:1288-1303
         "IDM_VIEW_FUNC_LIST" => crate::panels::toggle::<FunctionListPanel>(workspace, window, cx),
         // NppCommands.cpp:1146-1166
@@ -83,6 +87,85 @@ pub(crate) fn run(
         _ => perform(name, workspace, window, cx),
     }
     super::done()
+}
+
+/// View › Move to Other View and Clone to Other View (`Notepad_plus::docGotoAnotherEditView`,
+/// `Notepad_plus.cpp:5178-5260`, VIEW-MOVE-1): the active document goes to `otherView()`
+/// (`Notepad_plus.cpp:5196`), the sub view from the main view and the main view from the sub
+/// view, so there are never more than two. The sub view is made when hidden. Where the other view
+/// already shows the document, that tab is activated (`:5197-5201`) and a Move closes the source
+/// tab only. Done once the document is in the other view: a clone is made in a task.
+fn to_other_view(
+    clone: bool,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> super::Done {
+    let source = workspace.active_pane().clone();
+    let Some(item) = source.read(cx).active_item() else {
+        return super::done();
+    };
+    if clone && !item.can_split(cx) {
+        return super::done();
+    }
+    let Some(destination) = workspace
+        .panes()
+        .iter()
+        .find(|pane| **pane != source)
+        .cloned()
+    else {
+        if clone {
+            let split =
+                workspace.split_and_clone(source, workspace::SplitDirection::Right, window, cx);
+            return cx.spawn(async move |_, _| {
+                split.await;
+                Ok(())
+            });
+        }
+        // A view's only tab stays when the other view is hidden (`Notepad_plus.cpp:5182-5189`).
+        if source.read(cx).items_len() > 1 {
+            workspace.split_and_move(source, workspace::SplitDirection::Right, window, cx);
+        }
+        return super::done();
+    };
+    let buffer = |item: &dyn workspace::item::ItemHandle, cx: &App| {
+        item.act_as::<Editor>(cx)
+            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+            .map(|buffer| buffer.entity_id())
+    };
+    let shown = buffer(item.as_ref(), cx).and_then(|wanted| {
+        destination
+            .read(cx)
+            .items()
+            .position(|other| buffer(other.as_ref(), cx) == Some(wanted))
+    });
+    if let Some(index) = shown {
+        destination.update(cx, |pane, cx| {
+            pane.activate_item(index, true, true, window, cx)
+        });
+        window.focus(&destination.focus_handle(cx), cx);
+        if !clone {
+            source.update(cx, |pane, cx| {
+                pane.remove_item(item.item_id(), false, true, window, cx)
+            });
+        }
+        return super::done();
+    }
+    if !clone {
+        workspace::move_active_item(&source, &destination, true, true, window, cx);
+        return super::done();
+    }
+    let made = item.clone_on_split(workspace.database_id(), window, cx);
+    let destination = destination.downgrade();
+    cx.spawn_in(window, async move |_, cx| {
+        let Some(made) = made.await else {
+            return Ok(());
+        };
+        destination.update_in(cx, |pane, window, cx| {
+            let at = pane.items_len();
+            pane.add_item(made, true, true, Some(at), window, cx)
+        })
+    })
 }
 
 /// View › Summary... (`NppCommands.cpp:2831-2906`, VIEW-SUM-1): an alert titled "Summary" with the
@@ -916,5 +999,121 @@ mod tests {
         fold_all(cx);
         run(cx, window, &workspace, "IDM_VIEW_UNFOLD_8");
         assert_eq!(shown(cx), folded);
+    }
+
+    /// Runs `name` through the funnel (CMD-FUNNEL-1), as the menu sends it.
+    fn funnel(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<workspace::MultiWorkspace>,
+        workspace: &gpui::Entity<workspace::Workspace>,
+        name: &str,
+    ) {
+        let (_, _, id) = npp_core::menu::commands()
+            .into_iter()
+            .find(|(_, _, id)| id.name == name)
+            .expect("a menu command");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx)
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+    }
+
+    /// Each pane's tab titles, and which pane is active.
+    fn views(
+        cx: &mut TestAppContext,
+        workspace: &gpui::Entity<workspace::Workspace>,
+    ) -> (Vec<Vec<String>>, usize) {
+        workspace.read_with(cx, |workspace, cx| {
+            let panes = workspace.panes();
+            let titles = panes
+                .iter()
+                .map(|pane| {
+                    pane.read(cx)
+                        .items()
+                        .map(|item| item.tab_content_text(0, cx).to_string())
+                        .collect()
+                })
+                .collect();
+            let active = panes
+                .iter()
+                .position(|pane| pane == workspace.active_pane())
+                .expect("the active pane");
+            (titles, active)
+        })
+    }
+
+    fn strings(views: &[&[&str]]) -> Vec<Vec<String>> {
+        views
+            .iter()
+            .map(|view| view.iter().map(|title| title.to_string()).collect())
+            .collect()
+    }
+
+    /// Move to Other View sends the document to `otherView()` (`Notepad_plus.cpp:5196`,
+    /// VIEW-MOVE-1): from the main view to the sub view, which it creates, and from the sub view
+    /// back to the main view, never to a third pane. A moved view's last tab hides the view.
+    #[gpui::test]
+    async fn move_goes_to_the_other_view_from_either_view(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["a.txt"], &["b.txt"]]), 1)
+        );
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(views(cx, &workspace), (strings(&[&["a.txt", "b.txt"]]), 0));
+        funnel(cx, window, &workspace, "IDM_VIEW_TAB_PREV");
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["b.txt"], &["a.txt"]]), 1)
+        );
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(views(cx, &workspace), (strings(&[&["b.txt", "a.txt"]]), 0));
+    }
+
+    /// Moving a view's only tab while the other view is hidden does nothing
+    /// (`Notepad_plus.cpp:5182-5189`).
+    #[gpui::test]
+    async fn moving_the_only_tab_to_a_hidden_view_does_nothing(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(views(cx, &workspace), (strings(&[&["a.txt"]]), 0));
+    }
+
+    /// Clone to Other View adds the document to the other view from either view; where the other
+    /// view already shows it, that tab is activated instead (`Notepad_plus.cpp:5197-5201`), and a
+    /// Move from there closes the source tab only.
+    #[gpui::test]
+    async fn clone_goes_to_the_other_view_from_either_view(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        let two = strings(&[&["a.txt", "b.txt"], &["b.txt"]]);
+        assert_eq!(views(cx, &workspace), (two.clone(), 1));
+        // From the sub view: the main view already shows b.txt, so it is activated there.
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        assert_eq!(views(cx, &workspace), (two.clone(), 0));
+        let active = active_editor(cx, &workspace);
+        let title = active.read_with(cx, |editor, cx| {
+            editor.buffer().read(cx).title(cx).to_string()
+        });
+        assert_eq!(title, "b.txt");
+        // a.txt from the main view, then back from the sub view.
+        funnel(cx, window, &workspace, "IDM_VIEW_TAB_PREV");
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        let three = strings(&[&["a.txt", "b.txt"], &["b.txt", "a.txt"]]);
+        assert_eq!(views(cx, &workspace), (three.clone(), 1));
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        assert_eq!(views(cx, &workspace), (three, 0));
+        // Move from the main view, where the sub view shows a.txt too: only the source closes.
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["b.txt"], &["b.txt", "a.txt"]]), 1)
+        );
     }
 }
