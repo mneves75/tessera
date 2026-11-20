@@ -828,8 +828,10 @@ this section). `npp_core::search::chars_in_range` is the pure half.
   Scintilla cancels a call tip on most key commands and on clicks (`ScintillaBase.cxx:185-201`,
   `:587`); Tessera cancels it on an edit or when the caret leaves the match, so Left and Right,
   which keep Scintilla's, cancel Tessera's (an exception).
-- `FSNotFound` beeps with `NSSound.beep()` unless `muteSounds` is on. Notepad++ also flashes the
-  window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an exception).
+- `FSNotFound` beeps with `NSBeep` unless `MISC`'s `muteSounds` is `yes`
+  (`FindReplaceDlg.cpp:4445-4446`; test `not_found_beeps_unless_sounds_are_muted`). Notepad++ also
+  flashes the window (`FlashWindowEx`); macOS has no window flash, so Tessera omits it (an
+  exception).
 - Count's digit grouping comes from the user's locale (`Locale.current`), because `std::locale("")`
   in a Finder-launched app reads no `LANG` and gives no grouping. It must give `1,234` under en-US and
   `1.234` under pt-BR, as on Windows.

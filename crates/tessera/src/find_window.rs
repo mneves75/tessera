@@ -545,7 +545,7 @@ fn set_status(state: &Entity<FindDialog>, line: Option<Line>, cx: &mut App) {
         .as_ref()
         .is_some_and(|line| line.kind == Kind::NotFound)
     {
-        beep();
+        beep(cx);
     }
     state.update(cx, |state, cx| {
         if state.is_open(cx) {
@@ -554,10 +554,18 @@ fn set_status(state: &Entity<FindDialog>, line: Option<Line>, cx: &mut App) {
         }
     });
 }
-
-/// `NSBeep`: `FSNotFound`'s `MessageBeep` (`config.xml`'s `muteSounds`, off by default, is not
-/// applied). Silent in tests.
-fn beep() {
+/// `NSBeep`: `FSNotFound`'s `MessageBeep`, unless `<GUIConfig name="MISC" muteSounds="yes">`
+/// (`FindReplaceDlg.cpp:4445-4446`). Tests count the beeps instead.
+fn beep(cx: &App) {
+    let muted = cx
+        .try_global::<Preferences>()
+        .and_then(|preferences| preferences.config.value("MISC", Some("muteSounds")))
+        == Some("yes");
+    if muted {
+        return;
+    }
+    #[cfg(test)]
+    tests::BEEPS.with(|beeps| beeps.set(beeps.get() + 1));
     #[cfg(not(test))]
     {
         #[link(name = "AppKit", kind = "framework")]
@@ -2074,6 +2082,31 @@ pub(crate) mod tests {
 
     use super::{FindDialog, FindWindow};
     use crate::find::tests::{command, open, select, selection, send};
+
+    thread_local! {
+        /// The beeps `beep` would have played on this test's thread.
+        pub(super) static BEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `FSNotFound` beeps unless `MISC`'s `muteSounds` is `yes` (`FindReplaceDlg.cpp:4445-4446`).
+    #[gpui::test]
+    async fn not_found_beeps_unless_sounds_are_muted(cx: &mut TestAppContext) {
+        let (window, _editor, _folder) = setup(b" abc\n", cx).await;
+        let not_found = |cx: &mut TestAppContext| {
+            send(window, command("IDM_SEARCH_FIND"), cx);
+            type_query("zzz", cx);
+            in_find_window(super::FindNext, cx);
+            assert_eq!(status(cx).map(|(_, kind)| kind), Some(Kind::NotFound));
+            BEEPS.with(|beeps| beeps.get())
+        };
+        assert_eq!(not_found(cx), 1);
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="MISC" muteSounds="yes" />
+            </GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        assert_eq!(not_found(cx), 1, "muted");
+    }
 
     /// The workspace window with `bytes` open and Tessera's keymap bound over Zed's.
     async fn setup(
