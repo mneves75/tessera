@@ -1367,3 +1367,169 @@ command unfolds the level when it is folded and folds it otherwise (`NppCommands
 `isCurrentLineFolded`, `ScintillaEditView.cpp:2630`). Preferences' Editing 1 page writes the field
 (`preference.rc:143`). Tessera: Zed's `Fold`, `UnfoldLines` and `ToggleFold` on the active editor
 (`commands::fold`, test `fold_current_level_toggles_when_config_says`).
+
+## Smart highlighting (EDIT-SMART-1)
+
+After each selection change or edit (`SCN_UPDATEUI`, `NppNotification.cpp:458-511`), Notepad++
+clears the *Smart HighLighting* indicator (29) and, when `SmartHighLight` is `yes`, paints every
+occurrence of the main selection (`SmartHighlighter::highlightView`,
+`ScintillaComponent/SmartHighlighter.cpp:99-180`):
+
+- The search is Normal mode with whole word and match case from `config.xml`'s
+  `SmartHighLight wholeWordOnly` and `matchCase` (`Parameters.cpp:6276-6287`), or with
+  `useFindSettings` from the Find dialog's Match whole word only and Match case
+  (`FindHistory`, `SmartHighlighter.cpp:46-63`); Tessera reads the dialog's live values once it
+  was opened, else `config.xml`'s `FindHistory`.
+- With whole word, the selection must be exactly the word at the caret
+  (`SCI_WORDSTARTPOSITION`/`SCI_WORDENDPOSITION`, `:127-134`); otherwise it may be no longer
+  than the caret's line with its end of line (`:135-141`). An empty selection paints nothing.
+- `onAnotherView` paints the other view too, a clone of the same document included; another
+  view of a different document loses its old highlight (`:105-113`, `:166-178`). In Tessera
+  the other view is each other pane's active editor.
+- The colour is the *Smart HighLighting* widget's `bgColor` as a box with alpha 100
+  (`ScintillaEditView.cpp:443`, `:454`).
+
+Code: `npp_core::smart_highlight` (the rules), `crates/tessera/src/smart_highlight.rs` (the
+painting). Zed's own `selection_highlight` is off (`preferences::zed_settings`), so nothing else
+lights occurrences. Tests: `smart_highlight::tests` in both crates.
+
+Tessera deviations. Notepad++ searches only the lines on screen and again after each scroll
+(`highlightViewWithWord`, `:29-97`); Tessera searches the whole document once, which paints the
+same matches on screen. The large-file gate `largeFileRestriction allowSmartHilite`
+(`Buffer.cpp:808-813`) is not applied yet: it belongs at the top of
+`smart_highlight::refresh`, once large-file mode exists (T4).
+
+## Brace matching (EDIT-BRACE-1)
+
+After each selection change or edit (`NppNotification.cpp:469`), `Notepad_plus::braceMatch`
+(`Notepad_plus.cpp:3218-3250`) lights the brace at the caret:
+
+- `findMatchingBracePos` (`:3186-3215`) takes the character before the main caret when it is one
+  of `[](){}`, else the one after it, and its match by `SCI_BRACEMATCH`
+  (`scintilla/src/Document.cxx:3059-3089`): nesting counts, and only a brace of the same Lexilla
+  style counts, unless it lies past the end-styled mark (a `)` in a C string never closes a
+  `(` outside it). A non-empty selection still matches at its caret.
+- A pair lights in *Brace highlight style* (34, `SCI_BRACEHIGHLIGHT`), a lone brace in *Bad brace
+  colour* (35, `SCI_BRACEBADLIGHT`), each as the lexer setup styles them (`lexer_setup.rs`);
+  no brace lights nothing.
+- Search › Go to Matching Brace moves the caret to the match (`SCI_GOTOPOS`); Select All Between
+  Matching Braces selects from the first brace through the second (`SCI_SETSEL(min, max + 1)`)
+  (`NppCommands.cpp:1943-1962`). Without a match both do nothing.
+
+Code: `npp_core::brace`, `crates/tessera/src/matching.rs`. Zed's own enclosing-pair highlight is
+off through the vendored editor's `NoMatchingBracketHighlight` (portability ledger), and the two
+commands are Tessera's, no longer Zed's `MoveToEnclosingBracket` and `SelectAroundDelimiters`.
+Tests: `brace::tests`, `matching::tests`.
+
+Tessera deviations. A document whose style mirror lags its text (between an edit and its
+repaint) is matched with every brace counting, as past the end-styled mark. Notepad++ also lights
+the indent guide at the pair's column (`SCI_SETHIGHLIGHTGUIDE`) and greys the two commands when
+there is no match (`:3247-3249`); Tessera does neither (Zed draws its own active indent guide;
+the menu's enabled state is the menu table's). The large-file gate
+`largeFileRestriction allowBraceMatch` (`Buffer.cpp:796-801`) is not applied yet: it belongs at
+the top of `matching::refresh`, once large-file mode exists (T4).
+
+## Margins, current line, edge, scrolling and padding (EDIT-LINE-1, EDIT-EDGE-1, EDIT-PAD-1)
+
+`config.xml`'s `ScintillaPrimaryView` (`feedScintillaParam`, `Parameters.cpp:7151-7355`) sets
+these in `preferences::zed_settings` and `preferences::apply`:
+
+- Line number width: `lineNumberDynamicWidth` keeps room for at least 3 digits, else 4
+  (`updateLineNumberWidth`, `ScintillaEditView.cpp:3581-3611`), Zed's
+  `gutter.min_line_number_digits`. Deviation: Zed sizes by the document's line count, where
+  Notepad++'s dynamic width counts the last visible line.
+- `bookMarkMargin` hide hides the bookmarks (Zed's `gutter.bookmarks`); `folderMarkStyle` none
+  hides the fold margin (`gutter.folds`); Notepad++'s box, circle, arrow and simple styles all
+  draw as Zed's chevrons.
+- EDIT-LINE-1. `currentLineIndicator` 0 draws no current line, 1 its background (Zed's
+  `current_line_highlight` `line`), 2 a frame `currentLineFrameWidth` pixels wide in the same
+  colour (`NppBigSwitch.cpp:4142-4160`), through the vendored element's `CurrentLineFrame`.
+- EDIT-EDGE-1. `edgeMultiColumnPos` with no column is no edge; one column with `isEdgeBgMode`
+  paints the text from that column on in *Edge colour* (`EDGE_BACKGROUND`), from the character
+  `Document::FindColumn` finds (`scintilla/src/Document.cxx:1886-1906`); otherwise a line at each
+  column (`NppBigSwitch.cpp:3911-3938`), Zed's wrap guides in the same colour
+  (`crates/tessera/src/edge.rs`, `npp_core::view_style::edge_start`).
+- `scrollBeyondLastLine` scrolls a page past the end (Zed's `scroll_beyond_last_line`
+  `one_page`), else stops at the last line.
+- Distraction Free pads each side by the width over `distractionFreeDivPart`
+  (`Parameters.h:954-961`), Zed's `centered_layout` padding fractions.
+- EDIT-PAD-1. `paddingLeft` is blank pixels between the gutter and the text, `paddingRight`
+  pixels taken from the right (`SCI_SETMARGINLEFT`/`RIGHT`, `Notepad_plus.cpp:444-448`), through
+  the vendored element's `TextPadding`. Deviation: the right padding narrows the wrap width; an
+  unwrapped line still draws to the edge.
+
+Tests: `preferences::tests::view_fields_map_to_zed`, `current_line_frame_follows_config`,
+`edge::tests`, `view::tests::padding_narrows_the_text`.
+
+## Tag matching (EDIT-TAG-1)
+
+Right after brace matching, on each selection change or edit (`NppNotification.cpp:469-475`),
+with `TagsMatchHighLight` on, `XmlMatchedTagsHighlighter::tagMatch`
+(`PowerEditor/src/ScintillaComponent/xmlMatchedTagsHighlighter.cpp:592-680`) lights the tag at
+the caret and its match, ported function by function in `npp_core::xml_tags` over the hypertext
+lexer's styles:
+
+- Only in XML, HTML, PHP, ASP and JSP (`:601`); in PHP inside `<? … ?>`, and in ASP and JSP inside
+  `<% … %>`, nothing (`:605-621`). XML, and HTML in a `.xhtml` file, match tag names by case
+  (`:575`); the others fold case as Scintilla's search does.
+- The caret must lie after a `<` with no `>` between them; a `<` or `>` in a string or comment is
+  skipped and a CDATA `<` is no tag (`getXmlMatchedTagsPos`, `:137-388`). In an open tag the
+  search runs forward for its close tag, counting nested tags of the same name; in a close tag,
+  back for its open tag. A self-closed tag lights alone.
+- Indicator 27 (*Tags match highlighting*, default `8000FF`) covers the close tag, `<name` and the
+  open tag's `>` (or `/>`); with `TagAttrHighLight`, indicator 26 (*Tags attribute*, default
+  yellow) covers each `key`, `key=value` or quoted value (`getAttributesPos`, `:29-133`). Both are
+  round boxes with alpha 100 under the text (`ScintillaEditView.cpp:446-469`), Tessera's
+  background layers `matching::TAG_KEY` and `ATTR_KEY`.
+- Turning either option off clears its paint at once (`preferenceDlg.cpp:5198-5214`).
+- `HighLightNonHtmlZone` is read and written (`Parameters.cpp:6297`, `:7888`) and used nowhere in
+  Notepad++ 8.9.9; Tessera keeps it the same way.
+- Deviation: the indent guide highlight between a multi-line pair (`:661-674`) is Zed's own active
+  indent guide.
+
+Tests: `npp_core::xml_tags::tests`, `matching::tests::the_tag_at_the_caret_lights_with_its_match`.
+
+## Selection behavior (EDIT-SEL-1 to EDIT-SEL-4)
+
+- EDIT-SEL-1: `disableSelectedTextDragDrop` (`Parameters.cpp:7346`) turns off dragging the
+  selected text (`SCI_SETDRAGDROPENABLED(false)`, `NppBigSwitch.cpp:2765-2766`): Zed's
+  `drag_and_drop_selection.enabled`. Test `preferences::tests::drag_and_drop_follows_config`.
+- EDIT-SEL-2: `multiSelection` (`Parameters.cpp:7347`, `NppBigSwitch.cpp:2122-2123`) off: a click
+  with the multi-cursor modifier places the only caret instead of adding one
+  (`SCI_SETMULTIPLESELECTION(false)`); a column selection stays. The vendored `editor` reads the
+  `NoMultipleSelection` global in `mouse_left_down`, which `preferences::apply` sets. Zed's
+  keyboard commands that add carets are not gated. Test
+  `preferences::tests::multi_selection_off_keeps_one_caret`.
+- EDIT-SEL-3: a right click in the text outside the selection moves the caret there, as
+  Scintilla does; with `rightClickKeepsSelection` (`Parameters.cpp:7279`,
+  `ScintillaEditView.cpp:839-856`) the selection and caret stay where they are. A right click
+  in the margins is unchanged. Test `preferences::tests::right_click_keeps_the_selection_when_asked`.
+- EDIT-SEL-4: `selectedTextForegroundSingleColor` (`Parameters.cpp:7282`,
+  `ScintillaEditView.cpp:3213-3218`, `NppBigSwitch.cpp:2055-2070`) draws every selection's text
+  in *Selected text colour*'s `fgColor` (black where the styles set none), a text layer
+  `highlight::refresh_selection_text` sets on each selection change. Deviation: the Style
+  Configurator does not grey that style's foreground while the option is off
+  (`WordStyleDlg.cpp:214`). Test `preferences::tests::selected_text_takes_one_colour_when_asked`.
+
+## Wrap indent (EDIT-WRAP-1)
+
+- `lineWrapMethod` (`Parameters.cpp:7236-7247`) sets how the rows of a wrapped line start
+  (`setWrapMode`, `ScintillaEditView.h:411-415`; Scintilla's `EditView.cxx:584-605`): `default`,
+  `SC_WRAPINDENT_FIXED`, at the left edge; `aligned`, the default and any unknown value,
+  `SC_WRAPINDENT_SAME`, at the line's own indent; `indent`, `SC_WRAPINDENT_INDENT`, one indent
+  size (Notepad++'s indent size is the tab size) past it. Zed's `soft_wrap_indent` `none`,
+  `same` and `extra_one` do the same, for every language. Deviation: Scintilla falls back to no
+  extra indent when fewer than 15 characters would remain on a row; Zed keeps its own rule.
+  Test `preferences::tests::line_wrap_method_maps_to_zed`.
+
+## Virtual space (EDIT-VS-1, none on macOS)
+
+- `virtualSpace` (`Parameters.cpp:7273`, `Notepad_plus.cpp:422-425`, `NppBigSwitch.cpp:2030-2036`)
+  adds `SCVS_USERACCESSIBLE | SCVS_NOWRAPLINESTART` to `SCVS_RECTANGULARSELECTION`: the caret may
+  rest past a line's end, and typing there fills the gap with spaces. Tessera reads and writes the
+  field and gives it no effect. Reason: Scintilla keeps a virtual column on every caret and
+  anchor (`SelectionPosition::virtualSpace`), which its motion, editing, clipboard and painting
+  read (`Selection.cxx`, `Editor.cxx`, `EditView.cxx`, about 150 uses); Zed's carets are buffer
+  positions (`text::Selection<Anchor>`, start and end only) that cannot lie past a line's end, so
+  the option would need a new caret type through the `text` crate and every editor path, not one
+  contained vendored hook. Column selections stop at each line's end for the same reason.

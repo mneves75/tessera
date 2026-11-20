@@ -44,10 +44,10 @@ pub(crate) fn run(
     super::done()
 }
 
-/// Whether End of Line is shown. Off at launch, as Notepad++'s default `_eolShow`; the choice
-/// lasts the session and is not written to `config.xml`.
+/// Whether End of Line is shown: `config.xml`'s `eolShow` (`Parameters.cpp:7313`, written back
+/// at `:7601`), off by default.
 pub(crate) fn end_of_line_shown(cx: &App) -> bool {
-    cx.try_global::<EolMarks>().is_some_and(|marks| marks.shown)
+    crate::preferences::view_field("eolShow", cx) == "show"
 }
 
 /// All Characters' check: every symbol is shown (`allChecked`, NppCommands.cpp:2579-2582,
@@ -61,9 +61,13 @@ pub(crate) fn all_characters_shown(cx: &App) -> bool {
 
 /// Shows or hides the marks in every editor.
 fn show_end_of_line(shown: bool, cx: &mut App) {
-    cx.default_global::<EolMarks>().shown = shown;
+    crate::preferences::set_view_field("eolShow", if shown { "show" } else { "hide" }, cx);
+}
+
+/// Redraws every editor's marks as `eolShow` says.
+pub(super) fn apply(cx: &mut App) {
     let editors: Vec<_> = cx
-        .global::<EolMarks>()
+        .default_global::<EolMarks>()
         .editors
         .values()
         .map(|m| m.editor.clone())
@@ -75,7 +79,6 @@ fn show_end_of_line(shown: bool, cx: &mut App) {
 
 #[derive(Default)]
 struct EolMarks {
-    shown: bool,
     editors: HashMap<EntityId, Marks>,
 }
 
@@ -250,10 +253,38 @@ mod tests {
         cx.update(|cx| crate::documents::convert_eol(&buffer, npp_core::doc::Eol::Unix, cx));
         assert_eq!(shown(&first, cx), "axLF\nbcLF\nd");
 
-        // A document opened while it is on shows its marks at once.
-        let (_other_folder, _, other_window, _) =
-            crate::tests::one_document("crlf.txt", b"p\r\nq", cx).await;
-        let second = editor(other_window, cx);
+        // A document opened while it is on shows its marks at once (in this app: a second
+        // `one_document` would set the app up again, `config.xml`'s `eolShow` with it).
+        let other_folder = tempfile::tempdir().expect("temporary folder");
+        let path = other_folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("crlf.txt");
+        std::fs::write(&path, b"p\r\nq").expect("write");
+        let app_state = cx.update(|cx| workspace::AppState::global(cx));
+        cx.update(|cx| crate::open_in_new_window(vec![path], app_state, cx))
+            .await
+            .expect("window");
+        cx.run_until_parked();
+        let other_window = cx
+            .update(|cx| cx.windows().last()?.downcast::<MultiWorkspace>())
+            .expect("a second window");
+        // The file loads on real threads: wait up to about ten seconds, as under load.
+        let mut second = None;
+        for _ in 0..2000 {
+            cx.run_until_parked();
+            second = other_window
+                .read_with(cx, |multi, cx| {
+                    multi.workspace().read(cx).active_item_as::<Editor>(cx)
+                })
+                .expect("window");
+            if second.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let second = second.expect("an editor");
         assert_eq!(shown(&second, cx), "pCRLF\nq");
 
         perform("IDM_VIEW_EOL", window, cx);

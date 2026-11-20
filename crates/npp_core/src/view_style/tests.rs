@@ -25,7 +25,13 @@ const DEFAULT: &str = "<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColo
 
 /// `defineDocType(lang)` with no `langs.xml`.
 fn define(stylers: &Stylers, lang: LangType) -> ViewStyles {
-    ViewStyles::from_calls(&define_doc_type(lang, &Langs::default(), stylers, None))
+    ViewStyles::from_calls(&define_doc_type(
+        lang,
+        &Langs::default(),
+        stylers,
+        None,
+        Default::default(),
+    ))
 }
 
 fn fixture(name: &str) -> Stylers {
@@ -190,7 +196,13 @@ fn a_built_style_applies_under_its_own_id() {
         .expect("the lexer has DEFAULT")
         .clone();
     remapped.id = 0;
-    let mut calls = define_doc_type(LangType::Text, &Langs::default(), &stylers, None);
+    let mut calls = define_doc_type(
+        LangType::Text,
+        &Langs::default(),
+        &stylers,
+        None,
+        Default::default(),
+    );
     calls.push(Call::Style(remapped));
     let view = ViewStyles::from_calls(&calls);
     assert_eq!(view.style(0).fg, [0, 0, 0xFF]);
@@ -360,4 +372,26 @@ fn shipped_cpp_light_and_dark() {
     assert_eq!(dark.style(34).fg, [0xF0, 0xF9, 0xF9]);
     assert_eq!(dark.style(33).bg, [0x0C, 0x0C, 0x0C]);
     assert_eq!(dark.highlight(5).bg, None);
+}
+
+/// `EDGE_BACKGROUND`: the text from the edge column on, tabs reaching their stops.
+#[test]
+fn edge_start_counts_columns_and_tab_stops() {
+    assert_eq!(edge_start("abcdef", 4, 4), Some(4));
+    assert_eq!(edge_start("abcd", 4, 4), None, "ends at the edge");
+    assert_eq!(
+        edge_start("a\tbc", 4, 4),
+        Some(2),
+        "the tab reaches column 4"
+    );
+    assert_eq!(
+        edge_start("a\tbc", 3, 4),
+        Some(1),
+        "a tab across the edge takes it"
+    );
+    assert_eq!(
+        edge_start("éé xyz", 2, 4),
+        Some(4),
+        "columns are characters"
+    );
 }

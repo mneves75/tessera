@@ -148,7 +148,7 @@ fn build(
         .all::<MultiBufferOffset>(&snapshot)
         .iter()
         .any(|s| s.start != s.end && s.start <= clicked && clicked <= s.end);
-    if !inside {
+    if !inside && !crate::preferences::right_click_keeps_selection(cx) {
         editor.change_selections(Default::default(), window, cx, |s| {
             s.select_ranges([clicked..clicked])
         });

@@ -22,6 +22,7 @@ pub(crate) const STAYS_IN: &[&str] = &[
     "IDM_VIEW_DISTRACTIONFREE",
     "IDM_VIEW_FULLSCREENTOGGLE",
     "IDM_VIEW_TAB_SPACE",
+    "IDM_VIEW_INDENT_GUIDE",
     "IDM_VIEW_GOTO_START",
     "IDM_VIEW_GOTO_END",
     "IDM_VIEW_UNFOLD_1",
@@ -319,6 +320,7 @@ fn perform(
             show_space_and_tab(!space_and_tab_shown(cx), cx);
             crate::menus::refresh(cx);
         }
+        "IDM_VIEW_INDENT_GUIDE" => toggle_indent_guides(cx),
         "IDM_VIEW_GOTO_START" => move_active_tab(false, workspace, window, cx),
         "IDM_VIEW_GOTO_END" => move_active_tab(true, workspace, window, cx),
         _ => {
@@ -341,27 +343,19 @@ pub(super) fn space_and_tab_shown(cx: &App) -> bool {
         == ShowWhitespaceSetting::All
 }
 
-/// NppCommands.cpp:2568: shows spaces and tabs in every view, or stops showing them. Zed's
-/// `show_whitespaces` is set in the user layer, which Tessera does not read from a file, so the
-/// choice lasts the session (M7 persists it in `config.xml`). Off hides whitespace entirely, as
-/// `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
+/// NppCommands.cpp:2568: shows spaces and tabs in every view, or stops showing them, kept in
+/// `config.xml`'s `whiteSpaceShow` (`Parameters.cpp:7310`), which `preferences` maps to Zed's
+/// `show_whitespaces`.
 pub(super) fn show_space_and_tab(shown: bool, cx: &mut App) {
-    cx.update_global::<SettingsStore, _>(|store, cx| {
-        let mut user = store.raw_user_settings().cloned().unwrap_or_default();
-        user.content.project.all_languages.defaults.show_whitespaces = Some(if shown {
-            ShowWhitespaceSetting::All
-        } else {
-            ShowWhitespaceSetting::None
-        });
-        match serde_json::to_string(&user) {
-            Ok(json) => {
-                if let Some(error) = store.set_user_settings(&json, cx).parse_error() {
-                    log::error!("Show Space and Tab: {error}");
-                }
-            }
-            Err(error) => log::error!("Show Space and Tab: {error}"),
-        }
-    });
+    crate::preferences::set_view_field("whiteSpaceShow", if shown { "show" } else { "hide" }, cx);
+}
+
+/// View › Show Symbol › Show Indent Guide (NppCommands.cpp:2709-2718): every view shows or hides
+/// the guides, kept in `indentGuideLine` (`Parameters.cpp:7214`), which `preferences` maps to
+/// Zed's `indent_guides.enabled`.
+fn toggle_indent_guides(cx: &mut App) {
+    let shown = crate::preferences::view_field("indentGuideLine", cx) == "show";
+    crate::preferences::set_view_field("indentGuideLine", if shown { "hide" } else { "show" }, cx);
 }
 
 /// NppCommands.cpp:3535, 3539 (`TabBarPlus::tabToStart`/`tabToEnd`, TabBar.cpp:486): the active
@@ -902,6 +896,174 @@ mod tests {
         assert_eq!(shown(cx), ShowWhitespaceSetting::None);
         run(cx, window, &workspace, "IDM_VIEW_TAB_SPACE");
         assert_eq!(shown(cx), ShowWhitespaceSetting::All);
+    }
+
+    fn view_field(attr: &str, cx: &mut TestAppContext) -> String {
+        cx.update(|cx| crate::preferences::view_field(attr, cx))
+    }
+
+    /// The View menu's symbol toggles are kept in `config.xml`'s `ScintillaPrimaryView` for the
+    /// exit write (`writeScintillaParams`, `Parameters.cpp:7585-7608`; `NppCommands.cpp:2568`,
+    /// `:2587`, `:2606`, `:2628`, `:2709`, `:2747`), and Show Indent Guide turns Zed's guides
+    /// off and on.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
+    #[gpui::test]
+    async fn view_toggles_are_kept_in_config(cx: &mut TestAppContext) {
+        let _lock = crate::commands::representations_exclusive();
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        let guides = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                AllLanguageSettings::get_global(cx)
+                    .defaults
+                    .indent_guides
+                    .enabled
+            })
+        };
+        assert!(guides(cx), "indentGuideLine starts `show`");
+        for (command, attr, before, after) in [
+            ("IDM_VIEW_TAB_SPACE", "whiteSpaceShow", "hide", "show"),
+            ("IDM_VIEW_EOL", "eolShow", "hide", "show"),
+            ("IDM_VIEW_NPC", "npcShow", "hide", "show"),
+            ("IDM_VIEW_NPC_CCUNIEOL", "ccShow", "yes", "no"),
+            ("IDM_VIEW_WRAP_SYMBOL", "wrapSymbolShow", "hide", "show"),
+            ("IDM_VIEW_INDENT_GUIDE", "indentGuideLine", "show", "hide"),
+        ] {
+            assert_eq!(view_field(attr, cx), before, "{command}");
+            run(cx, window, &workspace, command);
+            assert_eq!(view_field(attr, cx), after, "{command}");
+        }
+        assert!(!guides(cx), "Show Indent Guide hides Zed's guides");
+        run(cx, window, &workspace, "IDM_VIEW_INDENT_GUIDE");
+        assert!(guides(cx));
+    }
+
+    /// `feedScintillaParam` (`Parameters.cpp:7288`, `:7310-7333`): the states `config.xml` holds
+    /// are the View menu's at launch.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the lock serializes tests that share the process-wide checks; each runs on its own thread"
+    )]
+    #[gpui::test]
+    async fn config_view_state_applies(cx: &mut TestAppContext) {
+        let _lock = crate::commands::representations_exclusive();
+        let (window, workspace) = window_with_files(cx, &[]).await;
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            for (attr, raw) in [
+                ("whiteSpaceShow", "show"),
+                ("eolShow", "show"),
+                ("npcShow", "show"),
+                ("ccShow", "no"),
+                ("wrapSymbolShow", "show"),
+            ] {
+                assert!(preferences.change("ScintillaPrimaryView", Some(attr), raw));
+            }
+            crate::preferences::apply(cx);
+            assert_eq!(
+                AllLanguageSettings::get_global(cx)
+                    .defaults
+                    .show_whitespaces,
+                ShowWhitespaceSetting::All
+            );
+            assert!(crate::commands::end_of_line_shown(cx));
+            assert!(crate::commands::npc_shown());
+            assert!(!crate::commands::cc_uni_eol_shown());
+            assert!(crate::commands::wrap_symbol_shown());
+        });
+        run(cx, window, &workspace, "IDM_VIEW_ALL_CHARACTERS");
+        assert_eq!(
+            view_field("ccShow", cx),
+            "yes",
+            "All Characters shows every symbol"
+        );
+    }
+
+    /// `zoom` (`Parameters.cpp:7305`): the buffer font grows by that many points at launch
+    /// (`Notepad_plus.cpp:411-413`); at exit the zoom is written back in whole points to `zoom`
+    /// and `zoom2` (`:5934-5935`).
+    #[gpui::test]
+    async fn zoom_is_read_and_written(cx: &mut TestAppContext) {
+        let (_window, _workspace) = window_with_files(cx, &[]).await;
+        cx.update(|cx| {
+            let size = |cx: &gpui::App| {
+                f32::from(theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx))
+            };
+            let base = size(cx);
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("ScintillaPrimaryView", Some("zoom"), "3"));
+            crate::preferences::apply_zoom(cx);
+            assert_eq!(size(cx), base + 4., "3 points are 4 pixels");
+            theme_settings::increase_buffer_font_size(cx);
+            crate::preferences::record_zoom(cx);
+            let config = &cx.global::<crate::preferences::Preferences>().config;
+            assert_eq!(
+                config.value("ScintillaPrimaryView", Some("zoom")),
+                Some("4")
+            );
+            assert_eq!(
+                config.value("ScintillaPrimaryView", Some("zoom2")),
+                Some("4")
+            );
+        });
+    }
+
+    /// `paddingLeft` and `paddingRight` (`SCI_SETMARGINLEFT`/`RIGHT`, `Notepad_plus.cpp:444-448`)
+    /// narrow the text: a long wrapped line takes more rows with either.
+    #[gpui::test]
+    async fn padding_narrows_the_text(cx: &mut TestAppContext) {
+        // Long enough that a few characters fewer per row add rows.
+        let long = "word ".repeat(2000);
+        let (_folder, _path, window, _) =
+            crate::tests::one_document("pad.txt", long.as_bytes(), cx).await;
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window");
+        let editor = active_editor(cx, &workspace);
+        editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        let rows = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                window
+                    .update(cx, |_, window, _| window.refresh())
+                    .expect("window");
+                cx.run_until_parked();
+                gpui::VisualTestContext::from_window(window.into(), cx)
+                    .update(|window, cx| window.draw(cx).clear(cx));
+            }
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.snapshot(window, cx).max_point().row().0
+                    })
+                })
+                .expect("window")
+        };
+        let pad = |attr: &str, raw: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("ScintillaPrimaryView", Some(attr), raw));
+                crate::preferences::apply(cx);
+            });
+        };
+        let plain = rows(cx);
+        assert!(plain > 0, "the line wraps");
+        pad("paddingLeft", "30", cx);
+        let left = rows(cx);
+        assert!(
+            left > plain,
+            "{left} rows with a left padding, {plain} without"
+        );
+        pad("paddingLeft", "0", cx);
+        pad("paddingRight", "30", cx);
+        let right = rows(cx);
+        assert!(
+            right > plain,
+            "{right} rows with a right padding, {plain} without"
+        );
     }
 
     /// TabBar.cpp:486: the active tab moves to its group's edge and stays active; a pinned tab

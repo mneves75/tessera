@@ -65,6 +65,9 @@ impl Global for Registry {}
 /// Every full editor made from now on is registered and shows its document's marks at once, as
 /// a clone of a document in the other view does in Notepad++ (one Scintilla document).
 pub(crate) fn init(cx: &mut App) {
+    crate::smart_highlight::init(cx);
+    crate::matching::init(cx);
+    crate::edge::init(cx);
     cx.default_global::<Registry>();
     cx.observe_new(|editor: &mut Editor, _, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() {
@@ -479,9 +482,17 @@ pub(crate) fn jump(
 
 /// Style all occurrences of token (`IDM_SEARCH_MARKALLEXT1`…`5`, `NppCommands.cpp:1721-1745`):
 /// the selected text, a caret's word selected first (`getSelectedTextToWChar(true)`), marked in
-/// `style` everywhere with `_markAllCaseSensitive` off and `_markAllWordOnly` on
-/// (`Parameters.h:775-776`; `config.xml`'s `MarkAll` values are not applied).
+/// `style` everywhere, matching case and whole words as `config.xml`'s `MarkAll` `matchCase` and
+/// `wholeWordOnly` say (`_markAllCaseSensitive`, `_markAllWordOnly`, `FindReplaceDlg.cpp:
+/// 3326-3327`; `Parameters.cpp:6270-6273`, defaults off and on, `Parameters.h:775-776`).
 pub(crate) fn mark_token(editor: &Entity<Editor>, style: usize, window: &mut Window, cx: &mut App) {
+    let (match_case, whole_word) = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| {
+            let on = |attr| preferences.config.value("MarkAll", Some(attr)) == Some("yes");
+            (on("matchCase"), on("wholeWordOnly"))
+        })
+        .unwrap_or((false, true));
     with_marks(
         editor,
         true,
@@ -491,7 +502,7 @@ pub(crate) fn mark_token(editor: &Entity<Editor>, style: usize, window: &mut Win
             let (text, expanded) = selections.take_text(engine, usize::MAX);
             if !text.is_empty()
                 && let Err(error) =
-                    marks.mark_token(&mut engine.searcher, style, &text, false, true)
+                    marks.mark_token(&mut engine.searcher, style, &text, match_case, whole_word)
             {
                 log::error!("Style all occurrences of token: {error}");
             }
@@ -605,6 +616,22 @@ pub(crate) mod tests {
         assert!(super::tests::runs(&editor, 2, cx).is_empty());
         assert!(super::tests::painted(window, &later, 2, cx).is_empty());
         assert_eq!(super::tests::runs(&editor, FOUND, cx), [4..7, 15..18]);
+    }
+
+    /// `config.xml`'s `MarkAll` `matchCase` and `wholeWordOnly` (`FindReplaceDlg.cpp:3326-3327`)
+    /// rule Style all occurrences of token: matching case and any part of a word, `foobar`'s
+    /// `foo` is marked and `Foo` is not.
+    #[gpui::test]
+    async fn style_all_token_follows_the_mark_all_options(cx: &mut TestAppContext) {
+        let (window, _, editor, _folder) = open(b"foo bar foo\nfoobar Foo\n", cx).await;
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("MarkAll", Some("matchCase"), "yes"));
+            assert!(preferences.change("MarkAll", Some("wholeWordOnly"), "no"));
+        });
+        select(window, &editor, 0..3, cx);
+        send(window, command("IDM_SEARCH_MARKALLEXT1"), cx);
+        assert_eq!(super::tests::runs(&editor, 1, cx), [0..3, 8..11, 12..15]);
     }
 
     /// Jump Down and Jump Up, 3rd style (`IDM_SEARCH_GONEXTMARKER3`, `GOPREVMARKER3`,

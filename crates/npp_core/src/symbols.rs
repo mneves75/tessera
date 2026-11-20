@@ -33,125 +33,127 @@ pub fn eol_label(eol: Eol) -> &'static str {
 }
 
 /// `g_ccUniEolChars` (`ScintillaEditView.cpp:208-277`): C0 and C1 control characters and the
-/// Unicode line ends, each with its abbreviation, by code point.
-pub const CC_UNI_EOL: [(char, &str); 64] = [
-    ('\u{0000}', "NUL"),
-    ('\u{0001}', "SOH"),
-    ('\u{0002}', "STX"),
-    ('\u{0003}', "ETX"),
-    ('\u{0004}', "EOT"),
-    ('\u{0005}', "ENQ"),
-    ('\u{0006}', "ACK"),
-    ('\u{0007}', "BEL"),
-    ('\u{0008}', "BS"),
-    ('\u{000B}', "VT"),
-    ('\u{000C}', "FF"),
-    ('\u{000E}', "SO"),
-    ('\u{000F}', "SI"),
-    ('\u{0010}', "DLE"),
-    ('\u{0011}', "DC1"),
-    ('\u{0012}', "DC2"),
-    ('\u{0013}', "DC3"),
-    ('\u{0014}', "DC4"),
-    ('\u{0015}', "NAK"),
-    ('\u{0016}', "SYN"),
-    ('\u{0017}', "ETB"),
-    ('\u{0018}', "CAN"),
-    ('\u{0019}', "EM"),
-    ('\u{001A}', "SUB"),
-    ('\u{001B}', "ESC"),
-    ('\u{001C}', "FS"),
-    ('\u{001D}', "GS"),
-    ('\u{001E}', "RS"),
-    ('\u{001F}', "US"),
-    ('\u{007F}', "DEL"),
-    ('\u{0080}', "PAD"),
-    ('\u{0081}', "HOP"),
-    ('\u{0082}', "BPH"),
-    ('\u{0083}', "NBH"),
-    ('\u{0084}', "IND"),
-    ('\u{0085}', "NEL"),
-    ('\u{0086}', "SSA"),
-    ('\u{0087}', "ESA"),
-    ('\u{0088}', "HTS"),
-    ('\u{0089}', "HTJ"),
-    ('\u{008A}', "VTS"),
-    ('\u{008B}', "PLD"),
-    ('\u{008C}', "PLU"),
-    ('\u{008D}', "RI"),
-    ('\u{008E}', "SS2"),
-    ('\u{008F}', "SS3"),
-    ('\u{0090}', "DCS"),
-    ('\u{0091}', "PU1"),
-    ('\u{0092}', "PU2"),
-    ('\u{0093}', "STS"),
-    ('\u{0094}', "CCH"),
-    ('\u{0095}', "MW"),
-    ('\u{0096}', "SPA"),
-    ('\u{0097}', "EPA"),
-    ('\u{0098}', "SOS"),
-    ('\u{0099}', "SGCI"),
-    ('\u{009A}', "SCI"),
-    ('\u{009B}', "CSI"),
-    ('\u{009C}', "ST"),
-    ('\u{009D}', "OSC"),
-    ('\u{009E}', "PM"),
-    ('\u{009F}', "APC"),
-    ('\u{2028}', "LS"),
-    ('\u{2029}', "PS"),
+/// Unicode line ends, each as itself, its abbreviation and its code point (the `npcMode`
+/// columns), by code point.
+pub const CC_UNI_EOL: [(&str, &str, &str); 64] = [
+    ("\u{0000}", "NUL", "U+0000"),
+    ("\u{0001}", "SOH", "U+0001"),
+    ("\u{0002}", "STX", "U+0002"),
+    ("\u{0003}", "ETX", "U+0003"),
+    ("\u{0004}", "EOT", "U+0004"),
+    ("\u{0005}", "ENQ", "U+0005"),
+    ("\u{0006}", "ACK", "U+0006"),
+    ("\u{0007}", "BEL", "U+0007"),
+    ("\u{0008}", "BS", "U+0008"),
+    ("\u{000B}", "VT", "U+000B"),
+    ("\u{000C}", "FF", "U+000C"),
+    ("\u{000E}", "SO", "U+000E"),
+    ("\u{000F}", "SI", "U+000F"),
+    ("\u{0010}", "DLE", "U+0010"),
+    ("\u{0011}", "DC1", "U+0011"),
+    ("\u{0012}", "DC2", "U+0012"),
+    ("\u{0013}", "DC3", "U+0013"),
+    ("\u{0014}", "DC4", "U+0014"),
+    ("\u{0015}", "NAK", "U+0015"),
+    ("\u{0016}", "SYN", "U+0016"),
+    ("\u{0017}", "ETB", "U+0017"),
+    ("\u{0018}", "CAN", "U+0018"),
+    ("\u{0019}", "EM", "U+0019"),
+    ("\u{001A}", "SUB", "U+001A"),
+    ("\u{001B}", "ESC", "U+001B"),
+    ("\u{001C}", "FS", "U+001C"),
+    ("\u{001D}", "GS", "U+001D"),
+    ("\u{001E}", "RS", "U+001E"),
+    ("\u{001F}", "US", "U+001F"),
+    ("\u{007F}", "DEL", "U+007F"),
+    ("\u{0080}", "PAD", "U+0080"),
+    ("\u{0081}", "HOP", "U+0081"),
+    ("\u{0082}", "BPH", "U+0082"),
+    ("\u{0083}", "NBH", "U+0083"),
+    ("\u{0084}", "IND", "U+0084"),
+    ("\u{0085}", "NEL", "U+0085"),
+    ("\u{0086}", "SSA", "U+0086"),
+    ("\u{0087}", "ESA", "U+0087"),
+    ("\u{0088}", "HTS", "U+0088"),
+    ("\u{0089}", "HTJ", "U+0089"),
+    ("\u{008A}", "VTS", "U+008A"),
+    ("\u{008B}", "PLD", "U+008B"),
+    ("\u{008C}", "PLU", "U+008C"),
+    ("\u{008D}", "RI", "U+008D"),
+    ("\u{008E}", "SS2", "U+008E"),
+    ("\u{008F}", "SS3", "U+008F"),
+    ("\u{0090}", "DCS", "U+0090"),
+    ("\u{0091}", "PU1", "U+0091"),
+    ("\u{0092}", "PU2", "U+0092"),
+    ("\u{0093}", "STS", "U+0093"),
+    ("\u{0094}", "CCH", "U+0094"),
+    ("\u{0095}", "MW", "U+0095"),
+    ("\u{0096}", "SPA", "U+0096"),
+    ("\u{0097}", "EPA", "U+0097"),
+    ("\u{0098}", "SOS", "U+0098"),
+    ("\u{0099}", "SGCI", "U+0099"),
+    ("\u{009A}", "SCI", "U+009A"),
+    ("\u{009B}", "CSI", "U+009B"),
+    ("\u{009C}", "ST", "U+009C"),
+    ("\u{009D}", "OSC", "U+009D"),
+    ("\u{009E}", "PM", "U+009E"),
+    ("\u{009F}", "APC", "U+009F"),
+    ("\u{2028}", "LS", "U+2028"),
+    ("\u{2029}", "PS", "U+2029"),
 ];
 /// `g_nonPrintingChars` (`ScintillaEditView.cpp:279-329`): the spaces, joiners and format marks
-/// Show Non-Printing Characters names, each with its abbreviation, by code point.
-pub const NON_PRINTING: [(char, &str); 49] = [
-    ('\u{00A0}', "NBSP"),
-    ('\u{00AD}', "SHY"),
-    ('\u{061C}', "ALM"),
-    ('\u{070F}', "SAM"),
-    ('\u{1680}', "OSPM"),
-    ('\u{180E}', "MVS"),
-    ('\u{2000}', "NQSP"),
-    ('\u{2001}', "MQSP"),
-    ('\u{2002}', "ENSP"),
-    ('\u{2003}', "EMSP"),
-    ('\u{2004}', "3/MSP"),
-    ('\u{2005}', "4/MSP"),
-    ('\u{2006}', "6/MSP"),
-    ('\u{2007}', "FSP"),
-    ('\u{2008}', "PSP"),
-    ('\u{2009}', "THSP"),
-    ('\u{200A}', "HSP"),
-    ('\u{200B}', "ZWSP"),
-    ('\u{200C}', "ZWNJ"),
-    ('\u{200D}', "ZWJ"),
-    ('\u{200E}', "LRM"),
-    ('\u{200F}', "RLM"),
-    ('\u{202A}', "LRE"),
-    ('\u{202B}', "RLE"),
-    ('\u{202C}', "PDF"),
-    ('\u{202D}', "LRO"),
-    ('\u{202E}', "RLO"),
-    ('\u{202F}', "NNBSP"),
-    ('\u{205F}', "MMSP"),
-    ('\u{2060}', "WJ"),
-    ('\u{2061}', "(FA)"),
-    ('\u{2062}', "(IT)"),
-    ('\u{2063}', "(IS)"),
-    ('\u{2064}', "(IP)"),
-    ('\u{2066}', "LRI"),
-    ('\u{2067}', "RLI"),
-    ('\u{2068}', "FSI"),
-    ('\u{2069}', "PDI"),
-    ('\u{206A}', "ISS"),
-    ('\u{206B}', "ASS"),
-    ('\u{206C}', "IAFS"),
-    ('\u{206D}', "AAFS"),
-    ('\u{206E}', "NADS"),
-    ('\u{206F}', "NODS"),
-    ('\u{3000}', "IDSP"),
-    ('\u{FEFF}', "ZWNBSP"),
-    ('\u{FFF9}', "IAA"),
-    ('\u{FFFA}', "IAS"),
-    ('\u{FFFB}', "IAT"),
+/// Show Non-Printing Characters names, each as itself, its abbreviation and its code point, by
+/// code point.
+pub const NON_PRINTING: [(&str, &str, &str); 49] = [
+    ("\u{00A0}", "NBSP", "U+00A0"),
+    ("\u{00AD}", "SHY", "U+00AD"),
+    ("\u{061C}", "ALM", "U+061C"),
+    ("\u{070F}", "SAM", "U+070F"),
+    ("\u{1680}", "OSPM", "U+1680"),
+    ("\u{180E}", "MVS", "U+180E"),
+    ("\u{2000}", "NQSP", "U+2000"),
+    ("\u{2001}", "MQSP", "U+2001"),
+    ("\u{2002}", "ENSP", "U+2002"),
+    ("\u{2003}", "EMSP", "U+2003"),
+    ("\u{2004}", "3/MSP", "U+2004"),
+    ("\u{2005}", "4/MSP", "U+2005"),
+    ("\u{2006}", "6/MSP", "U+2006"),
+    ("\u{2007}", "FSP", "U+2007"),
+    ("\u{2008}", "PSP", "U+2008"),
+    ("\u{2009}", "THSP", "U+2009"),
+    ("\u{200A}", "HSP", "U+200A"),
+    ("\u{200B}", "ZWSP", "U+200B"),
+    ("\u{200C}", "ZWNJ", "U+200C"),
+    ("\u{200D}", "ZWJ", "U+200D"),
+    ("\u{200E}", "LRM", "U+200E"),
+    ("\u{200F}", "RLM", "U+200F"),
+    ("\u{202A}", "LRE", "U+202A"),
+    ("\u{202B}", "RLE", "U+202B"),
+    ("\u{202C}", "PDF", "U+202C"),
+    ("\u{202D}", "LRO", "U+202D"),
+    ("\u{202E}", "RLO", "U+202E"),
+    ("\u{202F}", "NNBSP", "U+202F"),
+    ("\u{205F}", "MMSP", "U+205F"),
+    ("\u{2060}", "WJ", "U+2060"),
+    ("\u{2061}", "(FA)", "U+2061"),
+    ("\u{2062}", "(IT)", "U+2062"),
+    ("\u{2063}", "(IS)", "U+2063"),
+    ("\u{2064}", "(IP)", "U+2064"),
+    ("\u{2066}", "LRI", "U+2066"),
+    ("\u{2067}", "RLI", "U+2067"),
+    ("\u{2068}", "FSI", "U+2068"),
+    ("\u{2069}", "PDI", "U+2069"),
+    ("\u{206A}", "ISS", "U+206A"),
+    ("\u{206B}", "ASS", "U+206B"),
+    ("\u{206C}", "IAFS", "U+206C"),
+    ("\u{206D}", "AAFS", "U+206D"),
+    ("\u{206E}", "NADS", "U+206E"),
+    ("\u{206F}", "NODS", "U+206F"),
+    ("\u{3000}", "IDSP", "U+3000"),
+    ("\u{FEFF}", "ZWNBSP", "U+FEFF"),
+    ("\u{FFF9}", "IAA", "U+FFF9"),
+    ("\u{FFFA}", "IAS", "U+FFFA"),
+    ("\u{FFFB}", "IAT", "U+FFFB"),
 ];
 
 /// How Scintilla draws a character under Notepad++'s representations (VIEW-NPC-1).
@@ -161,36 +163,142 @@ pub enum Drawn {
     Glyph,
     /// Nothing: a zero-width space, plain (`showCcUniEol(false)`, `ScintillaEditView.cpp:3449-3454`).
     Hidden,
-    /// The abbreviation in a blob (`SCI_SETREPRESENTATION`, `npcMode` abbreviation, the default
-    /// of `Parameters.h:933`).
+    /// A representation in a blob (`SCI_SETREPRESENTATION`): the character itself, its
+    /// abbreviation or its code point, as `npcMode` says.
     Label(&'static str),
 }
 
-/// What Scintilla draws for `c` with Show Non-Printing Characters `npc` and Show Control
-/// Characters & Unicode EOL `cc_uni_eol` (`showNpc`, `showCcUniEol`,
-/// `ScintillaEditView.cpp:3395-3473`): a non-printing character is its abbreviation while `npc`
-/// is on and its glyph otherwise; a control character or Unicode EOL is its abbreviation while
-/// `cc_uni_eol` is on and nothing otherwise; any other character is its glyph.
-pub fn drawn(c: char, npc: bool, cc_uni_eol: bool) -> Drawn {
-    let find = |table: &[(char, &'static str)]| {
-        table
-            .binary_search_by_key(&c, |&(at, _)| at)
-            .ok()
-            .map(|index| table[index].1)
+/// `npcMode` (`Parameters.h:932-933`): which column of the tables a representation shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NpcMode {
+    Identity,
+    #[default]
+    Abbreviation,
+    Codepoint,
+}
+
+impl NpcMode {
+    /// `getRangeDefaultAttribute(element, "npcMode", identity, codepoint, …)`
+    /// (`Parameters.cpp:7324-7327`): a number outside 0..=2, or none, is the default.
+    pub fn from_attribute(raw: Option<&str>) -> Self {
+        match raw.and_then(|raw| raw.trim().parse::<i64>().ok()) {
+            Some(0) => NpcMode::Identity,
+            Some(2) => NpcMode::Codepoint,
+            _ => NpcMode::Abbreviation,
+        }
+    }
+
+    fn column(self, row: &(&'static str, &'static str, &'static str)) -> &'static str {
+        match self {
+            NpcMode::Identity => row.0,
+            NpcMode::Abbreviation => row.1,
+            NpcMode::Codepoint => row.2,
+        }
+    }
+}
+
+/// `config.xml`'s character view fields (`Parameters.cpp:7320-7333`): `npcShow`, `ccShow`,
+/// `npcMode`, `npcIncludeCcUniEOL` and `npcCustomColor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Characters {
+    pub npc: bool,
+    pub cc_uni_eol: bool,
+    pub mode: NpcMode,
+    pub include_cc_uni_eol: bool,
+    pub custom_colour: bool,
+}
+
+impl Characters {
+    /// Notepad++'s defaults (`Parameters.h:931-936`, `_ccUniEolShow` true).
+    pub const DEFAULT: Characters = Characters {
+        npc: false,
+        cc_uni_eol: true,
+        mode: NpcMode::Abbreviation,
+        include_cc_uni_eol: false,
+        custom_colour: false,
     };
+}
+
+impl Default for Characters {
+    fn default() -> Self {
+        Characters::DEFAULT
+    }
+}
+
+fn row(
+    table: &'static [(&'static str, &'static str, &'static str)],
+    c: char,
+) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    table
+        .binary_search_by_key(&c, |row| row.0.chars().next().unwrap_or('\0'))
+        .ok()
+        .map(|index| &table[index])
+}
+
+/// What Scintilla draws for `c` (`showNpc`, `showCcUniEol`, `ScintillaEditView.cpp:3395-3473`):
+/// a non-printing character is its `npcMode` column while `npc` is on and its glyph otherwise; a
+/// control character or Unicode EOL is its `npcMode` column with `npcIncludeCcUniEOL`, else its
+/// abbreviation, while `cc_uni_eol` is on, and nothing otherwise; any other character is its
+/// glyph.
+pub fn drawn(c: char, view: &Characters) -> Drawn {
     if c.is_ascii() && !c.is_ascii_control() {
         return Drawn::Glyph;
     }
-    if let Some(label) = find(&CC_UNI_EOL) {
-        return if cc_uni_eol {
-            Drawn::Label(label)
+    if let Some(row) = row(&CC_UNI_EOL, c) {
+        if !view.cc_uni_eol {
+            return Drawn::Hidden;
+        }
+        let mode = if view.include_cc_uni_eol {
+            view.mode
         } else {
-            Drawn::Hidden
+            NpcMode::Abbreviation
         };
+        return Drawn::Label(mode.column(row));
     }
-    match find(&NON_PRINTING) {
-        Some(label) if npc => Drawn::Label(label),
+    match row(&NON_PRINTING, c) {
+        Some(row) if view.npc => Drawn::Label(view.mode.column(row)),
         _ => Drawn::Glyph,
+    }
+}
+
+/// Whether `c`'s representation takes *Non-printing characters custom color*
+/// (`setNpcAndCcUniEOL`, `ScintillaEditView.cpp:1703-1745`, called from `showNpc` and
+/// `showCcUniEol` with `npcCustomColor`): a shown non-printing character, and a shown control
+/// character or Unicode EOL with `npcIncludeCcUniEOL` too.
+pub fn custom_coloured(c: char, view: &Characters) -> bool {
+    if !view.custom_colour || c.is_ascii() && !c.is_ascii_control() {
+        return false;
+    }
+    if row(&CC_UNI_EOL, c).is_some() {
+        return view.cc_uni_eol && view.include_cc_uni_eol;
+    }
+    view.npc && row(&NON_PRINTING, c).is_some()
+}
+
+/// `eolMode` (`Parameters.h:929-930`, `setCRLF`, `ScintillaEditView.cpp:1656-1701`): the line-end
+/// mark in a rounded box (`SC_REPRESENTATION_BLOB`) or as plain text, in *EOL custom color* or
+/// the default colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EolLook {
+    pub blob: bool,
+    pub custom_colour: bool,
+}
+
+impl EolLook {
+    /// `getRangeDefaultAttribute(element, "eolMode", plainText, roundedRectangleTextCustomColor,
+    /// …)` (`Parameters.cpp:7315-7318`): 0 plain, 1 rounded (the default), 2 plain in the custom
+    /// colour, 3 rounded in it; another number, or none, is the default.
+    pub fn from_attribute(raw: Option<&str>) -> Self {
+        let (blob, custom_colour) = match raw.and_then(|raw| raw.trim().parse::<i64>().ok()) {
+            Some(0) => (false, false),
+            Some(2) => (false, true),
+            Some(3) => (true, true),
+            _ => (true, false),
+        };
+        EolLook {
+            blob,
+            custom_colour,
+        }
     }
 }
 
@@ -205,10 +313,7 @@ pub fn always_shown(c: char) -> Option<&'static str> {
         | '\u{200E}'
         | '\u{200F}'
         | '\u{202A}'..='\u{202E}'
-        | '\u{2066}'..='\u{2069}' => {
-            let index = NON_PRINTING.binary_search_by_key(&c, |&(at, _)| at).ok()?;
-            Some(NON_PRINTING[index].1)
-        }
+        | '\u{2066}'..='\u{2069}' => row(&NON_PRINTING, c).map(|row| row.1),
         '\u{E0000}'..='\u{E007F}' => Some("TAG"),
         _ => None,
     }
@@ -283,24 +388,83 @@ mod tests {
         );
     }
 
+    fn shown(npc: bool, cc_uni_eol: bool) -> Characters {
+        Characters {
+            npc,
+            cc_uni_eol,
+            ..Characters::DEFAULT
+        }
+    }
+
+    /// VIEW-NPC-3 (`showNpc`, `showCcUniEol`, `setNpcAndCcUniEOL`, `ScintillaEditView.cpp:
+    /// 1703-1745`, `:3395-3473`): `npcMode` picks itself, the abbreviation or the code point for
+    /// a non-printing character, and for a control character only with `npcIncludeCcUniEOL`;
+    /// `npcCustomColor` colours the shown non-printing characters, and the controls only when
+    /// included; a number out of range is the default.
+    #[test]
+    fn the_npc_mode_fields_choose_the_label_and_colour() {
+        let mut view = Characters {
+            npc: true,
+            mode: NpcMode::from_attribute(Some("2")),
+            ..Characters::DEFAULT
+        };
+        assert_eq!(drawn('\u{A0}', &view), Drawn::Label("U+00A0"));
+        assert_eq!(drawn('\u{1}', &view), Drawn::Label("SOH"));
+        view.include_cc_uni_eol = true;
+        assert_eq!(drawn('\u{1}', &view), Drawn::Label("U+0001"));
+        view.mode = NpcMode::from_attribute(Some("0"));
+        assert_eq!(drawn('\u{200B}', &view), Drawn::Label("\u{200B}"));
+        assert_eq!(drawn('\u{2028}', &view), Drawn::Label("\u{2028}"));
+        assert_eq!(NpcMode::from_attribute(Some("3")), NpcMode::Abbreviation);
+        assert_eq!(NpcMode::from_attribute(None), NpcMode::Abbreviation);
+        assert!(!custom_coloured('\u{A0}', &view));
+        view.custom_colour = true;
+        assert!(custom_coloured('\u{A0}', &view));
+        assert!(custom_coloured('\u{1}', &view));
+        assert!(!custom_coloured('a', &view));
+        view.include_cc_uni_eol = false;
+        assert!(!custom_coloured('\u{1}', &view));
+        view.npc = false;
+        assert!(!custom_coloured('\u{A0}', &view));
+    }
+
+    /// VIEW-EOL-2 (`setCRLF`, `ScintillaEditView.cpp:1656-1701`): `eolMode` 0 to 3.
+    #[test]
+    fn the_eol_mode_chooses_box_and_colour() {
+        let look = |raw| {
+            let look = EolLook::from_attribute(raw);
+            (look.blob, look.custom_colour)
+        };
+        assert_eq!(look(Some("0")), (false, false));
+        assert_eq!(look(Some("1")), (true, false));
+        assert_eq!(look(Some("2")), (false, true));
+        assert_eq!(look(Some("3")), (true, true));
+        assert_eq!(look(Some("4")), (true, false));
+        assert_eq!(look(Some("x")), (true, false));
+        assert_eq!(look(None), (true, false));
+    }
+
     /// VIEW-NPC-1 (ScintillaEditView.cpp:208-329, :3395-3473): with Notepad++'s defaults (NPC off,
     /// CcUniEol on) NBSP is its glyph and SOH, NEL and LS their names; NPC on names NBSP and ZWSP;
     /// CcUniEol off hides the controls; tab, line feed and letters are glyphs either way.
     #[test]
     fn characters_are_drawn_as_notepad_plus_plus_represents_them() {
-        assert_eq!(drawn('\u{A0}', false, true), Drawn::Glyph);
-        assert_eq!(drawn('\u{1}', false, true), Drawn::Label("SOH"));
-        assert_eq!(drawn('\u{85}', false, true), Drawn::Label("NEL"));
-        assert_eq!(drawn('\u{2028}', false, true), Drawn::Label("LS"));
-        assert_eq!(drawn('\u{7F}', false, true), Drawn::Label("DEL"));
-        assert_eq!(drawn('\u{9F}', false, true), Drawn::Label("APC"));
-        assert_eq!(drawn('\u{A0}', true, true), Drawn::Label("NBSP"));
-        assert_eq!(drawn('\u{200B}', true, false), Drawn::Label("ZWSP"));
-        assert_eq!(drawn('\u{2004}', true, false), Drawn::Label("3/MSP"));
-        assert_eq!(drawn('\u{1}', true, false), Drawn::Hidden);
-        assert_eq!(drawn('\u{2029}', false, false), Drawn::Hidden);
+        assert_eq!(drawn('\u{A0}', &shown(false, true)), Drawn::Glyph);
+        assert_eq!(drawn('\u{1}', &shown(false, true)), Drawn::Label("SOH"));
+        assert_eq!(drawn('\u{85}', &shown(false, true)), Drawn::Label("NEL"));
+        assert_eq!(drawn('\u{2028}', &shown(false, true)), Drawn::Label("LS"));
+        assert_eq!(drawn('\u{7F}', &shown(false, true)), Drawn::Label("DEL"));
+        assert_eq!(drawn('\u{9F}', &shown(false, true)), Drawn::Label("APC"));
+        assert_eq!(drawn('\u{A0}', &shown(true, true)), Drawn::Label("NBSP"));
+        assert_eq!(drawn('\u{200B}', &shown(true, false)), Drawn::Label("ZWSP"));
+        assert_eq!(
+            drawn('\u{2004}', &shown(true, false)),
+            Drawn::Label("3/MSP")
+        );
+        assert_eq!(drawn('\u{1}', &shown(true, false)), Drawn::Hidden);
+        assert_eq!(drawn('\u{2029}', &shown(false, false)), Drawn::Hidden);
         for c in ['\t', '\n', '\r', 'a', ' ', 'é', '\u{2800}'] {
-            assert_eq!(drawn(c, true, true), Drawn::Glyph, "{c:?}");
+            assert_eq!(drawn(c, &shown(true, true)), Drawn::Glyph, "{c:?}");
         }
         assert!(CC_UNI_EOL.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(NON_PRINTING.windows(2).all(|w| w[0].0 < w[1].0));

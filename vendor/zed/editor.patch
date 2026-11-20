@@ -1,8 +1,64 @@
+diff --git a/src/display_map/inlay_map.rs b/src/display_map/inlay_map.rs
+index 39b941f..60899e0 100644
+--- a/src/display_map/inlay_map.rs
++++ b/src/display_map/inlay_map.rs
+@@ -29,6 +29,16 @@ use ui::{ActiveTheme, IntoElement as _, ParentElement as _, Styled as _, div};
+ 
+ use super::{Highlights, custom_highlights::CustomHighlightsChunks, fold_map::ChunkRendererId};
+ 
++/// Tessera: how a REPL-result inlay (Tessera's line-end marks) is drawn: in a rounded box or as
++/// plain text, in `colour` (the box's, or the text's when plain) instead of the theme's.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct EolMarkLook {
++    pub blob: bool,
++    pub colour: Option<gpui::Hsla>,
++}
++
++impl gpui::Global for EolMarkLook {}
++
+ /// Decides where the [`Inlay`]s should be displayed.
+ ///
+ /// See the [`display_map` module documentation](crate::display_map) for more information.
+@@ -351,20 +361,25 @@ impl<'a> Iterator for InlayChunks<'a> {
+                             id: ChunkRendererId::Inlay(inlay.id),
+                             render: Arc::new(move |cx| {
+                                 let colors = cx.theme().colors();
++                                // Tessera: the box and colour `EolMarkLook` asks for.
++                                let look = cx.try_global::<EolMarkLook>().copied();
++                                let blob = look.is_none_or(|look| look.blob);
++                                let colour = look.and_then(|look| look.colour);
++                                let label = div().px_1().text_xs().child(text.trim().to_string());
++                                let label = if blob {
++                                    label
++                                        .rounded_sm()
++                                        .bg(colour.unwrap_or(colors.surface_background))
++                                        .text_color(colors.text_muted)
++                                } else {
++                                    label.text_color(colour.unwrap_or(colors.text_muted))
++                                };
+                                 div()
+                                     .flex()
+                                     .flex_row()
+                                     .items_center()
+                                     .child(div().w_4())
+-                                    .child(
+-                                        div()
+-                                            .px_1()
+-                                            .rounded_sm()
+-                                            .bg(colors.surface_background)
+-                                            .text_color(colors.text_muted)
+-                                            .text_xs()
+-                                            .child(text.trim().to_string()),
+-                                    )
++                                    .child(label)
+                                     .into_any_element()
+                             }),
+                             constrain_width: false,
 diff --git a/src/display_map/invisibles.rs b/src/display_map/invisibles.rs
-index 23fe79b..e97380b 100644
+index 23fe79b..e9d4760 100644
 --- a/src/display_map/invisibles.rs
 +++ b/src/display_map/invisibles.rs
-@@ -32,8 +32,53 @@
+@@ -32,8 +32,66 @@
  // https://github.com/bits/UTF-8-Unicode-Test-Documents/blob/master/UTF-8_sequence_separated/utf8_sequence_0-0x10ffff_assigned_including-unprintable-asis.txt
  use unicode_segmentation::GraphemeCursor;
  
@@ -32,6 +88,19 @@ index 23fe79b..e97380b 100644
 +    represent(c).is_some()
 +}
 +
++static COLOURS: std::sync::OnceLock<fn(char) -> Option<gpui::Hsla>> = std::sync::OnceLock::new();
++
++/// Tessera: the colour a represented character's box takes instead of the theme's, when the hook
++/// gives one (Scintilla's `SC_REPRESENTATION_COLOUR`); set once.
++pub fn set_representation_colours(hook: fn(char) -> Option<gpui::Hsla>) {
++    COLOURS.set(hook).ok();
++}
++
++/// Tessera: the colour the hook gives `c`'s box, if any.
++pub fn representation_colour(c: char) -> Option<gpui::Hsla> {
++    COLOURS.get().and_then(|hook| hook(c))
++}
++
 +static DRAWN_ALONE: std::sync::OnceLock<fn(&str, usize) -> bool> = std::sync::OnceLock::new();
 +
 +/// Tessera: decides, from the text around it, whether the character at a byte offset is drawn as
@@ -56,7 +125,7 @@ index 23fe79b..e97380b 100644
      if c <= '\u{1f}' {
          c != '\t' && c != '\n' && c != '\r'
      } else if c >= '\u{7f}' {
-@@ -48,7 +93,13 @@ pub fn is_invisible(c: char) -> bool {
+@@ -48,7 +106,13 @@ pub fn is_invisible(c: char) -> bool {
  // ASCII control characters have fancy unicode glyphs, everything else
  // is replaced by a space - unless it is used in combining characters in
  // which case we need to leave it in the string.
@@ -71,7 +140,7 @@ index 23fe79b..e97380b 100644
      if c <= '\x1f' {
          C0_SYMBOLS.get(c as usize).copied()
      } else if c == '\x7f' {
-@@ -122,15 +173,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
+@@ -122,15 +186,15 @@ pub fn is_standalone_grapheme(text: &str, start: usize, end: usize) -> bool {
      cursor.is_boundary(text, 0) == Ok(true)
  }
  
@@ -140,21 +209,25 @@ index b7501ac..e2a4351 100644
          Some(width)
      }
 diff --git a/src/display_map.rs b/src/display_map.rs
-index f4e652c..038cc20 100644
+index f4e652c..e990c61 100644
 --- a/src/display_map.rs
 +++ b/src/display_map.rs
-@@ -90,7 +90,9 @@ pub use fold_map::{
+@@ -88,9 +88,12 @@ pub use crease_map::*;
+ pub use fold_map::{
+     ChunkRenderer, ChunkRendererContext, ChunkRendererId, Fold, FoldId, FoldPlaceholder, FoldPoint,
  };
- pub use inlay_map::{InlayOffset, InlayPoint};
+-pub use inlay_map::{InlayOffset, InlayPoint};
++pub use inlay_map::{EolMarkLook, InlayOffset, InlayPoint};
  use invisibles::is_standalone_grapheme;
 -pub use invisibles::{is_invisible, replacement};
 +pub use invisibles::{
-+    Representation, is_invisible, replacement, set_drawn_alone, set_representations,
++    Representation, is_invisible, replacement, representation_colour, set_drawn_alone,
++    set_representation_colours, set_representations,
 +};
  pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
  
  use collections::{HashMap, HashSet, IndexSet};
-@@ -1443,7 +1445,9 @@ impl<'a> HighlightedChunk<'a> {
+@@ -1443,7 +1446,9 @@ impl<'a> HighlightedChunk<'a> {
                      continue;
                  }
                  let ch_end = offset + ch.len_utf8();
@@ -165,21 +238,38 @@ index f4e652c..038cc20 100644
                      continue;
                  }
                  if offset > 0 {
+@@ -1460,10 +1465,11 @@ impl<'a> HighlightedChunk<'a> {
+                 }
+                 let (invisible_text, suffix) = text.split_at(ch_end);
+                 text = suffix;
++                let custom = invisibles::representation_colour(ch);
+                 let invisible_highlight = HighlightStyle {
+-                    background_color: Some(editor_style.status.hint_background),
++                    background_color: Some(custom.unwrap_or(editor_style.status.hint_background)),
+                     underline: Some(UnderlineStyle {
+-                        color: Some(editor_style.status.hint),
++                        color: Some(custom.unwrap_or(editor_style.status.hint)),
+                         thickness: px(1.),
+                         wavy: false,
+                     }),
 diff --git a/src/editor.rs b/src/editor.rs
-index 1be08b3..a6fff3c 100644
+index 1be08b3..7ce1f21 100644
 --- a/src/editor.rs
 +++ b/src/editor.rs
-@@ -109,7 +109,7 @@ pub use editor_settings::{
+@@ -109,9 +109,10 @@ pub use editor_settings::{
  };
  pub use element::{
      CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
 -    file_status_label_color, render_breadcrumb_text,
-+    WrapIndicator, file_status_label_color, render_breadcrumb_text,
++    CurrentLineFrame, TextPadding, WrapIndicator, file_status_label_color, render_breadcrumb_text,
  };
  pub use git::blame::{BlameRenderer, GitBlame};
++pub use highlight_matching_bracket::{NoMatchingBracketHighlight, NoMultipleSelection};
  pub use git::{
+     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
+     HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
 diff --git a/src/element/mouse.rs b/src/element/mouse.rs
-index 35edcc4..cc1dca8 100644
+index 35edcc4..07f9391 100644
 --- a/src/element/mouse.rs
 +++ b/src/element/mouse.rs
 @@ -654,6 +654,23 @@ impl EditorElement {
@@ -206,11 +296,21 @@ index 35edcc4..cc1dca8 100644
          if EditorSettings::get_global(cx)
              .drag_and_drop_selection
              .enabled
+@@ -782,7 +799,8 @@ impl EditorElement {
+             editor.select(
+                 SelectPhase::Begin {
+                     position,
+-                    add: Editor::is_alt_pressed(&modifiers, cx),
++                    add: Editor::is_alt_pressed(&modifiers, cx)
++                        && !cx.has_global::<crate::NoMultipleSelection>(),
+                     click_count,
+                 },
+                 window,
 diff --git a/src/element.rs b/src/element.rs
-index 262ec45..b3d73c9 100644
+index 262ec45..9f5f107 100644
 --- a/src/element.rs
 +++ b/src/element.rs
-@@ -351,6 +351,12 @@ struct RenderBlocksOutput {
+@@ -351,6 +351,29 @@ struct RenderBlocksOutput {
      resized_blocks: Option<HashMap<CustomBlockId, u32>>,
  }
  
@@ -220,10 +320,46 @@ index 262ec45..b3d73c9 100644
 +
 +impl gpui::Global for WrapIndicator {}
 +
++/// Tessera (03-editing, EDIT-LINE-1): while set, the current line is drawn as a frame of this
++/// width in its background colour, as Scintilla's `SC_ELEMENT_CARET_LINE_BACK` with
++/// `SCI_SETCARETLINEFRAME`, instead of filled.
++pub struct CurrentLineFrame(pub Pixels);
++
++impl gpui::Global for CurrentLineFrame {}
++
++/// Tessera (03-editing, EDIT-PAD-1): blank pixels a full editor keeps between its gutter and its
++/// text, and before its right edge, as Scintilla's `SCI_SETMARGINLEFT` and `SCI_SETMARGINRIGHT`.
++#[derive(Clone, Copy, Default)]
++pub struct TextPadding {
++    pub left: Pixels,
++    pub right: Pixels,
++}
++
++impl gpui::Global for TextPadding {}
++
  pub struct EditorElement {
      editor: Entity<Editor>,
      style: EditorStyle,
-@@ -6048,6 +6054,20 @@ impl EditorElement {
+@@ -5154,7 +5177,17 @@ impl EditorElement {
+                                         * (end_row - start_row.0 + 1) as f32,
+                                 ),
+                             };
+-                            window.paint_quad(fill(bounds, active_line_bg));
++                            match cx.try_global::<CurrentLineFrame>() {
++                                Some(CurrentLineFrame(width)) => window.paint_quad(quad(
++                                    bounds,
++                                    Corners::default(),
++                                    transparent_black(),
++                                    Edges::all(*width),
++                                    active_line_bg,
++                                    BorderStyle::Solid,
++                                )),
++                                None => window.paint_quad(fill(bounds, active_line_bg)),
++                            }
+                         }
+                     }
+                 }
+@@ -6048,6 +6081,20 @@ impl EditorElement {
          for line_element in &mut layout.line_elements {
              line_element.paint(window, cx);
          }
@@ -244,6 +380,66 @@ index 262ec45..b3d73c9 100644
      }
  
      fn paint_lines_background(
+@@ -8610,8 +8657,14 @@ impl Element for EditorElement {
+                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
+                     let glyph_grid_cell = size(em_advance, line_height);
+ 
+-                    let gutter_dimensions =
++                    let mut gutter_dimensions =
+                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
++                    let padding = if self.editor.read(cx).mode.is_full() {
++                        cx.try_global::<TextPadding>().copied().unwrap_or_default()
++                    } else {
++                        TextPadding::default()
++                    };
++                    gutter_dimensions.margin += padding.left;
+                     let text_width = bounds.size.width - gutter_dimensions.width;
+ 
+                     let settings = EditorSettings::get_global(cx);
+@@ -8636,7 +8689,8 @@ impl Element for EditorElement {
+                     let right_margin = minimap_width + vertical_scrollbar_width;
+ 
+                     let extended_right = 2 * em_width + right_margin;
+-                    let editor_width = text_width - gutter_dimensions.margin - extended_right;
++                    let editor_width =
++                        text_width - gutter_dimensions.margin - extended_right - padding.right;
+                     let editor_margins = EditorMargins {
+                         gutter: gutter_dimensions,
+                         right: right_margin,
+diff --git a/src/highlight_matching_bracket.rs b/src/highlight_matching_bracket.rs
+index ffc55b2..29e563b 100644
+--- a/src/highlight_matching_bracket.rs
++++ b/src/highlight_matching_bracket.rs
+@@ -4,6 +4,19 @@ use language::CursorShape;
+ use multi_buffer::MultiBufferOffset;
+ use theme::ActiveTheme;
+ 
++/// Tessera (03-editing, EDIT-BRACE-1): while set, [`Editor::refresh_matching_bracket_highlights`]
++/// paints nothing and leaves `HighlightKey::MatchingBracket` to the app, which matches braces by
++/// Notepad++'s rules.
++pub struct NoMatchingBracketHighlight;
++
++impl gpui::Global for NoMatchingBracketHighlight {}
++
++/// Tessera (03-editing, EDIT-SEL-2): while set, a click with the multi-cursor modifier places one
++/// caret, as Scintilla does with `SCI_SETMULTIPLESELECTION(false)`; a column selection stays.
++pub struct NoMultipleSelection;
++
++impl gpui::Global for NoMultipleSelection {}
++
+ impl Editor {
+     #[ztracing::instrument(skip_all)]
+     pub fn refresh_matching_bracket_highlights(
+@@ -11,6 +24,9 @@ impl Editor {
+         snapshot: &DisplaySnapshot,
+         cx: &mut Context<Editor>,
+     ) {
++        if cx.has_global::<NoMatchingBracketHighlight>() {
++            return;
++        }
+         let newest_selection = self.selections.newest::<MultiBufferOffset>(&snapshot);
+         // Don't highlight brackets if the selection isn't empty
+         if !newest_selection.is_empty() {
 diff --git a/src/hover_links.rs b/src/hover_links.rs
 index 585d959..b6c5809 100644
 --- a/src/hover_links.rs

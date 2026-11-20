@@ -4,6 +4,19 @@ use language::CursorShape;
 use multi_buffer::MultiBufferOffset;
 use theme::ActiveTheme;
 
+/// Tessera (03-editing, EDIT-BRACE-1): while set, [`Editor::refresh_matching_bracket_highlights`]
+/// paints nothing and leaves `HighlightKey::MatchingBracket` to the app, which matches braces by
+/// Notepad++'s rules.
+pub struct NoMatchingBracketHighlight;
+
+impl gpui::Global for NoMatchingBracketHighlight {}
+
+/// Tessera (03-editing, EDIT-SEL-2): while set, a click with the multi-cursor modifier places one
+/// caret, as Scintilla does with `SCI_SETMULTIPLESELECTION(false)`; a column selection stays.
+pub struct NoMultipleSelection;
+
+impl gpui::Global for NoMultipleSelection {}
+
 impl Editor {
     #[ztracing::instrument(skip_all)]
     pub fn refresh_matching_bracket_highlights(
@@ -11,6 +24,9 @@ impl Editor {
         snapshot: &DisplaySnapshot,
         cx: &mut Context<Editor>,
     ) {
+        if cx.has_global::<NoMatchingBracketHighlight>() {
+            return;
+        }
         let newest_selection = self.selections.newest::<MultiBufferOffset>(&snapshot);
         // Don't highlight brackets if the selection isn't empty
         if !newest_selection.is_empty() {

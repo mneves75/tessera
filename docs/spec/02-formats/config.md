@@ -260,9 +260,9 @@ field changes in Tessera.
 | CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | applied: `yes` drops a recent file that is gone at launch (FILE-RECENT-1, `Notepad_plus.cpp:684-691`) |
 | TrayIcon | (text) | one of `no` `0` `yes` `1` `2` `3`, else `0` | `0` | `Parameters.cpp:6200` | `:7872` | kept, no effect on macOS: no tray (windows-mapping) |
 | MaintainIndent | (text) | one of `yes` `no` `0` `1` `2`, else `1` | `1` | `Parameters.cpp:6242` | `:7880` | applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`) |
-| TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet: Zed matches brackets, not tags |
-| TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet: Zed matches brackets, not tags |
-| TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet: Zed matches brackets, not tags |
+| TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | applied: the tag at the caret and its match light in XML, HTML, PHP, ASP and JSP, and with `TagAttrHighLight` its attributes (EDIT-TAG-1, `matching::tests::the_tag_at_the_caret_lights_with_its_match`) |
+| TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | applied: the tag at the caret and its match light in XML, HTML, PHP, ASP and JSP, and with `TagAttrHighLight` its attributes (EDIT-TAG-1, `matching::tests::the_tag_at_the_caret_lights_with_its_match`) |
+| TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect in Notepad++ either: 8.9.9 reads and writes it (`Parameters.cpp:6297`, `:7888`) and nothing uses it |
 | RememberLastSession | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6222` | `:7893` | applied: quit writes `session.xml` and launch restores it (VIEW-QUIT-1, VIEW-LAUNCH-1) |
 | KeepSessionAbsentFileEntries | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6227` | `:7898` | applied: `yes` asks once per session load and keeps each missing file as an empty read-only placeholder the session writes back (VIEW-LAUNCH-2, `missing_session_files_become_placeholders_when_kept`) |
 | DetectEncoding | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6232` | `:7903` | applied: `no` turns uchardet off for a document's load (ENC-LOAD-3, `Buffer.cpp:2258-2262`; `detect_encoding_no_skips_uchardet`) |
@@ -317,19 +317,19 @@ field changes in Tessera.
 | MRU | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6306` | `:7961` | kept, no effect on macOS: no Ctrl+Tab document switcher |
 | URL | (text) | see CFG-READ | `2` | `Parameters.cpp:6311` | `:7967` | applied: links are marked and a double click opens them unless 0; 2 and 4 underline (03-editing, EDIT-URL-1) |
 | uriCustomizedSchemes | (text) | text | `svn:// cvs:// git:// imap:// irc:// irc6:// ircs:// ldap:// ldaps:// news: telnet:// gopher:// ssh:// sftp:// smb:// skype: snmp:// spotify: steam:// sms: slack:// chrome:// bitcoin:` | `Parameters.cpp:6338` | `:7975` | applied: the link schemes after the built-in five (03-editing, EDIT-URL-1) |
-| globalOverride | `fg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
-| globalOverride | `bg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
-| globalOverride | `font` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
-| globalOverride | `fontSize` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
-| globalOverride | `bold` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
-| globalOverride | `italic` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
-| globalOverride | `underline` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | kept, no effect yet: the Style Configurator writes it (M4) |
+| globalOverride | `fg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
+| globalOverride | `bg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
+| globalOverride | `font` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
+| globalOverride | `fontSize` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
+| globalOverride | `bold` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
+| globalOverride | `italic` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
+| globalOverride | `underline` | `yes`/`no`, else no | `no` | `Parameters.cpp:6771` | `:7982` | applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`) |
 | auto-completion | `autoCAction` | 0–3, else kept | `3` | `Parameters.cpp:6783` | `:7996` | applied: 0 opens no list while typing (EDIT-AC-1, `AutoCompletion.cpp:1047-1084`) |
 | auto-completion | `triggerFromNbChar` | clamped 1–9 | `1` | `Parameters.cpp:6783` | `:7996` | applied: the list opens once the word has this many characters (EDIT-AC-1) |
 | auto-completion | `autoCIgnoreNumbers` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | applied: EDIT-AC-1's "Ignore numbers" |
 | auto-completion | `insertSelectedItemUseENTER` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | applied: off, Enter on the list types a new line (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`) |
 | auto-completion | `insertSelectedItemUseTAB` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | applied: off, Tab on the list types a tab (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`) |
-| auto-completion | `autoCBrief` | `yes`/`no`, else no | `no` | `Parameters.cpp:6783` | `:7996` | kept, no effect yet |
+| auto-completion | `autoCBrief` | `yes`/`no`, else no | `no` | `Parameters.cpp:6783` | `:7996` | applied: with `autoCAction` 1, `yes` lists the API's brief form (`preferences::tests::auto_c_brief_lists_the_brief_api`) |
 | auto-completion | `funcParams` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | applied: off, typing shows no call tip (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`) |
 | auto-insert | `parentheses` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | applied: typing closes each pair that is `yes`, and `UserDefinePair`, as `insertMatchedChars` does; Zed's own closing is off (EDIT-PAIR-1, test `auto_insert_follows_config_xml`) |
 | auto-insert | `brackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | applied: typing closes each pair that is `yes`, and `UserDefinePair`, as `insertMatchedChars` does; Zed's own closing is off (EDIT-PAIR-1, test `auto_insert_follows_config_xml`) |
@@ -377,16 +377,16 @@ field changes in Tessera.
 | MISC | `fileSwitcherWithoutPathColumn` | `yes`/`no`, else no | `yes` | `Parameters.cpp:7002` | `:8143` | applied: `no` shows the Document List's Path column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
 | MISC | `fileSwitcherPathWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | applied: the Document List's Path column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
 | MISC | `fileSwitcherNoGroups` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` lists the Document List flat, the active view first; else the main view's group leads (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
-| MISC | `backSlashIsEscapeCharacterForSql` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `writeTechnologyEngine` | 0–5, else kept | `1` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `isFolderDroppedOpenFiles` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `docPeekOnTab` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `backSlashIsEscapeCharacterForSql` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7002` | `:8143` | applied: the SQL lexer's `sql.backslash.escapes`, every open document restyled (LEX-SQL-1, `highlight::tests::the_sql_backslash_option_restyles_open_documents`) |
+| MISC | `writeTechnologyEngine` | 0–5, else kept | `1` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering and dialogs) |
+| MISC | `isFolderDroppedOpenFiles` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: a dropped folder opens its files when `yes` (`folder_workspace::tests::a_drop_is_files_folders_or_refused`) |
+| MISC | `docPeekOnTab` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering and dialogs) |
 | MISC | `docPeekOnMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet: hovering a tab does not show its document in the Document Map (`NppNotification.cpp:685-760`); Zed's map draws only the active editor and its tabs have no hover hook |
 | MISC | `sortFunctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`) |
-| MISC | `saveDlgExtFilterToAllTypes` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `saveDlgExtFilterToAllTypes` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering and dialogs) |
 | MISC | `muteSounds` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` silences the Find window's Not found beep, Tessera's only sound (`FindReplaceDlg.cpp:4445-4446`; SRCH-MAC-1; `find_window::tests::not_found_beeps_unless_sounds_are_muted`) |
 | MISC | `enableFoldCmdToggable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: Fold and Unfold Current Level each toggle the current level (VIEW-FOLD-1, test `fold_current_level_toggles_when_config_says`) |
-| MISC | `hideMenuRightShortcuts` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `hideMenuRightShortcuts` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering and dialogs) |
 | MISC | `isFawSymlinkAllowed` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet: Folder as Workspace (Zed's project panel) lists links as `yes` does; `no` (`fileBrowser.cpp:1009`) needs a filter in the vendored project panel |
 | Searching | `monospacedFontFindDlg` | `yes`/`no`, else no | `no` | `Parameters.cpp:6975` | `:8168` | applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` is the incremental bar's (SRCH-INC-1) |
 | Searching | `fillFindFieldWithSelected` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6975` | `:8168` | applied: the Find window reads it at each use, the Replace tab's two boxes and Preferences > Searching write it (SRCH-CFG-1; `find_window::tests::searching_options_apply`, `replace_boxes_write_and_apply`); `incrementalSearchBarAtTop` is the incremental bar's (SRCH-INC-1) |
@@ -401,42 +401,42 @@ field changes in Tessera.
 | searchEngine | `searchEngineChoice` | 0–5, else kept | `2` | `Parameters.cpp:6963` | `:8185` | kept; used only when the user runs Search on Internet, never on its own |
 | searchEngine | `searchEngineCustom` | string, if not empty | "" | `Parameters.cpp:6963` | `:8185` | kept; used only when the user runs Search on Internet, never on its own |
 | shortcutsXmlHMAC | `value` | string, if not empty | "" | `Parameters.cpp:6937` | `:8194` | kept byte for byte: M5's `shortcuts.xml` check reads it |
-| MarkAll | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet: Mark All takes the Find window's options |
-| MarkAll | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet: Mark All takes the Find window's options |
-| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
-| DarkMode | `enable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `colorTone` | see CFG-READ | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorTop` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorMenuHotTrack` | int, absent 4539717 | `4539717` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorActive` | int, absent 3684408 | `3684408` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorMain` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorError` | int, absent 176 | `176` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorText` | int, absent 14737632 | `14737632` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorDarkText` | int, absent 12632256 | `12632256` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorDisabledText` | int, absent 8421504 | `8421504` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorLinkText` | int, absent 65535 | `65535` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorEdge` | int, absent 6579300 | `6579300` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorHotEdge` | int, absent 10197915 | `10197915` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `customColorDisabledEdge` | int, absent 4737096 | `4737096` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `enableWindowsMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkThemeName` | see CFG-READ | `DarkModeDefault.xml` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkToolBarIconSet` | 0–4, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkTabIconSet` | 0–2, else kept | `2` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `darkTabUseTheme` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightThemeName` | string, absent `` | "" | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightToolBarIconSet` | 0–4, else kept | `4` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightTabIconSet` | 0–2, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
-| DarkMode | `lightTabUseTheme` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
+| MarkAll | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6270` | `:8202` | applied: Style all occurrences of token matches case and whole words as these say (`marks::tests::style_all_token_follows_the_mark_all_options`) |
+| MarkAll | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6270` | `:8202` | applied: Style all occurrences of token matches case and whole words as these say (`marks::tests::style_all_token_follows_the_mark_all_options`) |
+| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`) |
+| DarkMode | `enable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | applied: the dark styles and Zed's dark mode when `yes`, the light when `no` (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`) |
+| DarkMode | `colorTone` | see CFG-READ | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorTop` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorMenuHotTrack` | int, absent 4539717 | `4539717` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorActive` | int, absent 3684408 | `3684408` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorMain` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorError` | int, absent 176 | `176` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorText` | int, absent 14737632 | `14737632` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorDarkText` | int, absent 12632256 | `12632256` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorDisabledText` | int, absent 8421504 | `8421504` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorLinkText` | int, absent 65535 | `65535` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorEdge` | int, absent 6579300 | `6579300` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorHotEdge` | int, absent 10197915 | `10197915` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `customColorDisabledEdge` | int, absent 4737096 | `4737096` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `enableWindowsMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | applied: the styles and Zed's mode follow the system's light or dark mode (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`) |
+| DarkMode | `darkThemeName` | see CFG-READ | `DarkModeDefault.xml` | `Parameters.cpp:7040` | `:8224` | applied: the dark styles are read from and saved to `themes/` under this name (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`) |
+| DarkMode | `darkToolBarIconSet` | 0–4, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `darkTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `darkTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `darkTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `darkTabIconSet` | 0–2, else kept | `2` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `darkTabUseTheme` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightThemeName` | string, absent `` | "" | `Parameters.cpp:7040` | `:8224` | applied: the light styles are read from and saved to `themes/` under this name, `stylers.xml` when empty (STYLE-APPEAR-1, `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`) |
+| DarkMode | `lightToolBarIconSet` | 0–4, else kept | `4` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightTbFluentColor` | 0–9, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightTbFluentCustomColor` | int | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightTbFluentMono` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightTabIconSet` | 0–2, else kept | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
+| DarkMode | `lightTabUseTheme` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons |
 | ColorPickerCustomColors | `color0` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
 | ColorPickerCustomColors | `color1` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
 | ColorPickerCustomColors | `color2` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
@@ -454,44 +454,44 @@ field changes in Tessera.
 | ColorPickerCustomColors | `color14` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
 | ColorPickerCustomColors | `color15` | int | `16777215` | `Parameters.cpp:6051` | `:8274` | kept, no effect on macOS: the system colour panel keeps its own |
 | ScintillaPrimaryView | `lineNumberMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`) |
-| ScintillaPrimaryView | `lineNumberDynamicWidth` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `bookMarkMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `folderMarkStyle` | one of `box` `circle` `arrow` `simple` `none`, else `box` | `box` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `lineNumberDynamicWidth` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `gutter.min_line_number_digits`, 3 when `yes`, else 4 (`ScintillaEditView.cpp:3581-3611`; Zed counts all lines; `preferences::tests::view_fields_map_to_zed`) |
+| ScintillaPrimaryView | `bookMarkMargin` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `gutter.bookmarks` (`preferences::tests::view_fields_map_to_zed`) |
+| ScintillaPrimaryView | `indentGuideLine` | `show`/`hide`, else kept | `show` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Indent Guide; Zed's `indent_guides.enabled` (`view::tests::view_toggles_are_kept_in_config`) |
+| ScintillaPrimaryView | `folderMarkStyle` | one of `box` `circle` `arrow` `simple` `none`, else `box` | `box` | `Parameters.cpp:7151` | `:7484` | applied: `none` turns Zed's `gutter.folds` off; the other styles draw as Zed's chevrons (`preferences::tests::view_fields_map_to_zed`) |
 | ScintillaPrimaryView | `isChangeHistoryEnabled` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1) |
-| ScintillaPrimaryView | `lineWrapMethod` | one of `default` `aligned` `indent`, else `aligned` | `aligned` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `currentLineIndicator` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `currentLineFrameWidth` | clamped 1–6 | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `virtualSpace` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `scrollBeyondLastLine` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `rightClickKeepsSelection` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `selectedTextForegroundSingleColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `lineWrapMethod` | one of `default` `aligned` `indent`, else `aligned` | `aligned` | `Parameters.cpp:7151` | `:7484` | applied: wrapped rows start at the edge, at the line's indent or one level past it (EDIT-WRAP-1, `preferences::tests::line_wrap_method_maps_to_zed`) |
+| ScintillaPrimaryView | `currentLineIndicator` | see CFG-READ | `1` | `Parameters.cpp:7151` | `:7484` | applied: 0 Zed's `current_line_highlight` `none`, 1 `line`, 2 a frame (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`) |
+| ScintillaPrimaryView | `currentLineFrameWidth` | clamped 1–6 | `1` | `Parameters.cpp:7151` | `:7484` | applied: the frame's width in pixels with `currentLineIndicator` 2 (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`) |
+| ScintillaPrimaryView | `virtualSpace` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect on macOS: Zed's carets are buffer positions that cannot lie past a line's end, where Scintilla keeps a virtual column on every caret (EDIT-VS-1) |
+| ScintillaPrimaryView | `scrollBeyondLastLine` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `scroll_beyond_last_line` `one_page` or `off` (`preferences::tests::view_fields_map_to_zed`) |
+| ScintillaPrimaryView | `rightClickKeepsSelection` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: a right click in the text keeps the selection (EDIT-SEL-3, `preferences::tests::right_click_keeps_the_selection_when_asked`) |
+| ScintillaPrimaryView | `selectedTextForegroundSingleColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: selected text takes *Selected text colour*'s foreground (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`) |
 | ScintillaPrimaryView | `disableAdvancedScrolling` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `wrapSymbolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `wrapSymbolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Wrap Symbol, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `Wrap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: Zed's `soft_wrap`, `editor_width` or `none` (`Notepad_plus.cpp:394-395`) |
 | ScintillaPrimaryView | `borderEdge` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `isEdgeBgMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `edgeMultiColumnPos` | see CFG-READ | "" | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `zoom` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `zoom2` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `zoomSync` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `whiteSpaceShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `eolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `eolMode` | 0–3, else kept | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `npcShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `npcMode` | 0–2, else kept | `1` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `npcCustomColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `npcIncludeCcUniEOL` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `isEdgeBgMode` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: with one edge column, the text past it is painted in Edge colour (EDIT-EDGE-1; `edge::tests::the_background_mode_paints_past_the_column`) |
+| ScintillaPrimaryView | `edgeMultiColumnPos` | see CFG-READ | "" | `Parameters.cpp:7151` | `:7484` | applied: Zed's `wrap_guides`, or the background mode with one column and `isEdgeBgMode` (EDIT-EDGE-1; `preferences::tests::view_fields_map_to_zed`) |
+| ScintillaPrimaryView | `zoom` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | applied: the buffer font grows by this many points at launch, written back at quit (`view::tests::zoom_is_read_and_written`) |
+| ScintillaPrimaryView | `zoom2` | 64-bit int | `0` | `Parameters.cpp:7151` | `:7484` | applied: written equal to `zoom`, since Zed has one buffer font size (VIEW-SYNC-1; `view::tests::zoom_is_read_and_written`) |
+| ScintillaPrimaryView | `zoomSync` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | applied: View > Zoom > Synchronize, read and written (`commands::sync::tests::zoom_sync_flips_and_is_kept`) |
+| ScintillaPrimaryView | `whiteSpaceShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Space and Tab, read at launch and kept on toggle; Zed's `show_whitespaces` `all` or `none` (`view::tests::view_toggles_are_kept_in_config`) |
+| ScintillaPrimaryView | `eolShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show End of Line, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
+| ScintillaPrimaryView | `eolMode` | 0–3, else kept | `1` | `Parameters.cpp:7151` | `:7484` | applied: the line-end mark in a box or plain, in *EOL custom color* for 2 and 3 (VIEW-EOL-2, `commands::representations::tests::the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`) |
+| ScintillaPrimaryView | `npcShow` | `show`/`hide`, else kept | `hide` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Non-Printing Characters, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
+| ScintillaPrimaryView | `npcMode` | 0–2, else kept | `1` | `Parameters.cpp:7151` | `:7484` | applied: a shown non-printing character draws itself, its abbreviation or its code point (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`) |
+| ScintillaPrimaryView | `npcCustomColor` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: shown non-printing characters take *Non-printing characters custom color* (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`) |
+| ScintillaPrimaryView | `npcIncludeCcUniEOL` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | applied: controls and Unicode line ends take `npcMode` and the custom colour too (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`) |
 | ScintillaPrimaryView | `npcNoInputC0` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect on macOS: typing never inserts a C0 character, as `yes` asks (`ScintillaEditView.cpp:678-686`): AppKit sends control keys to commands, not text, and GPUI keeps keys with Control away from the text input (`gpui_macos/src/window.rs:2750-2778`), so `no` has nothing to let through; the value is written back as read |
-| ScintillaPrimaryView | `ccShow` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `ccShow` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: View > Show Symbol > Show Control Characters & Unicode EOL, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`) |
 | ScintillaPrimaryView | `borderWidth` | clamped 0–30 | `2` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | ScintillaPrimaryView | `smoothFont` | `yes`/`no`, else no | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `paddingLeft` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `paddingRight` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `distractionFreeDivPart` | clamped 3–9 | `4` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `paddingLeft` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | applied: blank pixels between the gutter and the text (EDIT-PAD-1; `view::tests::padding_narrows_the_text`) |
+| ScintillaPrimaryView | `paddingRight` | clamped 0–30 | `0` | `Parameters.cpp:7151` | `:7484` | applied: pixels taken from the wrap width (EDIT-PAD-1; `view::tests::padding_narrows_the_text`) |
+| ScintillaPrimaryView | `distractionFreeDivPart` | clamped 3–9 | `4` | `Parameters.cpp:7151` | `:7484` | applied: Distraction Free pads each side by 1/n of the width, Zed's `centered_layout` (`preferences::tests::view_fields_map_to_zed`) |
 | ScintillaPrimaryView | `lineCopyCutWithoutSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: `no` makes Cut and Copy with nothing selected do nothing (EDIT-LINECOPY-1, test `cut_without_a_selection_follows_config_xml`) |
-| ScintillaPrimaryView | `disableSelectedTextDragDrop` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
-| ScintillaPrimaryView | `multiSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
+| ScintillaPrimaryView | `disableSelectedTextDragDrop` | `yes`/`no`, else kept | `no` | `Parameters.cpp:7151` | `:7484` | applied: Zed's selection drag is off (EDIT-SEL-1, `preferences::tests::drag_and_drop_follows_config`) |
+| ScintillaPrimaryView | `multiSelection` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7151` | `:7484` | applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`) |
 | ScintillaPrimaryView | `columnSel2MultiEdit` | see CFG-READ | `yes` | `Parameters.cpp:7151` | `:7484` | kept, no effect yet |
 | FindHistory | `nbMaxFindHistoryPath` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | applied: the Find window starts from it and the exit write saves it back, the four lists capped and long entries skipped (SRCH-HIST-1, SRCH-CFG-1; `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`, `transparency_follows_focus_and_the_controls`) |
 | FindHistory | `nbMaxFindHistoryFilter` | see CFG-READ | `10` | `Parameters.cpp:3927` | `:8306` | applied: the Find window starts from it and the exit write saves it back, the four lists capped and long entries skipped (SRCH-HIST-1, SRCH-CFG-1; `find_window::tests::find_history_is_read_at_creation_and_written_at_quit`, `transparency_follows_focus_and_the_controls`) |

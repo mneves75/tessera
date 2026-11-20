@@ -29,6 +29,16 @@ use ui::{ActiveTheme, IntoElement as _, ParentElement as _, Styled as _, div};
 
 use super::{Highlights, custom_highlights::CustomHighlightsChunks, fold_map::ChunkRendererId};
 
+/// Tessera: how a REPL-result inlay (Tessera's line-end marks) is drawn: in a rounded box or as
+/// plain text, in `colour` (the box's, or the text's when plain) instead of the theme's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EolMarkLook {
+    pub blob: bool,
+    pub colour: Option<gpui::Hsla>,
+}
+
+impl gpui::Global for EolMarkLook {}
+
 /// Decides where the [`Inlay`]s should be displayed.
 ///
 /// See the [`display_map` module documentation](crate::display_map) for more information.
@@ -351,20 +361,25 @@ impl<'a> Iterator for InlayChunks<'a> {
                             id: ChunkRendererId::Inlay(inlay.id),
                             render: Arc::new(move |cx| {
                                 let colors = cx.theme().colors();
+                                // Tessera: the box and colour `EolMarkLook` asks for.
+                                let look = cx.try_global::<EolMarkLook>().copied();
+                                let blob = look.is_none_or(|look| look.blob);
+                                let colour = look.and_then(|look| look.colour);
+                                let label = div().px_1().text_xs().child(text.trim().to_string());
+                                let label = if blob {
+                                    label
+                                        .rounded_sm()
+                                        .bg(colour.unwrap_or(colors.surface_background))
+                                        .text_color(colors.text_muted)
+                                } else {
+                                    label.text_color(colour.unwrap_or(colors.text_muted))
+                                };
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
                                     .child(div().w_4())
-                                    .child(
-                                        div()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .bg(colors.surface_background)
-                                            .text_color(colors.text_muted)
-                                            .text_xs()
-                                            .child(text.trim().to_string()),
-                                    )
+                                    .child(label)
                                     .into_any_element()
                             }),
                             constrain_width: false,

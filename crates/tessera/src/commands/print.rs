@@ -149,8 +149,15 @@ fn paints(
         .flatten();
     let mut lexed = (!large)
         .then(|| {
-            crate::highlight::Lexed::new(lang, document.as_bytes(), &defaults.langs, stylers, user)
-                .ok()
+            crate::highlight::Lexed::new(
+                lang,
+                document.as_bytes(),
+                &defaults.langs,
+                stylers,
+                user,
+                defaults.params,
+            )
+            .ok()
         })
         .flatten();
     let paint = |highlight: Option<npp_core::view_style::Highlight>, line_number: bool| {

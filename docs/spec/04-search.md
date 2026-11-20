@@ -349,7 +349,8 @@ SRCH-MARK-2:
   selected (`getSelectedTextToWChar(true)`, `ScintillaEditView.cpp:2861-2872`), searched by
   `FindReplaceDlg::markAll` (`:3321-3332`). That search is Normal mode over the whole text
   (`:3418-3422`), with the Mark All match case and whole word preferences
-  (`_markAllCaseSensitive`, off, and `_markAllWordOnly`, on, `Parameters.h:775-776`). Each
+  (`_markAllCaseSensitive`, off, and `_markAllWordOnly`, on, `Parameters.h:775-776`), read from
+  `config.xml`'s `MarkAll` `matchCase` and `wholeWordOnly` (`Parameters.cpp:6270-6273`). Each
   match fills indicator 25 to 21 (`ProcessMarkAllExt`, `:3752-3761`). Unlike Mark All, there is
   no purge and no status.
 - Style one token (`IDM_SEARCH_MARKONEEXT1`…`5`, `:1748-1779`) fills the selection, or the word

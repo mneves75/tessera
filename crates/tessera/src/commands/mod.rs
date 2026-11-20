@@ -21,7 +21,7 @@ mod macros;
 pub(crate) mod monitoring;
 mod path_completion;
 mod print;
-mod representations;
+pub(crate) mod representations;
 mod run;
 mod search;
 mod settings;
@@ -138,6 +138,11 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (language::STAYS_IN, language::REACHES_OUT, language::run),
     (macros::STAYS_IN, macros::REACHES_OUT, macros::run),
     (
+        crate::matching::STAYS_IN,
+        crate::matching::REACHES_OUT,
+        crate::matching::run,
+    ),
+    (
         monitoring::STAYS_IN,
         monitoring::REACHES_OUT,
         monitoring::run,
@@ -193,6 +198,13 @@ pub(crate) fn init(cx: &mut gpui::App) {
     macros::init(cx);
     tab_colours::init(cx);
     representations::init(cx);
+}
+
+/// Brings the View menu's symbol states to `config.xml`'s (`ScintillaPrimaryView`), after it is
+/// read or changed.
+pub(crate) fn apply_view_state(cx: &mut gpui::App) {
+    representations::apply(cx);
+    symbols::apply(cx);
 }
 
 /// Whether View › Show Symbol › Show Space and Tab is on.

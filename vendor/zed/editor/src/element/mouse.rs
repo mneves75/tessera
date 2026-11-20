@@ -799,7 +799,8 @@ impl EditorElement {
             editor.select(
                 SelectPhase::Begin {
                     position,
-                    add: Editor::is_alt_pressed(&modifiers, cx),
+                    add: Editor::is_alt_pressed(&modifiers, cx)
+                        && !cx.has_global::<crate::NoMultipleSelection>(),
                     click_count,
                 },
                 window,

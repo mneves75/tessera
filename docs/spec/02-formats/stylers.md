@@ -86,9 +86,13 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
     `setObjCLexer`, which sends it anyway (`:1437–1470`).
   - ASP's keywords are VB's list (`setEmbeddedAspLexer`, `:1081–1094`); `json5` uses `json`'s styles
     and lists (`setJsonLexer`, `:1045–1064`).
-  - `sql.backslash.escapes` and the `SCI_STYLESETVISIBLE` value use Notepad++'s defaults
-    (`_backSlashIsEscapeCharacterForSql` and `_ccUniEolShow`, both true) until `config.xml` is read
-    (M7).
+  - LEX-SQL-1: `sql.backslash.escapes` is `config.xml`'s `MISC` `backSlashIsEscapeCharacterForSql`
+    (`setSqlLexer`, `ScintillaEditView.h:775-779`; `Parameters.cpp:7012`, on by default,
+    `Parameters.h:786`), carried in `lexer_setup::Params` with the global override; a change
+    restyles every open document, as `NPPM_INTERNAL_SQLBACKSLASHESCAPE` re-lexes the SQL buffers
+    (`NppBigSwitch.cpp:4464-4500`). Tests `the_sql_lexer_takes_the_backslash_option`,
+    `highlight::tests::the_sql_backslash_option_restyles_open_documents`. The
+    `SCI_STYLESETVISIBLE` value uses Notepad++'s default (`_ccUniEolShow`, true).
   - Indicators, the fold margin, the isCJK code page, tab settings and indentation guides are not
     part of it.
 
@@ -111,8 +115,16 @@ The model has 93 `<LexerType>` and 53 `<WidgetStyle>` elements; `DarkModeDefault
   Notepad++: the lexilla crate sets one key per document. Tests derived by hand
   (`lexer_setup::tests`).
 - STYLE-OVR-1. `setStyle` (`:896–969`) applies the *Global override* widget over every style
-  according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`). All seven are off by
-  default, so the override does nothing until `config.xml` is read (M7).
+  according to `GlobalOverride`'s seven flags (`Parameters.h:355–361`), read from `config.xml`'s
+  `globalOverride` (`Parameters.cpp:6771–6781`), all off by default. Each enabled colour
+  replaces the style's; a colour the widget leaves transparent drops the style's own, except on
+  `STYLE_DEFAULT`, which keeps its colour (`:908–931`). Font and size apply when the widget has a
+  face or a size above 0; bold, italic and underline only when the widget has a font style
+  (`:934–962`). Every style the setup sends goes through `setStyle` except the line numbers and
+  `L_ASCII`'s default, which go through `setSpecialStyle` (`:1922`, `:2169–2173`)
+  (`lexer_setup::GlobalOverride`). A change to the flags restyles every view
+  (`highlight::set_global_override`). Tests: `lexer_setup::tests::the_global_override_*`,
+  `the_setup_overrides_all_but_the_line_numbers`, `highlight::tests::the_global_override_restyles_open_documents`.
 
 ### The view's styles (`npp_core::view_style`, M4 ticket 3)
 
@@ -378,9 +390,13 @@ What the 256 styles a Lexilla style byte selects hold after `defineDocType`'s st
 - STYLE-CONF-7 (Tessera deviations, controls). A colour well is a six-digit `RRGGBB` box with
   a swatch, standing in for the colour picker: text that is not six hexadecimal digits changes
   nothing, and a colour typed into an unset well turns its check on. The font name is a text
-  box, the size list a row of buttons. Not built yet: the theme picker (`IDC_SWITCH2THEME_COMBO`,
-  which meets Tessera's two appearances, a product decision), the *Global override* checks
-  (`config.xml`, M7), transparency and the Preferences link.
+  box, the size list a row of buttons. The *Global override* style shows its seven checks
+  (`WordStyleDlg.rc:67–73`, `showGlobalOverrideCtrls`, `:1196–1210`): each sets that
+  `globalOverride` flag in `config.xml` and restyles at once (`:432–489`), and Cancel puts the
+  flags at open back (`restoreGlobalOverrideValues`, `:1419–1423`;
+  `configurator::tests::the_global_override_checks_set_the_flags`). Not built yet: the theme
+  picker (`IDC_SWITCH2THEME_COMBO`, which meets Tessera's two appearances, a product decision),
+  transparency and the Preferences link.
 
 ## Writing (M4)
 
@@ -443,11 +459,22 @@ each `<LexerType>` gets `ext`, each `<WordsStyle>` and `<WidgetStyle>` found by 
 
 ## macOS adaptation
 
-- STYLE-APPEAR-1. The light appearance uses `stylers.model.xml`; the dark appearance uses
-  `themes/DarkModeDefault.xml`, Notepad++'s default dark theme (`Parameters.h:687`), the user's
-  when there is one (STYLE-USER-1). A change of the system appearance re-applies the language
-  to every view and sets the buffer font from that appearance's styles. The theme picker is
-  the Style Configurator's, not built yet (STYLE-CONF-7).
+- STYLE-APPEAR-1. `config.xml`'s `DarkMode` chooses the appearance (`Parameters.cpp:
+  7040-7100`, `npp_core::theme::Choice`): `enableWindowsMode` follows the system's light or dark
+  mode (`NppDarkMode.cpp:482-497`); otherwise `enable` paints the dark styles and `no`, the
+  default, the light ones, whatever the system's mode. Zed's own mode follows the same choice.
+  The light styles are `stylers.xml`, or `themes/<lightThemeName>` when it names a file other
+  than `stylers.xml` (`NppDarkMode::getThemeName`, `NppDarkMode.cpp:576-580`), `stylers.xml`
+  again when that file is missing; the dark styles are `themes/<darkThemeName>`
+  (`DarkModeDefault.xml` when empty, `Parameters.cpp:7082-7084`, `Parameters.h:687`), the
+  shipped theme when the user has no such file (STYLE-USER-1). A name that is a path or `..` is
+  the default. The Style Configurator saves each appearance to the file it was read from
+  (`Notepad_plus.cpp:8795-8835`). Tessera reads `DarkMode` when the preferences apply, so a
+  change re-reads the files, re-applies the language to every view and sets the buffer font
+  from that appearance's styles, as does a change of the system's mode while followed. The
+  theme picker is the Style Configurator's, not built yet (STYLE-CONF-7). Tests:
+  `themes::tests::the_dark_mode_fields_choose_the_styles`,
+  `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`.
 - STYLE-FONT-1. Upstream replaces a face that is not installed with `DEFAULT_FONT_NAME`
   (`ScintillaEditView.cpp:872–883`). The installed-font question goes to the host. The host maps
   `Courier New` (the model's default face) and any face that is not installed to `Menlo`, and

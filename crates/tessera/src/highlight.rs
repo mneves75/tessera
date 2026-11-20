@@ -23,7 +23,7 @@ use npp_core::{
         stylers::{Stylers, StylersFile},
     },
     lang_menu,
-    lexer_setup::{self, Call},
+    lexer_setup::{self, Call, Params},
     udl::{self, UserLang},
     view_style::{self, Highlight, STYLE_DEFAULT, ViewStyles},
 };
@@ -47,12 +47,16 @@ pub(crate) const DARK: &[u8] =
 const UNLAID_ROWS: u32 = 100;
 
 /// The shipped `langs.xml` and the light and dark styles.
+#[derive(Clone)]
 pub struct Defaults {
     pub langs: Langs,
     pub light: Stylers,
     pub dark: Stylers,
     /// The user-defined languages, in load order (UDL-LOC-1).
     pub udls: Vec<UserLang>,
+    /// `config.xml`'s values `defineDocType` reads: the `globalOverride` flags, which `setStyle`
+    /// applies (STYLE-OVR-1), and the SQL backslash option (LEX-SQL-1).
+    pub params: Params,
 }
 
 impl Defaults {
@@ -69,6 +73,7 @@ impl Defaults {
             light: stylers(STYLERS),
             dark: stylers(DARK),
             udls: crate::udls::shipped(),
+            params: Params::default(),
         }
     }
 }
@@ -89,8 +94,9 @@ impl Lexed {
         langs: &Langs,
         stylers: &Stylers,
         user: Option<&UserLang>,
+        params: Params,
     ) -> Result<Lexed, lexilla::Error> {
-        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user);
+        let calls = lexer_setup::define_doc_type(lang, langs, stylers, user, params);
         let view = ViewStyles::from_calls(&calls);
         let mut document = None;
         for call in &calls {
@@ -180,7 +186,6 @@ impl Lexed {
     }
 
     /// How far the document is styled.
-    #[cfg(test)]
     pub fn end_styled(&self) -> usize {
         self.document.end_styled()
     }
@@ -338,7 +343,7 @@ pub fn init(
     cx.set_global(Highlighter {
         documents,
         defaults: Arc::new(defaults),
-        dark: theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark,
+        dark: crate::themes::is_dark(cx),
         mirrors: HashMap::new(),
         editors: HashMap::new(),
         painted: HashMap::new(),
@@ -355,7 +360,7 @@ pub fn init(
     // Zed's workspace reloads the theme when the system appearance changes
     // (`workspace.rs:2060-2066`).
     cx.observe_global::<theme::GlobalTheme>(|cx| {
-        let dark = theme::SystemAppearance::global(cx).0 == theme::Appearance::Dark;
+        let dark = crate::themes::is_dark(cx);
         if cx.global::<Highlighter>().dark == dark {
             return;
         }
@@ -368,6 +373,7 @@ pub fn init(
         for buffer in buffers {
             repaint(buffer, cx);
         }
+        crate::commands::representations::restyle(cx);
     })
     .detach();
     // After `documents::init`'s subscription, so the buffer is a document by then.
@@ -589,6 +595,7 @@ pub(crate) fn set_udls(udls: Vec<UserLang>, renamed: Option<(&str, &str)>, cx: &
         light: current.light.clone(),
         dark: current.dark.clone(),
         udls,
+        params: current.params,
     };
     set_styles(defaults, cx);
     let changes = cx.global::<Highlighter>().changes.clone();
@@ -721,6 +728,57 @@ pub fn current(cx: &App) -> (Arc<Defaults>, bool) {
     (highlighter.defaults.clone(), highlighter.dark)
 }
 
+/// The painted styles' first widget style named `name` (STYLE-GLOBAL-1), for the colours the
+/// app paints itself (smart highlighting, brace and tag matching).
+pub(crate) fn widget(name: &str, cx: &App) -> Option<npp_core::formats::stylers::Style> {
+    let highlighter = cx.try_global::<Highlighter>()?;
+    let stylers = if highlighter.dark {
+        &highlighter.defaults.dark
+    } else {
+        &highlighter.defaults.light
+    };
+    stylers.widget(name).cloned()
+}
+
+/// Brace matching reads a mirror's bytes and the style of each (EDIT-BRACE-1).
+impl npp_core::brace::Styled for Lexed {
+    fn len(&self) -> usize {
+        self.text().len()
+    }
+    fn byte(&self, at: usize) -> u8 {
+        self.text()[at]
+    }
+    fn style(&self, at: usize) -> u8 {
+        self.document
+            .styles(at..at + 1)
+            .ok()
+            .and_then(|styles| styles.first().copied())
+            .unwrap_or(0)
+    }
+    fn end_styled(&self) -> usize {
+        Lexed::end_styled(self)
+    }
+}
+
+/// Runs `f` on `buffer`'s mirror and Zed's overlays of the styles `ids` there, while the mirror
+/// holds the buffer's current text; None otherwise.
+pub(crate) fn with_mirror<R, const N: usize>(
+    buffer: &gpui::Entity<Buffer>,
+    ids: [u8; N],
+    cx: &App,
+    f: impl FnOnce(&Lexed, [HighlightStyle; N]) -> R,
+) -> Option<R> {
+    let mirror = cx
+        .try_global::<Highlighter>()?
+        .mirrors
+        .get(&buffer.entity_id())?;
+    if mirror.synced.version() != &buffer.read(cx).version() {
+        return None;
+    }
+    let styles = ids.map(|id| highlight_style(mirror.lexed.highlight(id)));
+    Some(f(&mirror.lexed, styles))
+}
+
 /// The appearance's Default Style colours as `0xRRGGBB` (`getCurrentDefaultFgColor` and
 /// `getCurrentDefaultBgColor`, set from the global Default Style, `Notepad_plus.cpp:483-489`);
 /// black on white where a colour is unset, as Notepad++'s start (`Parameters.h:1935-1936`).
@@ -744,6 +802,62 @@ pub(crate) fn default_colours(cx: &App) -> (u32, u32) {
     )
 }
 
+/// STYLE-APPEAR-1: the dark or light styles, as `themes::is_dark` says now; `set_styles` paints.
+pub(crate) fn set_dark(cx: &mut App) {
+    let dark = crate::themes::is_dark(cx);
+    if cx.has_global::<Highlighter>() {
+        cx.global_mut::<Highlighter>().dark = dark;
+    }
+}
+
+/// The text layer `selectedTextForegroundSingleColor` paints the selections with. Tessera has no
+/// syntax tree view, so its key is free.
+const SELECTION_TEXT: editor::HighlightKey = editor::HighlightKey::SyntaxTreeView(0);
+
+/// EDIT-SEL-4: with `selectedTextForegroundSingleColor` (`Parameters.cpp:7282`,
+/// `ScintillaEditView.cpp:3213-3218`), selected text, every selection's, is drawn in *Selected
+/// text colour*'s `fgColor` (black where the styles set none) instead of its style's colour.
+pub(crate) fn refresh_selection_text(editor: &Entity<Editor>, cx: &mut App) {
+    let colour = (crate::preferences::view_field("selectedTextForegroundSingleColor", cx) == "yes")
+        .then(|| {
+            widget("Selected text colour", cx)
+                .and_then(|style| style.fg.rgb())
+                .unwrap_or([0, 0, 0])
+        });
+    editor.update(cx, |editor, cx| {
+        let Some([r, g, b]) = colour else {
+            editor.clear_highlights(SELECTION_TEXT, cx);
+            return;
+        };
+        let display = editor.display_snapshot(cx);
+        let ranges = editor
+            .selections
+            .all_anchors(&display)
+            .iter()
+            .map(|selection| selection.start..selection.end)
+            .collect();
+        let style = HighlightStyle {
+            color: Some(gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()),
+            ..Default::default()
+        };
+        editor.highlight_text(SELECTION_TEXT, ranges, style, cx);
+    });
+}
+
+/// STYLE-OVR-1 and LEX-SQL-1: `config.xml`'s `globalOverride` flags and SQL backslash option,
+/// every view restyled when they change.
+pub(crate) fn set_lexer_params(params: Params, cx: &mut App) {
+    let Some(highlighter) = cx.try_global::<Highlighter>() else {
+        return;
+    };
+    if highlighter.defaults.params == params {
+        return;
+    }
+    let mut defaults = Defaults::clone(&highlighter.defaults);
+    defaults.params = params;
+    set_styles(defaults, cx);
+}
+
 pub fn set_styles(defaults: Defaults, cx: &mut App) {
     let dark = cx.global::<Highlighter>().dark;
     crate::themes::apply(&defaults, dark, cx);
@@ -756,6 +870,7 @@ pub fn set_styles(defaults: Defaults, cx: &mut App) {
     for buffer in buffers {
         repaint(buffer, cx);
     }
+    crate::commands::representations::restyle(cx);
 }
 
 /// Adds the language item to a workspace's status bar.
@@ -1045,6 +1160,7 @@ impl Highlighter {
                 &self.defaults.langs,
                 stylers,
                 user,
+                self.defaults.params,
             )?;
             self.mirrors.insert(
                 id,
@@ -1212,6 +1328,7 @@ pub(crate) mod tests {
             &defaults.langs,
             &defaults.light,
             None,
+            Params::default(),
         )
         .expect("a lexer");
         lexed
@@ -1355,6 +1472,7 @@ pub(crate) mod tests {
             &defaults.langs,
             &defaults.light,
             None,
+            Params::default(),
         )
         .expect("a lexer");
         let built = started.elapsed();
@@ -1520,7 +1638,9 @@ pub(crate) mod tests {
             .remove(0)
     }
 
+    /// The system's mode, which the styles follow with `DarkMode`'s `enableWindowsMode` on.
     fn appearance(dark: bool, cx: &mut TestAppContext) {
+        follow_system(cx);
         cx.update(|cx| {
             *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(if dark {
                 theme::Appearance::Dark
@@ -1528,6 +1648,16 @@ pub(crate) mod tests {
                 theme::Appearance::Light
             });
             theme_settings::reload_theme(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// `config.xml`'s `DarkMode` `enableWindowsMode` on (STYLE-APPEAR-1).
+    pub(crate) fn follow_system(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            preferences.change("DarkMode", Some("enableWindowsMode"), "yes");
+            crate::preferences::apply(cx);
         });
         cx.run_until_parked();
     }
@@ -1579,6 +1709,7 @@ pub(crate) mod tests {
                 &defaults.langs,
                 &defaults.light,
                 Some(udl),
+                Params::default(),
             )
             .expect("LexUser");
             let runs = lexed.runs(0..text.len()).expect("runs");
@@ -2227,14 +2358,16 @@ pub(crate) mod tests {
         });
     }
 
-    /// STYLE-APPEAR-1: the light appearance paints `stylers.model.xml`, the dark one
-    /// `DarkModeDefault.xml`, and a change of appearance repaints every editor.
+    /// STYLE-APPEAR-1: following the system's mode (`enableWindowsMode`), the light appearance
+    /// paints `stylers.model.xml`, the dark one `DarkModeDefault.xml`, and a change of
+    /// appearance repaints every editor.
     #[gpui::test]
     async fn colours_follow_appearance(cx: &mut TestAppContext) {
         let text = "int x; // one\n";
         let (_folder, path) = file("look.txt", text);
         let (_window, _workspace, editor) = window_with(path, cx).await;
         let buffer = buffer_of(&editor, cx);
+        follow_system(cx);
         let appear = |appearance: theme::Appearance, cx: &mut TestAppContext| {
             cx.update(|cx| {
                 *theme::SystemAppearance::global_mut(cx) = theme::SystemAppearance(appearance);
@@ -2260,6 +2393,7 @@ pub(crate) mod tests {
                 &defaults.langs,
                 stylers,
                 None,
+                Params::default(),
             )
             .expect("lexer");
             let mut ids: Vec<u8> = lexed
@@ -2378,5 +2512,67 @@ pub(crate) mod tests {
         let expected = whole(LangType::Cpp, &text, 0..text.len());
         assert_eq!(painted(&editor, cx), expected, "the other pane follows");
         assert_eq!(painted(&split, cx), expected);
+    }
+
+    /// STYLE-OVR-1: `config.xml`'s `globalOverride` `fg` lays the *Global override* widget's
+    /// foreground (`FFFF80` in the shipped styles) over a C keyword's, once the preferences
+    /// apply; turning it off gives the keyword its own back.
+    #[gpui::test]
+    async fn the_global_override_restyles_open_documents(cx: &mut TestAppContext) {
+        let (_folder, path) = file("a.c", "int x;\n");
+        let (_, _, editor) = window_with(path, cx).await;
+        cx.run_until_parked();
+        let buffer = buffer_of(&editor, cx);
+        let keyword = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                with_mirror(&buffer, [5], cx, |_, [style]| style.color).expect("a current mirror")
+            })
+        };
+        let global: Option<gpui::Hsla> = Some(gpui::rgb(0xFFFF80).into());
+        let own = keyword(cx);
+        assert_ne!(own, global);
+        let set = |raw: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("globalOverride", Some("fg"), raw));
+                crate::preferences::apply(cx);
+            });
+            cx.run_until_parked();
+        };
+        set("yes", cx);
+        assert_eq!(keyword(cx), global);
+        set("no", cx);
+        assert_eq!(keyword(cx), own);
+    }
+
+    /// LEX-SQL-1: with `MISC`'s `backSlashIsEscapeCharacterForSql` on (the default) `\'` stays
+    /// inside an SQL string; off, it ends the string, and the open documents restyle at once
+    /// (`setSqlLexer`, `ScintillaEditView.h:775-779`; `NPPM_INTERNAL_SQLBACKSLASHESCAPE`,
+    /// `NppBigSwitch.cpp:4464-4500`).
+    #[gpui::test]
+    async fn the_sql_backslash_option_restyles_open_documents(cx: &mut TestAppContext) {
+        use npp_core::brace::Styled as _;
+        let (_folder, path) = file("a.sql", "select 'a\\'b' from t;\n");
+        let (_, _, editor) = window_with(path, cx).await;
+        cx.run_until_parked();
+        let buffer = buffer_of(&editor, cx);
+        // The `b` after the escaped quote.
+        let style_of_b = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                with_mirror(&buffer, [], cx, |lexed, []| lexed.style(11)).expect("a current mirror")
+            })
+        };
+        let string = style_of_b(cx);
+        let opening = cx.update(|cx| {
+            with_mirror(&buffer, [], cx, |lexed, []| lexed.style(8)).expect("a current mirror")
+        });
+        assert_eq!(string, opening, "inside the string");
+        cx.update(|cx| {
+            let preferences = cx.global_mut::<crate::preferences::Preferences>();
+            assert!(preferences.change("MISC", Some("backSlashIsEscapeCharacterForSql"), "no"));
+            crate::preferences::apply(cx);
+        });
+        cx.run_until_parked();
+        assert_ne!(style_of_b(cx), opening, "past the string's end");
     }
 }

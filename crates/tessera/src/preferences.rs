@@ -113,10 +113,12 @@ pub fn init(cx: &mut App) {
     });
     cx.set_global(preferences);
     apply(cx);
+    apply_zoom(cx);
     crate::recent::init(cx);
     cx.on_app_quit(|cx| {
         crate::recent::before_quit(cx);
         crate::find_window::before_quit(cx);
+        record_zoom(cx);
         save(cx);
         async {}
     })
@@ -146,6 +148,26 @@ pub fn apply(cx: &mut App) {
     crate::recent::apply(cx);
     // The Language menu follows `langsExcluded` (LANG-MENU-5).
     crate::menus::refresh(cx);
+    current_line_frame(&config, cx);
+    multiple_selection(&config, cx);
+    crate::themes::choose(&config, cx);
+    crate::highlight::set_lexer_params(npp_core::lexer_setup::Params::from_config(&config), cx);
+    // `paddingLeft`, `paddingRight` (`Parameters.cpp:7340-7341`, `Notepad_plus.cpp:444-448`).
+    let pixels = |attr| {
+        gpui::px(
+            field(&config, "ScintillaPrimaryView", Some(attr))
+                .parse::<f32>()
+                .unwrap_or(0.),
+        )
+    };
+    cx.set_global(editor::TextPadding {
+        left: pixels("paddingLeft"),
+        right: pixels("paddingRight"),
+    });
+    cx.refresh_windows();
+    crate::edge::refresh_all(cx);
+    crate::matching::refresh_all(cx);
+    crate::commands::apply_view_state(cx);
 }
 
 /// `TabSetting replaceBySpace="yes"` applied, for the editing tests whose cases are written in
@@ -155,6 +177,75 @@ pub(crate) fn replace_tabs_by_spaces(cx: &mut App) {
     cx.global_mut::<Preferences>()
         .change("TabSetting", Some("replaceBySpace"), "yes");
     apply(cx);
+}
+
+/// A View menu state kept in `ScintillaPrimaryView` (`feedScintillaParam`, `Parameters.cpp:7151`).
+pub(crate) fn view_field(attr: &str, cx: &App) -> String {
+    cx.try_global::<Preferences>()
+        .map(|preferences| {
+            field(&preferences.config, "ScintillaPrimaryView", Some(attr)).to_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Keeps a View menu state for the exit write (`writeScintillaParams`, `Parameters.cpp:7484-7622`)
+/// and applies it.
+pub(crate) fn set_view_field(attr: &str, raw: &str, cx: &mut App) {
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    cx.global_mut::<Preferences>()
+        .change("ScintillaPrimaryView", Some(attr), raw);
+    apply(cx);
+}
+
+/// Points of `SCI_SETZOOM` to Zed's pixels: Notepad++'s font sizes are points, Zed's 4/3 as many
+/// pixels (STYLE-FONT-1's 10 pt is 13 px).
+const PIXELS_PER_POINT: f32 = 4. / 3.;
+
+/// `SCI_SETZOOM(svp._zoom)` at launch (`Notepad_plus.cpp:411-413`): the buffer font grows by
+/// `zoom` points; `zoom2` is the same size, since Zed has one (VIEW-SYNC-1).
+pub(crate) fn apply_zoom(cx: &mut App) {
+    let zoom = cx
+        .try_global::<Preferences>()
+        .and_then(|p| {
+            field(&p.config, "ScintillaPrimaryView", Some("zoom"))
+                .parse::<i64>()
+                .ok()
+        })
+        .unwrap_or(0)
+        .clamp(-10, 60);
+    // Zed's own steps are whole pixels (View > Zoom's, `menus.rs`).
+    theme_settings::reset_buffer_font_size(cx);
+    let steps = (zoom as f32 * PIXELS_PER_POINT).round() as i64;
+    for _ in 0..steps.abs() {
+        if steps > 0 {
+            theme_settings::increase_buffer_font_size(cx);
+        } else {
+            theme_settings::decrease_buffer_font_size(cx);
+        }
+    }
+}
+
+/// `svp._zoom = SCI_GETZOOM` at exit (`Notepad_plus.cpp:5934-5935`): the buffer font's change
+/// from its styles' size, in whole points, kept in `zoom` and `zoom2`.
+pub(crate) fn record_zoom(cx: &mut App) {
+    if !cx.has_global::<Preferences>() {
+        return;
+    }
+    let settings = <theme_settings::ThemeSettings as settings::Settings>::get_global(cx);
+    let delta = f32::from(settings.buffer_font_size(cx) - settings.buffer_font_size_settings());
+    let zoom = (delta / PIXELS_PER_POINT).round() as i64;
+    let raw = zoom.to_string();
+    let preferences = cx.global_mut::<Preferences>();
+    if preferences
+        .config
+        .value("ScintillaPrimaryView", Some("zoom"))
+        != Some(raw.as_str())
+    {
+        preferences.change("ScintillaPrimaryView", Some("zoom"), &raw);
+        preferences.change("ScintillaPrimaryView", Some("zoom2"), &raw);
+    }
 }
 
 fn field<'a>(config: &'a Config, entry: &str, attr: Option<&str>) -> &'a str {
@@ -185,6 +276,29 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     } else {
         settings::SoftWrap::None
     };
+    // `lineWrapMethod` (`Parameters.cpp:7236-7247`, `setWrapMode`, `ScintillaEditView.h:411-415`):
+    // `default` is `SC_WRAPINDENT_FIXED`, rows from the left edge; `indent` is
+    // `SC_WRAPINDENT_INDENT`, the line's indent and one level more; anything else `aligned`,
+    // `SC_WRAPINDENT_SAME`, the line's indent (EDIT-WRAP-1).
+    let wrap_indent = match field(config, "ScintillaPrimaryView", Some("lineWrapMethod")) {
+        "default" => settings::SoftWrapIndent::None,
+        "indent" => settings::SoftWrapIndent::ExtraOne,
+        _ => settings::SoftWrapIndent::Same,
+    };
+    // `whiteSpaceShow` and `indentGuideLine` (`Parameters.cpp:7310`, `:7214`): off hides
+    // whitespace entirely, as `showWSAndTab(false)` sets `SCWS_INVISIBLE` (ScintillaEditView.h:420).
+    let view = |attr| field(config, "ScintillaPrimaryView", Some(attr)) == "show";
+    let whitespace = if view("whiteSpaceShow") {
+        settings::ShowWhitespaceSetting::All
+    } else {
+        settings::ShowWhitespaceSetting::None
+    };
+    let guides = view("indentGuideLine");
+    // `edgeMultiColumnPos` (`Parameters.cpp:7299-7303`, `NppBigSwitch.cpp:3911-3938`): no column
+    // is `EDGE_NONE`, one column with `isEdgeBgMode` is `EDGE_BACKGROUND` (painted by
+    // `highlight`'s edge layer), any other a line at each column, Zed's wrap guides.
+    let columns = edge_columns(config);
+    let lines = !columns.is_empty() && !edge_background(config);
     let fill = |language: &mut settings::LanguageSettingsContent, tab: Option<TabSettings>| {
         let (size, replace) = tab.map_or((size, replace), |tab| {
             (
@@ -196,6 +310,11 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
         language.hard_tabs = Some(!replace);
         language.auto_indent = Some(indent);
         language.soft_wrap = Some(wrap);
+        language.soft_wrap_indent = Some(wrap_indent);
+        language.show_whitespaces = Some(whitespace);
+        language.indent_guides.get_or_insert_default().enabled = Some(guides);
+        language.wrap_guides = Some(columns.clone());
+        language.show_wrap_guides = Some(lines);
     };
     let all = &mut content.project.all_languages;
     fill(&mut all.defaults, None);
@@ -214,11 +333,80 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     // `Notepad_plus.cpp:354-355`.
     content.editor.gutter.get_or_insert_default().line_numbers =
         Some(field(config, "ScintillaPrimaryView", Some("lineNumberMargin")) == "show");
+    // `updateLineNumberWidth` (`ScintillaEditView.cpp:3581-3611`): at least 3 digits when
+    // dynamic, else 4. Zed counts the document's lines either way.
+    let gutter = content.editor.gutter.get_or_insert_default();
+    gutter.min_line_number_digits = Some(
+        if field(
+            config,
+            "ScintillaPrimaryView",
+            Some("lineNumberDynamicWidth"),
+        ) == "yes"
+        {
+            3
+        } else {
+            4
+        },
+    );
+    // `bookMarkMargin` (`Parameters.cpp:7158`): the symbol margin, where bookmarks are drawn.
+    gutter.bookmarks = Some(view("bookMarkMargin"));
+    // `folderMarkStyle` none hides the fold margin (`Parameters.cpp:7217-7240`); every other
+    // style draws as Zed's chevrons.
+    gutter.folds = Some(field(config, "ScintillaPrimaryView", Some("folderMarkStyle")) != "none");
+    // `currentLineIndicator` (`Parameters.cpp:7263-7271`, `NppBigSwitch.cpp:4142-4160`): 0 none,
+    // 1 the line's background, 2 a frame (`CurrentLineFrame`, set by `apply`).
+    content.editor.current_line_highlight = Some(
+        if field(config, "ScintillaPrimaryView", Some("currentLineIndicator")) == "0" {
+            settings::CurrentLineHighlight::None
+        } else {
+            settings::CurrentLineHighlight::Line
+        },
+    );
+    // `scrollBeyondLastLine` (`Parameters.cpp:7276`): `SCI_SETENDATLASTLINE(false)` scrolls a
+    // page past the end.
+    content.editor.scroll_beyond_last_line = Some(
+        if field(config, "ScintillaPrimaryView", Some("scrollBeyondLastLine")) == "yes" {
+            settings::ScrollBeyondLastLine::OnePage
+        } else {
+            settings::ScrollBeyondLastLine::Off
+        },
+    );
+    // `distractionFreeDivPart` (`Parameters.cpp:7343`, `Parameters.h:954-961`): Distraction
+    // Free pads each side by the view's width over it, Zed's centered layout.
+    let part = field(
+        config,
+        "ScintillaPrimaryView",
+        Some("distractionFreeDivPart"),
+    )
+    .parse::<f32>()
+    .ok()
+    .filter(|part| *part > 2.)
+    .unwrap_or(4.);
+    let padding = Some(settings::CenteredPaddingSettings(1. / part));
+    content.workspace.centered_layout = Some(settings::CenteredLayoutSettings {
+        left_padding: padding,
+        right_padding: padding,
+    });
     // `NppBigSwitch.cpp:1981-2000`: below 4 a line, 4 and 5 a block.
     content.editor.cursor_shape = Some(match field(config, "Caret", Some("width")) {
         "4" | "5" => settings::CursorShape::Block,
         _ => settings::CursorShape::Bar,
     });
+    // `disableSelectedTextDragDrop` (`Parameters.cpp:7346`, `NppBigSwitch.cpp:2765-2766`):
+    // `SCI_SETDRAGDROPENABLED(false)` (EDIT-SEL-1).
+    content
+        .editor
+        .drag_and_drop_selection
+        .get_or_insert_default()
+        .enabled = Some(
+        field(
+            config,
+            "ScintillaPrimaryView",
+            Some("disableSelectedTextDragDrop"),
+        ) != "yes",
+    );
+    // Tessera paints Notepad++'s smart highlighting itself (EDIT-SMART-1).
+    content.editor.selection_highlight = Some(false);
     // `SCI_SETCARETPERIOD` 0 stops the blink (`NppBigSwitch.cpp:2130-2131`).
     content.editor.cursor_blink = Some(field(config, "Caret", Some("blinkRate")) != "0");
     tab_and_status_bars(config, content);
@@ -246,6 +434,53 @@ fn tab_and_status_bars(config: &Config, content: &mut settings::SettingsContent)
 pub fn status_bar_shown(cx: &App) -> bool {
     cx.try_global::<Preferences>()
         .is_none_or(|preferences| field(&preferences.config, "StatusBar", None) != "hide")
+}
+
+/// `edgeMultiColumnPos`'s columns, in order (`str2numberVector`, `Common.cpp:851-880`).
+pub(crate) fn edge_columns(config: &Config) -> Vec<usize> {
+    field(config, "ScintillaPrimaryView", Some("edgeMultiColumnPos"))
+        .split(' ')
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
+
+/// `EDGE_BACKGROUND`: one column and `isEdgeBgMode` (`NppBigSwitch.cpp:3919-3926`).
+pub(crate) fn edge_background(config: &Config) -> bool {
+    edge_columns(config).len() == 1
+        && field(config, "ScintillaPrimaryView", Some("isEdgeBgMode")) == "yes"
+}
+
+/// `multiSelection` (`Parameters.cpp:7347`, `NppBigSwitch.cpp:2122-2123`): off, a click never
+/// adds a caret (EDIT-SEL-2).
+fn multiple_selection(config: &Config, cx: &mut App) {
+    if field(config, "ScintillaPrimaryView", Some("multiSelection")) == "no" {
+        cx.set_global(editor::NoMultipleSelection);
+    } else if cx.has_global::<editor::NoMultipleSelection>() {
+        cx.remove_global::<editor::NoMultipleSelection>();
+    }
+}
+
+/// `rightClickKeepsSelection` (`Parameters.cpp:7279`, `ScintillaEditView.cpp:839-856`): a right
+/// click in the text keeps the selection and caret where they are (EDIT-SEL-3).
+pub(crate) fn right_click_keeps_selection(cx: &App) -> bool {
+    view_field("rightClickKeepsSelection", cx) == "yes"
+}
+
+/// `currentLineIndicator` 2's frame, `currentLineFrameWidth` pixels wide (1 to 6,
+/// `NppBigSwitch.cpp:4147`).
+fn current_line_frame(config: &Config, cx: &mut App) {
+    if field(config, "ScintillaPrimaryView", Some("currentLineIndicator")) == "2" {
+        let width = field(
+            config,
+            "ScintillaPrimaryView",
+            Some("currentLineFrameWidth"),
+        )
+        .parse::<f32>()
+        .unwrap_or(1.);
+        cx.set_global(editor::CurrentLineFrame(gpui::px(width)));
+    } else if cx.has_global::<editor::CurrentLineFrame>() {
+        cx.remove_global::<editor::CurrentLineFrame>();
+    }
 }
 
 /// A new document's format (`Buffer.cpp:107-114`): `NewDocDefaultSettings`' EOL and encoding.
@@ -532,6 +767,12 @@ mod tests {
                 Some(settings::AutoIndentMode::PreserveIndent)
             );
             assert_eq!(language.soft_wrap, Some(settings::SoftWrap::None));
+            assert_eq!(
+                language.show_whitespaces,
+                Some(settings::ShowWhitespaceSetting::None)
+            );
+            let guides = language.indent_guides.as_ref().expect("guides");
+            assert_eq!(guides.enabled, Some(true));
         }
         assert!(!all.languages.0.contains_key("Plain Text"));
         let gutter = content.editor.gutter.as_ref().expect("gutter");
@@ -541,6 +782,92 @@ mod tests {
             Some(settings::CursorShape::Bar)
         );
         assert_eq!(content.editor.cursor_blink, Some(true));
+        assert_eq!(gutter.min_line_number_digits, Some(3));
+        assert_eq!(gutter.bookmarks, Some(true));
+        assert_eq!(gutter.folds, Some(true));
+        assert_eq!(
+            content.editor.current_line_highlight,
+            Some(settings::CurrentLineHighlight::Line)
+        );
+        assert_eq!(
+            content.editor.scroll_beyond_last_line,
+            Some(settings::ScrollBeyondLastLine::OnePage)
+        );
+        let centered = content.workspace.centered_layout.expect("centered layout");
+        assert_eq!(
+            centered.left_padding,
+            Some(settings::CenteredPaddingSettings(0.25))
+        );
+        assert_eq!(all.defaults.wrap_guides, Some(Vec::new()));
+        assert_eq!(all.defaults.show_wrap_guides, Some(false));
+    }
+
+    /// The margins, current line, edge, scrolling and Distraction Free fields map to their Zed
+    /// settings (`feedScintillaParam`, `Parameters.cpp:7151-7355`).
+    #[test]
+    fn view_fields_map_to_zed() {
+        let mut config = Config::default();
+        for (attr, raw) in [
+            ("lineNumberDynamicWidth", "no"),
+            ("bookMarkMargin", "hide"),
+            ("folderMarkStyle", "none"),
+            ("currentLineIndicator", "0"),
+            ("scrollBeyondLastLine", "no"),
+            ("distractionFreeDivPart", "5"),
+            ("edgeMultiColumnPos", "80 120"),
+        ] {
+            assert!(
+                config.set("ScintillaPrimaryView", Some(attr), raw),
+                "{attr}"
+            );
+        }
+        let content = mapped(&config, &shipped_langs());
+        let gutter = content.editor.gutter.as_ref().expect("gutter");
+        assert_eq!(gutter.min_line_number_digits, Some(4));
+        assert_eq!(gutter.bookmarks, Some(false));
+        assert_eq!(gutter.folds, Some(false));
+        assert_eq!(
+            content.editor.current_line_highlight,
+            Some(settings::CurrentLineHighlight::None)
+        );
+        assert_eq!(
+            content.editor.scroll_beyond_last_line,
+            Some(settings::ScrollBeyondLastLine::Off)
+        );
+        let centered = content.workspace.centered_layout.expect("centered layout");
+        assert_eq!(
+            centered.right_padding,
+            Some(settings::CenteredPaddingSettings(0.2))
+        );
+        let defaults = &content.project.all_languages.defaults;
+        assert_eq!(defaults.wrap_guides, Some(vec![80, 120]));
+        assert_eq!(defaults.show_wrap_guides, Some(true));
+        // One column in background mode is no line (`EDGE_BACKGROUND`).
+        assert!(config.set("ScintillaPrimaryView", Some("edgeMultiColumnPos"), "80"));
+        assert!(config.set("ScintillaPrimaryView", Some("isEdgeBgMode"), "yes"));
+        let content = mapped(&config, &shipped_langs());
+        assert_eq!(
+            content.project.all_languages.defaults.show_wrap_guides,
+            Some(false)
+        );
+        assert!(edge_background(&config));
+    }
+
+    /// `currentLineIndicator` 2 draws a frame `currentLineFrameWidth` wide; 1 fills the line.
+    #[gpui::test]
+    fn current_line_frame_follows_config(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut config = Config::default();
+            current_line_frame(&config, cx);
+            assert!(!cx.has_global::<editor::CurrentLineFrame>());
+            assert!(config.set("ScintillaPrimaryView", Some("currentLineIndicator"), "2"));
+            assert!(config.set("ScintillaPrimaryView", Some("currentLineFrameWidth"), "3"));
+            current_line_frame(&config, cx);
+            assert_eq!(cx.global::<editor::CurrentLineFrame>().0, gpui::px(3.));
+            assert!(config.set("ScintillaPrimaryView", Some("currentLineIndicator"), "1"));
+            current_line_frame(&config, cx);
+            assert!(!cx.has_global::<editor::CurrentLineFrame>());
+        });
     }
 
     /// Each honored field changes its Zed setting.
@@ -555,6 +882,8 @@ mod tests {
             ("ScintillaPrimaryView", Some("lineNumberMargin"), "hide"),
             ("Caret", Some("width"), "4"),
             ("Caret", Some("blinkRate"), "0"),
+            ("ScintillaPrimaryView", Some("whiteSpaceShow"), "show"),
+            ("ScintillaPrimaryView", Some("indentGuideLine"), "hide"),
         ] {
             assert!(config.set(entry, attr, raw), "{entry} {attr:?}");
         }
@@ -567,6 +896,12 @@ mod tests {
             Some(settings::AutoIndentMode::SyntaxAware)
         );
         assert_eq!(defaults.soft_wrap, Some(settings::SoftWrap::EditorWidth));
+        assert_eq!(
+            defaults.show_whitespaces,
+            Some(settings::ShowWhitespaceSetting::All)
+        );
+        let guides = defaults.indent_guides.as_ref().expect("guides");
+        assert_eq!(guides.enabled, Some(false));
         let gutter = content.editor.gutter.as_ref().expect("gutter");
         assert_eq!(gutter.line_numbers, Some(false));
         assert_eq!(
@@ -602,6 +937,21 @@ mod tests {
         assert_eq!(languages["Rust"].hard_tabs, Some(true));
     }
 
+    /// `auto-completion autoCBrief`: with `autoCAction` 1, `yes` lists the API's brief form and
+    /// `no` the plain one (`AutoCompletion.cpp:1074-1082`).
+    #[gpui::test]
+    fn auto_c_brief_lists_the_brief_api(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Preferences::fresh());
+            let preferences = cx.global_mut::<Preferences>();
+            assert!(preferences.change("auto-completion", Some("autoCAction"), "1"));
+            assert!(matches!(auto_completion(cx).typing, Some(Source::Api)));
+            let preferences = cx.global_mut::<Preferences>();
+            assert!(preferences.change("auto-completion", Some("autoCBrief"), "yes"));
+            assert!(matches!(auto_completion(cx).typing, Some(Source::ApiBrief)));
+        });
+    }
+
     /// The module reaches `config.xml` only through the door: no direct file calls.
     #[test]
     fn config_is_reached_only_through_the_door() {
@@ -609,6 +959,208 @@ mod tests {
         let code = source.split("#[cfg(test)]").next().expect("code");
         for call in ["std::fs", "File::", "OpenOptions", "::fs::Fs"] {
             assert!(!code.contains(call), "preferences.rs calls {call}");
+        }
+    }
+
+    /// EDIT-SEL-1: `disableSelectedTextDragDrop` turns Zed's selection drag off
+    /// (`SCI_SETDRAGDROPENABLED`, `NppBigSwitch.cpp:2765-2766`); on by default.
+    #[test]
+    fn drag_and_drop_follows_config() {
+        let mut config = Config::default();
+        let enabled = |config: &Config| {
+            mapped(config, &shipped_langs())
+                .editor
+                .drag_and_drop_selection
+                .and_then(|drag| drag.enabled)
+        };
+        assert_eq!(enabled(&config), Some(true));
+        assert!(config.set(
+            "ScintillaPrimaryView",
+            Some("disableSelectedTextDragDrop"),
+            "yes"
+        ));
+        assert_eq!(enabled(&config), Some(false));
+    }
+
+    /// A long first line in a laid-out window, and a point on that line at a part of its width.
+    async fn clickable(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<editor::Editor>,
+        gpui::VisualTestContext,
+        impl Fn(f32) -> gpui::Point<gpui::Pixels>,
+    ) {
+        crate::tests::isolate_zed_folders();
+        let text = format!("{}\nsecond\n", "word ".repeat(80));
+        let (folder, _path, window, _) =
+            crate::tests::one_document("sel.txt", text.as_bytes(), cx).await;
+        let editor = window
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<editor::Editor>(cx)
+            })
+            .expect("window")
+            .expect("an editor");
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let bounds = editor
+            .read_with(&cx, |editor, _| editor.last_bounds().copied())
+            .expect("the editor is laid out");
+        let at = move |part: f32| {
+            gpui::point(
+                bounds.origin.x + bounds.size.width * part,
+                bounds.origin.y + gpui::px(4.),
+            )
+        };
+        (folder, editor, cx, at)
+    }
+
+    fn set_view(attr: &str, raw: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| set_view_field(attr, raw, cx));
+        cx.run_until_parked();
+    }
+
+    /// EDIT-SEL-2: with `multiSelection` on (the default) a click with the multi-cursor modifier
+    /// adds a caret; off, it places the only one (`SCI_SETMULTIPLESELECTION`,
+    /// `NppBigSwitch.cpp:2122-2123`).
+    #[gpui::test]
+    async fn multi_selection_off_keeps_one_caret(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, mut cx, at) = clickable(cx).await;
+        let carets = |cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, _| editor.selections.count())
+        };
+        cx.simulate_click(at(0.4), gpui::Modifiers::none());
+        cx.simulate_click(at(0.7), gpui::Modifiers::alt());
+        assert_eq!(carets(&mut cx), 2);
+        set_view("multiSelection", "no", &mut cx);
+        cx.simulate_click(at(0.4), gpui::Modifiers::none());
+        cx.simulate_click(at(0.7), gpui::Modifiers::alt());
+        assert_eq!(carets(&mut cx), 1);
+    }
+
+    /// EDIT-SEL-3: a right click outside the selection moves the caret there, as Scintilla does;
+    /// with `rightClickKeepsSelection` the selection stays (`ScintillaEditView.cpp:839-856`).
+    #[gpui::test]
+    async fn right_click_keeps_the_selection_when_asked(cx: &mut gpui::TestAppContext) {
+        let (_folder, editor, mut cx, at) = clickable(cx).await;
+        let select = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges(
+                            [editor::MultiBufferOffset(0)..editor::MultiBufferOffset(4)],
+                        )
+                    })
+                })
+            });
+        };
+        let right_click = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Right,
+                position: at(0.7),
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Right,
+                position: at(0.7),
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+        };
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let display = editor.display_snapshot(cx);
+                let range = editor
+                    .selections
+                    .newest::<editor::MultiBufferOffset>(&display)
+                    .range();
+                range.start.0..range.end.0
+            })
+        };
+        select(&mut cx);
+        right_click(&mut cx);
+        let moved = selected(&mut cx);
+        assert!(moved.is_empty() && moved.start > 4, "{moved:?}");
+        set_view("rightClickKeepsSelection", "yes", &mut cx);
+        select(&mut cx);
+        right_click(&mut cx);
+        assert_eq!(selected(&mut cx), 0..4);
+    }
+
+    /// EDIT-SEL-4: with `selectedTextForegroundSingleColor` every selection's text takes
+    /// *Selected text colour*'s `fgColor` (`ScintillaEditView.cpp:3213-3218`); off, none.
+    #[gpui::test]
+    async fn selected_text_takes_one_colour_when_asked(cx: &mut gpui::TestAppContext) {
+        use editor::ToOffset as _;
+        let (_folder, editor, mut cx, _) = clickable(cx).await;
+        let painted = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |s| {
+                        s.select_ranges([
+                            editor::MultiBufferOffset(0)..editor::MultiBufferOffset(4),
+                            editor::MultiBufferOffset(10)..editor::MultiBufferOffset(14),
+                        ])
+                    })
+                })
+            });
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                editor
+                    .text_highlights(editor::HighlightKey::SyntaxTreeView(0), cx)
+                    .map(|(style, ranges)| {
+                        let ranges: Vec<_> = ranges
+                            .iter()
+                            .map(|range| {
+                                let start: editor::MultiBufferOffset =
+                                    range.start.to_offset(&snapshot);
+                                let end: editor::MultiBufferOffset = range.end.to_offset(&snapshot);
+                                start.0..end.0
+                            })
+                            .collect();
+                        (style.color, ranges)
+                    })
+            })
+        };
+        assert_eq!(painted(&mut cx), None);
+        set_view("selectedTextForegroundSingleColor", "yes", &mut cx);
+        let [r, g, b] = cx
+            .read(|cx| crate::highlight::widget("Selected text colour", cx))
+            .and_then(|style| style.fg.rgb())
+            .unwrap_or([0, 0, 0]);
+        let colour: gpui::Hsla = gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+        assert_eq!(painted(&mut cx), Some((Some(colour), vec![0..4, 10..14])));
+    }
+
+    /// EDIT-WRAP-1: `lineWrapMethod` sets how a wrapped line's rows indent (`setWrapMode`,
+    /// `ScintillaEditView.h:411-415`): `aligned` (the default, and anything unknown) like the
+    /// line, `default` from the left edge, `indent` one level past the line.
+    #[test]
+    fn line_wrap_method_maps_to_zed() {
+        let mut config = Config::default();
+        let indent = |config: &Config| {
+            mapped(config, &shipped_langs())
+                .project
+                .all_languages
+                .defaults
+                .soft_wrap_indent
+        };
+        assert_eq!(indent(&config), Some(settings::SoftWrapIndent::Same));
+        for (raw, expected) in [
+            ("default", settings::SoftWrapIndent::None),
+            ("indent", settings::SoftWrapIndent::ExtraOne),
+            ("aligned", settings::SoftWrapIndent::Same),
+        ] {
+            assert!(config.set("ScintillaPrimaryView", Some("lineWrapMethod"), raw));
+            assert_eq!(indent(&config), Some(expected), "{raw}");
         }
     }
 }

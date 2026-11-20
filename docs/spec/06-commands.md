@@ -339,14 +339,30 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   own check; Show Space and Tab and Show End of Line each recompute that check (2579-2582,
   2598-2601). All three items carry their check marks. Test
   `all_characters_sets_both_and_follows_them`.
-- Off at launch, as Notepad++'s defaults; the choice lasts the session until M7 keeps it in
-  `config.xml`.
+- Each symbol's state, Show Indent Guide's and the zoom are `config.xml`'s `ScintillaPrimaryView`
+  values (`feedScintillaParam`, `Parameters.cpp:7214`, `:7288`, `:7305-7333`): read at launch,
+  kept on each toggle and written at exit (`writeScintillaParams`, `:7585-7608`); off by default
+  except Show Control Characters & Unicode EOL and Show Indent Guide. The zoom is the buffer
+  font's change in points (`SCI_SETZOOM`, `Notepad_plus.cpp:411-413`, `:5934-5935`); Zed's zoom
+  steps are whole pixels, so a written zoom is rounded to the nearest point, and `zoom2` is
+  written equal to `zoom` (VIEW-SYNC-1). Show Indent Guide is Tessera's, setting Zed's
+  `indent_guides.enabled` for every view (`NppCommands.cpp:2709-2718`), where Zed's
+  `ToggleIndentGuides` toggled one editor. Tests `view_toggles_are_kept_in_config`,
+  `config_view_state_applies`, `zoom_is_read_and_written`.
+- VIEW-EOL-2: `eolMode` (`Parameters.cpp:7315-7318`, `Parameters.h:929-930`; `setCRLF`,
+  `ScintillaEditView.cpp:1656-1701`) draws the mark in a rounded box (1, the default; 3) or as
+  plain text (0; 2), and with 2 or 3 in *EOL custom color*'s `fgColor` (`liteGrey` where the
+  styles set none): the box's fill, or the text's colour when plain. Another number is the
+  default. The vendored `editor`'s line-end inlay reads `EolMarkLook`, which
+  `representations::apply` sets from `config.xml` and again after the styles change. Tests
+  `the_eol_mode_chooses_box_and_colour`,
+  `the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`.
 - Departures: a CR LF break is one label "CRLF", where Scintilla draws two blobs, CR and LF; the
-  label is Zed's small rounded inlay with a gap before it, in the theme's muted colour, not the
-  "EOL custom color" style (`ScintillaEditView.cpp:1656-1699`). Every redraw reads the whole
+  label is Zed's small rounded inlay with a gap before it, its text in the theme's muted colour
+  (Scintilla's blob draws the text in the background colour). Every redraw reads the whole
   document, which a very large file will feel while marks are shown.
 
-## Non-printing characters and the wrap symbol (VIEW-NPC-1, VIEW-NPC-2, VIEW-WRAPSYM-1)
+## Non-printing characters and the wrap symbol (VIEW-NPC-1 to VIEW-NPC-3, VIEW-WRAPSYM-1)
 
 - **Show Non-Printing Characters** (`NppCommands.cpp:2606-2625`) and **Show Control Characters &
   Unicode EOL** (`:2628-2663`) flip their checks and redraw every view; All Characters' check
@@ -368,6 +384,17 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
   `characters_are_drawn_as_notepad_plus_plus_represents_them`,
   `bidi_controls_and_tags_are_always_shown`,
   `non_printing_characters_are_drawn_as_notepad_plus_plus_draws_them`.
+- VIEW-NPC-3: `npcMode` (`Parameters.cpp:7324-7327`, `Parameters.h:932-933`) picks which column
+  of the tables a shown non-printing character draws: itself (0), its abbreviation (1, the
+  default) or its code point, `U+00A0` (2); another number is the default. A control character
+  or Unicode EOL draws the same column only with `npcIncludeCcUniEOL`, and its abbreviation
+  otherwise (`showCcUniEol`, `:3436`). `npcCustomColor` (`setNpcAndCcUniEOL`, `:1703-1745`)
+  gives the shown non-printing characters, and the shown controls when included, *Non-printing
+  characters custom color*'s `fgColor` (`liteGrey` where the styles set none) as their box's
+  colour, through the vendored `editor`'s colour hook. A change of mode re-wraps as VIEW-NPC-2
+  says; a change of colour only redraws. Tests
+  `the_npc_mode_fields_choose_the_label_and_colour`,
+  `the_npc_custom_colour_and_modes_reach_the_editor`.
 - VIEW-NPC-2: a change of either check, or All Characters, re-wraps every open document at once:
   Notepad++ sets the new representations and redraws (`ScintillaEditView.cpp:3395-3473`), and
   Scintilla wraps by the width it draws, so a line of labels wraps to more rows, or fewer when
@@ -382,11 +409,11 @@ Editor (EDIT-COLED-1) is the first; the hash dialogs use the same pieces.
 - The three are view state: `tessera-cli run` performs them, plugins may not. The checks last the
   session and are the process's (the editor's hooks have no app context).
 - Departures: an abbreviation is drawn as Zed draws an invisible, the label in a hint-coloured
-  box, not Scintilla's blob in the "Non-printing characters custom color" style; with
+  box, not Scintilla's blob in the style's foreground; with
   Non-Printing off, a no-break space and the other non-printing characters keep Zed's
   placeholder, not their plain glyph, and bidi controls and tags stay labelled (CFG-DEV-9)
-  (`setNpcAndCcUniEOL`, `:1704`); Preferences' Codepoint and Ctrl+Shift+? modes and "Apply to
-  C0, C1 & Unicode EOL" (`_npcMode`, `_npcIncludeCcUniEol`) are not read; the wrap mark is ↵,
+  (`setNpcAndCcUniEOL`, `:1704`); a bidi control or tag drawn by CFG-DEV-9 while Non-Printing is
+  off takes no custom colour; the wrap mark is ↵,
   where Scintilla draws its own bent arrow.
 
 ## Tab colours (VIEW-TABCOL-1)

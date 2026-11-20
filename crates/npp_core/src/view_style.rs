@@ -161,5 +161,28 @@ pub fn runs(styles: &[u8], start: usize) -> Vec<(Range<usize>, u8)> {
     runs
 }
 
+/// `EDGE_BACKGROUND` (`NppBigSwitch.cpp:3919-3926`): where on `line` (no line break) Scintilla
+/// starts the edge colour, `Document::FindColumn` (`scintilla/src/Document.cxx:1886-1906`): the
+/// character at `column`, or a tab that crosses it, each character one column and a tab reaching
+/// the next multiple of `tab`. None when the line ends first.
+pub fn edge_start(line: &str, column: usize, tab: usize) -> Option<usize> {
+    let tab = tab.max(1);
+    let mut at = 0;
+    for (offset, c) in line.char_indices() {
+        if at >= column {
+            return Some(offset);
+        }
+        if c == '\t' {
+            at = (at / tab + 1) * tab;
+            if at > column {
+                return Some(offset);
+            }
+        } else {
+            at += 1;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests;

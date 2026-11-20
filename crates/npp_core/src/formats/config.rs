@@ -1929,7 +1929,6 @@ const EFFECTS: &[(&str, &str)] = &[
         "UserDefineDlg",
         "kept, no effect on macOS: the UDL editor is a window, not a docked panel",
     ),
-    ("TabSetting", "kept, no effect yet"),
     (
         "AppPosition",
         "kept, no effect on macOS: Zed restores window bounds itself",
@@ -1964,7 +1963,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "TagsMatchHighLight",
-        "kept, no effect yet: Zed matches brackets, not tags",
+        "applied: the tag at the caret and its match light in XML, HTML, PHP, ASP and JSP, and with `TagAttrHighLight` its attributes (EDIT-TAG-1, `matching::tests::the_tag_at_the_caret_lights_with_its_match`)",
     ),
     (
         "RememberLastSession",
@@ -2016,7 +2015,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "globalOverride",
-        "kept, no effect yet: the Style Configurator writes it (M4)",
+        "applied: each flag lays that part of the Global override style over every style, set by the Style Configurator's checks (STYLE-OVR-1, `highlight::tests::the_global_override_restyles_open_documents`, `configurator::tests::the_global_override_checks_set_the_flags`)",
     ),
     ("auto-completion", "kept, no effect yet"),
     (
@@ -2039,7 +2038,6 @@ const EFFECTS: &[(&str, &str)] = &[
         "DialogFont",
         "kept, no effect on macOS: dialogs use the system font",
     ),
-    ("Caret", "kept, no effect yet"),
     (
         "openSaveDir",
         "applied: the folder the open and save panels start in (FILE-DIR-1, `panels_start_in_the_open_save_dir_folder`)",
@@ -2067,7 +2065,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MISC",
-        "kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher)",
+        "kept, no effect yet, or none on macOS (Windows rendering and dialogs)",
     ),
     (
         "Searching",
@@ -2083,15 +2081,15 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "MarkAll",
-        "kept, no effect yet: Mark All takes the Find window's options",
+        "applied: Style all occurrences of token matches case and whole words as these say (`marks::tests::style_all_token_follows_the_mark_all_options`)",
     ),
     (
         "SmartHighLight",
-        "kept, no effect yet: Zed highlights other occurrences its own way",
+        "applied: smart highlighting with its match case, whole word, Find-settings and other-view rules (EDIT-SMART-1, `smart_highlight::tests`)",
     ),
     (
         "DarkMode",
-        "kept, no effect yet: the theme follows the system appearance (M4)",
+        "kept, no effect yet: Zed's theme draws the window chrome, toolbar and tab icons",
     ),
     (
         "ColorPickerCustomColors",
@@ -2292,6 +2290,86 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "applied: `yes` shows the close button on every tab (`always`), `no` on the active and the hovered tab (`TabBar.cpp:520-570`; test `tab_and_status_bar_fields_set_zeds_settings`)",
     ),
     (
+        "ScintillaPrimaryView",
+        Some("virtualSpace"),
+        "kept, no effect on macOS: Zed's carets are buffer positions that cannot lie past a line's end, where Scintilla keeps a virtual column on every caret (EDIT-VS-1)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("lineWrapMethod"),
+        "applied: wrapped rows start at the edge, at the line's indent or one level past it (EDIT-WRAP-1, `preferences::tests::line_wrap_method_maps_to_zed`)",
+    ),
+    (
+        "MISC",
+        Some("backSlashIsEscapeCharacterForSql"),
+        "applied: the SQL lexer's `sql.backslash.escapes`, every open document restyled (LEX-SQL-1, `highlight::tests::the_sql_backslash_option_restyles_open_documents`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("disableSelectedTextDragDrop"),
+        "applied: Zed's selection drag is off (EDIT-SEL-1, `preferences::tests::drag_and_drop_follows_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("multiSelection"),
+        "applied: off, a modifier click places one caret (EDIT-SEL-2, `preferences::tests::multi_selection_off_keeps_one_caret`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("rightClickKeepsSelection"),
+        "applied: a right click in the text keeps the selection (EDIT-SEL-3, `preferences::tests::right_click_keeps_the_selection_when_asked`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("selectedTextForegroundSingleColor"),
+        "applied: selected text takes *Selected text colour*'s foreground (EDIT-SEL-4, `preferences::tests::selected_text_takes_one_colour_when_asked`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("eolMode"),
+        "applied: the line-end mark in a box or plain, in *EOL custom color* for 2 and 3 (VIEW-EOL-2, `commands::representations::tests::the_eol_mode_draws_the_mark_as_notepad_plus_plus_draws_it`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcMode"),
+        "applied: a shown non-printing character draws itself, its abbreviation or its code point (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcCustomColor"),
+        "applied: shown non-printing characters take *Non-printing characters custom color* (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcIncludeCcUniEOL"),
+        "applied: controls and Unicode line ends take `npcMode` and the custom colour too (VIEW-NPC-3, `commands::representations::tests::the_npc_custom_colour_and_modes_reach_the_editor`)",
+    ),
+    (
+        "DarkMode",
+        Some("enable"),
+        "applied: the dark styles and Zed's dark mode when `yes`, the light when `no` (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",
+    ),
+    (
+        "DarkMode",
+        Some("enableWindowsMode"),
+        "applied: the styles and Zed's mode follow the system's light or dark mode (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",
+    ),
+    (
+        "DarkMode",
+        Some("darkThemeName"),
+        "applied: the dark styles are read from and saved to `themes/` under this name (STYLE-APPEAR-1, `themes::tests::the_dark_mode_fields_choose_the_styles`)",
+    ),
+    (
+        "DarkMode",
+        Some("lightThemeName"),
+        "applied: the light styles are read from and saved to `themes/` under this name, `stylers.xml` when empty (STYLE-APPEAR-1, `npp_core::theme::tests::the_dark_mode_fields_choose_the_appearance_and_files`)",
+    ),
+    (
+        "TagsMatchHighLight",
+        Some("HighLightNonHtmlZone"),
+        "kept, no effect in Notepad++ either: 8.9.9 reads and writes it (`Parameters.cpp:6297`, `:7888`) and nothing uses it",
+    ),
+    (
         "multiInst",
         Some("folderAsWorkspace"),
         "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
@@ -2438,6 +2516,101 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     ),
     (
         "ScintillaPrimaryView",
+        Some("whiteSpaceShow"),
+        "applied: View > Show Symbol > Show Space and Tab, read at launch and kept on toggle; Zed's `show_whitespaces` `all` or `none` (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("eolShow"),
+        "applied: View > Show Symbol > Show End of Line, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcShow"),
+        "applied: View > Show Symbol > Show Non-Printing Characters, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("ccShow"),
+        "applied: View > Show Symbol > Show Control Characters & Unicode EOL, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("wrapSymbolShow"),
+        "applied: View > Show Symbol > Show Wrap Symbol, read at launch and kept on toggle (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("indentGuideLine"),
+        "applied: View > Show Symbol > Show Indent Guide; Zed's `indent_guides.enabled` (`view::tests::view_toggles_are_kept_in_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("zoom"),
+        "applied: the buffer font grows by this many points at launch, written back at quit (`view::tests::zoom_is_read_and_written`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("zoom2"),
+        "applied: written equal to `zoom`, since Zed has one buffer font size (VIEW-SYNC-1; `view::tests::zoom_is_read_and_written`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("lineNumberDynamicWidth"),
+        "applied: Zed's `gutter.min_line_number_digits`, 3 when `yes`, else 4 (`ScintillaEditView.cpp:3581-3611`; Zed counts all lines; `preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("bookMarkMargin"),
+        "applied: Zed's `gutter.bookmarks` (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("folderMarkStyle"),
+        "applied: `none` turns Zed's `gutter.folds` off; the other styles draw as Zed's chevrons (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("currentLineIndicator"),
+        "applied: 0 Zed's `current_line_highlight` `none`, 1 `line`, 2 a frame (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("currentLineFrameWidth"),
+        "applied: the frame's width in pixels with `currentLineIndicator` 2 (EDIT-LINE-1; `preferences::tests::current_line_frame_follows_config`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("edgeMultiColumnPos"),
+        "applied: Zed's `wrap_guides`, or the background mode with one column and `isEdgeBgMode` (EDIT-EDGE-1; `preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("isEdgeBgMode"),
+        "applied: with one edge column, the text past it is painted in Edge colour (EDIT-EDGE-1; `edge::tests::the_background_mode_paints_past_the_column`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("scrollBeyondLastLine"),
+        "applied: Zed's `scroll_beyond_last_line` `one_page` or `off` (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("distractionFreeDivPart"),
+        "applied: Distraction Free pads each side by 1/n of the width, Zed's `centered_layout` (`preferences::tests::view_fields_map_to_zed`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("paddingLeft"),
+        "applied: blank pixels between the gutter and the text (EDIT-PAD-1; `view::tests::padding_narrows_the_text`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("paddingRight"),
+        "applied: pixels taken from the wrap width (EDIT-PAD-1; `view::tests::padding_narrows_the_text`)",
+    ),
+    (
+        "ScintillaPrimaryView",
         Some("lineNumberMargin"),
         "applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`)",
     ),
@@ -2475,6 +2648,21 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "NewDocDefaultSettings",
         Some("encoding"),
         "applied: a new document's encoding (`Buffer.cpp:111`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("zoomSync"),
+        "applied: View > Zoom > Synchronize, read and written (`commands::sync::tests::zoom_sync_flips_and_is_kept`)",
+    ),
+    (
+        "MISC",
+        Some("isFolderDroppedOpenFiles"),
+        "applied: a dropped folder opens its files when `yes` (`folder_workspace::tests::a_drop_is_files_folders_or_refused`)",
+    ),
+    (
+        "auto-completion",
+        Some("autoCBrief"),
+        "applied: with `autoCAction` 1, `yes` lists the API's brief form (`preferences::tests::auto_c_brief_lists_the_brief_api`)",
     ),
     (
         "auto-completion",
@@ -2601,6 +2789,23 @@ fn stoi(value: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `effect` takes the first row for a key, so a second row for it is never read: the
+    /// track merges left a stale `Searching` row ahead of the applied one.
+    #[test]
+    fn every_effect_row_has_its_own_key() {
+        let mut seen = std::collections::HashSet::new();
+        for (entry, attr, _) in FIELD_EFFECTS {
+            assert!(
+                seen.insert((*entry, *attr)),
+                "two rows for {entry} {attr:?}"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (entry, _) in EFFECTS {
+            assert!(seen.insert(*entry), "two rows for {entry}");
+        }
+    }
 
     /// `<ColumnEditor>` is read as `feedColumnEditorParameters` reads it and written as
     /// `writeColumnEditorSettings` writes it (`Parameters.cpp:3855-3925`, `:5554-5644`); a file
