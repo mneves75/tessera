@@ -577,10 +577,14 @@ and `isFileWorkspace`, 2435-2481; `Parameters.cpp:6823-6845`):
   (`Documents::opens_as_other`, `documents/open_as.rs`) and Zed's "could not open" tab for it is
   taken away (`fs.rs`).
 - A session's entries of either extension are skipped (`loadSession`, 2524-2530, 2667-2673).
+- Tessera's rule: a plugin's `openFile` opens such a file as a document, never as a session or
+  workspace, so a plugin reaches only the file the user allowed and none it lists
+  (`Documents::open_as_document`; ADR 0020). Notepad++ has no consent to keep.
 - The extension is `PathFindExtension`'s: from the file name's last dot
   (`npp_core::formats::session::has_defined_ext`).
 - Tests `a_session_extension_file_loads_as_a_session`,
-  `a_workspace_extension_file_opens_in_project_panel_1`, `has_defined_ext`'s tests.
+  `a_workspace_extension_file_opens_in_project_panel_1`,
+  `a_plugins_open_of_a_session_file_opens_only_that_file`, `has_defined_ext`'s tests.
 
 ## Print (FILE-PRINT-1)
 

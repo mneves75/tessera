@@ -28,6 +28,29 @@ pub(super) struct Door {
     /// Files the load door refused to open as documents, until Zed's "could not open" tab for
     /// each is taken away ([`Documents::turned_away`]).
     turned_away: std::collections::HashSet<PathBuf>,
+    /// Paths a plugin's `openFile` is opening, with how many such opens are in flight: they open
+    /// as documents whatever their extension ([`Documents::open_as_document`]).
+    as_document: std::collections::HashMap<PathBuf, usize>,
+}
+
+/// A plugin's open of a path in flight ([`Documents::open_as_document`]); the path is the user's
+/// to open as a session or workspace again once every such open has ended.
+pub(crate) struct AsDocument {
+    documents: std::sync::Arc<Documents>,
+    path: PathBuf,
+}
+
+impl Drop for AsDocument {
+    fn drop(&mut self) {
+        let mut state = self.documents.lock();
+        let opens = &mut state.open_as.as_document;
+        if let Some(count) = opens.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                opens.remove(&self.path);
+            }
+        }
+    }
 }
 
 fn extensions(cx: &App) -> (String, String) {
@@ -86,12 +109,32 @@ impl Documents {
         self.lock().open_as.turned_away.remove(path)
     }
 
+    /// A plugin's `openFile` of `path` opens it as a document, never as a session or workspace,
+    /// until the guard drops: loading a session would open, as the user's, files the user never
+    /// allowed that plugin (review 5, P1; ADR 0020).
+    pub(crate) fn open_as_document(self: &std::sync::Arc<Self>, path: &Path) -> AsDocument {
+        *self
+            .lock()
+            .open_as
+            .as_document
+            .entry(path.to_path_buf())
+            .or_default() += 1;
+        AsDocument {
+            documents: self.clone(),
+            path: path.to_path_buf(),
+        }
+    }
+
     /// The load door's check before it reads a file to open (`NppIO.cpp:332-345`): an existing
-    /// file of a defined extension is not read as a document; it is sent to open as what it is.
+    /// file of a defined extension is not read as a document; it is sent to open as what it is,
+    /// unless a plugin is opening it.
     pub(crate) fn opens_as_other(&self, path: &Path) -> bool {
         let Some(kind) = self.defined_kind(&path.to_string_lossy()) else {
             return false;
         };
+        if self.lock().open_as.as_document.contains_key(path) {
+            return false;
+        }
         if !path.is_file() {
             return false;
         }

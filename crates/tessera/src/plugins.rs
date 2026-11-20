@@ -1485,10 +1485,17 @@ fn open_file(
             if let Some(hook) = cx.try_global::<BeforeOpen>() {
                 (hook.0)();
             }
-            Some(workspace.open_abs_path(path.clone(), options, window, cx))
+            // The allowed file itself, as a document: a session or workspace file never loads
+            // the files it lists, which the user did not allow (review 5, P1).
+            let as_document =
+                crate::documents::global(cx).map(|documents| documents.open_as_document(&path));
+            Some((
+                workspace.open_abs_path(path.clone(), options, window, cx),
+                as_document,
+            ))
         });
         let opened = match opening {
-            Ok(Some(open)) => open.await.map_err(|e| format!("{e:#}")),
+            Ok(Some((open, _as_document))) => open.await.map_err(|e| format!("{e:#}")),
             Ok(None) => return,
             Err(e) => Err(format!("{e:#}")),
         };
