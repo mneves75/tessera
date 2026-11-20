@@ -148,7 +148,7 @@ bytes (`commands::document_view`); an offset inside a CR LF or off a character b
 
 | Method | Params | Notepad++ |
 |---|---|---|
-| `getCurrentPath` | — | `NPPM_GETFULLCURRENTPATH` (`Notepad_plus_msgs.h:1058`): the path only of one of its documents, else refused as `getText` is; an untitled tab's name (`the_current_path_is_gated_like_the_text`) |
+| `getCurrentPath` | — | `NPPM_GETFULLCURRENTPATH` (`Notepad_plus_msgs.h:1058`): the path only of one of its documents, else refused as `getText` is; an untitled document's tab name (an editor of one buffer with no file); "" for any other item with no path, such as a tab that is no editor or a multi-buffer (`the_current_path_is_gated_like_the_text`, `the_current_path_of_an_item_that_is_no_document_is_empty`) |
 | `getText` | — | `SCI_GETTEXT` |
 | `getSelection` | — → `{start, end}` | `SCI_GETSELECTIONSTART`, `SCI_GETSELECTIONEND` (main selection) |
 | `setSelection` | `{start, end}` | `SCI_SETSEL` (anchor, caret) |

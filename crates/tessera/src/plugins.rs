@@ -1276,18 +1276,23 @@ fn document_call(
     cx: &mut Context<Workspace>,
 ) -> anyhow::Result<Value> {
     if call == HostCall::GetCurrentPath {
-        // NPPM_GETFULLCURRENTPATH: the file's path, or an untitled tab's name. A file's path is
-        // gated like every call on the document; only a tab with no file gives its name ungated.
+        // NPPM_GETFULLCURRENTPATH: the file's path, or an untitled document's name. A file's
+        // path is gated like every call on the document; only an editor of one buffer with no
+        // file gives its tab's name ungated. Any other item (a panel, a multi-buffer, a tab that
+        // is no editor) gives "".
         let Some(item) = workspace.active_item(cx) else {
             return Ok(json!(""));
         };
-        let buffer = active_buffer(workspace, cx);
-        return match buffer.as_ref().and_then(|buffer| path_of(buffer, cx)) {
-            Some(path) if buffer.is_some_and(|buffer| may_read(folder, &buffer, cx)) => {
-                Ok(json!(path))
-            }
+        let Some(buffer) = active_buffer(workspace, cx) else {
+            return Ok(json!(""));
+        };
+        if buffer.read(cx).file().is_none() {
+            return Ok(json!(item.tab_content_text(0, cx).to_string()));
+        }
+        return match path_of(&buffer, cx) {
+            Some(path) if may_read(folder, &buffer, cx) => Ok(json!(path)),
             Some(_) => Err(anyhow!(NOT_YOURS)),
-            None => Ok(json!(item.tab_content_text(0, cx).to_string())),
+            None => Ok(json!("")),
         };
     }
     let editor = workspace

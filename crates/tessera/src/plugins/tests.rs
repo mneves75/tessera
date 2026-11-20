@@ -1755,3 +1755,28 @@ async fn the_shortcut_mapper_maps_plugin_commands(cx: &mut TestAppContext) {
     assert!(plugin_bound_to("alt-cmd-k", cx).is_empty());
     assert!(plugin_bound_to("cmd-shift-j", cx).is_empty());
 }
+
+/// Review of plugins.rs: getCurrentPath gives a tab's name only for an untitled document; any
+/// other active item without a path (here a tab that is no editor) gives "".
+#[gpui::test]
+async fn the_current_path_of_an_item_that_is_no_document_is_empty(cx: &mut TestAppContext) {
+    let mut booted = boot(&["upper"], cx).await;
+    let window = booted.window;
+    let cx = &mut booted.cx;
+    window
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                let item = cx.new(|cx| {
+                    let mut item = workspace::item::test::TestItem::new(cx);
+                    item.tab_descriptions = Some(vec!["a private label"]);
+                    item
+                });
+                workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+            })
+        })
+        .expect("window");
+    assert_eq!(
+        call(cx, "upper", "getCurrentPath", json!({})),
+        json!({"ok": ""})
+    );
+}
