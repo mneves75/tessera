@@ -125,7 +125,9 @@ pub fn moment(cx: &mut App) -> Task<Result<()>> {
 /// How many times quit snapshots again for edits that landed while it wrote, before it asks.
 const QUIT_ROUNDS: usize = 3;
 
-/// VIEW-QUIT-1 (`NppBigSwitch.cpp:2927-3041`); resolves to whether the app may quit.
+/// VIEW-QUIT-1 (`NppBigSwitch.cpp:2927-3041`); resolves to whether the app may quit. The app
+/// quits through [`quit_then`]; this is the sequence alone, for tests.
+#[cfg(test)]
 pub fn quit(cx: &mut App) -> Task<bool> {
     quit_then(|_| {}, cx)
 }
@@ -1964,11 +1966,12 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("a"), b"one\n");
     }
 
+    /// What another program, or the user, does once quit has read every payload back. It
+    /// returns whether to act again at the next readback.
+    type Act = Box<dyn FnMut(&mut App) -> bool>;
+
     thread_local! {
-        /// What another program, or the user, does once quit has read every payload back.
-        /// It returns whether to act again at the next readback.
-        static AFTER_READBACK: std::cell::RefCell<Option<Box<dyn FnMut(&mut App) -> bool>>> =
-            std::cell::RefCell::new(None);
+        static AFTER_READBACK: std::cell::RefCell<Option<Act>> = std::cell::RefCell::new(None);
     }
 
     /// The seam in [`quit`] between the readback and the session's write.
