@@ -606,6 +606,16 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   then (`Notepad_plus.cpp:700-701`). Exceptions: the `searchResult` styles (per-file group colours)
   and folding of search and file headers are not done yet; Search Results Window does nothing
   until a search has run.
+- `FinderConfig` (SRCH-FINDER-2, `Parameters.cpp:6505-6512`): the panel starts with
+  `wrappedLines` (Zed's soft wrap at the editor's width) and `purgeBeforeEverySearch` as the
+  Finder is made (`FindReplaceDlg.cpp:3919-3925`); its right-click menu has Notepad++'s two
+  configuration items, Word wrap long lines and Purge for every search (`:6366-6383`), which
+  write them (`:6001-6027`); its other items are not built. A purging panel empties before each
+  search (`:3950-3953`). `showOnlyOneEntryPerFoundLine` is read at each search (`:5894`). With
+  `FiF_ignoreunsavedChangesInOpenedFiles`, Find in Files and Replace in Files read every file
+  from disk, open ones too (`Notepad_plus.cpp:2108`, `:2216`); Preferences > Searching has both
+  boxes. Tests: `results::tests::finder_config_applies_and_is_written`,
+  `find_in_files::tests::ignoring_unsaved_changes_reads_open_files_from_disk`.
 - Fixtures: `finder_text_matches_format` and its neighbours in `crates/npp_core/tests/finder.rs`
   (source-derived); `next_found_result_walks_the_caret_search`,
   `enter_takes_the_hit_under_the_caret` there; `results::tests::*` in the app
@@ -699,14 +709,18 @@ block in front of its earlier text (`beginNewFilesSearch`, `:6106-6124`). Every 
   overwrites that program's bytes"; stated on `feat/m2-lifecycle` at 916434f), which M2 ticket
   5's modification-time check owns. Notepad++ has the same window and no check at all: it loads
   the file, replaces in the buffer and saves over it (`Notepad_plus.cpp:2112-2139`).
+- A walked file is decoded as opening it would, with `DetectEncoding` read when the search
+  starts: `no` keeps uchardet off for Find and Replace in Files too, since
+  `loadFileContentForSearch` (`Buffer.cpp:2376`) fills through `copyFileContentToScintilla`,
+  whose detection runs only `if (nppGui._detectEncoding …)` (`:2266-2267`)
+  (`find_in_files::tests::detect_encoding_no_is_honored`).
 - Replace All in All Opened Documents (`replaceInOpenedFiles`, `Notepad_plus.cpp:1321-1425`):
   asked first (`confirmReplaceInAllOpenDocs`, on), each open buffer once, whole, one Undo each,
   read-only ones skipped, nothing saved; status `Replace in Opened Files: …`.
 - Tests: `npp_core/tests/files.rs` (`cp1252_file_is_found`, `replace_keeps_the_file_format`,
   `lossy_file_is_not_rewritten`) and `find_in_files::tests::*` (`filters_exclude`,
   `cp1252_file_is_found`, `replace_writes_through_safe_save`, `lossy_file_is_not_rewritten`).
-  Not done yet: the Find in Projects tab (M6), "Follow current doc." and filling Directory from
-  the active document, the replace progress window.
+  Not done yet: the Find in Projects tab (M6), the replace progress window.
 
 ## SRCH-CHAR-1 — Find Characters in Range
 

@@ -129,6 +129,19 @@ impl Listed {
     }
 }
 
+/// The open documents Find and Replace in Files take from their buffers: none with
+/// `FiF_ignoreunsavedChangesInOpenedFiles`, which reads every file from disk
+/// (`Notepad_plus.cpp:2108`, `:2216`, `:2323`).
+fn documents_to_search(
+    workspace: &Entity<Workspace>,
+    cx: &App,
+) -> Vec<(NodeIdentity, Entity<Editor>)> {
+    if crate::results::finder_config(cx).ignore_unsaved_in_open_files {
+        return Vec::new();
+    }
+    open_documents(workspace, cx)
+}
+
 /// The open documents, each with the editor that shows it, by the file it shows now (device and
 /// inode, links followed): a walked file is matched by that, whatever path reached it.
 fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<(NodeIdentity, Entity<Editor>)> {
@@ -144,8 +157,18 @@ fn open_documents(workspace: &Entity<Workspace>, cx: &App) -> Vec<(NodeIdentity,
         .collect()
 }
 
-fn load_options() -> npp_core::doc::LoadOptions {
-    crate::documents::load_options(npp_core::doc::Encoding::Undecided)
+/// How a walked file is decoded, read when the search starts: as opening it would, with uchardet
+/// only unless `DetectEncoding` is `no` (`copyFileContentToScintilla`, `Buffer.cpp:2266-2267`,
+/// which `loadFileContentForSearch`, `:2376`, runs for Find and Replace in Files).
+fn load_options(cx: &App) -> npp_core::doc::LoadOptions {
+    let detects = cx
+        .try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| preferences.config.value("DetectEncoding", None))
+        != Some("no");
+    npp_core::doc::LoadOptions {
+        autodetect: detects,
+        ..crate::documents::load_options(npp_core::doc::Encoding::Undecided)
+    }
 }
 
 /// Where Find in Files searched a walked file.
@@ -168,7 +191,7 @@ pub(crate) fn find_in_files(
     cx: &mut App,
 ) -> Option<Task<Option<FindAll>>> {
     let paths = files_of(&scope)?;
-    let open = open_documents(workspace, cx);
+    let open = documents_to_search(workspace, cx);
     let whole = Options {
         in_selection: false,
         ..options.clone()
@@ -180,6 +203,7 @@ pub(crate) fn find_in_files(
         }
     }
     let workspace = workspace.downgrade();
+    let load = load_options(cx);
     let task = cx.background_spawn({
         let query = query.clone();
         let options = options.clone();
@@ -206,7 +230,7 @@ pub(crate) fn find_in_files(
                         .read_followed(&listed.name)
                         .ok()
                         .and_then(|(bytes, _)| {
-                            files::search(&bytes, &load_options(), &query, &options)
+                            files::search(&bytes, &load, &query, &options)
                         });
                 if let Some(result) = result {
                     found.push((path, Source::Disk(result)));
@@ -350,7 +374,7 @@ pub(crate) fn replace_in_files(
         }
     };
     let paths = files_of(&scope)?;
-    let open = open_documents(workspace, cx);
+    let open = documents_to_search(workspace, cx);
     let whole = Options {
         wrap: true,
         in_selection: false,
@@ -387,6 +411,7 @@ pub(crate) fn replace_in_files(
             _ => {}
         }
     }
+    let load = load_options(cx);
     Some(cx.background_spawn(async move {
         let done = replace_on_disk(
             &door,
@@ -395,6 +420,7 @@ pub(crate) fn replace_in_files(
                 query: &query,
                 replacement: &replacement,
                 options: &options,
+                load: &load,
             },
             total,
             |_, _| {},
@@ -421,6 +447,7 @@ struct Edit<'a> {
     query: &'a str,
     replacement: &'a str,
     options: &'a Options,
+    load: &'a npp_core::doc::LoadOptions,
 }
 
 /// Where Replace in Files is, for the test hook.
@@ -468,7 +495,7 @@ fn replace_on_disk(
         at(&path, Moment::Read);
         match files::replace(
             &bytes,
-            &load_options(),
+            edit.load,
             edit.query,
             edit.replacement,
             edit.options,
@@ -524,7 +551,9 @@ mod tests {
     use workspace::Workspace;
 
     use crate::find::tests::{command, open, send};
-    use crate::find_window::tests::{in_find_window, state, type_files_fields, type_query};
+    use crate::find_window::tests::{
+        in_find_window, set_config, state, type_files_fields, type_query,
+    };
     use crate::find_window::{FindInFiles, ReplaceInFiles};
     use crate::results::ResultsPanel;
 
@@ -577,6 +606,37 @@ mod tests {
         in_find_window(FindInFiles, cx);
         wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
         (panel_text(&workspace, cx), root, folder)
+    }
+
+    /// `FiF_ignoreunsavedChangesInOpenedFiles` (`Notepad_plus.cpp:2216`): off, the open a.txt
+    /// is searched in its buffer, whose unsaved text has no hit; on, it is read from disk.
+    #[gpui::test]
+    async fn ignoring_unsaved_changes_reads_open_files_from_disk(cx: &mut TestAppContext) {
+        let (window, workspace, editor, folder) = open(b"ab\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.set_text("zz\n", window, cx))
+            })
+            .expect("window");
+        let search = |cx: &mut TestAppContext| {
+            send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+            type_query("ab", cx);
+            type_files_fields("", "*.txt", &root.to_string_lossy(), cx);
+            in_find_window(FindInFiles, cx);
+            wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
+            panel_text(&workspace, cx)
+        };
+        assert!(search(cx).starts_with("Search \"ab\" (0 hits in 0 files of 1 searched)"));
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="FinderConfig"
+            FiF_ignoreunsavedChangesInOpenedFiles="yes" /></GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        assert!(
+            search(cx).starts_with("Search \"ab\" (1 hit in 1 file of 1 searched)"),
+            "the disk's text"
+        );
     }
 
     /// Search > Find in Files opens the tab; Find All walks the folder in name order,
@@ -638,6 +698,36 @@ mod tests {
             text.ends_with(" (1 hit)\n\tLine 1: café au lait\n"),
             "{text}"
         );
+    }
+
+    /// `DetectEncoding` (`Buffer.cpp:2266-2267`): on, the Shift-JIS file is detected as 932 and
+    /// "あ" is found; `no`, uchardet does not run, the file reads as Windows-1252 and has no hit.
+    #[gpui::test]
+    async fn detect_encoding_no_is_honored(cx: &mut TestAppContext) {
+        let (window, workspace, _editor, folder) = open(b"x\n", cx).await;
+        let root = folder.path().canonicalize().expect("canonical");
+        let sjis = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../npp_core/tests/fixtures/e2/12-shift-jis.txt"
+        ))
+        .expect("fixture");
+        write(&root, "j.txt", &sjis);
+        let search = |cx: &mut TestAppContext| {
+            send(window, command("IDM_SEARCH_FINDINFILES"), cx);
+            type_query("あ", cx);
+            type_files_fields("", "j.txt", &root.to_string_lossy(), cx);
+            in_find_window(FindInFiles, cx);
+            wait(cx, |cx| panel_text(&workspace, cx).starts_with("Search"));
+            panel_text(&workspace, cx)
+        };
+        let detected = search(cx);
+        assert!(detected.starts_with("Search \"あ\" (1 hit in 1 file"), "{detected}");
+        set_config(
+            r#"<NotepadPlus><GUIConfigs><GUIConfig name="DetectEncoding">no</GUIConfig></GUIConfigs></NotepadPlus>"#,
+            cx,
+        );
+        let undetected = search(cx);
+        assert!(undetected.starts_with("Search \"あ\" (0 hits"), "{undetected}");
     }
 
     /// Opens a.txt, writes `files` beside it, and runs a confirmed Replace in Files of "ab"
@@ -921,6 +1011,7 @@ mod tests {
                 query: "ab",
                 replacement,
                 options: &options,
+                load: &crate::documents::load_options(npp_core::doc::Encoding::Undecided),
             },
             0,
             |path, moment| at(path, moment),
