@@ -187,3 +187,29 @@ async fn the_tag_at_the_caret_lights_with_its_match(cx: &mut TestAppContext) {
         "not in a text file"
     );
 }
+
+/// A caret after a multi-byte character reads no byte inside it: the brace check at `caret - 1`
+/// lands inside `é` and finds no brace, with or without current styles.
+#[gpui::test]
+async fn a_caret_after_a_wide_character_finds_no_brace(cx: &mut TestAppContext) {
+    let (_folder, window, editor) = editing("a.txt", "é(x)\n", cx).await;
+    caret(window, &editor, 2, cx);
+    assert_eq!(lit(&editor, cx).expect("a pair").1, [2..3, 4..5]);
+    let snapshot = editor.update(cx, |editor, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("one document")
+            .read(cx)
+            .text_snapshot()
+    });
+    assert_eq!(
+        npp_core::brace::find(&super::Unstyled(&snapshot), 2),
+        (Some(2), Some(4))
+    );
+    assert_eq!(
+        npp_core::brace::find(&super::Unstyled(&snapshot), 1),
+        (None, None)
+    );
+}

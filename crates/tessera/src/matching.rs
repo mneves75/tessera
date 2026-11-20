@@ -49,9 +49,17 @@ impl Styled for Unstyled<'_> {
     fn len(&self) -> usize {
         self.0.len()
     }
+    /// Inside a character it is one of its trail bytes, `0x80..=0xBF`, never a brace: the rope
+    /// reads only at character boundaries.
     fn byte(&self, at: usize) -> u8 {
+        let rope = self.0.as_rope();
+        if !rope.is_char_boundary(at) {
+            return 0x80;
+        }
+        // The whole character, whose first byte is the one at `at`.
+        let end = rope.clip_offset(at + 1, text::Bias::Right);
         self.0
-            .bytes_in_range(at..at + 1)
+            .bytes_in_range(at..end)
             .next()
             .and_then(|chunk| chunk.first().copied())
             .unwrap_or(0)
