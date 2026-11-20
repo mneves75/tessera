@@ -157,6 +157,15 @@ pub const PAGES: &[Page] = &[
             radio(0, "Block", "Caret", Some("width"), "4"),
             radio(0, "Block After", "Caret", Some("width"), "5"),
             check(6219, "Blink rate:", "Caret", Some("blinkRate"), "600", "0"),
+            // `preference.rc:143`, VIEW-FOLD-1.
+            check(
+                6246,
+                "Make current level folding/unfolding commands toggleable",
+                "MISC",
+                Some("enableFoldCmdToggable"),
+                "yes",
+                "no",
+            ),
         ],
     ),
     page("Editing 2", "Scintillas2", &[]),
@@ -557,9 +566,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Global", 6122 | 6132) => config::effect("MenuBar", None),
         ("Toolbar", _) => config::effect("ToolBar", None),
         ("Tabbar", _) => config::effect("TabBar", None),
-        ("Scintillas", 6246) => {
-            "Not performed: Zed's fold commands fold and unfold; they do not toggle."
-        }
         ("Scintillas", 6228..=6230) => {
             "Not performed: Zed's soft wrap has no indent for wrapped lines."
         }

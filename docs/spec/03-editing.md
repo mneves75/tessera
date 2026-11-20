@@ -1235,3 +1235,12 @@ mode's `allowAutoCompletion` gate is T4's and not read yet. The Preferences dial
 Auto-Insert checks write the fields (PREF-CTRL-1). Tests: `npp_core::auto_insert` unit tests,
 `auto_insert_follows_config_xml`, `auto_insert_closes_an_html_tag`,
 `zed_closes_no_bracket_quote_or_tag`.
+
+## Fold and Unfold Current Level (VIEW-FOLD-1)
+
+View > Fold Current Level folds the fold level at the caret and Unfold Current Level unfolds it.
+With `config.xml`'s `MISC enableFoldCmdToggable="yes"` (default `no`, `Parameters.h:798`) either
+command unfolds the level when it is folded and folds it otherwise (`NppCommands.cpp:2421-2434`,
+`isCurrentLineFolded`, `ScintillaEditView.cpp:2630`). Preferences' Editing 1 page writes the field
+(`preference.rc:143`). Tessera: Zed's `Fold`, `UnfoldLines` and `ToggleFold` on the active editor
+(`commands::fold`, test `fold_current_level_toggles_when_config_says`).

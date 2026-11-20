@@ -11,6 +11,7 @@ mod column;
 mod comment;
 mod edit;
 mod file;
+mod fold;
 mod hash;
 mod help;
 mod hide_lines;
@@ -125,6 +126,7 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
     (comment::STAYS_IN, comment::REACHES_OUT, comment::run),
     (edit::STAYS_IN, edit::REACHES_OUT, edit::run),
     (file::STAYS_IN, file::REACHES_OUT, file::run),
+    (fold::STAYS_IN, fold::REACHES_OUT, fold::run),
     (hash::STAYS_IN, hash::REACHES_OUT, hash::run),
     (help::STAYS_IN, help::REACHES_OUT, help::run),
     (

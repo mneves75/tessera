@@ -2152,6 +2152,11 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1)",
     ),
     (
+        "MISC",
+        Some("enableFoldCmdToggable"),
+        "applied: Fold and Unfold Current Level each toggle the current level (VIEW-FOLD-1, test `fold_current_level_toggles_when_config_says`)",
+    ),
+    (
         "insertDateTime",
         Some("reverseDefaultOrder"),
         "applied: Date Time (short/long) puts the date first (EDIT-DATE-2, test `insert_date_time_follows_reverse_default_order`)",
