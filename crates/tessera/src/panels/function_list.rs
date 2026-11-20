@@ -177,7 +177,13 @@ impl FunctionListPanel {
         let lang = fl::lang_from_extension(&ext)
             .or_else(|| zed_language.as_deref().and_then(lang_from_zed));
         let user_dir = super::settings_root().map(|root| root.join("functionList"));
-        let (search, sorted) = self.states.get(&key).cloned().unwrap_or_default();
+        // functionListPanel.cpp:317-322: a document seen for the first time starts sorted when
+        // config.xml's `MISC sortFunctionList` is `yes`.
+        let (search, sorted) = self
+            .states
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), sorts_by_default(cx)));
         self.key = key;
         self.sorted = sorted;
         self.marked = None;
@@ -601,6 +607,13 @@ impl Panel for FunctionListPanel {
     }
 }
 
+/// `MISC sortFunctionList` (`Parameters.cpp:7022`, `getBoolAttribute`: `yes`, else off).
+fn sorts_by_default(cx: &App) -> bool {
+    cx.try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| preferences.config.value("MISC", Some("sortFunctionList")))
+        == Some("yes")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::command;
@@ -672,6 +685,37 @@ mod tests {
 
     /// FL-PANEL-3: while a reparse runs, a row from the previous parse does nothing, so a click
     /// never jumps by a range the document no longer has; the new rows jump.
+    /// FL-PANEL-5: `MISC sortFunctionList` `yes` sorts a document the panel has not shown yet
+    /// (`functionListPanel.cpp:317-322`); one it has shown keeps its own sort.
+    #[gpui::test]
+    async fn sort_function_list_sorts_a_new_document(cx: &mut gpui::TestAppContext) {
+        let (_folder, _editor, panel, mut cx) = shown_list(cx).await;
+        let cx = &mut cx;
+        assert!(
+            !panel.read_with(cx, |panel, _| panel.sorted),
+            "off by default"
+        );
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "MISC",
+                Some("sortFunctionList"),
+                "yes",
+            )
+        });
+        panel.update_in(cx, |panel, window, cx| panel.reload(window, cx));
+        assert!(
+            !panel.read_with(cx, |panel, _| panel.sorted),
+            "a shown document keeps its sort"
+        );
+        // The document as if never shown: its kept state goes under another key.
+        panel.update_in(cx, |panel, window, cx| {
+            panel.states.clear();
+            panel.key = "another document".into();
+            panel.reload(window, cx);
+        });
+        assert!(panel.read_with(cx, |panel, _| panel.sorted));
+    }
+
     #[gpui::test]
     async fn a_row_from_before_a_reparse_never_jumps(cx: &mut gpui::TestAppContext) {
         let (_folder, editor, panel, mut cx) = shown_list(cx).await;

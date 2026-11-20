@@ -268,13 +268,13 @@ field changes in Tessera.
 | DetectEncoding | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6232` | `:7903` | applied: `no` turns uchardet off for a document's load (ENC-LOAD-3, `Buffer.cpp:2258-2262`; `detect_encoding_no_skips_uchardet`) |
 | SaveAllConfirm | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6237` | `:7908` | kept, no effect yet: Save All saves without asking |
 | NewDocDefaultSettings | `format` | see CFG-READ | `2` | `Parameters.cpp:6515` | `:7914` | applied: a new document's EOL (`Buffer.cpp:110`, ENC-EOL-1); 2 when absent (CFG-DEV-5) |
-| NewDocDefaultSettings | `encoding` | see CFG-READ | `4` | `Parameters.cpp:6515` | `:7914` | applied: a new document's encoding (`Buffer.cpp:111`); `codepage` is kept, no effect yet |
-| NewDocDefaultSettings | `lang` | int, absent 0 | `0` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
-| NewDocDefaultSettings | `udl` | string, absent `` | "" | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
-| NewDocDefaultSettings | `codepage` | int | `-1` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
-| NewDocDefaultSettings | `openAnsiAsUTF8` | see CFG-READ | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
-| NewDocDefaultSettings | `addNewDocumentOnStartup` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
-| NewDocDefaultSettings | `useContentAsTabName` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
+| NewDocDefaultSettings | `encoding` | see CFG-READ | `4` | `Parameters.cpp:6515` | `:7914` | applied: a new document's encoding (`Buffer.cpp:111`) |
+| NewDocDefaultSettings | `lang` | int, absent 0 | `0` | `Parameters.cpp:6515` | `:7914` | applied: a new document's language, by `LangType` index; the user language with no `udl` is Normal Text (CFG-APPLY-1, `Buffer.cpp:1812-1849`; `new_documents_take_the_preferred_language_and_code_page`) |
+| NewDocDefaultSettings | `udl` | string, absent `` | "" | `Parameters.cpp:6515` | `:7914` | applied: the user-defined language a new document takes when `lang` is the user language (CFG-APPLY-1, `Buffer.cpp:1816-1847`; `new_documents_take_the_preferred_language_and_code_page`) |
+| NewDocDefaultSettings | `codepage` | int | `-1` | `Parameters.cpp:6515` | `:7914` | applied: a code page other than -1 makes a new document ANSI in it (CFG-APPLY-1, `Buffer.cpp:111-113`; `new_documents_take_the_preferred_language_and_code_page`) |
+| NewDocDefaultSettings | `openAnsiAsUTF8` | see CFG-READ | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet: `addNewDocumentOnStartup` and `useContentAsTabName` |
+| NewDocDefaultSettings | `addNewDocumentOnStartup` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet: `addNewDocumentOnStartup` and `useContentAsTabName` |
+| NewDocDefaultSettings | `useContentAsTabName` | `yes`/`no`, else no | `no` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet: `addNewDocumentOnStartup` and `useContentAsTabName` |
 | langsExcluded | `gr0` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
 | langsExcluded | `gr1` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
 | langsExcluded | `gr2` | see CFG-READ | `0` | `Parameters.cpp:6577` | `:7928` | kept, no effect yet: the Language menu shows every language |
@@ -372,17 +372,17 @@ field changes in Tessera.
 | multiInst | `documentMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
 | multiInst | `fuctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
 | multiInst | `pluginPanels` | `yes`/`no`, else no | `no` | `Parameters.cpp:6948` | `:8125` | kept, no effect on macOS: one instance, as a macOS app |
-| MISC | `fileSwitcherWithoutExtColumn` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `fileSwitcherExtWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `fileSwitcherWithoutPathColumn` | `yes`/`no`, else no | `yes` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `fileSwitcherPathWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `fileSwitcherNoGroups` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `fileSwitcherWithoutExtColumn` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` hides the Document List's Ext. column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
+| MISC | `fileSwitcherExtWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | applied: the Document List's Ext. column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
+| MISC | `fileSwitcherWithoutPathColumn` | `yes`/`no`, else no | `yes` | `Parameters.cpp:7002` | `:8143` | applied: `no` shows the Document List's Path column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
+| MISC | `fileSwitcherPathWidth` | int | `50` | `Parameters.cpp:7002` | `:8143` | applied: the Document List's Path column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
+| MISC | `fileSwitcherNoGroups` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` lists the Document List flat, the active view first; else the main view's group leads (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`) |
 | MISC | `backSlashIsEscapeCharacterForSql` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `writeTechnologyEngine` | 0–5, else kept | `1` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `isFolderDroppedOpenFiles` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `docPeekOnTab` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `docPeekOnMap` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
-| MISC | `sortFunctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
+| MISC | `sortFunctionList` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`) |
 | MISC | `saveDlgExtFilterToAllTypes` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `muteSounds` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |
 | MISC | `enableFoldCmdToggable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7002` | `:8143` | kept, no effect yet, or none on macOS (Windows rendering, sounds, the Ctrl+Tab switcher) |

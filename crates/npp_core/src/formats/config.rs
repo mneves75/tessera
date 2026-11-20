@@ -2100,6 +2100,36 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "MISC",
+        Some("fileSwitcherWithoutExtColumn"),
+        "applied: `yes` hides the Document List's Ext. column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherExtWidth"),
+        "applied: the Document List's Ext. column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherWithoutPathColumn"),
+        "applied: `no` shows the Document List's Path column (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherPathWidth"),
+        "applied: the Document List's Path column width in points (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("fileSwitcherNoGroups"),
+        "applied: `yes` lists the Document List flat, the active view first; else the main view's group leads (DL-PANEL-2, `VerticalFileSwitcherListView.cpp:99-129`; `the_misc_options_set_the_columns_and_groups`)",
+    ),
+    (
+        "MISC",
+        Some("sortFunctionList"),
+        "applied: `yes` sorts the Function List of a document it has not shown yet (FL-PANEL-5, `functionListPanel.cpp:317-322`; `sort_function_list_sorts_a_new_document`)",
+    ),
+    (
         "NewDocDefaultSettings",
         Some("lang"),
         "applied: a new document's language, by `LangType` index; the user language with no `udl` is Normal Text (CFG-APPLY-1, `Buffer.cpp:1812-1849`; `new_documents_take_the_preferred_language_and_code_page`)",
