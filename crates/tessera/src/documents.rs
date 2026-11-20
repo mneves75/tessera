@@ -39,6 +39,7 @@ use workspace::{SaveIntent, StatusItemView, Workspace, item::ItemHandle};
 
 pub(crate) mod external_change;
 pub(crate) mod large_file;
+pub(crate) mod open_as;
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -772,6 +773,7 @@ struct State {
     /// config.xml's `largeFileRestriction`, kept for the load door's threads.
     restriction: npp_core::large_file::Restriction,
     huge: large_file::Huge,
+    open_as: open_as::Door,
     /// config.xml's `DetectEncoding` is `no` (ENC-LOAD-3), kept for the load door's threads.
     no_encoding_detection: bool,
 }
@@ -2820,6 +2822,7 @@ pub fn init(documents: Arc<Documents>, cx: &mut App) {
     cx.set_global(GlobalDocuments(documents.clone()));
     external_change::init(cx);
     large_file::init(documents.clone(), cx);
+    open_as::init(documents.clone(), cx);
     // ENC-LOAD-3: `<GUIConfig name="DetectEncoding">` (`Parameters.cpp:6231-6235`).
     let detects = |cx: &App| {
         cx.try_global::<crate::preferences::Preferences>()

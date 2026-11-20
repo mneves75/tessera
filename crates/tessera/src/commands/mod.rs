@@ -10,7 +10,7 @@ mod change_history;
 mod column;
 mod comment;
 mod edit;
-mod file;
+pub(crate) mod file;
 mod hash;
 mod help;
 mod hide_lines;

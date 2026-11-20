@@ -2023,8 +2023,14 @@ const EFFECTS: &[(&str, &str)] = &[
         "auto-insert",
         "kept, no effect yet: Zed's own bracket and quote closing stays",
     ),
-    ("sessionExt", "kept, no effect yet"),
-    ("workspaceExt", "kept, no effect yet"),
+    (
+        "sessionExt",
+        "applied: a file with this extension, however opened, loads as a session and is skipped inside one (FILE-OPEN-EXT-1, `a_session_extension_file_loads_as_a_session`)",
+    ),
+    (
+        "workspaceExt",
+        "applied: a file with this extension, however opened, opens in Project Panel 1 and is skipped inside a session (FILE-OPEN-EXT-1, `a_workspace_extension_file_opens_in_project_panel_1`)",
+    ),
     (
         "MenuBar",
         "kept, no effect on macOS: the menu bar is the system's",

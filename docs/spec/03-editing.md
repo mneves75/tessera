@@ -450,8 +450,9 @@ whatever the path names at save time): Save stays bound to the file that was ope
   links (`:213`, `:477`, T1's `links.rs`).
 - A file whose load buffer passes `INT_MAX` (`size + min(1 MiB, size / 6)`,
   `Buffer.cpp:2044-2084`) asks `WantToOpenHugeFile` first, unless `suppress2GBWarning`. Tessera's
-  load door refuses the read before any byte is read and asks; Yes opens the file again. Zed shows
-  its own item for the refused open.
+  load door refuses the read before any byte is read and asks; Yes opens the file again. The
+  refused open leaves no tab: Zed's "could not open" item for it is taken away, so only the
+  question shows (`a_2gb_file_asks_first`).
 
 Tests: `reads_every_field`, `flag_and_gates`, `the_2gb_question` (npp_core);
 `a_large_file_turns_its_features_off`, `a_2gb_file_asks_first`,

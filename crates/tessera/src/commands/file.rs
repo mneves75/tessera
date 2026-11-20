@@ -416,26 +416,76 @@ fn load_session(window: &mut Window, cx: &mut Context) -> super::Done {
         else {
             return anyhow::Ok(());
         };
-        let loaded = crate::lifecycle::load_session(path, workspace.clone(), cx).await;
-        if let Err(error) = loaded {
-            let reason = format!("{error:#}");
-            let failed = workspace.update_in(cx, |_, window, cx| {
-                // `SessionFileInvalidError` (`Parameters.cpp:3208-3212`), with the reason.
-                let (title, text) = crate::localization::message(
-                    cx,
-                    "SessionFileInvalidError",
-                    "Could not Load Session",
-                    "Session file is either corrupted or not valid.",
-                    0,
-                    None,
-                );
-                let detail = format!("{text}\n\n{reason}");
-                window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)
-            })?;
-            failed.await.ok();
-        }
-        Ok(())
+        load_session_file(path, workspace, cx).await
     })
+}
+
+/// `fileLoadSession(fn)`: `path`'s files open in `workspace`'s window; a file that is no session
+/// says why (`SessionFileInvalidError`).
+async fn load_session_file(
+    path: PathBuf,
+    workspace: gpui::WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let loaded = crate::lifecycle::load_session(path, workspace.clone(), cx).await;
+    if let Err(error) = loaded {
+        let reason = format!("{error:#}");
+        let failed = workspace.update_in(cx, |_, window, cx| {
+            // `SessionFileInvalidError` (`Parameters.cpp:3208-3212`), with the reason.
+            let (title, text) = crate::localization::message(
+                cx,
+                "SessionFileInvalidError",
+                "Could not Load Session",
+                "Session file is either corrupted or not valid.",
+                0,
+                None,
+            );
+            let detail = format!("{text}\n\n{reason}");
+            window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)
+        })?;
+        failed.await.ok();
+    }
+    Ok(())
+}
+
+/// `doOpen` on a file of `sessionExt` or `workspaceExt` (NppIO.cpp:332-345; FILE-OPEN-EXT-1),
+/// in the active window: a session loads as Load Session loads it (`fileLoadSession(fn)`); a
+/// workspace opens in Project Panel 1, shown (`launchProjectPanel(IDM_VIEW_PROJECT_PANEL_1)`),
+/// as its Open Workspace opens a file.
+pub(crate) fn open_as(path: PathBuf, kind: crate::documents::open_as::OpenAs, cx: &mut App) {
+    let window = cx
+        .active_window()
+        .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        });
+    let Some(window) = window else {
+        return;
+    };
+    window
+        .update(cx, |multi, window, cx| {
+            let workspace = multi.workspace().clone();
+            match kind {
+                crate::documents::open_as::OpenAs::Session => {
+                    let weak = workspace.downgrade();
+                    window
+                        .spawn(cx, async move |cx| load_session_file(path, weak, cx).await)
+                        .detach_and_log_err(cx);
+                }
+                crate::documents::open_as::OpenAs::Workspace => {
+                    workspace.update(cx, |workspace, cx| {
+                        type Panel = crate::panels::project::ProjectPanel<1>;
+                        workspace.open_panel::<Panel>(window, cx);
+                        if let Some(panel) = workspace.panel::<Panel>(cx) {
+                            panel.update(cx, |panel, cx| panel.open(Some(path), window, cx));
+                        }
+                    });
+                }
+            }
+        })
+        .ok();
 }
 
 /// Notepad++'s "Rename Current Tab" dialog (`StringDlg`, NppIO.cpp:2139-2145).

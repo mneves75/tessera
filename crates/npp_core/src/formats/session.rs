@@ -395,6 +395,39 @@ pub struct Loaded {
     pub source: Source,
 }
 
+/// `isFileSession` and `isFileWorkspace` (NppIO.cpp:2435-2481): whether `path`'s extension is
+/// `defined`, config.xml's `sessionExt` or `workspaceExt`, with or without its dot, compared
+/// without case (`_wcsicmp`). An empty `defined` matches nothing. The extension is
+/// `PathFindExtension`'s: from the last dot of the file name, the whole name for `.name`.
+pub fn has_defined_ext(path: &str, defined: &str) -> bool {
+    if defined.is_empty() {
+        return false;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some(dot) = name.rfind('.') else {
+        return false;
+    };
+    let ext = &name[dot + 1..];
+    let defined = defined.strip_prefix('.').unwrap_or(defined);
+    ext.to_lowercase() == defined.to_lowercase()
+}
+
+#[cfg(test)]
+mod ext_tests {
+    use super::has_defined_ext;
+
+    #[test]
+    fn a_defined_extension_matches_with_or_without_its_dot() {
+        assert!(has_defined_ext("/a/work.NPS", "nps"));
+        assert!(has_defined_ext("/a/work.nps", ".nps"));
+        assert!(!has_defined_ext("/a/work.nps", ""));
+        assert!(!has_defined_ext("/a/work.nps.txt", "nps"));
+        assert!(!has_defined_ext("/a.nps/work", "nps"));
+        assert!(has_defined_ext("/a/.nps", "nps"));
+        assert!(!has_defined_ext("/a/worknps", "nps"));
+    }
+}
+
 /// SES-READ-1 and SES-EX-2: the session on disk, from `session.xml` (`primary`) or, when that is
 /// absent or does not parse, from its corruption backup. `None` when neither exists.
 ///

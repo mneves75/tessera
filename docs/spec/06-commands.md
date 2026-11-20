@@ -497,6 +497,24 @@ Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,
 - Tests `path_completion_lists_the_folder_and_replaces_the_path`,
   `npp_core::path_completion::tests`.
 
+## Session and workspace files opened as files (FILE-OPEN-EXT-1)
+
+`doOpen` looks at a file's extension before it reads it (`NppIO.cpp:332-345`; `isFileSession`
+and `isFileWorkspace`, 2435-2481; `Parameters.cpp:6823-6845`):
+
+- An existing file whose extension is config.xml's `sessionExt` (with or without its dot,
+  compared without case; empty matches nothing) loads as a session in the active window, as Load
+  Session loads it (`fileLoadSession(fn)`); one of `workspaceExt` opens in Project Panel 1, shown,
+  as its Open Workspace opens a file. Neither opens as a document, whichever way it was opened (a
+  panel, Finder, the command line, a drop): the load door turns it away before reading
+  (`Documents::opens_as_other`, `documents/open_as.rs`) and Zed's "could not open" tab for it is
+  taken away (`fs.rs`).
+- A session's entries of either extension are skipped (`loadSession`, 2524-2530, 2667-2673).
+- The extension is `PathFindExtension`'s: from the file name's last dot
+  (`npp_core::formats::session::has_defined_ext`).
+- Tests `a_session_extension_file_loads_as_a_session`,
+  `a_workspace_extension_file_opens_in_project_panel_1`, `has_defined_ext`'s tests.
+
 ## Print (FILE-PRINT-1)
 
 File › Print... and Print Now (`NppCommands.cpp:465-471`, `Notepad_plus::filePrint`,

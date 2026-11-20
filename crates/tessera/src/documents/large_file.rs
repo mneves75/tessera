@@ -351,10 +351,20 @@ mod tests {
         let (message, _) = cx.pending_prompt().expect("asked");
         assert!(message.contains("2GB+"), "{message}");
         cx.simulate_prompt_answer("No");
-        // Zed shows its own "could not open" item for the refused read, never an editor.
+        // The refused read opens nothing: no editor and no "could not open" tab.
         open.await.ok();
         until(cx, |cx| !cx.has_pending_prompt());
         assert!(editor_of(&workspace, "huge.txt", cx).is_none());
+        let broken = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .items(cx)
+                .filter(|item| {
+                    item.downcast::<workspace::invalid_item_view::InvalidItemView>()
+                        .is_some()
+                })
+                .count()
+        });
+        assert_eq!(broken, 0, "Notepad++ shows only its question");
         let documents = cx.update(|cx| global(cx)).expect("documents");
         prefer(
             "largeFileRestriction",

@@ -337,8 +337,8 @@ field changes in Tessera.
 | auto-insert | `quotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
 | auto-insert | `doubleQuotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
 | auto-insert | `htmlXmlTag` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
-| sessionExt | (text) | text | "" | `Parameters.cpp:6823` | `:8031` | kept, no effect yet |
-| workspaceExt | (text) | text | "" | `Parameters.cpp:6834` | `:8038` | kept, no effect yet |
+| sessionExt | (text) | text | "" | `Parameters.cpp:6823` | `:8031` | applied: a file with this extension, however opened, loads as a session and is skipped inside one (FILE-OPEN-EXT-1, `a_session_extension_file_loads_as_a_session`) |
+| workspaceExt | (text) | text | "" | `Parameters.cpp:6834` | `:8038` | applied: a file with this extension, however opened, opens in Project Panel 1 and is skipped inside a session (FILE-OPEN-EXT-1, `a_workspace_extension_file_opens_in_project_panel_1`) |
 | MenuBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6102` | `:8045` | kept, no effect on macOS: the menu bar is the system's |
 | DialogFont | `size` | 16-bit unsigned | `8` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |
 | DialogFont | `fontName` | string, absent `MS Shell Dlg` | `MS Shell Dlg` | `Parameters.cpp:6107` | `:8052` | kept, no effect on macOS: dialogs use the system font |

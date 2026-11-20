@@ -1105,6 +1105,14 @@ async fn open_session(
             }
             None => None,
         };
+        // NppIO.cpp:2524-2530, 2667-2673: no session or workspace file opens from a session.
+        let defined = cx.update(|_, cx| {
+            crate::documents::global(cx)
+                .and_then(|documents| documents.defined_kind(&entry.file_name))
+        })?;
+        if defined.is_some() {
+            continue;
+        }
         let file = PathBuf::from(&entry.file_name);
         let exists = file.is_absolute() && file.is_file();
         // The first payload of a file goes into its document, whichever view shows it and

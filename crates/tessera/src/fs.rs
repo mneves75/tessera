@@ -751,6 +751,10 @@ impl FilesDoor {
 
 /// Puts back everything this app's door moved to the test Trash ([`test_trash`]) when dropped,
 /// so a test leaves nothing there even when it fails or panics.
+
+/// The end of the refusal the load door gives a file it opens otherwise.
+const NOT_A_DOCUMENT: &str = "opened otherwise, not as a document";
+
 #[cfg(test)]
 pub(crate) struct TrashRestorer(Door);
 
@@ -931,6 +935,30 @@ impl TesseraFs {
     /// Makes this file system's door the writer of every document save Zed starts (ADR 0018), and
     /// the door of Save a Copy As and Move to Recycle Bin ([`save_copy`], [`trash`]).
     pub fn install(&self, cx: &mut App) {
+        // A file the door does not open as a document (a session or workspace file, one waiting
+        // for the 2 GB question) leaves no "could not open" tab: Notepad++ shows nothing there.
+        let documents = self.door.documents.clone();
+        cx.observe_new(
+            move |view: &mut workspace::invalid_item_view::InvalidItemView, window, cx| {
+                if !documents.turned_away(&view.abs_path) {
+                    return;
+                }
+                let Some(window) = window else {
+                    return;
+                };
+                let id = cx.entity_id();
+                window.defer(cx, move |window, cx| {
+                    let Some(Some(multi)) = window.root::<workspace::MultiWorkspace>() else {
+                        return;
+                    };
+                    let workspace = multi.read(cx).workspace().clone();
+                    for pane in workspace.read(cx).panes().to_vec() {
+                        pane.update(cx, |pane, cx| pane.remove_item(id, false, true, window, cx));
+                    }
+                });
+            },
+        )
+        .detach();
         cx.set_global(FileDoor(self.door.clone()));
         let door = self.door.clone();
         cx.set_global(BufferWriter(Arc::new(
@@ -953,11 +981,13 @@ impl TesseraFs {
             // its load's remembered file, a reload's as a claim of its document until the buffer
             // adopts it or the reload ends (ADR 0018, Claims).
             let _ownership = door_lock.lock();
-            // Large-file mode's 2 GB question comes before any byte is read.
+            // A session or workspace file opens as one (`NppIO.cpp:332-345`), and large-file
+            // mode's 2 GB question comes before any byte is read.
             if let ReadDoor::Open = door
-                && documents.refuses_huge(&target)
+                && (documents.opens_as_other(&target) || documents.refuses_huge(&target))
             {
-                anyhow::bail!("{} waits for the 2 GB question", target.display());
+                documents.turn_away(&target);
+                anyhow::bail!("{}: {NOT_A_DOCUMENT}", target.display());
             }
             let (bytes, binding) = match read_bound(&target) {
                 Ok(read) => read,
