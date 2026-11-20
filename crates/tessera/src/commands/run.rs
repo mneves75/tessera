@@ -99,12 +99,25 @@ pub(crate) fn run_saved_command(
 /// read as a `MAX_PATH` buffer reads it, at most 259 UTF-16 units, and run by [`run_line`]. A
 /// Windows-only program is reported and the dialog stays; otherwise it closes. Save... names the
 /// line and gives it a key, then appends it to `shortcuts.xml`'s Run commands, listed in the Run
-/// menu (422-457). The combo box's history of earlier lines is not kept.
+/// menu (422-457). The combo's list of earlier lines and the box's text live in [`RunMemory`].
 pub(crate) struct RunDialog {
     command: gpui::Entity<editor::Editor>,
     workspace: gpui::WeakEntity<Workspace>,
     error: Option<gpui::SharedString>,
+    /// The combo's list is dropped down.
+    listing: bool,
 }
+
+/// What the Run dialog keeps while Tessera runs (RUN-HIST-1): Notepad++ creates `RunDlg` once and
+/// only hides it (`doDialog`, `RunDlg.cpp:524-530`), so its combo's list (`rules::History`) and
+/// the box's text outlive a close; nothing is saved to disk.
+#[derive(Default)]
+struct RunMemory {
+    history: rules::History,
+    line: String,
+}
+
+impl gpui::Global for RunMemory {}
 
 impl RunDialog {
     fn new(
@@ -112,10 +125,16 @@ impl RunDialog {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let line = cx
+            .try_global::<RunMemory>()
+            .map(|memory| memory.line.clone())
+            .unwrap_or_default();
+        let command = crate::dialog::field(&line, window, cx);
         Self {
-            command: crate::dialog::field("", window, cx),
+            command,
             workspace,
             error: None,
+            listing: false,
         }
     }
 
@@ -145,12 +164,19 @@ impl RunDialog {
         else {
             return;
         };
+        // `IDOK` (`RunDlg.cpp:400-410`): a started command joins the combo and the dialog
+        // hides; a failed one leaves the combo and the dialog stays.
+        let history = &mut cx.default_global::<RunMemory>().history;
         match failure(&line, &outcome) {
             Some(message) => {
+                history.remove(&line);
                 self.error = Some(message.into());
                 cx.notify();
             }
-            None => cx.emit(gpui::DismissEvent),
+            None => {
+                history.add(&line);
+                cx.emit(gpui::DismissEvent);
+            }
         }
         let _ = window;
     }
@@ -217,17 +243,45 @@ impl RunDialog {
                 return anyhow::Ok(());
             };
             let path = path.to_string_lossy().into_owned();
-            let text = if path.contains(' ') {
-                format!("\"{path}\"")
-            } else {
-                path
-            };
-            this.update_in(cx, |this, window, cx| {
-                this.command
-                    .update(cx, |field, cx| field.set_text(text, window, cx));
-            })
+            this.update_in(cx, |this, window, cx| this.picked(&path, window, cx))
         })
         .detach_and_log_err(cx);
+    }
+
+    /// A file the browse button picked joins the combo, quoted when it holds a space, and is
+    /// selected (`RunDlg.cpp:459-478`, `addTextToCombo` 506-513).
+    pub(crate) fn picked(&mut self, path: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let text = if path.contains(' ') {
+            format!("\"{path}\"")
+        } else {
+            path.to_owned()
+        };
+        cx.default_global::<RunMemory>().history.add(&text);
+        self.command
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    }
+
+    /// The combo's entries, in its order.
+    pub(crate) fn history(&self, cx: &App) -> Vec<String> {
+        cx.try_global::<RunMemory>()
+            .map(|memory| memory.history.items().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// An entry chosen from the combo's list goes into the box.
+    pub(crate) fn choose(
+        &mut self,
+        index: usize,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = self.history(cx).into_iter().nth(index) else {
+            return;
+        };
+        self.listing = false;
+        self.command
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+        cx.notify();
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -239,11 +293,27 @@ impl RunDialog {
         self.command
             .update(cx, |field, cx| field.set_text(text, window, cx));
     }
+
+    #[cfg(test)]
+    pub(crate) fn line_for_test(&self, cx: &App) -> String {
+        self.line(cx)
+    }
 }
 
 impl gpui::EventEmitter<gpui::DismissEvent> for RunDialog {}
 
-impl workspace::ModalView for RunDialog {}
+impl workspace::ModalView for RunDialog {
+    /// Every close only hides Notepad++'s dialog, so the box keeps its text (RUN-HIST-1).
+    fn on_before_dismiss(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> workspace::DismissDecision {
+        let line = self.line(cx);
+        cx.default_global::<RunMemory>().line = line;
+        workspace::DismissDecision::Dismiss(true)
+    }
+}
 
 impl gpui::Focusable for RunDialog {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
@@ -265,6 +335,7 @@ impl gpui::Render for RunDialog {
                 .label_size(ui::LabelSize::Small)
                 .on_click(cx.listener(move |this, _, window, cx| this.insert(var, window, cx)))
             }));
+        let history = self.history(cx);
         crate::dialog::frame("RunDialog", "Run...", cx)
             .w(rems(36.))
             .on_action(cx.listener(Self::confirm))
@@ -279,10 +350,33 @@ impl gpui::Render for RunDialog {
                             .child(crate::dialog::boxed(&self.command, cx)),
                     )
                     .child(
+                        ui::IconButton::new("run-history", ui::IconName::ChevronDown)
+                            .disabled(history.is_empty())
+                            .toggle_state(self.listing)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.listing = !this.listing;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         ui::Button::new("run-browse", "...")
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     ),
             )
+            .when(self.listing && !history.is_empty(), |dialog| {
+                dialog.child(ui::v_flex().children(history.into_iter().enumerate().map(
+                    |(index, entry)| {
+                        ui::Button::new(
+                            gpui::SharedString::from(format!("run-history-{index}")),
+                            entry,
+                        )
+                        .full_width()
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.choose(index, window, cx)),
+                        )
+                    },
+                )))
+            })
             .child(variables)
             .children(crate::dialog::error(self.error.as_ref()))
             .child(
@@ -1106,6 +1200,79 @@ mod tests {
         cx.simulate_prompt_answer("OK");
         cx.run_until_parked();
         assert_eq!(host.spawned.borrow().len(), 2, "nothing ran");
+    }
+
+    /// RUN-HIST-1: the combo lists the earlier commands that started, sorted without case and
+    /// each once (`addTextToCombo`, `RunDlg.cpp:394-406`, `:506-513`); a failed one leaves the
+    /// list (`removeTextFromCombo`, `:407-409`, `:514-521`); a browsed file joins it, quoted with
+    /// a space (`:459-478`); choosing an entry puts it in the box. The dialog is created once and
+    /// only hidden (`doDialog`, `:524-530`), so the list and the box's text outlive a close.
+    #[gpui::test]
+    async fn run_history_lists_earlier_commands(cx: &mut TestAppContext) {
+        let (window, workspace, _) = super::super::edit::tests::editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let host = std::rc::Rc::new(Recorder::default());
+        cx.update(|_, cx| cx.set_global(RunHost(host.clone())));
+        let dialog = |cx: &mut VisualTestContext| {
+            super::super::edit::tests::send("IDM_EXECUTE", &workspace, cx);
+            workspace
+                .read_with(cx, |w, cx| w.active_modal::<RunDialog>(cx))
+                .expect("the Run dialog")
+        };
+        let run = |line: &str, cx: &mut VisualTestContext| {
+            let run_dialog = dialog(cx);
+            run_dialog.update_in(cx, |dialog, window, cx| {
+                dialog.set_line(line, window, cx);
+                dialog.confirm(&menu::Confirm, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        run("/usr/bin/true b", cx);
+        run("/usr/bin/TRUE a", cx);
+        run("/usr/bin/true B", cx);
+        assert_eq!(host.spawned.borrow().len(), 3);
+        let run_dialog = dialog(cx);
+        run_dialog.read_with(cx, |dialog, cx| {
+            assert_eq!(dialog.history(cx), ["/usr/bin/TRUE a", "/usr/bin/true b"]);
+            assert_eq!(
+                dialog.line_for_test(cx),
+                "/usr/bin/true B",
+                "the last box text"
+            );
+        });
+
+        run_dialog.update_in(cx, |dialog, window, cx| {
+            dialog.picked("/Volumes/My Tools/tool.exe", window, cx)
+        });
+        run_dialog.read_with(cx, |dialog, cx| {
+            assert_eq!(
+                dialog.history(cx),
+                [
+                    "\"/Volumes/My Tools/tool.exe\"",
+                    "/usr/bin/TRUE a",
+                    "/usr/bin/true b"
+                ]
+            );
+            assert_eq!(dialog.line_for_test(cx), "\"/Volumes/My Tools/tool.exe\"");
+        });
+        run_dialog.update_in(cx, |dialog, window, cx| {
+            dialog.confirm(&menu::Confirm, window, cx)
+        });
+        cx.run_until_parked();
+        run_dialog.update_in(cx, |dialog, window, cx| {
+            assert_eq!(
+                dialog.history(cx),
+                ["/usr/bin/TRUE a", "/usr/bin/true b"],
+                "a failed run leaves the list"
+            );
+            dialog.choose(1, window, cx);
+            assert_eq!(dialog.line_for_test(cx), "/usr/bin/true b");
+        });
+        assert_eq!(
+            host.spawned.borrow().len(),
+            3,
+            "the Windows program did not run"
+        );
     }
 
     /// Launch Services finds an installed app by bundle identifier and nothing for an unknown
