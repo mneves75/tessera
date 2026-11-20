@@ -103,6 +103,8 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
 - **CFG-DEV-5.** `NewDocDefaultSettings format` is 2 (Unix) when absent or outside 0–2, and starts
   at 2. Notepad++'s reader gives `osdefault` there (`:6519-6537`), which is Windows (0) on Windows;
   on macOS the system's EOL is Unix (ENC-EOL-1). A 0 written by Notepad++ stays Windows.
+- **CFG-DEV-7.** Encoding > ANSI is this Mac's Windows code page; recorded in
+  [05-encodings.md](../05-encodings.md) (ENC-SYS-1).
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

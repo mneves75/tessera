@@ -347,3 +347,42 @@ fn code_page_round_trips() {
         assert_eq!(page(number).encode(text), bytes, "{number}");
     }
 }
+
+/// ENC-SYS-1: Windows' ANSI code page for each system locale, from macOS's language tags.
+#[test]
+fn ansi_code_page_follows_the_language() {
+    let cases: [(&str, u32); 26] = [
+        ("en-US", 1252),
+        ("pt-BR", 1252),
+        ("fr", 1252),
+        ("cs-CZ", 1250),
+        ("pl", 1250),
+        ("sr-Latn-RS", 1250),
+        ("ru-RU", 1251),
+        ("uk", 1251),
+        ("sr", 1251),
+        ("sr-Cyrl", 1251),
+        ("el-GR", 1253),
+        ("tr", 1254),
+        ("he-IL", 1255),
+        ("ar-SA", 1256),
+        ("fa", 1256),
+        ("lt-LT", 1257),
+        ("vi-VN", 1258),
+        ("th-TH", 874),
+        ("ja-JP", 932),
+        ("zh-Hans-CN", 936),
+        ("zh-CN", 936),
+        ("ko-KR", 949),
+        ("zh-Hant-TW", 950),
+        ("zh-TW", 950),
+        ("zh-HK", 950),
+        ("", 1252),
+    ];
+    for (tag, number) in cases {
+        assert_eq!(ansi_for_language(tag), number, "{tag:?}");
+        assert!(CodePage::new(number).is_ok(), "{number} has a table");
+    }
+    // macOS also writes the separator as an underscore, and case varies.
+    assert_eq!(ansi_for_language("ZH_hant"), 950);
+}

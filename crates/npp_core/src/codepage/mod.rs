@@ -259,5 +259,38 @@ impl CodePage {
     }
 }
 
+/// ENC-SYS-1 (a CFG-DEV deviation): the ANSI code page for a BCP 47 language tag such as macOS's
+/// first preferred language (`pt-BR`, `zh-Hant-TW`, `sr-Latn`), by the defaults Windows gives
+/// each system locale (`GetACP`, which `defaultCodepage()` returns; `Parameters.h:1706-1715`).
+/// Chinese without a script is Traditional for Taiwan, Hong Kong and Macao; Serbian without one
+/// is Cyrillic, as macOS writes it. Every other language is Western, 1252.
+pub fn ansi_for_language(tag: &str) -> u32 {
+    let tag = tag.to_ascii_lowercase().replace('_', "-");
+    let mut parts = tag.split('-');
+    let language = parts.next().unwrap_or_default();
+    let rest: Vec<&str> = parts.collect();
+    let has = |subtag: &str| rest.contains(&subtag);
+    match language {
+        "zh" if has("hant") => 950,
+        "zh" if has("hans") => 936,
+        "zh" if has("tw") || has("hk") || has("mo") => 950,
+        "zh" => 936,
+        "sr" if has("latn") => 1250,
+        "sr" => 1251,
+        "cs" | "hu" | "pl" | "ro" | "hr" | "sk" | "sl" | "sq" | "bs" => 1250,
+        "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "ky" | "tt" | "mn" => 1251,
+        "el" => 1253,
+        "tr" | "az" => 1254,
+        "he" | "iw" => 1255,
+        "ar" | "fa" | "ur" => 1256,
+        "et" | "lv" | "lt" => 1257,
+        "vi" => 1258,
+        "th" => 874,
+        "ja" => 932,
+        "ko" => 949,
+        _ => 1252,
+    }
+}
+
 #[cfg(test)]
 mod tests;
