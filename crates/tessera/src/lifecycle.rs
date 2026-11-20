@@ -62,16 +62,24 @@ struct Lifecycle {
     payloads: Mutex<HashMap<EntityId, Payload>>,
     /// A snapshot is writing: a moment meanwhile is skipped, so no document gets two payloads.
     busy: AtomicBool,
-    /// `-nosession`, or "Don't Reopen Documents" (MAC-LAUNCH-1): no session is restored or
-    /// written, and no snapshot taken. Once set it stays for the run.
+    /// The command-line flag `-nosession`: no session is restored or written, and no snapshot
+    /// taken. A later launch that hands files over sets it to its own (`set_no_session`).
     no_session: AtomicBool,
+    /// "Don't Reopen Documents" (MAC-LAUNCH-1): the rest of the run behaves as `-nosession`,
+    /// whatever the flag says later.
+    dont_reopen: AtomicBool,
 }
 
 impl Lifecycle {
     /// The rest of the run is `-nosession` (MAC-LAUNCH-1's "Don't Reopen Documents"); nothing
-    /// lifts it.
+    /// lifts it, a later launch's `-nosession` or its absence included.
     fn skip_sessions(&self) {
-        self.no_session.store(true, Ordering::SeqCst);
+        self.dont_reopen.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether this run restores, writes and snapshots no session: the flag or the latch.
+    fn skips_sessions(&self) -> bool {
+        self.no_session.load(Ordering::SeqCst) || self.dont_reopen.load(Ordering::SeqCst)
     }
 }
 
@@ -92,6 +100,7 @@ pub fn init(settings: PathBuf, no_session: bool, cx: &mut App) {
     cx.set_global(GlobalLifecycle(Arc::new(Lifecycle {
         root,
         no_session: AtomicBool::new(no_session),
+        dont_reopen: AtomicBool::new(false),
         payloads: Mutex::default(),
         busy: AtomicBool::new(false),
     })));
@@ -105,10 +114,11 @@ pub fn set_no_session(no_session: bool, cx: &App) {
     }
 }
 
-/// Whether this run is under `-nosession`, its own or a later launch's; false before [`init`].
+/// Whether this run is under `-nosession`, its own or a later launch's, or "Don't Reopen
+/// Documents" (MAC-LAUNCH-1); false before [`init`].
 pub fn no_session(cx: &App) -> bool {
     cx.try_global::<GlobalLifecycle>()
-        .is_some_and(|global| global.0.no_session.load(Ordering::SeqCst))
+        .is_some_and(|global| global.0.skips_sessions())
 }
 
 /// The timer of VIEW-SNAP-1 (`backupDocument`, `Notepad_plus.cpp:8982-9001`): every
@@ -430,7 +440,7 @@ struct Mode {
 fn mode(cx: &App) -> Mode {
     let no_session = cx
         .try_global::<GlobalLifecycle>()
-        .is_none_or(|global| global.0.no_session.load(Ordering::SeqCst));
+        .is_none_or(|global| global.0.skips_sessions());
     let config = cx
         .try_global::<crate::preferences::Preferences>()
         .map(|preferences| &preferences.config);
@@ -2682,6 +2692,40 @@ mod tests {
         );
         assert!(asked.contains("Reopen"), "{asked}");
         assert_eq!(rig.text_of(&a, cx), None, "the session did not load");
+        let x = rig.buffer(0, cx);
+        append(&x, "y\n", cx);
+        cx.update(moment).await.expect("moment");
+        rig.project
+            .update(cx, |project, cx| project.save_buffer(x, cx))
+            .await
+            .expect("saved");
+        assert!(unasked(cx.update(quit), cx), "the app may quit");
+        assert_eq!(
+            settings_files(&rig),
+            before,
+            "session.xml and backup/ are untouched"
+        );
+    }
+
+    /// MAC-LAUNCH-1 with MAC-CLI-1: after "Don't Reopen Documents", a later plain launch (no
+    /// `-nosession`) sets the command-line flag but does not lift the choice; a snapshot moment
+    /// and a quit leave `session.xml` and every payload byte-identical
+    /// (12-macos-integration.md, MAC-LAUNCH-1).
+    #[gpui::test]
+    async fn dont_reopen_holds_after_a_later_plain_launch(cx: &mut TestAppContext) {
+        let rig = rig(&[("x.txt", b"x\n")], cx).await;
+        snapshots_on(cx);
+        let a = last_session_with_a_payload(&rig);
+        std::fs::write(rig.settings.path().join(LAUNCHING), b"").expect("marker");
+        let before = settings_files(&rig);
+        answering(
+            cx.update(|cx| restore_at_launch(false, false, cx)),
+            "Don't Reopen Documents",
+            cx,
+        );
+        assert_eq!(rig.text_of(&a, cx), None, "the session did not load");
+        cx.update(|cx| set_no_session(false, cx));
+        assert!(cx.update(|cx| no_session(cx)), "the choice holds for the run");
         let x = rig.buffer(0, cx);
         append(&x, "y\n", cx);
         cx.update(moment).await.expect("moment");
