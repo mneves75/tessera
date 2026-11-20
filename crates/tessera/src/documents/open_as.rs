@@ -282,4 +282,55 @@ mod tests {
         assert_eq!(panel(cx), Some(file));
         assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
     }
+
+    /// Review 5, P2: a session file opened as a file is asked the 2 GB question first, as a
+    /// document is (`Buffer.cpp:2042-2084`); No opens nothing and loads nothing. The file is
+    /// sparse.
+    #[gpui::test]
+    async fn a_2gb_session_file_asks_first(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let small = root.join("small.txt");
+        std::fs::write(&small, "s\n").expect("small");
+        let huge = root.join("huge.tsess");
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(i32::MAX as u64))
+            .expect("sparse");
+        let (window, workspace) = window_on(small, cx).await;
+        prefer("sessionExt", "tsess", cx);
+        open(window, &workspace, huge, cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("asked");
+        assert!(message.contains("2GB+"), "{message}");
+        cx.simulate_prompt_answer("No");
+        until(cx, |cx| !cx.has_pending_prompt());
+        assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
+    }
+
+    /// Review 5, P2: a session file opened as a file is read bound with session.xml's byte cap,
+    /// off the UI thread: one past it loads nothing and says the session is not valid.
+    #[gpui::test]
+    async fn a_session_file_past_the_cap_loads_nothing(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let (small, listed) = (root.join("small.txt"), root.join("listed.txt"));
+        std::fs::write(&small, "s\n").expect("small");
+        std::fs::write(&listed, "l\n").expect("listed");
+        let mut session = Session::default();
+        session.main_view.files = vec![FileEntry::new(listed.to_string_lossy())];
+        let mut bytes = SessionFile::from(session).to_bytes().expect("bytes");
+        // Trailing white space keeps it a valid session, one byte past the cap.
+        bytes.resize(crate::lifecycle::SESSION_LIMIT + 1, b' ');
+        let file = root.join("big.tsess");
+        std::fs::write(&file, &bytes).expect("seed");
+        let (window, workspace) = window_on(small, cx).await;
+        prefer("sessionExt", "tsess", cx);
+        open(window, &workspace, file, cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let (message, _) = cx.pending_prompt().expect("asked");
+        assert!(message.contains("Could not Load Session"), "{message}");
+        cx.simulate_prompt_answer("OK");
+        until(cx, |cx| !cx.has_pending_prompt());
+        assert_eq!(tabs(&workspace, cx), (vec!["small.txt".to_owned()], 0));
+    }
 }

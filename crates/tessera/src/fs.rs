@@ -985,10 +985,10 @@ impl TesseraFs {
             // its load's remembered file, a reload's as a claim of its document until the buffer
             // adopts it or the reload ends (ADR 0018, Claims).
             let _ownership = door_lock.lock();
-            // A session or workspace file opens as one (`NppIO.cpp:332-345`), and large-file
-            // mode's 2 GB question comes before any byte is read.
+            // Large-file mode's 2 GB question comes before any byte is read, a session or
+            // workspace file's too; then such a file opens as one (`NppIO.cpp:332-345`).
             if let ReadDoor::Open = door
-                && (documents.opens_as_other(&target) || documents.refuses_huge(&target))
+                && (documents.refuses_huge(&target) || documents.opens_as_other(&target))
             {
                 documents.turn_away(&target);
                 anyhow::bail!("{}: {NOT_A_DOCUMENT}", target.display());
