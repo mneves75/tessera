@@ -1267,15 +1267,18 @@ pub(crate) fn perform_own(
     crate::commands::done()
 }
 
-/// File > Open: the chosen files open as tabs in this window, as in Notepad++.
+/// File > Open: the chosen files open as tabs in this window, as in Notepad++. The native
+/// panel, files only, starts where `openSaveDir` says and remembers its folder (FILE-DIR-1).
 fn open_files(window: &mut Window, cx: &mut gpui::Context<Workspace>) {
-    // The native panel, files only (Zed's open prompt, with system prompts off, also offers folders).
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: true,
-        prompt: None,
-    });
+    let paths = crate::commands::file::open_panel(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        },
+        cx,
+    );
     cx.spawn_in(window, async move |workspace, cx| {
         let Some(paths) = paths.await.ok().and_then(Result::ok).flatten() else {
             return anyhow::Ok(());
@@ -1836,6 +1839,44 @@ mod tests {
             editor.read_with(cx, |editor, cx| editor.text(cx)),
             "alphabet alphabet"
         );
+    }
+
+    /// FILE-DIR-1: File > Open's panel is the one `openSaveDir` governs: with `value` 1, the
+    /// folder it returns in becomes `lastUsedDirPath` (`CustomFileDialog.cpp:875-881`), and the
+    /// chosen file opens.
+    #[gpui::test]
+    async fn file_open_remembers_its_folder(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, _) = window_with_an_editor(cx).await;
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let chosen = root.join("chosen.txt");
+        std::fs::write(&chosen, "x\n").expect("seed");
+        cx.update(|cx| {
+            cx.global_mut::<crate::preferences::Preferences>()
+                .change("openSaveDir", Some("value"), "1");
+        });
+        let id = npp_core::menu::commands()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .find(|id| id.name == "IDM_FILE_OPEN")
+            .expect("File > Open");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| run(workspace, id, window, cx))
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths(), "the open panel");
+        let picked = chosen.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
+        cx.run_until_parked();
+        let kept = cx.update(|cx| {
+            cx.global::<crate::preferences::Preferences>()
+                .config
+                .value("openSaveDir", Some("lastUsedDirPath"))
+                .map(str::to_owned)
+        });
+        assert_eq!(kept, Some(root.to_string_lossy().into_owned()));
     }
 
     /// A browser that is not installed has its View Current File in item greyed out. AppKit

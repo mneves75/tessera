@@ -557,12 +557,11 @@ the folder the open and save panels start in (`CustomFileDialog.cpp:988`):
 
 Tessera: `commands::file::starting_folder` (pure part `npp_core::doc::open_save_folder`). Every
 save panel goes through `documents::register`'s seam; the open panels of File › Open (Zed's open
-seam) and Load Session go through `commands::file::open_panel`, an application-modal
-NSOpenPanel with `directoryURL` set (GPUI's open panel takes no folder). File › Open's menu path
-(`menus.rs` `open_files`) joins it when its `cx.prompt_for_paths(` becomes
-`crate::commands::file::open_panel(` (menus.rs is another track's). Departure: the panels of Run,
-the hash tools and the Project and Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
-`open_save_folder_follows_open_save_dir`.
+seam), its menu path (`menus.rs` `open_files`) and Load Session go through
+`commands::file::open_panel`, an application-modal NSOpenPanel with `directoryURL` set (GPUI's
+open panel takes no folder). Departure: the panels of Run, the hash tools and the Project and
+Folder panels still start where macOS left them. Tests `panels_start_in_the_open_save_dir_folder`,
+`open_save_folder_follows_open_save_dir`, `file_open_remembers_its_folder`.
 
 ## Session and workspace files opened as files (FILE-OPEN-EXT-1)
 
