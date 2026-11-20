@@ -139,10 +139,15 @@ fn double_click(
         cx.background_executor().spawn(answer).detach();
     } else {
         let shown = shown_link(&link);
-        let scheme = ascii_shown(link.split(':').next().unwrap_or_default()).0;
-        let mut detail = format!("{}\n\nScheme: {scheme}", shown.text);
-        if let Some(host) = link_host(&link) {
-            detail.push_str(&format!("\nHost: {host}"));
+        let mut detail = shown.text;
+        match link_parts(&link) {
+            Some((scheme, host)) => {
+                detail.push_str(&format!("\n\nScheme: {}", ascii_shown(&scheme).0));
+                if let Some(host) = host {
+                    detail.push_str(&format!("\nHost: {}", ascii_shown(&host).0));
+                }
+            }
+            None => detail.push_str("\n\nThis link could not be parsed."),
         }
         if shown.hidden {
             detail.push_str("\n\nThe link contains hidden characters, shown encoded.");
@@ -223,19 +228,12 @@ fn shown_link(link: &str) -> ShownLink {
     }
 }
 
-/// The host a link names, [`ascii_shown`]: the authority after `scheme://`, after the last `@`
-/// (userinfo) and before a port; `None` for a link with no authority or an empty one. An
-/// internationalized name is shown percent-encoded: Tessera links no IDNA converter for punycode.
-fn link_host(link: &str) -> Option<String> {
-    let rest = &link[link.find("://")? + 3..];
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-    let host = &authority[authority.rfind('@').map_or(0, |at| at + 1)..];
-    let host = if host.starts_with('[') {
-        &host[..host.find(']').map_or(host.len(), |end| end + 1)]
-    } else {
-        &host[..host.find(':').unwrap_or(host.len())]
-    };
-    (!host.is_empty()).then(|| ascii_shown(host).0)
+/// The scheme and host a link names, as the URL standard's parser reads it (`url::Url`, the
+/// reading macOS applies): the host after any userinfo and without a port, punycode for an
+/// internationalized name, `None` for a link without one. `None` when the link does not parse.
+fn link_parts(link: &str) -> Option<(String, Option<String>)> {
+    let url = ::url::Url::parse(link).ok()?;
+    Some((url.scheme().to_owned(), url.host_str().map(str::to_owned)))
 }
 
 /// The link a plain double click at `offset` opens, if any: links are on (`URL` not 0) and one
@@ -654,25 +652,32 @@ mod tests {
         assert!(text.chars().count() < long.chars().count());
     }
 
-    /// The Host line: the authority after any userinfo and before the port, ASCII-encoded; none
-    /// for a scheme without one.
+    /// The Scheme and Host lines come from the URL standard's parser (`url::Url`), as macOS
+    /// reads the link: a backslash ends a special scheme's host, a link with no authority has no
+    /// host, an internationalized name is punycode; a link that does not parse has neither.
     #[test]
-    fn the_host_is_the_authority_without_userinfo_or_port() {
+    fn the_scheme_and_host_are_what_the_url_parser_reads() {
+        let parts = |link: &str| super::link_parts(link);
+        let some = |scheme: &str, host: Option<&str>| {
+            Some((scheme.to_owned(), host.map(str::to_owned)))
+        };
         assert_eq!(
-            super::link_host("svn://user:pw@example.com:3690/x"),
-            Some("example.com".to_owned())
+            parts("http://evil.example\\@good.example/"),
+            some("http", Some("evil.example"))
         );
+        assert_eq!(parts("steam:x://good.example"), some("steam", None));
         assert_eq!(
-            super::link_host("ftp://good.com@evil.example/x"),
-            Some("evil.example".to_owned())
+            parts("svn://user:pw@example.com:3690/x"),
+            some("svn", Some("example.com"))
         );
-        assert_eq!(super::link_host("x://[::1]:80/"), Some("[::1]".to_owned()));
+        assert_eq!(parts("x://[::1]:80/"), some("x", Some("[::1]")));
         assert_eq!(
-            super::link_host("x://b\u{FC}cher.example?q"),
-            Some("b%C3%BCcher.example".to_owned())
+            parts("http://b\u{FC}cher.example/"),
+            some("http", Some("xn--bcher-kva.example"))
         );
-        assert_eq!(super::link_host("mailto:a@b.c"), None);
-        assert_eq!(super::link_host("file:///tmp/x"), None);
+        assert_eq!(parts("mailto:a@b.c"), some("mailto", None));
+        assert_eq!(parts("file:///tmp/x"), some("file", None));
+        assert_eq!(parts("http://[::1/"), None);
     }
 
     /// CFG-DEV-8: a `.command` file opens in Terminal and runs, so its link is refused, not

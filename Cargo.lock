@@ -9987,6 +9987,7 @@ dependencies = [
  "ui",
  "unicode-general-category",
  "unicode-segmentation",
+ "url",
  "urlencoding",
  "util",
  "uuid",
