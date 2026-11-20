@@ -1728,3 +1728,42 @@ pub(super) mod tests {
         until(cx, |cx| text(cx, &second) == "cé");
     }
 }
+
+/// CFG-TOOLBAR-1: the toolbar buttons file (windows-mapping.md, "Toolbar layout") is Notepad++'s
+/// toolbar layout, which it only reads
+/// (`Parameters.cpp:1660-1673`). Tessera has no toolbar, so no code reads or writes the file and
+/// a copied settings folder keeps it byte for byte.
+#[cfg(test)]
+mod toolbar_buttons_conf {
+    fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).expect("a source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn no_code_path_names_the_file() {
+        // Built at run time, so this test's own text does not match.
+        let name = ["toolbar", "ButtonsConf"].concat();
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = Vec::new();
+        for krate in ["tessera", "npp_core", "safe_save"] {
+            sources(&crates.join(krate).join("src"), &mut found);
+        }
+        assert!(found.len() > 50, "{} sources", found.len());
+        let naming: Vec<_> = found
+            .iter()
+            .filter(|path| {
+                std::fs::read_to_string(path)
+                    .expect("a source")
+                    .contains(&name)
+            })
+            .collect();
+        assert!(naming.is_empty(), "{naming:?}");
+    }
+}
