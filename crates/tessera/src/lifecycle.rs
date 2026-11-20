@@ -2265,8 +2265,8 @@ mod tests {
         );
     }
 
-    /// Edits that keep landing while quit writes never let it agree unasked: after
-    /// `QUIT_ROUNDS` snapshots it asks, and Cancel keeps the app.
+    /// Edits that keep landing while quit writes never let it agree unasked: after three rounds
+    /// (03-editing.md, VIEW-QUIT-1) it asks, and Cancel keeps the app.
     #[gpui::test]
     async fn edits_that_keep_landing_during_the_quit_are_asked_about(cx: &mut TestAppContext) {
         let rig = rig(&[("a.txt", b"one\n")], cx).await;
@@ -2305,7 +2305,7 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(10));
         }
         AFTER_READBACK.with(|slot| slot.borrow_mut().take());
-        assert_eq!(rounds.get(), QUIT_ROUNDS);
+        assert_eq!(rounds.get(), 3, "three rounds, then quit asks");
         assert!(asked, "the document was asked about");
         assert_eq!(
             done.borrow_mut().take(),

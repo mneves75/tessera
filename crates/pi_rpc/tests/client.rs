@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use pi_rpc::{AGENT_TOOLS, Agent, Client, Config, Error, Event, TESSERA_FLAGS, child_env};
+use pi_rpc::{Agent, Client, Config, Error, Event, child_env};
 use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -90,15 +90,29 @@ fn marker(event: &Event) -> bool {
 
 const MARKER: &str = r#"printf '%s\n' '{"type":"extension_ui_request","id":"m","method":"notify","message":"marker"}'"#;
 
+/// ADR 0012: the child always gets the flags its table lists, then the extra arguments.
 #[test]
 fn flags_then_extra_args_reach_the_child() {
     let rig = Rig::new();
     let program = rig.script(r#"printf '%s\n' "$@" > "$OUT""#);
     let (client, rx) = rig.spawn(program, vec!["--provider".into(), "x y".into()]);
     collect_until(&rx, is_exited);
-    let mut expected: Vec<String> = TESSERA_FLAGS.iter().map(|s| (*s).to_owned()).collect();
-    expected.extend(["--provider".to_owned(), "x y".to_owned()]);
-    assert_eq!(rig.out_lines(), expected);
+    assert_eq!(
+        rig.out_lines(),
+        [
+            "--mode",
+            "rpc",
+            "--no-tools",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-context-files",
+            "--no-approve",
+            "--no-session",
+            "--provider",
+            "x y",
+        ]
+    );
     client.shutdown(WAIT).expect("shutdown");
 }
 
@@ -143,10 +157,10 @@ fn agent_mode_disables_built_in_tools_and_allows_only_tesseras() {
         .iter()
         .position(|a| a == "--tools")
         .expect("an allowlist");
-    assert_eq!(args[at + 1], AGENT_TOOLS.join(","));
-    assert!(
-        AGENT_TOOLS.iter().all(|t| t.starts_with("tessera_")),
-        "no built-in name"
+    assert_eq!(
+        args[at + 1],
+        "tessera_list_open_documents,tessera_read_document,tessera_propose_edit,tessera_find",
+        "ADR 0021's four tools and no other"
     );
     let at = args.iter().position(|a| a == "-e").expect("the extension");
     assert_eq!(
