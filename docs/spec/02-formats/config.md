@@ -112,7 +112,8 @@ element, a million nodes and attributes in all). Lists stop where Notepad++'s re
   [05-encodings.md](../05-encodings.md) (ENC-SYS-1).
 - **CFG-DEV-8.** `URL` and `uriCustomizedSchemes`: a double click opens only http, https, ftp,
   ftps, sftp and mailto links at once; other links are asked about first, and a `file://` link to
-  a folder, an application or a program is refused (EDIT-URL-1 in [03-editing.md](../03-editing.md)).
+  a folder, an application, a program or a file macOS runs or follows when opened (`.command`,
+  `.webloc` and the other types listed there) is refused (EDIT-URL-1 in [03-editing.md](../03-editing.md)).
 - `DockingManager` is kept as written: Tessera has no docking panels to write it from.
 - `nextUpdateDate` is kept as written; Notepad++ normalizes it through `Date` (`:9268-9300`),
   which only its updater reads.

@@ -815,8 +815,11 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   ftps, sftp and mailto links on the click (`npp_core::url::opens_on_click`). Every other link,
   `file://` and `uriCustomizedSchemes` included, first shows "Open <link>?" with Open and Cancel,
   and opens only on Open. A `file://` link whose target, after resolving symbolic links, is a
-  folder, lies in a `.app` bundle or has an execute bit is refused with a message and never
-  opened (`links::refused`). A path that cannot be resolved is asked about. The check reads the
+  folder, lies in a `.app` bundle, has an execute bit, or is (or lies in) a file of a type macOS
+  launches or follows when it is opened is refused with a message and never opened
+  (`links::refused`). Those types are `.command`, `.tool`, `.terminal`, `.webloc`, `.inetloc`,
+  `.fileloc`, `.app`, `.pkg`, `.mpkg`, `.scpt`, `.scptd`, `.applescript`, `.workflow`, `.action`,
+  `.prefPane` and `.jar`, matched in any case on the resolved path. A path that cannot be resolved is asked about. The check reads the
   file's metadata on the UI thread when the link is double clicked.
 - Deviations: the hover style (`INDIC_EXPLORERLINK`, or `INDIC_FULLBOX` for 3 and 4, `:3704`) is
   not drawn, and the underline takes the text's colour, not `STYLE_DEFAULT`'s (`:3728-3729`); the
@@ -826,6 +829,7 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   `a_click_or_cmd_click_opens_no_link`, `a_disabled_link_is_text`,
   `a_link_without_underline_still_opens`, `a_file_link_to_a_program_is_refused`,
   `a_custom_scheme_link_asks_first`, `file_links_to_folders_applications_and_programs_are_refused`,
+  `file_links_to_types_that_launch_or_redirect_are_refused`, `a_file_link_to_a_command_file_is_refused`,
   `only_web_transfer_and_mail_links_open_on_the_click`, `url_modes_follow_the_config_value`,
   `the_link_at_a_byte_includes_its_end`, `finds_urls_and_trims_what_notepad_plus_plus_trims` and URL-ORACLE-1,
   `notepad_plus_plus_url_detection_tests`: every `u`/`m` pair of `Test/UrlDetection/verifyUrlDetection_1a`

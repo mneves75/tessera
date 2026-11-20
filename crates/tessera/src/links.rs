@@ -123,7 +123,7 @@ fn double_click(
         selections.select_ranges([offset..offset])
     });
     // CFG-DEV-8: only the web, file transfer and mail open on the click; a link to a folder, an
-    // application or a program is refused; every other link is asked about, naming it in full.
+    // application, a program or a file that launches or redirects is refused; every other link is asked about, naming it in full.
     if url::opens_on_click(&link) {
         cx.open_url(&link);
     } else if let Some(what) = refused(&link) {
@@ -171,9 +171,32 @@ pub(crate) fn link_at(editor: &Editor, offset: MultiBufferOffset, cx: &App) -> O
     Some(line[link].to_string())
 }
 
-/// What a `file://` link leads to when Tessera refuses it: a folder, an application bundle (the
-/// path or a folder above it ends `.app`) or an executable file, after resolving links. A path
-/// that cannot be resolved is not refused here; it is asked about like any other link.
+/// The macOS file types that launch something or redirect elsewhere when opened (CFG-DEV-8):
+/// scripts Terminal runs, location files Finder follows, installers, AppleScripts, Automator
+/// workflows and actions, preference panes, Java archives and application bundles.
+const LAUNCHING: &[&str] = &[
+    "command",
+    "tool",
+    "terminal",
+    "webloc",
+    "inetloc",
+    "fileloc",
+    "app",
+    "pkg",
+    "mpkg",
+    "scpt",
+    "scptd",
+    "applescript",
+    "workflow",
+    "action",
+    "prefPane",
+    "jar",
+];
+
+/// What a `file://` link leads to when Tessera refuses it, after resolving links: a folder, an
+/// application bundle, a file of a [`LAUNCHING`] type (the path or a folder above it ends with
+/// one, in any case) or an executable file. A path that cannot be resolved is not refused here;
+/// it is asked about like any other link.
 fn refused(link: &str) -> Option<&'static str> {
     let rest = link
         .get(..7)
@@ -185,14 +208,18 @@ fn refused(link: &str) -> Option<&'static str> {
     let path = urlencoding::decode(path).ok()?;
     let real = std::fs::canonicalize(&*path).ok()?;
     let metadata = std::fs::metadata(&real).ok()?;
-    let bundle = real.ancestors().any(|folder| {
-        folder
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
-    });
+    let typed = |types: &[&str]| {
+        real.ancestors().any(|folder| {
+            folder.extension().is_some_and(|extension| {
+                types.iter().any(|t| extension.eq_ignore_ascii_case(t))
+            })
+        })
+    };
     use std::os::unix::fs::PermissionsExt as _;
-    if bundle {
+    if typed(&["app"]) {
         Some("an application")
+    } else if typed(LAUNCHING) {
+        Some("a file macOS runs or follows when it is opened")
     } else if metadata.is_dir() {
         Some("a folder")
     } else if metadata.permissions().mode() & 0o111 != 0 {
@@ -427,6 +454,83 @@ mod tests {
         assert_eq!(super::refused(&url(&text)), None);
         assert_eq!(super::refused(&url(&root.join("gone"))), None);
         assert_eq!(super::refused("svn://example.com/x"), None);
+    }
+
+    /// CFG-DEV-8: macOS file types that launch or redirect when opened are refused whatever their
+    /// mode, matched case-insensitively on the resolved path, inside a bundle folder too; the
+    /// name of the link that points at one does not matter.
+    #[test]
+    fn file_links_to_types_that_launch_or_redirect_are_refused() {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("canonical");
+        let url = |path: &std::path::Path| {
+            format!(
+                "file://{}",
+                urlencoding::encode(&path.to_string_lossy()).replace("%2F", "/")
+            )
+        };
+        for extension in [
+            "command",
+            "tool",
+            "terminal",
+            "webloc",
+            "inetloc",
+            "fileloc",
+            "app",
+            "pkg",
+            "mpkg",
+            "scpt",
+            "scptd",
+            "applescript",
+            "workflow",
+            "action",
+            "prefPane",
+            "jar",
+        ] {
+            for name in [
+                format!("x.{extension}"),
+                format!("y.{}", extension.to_uppercase()),
+            ] {
+                let file = root.join(&name);
+                std::fs::write(&file, "").expect("seed");
+                assert!(super::refused(&url(&file)).is_some(), "{name}");
+            }
+        }
+        let bundle = root.join("Do.workflow").join("Contents");
+        std::fs::create_dir_all(&bundle).expect("bundle");
+        std::fs::write(bundle.join("document.wflow"), "").expect("seed");
+        assert!(super::refused(&url(&bundle.join("document.wflow"))).is_some());
+        let link = root.join("notes.txt");
+        std::os::unix::fs::symlink(root.join("x.command"), &link).expect("symlink");
+        assert!(super::refused(&url(&link)).is_some(), "through a link");
+        let named = root.join("plain.command.txt");
+        std::fs::write(root.join("plain.txt"), "").expect("seed");
+        std::os::unix::fs::symlink(root.join("plain.txt"), &named).expect("symlink");
+        assert_eq!(super::refused(&url(&named)), None, "the target decides");
+    }
+
+    /// CFG-DEV-8: a `.command` file opens in Terminal and runs, so its link is refused, not
+    /// asked about.
+    #[gpui::test]
+    async fn a_file_link_to_a_command_file_is_refused(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("folder");
+        let deep = folder
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("d".repeat(200))
+            .join("e".repeat(200));
+        std::fs::create_dir_all(&deep).expect("folders");
+        let script = deep.join("run.command");
+        std::fs::write(&script, "echo hi\n").expect("seed");
+        let mut opened = line_document(&format!("file://{}", script.display()), "2", cx).await;
+        let (on_link, cx) = (opened.on_link, &mut opened.cx);
+        double_click(cx, on_link);
+        let (message, _) = cx.pending_prompt().expect("a prompt");
+        assert_eq!(message, "Tessera does not open this link.");
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
     }
 
     /// CFG-DEV-8: a `file://` link to a program is refused with a message and never opened; on
