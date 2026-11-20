@@ -128,11 +128,12 @@ fn buffers(workspace: &Workspace, scope: Scope, cx: &App) -> Vec<Entity<Buffer>>
     buffers
 }
 
-/// One question or reload to do, in order.
+/// One question or reload to do, in order. Its reaction is decided in its turn, from the
+/// buffer as it is then ([`reload_in_turn`]).
 struct Pending {
     buffer: Entity<Buffer>,
     path: String,
-    reaction: Reaction,
+    status: file_state::Status,
     known: Known,
 }
 
@@ -166,12 +167,11 @@ fn check(
         let Some(status) = changed.status else {
             continue;
         };
-        let reaction = file_state::reaction(status, dirty, false, setting);
-        if reaction != Reaction::Nothing {
+        if file_state::reaction(status, dirty, false, setting) != Reaction::Nothing {
             pending.push(Pending {
                 buffer,
                 path: path.display().to_string(),
-                reaction,
+                status,
                 known,
             });
         }
@@ -183,61 +183,113 @@ fn check(
         for Pending {
             buffer,
             path,
-            reaction,
+            status,
             known,
         } in pending
         {
-            match reaction {
-                Reaction::Nothing => {}
-                Reaction::Reload { to_end } => {
-                    reload(&documents, &buffer, to_end, &workspace, cx).await;
-                }
-                Reaction::AskReload { dirty, to_end } => {
-                    // `doReloadOrNot` (`Notepad_plus.cpp:2650-2668`). The dirty question's default
-                    // is No (`MB_DEFBUTTON2`): NSAlert's first button takes Return.
-                    let (key, fallback, buttons) = if dirty {
-                        (
-                            "DoReloadOrNotAndLooseChange",
-                            "\"$STR_REPLACE$\"\n\nThis file has been modified by another program.\nDo you want to reload it and lose the changes made in Notepad++?",
-                            ["No", "Yes"],
-                        )
-                    } else {
-                        (
-                            "DoReloadOrNot",
-                            "\"$STR_REPLACE$\"\n\nThis file has been modified by another program.\nDo you want to reload it?",
-                            ["Yes", "No"],
-                        )
-                    };
-                    let yes = ask(&workspace, key, fallback, &buttons, &path, cx).await;
-                    if yes {
-                        reload(&documents, &buffer, to_end, &workspace, cx).await;
-                    } else {
-                        // Notepad_plus.cpp:6856-6862: the text stays, unsaved and out of sync.
-                        let _ = cx.update(|_, cx| keep_unsynced(&documents, &buffer, known, cx));
+            if status == file_state::Status::Deleted {
+                // `doCloseOrNot` (`Notepad_plus.cpp:2669-2678`): only its No closes, in
+                // every view and unasked. A question ended any other way keeps the text.
+                let fallback =
+                    "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
+                let answer = ask_keep(&workspace, fallback, &path, cx).await;
+                if answer == Some(false) {
+                    let id = buffer.entity_id();
+                    // From the app, not this window's update: the close updates every
+                    // window, this one included.
+                    let app: &gpui::AsyncApp = cx;
+                    let closing = app.update(|cx| close_everywhere(id, cx));
+                    for close in closing {
+                        close.await.ok();
                     }
                 }
-                Reaction::AskKeep => {
-                    // `doCloseOrNot` (`Notepad_plus.cpp:2669-2678`): only its No closes, in
-                    // every view and unasked. A question ended any other way keeps the text.
-                    let fallback =
-                        "The file \"$STR_REPLACE$\" doesn't exist anymore.\nKeep this file in editor?";
-                    let answer = ask_keep(&workspace, fallback, &path, cx).await;
-                    if answer == Some(false) {
-                        let id = buffer.entity_id();
-                        // From the app, not this window's update: the close updates every
-                        // window, this one included.
-                        let app: &gpui::AsyncApp = cx;
-                        let closing = app.update(|cx| close_everywhere(id, cx));
-                        for close in closing {
-                            close.await.ok();
-                        }
-                    }
-                }
+            } else {
+                let turn = Turn {
+                    documents: &documents,
+                    buffer: &buffer,
+                    path: &path,
+                    status,
+                    known,
+                    setting,
+                };
+                reload_in_turn(turn, &workspace, cx).await;
             }
         }
         anyhow::Ok(())
     })
     .detach();
+}
+
+/// A changed file's turn in the queue.
+struct Turn<'a> {
+    documents: &'a Arc<Documents>,
+    buffer: &'a Entity<Buffer>,
+    path: &'a str,
+    status: file_state::Status,
+    known: Known,
+    setting: AutoDetection,
+}
+
+/// A changed file's turn: `notifyBufferChanged`'s reaction from the buffer's dirty state now,
+/// not when the queue was made, since text typed while an earlier file was asked about or
+/// reloaded must not be reloaded over unasked (review 5, P1). Text typed while the file itself
+/// is read abandons the reload (ADR 0016) and asks the dirty question; so does text typed while
+/// a question waited. Notepad++ reloads synchronously, so neither can happen there.
+async fn reload_in_turn(
+    turn: Turn<'_>,
+    workspace: &gpui::WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    let Turn {
+        documents,
+        buffer,
+        path,
+        status,
+        known,
+        setting,
+    } = turn;
+    loop {
+        let Ok((dirty, version)) = cx.update(|_, cx| {
+            let buffer = buffer.read(cx);
+            (buffer.has_unsaved_edits(), buffer.version())
+        }) else {
+            return;
+        };
+        let to_end = match file_state::reaction(status, dirty, false, setting) {
+            Reaction::Reload { to_end } => to_end,
+            Reaction::AskReload { dirty, to_end } => {
+                // `doReloadOrNot` (`Notepad_plus.cpp:2650-2668`). The dirty question's default
+                // is No (`MB_DEFBUTTON2`): NSAlert's first button takes Return.
+                let (key, fallback, buttons) = if dirty {
+                    (
+                        "DoReloadOrNotAndLooseChange",
+                        "\"$STR_REPLACE$\"\n\nThis file has been modified by another program.\nDo you want to reload it and lose the changes made in Notepad++?",
+                        ["No", "Yes"],
+                    )
+                } else {
+                    (
+                        "DoReloadOrNot",
+                        "\"$STR_REPLACE$\"\n\nThis file has been modified by another program.\nDo you want to reload it?",
+                        ["Yes", "No"],
+                    )
+                };
+                if !ask(workspace, key, fallback, &buttons, path, cx).await {
+                    // Notepad_plus.cpp:6856-6862: the text stays, unsaved and out of sync.
+                    let _ = cx.update(|_, cx| keep_unsynced(documents, buffer, known, cx));
+                    return;
+                }
+                let typed = cx.update(|_, cx| buffer.read(cx).version() != version);
+                if typed.unwrap_or(true) {
+                    continue;
+                }
+                to_end
+            }
+            Reaction::Nothing | Reaction::AskKeep => return,
+        };
+        if !reload(documents, buffer, to_end, workspace, cx).await {
+            return;
+        }
+    }
 }
 
 /// The read-only attribute and the deletion's unsaved state, at once (`Buffer.cpp:494-533`).
@@ -258,24 +310,30 @@ fn apply(documents: &Documents, buffer: &Entity<Buffer>, changed: Changed, cx: &
 }
 
 /// Yes, or the silent reload: Tessera's armed reload, then `performPostReload`'s scroll to the
-/// end in each view showing the buffer (`Notepad_plus.cpp:5313-5330`).
+/// end in each view showing the buffer (`Notepad_plus.cpp:5313-5330`). True when it was
+/// abandoned for text typed while the file was read, which that text keeps (ADR 0016).
 async fn reload(
     documents: &Arc<Documents>,
     buffer: &Entity<Buffer>,
     to_end: bool,
     workspace: &gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
-) {
-    let Ok(reloading) = cx.update(|_, cx| {
+) -> bool {
+    let Ok((reloading, version)) = cx.update(|_, cx| {
         documents.arm_reload(buffer.entity_id());
-        buffer.update(cx, |buffer, cx| buffer.reload(cx))
+        let version = buffer.read(cx).version();
+        (buffer.update(cx, |buffer, cx| buffer.reload(cx)), version)
     }) else {
-        return;
+        return false;
     };
-    // A reload abandoned for text typed while it read keeps that text (ADR 0016).
-    reloading.await.ok();
+    // An abandoned reload drops its sender; so does a failed one, with nothing typed.
+    if reloading.await.is_err() {
+        return cx
+            .update(|_, cx| buffer.read(cx).version() != version)
+            .unwrap_or(false);
+    }
     if !to_end {
-        return;
+        return false;
     }
     let id = buffer.entity_id();
     let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -300,6 +358,7 @@ async fn reload(
             }
         }
     });
+    false
 }
 
 /// No: the buffer is unsaved, and Zed's own conflict state takes the new time so it does not ask
@@ -660,6 +719,82 @@ mod tests {
         assert!(message.contains("lose the changes"), "{message}");
         assert_eq!(text(&open, 0, cx), "mine two\n");
         assert!(unsaved(&open, 0, cx));
+    }
+
+    /// The user leaves the app and comes back, and the test steps the tasks one at a time until
+    /// `started` holds: nothing after that has run yet.
+    fn reactivate_until(
+        open: &Open,
+        cx: &mut TestAppContext,
+        mut started: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        settle(cx);
+        VisualTestContext::from_window(open.window.into(), cx).deactivate_window();
+        open.window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("window");
+        for _ in 0..100_000 {
+            if started(cx) {
+                return;
+            }
+            if !cx.executor().tick() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        panic!("never started");
+    }
+
+    fn reloading(open: &Open, at: usize, cx: &mut TestAppContext) -> bool {
+        let buffer = buffer_of(open, &open.paths[at], cx).expect("open");
+        buffer.read_with(cx, |buffer, _| buffer.is_reloading())
+    }
+
+    fn type_into(open: &Open, at: usize, text: &str, cx: &mut TestAppContext) {
+        let buffer = buffer_of(open, &open.paths[at], cx).expect("open");
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, text)], None, cx));
+    }
+
+    /// `autoOld`, two clean files changed: text typed into the second while the first reloads
+    /// is not reloaded over; its turn asks the dirty question (`doReloadOrNot`,
+    /// `Notepad_plus.cpp:2650-2668`), and No keeps it (review 5, P1).
+    #[gpui::test]
+    async fn a_queued_reload_asks_when_its_buffer_became_dirty(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "a\n"), ("b.txt", "b\n")], "autoOld", cx).await;
+        change(&open.paths[0], "a2\n");
+        change(&open.paths[1], "b2\n");
+        let mut first = None;
+        reactivate_until(&open, cx, |cx| {
+            first = (0..2).find(|&at| reloading(&open, at, cx));
+            first.is_some()
+        });
+        let second = 1 - first.expect("one reloads first");
+        type_into(&open, second, "mine ", cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        let message = answer(cx, "No");
+        assert!(message.contains("lose the changes"), "{message}");
+        let names = ["a", "b"];
+        assert_eq!(text(&open, second, cx), format!("mine {}\n", names[second]));
+        assert!(unsaved(&open, second, cx));
+        assert_eq!(
+            text(&open, first.expect("first"), cx),
+            format!("{}2\n", names[1 - second])
+        );
+    }
+
+    /// `auto`: text typed while the file is being read for its silent reload is kept, and the
+    /// dirty question is asked; Yes then reloads (review 5, P1).
+    #[gpui::test]
+    async fn an_edit_during_its_own_reload_asks(cx: &mut TestAppContext) {
+        let open = open(&[("a.txt", "one\n")], "auto", cx).await;
+        change(&open.paths[0], "two\n");
+        reactivate_until(&open, cx, |cx| reloading(&open, 0, cx));
+        type_into(&open, 0, "mine ", cx);
+        until(cx, |cx| cx.has_pending_prompt());
+        assert_eq!(text(&open, 0, cx), "mine one\n");
+        let message = answer(cx, "Yes");
+        assert!(message.contains("lose the changes"), "{message}");
+        until(cx, |cx| text(&open, 0, cx) == "two\n");
+        assert!(!unsaved(&open, 0, cx));
     }
 
     /// `no`: nothing is checked.
