@@ -147,6 +147,13 @@ fn write(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<(), String> 
             path.display()
         ));
     }
+    // Never over, or signing, bytes Tessera did not just read and check (final review 8).
+    if !unchanged_on_disk(cx) {
+        return Err(format!(
+            "“{}” was changed outside Tessera, so it is not replaced. Review it, then choose Run › Validate shortcuts.xml.",
+            path.display()
+        ));
+    }
     let Some(user) = cx.try_global::<UserShortcuts>() else {
         return Err(format!("“{}” is not open.", path.display()));
     };
@@ -168,6 +175,19 @@ fn write(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) -> Result<(), String> 
     reload(cx);
     sign(bytes, cx);
     Ok(())
+}
+
+/// Whether the file on disk still holds the bytes Tessera parsed: read again now, through the
+/// settings door. A file missing or unreadable is changed.
+fn unchanged_on_disk(cx: &App) -> bool {
+    let Some(user) = cx.try_global::<UserShortcuts>() else {
+        return false;
+    };
+    let Some(root) = cx.try_global::<Themes>().and_then(|t| t.root.as_ref()) else {
+        return false;
+    };
+    root.read(Path::new(SHORTCUTS), format::MAX_BYTES + 1)
+        .is_ok_and(|bytes| bytes == user.0.bytes())
 }
 
 /// Stores the HMAC of `bytes` in `config.xml`, as Notepad++ does after its own write
@@ -250,7 +270,9 @@ pub enum Trust {
     Tampered,
 }
 
-/// Compares the HMAC of the bytes Tessera parsed with `config.xml`'s. The shipped file is trusted
+/// Compares the HMAC of the bytes Tessera parsed with `config.xml`'s, once the file on disk is
+/// read again and still holds those bytes: one changed outside Tessera since it was read is
+/// `Tampered` until Validate reads it (final review 8). The shipped file is trusted
 /// without one: it is Tessera's own constant, written on first run, where Notepad++ stores its
 /// HMAC at that write (`Parameters.cpp:1689-1699`) and Tessera does not ask the Keychain at launch.
 pub fn check(cx: &App) -> Task<Trust> {
@@ -259,21 +281,25 @@ pub fn check(cx: &App) -> Task<Trust> {
         if let Some(pending) = pending {
             pending.await;
         }
-        let (bytes, stored) = cx.update(|cx| {
+        let (bytes, unchanged, stored) = cx.update(|cx| {
             let bytes = cx
                 .try_global::<UserShortcuts>()
                 .map(|user| user.0.bytes().to_vec());
+            let unchanged = unchanged_on_disk(cx);
             let stored = cx
                 .try_global::<Preferences>()
                 .and_then(|p| p.config.value(HMAC_ENTRY, Some("value")))
                 .unwrap_or_default()
                 .to_string();
-            (bytes, stored)
+            (bytes, unchanged, stored)
         });
         // Without a file there is no saved macro or command to run.
         let Some(bytes) = bytes else {
             return Trust::Trusted;
         };
+        if !unchanged {
+            return Trust::Tampered;
+        }
         if bytes == SHIPPED_FILE.as_bytes() {
             return Trust::Trusted;
         }

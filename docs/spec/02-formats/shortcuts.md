@@ -216,7 +216,13 @@ Tessera: the same flow, with a 32-byte key generated on first use and kept in th
 so a `config.xml` imported from Windows leaves macros and Run commands blocked until the user
 validates the file ([windows-mapping.md](../windows-mapping.md)). The HMAC is over the bytes that
 were parsed, read once, so the file cannot change between check and use
-(`crates/tessera/src/user_shortcuts.rs`; test `validate_trusts_the_file_and_runs_nothing`).
+(`crates/tessera/src/user_shortcuts.rs`; test `validate_trusts_the_file_and_runs_nothing`). Each
+trust check and each write first reads the file on disk again: when it no longer holds the parsed
+bytes (edited outside Tessera during the session, replaced or deleted), the cached macros and Run
+commands do not run, nothing is written or signed, and the Security Warning asks for Validate
+(final review 8; `an_edit_outside_tessera_mid_session_blocks_runs_and_writes`). A write signs only
+the bytes it wrote, over a file it has just read and found unchanged; an edit landing between that
+read and the settings door's atomic replace is lost (residual, same-user).
 
 - The key is read on the first trust check, write or Validate, never at launch. So the first-run
   write does not store an HMAC; instead the file is trusted while its bytes are exactly
