@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod api;
+pub mod auto_insert;
 pub mod backup;
 pub mod change_history;
 #[rustfmt::skip]

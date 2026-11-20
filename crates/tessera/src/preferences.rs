@@ -144,6 +144,8 @@ pub fn apply(cx: &mut App) {
         });
     });
     crate::recent::apply(cx);
+    // The Language menu follows `langsExcluded` (LANG-MENU-5).
+    crate::menus::refresh(cx);
 }
 
 /// `TabSetting replaceBySpace="yes"` applied, for the editing tests whose cases are written in
@@ -219,6 +221,31 @@ fn zed_settings(config: &Config, langs: &Langs, content: &mut settings::Settings
     });
     // `SCI_SETCARETPERIOD` 0 stops the blink (`NppBigSwitch.cpp:2130-2131`).
     content.editor.cursor_blink = Some(field(config, "Caret", Some("blinkRate")) != "0");
+    tab_and_status_bars(config, content);
+}
+
+/// T3's tab bar and status bar fields (CFG-APPLY-1). `TabBar hide` hides each view's tab bar
+/// (`TAB_HIDE`, `Notepad_plus_Window.cpp:165-172`); `closeButton` and `buttonsOninactiveTabs` say where the
+/// close button shows (`TabBar.cpp:520-570`: off on inactive tabs, it shows on the hovered tab);
+/// `StatusBar` shows or hides the status bar (`Parameters.cpp:6097-6100`).
+fn tab_and_status_bars(config: &Config, content: &mut settings::SettingsContent) {
+    let tab_bar = |attr| field(config, "TabBar", Some(attr)) == "yes";
+    content.tab_bar.get_or_insert_default().show = Some(!tab_bar("hide"));
+    content.tabs.get_or_insert_default().show_close_button = Some(if !tab_bar("closeButton") {
+        settings::ShowCloseButton::Hidden
+    } else if tab_bar("buttonsOninactiveTabs") {
+        settings::ShowCloseButton::Always
+    } else {
+        settings::ShowCloseButton::Hover
+    });
+    content.status_bar.get_or_insert_default().show =
+        Some(field(config, "StatusBar", None) != "hide");
+}
+
+/// Whether `config.xml`'s `StatusBar` shows the status bar; leaving Post-It gives it back only then.
+pub fn status_bar_shown(cx: &App) -> bool {
+    cx.try_global::<Preferences>()
+        .is_none_or(|preferences| field(&preferences.config, "StatusBar", None) != "hide")
 }
 
 /// A new document's format (`Buffer.cpp:107-114`): `NewDocDefaultSettings`' EOL and encoding.
@@ -255,6 +282,12 @@ pub struct AutoCompletion {
     /// `triggerFromNbChar`: the word's length that opens it.
     pub from_len: usize,
     pub ignore_numbers: bool,
+    /// `insertSelectedItemUseENTER` and `_TAB`: the key inserts the list's selection
+    /// (`NppNotification.cpp:630-646`).
+    pub enter_inserts: bool,
+    pub tab_inserts: bool,
+    /// `funcParams`: typing `(` or a separator shows the call tip (`AutoCompletion.cpp:1056`).
+    pub func_params: bool,
 }
 
 /// The views' word characters: `wordCharList useDefault` and `charsAdded`
@@ -307,6 +340,9 @@ pub fn auto_completion(cx: &App) -> AutoCompletion {
         },
         from_len: get("triggerFromNbChar", "1").parse().unwrap_or(1),
         ignore_numbers: get("autoCIgnoreNumbers", "yes") == "yes",
+        enter_inserts: get("insertSelectedItemUseENTER", "yes") == "yes",
+        tab_inserts: get("insertSelectedItemUseTAB", "yes") == "yes",
+        func_params: get("funcParams", "yes") == "yes",
     }
 }
 
@@ -322,6 +358,44 @@ mod tests {
     }
 
     const MINIMAL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<NotepadPlus>\n    <GUIConfigs>\n        <GUIConfig name=\"TabSetting\" replaceBySpace=\"yes\" size=\"2\" />\n    </GUIConfigs>\n</NotepadPlus>\n";
+
+    /// `TabBar hide`, `closeButton`, `buttonsOninactiveTabs` and `StatusBar` set Zed's tab bar,
+    /// close button and status bar settings; Notepad++'s defaults show both bars and the close
+    /// button on the active and hovered tab.
+    #[test]
+    fn tab_and_status_bar_fields_set_zeds_settings() {
+        let read = |changes: &[(&str, Option<&str>, &str)]| {
+            let mut config = Config::default();
+            for (entry, attr, raw) in changes {
+                assert!(config.set(entry, *attr, raw), "{entry} {attr:?}");
+            }
+            let mut content = settings::SettingsContent::default();
+            tab_and_status_bars(&config, &mut content);
+            (
+                content.tab_bar.and_then(|bar| bar.show),
+                content.tabs.and_then(|tabs| tabs.show_close_button),
+                content.status_bar.and_then(|bar| bar.show),
+            )
+        };
+        use settings::ShowCloseButton::{Always, Hidden, Hover};
+        assert_eq!(read(&[]), (Some(true), Some(Hover), Some(true)));
+        assert_eq!(
+            read(&[
+                ("TabBar", Some("hide"), "yes"),
+                ("TabBar", Some("buttonsOninactiveTabs"), "yes"),
+                ("StatusBar", None, "hide"),
+            ]),
+            (Some(false), Some(Always), Some(false))
+        );
+        assert_eq!(
+            read(&[
+                ("TabBar", Some("closeButton"), "no"),
+                ("TabBar", Some("buttonsOninactiveTabs"), "yes"),
+            ])
+            .1,
+            Some(Hidden)
+        );
+    }
 
     #[test]
     fn a_missing_file_gives_the_defaults_and_is_written() {

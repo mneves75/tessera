@@ -7,6 +7,7 @@ use editor::display_map::Crease;
 use editor::{Editor, FoldPlaceholder, MultiBufferOffset, ToPoint as _};
 use std::collections::{HashMap, HashSet};
 
+use futures::FutureExt as _;
 use gpui::{App, BorrowAppContext as _, Context, Focusable as _, Global, Window, WindowId};
 use language::Point;
 use language::language_settings::AllLanguageSettings;
@@ -89,6 +90,13 @@ pub(crate) fn run(
     super::done()
 }
 
+/// The clones still making a workspace's sub view (`split_and_clone` adds the pane only once the
+/// clone is made), by workspace.
+#[derive(Default)]
+struct PendingSplits(HashMap<gpui::EntityId, futures::future::Shared<gpui::Task<()>>>);
+
+impl Global for PendingSplits {}
+
 /// View › Move to Other View and Clone to Other View (`Notepad_plus::docGotoAnotherEditView`,
 /// `Notepad_plus.cpp:5178-5260`, VIEW-MOVE-1): the active document goes to `otherView()`
 /// (`Notepad_plus.cpp:5196`), the sub view from the main view and the main view from the sub
@@ -101,6 +109,22 @@ fn to_other_view(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> super::Done {
+    // A clone that is still making the sub view: this request waits for it and runs against the
+    // two views it leaves, as Notepad++ runs them one after the other.
+    let id = cx.entity_id();
+    if let Some(pending) = cx
+        .try_global::<PendingSplits>()
+        .and_then(|pending| pending.0.get(&id).cloned())
+    {
+        return cx.spawn_in(window, async move |workspace, cx| {
+            pending.await;
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    to_other_view(clone, workspace, window, cx)
+                })?
+                .await
+        });
+    }
     let source = workspace.active_pane().clone();
     let Some(item) = source.read(cx).active_item() else {
         return super::done();
@@ -116,7 +140,18 @@ fn to_other_view(
     else {
         if clone {
             let split =
-                workspace.split_and_clone(source, workspace::SplitDirection::Right, window, cx);
+                workspace.split_and_clone(source, crate::menus::split_direction(cx), window, cx);
+            let split = cx
+                .spawn(async move |_, cx| {
+                    split.await;
+                    cx.update(|cx| {
+                        cx.default_global::<PendingSplits>().0.remove(&id);
+                    });
+                })
+                .shared();
+            cx.default_global::<PendingSplits>()
+                .0
+                .insert(id, split.clone());
             return cx.spawn(async move |_, _| {
                 split.await;
                 Ok(())
@@ -124,7 +159,7 @@ fn to_other_view(
         }
         // A view's only tab stays when the other view is hidden (`Notepad_plus.cpp:5182-5189`).
         if source.read(cx).items_len() > 1 {
-            workspace.split_and_move(source, workspace::SplitDirection::Right, window, cx);
+            workspace.split_and_move(source, crate::menus::split_direction(cx), window, cx);
         }
         return super::done();
     };
@@ -151,8 +186,24 @@ fn to_other_view(
         }
         return super::done();
     }
+    // A pinned document arrives as the other view's last pinned tab (`Notepad_plus.cpp:5244-5249`).
+    let pinned = source
+        .read(cx)
+        .index_for_item(item.as_ref())
+        .is_some_and(|index| index < source.read(cx).pinned_count());
+    let arrive = move |pane: &workspace::Pane| {
+        if pinned {
+            pane.pinned_count()
+        } else {
+            pane.items_len()
+        }
+    };
     if !clone {
-        workspace::move_active_item(&source, &destination, true, true, window, cx);
+        let at = arrive(destination.read(cx));
+        workspace::move_item(&source, &destination, item.item_id(), at, true, window, cx);
+        if pinned {
+            destination.update(cx, |pane, _| pane.set_pinned_count(at + 1));
+        }
         return super::done();
     }
     let made = item.clone_on_split(workspace.database_id(), window, cx);
@@ -162,8 +213,11 @@ fn to_other_view(
             return Ok(());
         };
         destination.update_in(cx, |pane, window, cx| {
-            let at = pane.items_len();
-            pane.add_item(made, true, true, Some(at), window, cx)
+            let at = arrive(pane);
+            pane.add_item(made, true, true, Some(at), window, cx);
+            if pinned {
+                pane.set_pinned_count(at + 1);
+            }
         })
     })
 }
@@ -515,7 +569,7 @@ fn forget_window(cx: &mut App, window: WindowId) {
     });
     if was_post_it {
         let any_post_it = cx.global::<SpecialViews>().0.values().any(|s| s.post_it);
-        set_status_bar(!any_post_it, cx);
+        set_status_bar(!any_post_it && crate::preferences::status_bar_shown(cx), cx);
     }
 }
 
@@ -542,7 +596,7 @@ fn toggle_post_it(workspace: &Workspace, window: &mut Window, cx: &mut Context<W
         .0
         .values()
         .any(|special| special.post_it);
-    set_status_bar(!any_post_it, cx);
+    set_status_bar(!any_post_it && crate::preferences::status_bar_shown(cx), cx);
     for pane in workspace.panes() {
         pane.update(cx, |_, cx| cx.notify());
     }
@@ -1024,6 +1078,113 @@ mod tests {
         );
         funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
         assert_eq!(views(cx, &workspace), (strings(&[&["b.txt", "a.txt"]]), 0));
+    }
+
+    /// A pinned document moved or cloned to the other view arrives pinned, as that view's last
+    /// pinned tab (`docGotoAnotherEditView`, `Notepad_plus.cpp:5244-5249`, `tabToStart` stopping at
+    /// the pinned tabs, `TabBar.cpp:486-502`, `:1892`).
+    #[gpui::test]
+    async fn a_pinned_document_arrives_pinned_in_the_other_view(cx: &mut TestAppContext) {
+        let (window, workspace) =
+            window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")]).await;
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        let pinned = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .panes()
+                    .iter()
+                    .map(|pane| pane.read(cx).pinned_count())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let main = workspace.read_with(cx, |workspace, _| workspace.panes()[0].clone());
+        main.update(cx, |pane, _| pane.set_pinned_count(2));
+        funnel(cx, window, &workspace, "IDM_VIEW_TAB_START");
+        funnel(cx, window, &workspace, "IDM_VIEW_GOTO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["b.txt"], &["a.txt", "c.txt"]]), 1)
+        );
+        assert_eq!(
+            pinned(cx),
+            [1, 1],
+            "a.txt stays pinned, b.txt keeps its pin"
+        );
+        funnel(cx, window, &workspace, "IDM_VIEW_SWITCHTO_OTHER_VIEW");
+        funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["b.txt"], &["a.txt", "b.txt", "c.txt"]]), 1)
+        );
+        assert_eq!(
+            pinned(cx),
+            [1, 2],
+            "the clone of a pinned document is pinned"
+        );
+    }
+
+    /// Two clones sent before the first has made the sub view run one after the other, as
+    /// Notepad++ runs its commands: the second finds the sub view the first made, and there are
+    /// never three views (Codex review 4).
+    #[gpui::test]
+    async fn two_queued_clones_make_one_sub_view(cx: &mut TestAppContext) {
+        let (window, workspace) = window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+        let (_, _, id) = npp_core::menu::commands()
+            .into_iter()
+            .find(|(_, _, id)| id.name == "IDM_VIEW_CLONE_TO_ANOTHER_VIEW")
+            .expect("a menu command");
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::menus::run(workspace, id, window, cx);
+                    crate::menus::run(workspace, id, window, cx);
+                })
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert_eq!(
+            views(cx, &workspace),
+            (strings(&[&["a.txt", "b.txt"], &["b.txt"]]), 0)
+        );
+    }
+
+    /// The sub view opens beside the main view, or below it when `ScintillaViewsSplitter` is
+    /// `horizontal` (`Notepad_plus.cpp:500-504`).
+    #[gpui::test]
+    async fn the_sub_view_opens_where_the_splitter_says(cx: &mut TestAppContext) {
+        for (splitter, below) in [("vertical", false), ("horizontal", true)] {
+            let (window, workspace) =
+                window_with_files(cx, &[("a.txt", "a"), ("b.txt", "b")]).await;
+            cx.update(|cx| {
+                let preferences = cx.global_mut::<crate::preferences::Preferences>();
+                assert!(preferences.change("ScintillaViewsSplitter", None, splitter));
+            });
+            funnel(cx, window, &workspace, "IDM_VIEW_CLONE_TO_ANOTHER_VIEW");
+            let vcx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            vcx.run_until_parked();
+            let (main, sub) = workspace.update(vcx, |workspace, _| {
+                let panes = workspace.panes();
+                (
+                    workspace
+                        .bounding_box_for_pane(&panes[0])
+                        .expect("laid out"),
+                    workspace
+                        .bounding_box_for_pane(&panes[1])
+                        .expect("laid out"),
+                )
+            });
+            assert_eq!(
+                sub.top() > main.top(),
+                below,
+                "{splitter}: {main:?} {sub:?}"
+            );
+            assert_eq!(
+                sub.left() > main.left(),
+                !below,
+                "{splitter}: {main:?} {sub:?}"
+            );
+        }
     }
 
     /// Moving a view's only tab while the other view is hidden does nothing

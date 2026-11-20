@@ -6,10 +6,12 @@ use workspace::Workspace;
 
 mod binary;
 mod change_history;
+mod close;
 mod column;
 mod comment;
 mod edit;
 pub(crate) mod file;
+mod fold;
 mod hash;
 mod help;
 mod hide_lines;
@@ -119,10 +121,12 @@ const MODULES: &[(&[&str], &[&str], Run)] = &[
         change_history::REACHES_OUT,
         change_history::run,
     ),
+    (close::STAYS_IN, close::REACHES_OUT, close::run),
     (column::STAYS_IN, column::REACHES_OUT, column::run),
     (comment::STAYS_IN, comment::REACHES_OUT, comment::run),
     (edit::STAYS_IN, edit::REACHES_OUT, edit::run),
     (file::STAYS_IN, file::REACHES_OUT, file::run),
+    (fold::STAYS_IN, fold::REACHES_OUT, fold::run),
     (hash::STAYS_IN, hash::REACHES_OUT, hash::run),
     (help::STAYS_IN, help::REACHES_OUT, help::run),
     (

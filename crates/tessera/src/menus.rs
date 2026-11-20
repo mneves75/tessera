@@ -15,8 +15,8 @@ use npp_core::lang_menu::{self, Pick};
 use npp_core::menu::{CommandId, MAIN_MENU, MenuEntry, WINDOW_MRU_MAX, window_menu_label};
 use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{
-    CloseAllItemsAndPanes, NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace,
-    pane, pane::CloseActiveItem,
+    NewFile, OpenOptions, OpenVisible, Save, SaveAs, SaveIntent, Workspace, pane,
+    pane::CloseActiveItem,
 };
 
 actions!(
@@ -115,6 +115,8 @@ pub struct MenuState {
     /// The recent files' labels, newest first, and whether they go in a submenu (FILE-RECENT-1).
     pub recent: Vec<String>,
     pub recent_in_submenu: bool,
+    /// The Language menu's compact form and excluded languages (`langsExcluded`).
+    pub language_shape: lang_menu::Shape,
 }
 
 impl MenuState {
@@ -172,6 +174,7 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         macro_saved: false,
         recent: Vec::new(),
         recent_in_submenu: false,
+        language_shape: language_shape(cx),
     }
 }
 
@@ -254,6 +257,50 @@ pub fn refresh(cx: &mut App) {
     });
 }
 
+/// The Language menu's shape from `config.xml`'s `langsExcluded` (`Parameters.cpp:6575-6712`).
+pub(crate) fn language_shape(cx: &App) -> lang_menu::Shape {
+    let Some(config) = cx
+        .try_global::<crate::preferences::Preferences>()
+        .map(|preferences| &preferences.config)
+    else {
+        return lang_menu::Shape::default();
+    };
+    let mut groups = [0u8; 13];
+    for (index, group) in groups.iter_mut().enumerate() {
+        *group = config
+            .value("langsExcluded", Some(&format!("gr{index}")))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+    }
+    let compact = config.value("langsExcluded", Some("langMenuCompact")) != Some("no");
+    lang_menu::Shape::new(groups, compact)
+}
+
+/// The Language menu as `shape` has it: without the excluded languages' items, and, compact,
+/// without the letter submenus left empty (`Notepad_plus.cpp:637-660`).
+fn shape_language_menu(items: Vec<MenuItem>, shape: &lang_menu::Shape) -> Vec<MenuItem> {
+    items
+        .into_iter()
+        .filter_map(|item| match item {
+            MenuItem::Action { ref action, .. }
+                if action
+                    .as_any()
+                    .downcast_ref::<NppCommand>()
+                    .is_some_and(|command| shape.excludes(command.id.value)) =>
+            {
+                None
+            }
+            MenuItem::Submenu(mut menu) => {
+                let had_items = !menu.items.is_empty();
+                menu.items = shape_language_menu(menu.items, shape);
+                (!(shape.compact && had_items && menu.items.is_empty()))
+                    .then_some(MenuItem::Submenu(menu))
+            }
+            other => Some(other),
+        })
+        .collect()
+}
+
 /// Rebuilds the menus whenever a workspace's tabs, panes or active document change, or its
 /// window becomes active.
 pub fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut gpui::Context<Workspace>) {
@@ -290,6 +337,21 @@ pub(crate) fn label(entry_label: &'static str) -> &'static str {
     }
 }
 
+/// Where the sub view opens (`ScintillaViewsSplitter`, `Parameters.cpp:6353-6367`, used at
+/// `Notepad_plus.cpp:500-504`): beside the main view for `vertical` (the splitter), below it for
+/// `horizontal`.
+pub(crate) fn split_direction(cx: &gpui::App) -> workspace::SplitDirection {
+    let horizontal = cx
+        .try_global::<crate::preferences::Preferences>()
+        .and_then(|preferences| preferences.config.value("ScintillaViewsSplitter", None))
+        == Some("horizontal");
+    if horizontal {
+        workspace::SplitDirection::Down
+    } else {
+        workspace::SplitDirection::Right
+    }
+}
+
 /// The Zed action that performs a Notepad++ command as Notepad++ does, when there is one.
 pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction>)> {
     let plain = |action: Box<dyn Action>| Some((action, None));
@@ -302,7 +364,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
             save_intent: None,
             close_pinned: false,
         })),
-        "IDM_FILE_CLOSEALL" => plain(Box::new(CloseAllItemsAndPanes { save_intent: None })),
         "IDM_FILE_EXIT" => plain(Box::new(Quit)),
         "IDM_EDIT_UNDO" => Some((Box::new(editor_actions::Undo), Some(OsAction::Undo))),
         "IDM_EDIT_REDO" => Some((Box::new(editor_actions::Redo), Some(OsAction::Redo))),
@@ -332,11 +393,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_FILE_CLOSEALL_BUT_CURRENT" => plain(Box::new(workspace::CloseInactiveTabsAndPanes {
             save_intent: None,
         })),
-        // Both views (`NppIO.cpp:1512-1544`): Zed's Close All closes every pane's unpinned tabs
-        // (`workspace/src/workspace.rs:4572-4626`).
-        "IDM_FILE_CLOSEALL_BUT_PINNED" => {
-            plain(Box::new(CloseAllItemsAndPanes { save_intent: None }))
-        }
         "IDM_FILE_CLOSEALL_TOLEFT" => {
             plain(Box::new(pane::CloseItemsToTheLeft { close_pinned: true }))
         }
@@ -377,8 +433,6 @@ pub(crate) fn zed_action(name: &str) -> Option<(Box<dyn Action>, Option<OsAction
         "IDM_VIEW_SWITCHTO_OTHER_VIEW" => plain(Box::new(workspace::ActivateNextPane)),
         "IDM_VIEW_FOLDALL" => plain(Box::new(editor_actions::FoldAll)),
         "IDM_VIEW_UNFOLDALL" => plain(Box::new(editor_actions::UnfoldAll)),
-        "IDM_VIEW_FOLD_CURRENT" => plain(Box::new(editor_actions::Fold)),
-        "IDM_VIEW_UNFOLD_CURRENT" => plain(Box::new(editor_actions::UnfoldLines)),
         "IDM_VIEW_FOLD_1" => plain(Box::new(editor_actions::FoldAtLevel1)),
         "IDM_VIEW_FOLD_2" => plain(Box::new(editor_actions::FoldAtLevel2)),
         "IDM_VIEW_FOLD_3" => plain(Box::new(editor_actions::FoldAtLevel3)),
@@ -496,7 +550,6 @@ const ZED_REACHES_OUT: &[&str] = &[
 const ZED_STAYS_IN: &[&str] = &[
     "IDM_FILE_NEW",
     "IDM_FILE_CLOSE",
-    "IDM_FILE_CLOSEALL",
     "IDM_EDIT_UNDO",
     "IDM_EDIT_REDO",
     "IDM_EDIT_DELETE",
@@ -508,7 +561,6 @@ const ZED_STAYS_IN: &[&str] = &[
     "IDM_VIEW_ZOOMRESTORE",
     "IDM_ABOUT",
     "IDM_FILE_CLOSEALL_BUT_CURRENT",
-    "IDM_FILE_CLOSEALL_BUT_PINNED",
     "IDM_FILE_CLOSEALL_TOLEFT",
     "IDM_FILE_CLOSEALL_TORIGHT",
     "IDM_FILE_CLOSEALL_UNCHANGED",
@@ -539,8 +591,6 @@ const ZED_STAYS_IN: &[&str] = &[
     "IDM_VIEW_SWITCHTO_OTHER_VIEW",
     "IDM_VIEW_FOLDALL",
     "IDM_VIEW_UNFOLDALL",
-    "IDM_VIEW_FOLD_CURRENT",
-    "IDM_VIEW_UNFOLD_CURRENT",
     "IDM_VIEW_FOLD_1",
     "IDM_VIEW_FOLD_2",
     "IDM_VIEW_FOLD_3",
@@ -724,8 +774,14 @@ pub fn app_menus(state: &MenuState, lang: Option<&NativeLang>) -> Vec<Menu> {
     for (x, entry) in MAIN_MENU.iter().enumerate() {
         if let MenuEntry::Popup(name, items) = entry {
             let x = x as i32;
-            let mut items = menu_items(items, state, lang, &[x]);
+            let source = if *name == "Language" && !state.language_shape.compact {
+                npp_core::menu::FLAT_LANGUAGE_MENU
+            } else {
+                items
+            };
+            let mut items = menu_items(source, state, lang, &[x]);
             if *name == "Language" {
+                items = shape_language_menu(items, &state.language_shape);
                 let at = items.len().saturating_sub(1);
                 items.splice(
                     at..at,
@@ -995,7 +1051,50 @@ pub(crate) fn saving_all(
                 .collect::<Vec<_>>()
         })
         .collect();
+    // `fileSaveAll` (`NppIO.cpp:1960-1970`): one unsaved tab, the active one, saves without a
+    // question; more ask first while `SaveAllConfirm` is on (`fileSaveAllConfirm`, `:1907-1934`).
+    let active_alone = unsaved.len() == 1
+        && workspace
+            .active_item(cx)
+            .is_some_and(|active| active.item_id() == unsaved[0].1.item_id());
+    let confirm = !unsaved.is_empty()
+        && !active_alone
+        && cx
+            .try_global::<crate::preferences::Preferences>()
+            .is_none_or(|preferences| {
+                preferences.config.value("SaveAllConfirm", None) != Some("no")
+            });
     let saved = window.spawn(cx, async move |cx| {
+        if confirm {
+            // `IDD_DOSAVEALLBOX` (`Notepad_plus.rc:1460-1470`, `AboutDlg.cpp:983`).
+            let answer = cx
+                .update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Are you sure you want to save all modified documents?",
+                        Some(
+                            "Choose \"Always yes\" if you don't want to see this dialog again.\nYou can re-activate this dialog in Preferences later.",
+                        ),
+                        &["Yes", "Always yes", "No"],
+                        cx,
+                    )
+                })?
+                .await;
+            match answer {
+                Ok(0) => {}
+                // `IDRETRY` turns the question off (`NppIO.cpp:1920-1925`).
+                Ok(1) => cx.update(|_, cx| {
+                    if cx.has_global::<crate::preferences::Preferences>() {
+                        cx.global_mut::<crate::preferences::Preferences>().change(
+                            "SaveAllConfirm",
+                            None,
+                            "no",
+                        );
+                    }
+                })?,
+                _ => return anyhow::Ok(()),
+            }
+        }
         // Every document is tried, as Notepad++ saves every tab in turn (NppIO.cpp:1972-1988);
         // a refusal never stops the documents after it.
         let mut refused = Vec::new();
@@ -1966,5 +2065,65 @@ mod tests {
             conversion("IDM_FORMAT_TOMAC", 0),
             Some(Conversion::Eol(Eol::Mac))
         );
+    }
+
+    /// `langsExcluded` takes the excluded languages out of the Language menu; compact, a letter
+    /// submenu left empty goes too; `langMenuCompact="no"` lists the languages flat
+    /// (`Notepad_plus.cpp:279-281`, `:637-660`).
+    #[test]
+    fn language_menu_follows_langs_excluded() {
+        use npp_core::formats::langs::LangType;
+        let language = |shape: lang_menu::Shape| {
+            let state = MenuState {
+                language_shape: shape,
+                ..MenuState::default()
+            };
+            app_menus(&state, None)
+                .into_iter()
+                .find(|menu| menu.name.as_ref() == "Language")
+                .expect("a Language menu")
+                .items
+        };
+        let names = |items: &[MenuItem]| -> Vec<String> {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Submenu(menu) => Some(format!("[{}]", menu.name)),
+                    MenuItem::Action { name, .. } => Some(name.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut groups = [0u8; 13];
+        for lang in [LangType::Objc, LangType::Oscript, LangType::Php] {
+            let bit = LangType::ALL
+                .iter()
+                .position(|l| *l == lang)
+                .expect("a LangType");
+            groups[bit / 8] |= 1 << (bit % 8);
+        }
+        let compact = names(&language(lang_menu::Shape::new(groups, true)));
+        assert!(compact.contains(&"[N]".to_owned()) && !compact.contains(&"[O]".to_owned()));
+        let p = language(lang_menu::Shape::new(groups, true))
+            .into_iter()
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name.as_ref() == "P" => Some(names(&menu.items)),
+                _ => None,
+            })
+            .expect("a P submenu");
+        assert!(
+            p.contains(&"Perl".to_owned()) && !p.contains(&"PHP".to_owned()),
+            "{p:?}"
+        );
+        let flat = names(&language(lang_menu::Shape::new(groups, false)));
+        assert!(flat.contains(&"Perl".to_owned()), "{flat:?}");
+        assert!(
+            !flat
+                .iter()
+                .any(|n| n == "PHP" || n == "Objective-C" || n == "[P]")
+        );
+        assert!(flat.contains(&"Define your language...".to_owned()));
+        let default = names(&language(lang_menu::Shape::default()));
+        assert!(default.contains(&"[O]".to_owned()));
     }
 }

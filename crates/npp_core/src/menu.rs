@@ -15,7 +15,7 @@ pub enum MenuEntry {
     Separator,
 }
 
-pub use crate::menu_table::MAIN_MENU;
+pub use crate::menu_table::{FLAT_LANGUAGE_MENU, MAIN_MENU};
 
 /// Every command in the menu bar, depth first, with the labels of the menus that lead to it.
 pub fn commands() -> Vec<(Vec<&'static str>, &'static str, CommandId)> {

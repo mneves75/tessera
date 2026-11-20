@@ -40,15 +40,23 @@ onto the other view moves it, with Ctrl (Tessera: ⌥) it clones (`NppNotificati
    view, copying the caret and scroll position from the source view, then activate it.
 3. Show the other view if it was hidden.
 4. Move only: close the buffer in the source view (`doClose`, VIEW-CLOSE-1).
-5. Focus goes to the destination view. A pinned buffer goes to the start of the tab bar.
+5. Focus goes to the destination view. A pinned buffer stays pinned and goes to the start of the
+   tab bar, after the pinned tabs already there (`Notepad_plus.cpp:5244-5249`; `tabToStart` stops
+   at a pinned tab, `TabBar.cpp:486-502`, `:1892`). Tessera inserts it at the other pane's pinned
+   count and raises that count (test `a_pinned_document_arrives_pinned_in_the_other_view`).
 
 A clone shares text and undo with its original: one buffer, two views.
 
+A Move or Clone sent while a clone is still making the sub view waits for it and then runs, as
+Notepad++ runs commands one after another, so a second request finds that view (test
+`two_queued_clones_make_one_sub_view`).
+
 Tessera: the views are Zed's two panes, the first pane the main view
 (`commands::view::to_other_view`). The other view is the first pane that is not the active one; when
-there is none, Move and Clone split the active pane to the right
+there is none, Move and Clone split the active pane to the right, or downward when `config.xml`'s
+`ScintillaViewsSplitter` is `horizontal` (`Notepad_plus.cpp:500-504`, `menus::split_direction`)
 (`Workspace::split_and_move`, `split_and_clone`), so there are never more than two. Move is
-`workspace::move_active_item` (`workspace/src/workspace.rs:12565`), which removes a view emptied
+`workspace::move_item` (`workspace/src/workspace.rs:12521`), which removes a view emptied
 by the move, as Notepad++ hides it; Clone is the editor's `clone_on_split`
 (`editor/src/items.rs:880`), a second `Editor` on the same `Buffer` entity, so text and undo are one
 (probe `clone_shares_text_and_undo`), with the selections and scroll position copied. Rule 2 finds
@@ -116,6 +124,19 @@ Close All, Close All But Current, Close All to the Left / Right, Close All Uncha
 But Pinned (`IDM_FILE_CLOSEALL*`, `menuCmdID.h:26–50`) use the same rules per buffer; with more than
 one dirty buffer the prompt adds *Yes to all* / *No to all* (`fileCloseAll`, `NppIO.cpp:1204–1400`).
 
+Close All and Close All But Pinned ask over both views before closing (`crates/tessera/src/commands/close.rs`):
+
+- **Close All** (`fileCloseAll`, `NppIO.cpp:1204-1381`) asks about each unsaved document once, the
+  main view's tabs left to right and then the sub view's not yet asked (`uniqueBuffers`, `:1213`),
+  so a clone is one question. Cancel or a failed save closes nothing. Then every tab closes, pinned
+  ones included, the other view first and each view right to left (`:1355-1378`).
+- **Close All But Pinned** (`fileCloseAllButPinned`, `NppIO.cpp:1512-1544`, through
+  `fileCloseAllGiven`, `:1383-1458`) asks about each view's unpinned tabs right to left, main view
+  first. Cancel or a failed save stops the questions, and the tabs answered so far close.
+- The question names the file's path, or the untitled tab's name, and its buttons are
+  `IDD_DOSAVEORNOTBOX`'s (`Notepad_plus.rc:1446-1458`): Yes, No, Cancel, and *Yes to all* and
+  *No to all* when more than one document is unsaved. *No to all* closes the rest unasked.
+
 Tessera (R), by close path:
 
 - The File menu's closes, Quit and window close run Tessera's close sequence. A dirty buffer asks
@@ -137,6 +158,18 @@ Tessera (R), by close path:
   `"neighbour"` (`pane.rs:2175`: the tab now at the closed index, else the previous one).
 - Rules 6 and 7 with two panes: the plan's probe `emptied_pane_is_removed` decides how an emptied
   pane maps to the fresh `new N` and the hidden view.
+
+## Save All's question (FILE-SAVEALL-1)
+
+Save All with no unsaved document does nothing; with only the active one unsaved it saves it
+with no question (`fileSaveAll`, `NppIO.cpp:1958-1968`). Otherwise, while `config.xml`'s
+`SaveAllConfirm` is `yes` (the default, `Parameters.h:764`), it first asks "Are you sure you
+want to save all modified documents?" with Yes, Always yes and No (`IDD_DOSAVEALLBOX`,
+`Notepad_plus.rc:1460-1470`; text `AboutDlg.cpp:983`). No saves nothing; Always yes saves and
+sets `SaveAllConfirm` to `no`, which Preferences' MISC page shows unchecked
+(`fileSaveAllConfirm`, `NppIO.cpp:1907-1934`). The count is per view, so a document in both
+views is two (`getNbDirtyBuffer`, `:1936-1955`). Tessera: `menus::saving_all`, test
+`save_all_asks_first`.
 
 ## External change detection (VIEW-EXT-1)
 
@@ -1134,6 +1167,14 @@ then `buf->setFileReadOnly`. macOS's equivalent is the owner write bit (windows-
 - Only a document read from an existing file has the command; an untitled one does nothing
   (`Notepad_plus.cpp:2788-2795` greys it).
 
+## Date Time order (EDIT-DATE-2)
+
+Edit > Insert > Date Time (short) and (long) insert the time without seconds, a space, then the
+short or long date, in the user's region format; with `config.xml`'s `insertDateTime
+reverseDefaultOrder="yes"` the date comes first (`NppCommands.cpp:168-194`). Preferences'
+Multi-Instance & Date page writes the field (`preference.rc:535`). Tessera:
+`commands::edit::date_time`, test `insert_date_time_follows_reverse_default_order`.
+
 ## Date Time (customized) (EDIT-DATE-1)
 
 Edit > Insert > Date Time (customized) (`NppCommands.cpp:205-220`) replaces the selection with
@@ -1251,3 +1292,78 @@ and `sql.xml`.
     defaults, also after Function Completion. The list
     has no function and keyword icons. Clicking the tip's arrows does not cycle it
     (`SCN_CALLTIPCLICK`); the commands do.
+  - Insert Selection keys. With `config.xml`'s `insertSelectedItemUseENTER` (`_TAB`) off, Enter
+    (Tab) on the list closes it and types a new line (a tab) instead of inserting the selection;
+    with `autoCAction` 0 a list opened by a command takes both keys
+    (`NppNotification.cpp:630-646`). With `funcParams` off, typing `(` or a separator shows no
+    tip; one already shown follows typing, and Function Parameters Hint still shows it
+    (`AutoCompletion.cpp:1056`). Tessera: a listener on Zed's `ConfirmCompletion` and
+    `ComposeCompletion` that runs before Zed's (`autocomplete::list_key`; test
+    `list_keys_and_hints_follow_config_xml`).
+
+## Cut and Copy without a selection (EDIT-LINECOPY-1)
+
+With nothing selected in the editor, Cut copies the caret's line with its EOL and deletes it, and
+Copy copies it (`SCI_COPYALLOWLINE`, `SCI_LINEDELETE`), while `config.xml`'s `ScintillaPrimaryView
+lineCopyCutWithoutSelection` is `yes`, its default (`Parameters.h:964`); with `no` both do nothing
+(`NppCommands.cpp:495-529`). Preferences' Editing 1 page writes the field (`preference.rc:145`).
+Tessera: Zed's Cut and Copy already take the line; a listener that runs before them stops them
+when the field is `no` and every selection is empty (`edit_keys::guard`, test
+`cut_without_a_selection_follows_config_xml`). Deviation: Notepad++ also greys Cut and Copy out
+in the menu then (`checkClipboard`, `Notepad_plus.cpp:2711-2735`); Tessera's menu does not
+follow the selection.
+
+## Backspace in indentation (EDIT-BKSP-1)
+
+Scintilla's `SCI_SETBACKSPACEUNINDENTS` decides what Backspace does in a line's leading spaces:
+off, it deletes one character; on, it goes back to the previous tab stop. Notepad++ sets it from
+the document's `langs.xml` language when that language has `tabSettings`, else from `config.xml`'s
+`TabSetting backspaceUnindent`, default `no` (`setTabSettings`, `ScintillaEditView.cpp:4436-4451`;
+`Parameters.h:740`). Zed always goes back to the tab stop, so with the setting off a listener
+that runs before Zed's Backspace deletes one character when every selection is empty and a caret
+is in leading spaces (`edit_keys::guard`, test `backspace_in_indentation_follows_config_xml`).
+Preferences' Indentation page writes the global field (`preference.rc:344`); its per-language
+rows are not in the dialog.
+
+## Auto-insert (EDIT-PAIR-1)
+
+`AutoCompletion::insertMatchedChars` (`ScintillaComponent/AutoCompletion.cpp:856-1041`), run on
+`SCN_CHARADDED` (`NppNotification.cpp:202-221`) with `config.xml`'s `auto-insert`
+(`Parameters.cpp:6802-6820`). Notepad++ ships every pair off (`Parameters.h:654-661`).
+
+1. Nothing runs unless a pair is on or a `UserDefinePair` exists (`hasAnyPairsPair`,
+   `Parameters.h:651`), with one caret only, and never while a macro records or plays
+   (`NppNotification.cpp:206`, `:216-218`).
+2. A `UserDefinePair` whose opening is typed before a blank or the document's end inserts its
+   closing (`:878-887`), checked before the six.
+3. `(`, `[`, `{` insert their closing before a blank, the end, or a closing bracket, and are
+   remembered with their position (`:891-931`).
+4. `"` and `'` step over a remembered quote of their kind (only spaces between, same line), else
+   insert a second one between blanks, inside an empty bracket pair, after an opening bracket
+   before a blank, or after a blank before a closing bracket (`:933-982`).
+5. `)`, `]`, `}` step over a remembered opening's closing on its line with only spaces between
+   (`InsertedMatchedChars::search`, `:805-854`; `:994-1031`).
+6. `>` in HTML or XML inserts `</name>` for the tag it ends, unless the tag is a closing tag,
+   `<?`, a comment, self-closing, longer than 254 bytes, or in HTML a void element compared by
+   prefix and ignoring case (`getCloseTag`, `:694-766`).
+7. A line break forgets every remembered opening; any other character forgets the ones not on its
+   line or after it (`removeInvalidElements`, `:768-794`).
+
+Tessera: the rules are `npp_core::auto_insert`, run from `autocomplete::auto_insert` on
+Zed's `InputHandled`, before the call tip. Zed's own `use_autoclose`, `use_auto_surround` and
+`jsx_tag_auto_close` are off (`TESSERA_SETTINGS`). Deviations: the record is kept per editor, not
+per view, and the check that the caret is not inside an HTML script block (`:696-703`,
+`SCE_HJ_START`) is not made, since Tessera's highlighter keeps no Scintilla styles. Large-file
+mode's `allowAutoCompletion` gate is T4's and not read yet. The Preferences dialog's six
+Auto-Insert checks write the fields (PREF-CTRL-1). Tests: `npp_core::auto_insert` unit tests,
+`auto_insert_follows_config_xml`, `auto_insert_closes_an_html_tag`,
+`zed_closes_no_bracket_quote_or_tag`.
+
+## Fold and Unfold Current Level (VIEW-FOLD-1)
+
+View > Fold Current Level folds the fold level at the caret and Unfold Current Level unfolds it.
+With `config.xml`'s `MISC enableFoldCmdToggable="yes"` (default `no`, `Parameters.h:798`) either
+command unfolds the level when it is folded and folds it otherwise (`NppCommands.cpp:2421-2434`,
+`isCurrentLineFolded`, `ScintillaEditView.cpp:2630`). Preferences' Editing 1 page writes the field
+(`preference.rc:143`). Tessera: Zed's `Fold`, `UnfoldLines` and `ToggleFold` on the active editor
+(`commands::fold`, test `fold_current_level_toggles_when_config_says`).

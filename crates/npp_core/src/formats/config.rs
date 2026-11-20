@@ -1918,12 +1918,12 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "StatusBar",
-        "kept, no effect yet: Zed's status bar is always shown",
+        "applied: Zed's `status_bar.show`, hidden too while a window is in Post-It (test `tab_and_status_bar_fields_set_zeds_settings`)",
     ),
     ("TabBar", "kept, no effect yet: Zed draws the tabs"),
     (
         "ScintillaViewsSplitter",
-        "kept, no effect yet: Zed's pane split",
+        "applied: Move and Clone open the sub view beside the main view (`vertical`) or below it (`horizontal`); Zed's split cannot be rotated, so the value is written back as read (test `the_sub_view_opens_where_the_splitter_says`)",
     ),
     (
         "UserDefineDlg",
@@ -1980,7 +1980,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "SaveAllConfirm",
-        "kept, no effect yet: Save All saves without asking",
+        "applied: Save All of more than the active document asks first; \"Always yes\" turns it off (FILE-SAVEALL-1, test `save_all_asks_first`)",
     ),
     (
         "NewDocDefaultSettings",
@@ -1988,7 +1988,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "langsExcluded",
-        "kept, no effect yet: the Language menu shows every language",
+        "applied: excluded languages leave the Language menu, and `langMenuCompact` picks the menu with letter submenus or the flat one (LANG-MENU-5, test `language_menu_follows_langs_excluded`)",
     ),
     (
         "Print",
@@ -2021,7 +2021,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("auto-completion", "kept, no effect yet"),
     (
         "auto-insert",
-        "kept, no effect yet: Zed's own bracket and quote closing stays",
+        "applied: typing closes each pair that is `yes`, and `UserDefinePair`, as `insertMatchedChars` does; Zed's own closing is off (EDIT-PAIR-1, test `auto_insert_follows_config_xml`)",
     ),
     (
         "sessionExt",
@@ -2047,7 +2047,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ("titleBar", "kept, no effect yet: the window title is Zed's"),
     (
         "insertDateTime",
-        "kept, no effect yet: only the customized format applies (EDIT-DATE-1)",
+        "applied: the customized format (EDIT-DATE-1) and the short and long order (EDIT-DATE-2)",
     ),
     (
         "wordCharList",
@@ -2277,6 +2277,21 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "applied: under `-nosession`, the Function List reopens at launch only when `yes` (PANEL-KEEP-1, `Notepad_plus.cpp:897-933`; `panels_open_at_the_last_exit_reopen_at_launch`)",
     ),
     (
+        "TabBar",
+        Some("hide"),
+        "applied: Zed's `tab_bar.show` (`Notepad_plus_Window.cpp:165-172`; test `tab_and_status_bar_fields_set_zeds_settings`)",
+    ),
+    (
+        "TabBar",
+        Some("closeButton"),
+        "applied: `no` is Zed's `show_close_button` `hidden` (test `tab_and_status_bar_fields_set_zeds_settings`)",
+    ),
+    (
+        "TabBar",
+        Some("buttonsOninactiveTabs"),
+        "applied: `yes` shows the close button on every tab (`always`), `no` on the active and the hovered tab (`TabBar.cpp:520-570`; test `tab_and_status_bar_fields_set_zeds_settings`)",
+    ),
+    (
         "multiInst",
         Some("folderAsWorkspace"),
         "applied: under `-nosession`, Folder as Workspace reopens at launch only when `yes` (FAW-CONFIG-2)",
@@ -2382,6 +2397,16 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1)",
     ),
     (
+        "MISC",
+        Some("enableFoldCmdToggable"),
+        "applied: Fold and Unfold Current Level each toggle the current level (VIEW-FOLD-1, test `fold_current_level_toggles_when_config_says`)",
+    ),
+    (
+        "insertDateTime",
+        Some("reverseDefaultOrder"),
+        "applied: Date Time (short/long) puts the date first (EDIT-DATE-2, test `insert_date_time_follows_reverse_default_order`)",
+    ),
+    (
         "ScintillaPrimaryView",
         Some("isChangeHistoryEnabled"),
         "applied: 1 and 3 draw the change-history margin, 0 and 2 none (SRCH-CHG-1)",
@@ -2409,12 +2434,22 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
         "TabSetting",
         Some("backspaceUnindent"),
-        "kept, no effect yet: Zed has no backspace-unindent setting",
+        "applied: off, Backspace in leading spaces deletes one space; on, it goes back to the tab stop; a langs.xml language with `tabSettings` uses its own (EDIT-BKSP-1, test `backspace_in_indentation_follows_config_xml`)",
     ),
     (
         "ScintillaPrimaryView",
         Some("lineNumberMargin"),
         "applied: Zed's `gutter.line_numbers` (`Notepad_plus.cpp:354-355`)",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("npcNoInputC0"),
+        "kept, no effect on macOS: typing never inserts a C0 character, as `yes` asks (`ScintillaEditView.cpp:678-686`): AppKit sends control keys to commands, not text, and GPUI keeps keys with Control away from the text input (`gpui_macos/src/window.rs:2750-2778`), so `no` has nothing to let through; the value is written back as read",
+    ),
+    (
+        "ScintillaPrimaryView",
+        Some("lineCopyCutWithoutSelection"),
+        "applied: `no` makes Cut and Copy with nothing selected do nothing (EDIT-LINECOPY-1, test `cut_without_a_selection_follows_config_xml`)",
     ),
     (
         "ScintillaPrimaryView",
@@ -2455,6 +2490,21 @@ const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
         "auto-completion",
         Some("autoCIgnoreNumbers"),
         "applied: EDIT-AC-1's \"Ignore numbers\"",
+    ),
+    (
+        "auto-completion",
+        Some("insertSelectedItemUseENTER"),
+        "applied: off, Enter on the list types a new line (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`)",
+    ),
+    (
+        "auto-completion",
+        Some("insertSelectedItemUseTAB"),
+        "applied: off, Tab on the list types a tab (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`)",
+    ),
+    (
+        "auto-completion",
+        Some("funcParams"),
+        "applied: off, typing shows no call tip (EDIT-AC-1, test `list_keys_and_hints_follow_config_xml`)",
     ),
 ];
 

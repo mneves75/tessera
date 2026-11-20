@@ -509,3 +509,127 @@ async fn config_auto_completion_drives_typing(cx: &mut TestAppContext) {
     let listed = editor.read_with(cx, |editor, _| words(editor));
     assert!(listed.is_empty(), "autoCAction 0 lists nothing: {listed:?}");
 }
+
+/// The editor's text with `|` at the caret.
+fn with_caret(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.update(cx, |editor, cx| {
+        let mut text = editor.text(cx);
+        text.insert(caret(editor, cx), '|');
+        text
+    })
+}
+
+/// Auto-insert (EDIT-PAIR-1): Notepad++ ships every pair off, so typing a bracket or a quote
+/// inserts only it, and Zed's own closing is off. With `parentheses` on, `(` closes and `)`
+/// steps over (`insertMatchedChars`, `AutoCompletion.cpp:891-901`, `:994-1031`); with
+/// `htmlXmlTag` on, `>` closes an HTML tag (`:984-992`).
+#[gpui::test]
+async fn auto_insert_follows_config_xml(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "", cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input("(\"'[{");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(\"'[{|", "every pair off");
+    editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("", window, cx);
+    });
+    cx.update(|_, cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-insert", Some("parentheses"), "yes"));
+    });
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(|)");
+    cx.simulate_input("a)");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)|");
+    cx.simulate_input("[");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)[|", "brackets stay off");
+    let playing = cx.update(|_, cx| super::PlayingMacro::start(cx));
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)[(|", "not while a macro plays");
+    drop(playing);
+    cx.simulate_input("(");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "(a)[((|)");
+}
+
+#[gpui::test]
+async fn auto_insert_closes_an_html_tag(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.html", "<div", cx).await;
+    cx.update(|cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-insert", Some("htmlXmlTag"), "yes"));
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_input(">");
+    cx.run_until_parked();
+    assert_eq!(with_caret(&editor, cx), "<div>|</div>");
+}
+
+/// `insertSelectedItemUseENTER` and `_TAB` off: the key closes the list and types a new line or
+/// a tab (`NppNotification.cpp:630-646`); on, it inserts the selection. `funcParams` off: `(`
+/// shows no tip (`AutoCompletion.cpp:1056`).
+#[gpui::test]
+async fn list_keys_and_hints_follow_config_xml(cx: &mut TestAppContext) {
+    let (_folder, window, _, editor) = editing("x.c", "", cx).await;
+    cx.update(|cx| {
+        cx.bind_keys([
+            KeyBinding::new("enter", editor::actions::Newline, Some("Editor")),
+            KeyBinding::new("tab", editor::actions::Tab, Some("Editor")),
+            KeyBinding::new(
+                "enter",
+                editor::actions::ConfirmCompletion { item_ix: None },
+                Some("Editor && showing_completions"),
+            ),
+            KeyBinding::new(
+                "tab",
+                editor::actions::ComposeCompletion::default(),
+                Some("Editor && showing_completions"),
+            ),
+        ]);
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-completion", Some("insertSelectedItemUseENTER"), "no"));
+        assert!(preferences.change("auto-completion", Some("insertSelectedItemUseTAB"), "no"));
+        assert!(preferences.change("auto-completion", Some("funcParams"), "no"));
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let text = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, cx| editor.text(cx));
+    cx.simulate_input("fop");
+    cx.run_until_parked();
+    assert!(
+        !editor.read_with(cx, |editor, _| words(editor)).is_empty(),
+        "a list"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "fop\n", "Enter types a new line");
+    assert!(
+        editor.read_with(cx, |editor, _| words(editor)).is_empty(),
+        "the list closed"
+    );
+    cx.simulate_input("fop");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "fop\nfop\t", "Tab types a tab");
+    cx.simulate_input("fopen(");
+    cx.run_until_parked();
+    let shown = cx.update(|_, cx| state(editor.entity_id(), cx).borrow().shown.is_some());
+    assert!(!shown, "no tip on (");
+    cx.update(|_, cx| {
+        let preferences = cx.global_mut::<crate::preferences::Preferences>();
+        assert!(preferences.change("auto-completion", Some("insertSelectedItemUseENTER"), "yes"));
+    });
+    cx.simulate_input("\nfop");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        text(cx).ends_with("\nfopen"),
+        "Enter inserts: {:?}",
+        text(cx)
+    );
+}

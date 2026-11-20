@@ -131,6 +131,15 @@ The model has 96 `<Language>` elements.
   "User-Defined" (`checkLangsMenu`, `Notepad_plus.cpp:2978–3009`).
 - LANG-MENU-4. The status bar shows the language's long name, then, for a UDL, ` - ` and its name
   (`getLangDesc`, `:3010–3036`).
+- LANG-MENU-5. `config.xml`'s `langsExcluded` shapes the menu. Each of `gr0`..`gr12` holds eight
+  `LangType`s as bits, low bit first, in `LangType` order (`Parameters.cpp:6577-6710`); an excluded
+  language's item is removed (`Notepad_plus.cpp:637-647`). `langMenuCompact` (default `yes`,
+  `Parameters.h:813`) keeps the menu with letter submenus, else the flat one
+  (`Notepad_plus.cpp:279-281`); compact, a letter submenu the exclusions empty is removed too
+  (`:650-660`). Tessera applies both when the menu bar is next set, where Notepad++ applies
+  `langMenuCompact` at the next launch (`preferenceDlg.cpp:4846-4855`). Preferences' Language page
+  writes `langMenuCompact`; its two language lists are not in the dialog yet, so exclusions are
+  set in `config.xml` (`menus::language_shape`, test `language_menu_follows_langs_excluded`).
 
 In the app (`highlight::LanguageStatus`) the status item replaces Zed's language selector, which
 is removed, and keeps LANG-MENU-3's check on the active document's item. GPUI checks menu items

@@ -135,3 +135,20 @@ fn session_text_is_the_menu_text_and_reads_back() {
     assert_eq!(from_session_text("No such language"), None);
     assert_eq!(from_session_text(""), None);
 }
+
+/// `langsExcluded`'s groups name `LangType`s by bit, eight per group, in `LangType` order
+/// (`Parameters.cpp:6608-6710`): `gr0="2"` is `L_PHP`, `gr1="1"` `L_HTML` (8).
+#[test]
+fn excluded_groups_name_languages_by_bit() {
+    let mut groups = [0u8; 13];
+    groups[0] = 0b10;
+    groups[1] = 0b1;
+    let shape = Shape::new(groups, false);
+    assert_eq!(LangType::ALL[1], LangType::Php);
+    assert_eq!(LangType::ALL[8], LangType::Html);
+    assert!(shape.excludes(46008), "PHP");
+    assert!(shape.excludes(46005), "HTML");
+    assert!(!shape.excludes(46002), "C stays");
+    assert!(!shape.compact);
+    assert_eq!(Shape::default(), Shape::new([0; 13], true));
+}

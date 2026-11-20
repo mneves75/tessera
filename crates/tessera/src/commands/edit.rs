@@ -270,8 +270,18 @@ fn perform(
             None => None,
         },
         "IDM_EDIT_REDACT_SELECTION" => redact(&doc, window.modifiers().shift),
-        "IDM_EDIT_INSERT_DATETIME_SHORT" => replace_selection(&doc, date_time(false, None)),
-        "IDM_EDIT_INSERT_DATETIME_LONG" => replace_selection(&doc, date_time(true, None)),
+        "IDM_EDIT_INSERT_DATETIME_SHORT" | "IDM_EDIT_INSERT_DATETIME_LONG" => {
+            // NppCommands.cpp:182-194: `reverseDefaultOrder` puts the date first.
+            let reverse = cx
+                .try_global::<crate::preferences::Preferences>()
+                .and_then(|p| {
+                    p.config
+                        .value("insertDateTime", Some("reverseDefaultOrder"))
+                })
+                == Some("yes");
+            let long = name == "IDM_EDIT_INSERT_DATETIME_LONG";
+            replace_selection(&doc, date_time(long, reverse, None))
+        }
         "IDM_EDIT_INSERT_DATETIME_CUSTOMIZED" => {
             // NppCommands.cpp:205-220: config.xml's customizedFormat, in the region's names.
             let format = cx
@@ -566,10 +576,10 @@ fn region_format_locale() -> Option<String> {
 
 /// IDM_EDIT_INSERT_DATETIME_SHORT and _LONG (NppCommands.cpp:168): the time without seconds, a
 /// space, then the short or long date, in the user's region format ([`region_format_locale`];
-/// Notepad++'s default order, time first). macOS's `NSDateFormatter` styles stand for Windows'
+/// Notepad++'s default order, time first; `reverse`, date first). macOS's `NSDateFormatter` styles stand for Windows'
 /// `GetTimeFormatEx` / `GetDateFormatEx`. `fixed` (seconds since 1970 in UTC, a locale) is for
 /// tests.
-fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
+fn date_time(long: bool, reverse: bool, fixed: Option<(f64, &str)>) -> String {
     let region = fixed.is_none().then(region_format_locale).flatten();
     let locale = fixed.map(|(_, locale)| locale).or(region.as_deref());
     const SHORT: usize = 1;
@@ -588,7 +598,11 @@ fn date_time(long: bool, fixed: Option<(f64, &str)>) -> String {
             };
             let time = format(0, SHORT);
             let day = format(if long { LONG } else { SHORT }, 0);
-            format!("{time} {day}")
+            if reverse {
+                format!("{day} {time}")
+            } else {
+                format!("{time} {day}")
+            }
         }
     })
 }
@@ -4095,10 +4109,10 @@ pub(super) mod tests {
     /// (GetDateFormatEx DATE_LONGDATE, GetTimeFormatEx TIME_NOSECONDS); time comes first.
     #[test]
     fn date_time_is_time_then_date_in_the_locale() {
-        let long = super::date_time(true, Some((0.0, "en_US_POSIX")));
+        let long = super::date_time(true, false, Some((0.0, "en_US_POSIX")));
         assert!(long.starts_with("12:00"), "{long}");
         assert!(long.contains("January") && long.ends_with("1970"), "{long}");
-        let short = super::date_time(false, Some((0.0, "en_US_POSIX")));
+        let short = super::date_time(false, false, Some((0.0, "en_US_POSIX")));
         assert!(
             short.starts_with("12:00") && short.contains("1/1/"),
             "{short}"
@@ -4111,9 +4125,9 @@ pub(super) mod tests {
     /// year and its long date the Portuguese month name.
     #[test]
     fn date_time_follows_the_region_format() {
-        let short = super::date_time(false, Some((0.0, "pt_BR")));
+        let short = super::date_time(false, false, Some((0.0, "pt_BR")));
         assert!(short.ends_with("01/01/1970"), "{short}");
-        let long = super::date_time(true, Some((0.0, "pt_BR")));
+        let long = super::date_time(true, false, Some((0.0, "pt_BR")));
         assert!(long.ends_with("1 de janeiro de 1970"), "{long}");
         let region = std::process::Command::new("defaults")
             .args(["read", "-g", "AppleLocale"])
@@ -4140,6 +4154,30 @@ pub(super) mod tests {
             assert!(after.contains(':') && !after.contains('x'), "{after}");
             assert_eq!(undo(&editor, cx), "axb");
         }
+    }
+
+    /// `reverseDefaultOrder` on: Date Time (short/long) is the date, a space, then the time
+    /// (NppCommands.cpp:182-188).
+    #[gpui::test]
+    async fn insert_date_time_follows_reverse_default_order(cx: &mut gpui::TestAppContext) {
+        let (window, workspace, editor) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::preferences::Preferences>().change(
+                "insertDateTime",
+                Some("reverseDefaultOrder"),
+                "yes",
+            )
+        });
+        set_marked(&editor, "ˇ", cx);
+        send("IDM_EDIT_INSERT_DATETIME_LONG", &workspace, cx);
+        let text = editor.update(cx, |editor, cx| editor.text(cx));
+        // The default order starts with the time (`date_time_is_time_then_date_in_the_locale`).
+        let first = text.split(' ').next().unwrap_or_default();
+        assert!(
+            text.contains(':') && !first.contains(':'),
+            "the date, then the time: {text}"
+        );
     }
 
     /// Date Time (customized) inserts config.xml's customizedFormat through

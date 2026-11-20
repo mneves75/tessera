@@ -107,14 +107,43 @@ const fn page(title: &'static str, key: &'static str, controls: &'static [Contro
 
 const NDDS: &str = "NewDocDefaultSettings";
 const AC: &str = "auto-completion";
+const AI: &str = "auto-insert";
 const SPV: &str = "ScintillaPrimaryView";
 const SE: &str = "searchEngine";
 
 /// The pages, in Notepad++'s order.
 pub const PAGES: &[Page] = &[
-    page("General", "Global", &[]),
+    // `preference.rc:49`: the status bar's Hide (`preferenceDlg.cpp:875-880`).
+    page(
+        "General",
+        "Global",
+        &[check(6134, "Hi&de", "StatusBar", None, "hide", "show")],
+    ),
     page("Toolbar", "Toolbar", &[]),
-    page("Tab Bar", "Tabbar", &[]),
+    // `preference.rc:92-112`: the controls Zed's tab bar settings perform.
+    page(
+        "Tab Bar",
+        "Tabbar",
+        &[
+            check(6118, "Hide", "TabBar", Some("hide"), "yes", "no"),
+            check(
+                6112,
+                "Show close button",
+                "TabBar",
+                Some("closeButton"),
+                "yes",
+                "no",
+            ),
+            check(
+                6111,
+                "Show buttons on inactive tabs",
+                "TabBar",
+                Some("buttonsOninactiveTabs"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc:125-133`: Caret Settings, Width (`IDC_WIDTH_COMBO` items 0–3, Block, Block
     // After, `preferenceDlg.cpp`) and Blink rate, whose only honored value is off (0).
     page(
@@ -128,6 +157,24 @@ pub const PAGES: &[Page] = &[
             radio(0, "Block", "Caret", Some("width"), "4"),
             radio(0, "Block After", "Caret", Some("width"), "5"),
             check(6219, "Blink rate:", "Caret", Some("blinkRate"), "600", "0"),
+            // `preference.rc:145`, EDIT-LINECOPY-1.
+            check(
+                6214,
+                "Enable Copy/Cut Line without selection",
+                "ScintillaPrimaryView",
+                Some("lineCopyCutWithoutSelection"),
+                "yes",
+                "no",
+            ),
+            // `preference.rc:143`, VIEW-FOLD-1.
+            check(
+                6246,
+                "Make current level folding/unfolding commands toggleable",
+                "MISC",
+                Some("enableFoldCmdToggable"),
+                "yes",
+                "no",
+            ),
         ],
     ),
     page("Editing 2", "Scintillas2", &[]),
@@ -225,7 +272,21 @@ pub const PAGES: &[Page] = &[
         ],
     ),
     page("File Association", "FileAssoc", &[]),
-    page("Language", "Language", &[]),
+    page(
+        "Language",
+        "Language",
+        &[
+            // `preference.rc:321`, LANG-MENU-5.
+            check(
+                6507,
+                "Make language menu compact",
+                "langsExcluded",
+                Some("langMenuCompact"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc:339-349`: Indent size, Indent using, Auto-indent.
     page(
         "Indentation",
@@ -249,6 +310,15 @@ pub const PAGES: &[Page] = &[
             radio(7162, "None", "MaintainIndent", None, "0"),
             radio(7163, "Basic", "MaintainIndent", None, "1"),
             radio(7164, "Advanced", "MaintainIndent", None, "2"),
+            // `preference.rc:344`, the [Default] row's (EDIT-BKSP-1).
+            check(
+                6512,
+                "Backspace key unindents instead of removing single space",
+                "TabSetting",
+                Some("backspaceUnindent"),
+                "yes",
+                "no",
+            ),
         ],
     ),
     page("Highlighting", "Highlighting", &[]),
@@ -364,9 +434,62 @@ pub const PAGES: &[Page] = &[
                 "yes",
                 "no",
             ),
+            // Insert Selection and the hint (`preference.rc:492`, `:500-501`).
+            check(
+                6870,
+                "TAB",
+                AC,
+                Some("insertSelectedItemUseTAB"),
+                "yes",
+                "no",
+            ),
+            check(
+                6871,
+                "ENTER",
+                AC,
+                Some("insertSelectedItemUseENTER"),
+                "yes",
+                "no",
+            ),
+            check(
+                6815,
+                "Function parameters hint on input",
+                AC,
+                Some("funcParams"),
+                "yes",
+                "no",
+            ),
+            // Auto-Insert (`preference.rc:503-509`, EDIT-PAIR-1).
+            check(6852, " (", AI, Some("parentheses"), "yes", "no"),
+            check(6853, " [", AI, Some("brackets"), "yes", "no"),
+            check(6854, " {", AI, Some("curlyBrackets"), "yes", "no"),
+            check(6855, " \"", AI, Some("doubleQuotes"), "yes", "no"),
+            check(6856, " '", AI, Some("quotes"), "yes", "no"),
+            check(
+                6857,
+                " html/xml close tag",
+                AI,
+                Some("htmlXmlTag"),
+                "yes",
+                "no",
+            ),
         ],
     ),
-    page("Multi-Instance & Date", "MultiInstance", &[]),
+    page(
+        "Multi-Instance & Date",
+        "MultiInstance",
+        &[
+            // `preference.rc:535`, EDIT-DATE-2.
+            check(
+                6175,
+                "Reverse default date time order (short && long formats)",
+                "insertDateTime",
+                Some("reverseDefaultOrder"),
+                "yes",
+                "no",
+            ),
+        ],
+    ),
     // `preference.rc:557-576`, `DelimiterSubDlg::run_dlgProc` (`preferenceDlg.cpp:6529-6705`):
     // the word characters (EDIT-WORD-1) and Ctrl+double-click's delimiters. The two delimiter
     // boxes take the ids of their labels, "Open" and "Close", which name them.
@@ -452,14 +575,25 @@ pub const PAGES: &[Page] = &[
     page(
         "MISC.",
         "MISC",
-        &[check(
-            6360,
-            "Mute all sounds",
-            "MISC",
-            Some("muteSounds"),
-            "yes",
-            "no",
-        )],
+        &[
+            check(
+                6360,
+                "Mute all sounds",
+                "MISC",
+                Some("muteSounds"),
+                "yes",
+                "no",
+            ),
+            // `preference.rc:662`.
+            check(
+                6361,
+                "Enable Save All confirm dialog",
+                "SaveAllConfirm",
+                None,
+                "yes",
+                "no",
+            ),
+        ],
     ),
 ];
 
@@ -534,12 +668,8 @@ fn reason(key: &str, id: u32) -> &'static str {
     const WINDOWS: &str = "Windows only: macOS has no counterpart.";
     match (key, id) {
         ("Global", 6122 | 6132) => config::effect("MenuBar", None),
-        ("Global", 6134) => config::effect("StatusBar", None),
         ("Toolbar", _) => config::effect("ToolBar", None),
         ("Tabbar", _) => config::effect("TabBar", None),
-        ("Scintillas", 6246) => {
-            "Not performed: Zed's fold commands fold and unfold; they do not toggle."
-        }
         ("Scintillas", 6228..=6230) => {
             "Not performed: Zed's soft wrap has no indent for wrapped lines."
         }
@@ -548,9 +678,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Scintillas", 6236) => "Not performed: Zed's own scrolling past the last line is kept.",
         ("Scintillas", 6239) => "Not performed: Zed's context menu decides the selection.",
         ("Scintillas", 6245) => "Not performed: Zed has no virtual space.",
-        ("Scintillas", 6214) => {
-            "Not performed: Zed copies and cuts the line when nothing is selected, always."
-        }
         ("Scintillas", 6266) => "Not performed: Zed's selection drag stays on.",
         ("Scintillas", 6225 | 6652..=6654) => {
             "Not performed: the theme colours the selection and the current line (STYLE-PAINT)."
@@ -558,7 +685,8 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Scintillas2", 6522 | 6523) => {
             "Not performed: Zed always allows several carets (⌥-click, ⌥-drag)."
         }
-        ("Scintillas2", 6248..=6259) => {
+        ("Scintillas2", 6259) => config::effect("ScintillaPrimaryView", Some("npcNoInputC0")),
+        ("Scintillas2", 6248..=6258) => {
             "Not performed: Zed draws control and invisible characters its own way."
         }
         ("DarkMode", _) => config::effect("DarkMode", None),
@@ -588,12 +716,10 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("FileAssoc", _) => {
             "Windows only: macOS sets file associations in the Finder (Get Info > Open with)."
         }
-        ("Language", 6507) => config::effect("langsExcluded", None),
         ("Language", 6335) => "Not performed: the SQL lexer's backslash option is not set.",
         ("Indentation", 6510) => {
             "Not performed: a language's indent comes from langs.xml only (CFG-APPLY-1)."
         }
-        ("Indentation", 6512) => config::effect("TabSetting", Some("backspaceUnindent")),
         ("Highlighting", 6352 | 6353) => config::effect("MarkAll", None),
         ("Highlighting", 6326 | 6332 | 6338 | 6339 | 6340) => {
             config::effect("SmartHighLight", None)
@@ -608,15 +734,9 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("Backup", 6309) => config::effect("RememberLastSession", None),
         ("Backup", 6825) => config::effect("KeepSessionAbsentFileEntries", None),
         ("Backup", _) => config::effect("Backup", None),
-        ("AutoCompletion", 6869..=6871) => {
-            "Not performed: Zed's completion list takes Tab and Enter both."
-        }
-        ("AutoCompletion", 6872 | 6815) => {
-            "Not performed: the brief list and the parameter hints while typing are not wired (EDIT-AC-1)."
-        }
-        ("AutoCompletion", 6857) => config::effect("auto-insert", None),
+        ("AutoCompletion", 6869) => "The group of the TAB and ENTER boxes, which set the keys.",
+        ("AutoCompletion", 6872) => "Not performed: the brief list is not wired (EDIT-AC-1).",
         ("MultiInstance", 6152..=6154) => config::effect("multiInst", None),
-        ("MultiInstance", 6175) => config::effect("insertDateTime", Some("reverseDefaultOrder")),
         ("MultiInstance", 6182..=6190) => {
             "Not performed: one instance, and panels do not reopen at launch."
         }
@@ -635,7 +755,6 @@ fn reason(key: &str, id: u32) -> &'static str {
         ("MISC", 6345 | 6346) => {
             "Not performed: Zed's tab bar has no peek, and there is no document map."
         }
-        ("MISC", 6361) => config::effect("SaveAllConfirm", None),
         ("MISC", 6366) => {
             "Not performed: Folder as Workspace follows Zed's project panel for links."
         }
@@ -874,8 +993,8 @@ mod tests {
     fn unperformed_controls_carry_notepad_plus_plus_labels() {
         let rows = page_rows(ENGLISH, "Indentation");
         assert!(rows.contains(&Row::Disabled {
-            label: "Backspace key unindents instead of removing single space".to_owned(),
-            tooltip: reason("Indentation", 6512),
+            label: "Use default value".to_owned(),
+            tooltip: reason("Indentation", 6510),
         }));
         assert!(rows.contains(&Row::Heading("Indent Settings".to_owned())));
         assert!(

@@ -468,6 +468,24 @@ separated by line breaks, not Notepad++'s CR. Tests `summary_counts_the_document
   there (`Parameters.cpp:1738-1743`); Tessera ships none, so the built-in content is always the
   default.
 
+## The tab's context menu (VIEW-TABCM-1)
+
+A right click on a tab makes it the active tab (`TabBar.cpp:894`) and opens Notepad++'s tab
+menu. Its items come from `<NotepadPlus><TabContextMenu>` in the settings folder's
+`tabContextMenu.xml`, read the way `contextMenu.xml` is (`getContextMenuFromXmlTree(…, false)`,
+`Parameters.cpp:3107-3184`) once at start-up; Notepad++ never writes that file
+(`Parameters.cpp:1757-1769`). When it gives no item (no file, one that does not parse, or no
+`<TabContextMenu>` item), the menu is Notepad++'s built-in one (`NppNotification.cpp:1104-1151`),
+laid out by `ContextMenu::create` like the editor's. Every command carries the menu bar's
+`NppCommand`, so it goes through the funnel against the clicked tab's document; one the menu bar
+does not hold, or shows disabled, is disabled, as Pin Tab (`IDM_PINTAB`) is. The vendored
+`Pane::render_tab` asks the `TabMenu` global for the menu (portability ledger). Test:
+`tab_menu_follows_tab_context_menu_xml`.
+
+Deviations: the built-in menu's labels stay English (Notepad++ translates them through
+`changeLangTabContextMenu`, `localization.cpp:485-532`); the Save and Read-Only items are not
+checked or greyed per document (`NppNotification.cpp:1177-1200`).
+
 ## Path Completion (EDIT-PATHC-1)
 
 Edit › Auto-Completion › Path Completion (`NppCommands.cpp:3882-3884`,

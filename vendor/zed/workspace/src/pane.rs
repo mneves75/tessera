@@ -528,6 +528,14 @@ pub struct TabTint(
 
 impl gpui::Global for TabTint {}
 
+/// Tessera: the menu a right click on the tab at an index of a pane opens; unset, the tab menu is
+/// upstream's.
+pub struct TabMenu(
+    pub Rc<dyn Fn(Entity<Pane>, usize, &mut Window, &mut App) -> Entity<ContextMenu>>,
+);
+
+impl gpui::Global for TabMenu {}
+
 #[derive(Clone)]
 pub struct DraggedTab {
     pub pane: Entity<Pane>,
@@ -3065,6 +3073,11 @@ impl Pane {
                     end_slot_tooltip_text = "Close Tab";
                     match show_close_button {
                         ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
+                        // Tessera: the active tab shows its close button, as Notepad++'s
+                        // does with buttons off on inactive tabs.
+                        ShowCloseButton::Hover if is_active => {
+                            IconButton::new("close tab", IconName::Close)
+                        }
                         ShowCloseButton::Hover => {
                             IconButton::new("close tab", IconName::Close).visible_on_hover("")
                         }
@@ -3150,6 +3163,11 @@ impl Pane {
         right_click_menu(ix)
             .trigger(|_, _, _| tab)
             .menu(move |window, cx| {
+                if let Some(build) = cx.try_global::<TabMenu>().map(|menu| menu.0.clone())
+                    && let Some(pane) = pane.upgrade()
+                {
+                    return build(pane, ix, window, cx);
+                }
                 let pane = pane.clone();
                 let menu_context = menu_context.clone();
                 let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);

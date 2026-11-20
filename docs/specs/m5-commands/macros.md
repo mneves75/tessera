@@ -76,7 +76,7 @@ row gets a fixture test before it ships.
 | Scintilla messages | Zed / Tessera | Class | Difference |
 |---|---|---|---|
 | `SELECTALL` | pure `SetSelection(0,Length)` port | exact | anchor at length, caret at 0 (`exact_rows_match_scintilla`) |
-| `REPLACESEL` | `HandleInput` | approx | Zed's bracket rule wraps a selection in the pair (`typed_text_matches_replacesel`) |
+| `REPLACESEL` | `HandleInput` | approx | none since Zed's bracket wrapping is off (EDIT-PAIR-1, `typed_text_matches_replacesel`) |
 | `ADDTEXT`, `INSERTTEXT`, `APPENDTEXT`, `FORMFEED`, `CLEARALL`, `GOTOLINE`, `GOTOPOS`, `NEWLINE` (with the document's EOL) | buffer edits and `change_selections` in Tessera, `SelectAll`, `Newline` | exact | — |
 | `CHARLEFT/RIGHT`, `…EXTEND` | pure `SelectionMove` port | exact | one UTF-8 scalar; nonempty ranges collapse to the corresponding edge |
 | `HOME`, `LINEEND`, their `EXTEND`s; `DOCUMENTSTART/END` | pure horizontal/document move port | exact | main index and direction follow Scintilla |
