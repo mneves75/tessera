@@ -1453,7 +1453,9 @@ pub(super) mod tests {
         let kept = root.join("kept");
         std::fs::create_dir_all(&kept).expect("folder");
         let settings = tempfile::tempdir().expect("settings");
-        cx.update(|cx| crate::lifecycle::init(settings.path().to_path_buf(), no_session, cx));
+        // The settings door opens no link on the way, and the temp folder is under one (/var).
+        let settings_dir = settings.path().canonicalize().expect("canonical");
+        cx.update(|cx| crate::lifecycle::init(settings_dir, no_session, cx));
         let (window, workspace) = window_on_disk(cx, std::slice::from_ref(&a)).await;
         let config = faw_config(shown, keep, &kept);
         cx.update(|cx| cx.global_mut::<crate::preferences::Preferences>().config = config);
