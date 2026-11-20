@@ -224,14 +224,11 @@ pub(crate) fn find_in_files(
                 let path = listed.path;
                 // A link to a file is searched at its target, as Notepad++ opens it; nothing
                 // here writes.
-                let result =
-                    listed
-                        .folder
-                        .read_followed(&listed.name)
-                        .ok()
-                        .and_then(|(bytes, _)| {
-                            files::search(&bytes, &load, &query, &options)
-                        });
+                let result = listed
+                    .folder
+                    .read_followed(&listed.name)
+                    .ok()
+                    .and_then(|(bytes, _)| files::search(&bytes, &load, &query, &options));
                 if let Some(result) = result {
                     found.push((path, Source::Disk(result)));
                 }
@@ -721,13 +718,19 @@ mod tests {
             panel_text(&workspace, cx)
         };
         let detected = search(cx);
-        assert!(detected.starts_with("Search \"あ\" (1 hit in 1 file"), "{detected}");
+        assert!(
+            detected.starts_with("Search \"あ\" (1 hit in 1 file"),
+            "{detected}"
+        );
         set_config(
             r#"<NotepadPlus><GUIConfigs><GUIConfig name="DetectEncoding">no</GUIConfig></GUIConfigs></NotepadPlus>"#,
             cx,
         );
         let undetected = search(cx);
-        assert!(undetected.starts_with("Search \"あ\" (0 hits"), "{undetected}");
+        assert!(
+            undetected.starts_with("Search \"あ\" (0 hits"),
+            "{undetected}"
+        );
     }
 
     /// Opens a.txt, writes `files` beside it, and runs a confirmed Replace in Files of "ab"

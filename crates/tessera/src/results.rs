@@ -166,7 +166,9 @@ impl ResultsPanel {
                         wrapped,
                         IconPosition::Start,
                         None,
-                        move |window, cx| wrap.update(cx, |panel, cx| panel.toggle_wrap(window, cx)),
+                        move |window, cx| {
+                            wrap.update(cx, |panel, cx| panel.toggle_wrap(window, cx))
+                        },
                     )
                     .toggleable_entry(
                         "Purge for every search",
@@ -203,8 +205,9 @@ impl ResultsPanel {
     pub(crate) fn toggle_wrap(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.wrapped = !self.wrapped;
         let wrapped = self.wrapped;
-        self.editor
-            .update(cx, |editor, cx| editor.set_soft_wrap_mode(soft_wrap(wrapped), cx));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(soft_wrap(wrapped), cx)
+        });
         write_finder_config(|finder| finder.wrapped_lines = wrapped, cx);
         cx.notify();
     }
@@ -718,7 +721,10 @@ mod tests {
             })
             .expect("window");
         assert_eq!(config_value("FinderConfig", "wrappedLines", cx), "no");
-        assert_eq!(config_value("FinderConfig", "purgeBeforeEverySearch", cx), "no");
+        assert_eq!(
+            config_value("FinderConfig", "purgeBeforeEverySearch", cx),
+            "no"
+        );
     }
 
     fn panel(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Entity<ResultsPanel> {
