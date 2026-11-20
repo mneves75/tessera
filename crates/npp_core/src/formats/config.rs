@@ -2100,6 +2100,11 @@ const EFFECTS: &[(&str, &str)] = &[
 /// (`crates/tessera/src/preferences.rs`, CFG-APPLY-1).
 const FIELD_EFFECTS: &[(&str, Option<&str>, &str)] = &[
     (
+        "MISC",
+        Some("muteSounds"),
+        "applied: `yes` silences the Find window's Not found beep, Tessera's only sound (`FindReplaceDlg.cpp:4445-4446`; SRCH-MAC-1; `find_window::tests::not_found_beeps_unless_sounds_are_muted`)",
+    ),
+    (
         "FindHistory",
         Some("fifProjectPanel1"),
         "kept and written back as read, no effect yet: Find in Projects is not built (its tab stays disabled)",
