@@ -237,7 +237,7 @@ pub(crate) struct Plugins {
     pending: HashMap<PathBuf, (Instance, NodeIdentity)>,
     /// The buffers each run's allowed `openFile` reached, whoever opened them first: Allow once
     /// grants the run that buffer, not the path (main session decision 4, 2026-11-19).
-    /// Each with the file allowed, which the document's own Saves move along.
+    /// Each with the file allowed. A save or reload of the document ends it ([`end_claims`]).
     granted: HashMap<Instance, HashMap<EntityId, NodeIdentity>>,
     /// The runs with an `openFile` prompt open, and those with a `showMessage` dialog open: one
     /// of each at a time per run (main session decision 6, 2026-11-19).
@@ -253,6 +253,9 @@ enum Owner {
     /// Made by this run's `openFile`, for the file the user allowed: a reload onto another file
     /// takes it from the run (final review 6).
     Run(Instance, NodeIdentity),
+    /// Made by a run's `openFile`, whose claim a save or reload ended ([`end_claims`]): only a
+    /// new grant, after the prompt, reads it.
+    Ended,
 }
 
 /// One run of a plugin: its folder and its run id, which is never reused. What the user allows
@@ -408,11 +411,15 @@ pub(crate) fn init(root: PathBuf, store: PathBuf, cx: &mut App) {
         });
         // NPPN_FILESAVED (`NppIO.cpp:710`).
         cx.subscribe(&buffer, |_, buffer, event: &BufferEvent, cx| {
-            if let BufferEvent::Saved = event {
-                follow_save(&buffer, cx);
-                if let Some(path) = path_of(&buffer, cx) {
-                    broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
+            match event {
+                BufferEvent::Saved => {
+                    end_claims(&buffer, cx);
+                    if let Some(path) = path_of(&buffer, cx) {
+                        broadcast(&Notification::FileSaved(path), Some(&buffer), cx);
+                    }
                 }
+                BufferEvent::Reloaded => end_claims(&buffer, cx),
+                _ => {}
             }
         })
         .detach();
@@ -564,45 +571,22 @@ fn broadcast(notification: &Notification, about: Option<&Entity<Buffer>>, cx: &A
     }
 }
 
-/// The document's own Save binds it to the file it wrote, a new one (safe_save swaps it in). A
-/// run's claim follows only from the file it was allowed: one the document had already lost
-/// before the write (a reload onto another file) stays lost. A Save As to another path is a file
-/// the user chose, never allowed to any plugin: every run's claim on the document goes
-/// (final review 6).
-fn follow_save(buffer: &Entity<Buffer>, cx: &mut App) {
+/// A save, Save As or reload of `buffer` finished: every run's claim on it ends, the opener's and
+/// every grant. A plugin that still needs the document asks again through the consent prompt; a
+/// claim never moves to the file a save wrote or a reload read (ADR 0020, final review 6).
+fn end_claims(buffer: &Entity<Buffer>, cx: &mut App) {
     let id = buffer.entity_id();
-    let Some(last) = crate::documents::global(cx).and_then(|documents| documents.last_write(id))
-    else {
-        return;
-    };
-    let written = file_identity(buffer, cx);
     if !cx.has_global::<Plugins>() {
         return;
     }
     cx.update_global::<Plugins, _>(|plugins, _| {
-        if last.elsewhere {
-            if matches!(plugins.marks.get(&id), Some(Owner::Run(..))) {
-                plugins.marks.remove(&id);
-            }
-            for granted in plugins.granted.values_mut() {
-                granted.remove(&id);
-            }
-            return;
-        }
-        let (Some(before), Some(written)) = (last.before, written) else {
-            return;
-        };
-        if let Some(Owner::Run(_, allowed)) = plugins.marks.get_mut(&id)
-            && *allowed == before
+        if let Some(mark) = plugins.marks.get_mut(&id)
+            && matches!(mark, Owner::Run(..))
         {
-            *allowed = written;
+            *mark = Owner::Ended;
         }
         for granted in plugins.granted.values_mut() {
-            if let Some(allowed) = granted.get_mut(&id)
-                && *allowed == before
-            {
-                *allowed = written;
-            }
+            granted.remove(&id);
         }
     });
 }
@@ -1145,16 +1129,30 @@ fn open_file(
         plugin.respond(id, Err("the plugin is not installed".into()));
         return;
     };
-    // The file the user allows, or allowed for this session: what the open must reach.
+    // The file the user allows, or allowed for this session: what the open must reach. A session
+    // approval of a file no longer at the path (a save wrote a new one) is dropped and asked again.
+    let seen = consent_identity(&path);
     let allowed = cx.try_global::<Plugins>().and_then(|plugins| {
         plugins
             .approved
             .get(&instance)
             .and_then(|paths| paths.get(&path).copied())
     });
+    let allowed = match allowed {
+        Some(identity) if Some(identity) == seen => Some(identity),
+        Some(_) => {
+            cx.update_global::<Plugins, _>(|plugins, _| {
+                if let Some(paths) = plugins.approved.get_mut(&instance) {
+                    paths.remove(&path);
+                }
+            });
+            None
+        }
+        None => None,
+    };
     let expected = match allowed {
         Some(identity) => identity,
-        None => match consent_identity(&path) {
+        None => match seen {
             Some(identity) => identity,
             None => {
                 plugin.respond(id, Err(NOT_ALLOWED.into()));
@@ -1368,7 +1366,7 @@ fn may_read(folder: &str, buffer: &Entity<Buffer>, cx: &App) -> bool {
         None => false,
         Some(Owner::User) => true,
         Some(Owner::Run(opener, allowed)) if *opener == instance => bound == Some(*allowed),
-        Some(Owner::Run(..)) => {
+        Some(Owner::Run(..) | Owner::Ended) => {
             plugins
                 .granted
                 .get(&instance)

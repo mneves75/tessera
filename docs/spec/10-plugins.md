@@ -190,18 +190,18 @@ unless the user approves that one action. ADR 0020's authority table is normativ
   last name not followed): the open is granted only when the document it reaches is bound to that
   file. Another file at the path by then is refused, granted to no run, and nothing the user has
   open is closed (final review 6; `consent_grants_only_the_file_the_user_allowed`). A path allowed
-  for the session keeps the identity it was allowed with. Before the prompt the path is only
+  for the session keeps the identity it was allowed with, and is asked again once another file is
+  at the path. Before the prompt the path is only
   looked at (`lstat`), never opened: anything but a regular file (a FIFO, a device, a socket, a
   link), or a path that does not resolve, is refused without a prompt, always with the same
   `not allowed`, so a plugin learns nothing about the path
   (`open_file_refuses_what_is_not_a_regular_file_before_asking`). The run that opened a
   document, and every run granted it, keep it only while the document is bound to the allowed
-  file: the document's own Save moves the identity to the file it wrote, but only from the file
-  allowed (a claim already lost stays lost; `Documents::last_write` keeps the document's
-  binding from just before the write), and a reload onto another file put at the path takes it
-  away (`a_reload_onto_another_file_loses_the_grant`). A Save As to another path is the user's
-  new file: every run's claim on the document goes
-  (`save_as_elsewhere_takes_the_document_from_the_plugin`).
+  file, and any save, Save As or reload of the document ends every run's claim on it: a run that
+  still needs it asks again through the prompt, and a claim never moves to the file a save wrote
+  (ADR 0020; `a_save_ends_the_grant_and_the_plugin_asks_again`,
+  `a_reload_onto_another_file_ends_the_grant`,
+  `save_as_elsewhere_takes_the_document_from_the_plugin`).
 - `menuCommand` runs only `PLUGIN_COMMANDS`, commands that edit, select in or fold the active
   document in memory, and runs them on that document's editor: a command Zed performs is called
   on the editor entity the gate checked, never dispatched to the focused element (Undo with the
