@@ -22,6 +22,7 @@ mod run;
 mod search;
 mod settings;
 mod symbols;
+mod sync;
 mod tools;
 mod view;
 mod window;
@@ -118,6 +119,7 @@ const MODULES: &[(&[&str], Run)] = &[
     (search::COMMANDS, search::run),
     (settings::COMMANDS, settings::run),
     (symbols::COMMANDS, symbols::run),
+    (sync::COMMANDS, sync::run),
     (tools::COMMANDS, tools::run),
     (view::COMMANDS, view::run),
     (window::COMMANDS, window::run),
@@ -127,12 +129,14 @@ pub(crate) use edit::begin_select_mode;
 pub(crate) use instance::apply_command_line;
 pub(crate) use macros::{after_command, before_command};
 pub(crate) use symbols::{all_characters_shown, end_of_line_shown};
+pub(crate) use sync::checks as sync_checks;
 pub(crate) use view::always_on_top;
 
 pub(crate) fn init(cx: &mut gpui::App) {
     change_history::init(cx);
     view::init(cx);
     symbols::init(cx);
+    sync::init(cx);
     macros::init(cx);
 }
 

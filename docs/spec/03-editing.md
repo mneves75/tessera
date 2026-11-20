@@ -462,6 +462,29 @@ failed. The confirmation is to come over M9's CLI socket. `-c` counts bytes in t
 Scintilla's columns with tabs expanded. Tests: `a_new_instance_starts_on_the_document`,
 `an_unsaved_document_starts_nothing`, npp_core's `command_line` tests.
 
+## Synchronized views (VIEW-SYNC-1)
+
+View › Synchronize Vertical Scrolling and Synchronize Horizontal Scrolling (`IDM_VIEW_SYNSCROLLV`,
+`IDM_VIEW_SYNSCROLLH`, `NppCommands.cpp:2792-2828`) and View › Zoom › Synchronize Across Views
+(`IDM_VIEW_ZOOM_SYNC`, `:2781-2790`), between the main view and the sub view:
+
+- Each is a check that flips. Turning a scroll sync on records the main view's first visible line
+  minus the sub view's (`SCI_GETFIRSTVISIBLELINE`), or the same for columns, the x offset over the
+  width of "P" (`SyncInfo`, `Notepad_plus.h:406-415`).
+- While on, a scroll of either view scrolls the other so the difference stays (`doSynScroll`,
+  `Notepad_plus.cpp:6494-6560`, on every `SCN_UPDATEUI`, `NppNotification.cpp:591`).
+- All three need both views; when one goes, both scroll syncs turn off and the items are
+  disabled (`checkSyncState`, `Notepad_plus.cpp:2849-2867`).
+- Synchronize Across Views is kept in `config.xml` (`ScintillaPrimaryView zoomSync`); on, a zoom
+  in either view applies to both.
+
+Tessera (`commands/sync.rs`): the main view is a window's first pane, the sub view its second.
+Lines are Zed's scroll position in display rows, as Scintilla's visible lines; columns are Zed's
+horizontal scroll in em widths. Deviation: Zed's buffer font size is one setting for every editor,
+so the views always share their zoom, and Synchronize Across Views off does not let them differ.
+Tests: `vertical_sync_keeps_the_line_offset`, `horizontal_sync_keeps_the_column_offset`,
+`sync_needs_two_views`, `zoom_sync_flips_and_is_kept`.
+
 ## Snapshots (VIEW-SNAP-1)
 
 `FileManager::backupCurrentBuffer` (`Buffer.cpp:1287–1434`); format and payload naming in

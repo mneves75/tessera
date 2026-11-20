@@ -82,6 +82,10 @@ pub struct MenuState {
     pub has_macro: bool,
     /// View › Show Symbol's checks: Show Space and Tab, Show End of Line, Show All Characters.
     pub symbols: [bool; 3],
+    /// Both views are shown: the sync items need them (`checkSyncState`, Notepad_plus.cpp:2864-2866).
+    pub two_views: bool,
+    /// Synchronize Across Views, Vertical and Horizontal Scrolling's checks (VIEW-SYNC-1).
+    pub sync: [bool; 3],
     /// The Language menu's item for the active document, checked (LANG-MENU-3).
     pub language: Option<u32>,
     /// The user-defined languages' names in load order, listed before "User-Defined", the
@@ -126,6 +130,8 @@ pub fn menu_state(workspace: &Workspace, cx: &App) -> MenuState {
         recording: false,
         has_macro: false,
         symbols: [false; 3],
+        two_views: workspace.panes().len() >= 2,
+        sync: [false; 3],
         language: None,
         udls: Vec::new(),
         localization: "",
@@ -165,6 +171,9 @@ pub fn refresh(cx: &mut App) {
                 state.missing_browsers = crate::commands::missing_browsers();
                 state.always_on_top = active
                     .is_some_and(|window| crate::commands::always_on_top(window.window_id(), cx));
+                state.sync = active.map_or([false; 3], |window| {
+                    crate::commands::sync_checks(window.window_id(), cx)
+                });
                 state.recording = crate::commands::recording(cx);
                 state.has_macro = crate::commands::has_macro(cx);
                 state.symbols = [
@@ -476,6 +485,9 @@ fn menu_items(
                     "IDM_VIEW_TAB_SPACE" => (state.symbols[0], false),
                     "IDM_VIEW_EOL" => (state.symbols[1], false),
                     "IDM_VIEW_ALL_CHARACTERS" => (state.symbols[2], false),
+                    "IDM_VIEW_ZOOM_SYNC" => (state.sync[0], !state.two_views),
+                    "IDM_VIEW_SYNSCROLLV" => (state.sync[1], !state.two_views),
+                    "IDM_VIEW_SYNSCROLLH" => (state.sync[2], !state.two_views),
                     _ => (state.language == Some(id.value), false),
                 };
                 items.push(MenuItem::Action {
