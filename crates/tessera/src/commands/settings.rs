@@ -70,8 +70,6 @@ fn edit_context_menu(
         0,
         None,
     );
-    let text = crate::menus::rename_app(&text.replace('\r', "\n"));
-    let title = crate::menus::rename_app(&title);
     let answer = window.prompt(gpui::PromptLevel::Info, &title, Some(&text), &["OK"], cx);
     let Some(path) = crate::context_menu::path(cx) else {
         return super::done();
@@ -153,6 +151,60 @@ mod tests {
             .iter()
             .position(|row| row.command.name == name)
             .expect("a default row")
+    }
+
+    /// A right click on a row selects it and opens Modify, Delete and Clear, each enabled as
+    /// `BGN_CELLRCLICKED` enables it (`ShortcutMapper.cpp:1256-1306`, BabyGrid's `WM_RBUTTONUP`
+    /// moves the cursor row); an item acts on that row as its button does.
+    #[gpui::test]
+    async fn right_click_menu_offers_modify_delete_clear(cx: &mut gpui::TestAppContext) {
+        use crate::shortcut_mapper::MenuItem;
+        use npp_core::shortcut_mapper::Buttons;
+        let (window, workspace, _) = editor_window(cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            crate::user_shortcuts::set_key(&[3; 32], cx);
+            crate::keymap::load(cx);
+        });
+        send("IDM_SETTING_SHORTCUT_MAPPER", &workspace, cx);
+        let dialog = mapper(&workspace, cx);
+        let on = |modify, clear, delete| Buttons {
+            modify,
+            clear,
+            delete,
+        };
+        let open = |tab, index, dialog: &Entity<ShortcutMapper>, cx: &mut VisualTestContext| {
+            dialog.update_in(cx, |dialog, window, cx| {
+                dialog.set_tab(tab, cx);
+                dialog.deploy_menu(index, gpui::Point::default(), window, cx);
+            });
+            cx.run_until_parked();
+            dialog.read_with(cx, |dialog, _| dialog.menu_items())
+        };
+        assert_eq!(
+            open(Tab::Macros, 0, &dialog, cx),
+            Some(on(true, true, true))
+        );
+        assert_eq!(
+            open(Tab::ScintillaCommands, 1, &dialog, cx),
+            Some(on(true, false, false))
+        );
+        let new = row("IDM_FILE_NEW");
+        assert_eq!(
+            open(Tab::MainMenu, new, &dialog, cx),
+            Some(on(true, true, false))
+        );
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.menu_action(MenuItem::Clear, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            file_text(cx)
+                .contains(r#"<Shortcut id="41001" Ctrl="no" Alt="no" Shift="no" Key="0" />"#),
+            "Clear acted on the right-clicked row"
+        );
+        let dialog = mapper(&workspace, cx);
+        assert_eq!(dialog.read_with(cx, |dialog, _| dialog.menu_items()), None);
     }
 
     /// Modify from the Shortcut Mapper writes `shortcuts.xml` through the settings door and

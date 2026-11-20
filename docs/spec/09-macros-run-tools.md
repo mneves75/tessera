@@ -508,11 +508,25 @@ a space is quoted, 459-476), a menu of the variables that appends `$(NAME)` to t
   runs it (4387-4396).
 
 Tessera: the variables are buttons under the box rather than a pop-up menu; the combo box's
-history of earlier lines is not kept; a Windows-only program shows its report in the dialog and
+list drops down from a button beside the box (RUN-HIST-1); a Windows-only program shows its report in the dialog and
 the dialog stays (RUN-EXEC-1). Test `run_dialog_runs_only_on_run_and_saves_commands`, which
 records launches through a `Host` and checks that typing and Save... start nothing, Run and the
 saved command each start the program once, and a file edited outside Tessera blocks the saved
 command with Notepad++'s warning.
+
+## Run dialog history (RUN-HIST-1)
+
+`RunDlg` keeps its earlier commands only in its combo box, in memory, for the life of the process;
+nothing is written to `config.xml` or `shortcuts.xml`. A run that starts (`ShellExecute` result
+above 32) adds the command (`addTextToCombo`, `RunDlg.cpp:394-406`); one that fails removes it
+(`removeTextFromCombo`, `:407-409`); the browse button adds the picked file, quoted when it holds
+a space (`:459-478`). The combo is `CBS_SORT` (`RunDlg.rc:34`) and `CB_FINDSTRINGEXACT` ignores
+case (`:506-522`), so the list is sorted without case and holds one spelling of each command.
+The dialog is created once and only hidden (`doDialog`, `:524-530`), so the list and the box's
+text outlive a close: Tessera keeps both in memory (`RunMemory`) and a new Run dialog opens with
+them; choosing an entry from the list puts it in the box. Model: `npp_core::run::History`, test
+`run_history_is_a_sorted_combo`; dialog `crates/tessera/src/commands/run.rs`, test
+`run_history_lists_earlier_commands`.
 
 ## Hashing tools (HASH-1)
 

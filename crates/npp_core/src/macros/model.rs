@@ -90,6 +90,8 @@ pub struct Options {
     pub use_tabs: bool,
     pub tab_indents: bool,
     pub backspace_unindents: bool,
+    /// The view's added word characters (`wordCharList`).
+    pub words: crate::char_class::WordChars,
 }
 
 impl Default for Options {
@@ -99,6 +101,7 @@ impl Default for Options {
             use_tabs: false,
             tab_indents: true,
             backspace_unindents: false,
+            words: crate::char_class::WordChars::default(),
         }
     }
 }
@@ -113,7 +116,7 @@ pub fn apply(
         return Err("zero tab width");
     }
     if MOVES.contains(&name) {
-        move_carets(name, text, selections)
+        move_carets(name, text, selections, options.words)
     } else if name == "SCI_CANCEL" {
         // Editor.cxx:4061-4069: CancelModes, then DropAdditionalRanges only for streams.
         let mut doc = Document::new(text, selections)?;
@@ -462,7 +465,12 @@ fn indent(
 
 /// HorizontalMove/SelectionMove (Editor.cxx:3708-3855), VCHomePosition
 /// (Document.cxx:581-591). No view-dependent vertical, wrapped or display-line moves.
-fn move_carets(name: &str, text: &str, selections: Selections) -> Result<Change, &'static str> {
+fn move_carets(
+    name: &str,
+    text: &str,
+    selections: Selections,
+    words: crate::char_class::WordChars,
+) -> Result<Change, &'static str> {
     let mut doc = Document::new(text, selections)?;
     if name == "SCI_SELECTALL" {
         // Editor.cxx:2449-2451: SetSelection(0, Length), caret first; drop other ranges.
@@ -517,10 +525,10 @@ fn move_carets(name: &str, text: &str, selections: Selections) -> Result<Change,
                 "SCI_HOME" => doc.start(caret),
                 "SCI_LINEEND" => doc.end(caret),
                 "SCI_VCHOME" => vc_home(&doc, caret),
-                "SCI_WORDLEFT" => crate::char_class::next_word_start(text, caret, false),
-                "SCI_WORDRIGHT" => crate::char_class::next_word_start(text, caret, true),
-                "SCI_WORDLEFTEND" => crate::char_class::next_word_end(text, caret, false),
-                "SCI_WORDRIGHTEND" => crate::char_class::next_word_end(text, caret, true),
+                "SCI_WORDLEFT" => crate::char_class::next_word_start(text, caret, false, words),
+                "SCI_WORDRIGHT" => crate::char_class::next_word_start(text, caret, true, words),
+                "SCI_WORDLEFTEND" => crate::char_class::next_word_end(text, caret, false, words),
+                "SCI_WORDRIGHTEND" => crate::char_class::next_word_end(text, caret, true, words),
                 "SCI_WORDPARTLEFT" => word_part(text, caret, false),
                 "SCI_WORDPARTRIGHT" => word_part(text, caret, true),
                 _ => return Err("not a modelled movement"),

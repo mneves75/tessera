@@ -72,6 +72,18 @@ pub fn buttons(tab: Tab, rows: usize) -> Buttons {
     }
 }
 
+/// The grid's right-click menu, Modify, Delete and Clear (`BGN_CELLRCLICKED`,
+/// `ShortcutMapper.cpp:1256-1306`): all off with no row; else Modify on, Clear on except on the
+/// Scintilla commands tab, Delete on the Macros and Run commands tabs only.
+pub fn context_menu(tab: Tab, rows: usize) -> Buttons {
+    let any = rows > 0;
+    Buttons {
+        modify: any,
+        clear: any && tab != Tab::ScintillaCommands,
+        delete: any && matches!(tab, Tab::Macros | Tab::RunCommands),
+    }
+}
+
 /// A Main menu row's name: the row's own name, else its menu item's label without `&`
 /// (`initMenuKeys`, `Parameters.cpp:2979-2988`), and its menu (the Category column).
 fn menu_name(row: &crate::shortcuts::DefaultShortcut) -> (String, String) {
@@ -333,6 +345,29 @@ mod tests {
     fn tab_rows(file: &Shortcuts, tab: Tab) -> Vec<Entry> {
         let at = Tab::ALL.iter().position(|t| *t == tab).expect("a tab");
         rows(file, &[])[at].clone()
+    }
+
+    /// The grid's right-click menu (`BGN_CELLRCLICKED`, `ShortcutMapper.cpp:1256-1306`): nothing
+    /// with no row; Modify on every tab; Clear on every tab but Scintilla commands; Delete on
+    /// Macros and Run commands only.
+    #[test]
+    fn right_click_menu_follows_the_tab() {
+        let on = |modify, clear, delete| Buttons {
+            modify,
+            clear,
+            delete,
+        };
+        assert_eq!(context_menu(Tab::MainMenu, 3), on(true, true, false));
+        assert_eq!(context_menu(Tab::Macros, 1), on(true, true, true));
+        assert_eq!(context_menu(Tab::RunCommands, 1), on(true, true, true));
+        assert_eq!(context_menu(Tab::PluginCommands, 2), on(true, true, false));
+        assert_eq!(
+            context_menu(Tab::ScintillaCommands, 3),
+            on(true, false, false)
+        );
+        for tab in Tab::ALL {
+            assert_eq!(context_menu(tab, 0), on(false, false, false), "{tab:?}");
+        }
     }
 
     /// The five tabs list what `ShortcutMapper::fillOutBabyGrid` lists: every `winKeyDefs` row,

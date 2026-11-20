@@ -339,7 +339,7 @@ pub fn read_bound_at_most(path: &Path, limit: u64) -> Result<(Vec<u8>, FileBindi
 /// A folder opened once and kept open, for a walk that must stay inside it (Replace in Files,
 /// SRCH-FIF-1). Everything under it is reached by name from a held descriptor, never by path, so
 /// a folder or a link put at a path after the walk opened it changes nothing the walk reads or
-/// writes.
+/// writes. A Save As that makes folders uses [`within::FolderMaker`], whose rules differ.
 #[derive(Debug)]
 pub struct Folder {
     fd: Fd,

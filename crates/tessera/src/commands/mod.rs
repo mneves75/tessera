@@ -30,6 +30,7 @@ pub(crate) mod tab_colours;
 mod tools;
 mod view;
 mod window;
+pub(crate) mod words;
 
 /// A command's completion. For a recordable command the task resolves when its effect is done,
 /// prompts answered included, and macro playback waits for it (MACRO-STEP-1); the menu path
@@ -280,7 +281,15 @@ mod tests {
                 let keyed = npp_core::shortcuts::DEFAULT_SHORTCUTS
                     .iter()
                     .any(|row| row.command.name == *name);
-                assert!(menu.contains(name) || keyed, "{name} is not a command");
+                // The recent files' commands are added to the File menu at run time
+                // (`lastRecentFileList.cpp:84-125`).
+                let recent = crate::recent::COMMANDS
+                    .iter()
+                    .any(|(_, id)| id.name == *name);
+                assert!(
+                    menu.contains(name) || keyed || recent,
+                    "{name} is not a command"
+                );
                 assert!(seen.insert(*name), "{name} is listed twice");
                 assert!(
                     !crate::menus::zed_performs(name),

@@ -324,6 +324,19 @@ impl Render for IncrementalBar {
             .track_focus(&self.focus)
             .w_full()
             .gap_2()
+            // The menu keys of Find Next and Find Previous reach the bar as its own Next and
+            // Previous (`FindReplaceDlg.cpp:6552-6563`); every other command goes on to the
+            // funnel. A menu click while the field has the focus comes here too (a deviation:
+            // Notepad++'s menu commands always go to the main window).
+            .on_action(
+                cx.listener(|bar, action: &crate::menus::NppCommand, window, cx| {
+                    match action.id.name {
+                        "IDM_SEARCH_FINDNEXT" => bar.handle(Event::Next, window, cx),
+                        "IDM_SEARCH_FINDPREV" => bar.handle(Event::Previous, window, cx),
+                        _ => cx.propagate(),
+                    }
+                }),
+            )
             .on_action(cx.listener(|bar, _: &Next, window, cx| bar.handle(Event::Next, window, cx)))
             .on_action(
                 cx.listener(|bar, _: &Previous, window, cx| {
@@ -615,6 +628,37 @@ mod tests {
             status(&bar, cx).as_deref(),
             Some(""),
             "the tab switch drops it"
+        );
+    }
+
+    /// F3 and Shift+F3 in the bar are the bar's own Next and Previous, not the menu's Find Next:
+    /// the accelerator reaches the bar as `IDM_SEARCH_FINDNEXT` and `FINDPREV`, which it handles
+    /// as `IDC_INCFINDNXTOK` and `IDC_INCFINDPREVOK` (`FindReplaceDlg.cpp:6552-6563`). The menu's
+    /// Find Next would do nothing here: the Find dialog was never opened (`NppCommands.cpp:1604`).
+    #[gpui::test]
+    async fn f3_in_the_bar_is_the_bars_next(cx: &mut TestAppContext) {
+        let (window, workspace, editor, _folder) = open(b"foo food fool\n", cx).await;
+        cx.update(|cx| {
+            crate::keymap::load(cx);
+        });
+        let bar = bar(&workspace, cx);
+        select(window, &editor, 0..0, cx);
+        send(window, command("IDM_SEARCH_FINDINCREMENT"), cx);
+        type_in(window, &bar, "foo", cx);
+        assert_eq!(selection(&editor, cx), 0..3);
+        press(window, "f3", cx);
+        assert_eq!(selection(&editor, cx), 4..7, "F3 is the bar's Next");
+        press(window, "f3", cx);
+        assert_eq!(selection(&editor, cx), 9..12);
+        press(window, "shift-f3", cx);
+        assert_eq!(
+            selection(&editor, cx),
+            4..7,
+            "Shift+F3 is the bar's Previous"
+        );
+        assert!(
+            cx.update(|cx| crate::find_window::dialog(cx)).is_none(),
+            "the Find dialog was not involved"
         );
     }
 }

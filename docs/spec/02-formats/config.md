@@ -141,6 +141,8 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
 | `auto-completion autoCAction`, `autoCBrief` | what typing lists: nothing, keywords, words, both | `AutoCompletion.cpp:1074-1082` |
 | `auto-completion triggerFromNbChar` | the word length that opens the list | `AutoCompletion.cpp:1072` |
 | `auto-completion autoCIgnoreNumbers` | EDIT-AC-1's "Ignore numbers" | `AutoCompletion.cpp:474` |
+| `wordCharList useDefault`, `charsAdded`; `delimiterSelection` | Word edges and ⌘+double-click (EDIT-WORD-1, chapter 03) | `ScintillaEditView.cpp:1610-1654`, `NppNotification.cpp:230-375` |
+| `History nbMaxFile`, `inSubMenu`, `customLength`, `<File>`; `CheckHistoryFiles` | File > Recent Files (FILE-RECENT-1, chapter 06) | `lastRecentFileList.cpp`, `Notepad_plus.cpp:676-691` |
 
 - The tab, indent and wrap values go to every Zed language Tessera maps a Notepad++ language to
   (`highlight::zed_language`), not only to the defaults: Zed ships its own per-language values
@@ -149,8 +151,8 @@ Zed setting with that knob, in Zed's user settings; the field table's last colum
   language maps to; a language Tessera paints as Plain Text in Zed gets the global values (gap:
   Zed has no per-buffer tab setting).
 - Not applied yet, each kept as read: the caret's line width and blink period (Zed has one of
-  each), `backspaceUnindent`, `codepage`, Backup and snapshots, Recent Files, session restore,
-  `delimiterSelection`, and MISC.
+  each), `backspaceUnindent`, `codepage`, Backup and snapshots, session restore, and MISC
+  (each Preferences control's reason, PREF-CTRL-2).
 
 ## Fields (CFG-FIELD-1)
 
@@ -207,16 +209,16 @@ field changes in Tessera.
 | noUpdate | `nextUpdateDate` | string | `20080426` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
 | noUpdate | `autoUpdateMode` | see CFG-READ | `1` | `Parameters.cpp:6845` | `:7806` | kept, never acted on: Tessera has no updater and reaches no network (00-overview) |
 | Auto-detection | (text) | one of `yesOld` `autoOld` `Update2EndOld` `autoUpdate2EndOld` `yes` `auto` `Update2End` `autoUpdate2End`, else `no` | `yes` | `Parameters.cpp:6170` | `:7860` | kept, no effect yet: VIEW-EXT-1 decides reloads |
-| CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | kept, no effect yet |
+| CheckHistoryFiles | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6349` | `:7866` | applied: `yes` drops a recent file that is gone at launch (FILE-RECENT-1, `Notepad_plus.cpp:684-691`) |
 | TrayIcon | (text) | one of `no` `0` `yes` `1` `2` `3`, else `0` | `0` | `Parameters.cpp:6200` | `:7872` | kept, no effect on macOS: no tray (windows-mapping) |
 | MaintainIndent | (text) | one of `yes` `no` `0` `1` `2`, else `1` | `1` | `Parameters.cpp:6242` | `:7880` | applied: Zed's `auto_indent`, 0 `none`, 1 `preserve_indent`, 2 `syntax_aware` (`Notepad_plus.cpp:3837-3886`) |
-| TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
-| TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
-| TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet |
+| TagsMatchHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet: Zed matches brackets, not tags |
+| TagsMatchHighLight | `TagAttrHighLight` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet: Zed matches brackets, not tags |
+| TagsMatchHighLight | `HighLightNonHtmlZone` | `yes`/`no`, else no | `no` | `Parameters.cpp:6290` | `:7886` | kept, no effect yet: Zed matches brackets, not tags |
 | RememberLastSession | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6222` | `:7893` | applied: quit writes `session.xml` and launch restores it (VIEW-QUIT-1, VIEW-LAUNCH-1) |
-| KeepSessionAbsentFileEntries | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6227` | `:7898` | kept, no effect yet |
+| KeepSessionAbsentFileEntries | (text) | `yes`/`no`, else no | `no` | `Parameters.cpp:6227` | `:7898` | kept, no effect yet: a session entry whose file is gone is left out, as with `no` |
 | DetectEncoding | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6232` | `:7903` | kept, no effect yet: detection always runs (05-encodings) |
-| SaveAllConfirm | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6237` | `:7908` | kept, no effect yet |
+| SaveAllConfirm | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6237` | `:7908` | kept, no effect yet: Save All saves without asking |
 | NewDocDefaultSettings | `format` | see CFG-READ | `2` | `Parameters.cpp:6515` | `:7914` | applied: a new document's EOL (`Buffer.cpp:110`, ENC-EOL-1); 2 when absent (CFG-DEV-5) |
 | NewDocDefaultSettings | `encoding` | see CFG-READ | `4` | `Parameters.cpp:6515` | `:7914` | applied: a new document's encoding (`Buffer.cpp:111`); `codepage` is kept, no effect yet |
 | NewDocDefaultSettings | `lang` | int, absent 0 | `0` | `Parameters.cpp:6515` | `:7914` | kept, no effect yet |
@@ -281,12 +283,12 @@ field changes in Tessera.
 | auto-completion | `insertSelectedItemUseTAB` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | kept, no effect yet |
 | auto-completion | `autoCBrief` | `yes`/`no`, else no | `no` | `Parameters.cpp:6783` | `:7996` | kept, no effect yet |
 | auto-completion | `funcParams` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6783` | `:7996` | kept, no effect yet |
-| auto-insert | `parentheses` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
-| auto-insert | `brackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
-| auto-insert | `curlyBrackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
-| auto-insert | `quotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
-| auto-insert | `doubleQuotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
-| auto-insert | `htmlXmlTag` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet |
+| auto-insert | `parentheses` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
+| auto-insert | `brackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
+| auto-insert | `curlyBrackets` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
+| auto-insert | `quotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
+| auto-insert | `doubleQuotes` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
+| auto-insert | `htmlXmlTag` | `yes`/`no`, else no | `no` | `Parameters.cpp:6802` | `:8010` | kept, no effect yet: Zed's own bracket and quote closing stays |
 | sessionExt | (text) | text | "" | `Parameters.cpp:6823` | `:8031` | kept, no effect yet |
 | workspaceExt | (text) | text | "" | `Parameters.cpp:6834` | `:8038` | kept, no effect yet |
 | MenuBar | (text) | `show`/`hide`, else kept | `show` | `Parameters.cpp:6102` | `:8045` | kept, no effect on macOS: the menu bar is the system's |
@@ -297,14 +299,14 @@ field changes in Tessera.
 | openSaveDir | `value` | 0–2, else kept | `0` | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
 | openSaveDir | `defaultDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
 | openSaveDir | `lastUsedDirPath` | string, if not empty | "" | `Parameters.cpp:6871` | `:8068` | kept, no effect yet: the open and save panels start where macOS left them |
-| titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet |
+| titleBar | `short` | `yes`/`no`, else no | `no` | `Parameters.cpp:6890` | `:8077` | kept, no effect yet: the window title is Zed's |
 | insertDateTime | `customizedFormat` | string, absent `` | `yyyy-MM-dd HH:mm:ss` | `Parameters.cpp:6895` | `:8084` | applied: Edit > Insert > Date Time (customized) (EDIT-DATE-1) |
-| insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet |
-| wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
-| wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | kept, no effect yet |
-| delimiterSelection | `leftmostDelimiter` | see CFG-READ | `40` | `Parameters.cpp:6907` | `:8100` | kept, no effect yet: Zed's Select Around Delimiters takes brackets only |
-| delimiterSelection | `rightmostDelimiter` | see CFG-READ | `41` | `Parameters.cpp:6907` | `:8100` | kept, no effect yet: Zed's Select Around Delimiters takes brackets only |
-| delimiterSelection | `delimiterSelectionOnEntireDocument` | `yes`/`no`, else no | `no` | `Parameters.cpp:6907` | `:8100` | kept, no effect yet: Zed's Select Around Delimiters takes brackets only |
+| insertDateTime | `reverseDefaultOrder` | `yes`/`no`, else no | `no` | `Parameters.cpp:6895` | `:8084` | kept, no effect yet: only the customized format applies (EDIT-DATE-1) |
+| wordCharList | `useDefault` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6901` | `:8092` | applied: the word keys, double-click and word commands (EDIT-WORD-1) |
+| wordCharList | `charsAdded` | string, absent `` | "" | `Parameters.cpp:6901` | `:8092` | applied: the word keys, double-click and word commands (EDIT-WORD-1) |
+| delimiterSelection | `leftmostDelimiter` | see CFG-READ | `40` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |
+| delimiterSelection | `rightmostDelimiter` | see CFG-READ | `41` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |
+| delimiterSelection | `delimiterSelectionOnEntireDocument` | `yes`/`no`, else no | `no` | `Parameters.cpp:6907` | `:8100` | applied: ⌘+double-click selects between the delimiters (EDIT-WORD-1) |
 | largeFileRestriction | `fileSizeMB` | 1–4096, else kept | `200` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
 | largeFileRestriction | `isEnabled` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
 | largeFileRestriction | `allowAutoCompletion` | `yes`/`no`, else no | `no` | `Parameters.cpp:6921` | `:8110` | kept, no effect yet: large-file mode |
@@ -351,13 +353,13 @@ field changes in Tessera.
 | searchEngine | `searchEngineChoice` | 0–5, else kept | `2` | `Parameters.cpp:6963` | `:8185` | kept; used only when the user runs Search on Internet, never on its own |
 | searchEngine | `searchEngineCustom` | string, if not empty | "" | `Parameters.cpp:6963` | `:8185` | kept; used only when the user runs Search on Internet, never on its own |
 | shortcutsXmlHMAC | `value` | string, if not empty | "" | `Parameters.cpp:6937` | `:8194` | kept byte for byte: M5's `shortcuts.xml` check reads it |
-| MarkAll | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet |
-| MarkAll | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet |
-| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
-| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
-| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
-| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
-| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet |
+| MarkAll | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet: Mark All takes the Find window's options |
+| MarkAll | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6270` | `:8202` | kept, no effect yet: Mark All takes the Find window's options |
+| SmartHighLight | (text) | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
+| SmartHighLight | `matchCase` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
+| SmartHighLight | `wholeWordOnly` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
+| SmartHighLight | `useFindSettings` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
+| SmartHighLight | `onAnotherView` | `yes`/`no`, else no | `no` | `Parameters.cpp:6276` | `:8209` | kept, no effect yet: Zed highlights other occurrences its own way |
 | DarkMode | `enable` | `yes`/`no`, else no | `no` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
 | DarkMode | `colorTone` | see CFG-READ | `0` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
 | DarkMode | `customColorTop` | int, absent 2105376 | `2105376` | `Parameters.cpp:7040` | `:8224` | kept, no effect yet: the theme follows the system appearance (M4) |
@@ -468,9 +470,9 @@ field changes in Tessera.
 | FindHistory | `incrementalMatchCase` | `yes`/`no`, else kept | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
 | FindHistory | `incrementalHighlightAll` | `yes`/`no`, else kept | `no` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
 | FindHistory | `incrementalCount` | `yes`/`no`, else kept | `yes` | `Parameters.cpp:3927` | `:8306` | kept, no effect yet: the find bar's history (M3) |
-| History | `nbMaxFile` | clamped 0–30 | `10` | `Parameters.cpp:3757` | `:5532` | kept, no effect yet: File > Recent Files is not performed |
-| History | `inSubMenu` | `yes`/`no`, else no | `no` | `Parameters.cpp:3757` | `:5532` | kept, no effect yet: File > Recent Files is not performed |
-| History | `customLength` | see CFG-READ | `-1` | `Parameters.cpp:3757` | `:5532` | kept, no effect yet: File > Recent Files is not performed |
+| History | `nbMaxFile` | clamped 0–30 | `10` | `Parameters.cpp:3757` | `:5532` | applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1) |
+| History | `inSubMenu` | `yes`/`no`, else no | `no` | `Parameters.cpp:3757` | `:5532` | applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1) |
+| History | `customLength` | see CFG-READ | `-1` | `Parameters.cpp:3757` | `:5532` | applied: File > Recent Files, its length, submenu and labels (FILE-RECENT-1) |
 <!-- fields:end -->
 
 ## Fixtures and tests

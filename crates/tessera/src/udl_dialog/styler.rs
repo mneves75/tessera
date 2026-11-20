@@ -154,9 +154,22 @@ impl UdlDialog {
             .find(|style| style.id == id)
     }
 
-    /// A Styler button (`WM_INITDIALOG`, `:1825-1914`): an unset colour becomes black or white
-    /// (`:1880-1884`), and Cancel goes back to the style as it was before that.
+    /// A Styler button (`WM_INITDIALOG`, `:1825-1914`). On a language never loaded from a file
+    /// every style first takes the theme's Default Style colours with a transparent background,
+    /// and the language is set (`_isUnset`, `:1837-1844`; `startAtTheme`,
+    /// `Parameters.cpp:9573-9595`). Then an unset colour becomes black or white (`:1880-1884`),
+    /// and Cancel goes back to the style as it was before that.
     pub(crate) fn open_styler(&mut self, id: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lang().unset {
+            let (fg, bg) = crate::highlight::default_colours(cx);
+            let lang = self.lang_mut();
+            for style in &mut lang.styles {
+                style.fg = fg;
+                style.bg = bg;
+                style.color_style = FOREGROUND;
+            }
+            lang.unset = false;
+        }
         let Some(initial) = self.style(id).cloned() else {
             return;
         };

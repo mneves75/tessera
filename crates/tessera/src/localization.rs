@@ -71,7 +71,9 @@ impl Localization {
 /// A message box's title and text as `NativeLangSpeaker::messageBox` shows it
 /// (`localization.cpp:1493-1523`, L10N-MSG-1): the translation's `<MessageBox><key>` when it has
 /// both a title and a message (`getMsgBoxLang`, `:1313-1338`), else the English defaults;
-/// `$INT_REPLACE$` and `$STR_REPLACE$` filled in; an empty or `0` title is `common-error`'s.
+/// `$INT_REPLACE$` and `$STR_REPLACE$` filled in; an empty or `0` title is `common-error`'s;
+/// "Notepad++" reads "Tessera" and Windows line breaks are new lines. Every prompt with a Notepad++
+/// message box calls it, and `PROMPTS` lists them.
 pub fn message(
     cx: &App,
     key: &str,
@@ -102,8 +104,333 @@ pub fn message(
             .unwrap_or("Error")
             .to_owned();
     }
-    (title, text)
+    let tidy =
+        |part: &str| crate::menus::rename_app(&part.replace("\r\n", "\n").replace('\r', "\n"));
+    (tidy(&title), tidy(&text))
 }
+
+/// Where a prompt's text comes from (L10N-MSG-1).
+#[cfg(test)]
+enum Source {
+    /// nativeLang `<MessageBox>` entries, through [`message`].
+    MessageBox(&'static [&'static str]),
+    /// No `<MessageBox>` entry: why.
+    Own(&'static str),
+}
+
+/// Every `window.prompt` of Tessera, by file, with its nativeLang keys or why it has none
+/// (L10N-MSG-1). The table test counts the prompts in each file against it.
+#[cfg(test)]
+const PROMPTS: &[(&str, &str, Source)] = {
+    use Source::{MessageBox as M, Own};
+    &[
+        (
+            "chars_in_range.rs",
+            "Find Characters in Range: a bad range",
+            M(&["FindCharRangeValueError"]),
+        ),
+        (
+            "commands/column.rs",
+            "Column Editor: the insert refused",
+            Own("Tessera's refusal (a read-only document); Notepad++ inserts without asking"),
+        ),
+        (
+            "commands/edit.rs",
+            "Sort numerically: a line that is not a number",
+            M(&["SortingError"]),
+        ),
+        (
+            "commands/edit.rs",
+            "Sort in locale order: several selections",
+            M(&["SortLocaleMultiple"]),
+        ),
+        ("commands/edit.rs", "Column Mode Tip", M(&["ColumnModeTip"])),
+        (
+            "commands/edit.rs",
+            "Open selected path: none there",
+            M(&["FilePathNotFoundWarning"]),
+        ),
+        (
+            "commands/file.rs",
+            "Reload from Disk with changes",
+            M(&["DocReloadWarning"]),
+        ),
+        (
+            "commands/file.rs",
+            "Save a Copy As onto an open document",
+            M(&["FileAlreadyOpenedInNpp"]),
+        ),
+        (
+            "commands/file.rs",
+            "Move to Recycle Bin: the question",
+            M(&["DoDeleteOrNot"]),
+        ),
+        (
+            "commands/file.rs",
+            "Move to Recycle Bin: the failure",
+            M(&["DeleteFileFailed"]),
+        ),
+        (
+            "commands/file.rs",
+            "Read-only attribute: the failure",
+            M(&["NoAdminRight2ChangeReadOnlyFileAttribute"]),
+        ),
+        (
+            "commands/file.rs",
+            "Rename: the failure",
+            Own(
+                "fileRename shows no message when the move fails (NppIO.cpp:2097-2268); Tessera names the system's reason",
+            ),
+        ),
+        (
+            "commands/file.rs",
+            "Load Session: the failure",
+            M(&["SessionFileInvalidError"]),
+        ),
+        (
+            "commands/file.rs",
+            "Rename an untitled tab: refused",
+            M(&[
+                "RenameTabTemporaryNameIsEmpty",
+                "RenameTabTemporaryNameAlreadyInUse",
+            ]),
+        ),
+        (
+            "commands/file.rs",
+            "Save Session: Folder as Workspace too",
+            Own(
+                "a checkbox on Notepad++'s save dialog (FAW-SESSION-1); GPUI's save panel takes no extra control",
+            ),
+        ),
+        (
+            "commands/help.rs",
+            "Command Line Arguments",
+            Own("a dialog in Notepad++ (Notepad_plus.rc:1436-1444)"),
+        ),
+        (
+            "commands/help.rs",
+            "Debug Info",
+            Own("a dialog in Notepad++ (Notepad_plus.rc:1425-1434)"),
+        ),
+        (
+            "commands/macros.rs",
+            "Playback refused",
+            Own("Tessera's refusal of a step it cannot play"),
+        ),
+        (
+            "commands/monitoring.rs",
+            "Monitoring: a missing or unsaved file",
+            M(&["DocNoExistToMonitor", "DocTooDirtyToMonitor"]),
+        ),
+        (
+            "commands/run.rs",
+            "View Current File in: no browser",
+            M(&["ViewInBrowser"]),
+        ),
+        (
+            "commands/run.rs",
+            "Run: a Windows-only program",
+            Own(
+                "Notepad++'s ShellExecute failure box is English only (RunDlg.cpp:244-257); Tessera's says the program is Windows-only",
+            ),
+        ),
+        (
+            "commands/settings.rs",
+            "Edit Popup ContextMenu",
+            M(&["ContextMenuXmlEditWarning"]),
+        ),
+        (
+            "commands/view.rs",
+            "Summary",
+            Own("a plain message box titled by MiscStrings `summary` (NppCommands.cpp:2901)"),
+        ),
+        (
+            "configurator.rs",
+            "Style Configurator: the save failure",
+            Own("Tessera's settings door refusal; Notepad++ shows none"),
+        ),
+        (
+            "documents.rs",
+            "Encoding change: save first, lose undo",
+            M(&["SaveCurrentModifWarning", "LoseUndoAbilityWarning"]),
+        ),
+        (
+            "documents.rs",
+            "Save As onto an open document",
+            M(&["FileAlreadyOpenedInNpp"]),
+        ),
+        (
+            "documents.rs",
+            "Save of a read-only document",
+            M(&["ReadOnlyFileCannotBeSaved"]),
+        ),
+        (
+            "documents.rs",
+            "Save that loses characters",
+            Own(
+                "Tessera's question for text the code page cannot hold (ADR 0006); Notepad++ saves without asking",
+            ),
+        ),
+        (
+            "documents.rs",
+            "Save of one document of many: read-only",
+            M(&["ReadOnlyFileCannotBeSaved"]),
+        ),
+        (
+            "documents.rs",
+            "Save of one document of many: loses characters",
+            Own(
+                "Tessera's question for text the code page cannot hold (ADR 0006); Notepad++ saves without asking",
+            ),
+        ),
+        (
+            "find_window.rs",
+            "Regex backward search refused",
+            M(&["FindRegexBackwardDisabled"]),
+        ),
+        (
+            "find_window.rs",
+            "Replace in Files: confirm",
+            Own(
+                "MiscStrings `replace-in-files-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5647-5655)",
+            ),
+        ),
+        (
+            "find_window.rs",
+            "Replace All in all opened documents: confirm",
+            Own(
+                "MiscStrings `replace-in-open-docs-confirm-*`, not a MessageBox entry (FindReplaceDlg.cpp:5680-5681)",
+            ),
+        ),
+        (
+            "links.rs",
+            "A link Tessera refuses",
+            Own(
+                "Notepad++ opens every link with ShellExecute (NppNotification.cpp:376-430); Tessera refuses a folder, an application or a program (CFG-DEV-8)",
+            ),
+        ),
+        (
+            "links.rs",
+            "A link outside the web, file transfer and mail",
+            Own(
+                "Notepad++ opens it unasked (NppNotification.cpp:376-430); Tessera asks first (CFG-DEV-8)",
+            ),
+        ),
+        (
+            "main.rs",
+            "About",
+            Own("the About dialog in Notepad++ (IDD_ABOUTBOX)"),
+        ),
+        (
+            "menus.rs",
+            "Quit: a save refused",
+            Own(
+                "the refused save's own reason (K1-K10); Notepad++'s FileLockedWarning names another cause",
+            ),
+        ),
+        (
+            "panels/folder_workspace.rs",
+            "Folder as Workspace: a sub-folder is a root",
+            M(&["FolderAsWorspaceSubfolderExists"]),
+        ),
+        (
+            "panels/folder_workspace.rs",
+            "Folder as Workspace: files and folders dropped together",
+            M(&["DroppingFolderAsProjectModeWarning"]),
+        ),
+        (
+            "panels/project.rs",
+            "Remove from project",
+            M(&[
+                "ProjectPanelRemoveFileFromProject",
+                "ProjectPanelRemoveFolderFromProject",
+            ]),
+        ),
+        (
+            "panels/project.rs",
+            "Open Workspace with edits",
+            M(&["ProjectPanelOpenDoSaveDirtyWsOrNot"]),
+        ),
+        (
+            "panels/project.rs",
+            "Open Workspace: not a workspace",
+            M(&["ProjectPanelOpenFailed"]),
+        ),
+        (
+            "panels/project.rs",
+            "Save Workspace: the failure",
+            M(&["ProjectPanelSaveError"]),
+        ),
+        (
+            "plugins.rs",
+            "A plugin stopped",
+            Own(
+                "Tessera's out-of-process plugin host (ADR 0020); Notepad++ loads plugins in process",
+            ),
+        ),
+        (
+            "plugins.rs",
+            "A plugin's own message",
+            Own("the plugin's text, as a plugin's MessageBox shows it"),
+        ),
+        (
+            "plugins.rs",
+            "A plugin asks to open a file",
+            Own("Tessera's per-path consent (ADR 0020); Notepad++ plugins open files unasked"),
+        ),
+        (
+            "plugins.rs",
+            "A plugin command failed",
+            Own("Tessera's plugin host reports the plugin's error; Notepad++ has none"),
+        ),
+        (
+            "plugins.rs",
+            "Plugins Admin: remove a plugin",
+            Own(
+                "Tessera moves the plugin to the Trash at once; Notepad++'s Plugins Admin removes it on the next start",
+            ),
+        ),
+        (
+            "shortcut_mapper.rs",
+            "Shortcut Mapper: delete",
+            M(&["SCMapperDoDeleteOrNot"]),
+        ),
+        (
+            "themes.rs",
+            "Settings files refused at start-up",
+            Own("Tessera's notice (CFG-DEV-3); Notepad++ says nothing"),
+        ),
+        (
+            "themes.rs",
+            "Import Style Themes: files refused",
+            Own("Tessera's refusal; Notepad++ copies without checking"),
+        ),
+        (
+            "udl_dialog.rs",
+            "Define your language: remove",
+            M(&["UDLRemoveCurrentLang"]),
+        ),
+        (
+            "user_shortcuts.rs",
+            "shortcuts.xml: the write refused",
+            Own(
+                "the settings door's refusal; Notepad++ writes shortcuts.xml at exit and shows no failure",
+            ),
+        ),
+        (
+            "user_shortcuts.rs",
+            "shortcuts.xml: not trusted",
+            M(&["ShortcutsXmlHMACMissing", "ShortcutsXmlTampered"]),
+        ),
+        (
+            "user_shortcuts.rs",
+            "Validate shortcuts.xml: unreadable",
+            Own(
+                "Notepad++ validates the file it has loaded and has no failure to report; Tessera rereads it",
+            ),
+        ),
+    ]
+};
 
 /// The languages of [`SHIPPED`], as the Localization list names them.
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -255,6 +582,52 @@ mod tests {
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    /// L10N-MSG-1's table: every `window.prompt` in Tessera's source is a row of [`PROMPTS`],
+    /// file by file, and a row's keys are `<MessageBox>` entries of the shipped english.xml that
+    /// its file passes to [`message`].
+    #[test]
+    fn every_prompt_names_its_message_box() {
+        let english = NativeLang::parse(shipped("english.xml").expect("english")).expect("english");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut folders = vec![src.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).expect("src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        for path in files {
+            let name = path
+                .strip_prefix(&src)
+                .expect("under src")
+                .to_string_lossy()
+                .into_owned();
+            let text = std::fs::read_to_string(&path).expect("source");
+            let prompts = text.matches(&["window", ".prompt("].concat()).count();
+            let rows: Vec<_> = PROMPTS.iter().filter(|(file, ..)| *file == name).collect();
+            assert_eq!(prompts, rows.len(), "{name}: prompts and PROMPTS rows");
+            for (_, what, source) in rows {
+                match source {
+                    Source::MessageBox(keys) => {
+                        for key in *keys {
+                            assert!(
+                                english.message(key).is_some(),
+                                "{key} ({what}) in english.xml"
+                            );
+                            assert!(text.contains(&format!("\"{key}\"")), "{name} passes {key}");
+                        }
+                    }
+                    Source::Own(why) => assert!(!why.is_empty(), "{what}: why it has no key"),
+                }
+            }
+        }
+    }
 
     /// L10N-MSG-1: a message box takes the translation's title and text, else English's, with
     /// `$STR_REPLACE$` filled in and an empty title read as `common-error`'s.

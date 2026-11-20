@@ -139,14 +139,16 @@ fn apply_drop(workspace: &WeakEntity<Workspace>, drop: Dropped, window: &mut Win
                 }
             }
             Dropped::Mixed => {
-                // src/Notepad_plus.cpp:4744-4751
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    "Invalid action",
-                    Some(MIXED_DROP),
-                    &["OK"],
+                // `DroppingFolderAsProjectModeWarning` (src/Notepad_plus.cpp:4769-4777).
+                let (title, text) = crate::localization::message(
                     cx,
+                    "DroppingFolderAsProjectModeWarning",
+                    "Invalid action",
+                    MIXED_DROP,
+                    0,
+                    None,
                 );
+                let answer = window.prompt(PromptLevel::Warning, &title, Some(&text), &["OK"], cx);
                 cx.background_spawn(answer).detach();
             }
         })
@@ -422,18 +424,16 @@ fn add_folder_selecting(
             }
         }
         AddRoot::ContainsRoot(_) => {
-            // fb:1079-1085
-            let detail = format!(
-                "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"{}\".",
-                folder.display()
-            );
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                "Folder as Workspace adding folder problem",
-                Some(&detail),
-                &["OK"],
+            // `FolderAsWorspaceSubfolderExists` (fb:1079-1085).
+            let (title, detail) = crate::localization::message(
                 cx,
+                "FolderAsWorspaceSubfolderExists",
+                "Folder as Workspace adding folder problem",
+                "A sub-folder of the folder you want to add exists.\nPlease remove its root from the panel before you add folder \"$STR_REPLACE$\".",
+                0,
+                Some(&folder.display().to_string()),
             );
+            let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["OK"], cx);
             cx.background_spawn(answer).detach();
         }
     }

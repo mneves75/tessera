@@ -394,6 +394,45 @@ pub fn launch(program: &str, document: impl Fn(&str) -> bool) -> Launch {
     Launch::Run(target)
 }
 
+/// The Run dialog's earlier commands (RUN-HIST-1): its combo box's list, which `RunDlg` keeps in
+/// memory for the life of the process and never saves (`RunDlg.cpp:394-410`, `:459-478`,
+/// `:506-522`). The combo is `CBS_SORT` (`RunDlg.rc:34`) and `CB_FINDSTRINGEXACT` ignores case,
+/// so the list stays sorted without case and holds one spelling of each command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History(Vec<String>);
+
+impl History {
+    /// `addTextToCombo`, after a run that started or a file the browse button picked: the
+    /// command takes its sorted place unless it is listed already in any case; the result is
+    /// the index of the entry the combo then selects.
+    pub fn add(&mut self, command: &str) -> usize {
+        if let Some(at) = self.find(command) {
+            return at;
+        }
+        let key = command.to_lowercase();
+        let at = self.0.partition_point(|item| item.to_lowercase() <= key);
+        self.0.insert(at, command.to_owned());
+        at
+    }
+
+    /// `removeTextFromCombo`, after a run that failed: the command's entry, in any case, goes.
+    pub fn remove(&mut self, command: &str) {
+        if let Some(at) = self.find(command) {
+            self.0.remove(at);
+        }
+    }
+
+    /// The entries, in the combo's order.
+    pub fn items(&self) -> &[String] {
+        &self.0
+    }
+
+    fn find(&self, command: &str) -> Option<usize> {
+        let key = command.to_lowercase();
+        self.0.iter().position(|item| item.to_lowercase() == key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +759,23 @@ mod tests {
             launch("/Apps/My Tool", exists),
             Launch::Run("/Apps/My Tool".into())
         );
+    }
+
+    /// RUN-HIST-1: a started command joins the sorted list once, whatever its case; a failed one
+    /// leaves it; the browse button's quoted path is an entry like any other.
+    #[test]
+    fn run_history_is_a_sorted_combo() {
+        let mut history = History::default();
+        assert_eq!(history.add("notepad"), 0);
+        assert_eq!(history.add("\"/Applications/My App.app\""), 0);
+        assert_eq!(history.add("Calc"), 1);
+        assert_eq!(history.add("CALC"), 1, "listed already");
+        assert_eq!(
+            history.items(),
+            ["\"/Applications/My App.app\"", "Calc", "notepad"]
+        );
+        history.remove("NOTEPAD");
+        history.remove("missing");
+        assert_eq!(history.items(), ["\"/Applications/My App.app\"", "Calc"]);
     }
 }

@@ -1161,6 +1161,25 @@ impl Render for FindWindow {
             }))
             .on_action(cx.listener(|this, _: &HistoryNewer, window, cx| {
                 this.recall(status::Step::Newer, window, cx)
+            }))
+            // Find Next and Find Previous by their menu keys are the dialog's own buttons on the
+            // Find and Replace tabs, so Find what joins the history, and nothing on the other
+            // tabs or for an upward regex the dialog refuses (`FindReplaceDlg.cpp:2093-2126`);
+            // every other command goes on to the owner. Registered before the forwarding, so it
+            // is asked first (`Z/gpui/src/window.rs:6841-6862`).
+            .on_action(cx.listener(|this, action: &NppCommand, _, cx| {
+                let direction = match action.id.name {
+                    "IDM_SEARCH_FINDNEXT" => Direction::Down,
+                    "IDM_SEARCH_FINDPREV" => Direction::Up,
+                    _ => return cx.propagate(),
+                };
+                let dialog = &this.state.read(cx).dialog;
+                let refused = direction == Direction::Up
+                    && dialog.options.mode == Mode::Regex
+                    && !dialog.regex_backward();
+                if matches!(dialog.tab, Tab::Find | Tab::Replace) && !refused {
+                    this.find(Some(direction), false, cx);
+                }
             }));
         if let Some(owner) = owner {
             let has_results = owner
@@ -1891,6 +1910,37 @@ pub(crate) mod tests {
         cx.simulate_keystrokes(find.into(), "enter");
         cx.run_until_parked();
         assert_eq!(history(cx), ["a", "b"]);
+    }
+
+    /// F3 and Shift+F3 while the Find window is key are its own Find Next and Find Previous
+    /// buttons: the accelerator reaches the dialog as `IDM_SEARCH_FINDNEXT` with `HIWORD` 1 and
+    /// falls through to `IDC_FINDNEXT`, which reads Find what, adds it to the history
+    /// (`updateCombo`) and searches down, or up for `FINDPREV` (`FindReplaceDlg.cpp:2093-2126`).
+    /// On the Find in Files and Mark tabs it does nothing (`:2096-2099`).
+    #[gpui::test]
+    async fn f3_in_the_find_window_adds_to_the_history(cx: &mut TestAppContext) {
+        let (window, editor, _folder) = setup(b"a b a b\n", cx).await;
+        send(window, command("IDM_SEARCH_FIND"), cx);
+        type_query("b", cx);
+        let find = find_window(cx);
+        cx.simulate_keystrokes(find.into(), "f3");
+        cx.run_until_parked();
+        let state = state(cx);
+        let history = |cx: &mut TestAppContext| cx.read(|cx| state.read(cx).history.clone());
+        assert_eq!(history(cx), ["b"], "F3 adds Find what to the history");
+        assert_eq!(selection(&editor, cx), 2..3);
+        type_query("a", cx);
+        cx.simulate_keystrokes(find.into(), "shift-f3");
+        cx.run_until_parked();
+        assert_eq!(history(cx), ["a", "b"], "Shift+F3 too");
+        assert_eq!(selection(&editor, cx), 0..1, "up from the selection");
+
+        send(window, command("IDM_SEARCH_MARK"), cx);
+        type_query("b", cx);
+        cx.simulate_keystrokes(find.into(), "f3");
+        cx.run_until_parked();
+        assert_eq!(history(cx), ["a", "b"], "the Mark tab takes no F3");
+        assert_eq!(selection(&editor, cx), 0..1);
     }
 
     /// Types `text` into Replace with, on the Replace tab.

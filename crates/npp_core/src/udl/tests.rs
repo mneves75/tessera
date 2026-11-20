@@ -166,6 +166,7 @@ fn writer_layout_and_escapes() {
                     nesting: -1,
                 },
             ],
+            unset: false,
         }],
     };
     let mut expected = String::from(

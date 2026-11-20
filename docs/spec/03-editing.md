@@ -837,6 +837,47 @@ Edit › Line Operations › Split Lines (`NppCommands.cpp:2104-2131`); pure hal
   and `_1b` (148), expecting Notepad++'s recorded mask (the `ko` line where `expected.result`
   records a `KO`). Run with `TESSERA_NPP_ORACLE=<npp clone>`; skipped without it.
 
+## Word characters and delimiter selection (EDIT-WORD-1)
+
+`npp_core::char_class` (`WordChars`, `word_around`, `delimited`), app
+`crates/tessera/src/commands/words.rs`, Preferences > Delimiter.
+
+- **Word characters.** Scintilla's classes (`Document::WordCharacterClass`,
+  `scintilla/src/Document.cxx:2049-2100`) with Notepad++'s `wordCharList`: `useDefault` keeps the
+  default list, otherwise each character of `charsAdded` is a word character too
+  (`ScintillaEditView::setWordChars`/`addCustomWordChars`, `ScintillaEditView.cpp:1610-1654`),
+  applied at once (`NPPM_INTERNAL_SETWORDCHARS`, `NppBigSwitch.cpp:2088-2095`). Only ASCII
+  counts: a UTF-8 document classes the rest by Unicode category. The list drives the word keys,
+  double-click, Delete Word, the word Multi-select and Find commands' word and whole-word checks
+  and macro playback's word moves. Deviation: the per-language lists some lexers set
+  (`ScintillaEditView.h:954-1047`) are not applied.
+- **Word keys.** Zed's word moves classify characters by language, so in a pane editor Tessera
+  performs each as the Scintilla message the macro recorder records for it
+  (`commands/macros.rs`, `scintilla_message`): ⌥← `SCI_WORDLEFT`, ⌥→ `SCI_WORDRIGHTEND`, their
+  ⇧ forms, ⌥⌫ `SCI_DELWORDLEFT` and ⌥⌦ `SCI_DELWORDRIGHTEND` (`Document::NextWordStart`,
+  `NextWordEnd`, `Document.cxx:2150-2233`; `Editor::DelWordOrLine`, `Editor.cxx:3858-3925`).
+  Carets Zed would merge are left to Zed's own action.
+- **Double-click** selects the run of the clicked character's class on both sides, or at a
+  line's end the run before it (`Editor::ButtonDownWithModifiers`, `Editor.cxx:4877-4903`;
+  `Document::ExtendWordSelect`, `Document.cxx:2115-2141`). Deviation: the clicked character is
+  the one after the caret the first click left, since Zed rounds a click to the nearest edge;
+  a drag after the double-click extends by Zed's words.
+- **Delimiter selection** (`NppNotification.cpp:230-375`): ⌘+double-click (Notepad++'s
+  Ctrl, CMD-MAC-1) selects what lies between `leftmostDelimiter` and `rightmostDelimiter`
+  around the click, the delimiters left out, in the clicked line or, with "Allow on several
+  lines" (`delimiterSelectionOnEntireDocument`), the document. With one character for both, the
+  nearest at or before the click and at or after it, a `"` after a backslash skipped; with two,
+  the innermost matched pair holding the click. The anchor goes after the left delimiter and the
+  caret on the right one. With no pair the word selection stays.
+- **Preferences > Delimiter** (`preferenceDlg.cpp:6529-6705`): the two radios, the added
+  characters (at most 258), the Open and Close boxes (one character, kept as its number, NUL
+  when empty, which the next read replaces by the default) and "Allow on several lines". The
+  word-character warning line is not shown.
+- Tests: `char_class::tests::added_word_characters`, `char_class::tests::delimiter_selection`,
+  `preferences::tests::delimiter_boxes_keep_numbers`,
+  `words::tests::word_keys_follow_the_word_characters`,
+  `words::tests::double_click_selects_words_and_delimited_text`.
+
 ## Implementation decisions (M2)
 
 ADR 0015 records these with their rejected alternatives.

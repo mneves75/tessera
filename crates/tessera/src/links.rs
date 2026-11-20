@@ -116,22 +116,12 @@ fn double_click(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let (mode, schemes) = settings(cx);
-    if !mode.enabled() || !editor.mode().is_full() {
-        return false;
-    }
-    let buffer = editor.buffer().read(cx).snapshot(cx);
-    let row = buffer.offset_to_point(offset).row;
-    let start = buffer.point_to_offset(Point::new(row, 0));
-    let end = buffer.point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left));
-    let line: String = buffer.text_for_range(start..end).collect();
-    let Some(link) = url::at(&line, offset.0 - start.0, &schemes) else {
+    let Some(link) = link_at(editor, offset, cx) else {
         return false;
     };
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([offset..offset])
     });
-    let link = line[link].to_string();
     // CFG-DEV-8: only the web, file transfer and mail open on the click; a link to a folder, an
     // application or a program is refused; every other link is asked about, naming it in full.
     if url::opens_on_click(&link) {
@@ -162,6 +152,23 @@ fn double_click(
         .detach();
     }
     true
+}
+
+/// The link a plain double click at `offset` opens, if any: links are on (`URL` not 0) and one
+/// covers the offset on its line (`Notepad_plus.cpp:3696-3778`). The word selection
+/// (EDIT-WORD-1) leaves such a double click to the link (`NppNotification.cpp:376-430`).
+pub(crate) fn link_at(editor: &Editor, offset: MultiBufferOffset, cx: &App) -> Option<String> {
+    let (mode, schemes) = settings(cx);
+    if !mode.enabled() || !editor.mode().is_full() {
+        return None;
+    }
+    let buffer = editor.buffer().read(cx).snapshot(cx);
+    let row = buffer.offset_to_point(offset).row;
+    let start = buffer.point_to_offset(Point::new(row, 0));
+    let end = buffer.point_to_offset(buffer.clip_point(Point::new(row, u32::MAX), Bias::Left));
+    let line: String = buffer.text_for_range(start..end).collect();
+    let link = url::at(&line, offset.0 - start.0, &schemes)?;
+    Some(line[link].to_string())
 }
 
 /// What a `file://` link leads to when Tessera refuses it: a folder, an application bundle (the

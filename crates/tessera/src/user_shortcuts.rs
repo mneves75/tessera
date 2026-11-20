@@ -309,14 +309,19 @@ pub(crate) fn guarded(
 }
 
 fn warn(trust: Trust, workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let detail = match trust {
-        Trust::Missing => {
-            "The security information for shortcuts.xml is missing in config.xml.\n\nFor security reasons, the integrity of shortcuts.xml will be checked. To run your customized command, please review the opened shortcuts.xml. If the file content is OK, use \"Validate shortcuts.xml\" from the \"Run\" menu to confirm it."
-        }
-        _ => {
-            "The shortcuts.xml file appears to have been modified manually.\n\nFor security reasons, please review the opened shortcuts.xml. If the file content is OK, use \"Validate shortcuts.xml\" from the \"Run\" menu to confirm it."
-        }
+    // `ShortcutsXmlHMACMissing` and `ShortcutsXmlTampered` (`NppCommands.cpp:4346-4375`).
+    let (key, detail) = match trust {
+        Trust::Missing => (
+            "ShortcutsXmlHMACMissing",
+            "The security information for shortcuts.xml is missing in config.xml.\n\nFor security reasons, the integrity of shortcuts.xml will be checked. To run your customized command, please review the opened shortcuts.xml. If the file content is OK, use \"Validate shortcuts.xml\" from the \"Run\" menu to confirm it.",
+        ),
+        _ => (
+            "ShortcutsXmlTampered",
+            "The shortcuts.xml file appears to have been modified manually.\n\nFor security reasons, please review the opened shortcuts.xml. If the file content is OK, use \"Validate shortcuts.xml\" from the \"Run\" menu to confirm it.",
+        ),
     };
+    let (title, detail) =
+        crate::localization::message(cx, key, "Security Warning", detail, 0, None);
     if let Some(path) = path(cx) {
         let opened = workspace.open_abs_path(
             path,
@@ -338,13 +343,7 @@ fn warn(trust: Trust, workspace: &mut Workspace, window: &mut Window, cx: &mut C
         })
         .detach_and_log_err(cx);
     }
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        "Security Warning",
-        Some(detail),
-        &["OK"],
-        cx,
-    );
+    let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["OK"], cx);
     cx.background_executor().spawn(answer).detach();
 }
 

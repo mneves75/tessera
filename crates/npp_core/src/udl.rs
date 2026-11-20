@@ -151,6 +151,10 @@ pub struct UserLang {
     pub lists: [String; LISTS],
     /// In the order read, then the ids the file lacked in id order.
     pub styles: Vec<Style>,
+    /// `_isUnset` (`Parameters.h:1125`): never loaded from a file, so the first Styler starts its
+    /// styles at the theme (`startAtTheme`, `Parameters.cpp:9573-9595`). In memory only; never
+    /// written.
+    pub unset: bool,
 }
 
 /// A `WordsStyle` (`Parameters.h:334-353`). Colours are `0xRRGGBB` with the high byte `strtol`
@@ -203,6 +207,7 @@ impl UserLang {
             prefix: [false; KEYWORD_GROUPS],
             lists: std::array::from_fn(|_| String::new()),
             styles: (0..STYLES as u8).map(Style::unset).collect(),
+            unset: true,
         }
     }
 }
@@ -299,6 +304,8 @@ fn user_lang(node: roxmltree::Node, name: &str) -> Option<UserLang> {
         prefix: [false; KEYWORD_GROUPS],
         lists: Default::default(),
         styles: Vec::new(),
+        // Loaded from a file (`feedUserLang`, `:4402`).
+        unset: false,
     };
 
     // `feedUserSettings` (`:5141-5175`).
